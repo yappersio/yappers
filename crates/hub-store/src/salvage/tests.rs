@@ -66,6 +66,35 @@ fn a_clean_store_is_read_without_touching_the_original() {
     assert_eq!(hash(&database), before, "the old file is never written");
 }
 
+/// BKP-03: the ignores a restored backup carried are part of the friends a salvage reads.
+#[test]
+fn restored_ignores_are_a_friends_seed() {
+    let directory = tempdir().unwrap();
+    let source = directory.path().join("old");
+    fs::create_dir_all(&source).unwrap();
+    {
+        let store = Store::open(Some(&source)).expect("store");
+        store
+            .keep_restored_ignores(
+                hub_core::ids::AccountId::from_bytes([1; 32]),
+                &std::collections::BTreeMap::from([(
+                    hub_core::ids::AccountId::from_bytes([2; 32]),
+                    7,
+                )]),
+            )
+            .expect("row");
+    }
+    let scan = SalvageReader::new(&source, directory.path().join("work"))
+        .scan()
+        .expect("scan");
+    let table = scan
+        .report
+        .tables
+        .get("restored_ignores")
+        .expect("restored ignores report");
+    assert_eq!((table.read, table.damaged), (1, 0));
+}
+
 #[test]
 fn a_truncated_store_is_reported_without_a_panic() {
     let directory = tempdir().unwrap();

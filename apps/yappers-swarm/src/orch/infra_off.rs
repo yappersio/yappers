@@ -331,6 +331,7 @@ async fn run_inner(run_dir: &Path, bot_exe: PathBuf, seed: u64) -> Result<bool, 
     let fleet = Fleet::new(
         LaunchConfig {
             bot_exe,
+            bot_exes: std::collections::BTreeMap::new(),
             env,
             worker_threads: 2,
             log_filter: "info,hub_net::relays::last_resort=debug".to_owned(),

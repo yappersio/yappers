@@ -26,9 +26,11 @@ export function bindDmCallMedia(
     const streams = now.streams.filter(stream => stream.sharer.accountId === call.peerAccountId);
     const descriptor: CallMediaSession = {
       cancelled, key, requestKey: callRequestKey(session.accountId, call),
-      ready: call.phase === "in_call" && !cancelled, mayShare: !cancelled,
+      ready: call.phase === "in_call" && !cancelled && !session.state.permissionPending,
+      mayShare: !cancelled,
       requested: call.video,
-      granted: call.video && (call.direction === "outgoing" || session.state.cameraOnAccept),
+      granted: call.video && !session.state.permissionPending &&
+        (call.direction === "outgoing" || session.state.cameraOnAccept),
       available: now.available, streams, participants: streams.map(stream => stream.sharer), cap: 1,
       autoWatchScreen: true,
       current: () => {

@@ -12,7 +12,8 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// Schema 133 makes DM clears device-local and persists bounded reclamation jobs.
 /// Schema 136 orders the outbox pending index by queue sequence (FIFO per route).
 /// Schema 137 stamps the reader level and frames the unversioned store rows.
-pub const CURRENT_SCHEMA_VERSION: u64 = 138;
+/// Schema 139 records the channel-key rotations a device still owes (SEC-1).
+pub const CURRENT_SCHEMA_VERSION: u64 = 139;
 
 /// The forward marker: the oldest schema version whose builds read a store this build writes.
 /// A build stamps it on a fresh store, and every build refuses a store stamped above its own
@@ -77,6 +78,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?;
     write.open_table(schema::ACCOUNT_BACKUP_FRIENDS)?;
     write.open_table(schema::CONTACT_LAST_KNOWN_NAMES)?;
+    write.open_table(schema::RESTORED_IGNORES)?;
     write.open_table(schema::BACKUP_TRUST_RECORDS)?;
     write.open_table(schema::BACKUP_HELD_COPIES)?;
     write.open_table(schema::BACKUP_HELD_META)?;
@@ -247,6 +249,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_LANE_FLOORS)?;
     write.open_table(schema::ROOM_SCOPED_OUTGOING_JOINS)?;
     write.open_table(schema::ROOM_SCOPED_OWED_JOIN_SEALS)?;
+    write.open_table(schema::ROOM_SCOPED_OWED_ROTATIONS)?;
     write.open_table(schema::ROOM_SCOPED_PENDING_LEAVES)?;
     write.open_table(schema::ROOM_SCOPED_DELETION_ROOMS)?;
     write.open_table(schema::ROOM_SCOPED_SEAL_HOLDERS)?;

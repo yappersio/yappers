@@ -9,8 +9,9 @@ use super::{
     ROUTE_PUBLICATION_REFRESH_HORIZON_MS, ROUTE_PUBLICATION_SHUTDOWN_DEADLINE,
     RoutePublicationRuntime, RoutePublicationTrigger, RuntimeCommand,
     scheduler::{
-        FailedAttempts, StartupReplyGate, consume_due, earliest_deadline, publication_due,
-        record_prepare_failure, refresh_deadline, retry_delay_ms,
+        FailedAttempts, RereadRequest, StartupReplyGate, announces_account_change, consume_due,
+        earliest_deadline, publication_due, record_prepare_failure, refresh_deadline,
+        retry_delay_ms,
     },
 };
 
@@ -37,6 +38,41 @@ async fn startup_reply_waits_for_the_startup_publication() {
         .expect("startup reply channel")
         .expect("startup report");
     assert_eq!(report.route_generation, 7);
+}
+
+/// M1: a forced re-read that confirms the same source again must not wake account sync, or a
+/// failed sibling pass turns into a publication loop; a changed source or a merged sibling
+/// authority still announces the change.
+#[test]
+fn a_forced_reread_of_an_unchanged_source_announces_nothing() {
+    let unchanged = source(3);
+    assert!(!announces_account_change(Some(unchanged), unchanged, false));
+    assert!(announces_account_change(Some(unchanged), source(4), false));
+    assert!(announces_account_change(Some(unchanged), unchanged, true));
+    assert!(
+        announces_account_change(None, unchanged, false),
+        "the first publication of a source announces it"
+    );
+}
+
+/// S1: a forced re-read that lands while a publication is in flight stays pending and runs one
+/// more publication after it, instead of being dropped by the completion.
+#[test]
+fn a_reread_requested_during_a_publication_runs_once_after_it() {
+    let mut reread = RereadRequest::default();
+    assert!(!reread.is_pending());
+    reread.request();
+    assert!(
+        !reread.take_ready(false),
+        "the in-flight attempt keeps the request"
+    );
+    assert!(reread.is_pending());
+    assert!(reread.take_ready(true), "the completion releases it");
+    assert!(!reread.is_pending());
+    assert!(
+        !reread.take_ready(true),
+        "one request runs one more publication"
+    );
 }
 
 #[test]

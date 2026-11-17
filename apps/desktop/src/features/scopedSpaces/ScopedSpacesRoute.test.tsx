@@ -152,6 +152,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
         topic: null,
         icon: null,
         pinnedCount: 0,
+        removedMemberMayRead: false,
       },
       {
         channelId: "ch-in-cat",
@@ -164,6 +165,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
         topic: null,
         icon: null,
         pinnedCount: 0,
+        removedMemberMayRead: false,
       },
       {
         channelId: "ch-private",
@@ -176,6 +178,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
         topic: null,
         icon: null,
         pinnedCount: 0,
+        removedMemberMayRead: false,
       },
     ],
   };

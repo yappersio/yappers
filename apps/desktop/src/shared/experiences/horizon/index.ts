@@ -4,6 +4,8 @@
 
 import type { DecorKit } from "../../theme/decorSlots";
 import { definePack, type ArtKit, type PortalKit } from "../../theme/themePack";
+import { BrandMark } from "./BrandMark";
+import { horizonMeta } from "./meta";
 import { HORIZON_MOTION } from "./motionProfile";
 import { HORIZON_PALETTES } from "./palettes";
 import { PhonePreviewArt } from "./PhonePreviewArt";
@@ -37,9 +39,8 @@ async function loadPortals(): Promise<PortalKit> {
 }
 
 export const horizonPack = definePack({
-  id: "horizon",
+  ...horizonMeta,
   voiceSharePlacement: "controls",
-  looks: ["horizon-dark"] as const,
   palettes: HORIZON_PALETTES,
   motion: HORIZON_MOTION,
   art: loadArt,
@@ -47,7 +48,15 @@ export const horizonPack = definePack({
   portals: loadPortals,
   previewArt: PreviewArt,
   phonePreviewArt: PhonePreviewArt,
+  brandMark: BrandMark,
   mobile: () => import("./mobile").then((module) => module.horizonMobileKit),
   // The concept's #voice keeps the Space's own column (the members, with the call's people first).
   voiceContext: "space",
+  memberPanel: {
+    kind: "members", grouping: "presence", collapsible: false, action: "invite", foot: "mesh",
+    metrics: { row: 46, head: 28, gap: 6, avatar: 38 }, count: "online-of-total",
+  },
+  navOrientation: "vertical",
+  ownsWorldSlots: true,
+  lockAtEnd: true,
 });

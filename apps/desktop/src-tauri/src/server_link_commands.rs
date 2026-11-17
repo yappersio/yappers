@@ -5,12 +5,11 @@
 //! the account network, so `apply_server_link` invalidates the app snapshot
 //! whatever its outcome, as the relay and mailbox settings do.
 
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
+use crate::account_host::Active;
 use crate::commands::{CommandError, emit_revision};
-use crate::state::{
-    DesktopState, DesktopStateError, ServerLink, ServerLinkAppliedResponse, ServerLinkResponse,
-};
+use crate::state::{DesktopStateError, ServerLink, ServerLinkAppliedResponse, ServerLinkResponse};
 
 /// Decodes `link`; a refusal carries one of the `server_link_*` codes.
 #[tauri::command]
@@ -24,10 +23,10 @@ pub fn read_server_link(link: String) -> Result<ServerLinkResponse, CommandError
 #[tauri::command]
 pub async fn use_default_server(
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ServerLinkAppliedResponse, CommandError> {
     let result = state.use_default_server().await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
 
@@ -35,9 +34,9 @@ pub async fn use_default_server(
 pub async fn apply_server_link(
     link: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ServerLinkAppliedResponse, CommandError> {
     let result = state.apply_server_link(&link).await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }

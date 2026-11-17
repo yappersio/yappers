@@ -7,8 +7,9 @@ import { useMemo } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
-import { type LookId } from "../../shared/theme/experiences";
+import { LOOKS, type LookId } from "../../shared/theme/experiences";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { getThemePack } from "../../shared/theme/packRegistry";
 import { LOOK_DEFAULT_IMAGE, isCatalogImageId, lookSet, seededCatalogImage, type CatalogImageId } from "../../shared/ui/art/catalogModel";
 
 /** A place is one built-in catalog image; the tag keeps the stored shape. */
@@ -30,7 +31,8 @@ export function lookDefaultPlace(look: LookId): PlaceRef {
  */
 export function onboardingPlace(look: LookId): PlaceRef {
   const id = `${lookSet(look)}-copenhagen`;
-  return lookSet(look) !== "sky" && isCatalogImageId(id) ? { kind: "catalog", id } : lookDefaultPlace(look);
+  const ownDefault = getThemePack(LOOKS[look].experience).onboardingPlace === "own-default";
+  return !ownDefault && isCatalogImageId(id) ? { kind: "catalog", id } : lookDefaultPlace(look);
 }
 
 /** A Space without a chosen place: a stable image from the look's entire backdrop set. */

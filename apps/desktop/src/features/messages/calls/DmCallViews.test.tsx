@@ -98,6 +98,17 @@ describe("DmCallIncomingCard", () => {
     );
   });
 
+  it("says which permission accepting is asking for", () => {
+    const microphone = card({ pending: "accept", allow: "microphone" });
+    expect(microphone).toContain("Allow microphone");
+    expect(microphone).toContain('data-allow="microphone"');
+    const camera = card({ pending: "accept", allow: "camera" });
+    expect(camera).toContain("Allow camera");
+    expect(camera).toContain('data-allow="camera"');
+    const turkish = card({ pending: "accept", allow: "microphone" }, "tr");
+    expect(turkish).toContain("Mikrofona izin ver");
+  });
+
   it("waits on a command in flight: both controls disabled, the running one busy", () => {
     const accepting = card({ pending: "accept" });
     expect(isDisabled(accepting, ACCEPT_AIKO)).toBe(true);
@@ -186,6 +197,33 @@ describe("DmCallPanel", () => {
     expect(byRole(html, "button", "Try again")).not.toBeNull();
     // Without an error the alert region stays mounted and empty, so a notice is announced.
     expect(textContent(byRole(panel("in_call"), "alert") ?? parseMarkup("x"))).toBe("");
+  });
+
+  it("says which permission a call answered on the lock screen is asking for", () => {
+    const microphone = panel("connecting", { allow: "microphone" });
+    expect(textContent(byRole(microphone, "status") ?? parseMarkup(""))).toContain(
+      "Allow microphone",
+    );
+    expect(byRole(microphone, "region", "Voice call")?.attrs["data-allow"]).toBe("microphone");
+    const camera = panel("connecting", { allow: "camera" }, "tr");
+    expect(textContent(byRole(camera, "status") ?? parseMarkup(""))).toContain(
+      "Kameraya izin ver",
+    );
+    expect(byRole(camera, "region")?.attrs["data-allow"]).toBe("camera");
+  });
+
+  it("keeps a refused native answer connected muted with the short notice and Open settings", () => {
+    const html = panel("in_call", { permissionDenied: true, muted: true, settingsAvailable: true });
+    expect(textContent(byRole(html, "status") ?? parseMarkup(""))).toContain(
+      "In call with Aiko Tanaka",
+    );
+    expect(isPressed(html, "Mute")).toBe(true);
+    expect(textContent(byRole(html, "alert") ?? parseMarkup(""))).toContain(
+      "Microphone access is off",
+    );
+    expect(byRole(html, "button", "Open Settings")).not.toBeNull();
+    const noPage = panel("in_call", { permissionDenied: true, settingsAvailable: false });
+    expect(byRole(noPage, "button", "Open Settings")).toBeNull();
   });
 
   it("shows push-to-talk's key and whether it transmits", () => {

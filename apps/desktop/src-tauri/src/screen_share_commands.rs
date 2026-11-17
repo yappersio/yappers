@@ -43,13 +43,14 @@
 use std::sync::Arc;
 
 use tauri::{
-    AppHandle, Emitter, Manager, State,
+    AppHandle, Manager,
     ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
 };
 
+use crate::account_host::Active;
 use crate::commands::{CommandError, json_body_bytes};
 use crate::state::{
-    CaptureGate, CodecDto, DesktopState, EncoderReportInput, MediaErrorInput, PushOutcomeDto,
+    CaptureGate, CodecDto, EncoderReportInput, MediaErrorInput, PushOutcomeDto,
     ScreenShareSettingsResponse, ScreenShareStartedResponse, ScreenShareStateResponse,
     ScreenShareStreamersResponse, ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto,
     ViewerMessage, ViewerSink,
@@ -58,7 +59,7 @@ use crate::state::{
 pub(crate) const SCREEN_SHARE_CHANGED_EVENT: &str = "screen-share-changed";
 
 #[tauri::command]
-pub fn screen_share_settings(state: State<'_, DesktopState>) -> ScreenShareSettingsResponse {
+pub fn screen_share_settings(state: Active) -> ScreenShareSettingsResponse {
     state.screen_share_settings()
 }
 
@@ -74,7 +75,7 @@ pub fn screen_share_report_media_error(error: MediaErrorInput) -> Result<(), Com
 #[tauri::command]
 pub async fn screen_share_set_help_relay(
     enabled: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScreenShareSettingsResponse, CommandError> {
     state
         .screen_share_set_help_relay(enabled)
@@ -87,7 +88,7 @@ pub async fn screen_share_set_help_relay(
 pub fn screen_share_set_stream_volume(
     gain_percent: u16,
     muted: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScreenShareSettingsResponse, CommandError> {
     state
         .screen_share_set_stream_volume(gain_percent, muted)
@@ -95,7 +96,7 @@ pub fn screen_share_set_stream_volume(
 }
 
 #[tauri::command]
-pub fn screen_share_state(state: State<'_, DesktopState>) -> ScreenShareStateResponse {
+pub fn screen_share_state(state: Active) -> ScreenShareStateResponse {
     state.screen_share_state()
 }
 
@@ -103,7 +104,7 @@ pub fn screen_share_state(state: State<'_, DesktopState>) -> ScreenShareStateRes
 pub fn screen_share_streamers(
     space_id: String,
     channel_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScreenShareStreamersResponse, CommandError> {
     state
         .screen_share_streamers(space_id, channel_id)
@@ -112,13 +113,13 @@ pub fn screen_share_streamers(
 
 #[tauri::command]
 #[cfg_attr(target_os = "android", allow(dead_code))]
-pub fn screen_share_arm_capture(state: State<'_, DesktopState>) -> Result<(), CommandError> {
+pub fn screen_share_arm_capture(state: Active) -> Result<(), CommandError> {
     state.screen_share_arm_capture().map_err(Into::into)
 }
 
 #[tauri::command]
 #[cfg_attr(target_os = "android", allow(dead_code))]
-pub fn screen_share_disarm_capture(state: State<'_, DesktopState>) {
+pub fn screen_share_disarm_capture(state: Active) {
     state.screen_share_disarm_capture();
 }
 
@@ -128,7 +129,7 @@ pub async fn screen_share_start(
     settings: ShareSettingsInput,
     encoder: EncoderReportInput,
     events: Channel<SharerEventDto>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScreenShareStartedResponse, CommandError> {
     encoder.log();
     let sink: SharerSink = Arc::new(move |event| events.send(event).is_ok());
@@ -146,7 +147,7 @@ pub async fn screen_share_start(
 #[tauri::command(async)]
 pub fn screen_share_push_frame(
     request: Request<'_>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PushOutcomeDto, CommandError> {
     let bytes;
     let message: &[u8] = match request.body() {
@@ -168,7 +169,7 @@ pub fn screen_share_push_frame(
 #[tauri::command]
 pub async fn screen_share_update(
     settings: ShareSettingsInput,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .screen_share_update(settings)
@@ -177,7 +178,7 @@ pub async fn screen_share_update(
 }
 
 #[tauri::command]
-pub async fn screen_share_stop(state: State<'_, DesktopState>) -> Result<(), CommandError> {
+pub async fn screen_share_stop(state: Active) -> Result<(), CommandError> {
     state.screen_share_stop().await.map_err(Into::into)
 }
 
@@ -189,7 +190,7 @@ pub async fn screen_share_watch(
     decoders: Vec<CodecDto>,
     camera: bool,
     frames: Channel<InvokeResponseBody>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     let channel = frames.id();
     let sink: ViewerSink = Arc::new(move |message| {
@@ -213,7 +214,7 @@ pub async fn screen_share_watch(
 pub async fn screen_share_watch_video(
     video: bool,
     channel: u32,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .screen_share_watch_video(channel, video)
@@ -224,7 +225,7 @@ pub async fn screen_share_watch_video(
 #[tauri::command]
 pub async fn screen_share_request_keyframe(
     channel: u32,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state
         .screen_share_request_keyframe(channel)
@@ -234,22 +235,19 @@ pub async fn screen_share_request_keyframe(
 
 /// Answers at once on the main thread.
 #[tauri::command]
-pub fn screen_share_report_decoder(frames: u16, channel: u32, state: State<'_, DesktopState>) {
+pub fn screen_share_report_decoder(frames: u16, channel: u32, state: Active) {
     state.screen_share_report_decoder(channel, frames);
 }
 
 /// The webview received `received` frames of the watch on `channel` in all:
 /// `channel` is the `id` of the JS `Channel` the watch was opened with.
 #[tauri::command]
-pub fn screen_share_ack_frames(channel: u32, received: u64, state: State<'_, DesktopState>) {
+pub fn screen_share_ack_frames(channel: u32, received: u64, state: Active) {
     state.screen_share_ack_frames(channel, received);
 }
 
 #[tauri::command]
-pub async fn screen_share_unwatch(
-    channel: u32,
-    state: State<'_, DesktopState>,
-) -> Result<(), CommandError> {
+pub async fn screen_share_unwatch(channel: u32, state: Active) -> Result<(), CommandError> {
     state
         .screen_share_unwatch(channel)
         .await
@@ -257,22 +255,29 @@ pub async fn screen_share_unwatch(
 }
 
 #[tauri::command]
-pub async fn screen_share_stop_watches(state: State<'_, DesktopState>) -> Result<(), CommandError> {
+pub async fn screen_share_stop_watches(state: Active) -> Result<(), CommandError> {
     state.screen_share_stop_watches().await.map_err(Into::into)
 }
 
 /// Starts the task that turns screen share changes into the desktop's
 /// `screen-share-changed` event (see the module doc), after handing hub-app
 /// the relay settings; it ends once the subscription closed.
-pub(crate) fn spawn_events(app: AppHandle) {
-    let mut changes = app.state::<DesktopState>().subscribe_screen_share();
-    tauri::async_runtime::spawn(async move {
-        app.state::<DesktopState>()
-            .apply_screen_share_relay_settings()
-            .await;
+pub(crate) fn spawn_events(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let mut changes = state.subscribe_screen_share();
+    runtime.spawn("screen-share-events", async move {
+        state.apply_screen_share_relay_settings().await;
         while changes.changed().await.is_ok() {
-            let state = app.state::<DesktopState>().screen_share_state();
-            let _ = app.emit(SCREEN_SHARE_CHANGED_EVENT, state);
+            let state_now = state.screen_share_state();
+            crate::account_events::emit_account(
+                &app,
+                state.event_session_id(),
+                SCREEN_SHARE_CHANGED_EVENT,
+                &state_now,
+            );
         }
     });
 }
@@ -281,7 +286,10 @@ pub(crate) fn spawn_events(app: AppHandle) {
 /// doc), on the platforms whose webview captures.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub(crate) fn install_capture_guard(app: &AppHandle) {
-    let gate = app.state::<DesktopState>().screen_share_capture_gate();
+    let Some(state) = crate::account_host::current(app.app_handle()) else {
+        return;
+    };
+    let gate = state.screen_share_capture_gate();
     install_platform_guard(app, gate);
 }
 

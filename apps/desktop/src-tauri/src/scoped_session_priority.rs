@@ -4,6 +4,12 @@
 
 use std::collections::BTreeSet;
 
+use super::scoped_spaces::{
+    parse_scoped_channel_id, parse_scoped_room_id, scoped_invalid_input, scoped_stale_binding,
+};
+use super::{DesktopState, DesktopStateError, LocalDeviceBinding, NetworkOperationContext};
+use crate::account_host::Active;
+use crate::commands::CommandError;
 use hub_app::{
     ScopedSessionNotificationLevel, ScopedSessionPriorityChannel, ScopedSessionPriorityChannelMute,
     ScopedSessionPriorityChoice, ScopedSessionPriorityChoiceDelta, ScopedSessionPriorityError,
@@ -11,13 +17,6 @@ use hub_app::{
 };
 use hub_core::ids::{RoomChannelId, RoomId};
 use serde::{Deserialize, Serialize};
-use tauri::State;
-
-use super::scoped_spaces::{
-    parse_scoped_channel_id, parse_scoped_room_id, scoped_invalid_input, scoped_stale_binding,
-};
-use super::{DesktopState, DesktopStateError, LocalDeviceBinding, NetworkOperationContext};
-use crate::commands::CommandError;
 
 const MAX_CHOICES: usize = 256;
 const MAX_SPACE_MUTES: usize = hub_core::sibling_wake::MAX_WAKE_MUTED_SPACES;
@@ -289,7 +288,7 @@ impl DesktopState {
 #[tauri::command]
 pub async fn scoped_update_session_priorities(
     request: ScopedSessionPriorityInput,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedSessionPriorityResponse, CommandError> {
     state
         .update_scoped_session_priorities(request)

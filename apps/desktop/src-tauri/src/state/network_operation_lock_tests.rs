@@ -277,7 +277,8 @@ impl PairingFixture {
         let attempt_id = started.attempt_id;
         let task_joiner = Arc::clone(&joiner);
         let progress_joiner = Arc::clone(&joiner);
-        let task = tokio::spawn(async move {
+        let (done, completed) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
             let result = started
                 .attempt
                 .complete(started.cancel, move |progress| {
@@ -285,8 +286,9 @@ impl PairingFixture {
                 })
                 .await;
             task_joiner.finish_joiner_pairing(attempt_id, result).await;
+            let _ = done.send(());
         });
-        started.task_registration.send(task).unwrap();
+        started.task_registration.send(completed).unwrap();
 
         Self {
             mailbox,

@@ -8,6 +8,8 @@
 
 import type { ProfileBannerChange } from "../../bridge/backend";
 import type { LookId } from "../../shared/theme/experiences";
+import { LOOKS } from "../../shared/theme/experiences";
+import { getThemePack } from "../../shared/theme/packRegistry";
 import {
   catalogSet,
   isCatalogImageId,
@@ -16,16 +18,15 @@ import {
 } from "../../shared/ui/art/catalogModel";
 import { fnv1a32 } from "../../shared/ui/art/seed";
 
-// Terminal's own catalog set holds one picture, the shared black file: a hash over it gives every
-// account the same black box (#215). Its default picks from the shared dark abstracts instead, so
-// a Terminal profile has a picture like every other look while a person who chose the black image
-// still gets it (an explicit key is never replaced).
-const TERMINAL_PROFILE_DEFAULTS: readonly CatalogImageId[] = catalogSet("shared")
+// A look whose own catalog set holds no varied pictures (Threshold's one shared black file) seeds
+// from the shared dark abstracts instead, so its profile has a picture like every other look while
+// a person who chose the black image still gets it (an explicit key is never replaced).
+const SHARED_DARK_PROFILE_DEFAULTS: readonly CatalogImageId[] = catalogSet("shared")
   .filter((image) => image.scheme === "dark")
   .map((image) => image.id);
 
-function terminalProfileDefault(accountId: string): CatalogImageId {
-  return TERMINAL_PROFILE_DEFAULTS[fnv1a32(accountId) % TERMINAL_PROFILE_DEFAULTS.length];
+function sharedDarkProfileDefault(accountId: string): CatalogImageId {
+  return SHARED_DARK_PROFILE_DEFAULTS[fnv1a32(accountId) % SHARED_DARK_PROFILE_DEFAULTS.length];
 }
 
 /** The catalog image `accountId`'s banner `banner` shows in `look`. */
@@ -35,8 +36,8 @@ export function profileBannerImage(
   look: LookId,
 ): CatalogImageId {
   if (isCatalogImageId(banner)) return banner;
-  return look === "terminal-dark"
-    ? terminalProfileDefault(accountId)
+  return getThemePack(LOOKS[look].experience).profileBannerSource === "shared-dark"
+    ? sharedDarkProfileDefault(accountId)
     : seededCatalogImage(accountId, look);
 }
 

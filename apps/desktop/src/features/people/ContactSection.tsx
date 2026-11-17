@@ -95,7 +95,8 @@ export function contactMenuItemIds(
   if (contact.state === "accepted" && can.removeFriend) ids.push("remove-friend");
   if (contact.canBlock) ids.push("block");
   if (contact.state === "blocked" && can.unblock) ids.push("unblock");
-  if (contact.state === "ignored" && contact.requestId !== null && can.removeIgnored) ids.push("remove-ignored");
+  // BKP-03: an ignore a restored backup carried has no request of its own; Remove lifts it too.
+  if (contact.state === "ignored" && can.removeIgnored) ids.push("remove-ignored");
   return ids;
 }
 
@@ -454,7 +455,7 @@ export function ContactSection({
               )}
             </button>
           )}
-          {contact.state === "ignored" && contact.requestId !== null && onRemoveIgnored !== undefined && (
+          {contact.state === "ignored" && onRemoveIgnored !== undefined && (
             <button {...anatomyProps("button", {
         "data-scope": "person-row",
         "data-part": "action",

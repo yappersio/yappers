@@ -2023,6 +2023,21 @@ async fn start_empty_finds_the_siblings_friend_and_space() {
                 && contact.state == hub_core::wire::ContactState::ACCEPTED)
     );
 
+    // The sibling is already running when the restore starts, as it is for a person who
+    // restores onto a new device while the old one is online.
+    owner
+        .mailbox_resources
+        .close_from(owner_node.endpoint().id());
+    owner_node.shutdown().await;
+    owner
+        .unlock_app_password(VaultPassword::new(ACCOUNT_PASSWORD), now)
+        .await
+        .unwrap();
+    let mut owner_runtime =
+        crate::AccountNetworkRuntime::start(Arc::clone(&owner), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+
     let restore_dir = tempfile::tempdir().unwrap();
     let restored = Arc::new(HubApp::open(Some(restore_dir.path())).unwrap());
     service.configure(&restored);
@@ -2059,24 +2074,20 @@ async fn start_empty_finds_the_siblings_friend_and_space() {
         .consume_account_restore_local_handoff(handoff)
         .unwrap();
 
-    owner
-        .mailbox_resources
-        .close_from(owner_node.endpoint().id());
-    owner_node.shutdown().await;
-    owner
-        .unlock_app_password(VaultPassword::new(ACCOUNT_PASSWORD), now)
-        .await
-        .unwrap();
-    let owner_runtime =
-        crate::AccountNetworkRuntime::start(Arc::clone(&owner), EndpointMode::LocalOnly)
-            .await
-            .unwrap();
-    let restored_runtime =
+    let mut restored_runtime =
         crate::AccountNetworkRuntime::start(Arc::clone(&restored), EndpointMode::LocalOnly)
             .await
             .unwrap();
     tokio::time::timeout(Duration::from_secs(120), async {
+        let mut tick = 0;
         loop {
+            // The host answers a new sibling route's `NetworkRoutes` invalidation with a
+            // reconcile; drive the same one here.
+            if tick % 10 == 0 {
+                let _ = restored_runtime.reconcile_routes().await;
+                let _ = owner_runtime.reconcile_routes().await;
+            }
+            tick += 1;
             let view = restored.current_account_view(account).unwrap();
             let has_friend = view
                 .snapshot
@@ -2208,6 +2219,63 @@ async fn start_empty_enters_at_once_and_the_old_devices_data_syncs_in_later() {
     })
     .await
     .expect("start empty must enter at once and take the old device's data later");
+}
+
+/// The restore service owns its credentials for its whole run. An early backup install (or a
+/// skipped or declined search) closes the App-held copy before Ready; the service still retries
+/// the mailbox, so the status must keep saying so.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_live_restore_service_keeps_reporting_retrying_after_the_app_closes_its_credentials() {
+    use hub_net::EndpointMode;
+    use std::sync::Arc;
+    use tokio::time::{Duration, timeout};
+    timeout(Duration::from_secs(180), async {
+        let fixture = joined_friend_restore_fixture().await;
+        let handoff = fixture.runtime.shutdown_into_local_handoff().await.unwrap();
+        fixture
+            .restored
+            .consume_account_restore_local_handoff(handoff)
+            .unwrap();
+        let network = crate::AccountNetworkRuntime::start(
+            Arc::clone(&fixture.restored),
+            EndpointMode::LocalOnly,
+        )
+        .await
+        .unwrap();
+        let pending = fixture
+            .restored
+            .store()
+            .pending_restore_material()
+            .unwrap()
+            .unwrap();
+        assert!(
+            fixture
+                .restored
+                .account_restore
+                .credentials(pending.nonce())
+                .is_some()
+        );
+        fixture.restored.account_restore.clear_credentials();
+        assert!(
+            fixture
+                .restored
+                .account_restore
+                .credentials(pending.nonce())
+                .is_none()
+        );
+        let status = fixture.restored.account_restore_status().unwrap().unwrap();
+        assert!(
+            status.retrying,
+            "the live service keeps retrying: {status:?}"
+        );
+        assert_ne!(status.phase, AccountRestorePhase::Ready);
+        network.shutdown().await.unwrap();
+        fixture.holder_router.shutdown().await.unwrap();
+        fixture.holder_node.shutdown().await;
+    })
+    .await
+    .unwrap();
 }
 
 #[cfg(windows)]

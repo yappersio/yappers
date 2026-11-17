@@ -529,7 +529,7 @@ pub(crate) fn init<R: Runtime>() -> TauriPlugin<R> {
             let _ = ACTION.set(Arc::new(move |key, action, reset| {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Some(state) = app.try_state::<crate::state::DesktopState>() {
+                    if let Some(state) = crate::account_host::current(app.app_handle()) {
                         state.android_audio_action(key, action, reset).await;
                     }
                 });

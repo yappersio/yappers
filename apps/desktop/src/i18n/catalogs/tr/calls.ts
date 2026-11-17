@@ -21,6 +21,11 @@ export const callsMessages: MessageCatalog["calls"] = {
 
   incomingLabel: "Gelen arama",
   incomingCaption: "Gelen sesli arama",
+  allowMicrophone: "Mikrofona izin ver",
+  allowCamera: "Kameraya izin ver",
+  microphoneDenied: "Arama için mikrofon izni gerekir",
+  microphoneDeniedInCall: "Mikrofon izni kapalı",
+  cameraDeniedVoiceOnly: "Kamera izni yok. Arama sesli devam eder.",
   accept: "Kabul et",
   decline: "Reddet",
   acceptCall: (name: string) => `${name} kişisinin aramasını kabul et`,

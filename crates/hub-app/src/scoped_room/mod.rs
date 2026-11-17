@@ -1386,6 +1386,14 @@ pub struct ScopedRoomUseCases {
     catch_up: bool,
 }
 
+/// SEC-1: the owed channel rotation a loss batch records in its own write.
+struct OwedRotation {
+    /// The line whose rotation the batch skipped.
+    line: RoomChannelId,
+    /// When the room's watcher should pay it.
+    due_at_ms: u64,
+}
+
 impl ScopedRoomUseCases {
     pub(crate) fn new(app: Arc<HubApp>) -> Self {
         Self {
@@ -3990,6 +3998,7 @@ impl ScopedRoomUseCases {
                     },
                 )
             }),
+            None,
         )?;
 
         Ok(ScopedMessageSent {
@@ -5248,6 +5257,29 @@ impl ScopedRoomUseCases {
         )
     }
 
+    /// [`Self::commit_operations`] that also records `owed_rotation` in the
+    /// same write (SEC-1): a loss batch records the rotation it skipped, so
+    /// it is never split across two commits.
+    fn commit_operations_with_owed_rotation(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
+        invalidation_scopes: Vec<StateInvalidationScope>,
+        owed_rotation: OwedRotation,
+    ) -> Result<(), ScopedRoomError> {
+        self.commit_operations_inner(
+            room_id,
+            operations,
+            Vec::new(),
+            authorities,
+            invalidation_scopes,
+            None,
+            None,
+            Some(owed_rotation),
+        )
+    }
+
     fn commit_operations_with_custody(
         &self,
         room_id: RoomId,
@@ -5265,6 +5297,7 @@ impl ScopedRoomUseCases {
             invalidation_scopes,
             attachment_custody_at_ms,
             None,
+            None,
         )
     }
 
@@ -5281,6 +5314,7 @@ impl ScopedRoomUseCases {
         mut invalidation_scopes: Vec<StateInvalidationScope>,
         attachment_custody_at_ms: Option<u64>,
         completes: Option<(hub_store::PendingSendRequest, hub_store::SendReceipt)>,
+        owed_rotation: Option<OwedRotation>,
     ) -> Result<(), ScopedRoomError> {
         let Some(author_account_id) = operations
             .first()
@@ -5406,6 +5440,15 @@ impl ScopedRoomUseCases {
                     authoring::SCOPED_ROOM_WORK_LIMIT,
                     request,
                     receipt,
+                )?
+        } else if let Some(OwedRotation { line, due_at_ms }) = owed_rotation {
+            self.app
+                .store()
+                .commit_room_scoped_admission_owing_rotation(
+                    &batch,
+                    authoring::SCOPED_ROOM_WORK_LIMIT,
+                    line,
+                    due_at_ms,
                 )?
         } else {
             self.app

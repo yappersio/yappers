@@ -17,19 +17,16 @@
 
 use hub_net::{RelayChoice, RelayRouteStatus};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::AppHandle;
 
+use crate::account_host::Active;
 use crate::commands::{CommandError, emit_revision};
-use crate::state::{
-    DesktopState, RelaySetting, RelaySettingsResponse, RelayStatusDto, RelayTestResponse,
-};
+use crate::state::{RelaySetting, RelaySettingsResponse, RelayStatusDto, RelayTestResponse};
 
 pub(crate) const RELAY_STATUS_EVENT: &str = "relay-status-changed";
 
 #[tauri::command]
-pub async fn relay_settings(
-    state: State<'_, DesktopState>,
-) -> Result<RelaySettingsResponse, CommandError> {
+pub async fn relay_settings(state: Active) -> Result<RelaySettingsResponse, CommandError> {
     state.relay_settings().await.map_err(Into::into)
 }
 
@@ -37,19 +34,16 @@ pub async fn relay_settings(
 pub async fn set_relay_settings(
     settings: RelaySetting,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<RelaySettingsResponse, CommandError> {
     let result = state.set_relay_settings(settings).await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
 
 /// Answers with the test's outcome, a refused URL included; never fails.
 #[tauri::command]
-pub async fn test_relay(
-    url: String,
-    state: State<'_, DesktopState>,
-) -> Result<RelayTestResponse, CommandError> {
+pub async fn test_relay(url: String, state: Active) -> Result<RelayTestResponse, CommandError> {
     Ok(state.test_relay(url).await)
 }
 
@@ -125,9 +119,13 @@ fn relay_notice(
 /// Starts the task that turns relay status changes into the
 /// `relay-status-changed` event (see the module doc); it ends once the
 /// status publisher is gone.
-pub(crate) fn spawn_events(app: AppHandle) {
-    let mut statuses = app.state::<DesktopState>().subscribe_relay_status();
-    crate::crash_capture::spawn_logged(async move {
+pub(crate) fn spawn_events(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let mut statuses = state.subscribe_relay_status();
+    runtime.spawn("relay-events", async move {
         // The status the task starts from brings no notice.
         let (mut pending, _, mut last_resort) = {
             let update = statuses.borrow_and_update();
@@ -147,9 +145,11 @@ pub(crate) fn spawn_events(app: AppHandle) {
                 _ => notice,
             };
             last_resort = update.last_resort;
-            let _ = app.emit(
+            crate::account_events::emit_account(
+                &app,
+                state.event_session_id(),
                 RELAY_STATUS_EVENT,
-                RelayStatusEvent {
+                &RelayStatusEvent {
                     status: RelayStatusDto::from(&update),
                     notice,
                 },
@@ -161,15 +161,20 @@ pub(crate) fn spawn_events(app: AppHandle) {
 /// Starts the task that rebinds the account endpoint once the last resort
 /// comes in (`state/last_resort_rebind.rs`), with a `reconnected` notice and
 /// a revision after each rebind.
-pub(crate) fn spawn_last_resort_rebind(app: AppHandle) {
-    crate::crash_capture::spawn_logged(async move {
-        let state = app.state::<DesktopState>();
+pub(crate) fn spawn_last_resort_rebind(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    runtime.spawn("last-resort-rebind", async move {
         state
             .run_last_resort_rebind(|revision| {
-                emit_revision(&app, revision);
-                let _ = app.emit(
+                emit_revision(&app, &state, revision);
+                crate::account_events::emit_account(
+                    &app,
+                    state.event_session_id(),
                     RELAY_STATUS_EVENT,
-                    RelayStatusEvent {
+                    &RelayStatusEvent {
                         status: RelayStatusDto::from(&state.relay_status_now()),
                         notice: Some(RelayNotice::Reconnected),
                     },

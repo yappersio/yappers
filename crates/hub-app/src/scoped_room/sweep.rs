@@ -71,7 +71,11 @@
 //! A record states the subject's chains as its author had admitted them, and
 //! concurrent records of one loss intersect, so a sweeper that lags behind
 //! the loss's author would cut what the author's own record keeps (design
-//! risk 1). Beside recording only what the author could not reach, a sweep
+//! risk 1). SEC-1: the watcher also pays the local owed rotations a loss
+//! batch recorded when it skipped its in-batch rotation -- when a row falls
+//! due, and in its first pass after a start for the rows already due -- so
+//! the wait before a pass is the smaller of the sweep's own and the room's
+//! earliest owed row. Beside recording only what the author could not reach, a sweep
 //! therefore waits: [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] -- by which time
 //! every session of this device has run a heads round since the trigger and
 //! pulled what its peer held, the originating batch's records, keys and
@@ -202,7 +206,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::HubApp;
+use crate::{HubApp, StateInvalidationScope};
 
 use super::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, ScopedRoomError, ScopedRoomUseCases,
@@ -241,6 +245,13 @@ const MAX_RANK_WAIT: u32 = 40;
 const SWEEP_RANK_CONTEXT: &str = "hub.sweep-rank.v1";
 /// The context of [`rank_wait`]'s spread past [`MAX_RANK_WAIT`].
 const SWEEP_SPREAD_CONTEXT: &str = "hub.sweep-spread.v1";
+/// SEC-1: how far an inbound owed rotation's due time spreads past
+/// [`super::denial::OWED_ROTATION_DELAY_MS`], so the manager devices that
+/// admit one loss do not all rotate in the same second (see
+/// [`owed_rotation_spread_ms`]).
+const OWED_ROTATION_SPREAD_MS: u64 = 30_000;
+/// The context of [`owed_rotation_spread_ms`]'s hash.
+const OWED_ROTATION_SPREAD_CONTEXT: &str = "hub.owed-rotation-spread.v1";
 
 /// The ranked steps of one channel (see the module doc's "Who acts").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -734,6 +745,45 @@ fn sweep_jitter() -> Duration {
     SWEEP_JITTER_MIN + Duration::from_millis(random_below(SWEEP_JITTER_SPAN_MS))
 }
 
+/// SEC-1: when this watcher next pays `room_id`'s owed rotations, and the
+/// due time it passes then: the room's earliest row, or `None` when it owes
+/// none. A row still due after a pass waits for the watcher's ordinary sweep
+/// interval rather than retrying in a loop of its own (`after_pay`), and
+/// `current`, a wake already set, is never pulled earlier for a row that is
+/// already due.
+fn next_owed_wake(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    after_pay: bool,
+    current: Option<Instant>,
+) -> (Option<Instant>, u64) {
+    let due_at_ms = match app.store().room_scoped_owed_rotation_earliest(room_id) {
+        Ok(Some(due_at_ms)) => due_at_ms,
+        Ok(None) => return (None, 0),
+        Err(error) => {
+            tracing::warn!(room = ?room_id, ?error, "scoped sweep: reading owed rotations failed");
+            return (None, 0);
+        }
+    };
+    let Some(now_ms) = current_time_ms() else {
+        return (None, due_at_ms);
+    };
+    let mut wait_ms = due_at_ms.saturating_sub(now_ms);
+    if after_pay && wait_ms == 0 {
+        wait_ms = u64::try_from((SCOPED_SYNC_ANTI_ENTROPY_INTERVAL + sweep_jitter()).as_millis())
+            .unwrap_or(u64::MAX);
+    }
+    let candidate = Instant::now() + Duration::from_millis(wait_ms);
+    let at = if after_pay {
+        Some(candidate)
+    } else if wait_ms == 0 {
+        current.or(Some(candidate))
+    } else {
+        Some(current.map_or(candidate, |current| current.min(candidate)))
+    };
+    (at, due_at_ms)
+}
+
 /// A uniformly random number below `bound`, from OS entropy; zero should
 /// that fail.
 fn random_below(bound: u64) -> u64 {
@@ -847,6 +897,17 @@ async fn watch_room(
     // expired invites, once a first catch-up had time to land.
     let mut invites_at =
         own.map(|_| Instant::now() + SCOPED_SYNC_ANTI_ENTROPY_INTERVAL + sweep_jitter());
+    // SEC-1: the room's owed rotations. The first pass runs at once, before
+    // any of the ordinary sweep's wait, and pays the rows a restart left due
+    // -- or clears them on a device that no longer holds `manage_channels`.
+    let mut owed_at = Some(Instant::now());
+    let mut owed_due_ms = current_time_ms().unwrap_or(0);
+    // SEC-1: the first pass also records this non-manager device's first sight
+    // of every exposed channel, so the notice survives a restart; later loss
+    // sweeps record the channels they visit. `notice_at` is when the earliest
+    // such sight turns the notice on, and its invalidation is published once.
+    let mut first_sweep = true;
+    let mut notice_at: Option<Instant> = None;
     loop {
         let wake = due.as_ref().map(|due| due.at);
         let own_seals_wake = own_seals.as_ref().map(|own_seals| own_seals.at);
@@ -855,6 +916,43 @@ async fn watch_room(
         tokio::select! {
             biased;
             _ = cancel.cancelled() => return,
+            () = tokio::time::sleep_until(owed_at.unwrap_or_else(Instant::now)),
+                if owed_at.is_some() =>
+            {
+                let paid = tokio::task::spawn_blocking({
+                    let app = Arc::clone(&app);
+                    let device = Arc::clone(&device);
+                    move || app.scoped_rooms().pay_owed_rotations(&device, room_id, owed_due_ms)
+                })
+                .await;
+                match paid {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!(room = ?room_id, ?error, "scoped sweep: paying owed rotations failed");
+                    }
+                    Err(error) => {
+                        tracing::warn!(?error, "scoped sweep: an owed rotation task failed");
+                    }
+                }
+                (owed_at, owed_due_ms) = next_owed_wake(&app, room_id, true, owed_at);
+            }
+            () = tokio::time::sleep_until(notice_at.unwrap_or_else(Instant::now)),
+                if notice_at.is_some() =>
+            {
+                notice_at = None;
+                publish_space_invalidation(&app, room_id, own);
+                if let Some(now_ms) = current_time_ms() {
+                    let after_ms =
+                        now_ms.saturating_sub(epoch_rotation::REMOVED_MEMBER_NOTICE_AFTER_MS);
+                    notice_at = app
+                        .scoped_room_runtime
+                        .next_exposure_first_seen(room_id, after_ms)
+                        .map(|first_seen_ms| {
+                            let wait_ms = epoch_rotation::notice_wait_ms(first_seen_ms, now_ms);
+                            Instant::now() + Duration::from_millis(wait_ms)
+                        });
+                }
+            }
             _ = source_wake.notified() => source_retry = true,
             () = tokio::time::sleep_until(source_due.unwrap_or_else(Instant::now)),
                 if source_due.is_some() =>
@@ -884,6 +982,24 @@ async fn watch_room(
             // sweep back.
             () = tokio::time::sleep_until(wake.unwrap_or_else(Instant::now)), if wake.is_some() => {
                 if let Some(sweep) = due.take() {
+                    // SEC-1: a first pass, or a sweep a loss asked for, records
+                    // the exposure this device's notice is timed from.
+                    let scan_exposures = std::mem::take(&mut first_sweep)
+                        || sweep
+                            .target
+                            .losses
+                            .as_ref()
+                            .is_none_or(|losses| !losses.is_empty());
+                    if scan_exposures
+                        && let Some(first_seen_ms) =
+                            note_exposures(&app, room_id, &sweep.target).await
+                    {
+                        let wait_ms = current_time_ms().map_or(0, |now_ms| {
+                            epoch_rotation::notice_wait_ms(first_seen_ms, now_ms)
+                        });
+                        let at = Instant::now() + Duration::from_millis(wait_ms);
+                        notice_at = Some(notice_at.map_or(at, |earlier| earlier.min(at)));
+                    }
                     ranked = off_runtime(&app, &device, ranked, move |app, device, ranked| {
                         run_sweep(app, device, room_id, sweep, ranked);
                     })
@@ -931,12 +1047,14 @@ async fn watch_room(
             }
             changed = authority_changes.recv(), if !authority_changes_closed => {
                 source_retry = true;
+                let mut owes = false;
                 match changed {
                     Ok(account_id) if Some(account_id) == own => {
                         fix_device_pasts(&app, &device, room_id);
                         let accounts = Some(BTreeSet::from([account_id]));
                         let target = SweepTarget::devices_of(accounts, true);
                         due = Some(join_due(due.take(), target, 0, account_id.into_bytes()));
+                        owes = owe_room_rotation(&app, &device, room_id);
                     }
                     // Plan slice S37e: only the room's members' devices are
                     // this watcher's to check: a rotation away from a revoked
@@ -946,21 +1064,39 @@ async fn watch_room(
                             let accounts = Some(BTreeSet::from([account_id]));
                             let trigger = account_id.into_bytes();
                             (due, deferred) = schedule_devices(due, deferred, accounts, trigger);
+                            // SEC-1: a device removal is a reader loss too; it
+                            // gets the room's durable owed rotation here, on
+                            // every manager device that learns of it.
+                            owes = owe_room_rotation(&app, &device, room_id);
                         }
                     }
                     // What fell out of the broadcast is unknown, so every
                     // member's devices are checked.
                     Err(RecvError::Lagged(_)) => {
                         (due, deferred) = schedule_devices(due, deferred, None, [0; 32]);
+                        owes = owe_room_rotation(&app, &device, room_id);
                     }
                     // The registry keeps the sender for the app's life; a
                     // closed one only disables this arm, which would
                     // otherwise be ready on every pass.
                     Err(RecvError::Closed) => authority_changes_closed = true,
                 }
+                if owes {
+                    (owed_at, owed_due_ms) =
+                        next_owed_wake(&app, room_id, false, owed_at);
+                }
             }
             received = admissions.recv() => {
                 source_retry = true;
+                let authored = matches!(
+                    &received,
+                    Ok(admission)
+                        if admission.operations.iter().any(|live| {
+                            live.path == ScopedAdmissionPath::Broadcast
+                        })
+                );
+                let lagged = matches!(received, Err(RecvError::Lagged(_)));
+                let mut owes = false;
                 if let Ok(admission) = &received {
                     attest_checkpoints(&app, &device, room_id, admission);
                     let sealed = own.map_or_else(BTreeSet::new, |own| {
@@ -973,7 +1109,30 @@ async fn watch_room(
                         });
                         pending.channels.extend(sealed);
                     }
+                    // SEC-1: a new epoch covers an exposure this device was
+                    // told about; the line goes as soon as the rotation is
+                    // admitted.
+                    if forget_admitted_exposures(&app, room_id, admission) {
+                        publish_space_invalidation(&app, room_id, own);
+                    }
+                    // SEC-1: every loss that removes a reader gets a durable
+                    // owed rotation on every manager device that admits it, not
+                    // only on its author's.
+                    let inbound_loss = admission
+                        .operations
+                        .iter()
+                        .any(|live| live.path != ScopedAdmissionPath::Broadcast)
+                        && sweep_trigger(admission).is_some_and(|(target, _, _)| {
+                            target
+                                .losses
+                                .as_ref()
+                                .is_some_and(|losses| !losses.is_empty())
+                        });
+                    owes = inbound_loss && owe_room_rotation(&app, &device, room_id);
                 }
+                // SEC-1: a loss hidden in the lag gets this manager device's
+                // durable row too, as the authority-change arm already does.
+                owes |= lagged && owe_room_rotation(&app, &device, room_id);
                 if checkpoint_at.is_none() && !matches!(received, Err(RecvError::Closed)) {
                     checkpoint_at =
                         checkpoint_wait(&app, room_id).map(|wait| Instant::now() + wait);
@@ -998,6 +1157,14 @@ async fn watch_room(
                 };
                 if let Some((target, floor_ms, trigger)) = asked {
                     due = Some(join_due(due.take(), target, floor_ms, trigger));
+                }
+                // SEC-1: this device's own batch may have recorded a rotation
+                // it skipped; a manager device that admitted another's loss has
+                // just done so here. A chat message does neither and must not
+                // re-read the table. A lagged broadcast may have hidden one.
+                if authored || lagged || owes {
+                    (owed_at, owed_due_ms) =
+                        next_owed_wake(&app, room_id, false, owed_at);
                 }
             }
         }
@@ -1220,6 +1387,141 @@ fn room_member(app: &Arc<HubApp>, room_id: RoomId, account_id: AccountId) -> boo
         Ok(state) => state.is_member(account_id),
         Err(_) => true,
     }
+}
+
+/// SEC-1: records, on a `manage_channels` device, that `room_id` owes a
+/// rotation at the next due time, coalesced into the room's one Space-line
+/// row. A device that does not manage channels writes nothing. An inbound
+/// row waits [`super::denial::OWED_ROTATION_DELAY_MS`] plus
+/// [`owed_rotation_spread_ms`], so the managers that admit one loss do not
+/// all rotate together; a row already present is left as it is, so a raid
+/// costs one write. Returns whether the room has a row, so the watcher can
+/// arm for it.
+pub(super) fn owe_room_rotation(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+) -> bool {
+    let Some(now_ms) = current_time_ms() else {
+        return false;
+    };
+    let Ok(local_account_id) = app.scoped_rooms().local_account_id() else {
+        return false;
+    };
+    let Ok(state) = governance::state(app, room_id) else {
+        return false;
+    };
+    if state.is_archived()
+        || !state
+            .permission_of(local_account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+    {
+        return false;
+    }
+    let line = state.space_line();
+    let due_at_ms = now_ms
+        .saturating_add(super::denial::OWED_ROTATION_DELAY_MS)
+        .saturating_add(owed_rotation_spread_ms(device.device_id(), room_id));
+    // Read first: with the stable spread a present row is never later than
+    // the one this batch would write, so only an absent row needs a write.
+    let recorded: Result<bool, hub_store::StoreError> = crate::run_store_work(|| {
+        if app
+            .store()
+            .room_scoped_owed_rotation(room_id, line)?
+            .is_some()
+        {
+            return Ok(true);
+        }
+        app.store()
+            .record_room_scoped_owed_rotation(room_id, line, due_at_ms)?;
+        Ok(true)
+    });
+    match recorded {
+        Ok(has_row) => has_row,
+        Err(error) => {
+            tracing::warn!(room = ?room_id, ?error, "scoped sweep: recording an owed rotation failed");
+            false
+        }
+    }
+}
+
+/// SEC-1: the stable wait an inbound owed rotation adds past
+/// [`super::denial::OWED_ROTATION_DELAY_MS`], derived from `device_id` and
+/// `room_id` alone: a restart keeps the same due time, and two manager
+/// devices of one room usually differ.
+pub(super) fn owed_rotation_spread_ms(device_id: DeviceId, room_id: RoomId) -> u64 {
+    let mut hasher = blake3::Hasher::new_derive_key(OWED_ROTATION_SPREAD_CONTEXT);
+    hasher.update(device_id.as_bytes());
+    hasher.update(room_id.as_bytes());
+    let mut first = [0; 8];
+    first.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
+    u64::from_be_bytes(first) % OWED_ROTATION_SPREAD_MS
+}
+
+/// SEC-1: wakes the Space's reads after a notice appears or goes: the channel
+/// read now shows a different line. Nothing else about the Space changed, and
+/// a rotation publishes no invalidation of its own (slice S18).
+fn publish_space_invalidation(app: &Arc<HubApp>, room_id: RoomId, own: Option<AccountId>) {
+    let Some(account_id) = own else {
+        return;
+    };
+    if let Err(error) =
+        app.publish_state_invalidation(account_id, [StateInvalidationScope::Space { room_id }])
+    {
+        tracing::warn!(room = ?room_id, ?error, "scoped notice: publishing its invalidation failed");
+    }
+}
+
+/// SEC-1: forgets the notice's first sight of every channel `admission`
+/// carries a channel key epoch for, and returns whether any entry went. A
+/// rotation of a channel this device is told about ends its exposure here.
+fn forget_admitted_exposures(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    admission: &ScopedLiveAdmission,
+) -> bool {
+    let mut forgotten = false;
+    for live in &admission.operations {
+        let Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(action)) =
+            decode_room_scoped_control_action(&live.operation)
+        else {
+            continue;
+        };
+        let went = app
+            .scoped_room_runtime
+            .forget_exposure(room_id, action.epoch.channel_id);
+        forgotten |= went;
+    }
+    forgotten
+}
+
+/// SEC-1: records, off the async runtime, this non-manager device's first
+/// sight of every exposed channel `target` visits and forgets the ones no
+/// longer exposed. Returns the earliest first-seen time a notice falls due
+/// from. A manager's device keeps no notice and scans nothing; a read that
+/// fails is logged and waits for the next scan.
+async fn note_exposures(app: &Arc<HubApp>, room_id: RoomId, target: &SweepTarget) -> Option<u64> {
+    let app = Arc::clone(app);
+    let target = target.clone();
+    tokio::task::spawn_blocking(move || {
+        let now_ms = current_time_ms()?;
+        let local_account_id = app.scoped_rooms().local_account_id().ok()?;
+        let state = governance::state(&app, room_id).ok()?;
+        if state
+            .permission_of(local_account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+        {
+            return None;
+        }
+        let channels = match &target.channels {
+            SweptChannels::Every => projection::known_channel_ids(&app, room_id).ok()?,
+            SweptChannels::Only(channels) => channels.iter().copied().collect(),
+        };
+        epoch_rotation::note_exposures(&app, &state, channels, now_ms)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Runs one due sweep of `room_id` as `device`, at the wall clock floored at

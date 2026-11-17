@@ -2216,15 +2216,17 @@ async fn cancelling_joiner_pairing_clears_waiting_code_and_returns_to_idle() {
     let task_registration = started.task_registration;
     let task_state = Arc::clone(&state);
     let progress_state = Arc::clone(&state);
-    let task = tokio::spawn(async move {
+    let (done, completed) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
         let result = attempt
             .complete(cancel, move |progress| {
                 progress_state.update_joiner_pairing_progress(attempt_id, progress);
             })
             .await;
         task_state.finish_joiner_pairing(attempt_id, result).await;
+        let _ = done.send(());
     });
-    task_registration.send(task).unwrap();
+    task_registration.send(completed).unwrap();
 
     let JoinerPairingAction::Snapshot {
         snapshot: cancelling,
@@ -2265,9 +2267,11 @@ async fn shutdown_waits_for_pending_joiner_task_registration() {
     let cancel = started.cancel;
     let task_registration = started.task_registration;
     let task_state = Arc::clone(&state);
-    let task = tokio::spawn(async move {
+    let (done, completed) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
         let result = attempt.complete(cancel, |_| {}).await;
         task_state.finish_joiner_pairing(attempt_id, result).await;
+        let _ = done.send(());
     });
     let shutdown = state.shutdown_network();
     tokio::pin!(shutdown);
@@ -2275,7 +2279,7 @@ async fn shutdown_waits_for_pending_joiner_task_registration() {
         result = &mut shutdown => panic!("shutdown skipped pending task registration: {result:?}"),
         () = tokio::task::yield_now() => {}
     }
-    task_registration.send(task).unwrap();
+    task_registration.send(completed).unwrap();
     assert!(shutdown.await.is_clean());
     assert!(matches!(
         state.snapshot().unwrap().account,
@@ -2763,7 +2767,8 @@ async fn created_account_can_approve_real_local_pairing() {
         let attempt_id = started.attempt_id;
         let task_joiner = Arc::clone(&joiner);
         let progress_joiner = Arc::clone(&joiner);
-        let task = tokio::spawn(async move {
+        let (done, completed) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
             let result = started
                 .attempt
                 .complete(started.cancel, move |progress| {
@@ -2782,8 +2787,9 @@ async fn created_account_can_approve_real_local_pairing() {
                 })
                 .await;
             task_joiner.finish_joiner_pairing(attempt_id, result).await;
+            let _ = done.send(());
         });
-        started.task_registration.send(task).unwrap();
+        started.task_registration.send(completed).unwrap();
 
         let approved = approve_pairing_on_both(&owner, &joiner, pairing_code)
             .await
@@ -3611,12 +3617,15 @@ fn paired_lifecycle_claim_registered_pairing_task(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take()
         .expect("pairing task registration should remain pending until claimed");
-    let task = match slot {
+    let done = match slot {
         super::joiner_pairing::JoinerPairingTaskSlot::Pending(mut receiver) => receiver
             .try_recv()
             .expect("sent pairing task should be immediately claimable"),
-        super::joiner_pairing::JoinerPairingTaskSlot::Running(task) => task,
+        super::joiner_pairing::JoinerPairingTaskSlot::Running(done) => done,
     };
+    let task = tokio::spawn(async move {
+        let _ = done.await;
+    });
     paired_lifecycle_transfer_registered_task(lifecycle, owner, task)
 }
 
@@ -3689,6 +3698,7 @@ async fn paired_lifecycle_pairing_phase(
     let task_joiner = Arc::clone(&joiner);
     let progress_joiner = Arc::clone(&joiner);
     let task_evidence = Arc::clone(&evidence);
+    let (done, completed) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         let result = attempt
             .complete(cancel, move |progress| {
@@ -3710,12 +3720,14 @@ async fn paired_lifecycle_pairing_phase(
             Err(super::joiner_pairing::JoinerPairingAttemptError::Discarded) => "discarded",
         });
         task_joiner.finish_joiner_pairing(attempt_id, result).await;
+        let _ = done.send(());
     });
-    let registration = match task_registration.send(task) {
+    let registration = match task_registration.send(completed) {
         Ok(()) => {
+            drop(task);
             paired_lifecycle_claim_registered_pairing_task(&joiner, lifecycle.as_ref(), &registered)
         }
-        Err(task) => {
+        Err(_completed) => {
             let registration =
                 paired_lifecycle_transfer_registered_task(lifecycle.as_ref(), &registered, task);
             evidence

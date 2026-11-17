@@ -33,7 +33,7 @@ pub(crate) async fn action(
 }
 
 fn changed(app: &AppHandle) {
-    let Some(state) = app.try_state::<DesktopState>() else {
+    let Some(state) = crate::account_host::current(app.app_handle()) else {
         return;
     };
     let view = *state.subscribe_dm_call().borrow();
@@ -53,7 +53,9 @@ fn changed(app: &AppHandle) {
 }
 
 pub(crate) fn start(app: &AppHandle) {
-    let state = app.state::<DesktopState>();
+    let Some(state) = crate::account_host::current(app.app_handle()) else {
+        return;
+    };
     let mut calls = state.subscribe_dm_call();
     let lock_app = app.clone();
     app.listen(

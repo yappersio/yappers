@@ -16,8 +16,9 @@
 //! changed or removed (which makes the triggers available, or turns them
 //! off), and a successful password or biometric unlock.
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager};
 
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::{DeadhandProofInput, DeadhandStatusResponse, DeadhandTick, DesktopState};
 
@@ -25,9 +26,7 @@ pub(crate) const DEADHAND_CHANGED_EVENT: &str = "deadhand-changed";
 const MAIN_WINDOW_LABEL: &str = "main";
 
 #[tauri::command]
-pub async fn deadhand_status(
-    state: State<'_, DesktopState>,
-) -> Result<DeadhandStatusResponse, CommandError> {
+pub async fn deadhand_status(state: Active) -> Result<DeadhandStatusResponse, CommandError> {
     // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
     // worker's other tasks on.
     hub_app::run_store_work(|| state.deadhand_status()).map_err(Into::into)
@@ -39,10 +38,10 @@ pub async fn deadhand_set_panic(
     shortcut: Option<String>,
     proof: Option<DeadhandProofInput>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DeadhandStatusResponse, CommandError> {
     let status = state.deadhand_set_panic(password, shortcut, proof).await?;
-    emit(&app, &status);
+    emit(&app, &state, &status);
     Ok(status)
 }
 
@@ -52,12 +51,12 @@ pub async fn deadhand_set_duress(
     duress_password: Option<String>,
     proof: Option<DeadhandProofInput>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DeadhandStatusResponse, CommandError> {
     let status = state
         .deadhand_set_duress(password, duress_password, proof)
         .await?;
-    emit(&app, &status);
+    emit(&app, &state, &status);
     Ok(status)
 }
 
@@ -67,10 +66,10 @@ pub async fn deadhand_set_inactivity(
     days: Option<u16>,
     proof: Option<DeadhandProofInput>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<DeadhandStatusResponse, CommandError> {
     let status = state.deadhand_set_inactivity(password, days, proof).await?;
-    emit(&app, &status);
+    emit(&app, &state, &status);
     Ok(status)
 }
 
@@ -80,7 +79,7 @@ pub async fn deadhand_set_inactivity(
 pub async fn deadhand_panic(
     password: String,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<(), CommandError> {
     state.deadhand_confirm_panic(password).await?;
     wipe_and_restart(&app, &state).await
@@ -157,18 +156,21 @@ fn restore_wipe_window(was_visible: bool, wiping: bool, show: impl FnOnce()) {
 /// Sends the current status as `deadhand-changed`, for a change made outside
 /// these commands (the app password set, changed or removed).
 pub(crate) fn emit_deadhand_status(app: &AppHandle) {
-    if let Some(state) = app.try_state::<DesktopState>()
+    if let Some(state) = crate::account_host::current(app.app_handle())
         && let Ok(status) = state.deadhand_status()
     {
-        emit(app, &status);
+        emit(app, &state, &status);
     }
 }
 
 /// After the desktop state is managed: clears the webview's own storage (and on mobile the
 /// file caches outside the data folder) once more when this start finished a wipe (a clear the
 /// wiped process asked for may not have landed), and starts the running inactivity timer.
-pub(crate) fn install(app: &AppHandle) {
-    let state = app.state::<DesktopState>();
+pub(crate) fn install(
+    app: &AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
     if state.deadhand_wiped_at_start()
         && let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL)
     {
@@ -179,11 +181,10 @@ pub(crate) fn install(app: &AppHandle) {
         crate::received_file_safety::wipe_mobile_caches(app);
     }
     let app = app.clone();
-    crate::crash_capture::spawn_logged(async move {
+    runtime.spawn("deadhand-timer", async move {
         // Code review P5 #7: it sleeps until its next deadline, or until its settings, the
         // password or the lock change; with the timer off it only waits for a change.
         loop {
-            let state = app.state::<DesktopState>();
             if inactivity_timer_step(
                 &state,
                 state.deadhand_tick_now(),
@@ -232,8 +233,13 @@ pub(crate) async fn inactivity_timer_step(
     false
 }
 
-fn emit(app: &AppHandle, status: &DeadhandStatusResponse) {
-    let _ = app.emit(DEADHAND_CHANGED_EVENT, status);
+fn emit(app: &AppHandle, state: &crate::state::DesktopState, status: &DeadhandStatusResponse) {
+    crate::account_events::emit_account(
+        app,
+        state.event_session_id(),
+        DEADHAND_CHANGED_EVENT,
+        status,
+    );
 }
 
 #[cfg(test)]

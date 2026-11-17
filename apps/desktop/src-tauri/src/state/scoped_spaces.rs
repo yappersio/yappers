@@ -534,6 +534,9 @@ struct ScopedChannelSummaryDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_channel_id: Option<String>,
     pinned_count: u32,
+    /// SEC-1: a non-manager's channel read says a removed member may still
+    /// read new messages here. Sends are not held.
+    removed_member_may_read: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -811,6 +814,7 @@ fn scoped_channel_summary_dto(summary: ScopedChannelSummary) -> ScopedChannelSum
             .chat_channel_id
             .map(|channel_id| encode_id(channel_id.as_bytes())),
         pinned_count: summary.pinned_count,
+        removed_member_may_read: summary.removed_member_may_read,
     }
 }
 

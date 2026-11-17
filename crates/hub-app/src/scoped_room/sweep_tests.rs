@@ -32,14 +32,17 @@ use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_room::GovernanceState;
 use hub_store::LocalIdentity;
 
-use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+use tokio_util::sync::CancellationToken;
+
+use crate::{HubApp, InitialVaultProtector, StateInvalidationScope};
 
 use super::{
     ScopedMessageContent, ScopedMessagePageRequest, authoring, epoch_rotation, governance, index,
     registry::{ScopedAdmissionPath, ScopedLiveAdmission, ScopedLiveOperation},
+    session_runtime::current_time_ms,
     sweep::{
-        DeferredSteps, RankedSteps, RankedSweep, SweepPass, SweepTarget, SweptChannels, rank_wait,
-        run_ranked, sweep_rank, sweep_trigger,
+        DeferredSteps, RankedSteps, RankedSweep, ScopedSweeps, SweepPass, SweepTarget,
+        SweptChannels, rank_wait, run_ranked, sweep_rank, sweep_trigger,
     },
 };
 
@@ -51,7 +54,7 @@ struct TestAccount {
     _dir: tempfile::TempDir,
     app: Arc<HubApp>,
     identity: LocalIdentity,
-    unlocked: UnlockedLocalDevice,
+    device: Arc<DeviceKeyBundle>,
 }
 
 impl TestAccount {
@@ -70,12 +73,16 @@ impl TestAccount {
             _dir: dir,
             app,
             identity,
-            unlocked,
+            device: unlocked.into_shared_signing_device(),
         }
     }
 
     fn device(&self) -> &DeviceKeyBundle {
-        self.unlocked.signing_device()
+        &self.device
+    }
+
+    fn shared_device(&self) -> Arc<DeviceKeyBundle> {
+        Arc::clone(&self.device)
     }
 
     fn account_id(&self) -> AccountId {
@@ -541,6 +548,1541 @@ fn an_in_window_kick_rotates_when_the_kickers_sweep_is_due() {
         before,
         "the due sweep rotates the lazy loss"
     );
+}
+
+/// Creates a Space whose public channel is exposed by two kicks: the first
+/// rotates in its batch, the second inside the window leaves an owed rotation
+/// due a minute after `now_ms`.
+fn space_with_an_owed_rotation(
+    owner: &TestAccount,
+    bob: &TestAccount,
+    carol: &TestAccount,
+    now_ms: u64,
+) -> (RoomId, RoomChannelId) {
+    let room_id = space_with_members(owner, &[bob, carol], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    let before = current_epoch(owner, room_id, channel);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick records an owed rotation");
+    assert_eq!(
+        current_epoch(owner, room_id, channel),
+        before,
+        "the second kick waits"
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        Some(now_ms + 60_000)
+    );
+    (room_id, channel)
+}
+
+async fn wait_for_owed_payment(mut condition: impl FnMut() -> bool) {
+    for _ in 0..20_000 {
+        if condition() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the watcher never paid the owed rotation");
+}
+
+/// Advances the paused clock a second at a time until the watcher's pass has
+/// done what `condition` reads: its own task's start is not observable, so a
+/// fixed advance could run before its first pass.
+async fn advance_until_watcher(mut condition: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if condition() {
+            return;
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+    }
+    panic!("the watcher never paid the owed rotation");
+}
+
+/// SEC-1: the watcher pays a row due a minute after the loss, with no send
+/// and no second trigger.
+#[tokio::test(start_paused = true)]
+async fn the_watcher_pays_a_row_due_in_sixty_seconds() {
+    let owner = TestAccount::create("sec1-pay-owner");
+    let bob = TestAccount::create("sec1-pay-bob");
+    let carol = TestAccount::create("sec1-pay-carol");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let (room_id, channel) = space_with_an_owed_rotation(&owner, &bob, &carol, now_ms);
+    let before = current_epoch(&owner, room_id, channel);
+
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&owner.app, &owner.shared_device(), [room_id]);
+    advance_until_watcher(|| {
+        current_epoch(&owner, room_id, channel) != before
+            && owner
+                .app
+                .store()
+                .room_scoped_owed_rotation_earliest(room_id)
+                .expect("read the owed rotation")
+                .is_none()
+    })
+    .await;
+
+    cancel.cancel();
+    sweeps.shutdown().await;
+}
+
+/// SEC-1: a watcher starts before the loss, so the row exists only in the
+/// watcher's own running life: the authored loss batch re-arms it, and the
+/// next due row is paid. Without the re-arm the watcher sleeps for ever.
+#[tokio::test(start_paused = true)]
+async fn a_watcher_started_before_the_loss_pays_the_row_it_records() {
+    let owner = TestAccount::create("sec1-live-owner");
+    let bob = TestAccount::create("sec1-live-bob");
+    let carol = TestAccount::create("sec1-live-carol");
+    let dave = TestAccount::create("sec1-live-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick records a row");
+    let before = current_epoch(&owner, room_id, channel);
+
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&owner.app, &owner.shared_device(), [room_id]);
+    advance_until_watcher(|| {
+        current_epoch(&owner, room_id, channel) != before
+            && owner
+                .app
+                .store()
+                .room_scoped_owed_rotation_earliest(room_id)
+                .expect("read the owed rotation")
+                .is_none()
+    })
+    .await;
+    let paid = current_epoch(&owner, room_id, channel);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, dave.account_id(), now_ms + 10)
+        .expect("a later loss inside the window records a new row");
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        Some(now_ms + 60_010)
+    );
+    advance_until_watcher(|| {
+        current_epoch(&owner, room_id, channel) != paid
+            && owner
+                .app
+                .store()
+                .room_scoped_owed_rotation_earliest(room_id)
+                .expect("read the owed rotation")
+                .is_none()
+    })
+    .await;
+
+    cancel.cancel();
+    sweeps.shutdown().await;
+}
+
+/// SEC-1: the pay itself rotates the exposed line and clears its row in the
+/// same write.
+#[test]
+fn paying_an_owed_rotation_rotates_and_clears_it() {
+    let owner = TestAccount::create("sec1-direct-owner");
+    let bob = TestAccount::create("sec1-direct-bob");
+    let carol = TestAccount::create("sec1-direct-carol");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let (room_id, channel) = space_with_an_owed_rotation(&owner, &bob, &carol, now_ms);
+    let before = current_epoch(&owner, room_id, channel);
+    let state = space_state(&owner, room_id);
+    let line = state.space_line();
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotations_due(room_id, now_ms + 60_000)
+            .expect("read due rows")
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect::<Vec<_>>(),
+        vec![line]
+    );
+    assert_eq!(
+        epoch_rotation::epoch_refresh_with_bundles(&owner.app, &state, line)
+            .expect("read the refresh"),
+        epoch_rotation::EpochRefresh::Rotate
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(owner.device(), room_id, now_ms + 60_000)
+        .expect("pay the owed rotation");
+
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        None,
+        "the pay leaves the row when it does not rotate"
+    );
+    assert_ne!(current_epoch(&owner, room_id, channel), before);
+}
+
+/// SEC-1: the row survives a restart, and the new watcher's first pass after
+/// its due time pays it.
+#[tokio::test(start_paused = true)]
+async fn a_restart_pays_the_owed_rotation_left_by_the_old_watcher() {
+    let owner = TestAccount::create("sec1-restart-owner");
+    let bob = TestAccount::create("sec1-restart-bob");
+    let carol = TestAccount::create("sec1-restart-carol");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let (room_id, channel) = space_with_an_owed_rotation(&owner, &bob, &carol, now_ms);
+    let before = current_epoch(&owner, room_id, channel);
+
+    let first_cancel = CancellationToken::new();
+    let mut first = ScopedSweeps::new(first_cancel.clone());
+    first.watch(&owner.app, &owner.shared_device(), [room_id]);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    first_cancel.cancel();
+    first.shutdown().await;
+
+    let second_cancel = CancellationToken::new();
+    let mut second = ScopedSweeps::new(second_cancel.clone());
+    second.watch(&owner.app, &owner.shared_device(), [room_id]);
+    advance_until_watcher(|| {
+        current_epoch(&owner, room_id, channel) != before
+            && owner
+                .app
+                .store()
+                .room_scoped_owed_rotation_earliest(room_id)
+                .expect("read the owed rotation")
+                .is_none()
+    })
+    .await;
+
+    second_cancel.cancel();
+    second.shutdown().await;
+}
+
+/// SEC-1: a line another manager already rotated is no longer exposed, so the
+/// watcher only clears the row and authors no second rotation.
+#[tokio::test(start_paused = true)]
+async fn an_already_rotated_line_clears_its_row_without_a_second_rotation() {
+    let owner = TestAccount::create("sec1-already-owner");
+    let bob = TestAccount::create("sec1-already-bob");
+    let carol = TestAccount::create("sec1-already-carol");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let (room_id, channel) = space_with_an_owed_rotation(&owner, &bob, &carol, now_ms);
+
+    let state = space_state(&owner, room_id);
+    owner
+        .app
+        .scoped_rooms()
+        .rotate_channel_epoch(owner.device(), &state, channel, now_ms)
+        .expect("another rotation lands first");
+    let rotated = current_epoch(&owner, room_id, channel);
+
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&owner.app, &owner.shared_device(), [room_id]);
+    advance_until_watcher(|| {
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation")
+            .is_none()
+    })
+    .await;
+    assert_eq!(
+        current_epoch(&owner, room_id, channel),
+        rotated,
+        "the watcher authors no second rotation"
+    );
+
+    cancel.cancel();
+    sweeps.shutdown().await;
+}
+
+/// SEC-1: a non-manager is told only after the channel has been exposed for
+/// more than ten minutes; a manager is never told, and an unexposed channel is
+/// not either.
+#[test]
+fn the_removed_member_notice_needs_a_non_manager_exposure_older_than_ten_minutes() {
+    let owner = TestAccount::create("sec1-notice-owner");
+    let bob = TestAccount::create("sec1-notice-bob");
+    let carol = TestAccount::create("sec1-notice-carol");
+    let dave = TestAccount::create("sec1-notice-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick leaves the channel exposed");
+    import_space(&owner, &dave, room_id);
+    import_channel(&owner, &dave, room_id, channel);
+    import_lane(&owner, &dave, room_id, channel);
+    let state = space_state(&dave, room_id);
+    assert_eq!(
+        epoch_rotation::note_exposures(&dave.app, &state, [channel], now_ms),
+        Some(now_ms)
+    );
+    assert_eq!(
+        epoch_rotation::epoch_refresh_with_bundles(&dave.app, &state, channel)
+            .expect("read the exposure"),
+        epoch_rotation::EpochRefresh::Rotate
+    );
+
+    assert!(
+        !epoch_rotation::removed_member_may_read_at(&dave.app, &state, channel, now_ms),
+        "the line stays quiet at first sight"
+    );
+    assert!(
+        !epoch_rotation::removed_member_may_read_at(
+            &dave.app,
+            &state,
+            channel,
+            now_ms + 10 * 60 * 1_000,
+        ),
+        "ten minutes exactly is not more than ten minutes"
+    );
+    assert!(epoch_rotation::removed_member_may_read_at(
+        &dave.app,
+        &state,
+        channel,
+        now_ms + 10 * 60 * 1_000 + 1,
+    ));
+    assert!(
+        !epoch_rotation::removed_member_may_read_at(
+            &owner.app,
+            &space_state(&owner, room_id),
+            channel,
+            now_ms + 10 * 60 * 1_000 + 1,
+        ),
+        "a manager is never told"
+    );
+
+    let quiet = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "quiet", now_ms + 1)
+        .expect("create an unexposed channel");
+    import_channel(&owner, &dave, room_id, quiet);
+    assert!(
+        !epoch_rotation::removed_member_may_read_at(
+            &dave.app,
+            &space_state(&dave, room_id),
+            quiet,
+            now_ms + 10 * 60 * 1_000 + 1,
+        ),
+        "an unexposed channel is quiet"
+    );
+}
+
+/// SEC-1: the notice scan runs in the watcher, never in a channel read: after
+/// the watcher's first pass, listing channels on a non-manager scans no key
+/// rows, and the line turns on once the stored first sight is over ten
+/// minutes old.
+#[tokio::test(start_paused = true)]
+async fn a_non_managers_channel_listing_never_scans_keys_for_the_notice() {
+    let owner = TestAccount::create("sec1-notice-scan-owner");
+    let bob = TestAccount::create("sec1-notice-scan-bob");
+    let carol = TestAccount::create("sec1-notice-scan-carol");
+    let dave = TestAccount::create("sec1-notice-scan-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick leaves the channel exposed");
+    import_space(&owner, &dave, room_id);
+    import_channel(&owner, &dave, room_id, channel);
+    import_lane(&owner, &dave, room_id, channel);
+    let state = space_state(&dave, room_id);
+    let epoch = state
+        .channel_key_epoch(channel)
+        .expect("the channel has an epoch")
+        .epoch_id;
+
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&dave.app, &dave.shared_device(), [room_id]);
+    advance_until_watcher(|| {
+        dave.app
+            .scoped_room_runtime
+            .exposure_first_seen(room_id, channel, epoch)
+            .is_some()
+    })
+    .await;
+
+    let listed = |account: &TestAccount| {
+        account
+            .app
+            .scoped_rooms()
+            .channels(room_id)
+            .expect("list the channels")
+            .into_iter()
+            .find(|summary| summary.channel_id == channel)
+            .expect("the channel is listed")
+    };
+    let before = super::epoch_rotation::key_refresh_reads();
+    for _ in 0..8 {
+        assert!(
+            !listed(&dave).removed_member_may_read,
+            "the notice waits ten minutes"
+        );
+    }
+    assert_eq!(
+        super::epoch_rotation::key_refresh_reads(),
+        before,
+        "a channel listing scans no key rows"
+    );
+
+    let first_seen_ms = now_ms - 10 * 60 * 1_000 - 1;
+    dave.app
+        .scoped_room_runtime
+        .forget_exposure(room_id, channel);
+    dave.app
+        .scoped_room_runtime
+        .note_exposure(room_id, channel, epoch, first_seen_ms);
+    assert!(
+        listed(&dave).removed_member_may_read,
+        "an exposure first seen more than ten minutes ago is told"
+    );
+    assert_eq!(
+        super::epoch_rotation::key_refresh_reads(),
+        before,
+        "the aged listing still scans no key rows"
+    );
+
+    cancel.cancel();
+    sweeps.shutdown().await;
+}
+
+/// SEC-1: the notice's line appears when its ten minutes are up and goes as
+/// soon as the rotation that ends the exposure is admitted; each event wakes
+/// a Space read once.
+#[tokio::test(start_paused = true)]
+async fn the_removed_member_notice_appears_and_goes_with_its_invalidation() {
+    let owner = TestAccount::create("sec1-notice-time-owner");
+    let bob = TestAccount::create("sec1-notice-time-bob");
+    let carol = TestAccount::create("sec1-notice-time-carol");
+    let dave = TestAccount::create("sec1-notice-time-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(
+            owner.device(),
+            room_id,
+            "staff",
+            &[
+                (member_grantee(&owner, room_id, &carol), READ_WRITE),
+                (member_grantee(&owner, room_id, &dave), READ_WRITE),
+            ],
+            1_100,
+        )
+        .expect("create a private channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick leaves the channel exposed");
+    import_space(&owner, &dave, room_id);
+    import_channel(&owner, &dave, room_id, channel);
+    import_lane(&owner, &dave, room_id, channel);
+    let epoch = space_state(&dave, room_id)
+        .channel_key_epoch(channel)
+        .expect("the channel has an epoch")
+        .epoch_id;
+    assert_eq!(
+        epoch_rotation::notice_wait_ms(now_ms, now_ms),
+        10 * 60 * 1_000,
+        "a new exposure falls due ten minutes later"
+    );
+    // The paused clock moves no wall clock, so seed the first sight just past
+    // its ten minutes and check the timer fires from it.
+    dave.app.scoped_room_runtime.note_exposure(
+        room_id,
+        channel,
+        epoch,
+        now_ms - 10 * 60 * 1_000 - 1,
+    );
+
+    let mut invalidations = dave.app.subscribe_state_invalidations();
+    let mut space_notices = 0;
+    let mut drain =
+        |invalidations: &mut tokio::sync::broadcast::Receiver<crate::StateInvalidation>| {
+            while let Ok(notice) = invalidations.try_recv() {
+                if notice
+                    .scopes
+                    .as_slice()
+                    .contains(&StateInvalidationScope::Space { room_id })
+                {
+                    space_notices += 1;
+                }
+            }
+            space_notices
+        };
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&dave.app, &dave.shared_device(), [room_id]);
+    advance_until_watcher(|| {
+        dave.app
+            .scoped_room_runtime
+            .exposure_first_seen(room_id, channel, epoch)
+            .is_some()
+    })
+    .await;
+    advance_until_watcher(|| drain(&mut invalidations) >= 1).await;
+    let listed = dave
+        .app
+        .scoped_rooms()
+        .channels(room_id)
+        .expect("list the channels")
+        .into_iter()
+        .find(|summary| summary.channel_id == channel)
+        .expect("the channel is listed");
+    assert!(
+        listed.removed_member_may_read,
+        "the line shows after ten minutes"
+    );
+
+    let owner_state = space_state(&owner, room_id);
+    owner
+        .app
+        .scoped_rooms()
+        .rotate_channel_epoch(owner.device(), &owner_state, channel, now_ms)
+        .expect("rotate the exposed channel");
+    let owner_epoch = space_state(&owner, room_id)
+        .channel_key_epoch(channel)
+        .expect("the owner has the epoch")
+        .epoch_id;
+    import_channel(&owner, &dave, room_id, channel);
+    import_lane(&owner, &dave, room_id, channel);
+    let dave_epoch = space_state(&dave, room_id)
+        .channel_key_epoch(channel)
+        .expect("dave has an epoch")
+        .epoch_id;
+    assert_eq!(dave_epoch, owner_epoch, "dave admits the rotation");
+    advance_until_watcher(|| drain(&mut invalidations) >= 2).await;
+    let listed = dave
+        .app
+        .scoped_rooms()
+        .channels(room_id)
+        .expect("list the channels")
+        .into_iter()
+        .find(|summary| summary.channel_id == channel)
+        .expect("the channel is listed");
+    assert!(
+        !listed.removed_member_may_read,
+        "the line goes with the rotation"
+    );
+
+    cancel.cancel();
+    sweeps.shutdown().await;
+}
+
+/// SEC-1: a Space-scope loss inside the window exposes a public and a private
+/// channel the manager reads; one pay rotates both and clears the row.
+#[test]
+fn one_pay_rotates_a_public_and_a_private_exposed_channel() {
+    let owner = TestAccount::create("sec1-pay-both-owner");
+    let bob = TestAccount::create("sec1-pay-both-bob");
+    let carol = TestAccount::create("sec1-pay-both-carol");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob, &carol], 1_000);
+    let general = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    let staff = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(
+            owner.device(),
+            room_id,
+            "staff",
+            &[(member_grantee(&owner, room_id, &carol), READ_WRITE)],
+            2_000,
+        )
+        .expect("create a private channel for carol");
+    assert!(
+        space_state(&owner, room_id)
+            .channel_lane_basis(staff, owner.account_id())
+            .is_some(),
+        "the owner reads the private channel"
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    let general_before = current_epoch(&owner, room_id, general);
+    let staff_before = current_epoch(&owner, room_id, staff);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick leaves both channels exposed");
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        Some(now_ms + 60_000)
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(owner.device(), room_id, now_ms + 60_000)
+        .expect("pay the owed rotation");
+
+    assert_ne!(current_epoch(&owner, room_id, general), general_before);
+    assert_ne!(current_epoch(&owner, room_id, staff), staff_before);
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        None,
+        "the row is cleared once nothing is left exposed"
+    );
+}
+
+/// SEC-1: a private channel the manager does not read is not rotated and
+/// authors nothing; the public channel still rotates and the row clears.
+#[test]
+fn one_pay_skips_a_private_channel_the_manager_does_not_read() {
+    let owner = TestAccount::create("sec1-pay-skip-owner");
+    let manager = TestAccount::create("sec1-pay-skip-manager");
+    let carol = TestAccount::create("sec1-pay-skip-carol");
+    let dave = TestAccount::create("sec1-pay-skip-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&manager, &carol, &dave], 1_000);
+    let manager_role = owner
+        .app
+        .scoped_rooms()
+        .define_role(
+            owner.device(),
+            room_id,
+            "Manager",
+            RoomPermissions::MANAGE_CHANNELS,
+            Default::default(),
+            1_100,
+        )
+        .expect("define a manage-channels role");
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(
+            owner.device(),
+            room_id,
+            manager_role,
+            manager.account_id(),
+            1_200,
+        )
+        .expect("give the manager its role");
+    let general = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_300)
+        .expect("create a public channel");
+    let staff = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(
+            owner.device(),
+            room_id,
+            "staff",
+            &[
+                (member_grantee(&owner, room_id, &manager), READ_WRITE),
+                (member_grantee(&owner, room_id, &carol), READ_WRITE),
+            ],
+            2_000,
+        )
+        .expect("create a private channel for the manager and carol");
+    import_channel(&owner, &manager, room_id, staff);
+    import_lane(&owner, &manager, room_id, staff);
+    let manager_grant = space_state(&owner, room_id)
+        .live_access_grants(staff)
+        .into_iter()
+        .find(|(_, (grantee, _))| *grantee == member_grantee(&owner, room_id, &manager))
+        .map(|(grant_id, _)| grant_id)
+        .expect("the manager's grant is live");
+    owner
+        .app
+        .scoped_rooms()
+        .revoke_channel_access(owner.device(), room_id, staff, manager_grant, now_ms - 500)
+        .expect("take the private channel from the manager");
+    import_channel(&owner, &manager, room_id, staff);
+    import_lane(&owner, &manager, room_id, staff);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, dave.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    let general_before = current_epoch(&owner, room_id, general);
+    let staff_before = current_epoch(&owner, room_id, staff);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick exposes both channels to the owner");
+    import_space(&owner, &manager, room_id);
+    import_channel(&owner, &manager, room_id, general);
+    import_lane(&owner, &manager, room_id, general);
+    import_channel(&owner, &manager, room_id, staff);
+    let manager_state = space_state(&manager, room_id);
+    assert!(
+        manager_state
+            .permission_of(manager.account_id())
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS)),
+        "the manager may rotate"
+    );
+    assert!(
+        manager_state.channels().any(|(id, _)| id == staff),
+        "the manager knows the private channel"
+    );
+    assert!(
+        manager_state
+            .channel_lane_basis(staff, manager.account_id())
+            .is_none(),
+        "the manager does not read the private channel"
+    );
+    manager
+        .app
+        .store()
+        .record_room_scoped_owed_rotation(room_id, manager_state.space_line(), now_ms + 60_000)
+        .expect("record a row on the manager's device");
+    let staff_epochs_before = space_state(&owner, room_id)
+        .channel_key_epochs(staff)
+        .count();
+    let manager_staff_before = manager_state
+        .channel_key_epoch(staff)
+        .map(|epoch| epoch.epoch_id);
+
+    manager
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(manager.device(), room_id, now_ms + 60_000)
+        .expect("pay the owed rotation");
+
+    assert_ne!(
+        current_epoch(&manager, room_id, general),
+        general_before,
+        "the public channel rotates"
+    );
+    assert_eq!(
+        current_epoch(&owner, room_id, staff),
+        staff_before,
+        "nothing is authored in the private channel"
+    );
+    assert_eq!(
+        space_state(&owner, room_id)
+            .channel_key_epochs(staff)
+            .count(),
+        staff_epochs_before,
+        "the private channel gains no epoch"
+    );
+    assert_eq!(
+        space_state(&manager, room_id)
+            .channel_key_epoch(staff)
+            .map(|epoch| epoch.epoch_id),
+        manager_staff_before,
+        "the manager authors no epoch in the private channel"
+    );
+    assert_eq!(
+        manager
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        None,
+        "the row is cleared"
+    );
+}
+
+/// SEC-1: a rotation that fails leaves the row, and the next pass pays it.
+#[test]
+fn a_failed_pay_leaves_the_row_for_the_next_pass() {
+    let owner = TestAccount::create("sec1-pay-fail-owner");
+    let bob = TestAccount::create("sec1-pay-fail-bob");
+    let carol = TestAccount::create("sec1-pay-fail-carol");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob, &carol], 1_000);
+    let general = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    let before = current_epoch(&owner, room_id, general);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick leaves an owed rotation");
+
+    let reopens = owner.app.store().database_reopens();
+    owner.app.store().set_disk_full_for_test(true);
+    owner
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(owner.device(), room_id, now_ms + 60_000)
+        .expect("a failed rotation is kept for the next pass");
+    owner.app.store().set_disk_full_for_test(false);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while owner.app.store().database_reopens() == reopens {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the database never opened again after the full disk"
+        );
+        let _ = owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(current_epoch(&owner, room_id, general), before);
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        Some(now_ms + 60_000),
+        "the row survives a failed pass"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(owner.device(), room_id, now_ms + 120_000)
+        .expect("the next pass pays it");
+    assert_ne!(current_epoch(&owner, room_id, general), before);
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        None
+    );
+}
+
+/// SEC-1: a watcher's first pass over a room that owes nothing costs one read:
+/// even with the disk full, a non-manager's pay writes nothing and succeeds.
+#[test]
+fn a_room_that_owes_nothing_costs_no_write_at_start() {
+    let owner = TestAccount::create("sec1-no-row-owner");
+    let bob = TestAccount::create("sec1-no-row-bob");
+    let room_id = space_with_members(&owner, &[&bob], 1_000);
+    bob.app.store().set_disk_full_for_test(true);
+    bob.app
+        .scoped_rooms()
+        .pay_owed_rotations(
+            bob.device(),
+            room_id,
+            current_time_ms().expect("the local clock is readable"),
+        )
+        .expect("a room with no row writes nothing");
+    bob.app.store().set_disk_full_for_test(false);
+    assert!(
+        bob.app
+            .store()
+            .room_scoped_owed_rotations_due(room_id, u64::MAX)
+            .expect("read the owed rotations")
+            .is_empty()
+    );
+}
+
+/// SEC-1: a pay whose first exposure pass finds nothing takes no room lock:
+/// the row is only cleared, while another writer holds the lock.
+#[test]
+fn a_pay_that_finds_nothing_exposed_never_takes_the_room_lock() {
+    let owner = TestAccount::create("sec1-pay-unlocked-owner");
+    let bob = TestAccount::create("sec1-pay-unlocked-bob");
+    let carol = TestAccount::create("sec1-pay-unlocked-carol");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let (room_id, channel) = space_with_an_owed_rotation(&owner, &bob, &carol, now_ms);
+    let state = space_state(&owner, room_id);
+    owner
+        .app
+        .scoped_rooms()
+        .rotate_channel_epoch(owner.device(), &state, channel, now_ms)
+        .expect("a rotation ahead of the pay leaves nothing exposed");
+    assert_eq!(
+        epoch_rotation::epoch_refresh_with_bundles(
+            &owner.app,
+            &space_state(&owner, room_id),
+            channel,
+        )
+        .expect("read the exposure"),
+        epoch_rotation::EpochRefresh::Fresh,
+        "nothing is left exposed"
+    );
+
+    let use_cases = owner.app.scoped_rooms();
+    let room = use_cases.room_owner(room_id).expect("the room's lock");
+    let _held = room
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let app = Arc::clone(&owner.app);
+    let device = owner.shared_device();
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let paid = app
+            .scoped_rooms()
+            .pay_owed_rotations(&device, room_id, now_ms + 60_000);
+        let _ = sent.send(paid.is_ok());
+    });
+    assert!(
+        received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a pay with nothing exposed never waits for the room lock"),
+        "the pay succeeds"
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        None,
+        "the pay clears the row"
+    );
+}
+
+/// SEC-1 round 4: a loss this device authors after the pay's unlocked exposure
+/// pass has read nothing refreshes the row; the clear keeps it, and the next
+/// pass rotates what that loss exposed.
+#[test]
+fn a_loss_authored_after_the_exposure_pass_keeps_its_owed_rotation() {
+    let owner = TestAccount::create("sec1-interleave-owner");
+    let bob = TestAccount::create("sec1-interleave-bob");
+    let carol = TestAccount::create("sec1-interleave-carol");
+    let dave = TestAccount::create("sec1-interleave-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick leaves an owed rotation");
+    let state = space_state(&owner, room_id);
+    owner
+        .app
+        .scoped_rooms()
+        .rotate_channel_epoch(owner.device(), &state, channel, now_ms)
+        .expect("a rotation ahead of the pay leaves nothing exposed");
+    let before = current_epoch(&owner, room_id, channel);
+    let line = space_state(&owner, room_id).space_line();
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation(room_id, line)
+            .expect("read the owed rotation")
+            .map(|row| row.due_at_ms),
+        Some(now_ms + 60_000)
+    );
+
+    // The row is read and the exposure pass is done; this loss lands before
+    // the clear, as an authored loss under the room lock can.
+    let app = Arc::clone(&owner.app);
+    let device = owner.shared_device();
+    let dave_id = dave.account_id();
+    epoch_rotation::set_before_owed_rotation_clear_for_test(Some(Box::new(move || {
+        app.scoped_rooms()
+            .kick_member(&device, room_id, dave_id, now_ms)
+            .expect("the authored loss refreshes the row");
+    })));
+    owner
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(owner.device(), room_id, now_ms + 60_000)
+        .expect("the empty pass clears only the row it read");
+
+    let kept = owner
+        .app
+        .store()
+        .room_scoped_owed_rotation(room_id, line)
+        .expect("read the owed rotation")
+        .expect("the row a later loss refreshed survives the clear");
+    assert_eq!(
+        kept.due_at_ms,
+        now_ms + 60_000,
+        "the loss coalesced into the row as the pass read it"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(owner.device(), room_id, now_ms + 60_000)
+        .expect("the next pass pays the kept row");
+    assert_ne!(
+        current_epoch(&owner, room_id, channel),
+        before,
+        "the next pass rotates the channel the authored loss exposed"
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        None,
+        "the next pass clears the row"
+    );
+}
+
+/// SEC-1: a kick whose rotations do not fit the batch leaves an owed row due
+/// a minute later, and the pay rotates what it left exposed.
+#[test]
+fn a_kick_whose_rotations_do_not_fit_the_batch_owes_them() {
+    let owner = TestAccount::create("sec1-bound-owner");
+    let bob = TestAccount::create("sec1-bound-bob");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    let before = current_epoch(&owner, room_id, channel);
+
+    super::denial::LOSS_BATCH_LIMIT.with(|limit| limit.set(Some(2)));
+    let kick =
+        owner
+            .app
+            .scoped_rooms()
+            .kick_member(owner.device(), room_id, bob.account_id(), now_ms);
+    super::denial::LOSS_BATCH_LIMIT.with(|limit| limit.set(None));
+    kick.expect("the loss itself fits the bound");
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        Some(now_ms + 60_000),
+        "the rotation left out for the bound is owed"
+    );
+    assert_eq!(
+        current_epoch(&owner, room_id, channel),
+        before,
+        "nothing rotated in the batch"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(owner.device(), room_id, now_ms + 60_000)
+        .expect("pay the owed rotation");
+    assert_ne!(current_epoch(&owner, room_id, channel), before);
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        None
+    );
+}
+
+/// SEC-1 (coordinator decision): a manager device that admits another
+/// device's loss owes the room's rotation too, and its watcher pays it.
+#[tokio::test(start_paused = true)]
+async fn a_manager_device_that_admits_anothers_loss_owes_a_rotation() {
+    let owner = TestAccount::create("sec1-admit-owner");
+    let manager = TestAccount::create("sec1-admit-manager");
+    let carol = TestAccount::create("sec1-admit-carol");
+    let dave = TestAccount::create("sec1-admit-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&manager, &carol, &dave], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room_id, manager.account_id(), 1_100)
+        .expect("appoint the manager");
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_200)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, dave.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    let before = current_epoch(&owner, room_id, channel);
+
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&manager.app, &manager.shared_device(), [room_id]);
+    // The watcher subscribes when its task first runs; let it start before the
+    // loss it must admit.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick leaves an owed rotation");
+    import_space(&owner, &manager, room_id);
+    import_channel(&owner, &manager, room_id, channel);
+    import_lane(&owner, &manager, room_id, channel);
+    advance_until_watcher(|| {
+        manager
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation")
+            .is_some()
+    })
+    .await;
+    advance_until_watcher(|| {
+        current_epoch(&manager, room_id, channel) != before
+            && manager
+                .app
+                .store()
+                .room_scoped_owed_rotation_earliest(room_id)
+                .expect("read the owed rotation")
+                .is_none()
+    })
+    .await;
+
+    cancel.cancel();
+    sweeps.shutdown().await;
+}
+
+/// SEC-1: two manager devices that admit one loss owe the room at different,
+/// stable instants; the earlier one rotates, and the later one sees that
+/// rotation and pays nothing.
+#[test]
+fn two_manager_devices_owe_the_room_at_different_instants() {
+    let owner = TestAccount::create("sec1-spread-owner");
+    let manager_a = TestAccount::create("sec1-spread-manager-a");
+    let manager_b = TestAccount::create("sec1-spread-manager-b");
+    let manager_c = TestAccount::create("sec1-spread-manager-c");
+    let carol = TestAccount::create("sec1-spread-carol");
+    let dave = TestAccount::create("sec1-spread-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let managers = [&manager_a, &manager_b, &manager_c];
+    let room_id = space_with_members(
+        &owner,
+        &[&manager_a, &manager_b, &manager_c, &carol, &dave],
+        1_000,
+    );
+    for manager in managers {
+        owner
+            .app
+            .scoped_rooms()
+            .appoint_admin(owner.device(), room_id, manager.account_id(), 1_100)
+            .expect("appoint the manager");
+    }
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_200)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    let before = current_epoch(&owner, room_id, channel);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, dave.account_id(), now_ms)
+        .expect("the second kick leaves an owed rotation");
+    for manager in managers {
+        import_space(&owner, manager, room_id);
+        import_channel(&owner, manager, room_id, channel);
+        import_lane(&owner, manager, room_id, channel);
+    }
+    let line = space_state(&manager_a, room_id).space_line();
+    let spread = |manager: &TestAccount| {
+        super::sweep::owed_rotation_spread_ms(manager.device().device_id(), room_id)
+    };
+    let mut pair = None;
+    for (index, first) in managers.iter().enumerate() {
+        for second in &managers[index + 1..] {
+            if spread(first) != spread(second) {
+                pair = Some((*first, *second));
+                break;
+            }
+        }
+        if pair.is_some() {
+            break;
+        }
+    }
+    let (first, second) = pair.expect("two manager devices have different spreads");
+    let due = |manager: &TestAccount| {
+        manager
+            .app
+            .store()
+            .room_scoped_owed_rotation(room_id, line)
+            .expect("read the owed rotation")
+            .map(|row| row.due_at_ms)
+    };
+    let owe_start_ms = current_time_ms().expect("the local clock is readable");
+    assert!(
+        super::sweep::owe_room_rotation(&first.app, first.device(), room_id),
+        "the first manager owes the room"
+    );
+    assert!(
+        super::sweep::owe_room_rotation(&second.app, second.device(), room_id),
+        "the second manager owes the room"
+    );
+    let owe_end_ms = current_time_ms().expect("the local clock is readable");
+    let first_due = due(first).expect("the first manager's row");
+    let second_due = due(second).expect("the second manager's row");
+    let expected = |at_ms: u64, manager: &TestAccount| at_ms + 60_000 + spread(manager);
+    assert!((expected(owe_start_ms, first)..=expected(owe_end_ms, first)).contains(&first_due));
+    assert!((expected(owe_start_ms, second)..=expected(owe_end_ms, second)).contains(&second_due));
+    assert_ne!(first_due, second_due, "the managers are spread apart");
+    let (earlier, earlier_due, later, later_due) = if first_due < second_due {
+        (first, first_due, second, second_due)
+    } else {
+        (second, second_due, first, first_due)
+    };
+
+    earlier
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(earlier.device(), room_id, earlier_due)
+        .expect("the earlier manager pays its rotation");
+    let rotated = current_epoch(earlier, room_id, channel);
+    assert_ne!(rotated, before, "the earlier manager rotates the channel");
+    assert_eq!(due(earlier), None, "the earlier manager clears its row");
+
+    import_space(earlier, later, room_id);
+    import_channel(earlier, later, room_id, channel);
+    import_lane(earlier, later, room_id, channel);
+    assert_eq!(
+        current_epoch(later, room_id, channel),
+        rotated,
+        "the later manager sees the earlier rotation"
+    );
+    let epochs = space_state(later, room_id)
+        .channel_key_epochs(channel)
+        .count();
+
+    later
+        .app
+        .scoped_rooms()
+        .pay_owed_rotations(later.device(), room_id, later_due)
+        .expect("the later manager pays nothing");
+    assert_eq!(
+        current_epoch(later, room_id, channel),
+        rotated,
+        "the later manager authors no second rotation"
+    );
+    assert_eq!(
+        space_state(later, room_id)
+            .channel_key_epochs(channel)
+            .count(),
+        epochs,
+        "the later manager gains no epoch"
+    );
+    assert_eq!(due(later), None, "the later manager clears its row");
+}
+
+/// SEC-1: the first inbound loss writes the room's row; the next 299 only
+/// read it. A raid of 300 loss batches costs one durable write, not 300.
+#[test]
+fn three_hundred_inbound_losses_write_the_row_once() {
+    let owner = TestAccount::create("sec1-one-write-owner");
+    let manager = TestAccount::create("sec1-one-write-manager");
+    let carol = TestAccount::create("sec1-one-write-carol");
+    let dave = TestAccount::create("sec1-one-write-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&manager, &carol, &dave], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room_id, manager.account_id(), 1_100)
+        .expect("appoint the manager");
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_200)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, dave.account_id(), now_ms)
+        .expect("the second kick leaves an owed rotation");
+    import_space(&owner, &manager, room_id);
+    import_channel(&owner, &manager, room_id, channel);
+    import_lane(&owner, &manager, room_id, channel);
+    let line = space_state(&manager, room_id).space_line();
+
+    assert!(super::sweep::owe_room_rotation(
+        &manager.app,
+        manager.device(),
+        room_id
+    ));
+    let first = manager
+        .app
+        .store()
+        .room_scoped_owed_rotation(room_id, line)
+        .expect("read the owed rotation")
+        .expect("the first inbound loss writes the row");
+
+    manager.app.store().set_disk_full_for_test(true);
+    for _ in 0..299 {
+        assert!(
+            super::sweep::owe_room_rotation(&manager.app, manager.device(), room_id),
+            "a present row is only read"
+        );
+    }
+    manager.app.store().set_disk_full_for_test(false);
+    assert_eq!(
+        manager
+            .app
+            .store()
+            .room_scoped_owed_rotation(room_id, line)
+            .expect("read the owed rotation"),
+        Some(first),
+        "nothing changed the row"
+    );
+}
+
+/// SEC-1: a loss that fell out of a lagged admission broadcast still gets
+/// this manager device's durable owed row.
+#[tokio::test(start_paused = true)]
+async fn a_lagged_admission_broadcast_still_owes_the_room_rotation() {
+    let owner = TestAccount::create("sec1-lag-owner");
+    let manager = TestAccount::create("sec1-lag-manager");
+    let carol = TestAccount::create("sec1-lag-carol");
+    let dave = TestAccount::create("sec1-lag-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&manager, &carol, &dave], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room_id, manager.account_id(), 1_100)
+        .expect("appoint the manager");
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_200)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    import_space(&owner, &manager, room_id);
+    import_channel(&owner, &manager, room_id, channel);
+    import_lane(&owner, &manager, room_id, channel);
+    let line = space_state(&manager, room_id).space_line();
+
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&manager.app, &manager.shared_device(), [room_id]);
+    // The watcher subscribes when its task first runs; let it start before
+    // the loss it must admit.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+
+    let mut captured = manager.app.scoped_room_runtime.subscribe_live(room_id);
+    // A non-loss admission to queue behind the loss: a repeated loss would
+    // itself owe the row once the watcher caught up past the lag.
+    send(&owner, room_id, channel, "filler", now_ms + 1);
+    import_lane(&owner, &manager, room_id, channel);
+    let filler = captured
+        .try_recv()
+        .expect("the message admission is on the live broadcast");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, dave.account_id(), now_ms)
+        .expect("the second kick leaves an owed rotation");
+    // No await between the loss and the flood: the watcher cannot consume the
+    // loss before more than its broadcast capacity is queued behind it.
+    import_space(&owner, &manager, room_id);
+    import_channel(&owner, &manager, room_id, channel);
+    import_lane(&owner, &manager, room_id, channel);
+    for _ in 0..300 {
+        manager
+            .app
+            .scoped_room_runtime
+            .publish_live(room_id, filler.clone());
+    }
+    advance_until_watcher(|| {
+        manager
+            .app
+            .store()
+            .room_scoped_owed_rotation(room_id, line)
+            .expect("read the owed rotation")
+            .is_some()
+    })
+    .await;
+
+    cancel.cancel();
+    sweeps.shutdown().await;
+}
+
+/// SEC-1 (coordinator decision): a manager's own leave asks for no in-batch
+/// rotation, but it still carries the room's owed rotation.
+#[test]
+fn a_manager_leaving_owes_the_rooms_rotation() {
+    let owner = TestAccount::create("sec1-leave-owner");
+    let bob = TestAccount::create("sec1-leave-bob");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&bob], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room_id, bob.account_id(), 1_100)
+        .expect("appoint bob");
+    import_space(&owner, &bob, room_id);
+
+    bob.app
+        .scoped_rooms()
+        .leave_space(bob.device(), room_id, now_ms)
+        .expect("the manager leaves");
+    assert_eq!(
+        bob.app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation"),
+        Some(now_ms + 60_000)
+    );
+}
+
+/// SEC-1: a device without `manage_channels` cannot pay a row: its first pass
+/// clears every row of the room and authors nothing.
+#[tokio::test(start_paused = true)]
+async fn a_non_manager_clears_the_rooms_rows_and_authors_nothing() {
+    let owner = TestAccount::create("sec1-nonmanager-owner");
+    let bob = TestAccount::create("sec1-nonmanager-bob");
+    let room_id = space_with_members(&owner, &[&bob], 1_000);
+    let line = space_state(&bob, room_id).space_line();
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    bob.app
+        .store()
+        .record_room_scoped_owed_rotation(room_id, line, now_ms + 60_000)
+        .expect("record a row");
+    let epochs = space_state(&bob, room_id).channel_key_epochs(line).count();
+
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&bob.app, &bob.shared_device(), [room_id]);
+    wait_for_owed_payment(|| {
+        bob.app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation")
+            .is_none()
+    })
+    .await;
+    assert_eq!(
+        space_state(&bob, room_id).channel_key_epochs(line).count(),
+        epochs,
+        "a non-manager authors no rotation"
+    );
+
+    cancel.cancel();
+    sweeps.shutdown().await;
 }
 
 /// F4: a non-manager's send does not consume the window a lazy loss leaves;

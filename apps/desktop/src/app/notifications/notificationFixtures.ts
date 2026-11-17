@@ -115,6 +115,7 @@ export function channelSummary(overrides: Partial<ScopedChannelSummary> = {}): S
     topic: null,
     icon: null,
     pinnedCount: 0,
+    removedMemberMayRead: false,
     ...overrides,
   };
 }

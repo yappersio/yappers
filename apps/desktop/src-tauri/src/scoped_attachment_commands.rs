@@ -9,13 +9,13 @@
 //! `scoped_preview_attachment` (plan slice T4) is the one command here that
 //! answers with raw bytes rather than JSON.
 
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, ScopedAttachmentSelectionRef, ScopedCancelAttachmentResponse,
-    ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse, ScopedRetryAttachmentResponse,
-    ScopedSendAttachmentsResponse,
+    ScopedAttachmentSelectionRef, ScopedCancelAttachmentResponse, ScopedExportAttachmentResponse,
+    ScopedFetchAttachmentResponse, ScopedRetryAttachmentResponse, ScopedSendAttachmentsResponse,
 };
 
 /// `mentions`, the account ids the mention picker picked, are told of the
@@ -30,7 +30,7 @@ pub async fn scoped_send_attachments(
     mentions: Option<Vec<String>>,
     references: Option<Vec<crate::state::ScopedTextReferenceInput>>,
     attachment_selection: ScopedAttachmentSelectionRef,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedSendAttachmentsResponse, CommandError> {
     state
         .scoped_send_attachments(
@@ -60,7 +60,7 @@ pub async fn scoped_fetch_attachment(
     origin_operation_id: String,
     purpose: crate::state::attachment_safety::ReceivedAttachmentFetchPurpose,
     expected_metadata: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedFetchAttachmentResponse, CommandError> {
     state
         .scoped_fetch_attachment(
@@ -82,7 +82,7 @@ pub async fn scoped_cancel_attachment_wait(
     space_id: String,
     channel_id: String,
     origin_operation_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedCancelAttachmentResponse, CommandError> {
     state
         .scoped_cancel_attachment_wait(space_id, channel_id, origin_operation_id)
@@ -96,7 +96,7 @@ pub async fn scoped_retry_attachment_wait(
     space_id: String,
     channel_id: String,
     origin_operation_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedRetryAttachmentResponse, CommandError> {
     state
         .scoped_retry_attachment_wait(space_id, channel_id, origin_operation_id)
@@ -110,7 +110,7 @@ pub async fn scoped_cancel_attachment_fetch(
     space_id: String,
     channel_id: String,
     origin_operation_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedCancelAttachmentResponse, CommandError> {
     state
         .scoped_cancel_attachment_fetch(space_id, channel_id, origin_operation_id)
@@ -133,7 +133,7 @@ pub async fn scoped_export_attachment(
     origin_operation_id: String,
     expected_metadata: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<Option<ScopedExportAttachmentResponse>, CommandError> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
@@ -215,7 +215,7 @@ pub async fn scoped_preview_attachment(
     channel_id: String,
     create_operation_id: String,
     origin_operation_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<tauri::ipc::Response, CommandError> {
     let bytes = state
         .scoped_preview_attachment(

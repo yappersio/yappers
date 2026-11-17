@@ -90,7 +90,14 @@ const TOKYO_CREW = {
       unread: 3,
       topic: "Trip planning, food and everyday chatter for the crew",
     },
-    { key: "trip-planning", category: "chat", access: open, unread: 12 },
+    {
+      key: "trip-planning",
+      category: "chat",
+      access: open,
+      unread: 12,
+      // SEC-1: the preview case that shows the removed-member notice.
+      removedMemberMayRead: true,
+    },
     { key: "food-spots", category: "chat", access: open, unread: 1 },
     {
       key: "mods",

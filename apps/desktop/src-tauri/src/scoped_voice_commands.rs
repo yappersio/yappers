@@ -34,12 +34,13 @@
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::AppHandle;
 use tokio::{sync::watch, time::Instant};
 
+use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, ScopedVoiceDevicesResponse, ScopedVoiceLevel, ScopedVoiceMicTestResponse,
+    ScopedVoiceDevicesResponse, ScopedVoiceLevel, ScopedVoiceMicTestResponse,
     ScopedVoiceParticipantsResponse, ScopedVoicePeerVolumeResponse, ScopedVoicePeerVolumesResponse,
     ScopedVoiceSpeakersResponse, ScopedVoiceStateResponse, ScopedVoiceTransmitResponse,
 };
@@ -55,14 +56,14 @@ pub(crate) const VOICE_EVENT_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The webview saw the system's audio devices change (code review P5 #7).
 #[tauri::command]
-pub async fn voice_devices_changed(state: State<'_, DesktopState>) -> Result<(), CommandError> {
+pub async fn voice_devices_changed(state: Active) -> Result<(), CommandError> {
     state.voice_devices_changed().await;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn scoped_voice_devices(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedVoiceDevicesResponse, CommandError> {
     state.scoped_voice_devices().await.map_err(Into::into)
 }
@@ -71,7 +72,7 @@ pub async fn scoped_voice_devices(
 pub async fn scoped_voice_select_devices(
     input_device_id: Option<String>,
     output_device_id: Option<String>,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedVoiceStateResponse, CommandError> {
     state
         .scoped_voice_select_devices(input_device_id, output_device_id)
@@ -84,7 +85,7 @@ pub async fn scoped_voice_join(
     space_id: String,
     channel_id: String,
     video: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedVoiceStateResponse, CommandError> {
     state
         .scoped_voice_join(space_id, channel_id, video)
@@ -96,7 +97,7 @@ pub async fn scoped_voice_join(
 pub async fn scoped_voice_set_video(
     join_id: String,
     video: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedVoiceStateResponse, CommandError> {
     state
         .scoped_voice_set_video(join_id, video)
@@ -105,9 +106,7 @@ pub async fn scoped_voice_set_video(
 }
 
 #[tauri::command]
-pub async fn scoped_voice_leave(
-    state: State<'_, DesktopState>,
-) -> Result<ScopedVoiceStateResponse, CommandError> {
+pub async fn scoped_voice_leave(state: Active) -> Result<ScopedVoiceStateResponse, CommandError> {
     state.scoped_voice_leave().await.map_err(Into::into)
 }
 
@@ -115,7 +114,7 @@ pub async fn scoped_voice_leave(
 pub async fn scoped_voice_set_flags(
     muted: bool,
     deafened: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedVoiceStateResponse, CommandError> {
     state
         .scoped_voice_set_flags(muted, deafened)
@@ -126,7 +125,7 @@ pub async fn scoped_voice_set_flags(
 #[tauri::command]
 pub async fn scoped_voice_set_push_to_talk(
     enabled: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedVoiceStateResponse, CommandError> {
     state
         .scoped_voice_set_push_to_talk(enabled)
@@ -137,7 +136,7 @@ pub async fn scoped_voice_set_push_to_talk(
 #[tauri::command]
 pub async fn scoped_voice_set_noise_suppression(
     enabled: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedVoiceStateResponse, CommandError> {
     state
         .scoped_voice_set_noise_suppression(enabled)
@@ -151,7 +150,7 @@ pub async fn scoped_voice_set_noise_suppression(
 pub async fn scoped_voice_set_input_sensitivity(
     percent: u8,
     commit: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedVoiceStateResponse, CommandError> {
     state
         .scoped_voice_set_input_sensitivity(percent, commit)
@@ -164,14 +163,14 @@ pub async fn scoped_voice_set_input_sensitivity(
 pub async fn scoped_voice_mic_test(
     active: bool,
     hearing: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedVoiceMicTestResponse, CommandError> {
     Ok(state.scoped_voice_mic_test(active, hearing).await)
 }
 
 #[tauri::command]
 pub async fn scoped_voice_peer_volumes(
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedVoicePeerVolumesResponse, CommandError> {
     Ok(state.scoped_voice_peer_volumes().await)
 }
@@ -184,7 +183,7 @@ pub async fn scoped_voice_set_peer_volume(
     gain_percent: u16,
     muted: bool,
     commit: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedVoicePeerVolumeResponse, CommandError> {
     state
         .scoped_voice_set_peer_volume(account_id, gain_percent, muted, commit)
@@ -194,17 +193,12 @@ pub async fn scoped_voice_set_peer_volume(
 
 /// Lock-free, so it answers at once on the main thread.
 #[tauri::command]
-pub fn scoped_voice_set_transmit(
-    held: bool,
-    state: State<'_, DesktopState>,
-) -> ScopedVoiceTransmitResponse {
+pub fn scoped_voice_set_transmit(held: bool, state: Active) -> ScopedVoiceTransmitResponse {
     state.scoped_voice_set_transmit(held)
 }
 
 #[tauri::command]
-pub async fn scoped_voice_state(
-    state: State<'_, DesktopState>,
-) -> Result<ScopedVoiceStateResponse, CommandError> {
+pub async fn scoped_voice_state(state: Active) -> Result<ScopedVoiceStateResponse, CommandError> {
     state.scoped_voice_state().await.map_err(Into::into)
 }
 
@@ -212,7 +206,7 @@ pub async fn scoped_voice_state(
 pub async fn scoped_voice_participants(
     space_id: String,
     channel_id: String,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<ScopedVoiceParticipantsResponse, CommandError> {
     state
         .scoped_voice_participants(space_id, channel_id)
@@ -221,14 +215,14 @@ pub async fn scoped_voice_participants(
 }
 
 #[tauri::command]
-pub fn scoped_voice_speakers(state: State<'_, DesktopState>) -> ScopedVoiceSpeakersResponse {
+pub fn scoped_voice_speakers(state: Active) -> ScopedVoiceSpeakersResponse {
     state.scoped_voice_speakers()
 }
 
 /// "Try another route" in a call on forwarders; `false` without voice
 /// media.
 #[tauri::command]
-pub fn scoped_voice_try_another_route(state: State<'_, DesktopState>) -> bool {
+pub fn scoped_voice_try_another_route(state: Active) -> bool {
     state.scoped_voice_try_another_route()
 }
 
@@ -313,19 +307,20 @@ enum Subscription {
 
 /// Starts the task that turns voice changes into the desktop's voice events
 /// (see the module doc's "Events"); it ends once every subscription closed.
-pub(crate) fn spawn_events(app: AppHandle) {
-    let (mut changes, mut call, mut links, mut speakers, mut level, mut mic_test) = {
-        let state = app.state::<DesktopState>();
-        (
-            Some(state.subscribe_voice_changes()),
-            Some(state.subscribe_voice_call()),
-            Some(state.subscribe_voice_links()),
-            Some(state.subscribe_voice_speakers()),
-            Some(state.subscribe_voice_level()),
-            Some(state.subscribe_mic_test()),
-        )
-    };
-    tauri::async_runtime::spawn(async move {
+pub(crate) fn spawn_events(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let (mut changes, mut call, mut links, mut speakers, mut level, mut mic_test) = (
+        Some(state.subscribe_voice_changes()),
+        Some(state.subscribe_voice_call()),
+        Some(state.subscribe_voice_links()),
+        Some(state.subscribe_voice_speakers()),
+        Some(state.subscribe_voice_level()),
+        Some(state.subscribe_mic_test()),
+    );
+    runtime.spawn("scoped-voice-events", async move {
         let mut links_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
         let mut speakers_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
         while changes.is_some()
@@ -371,35 +366,45 @@ pub(crate) fn spawn_events(app: AppHandle) {
             };
             let now = Instant::now();
             match step {
-                EventStep::State => emit_changed(&app, VoiceChangedEvent::State),
+                EventStep::State => emit_changed(&app, &state, VoiceChangedEvent::State),
                 EventStep::Links => {
                     if links_throttle.change(now) {
-                        emit_changed(&app, VoiceChangedEvent::Links);
+                        emit_changed(&app, &state, VoiceChangedEvent::Links);
                     }
                 }
                 EventStep::Speakers => {
                     if speakers_throttle.change(now) {
-                        emit_speakers(&app);
+                        emit_speakers(&app, &state);
                     }
                 }
                 EventStep::Level => {
                     if let Some(level) = &level {
                         let payload: ScopedVoiceLevel = *level.borrow();
-                        let _ = app.emit(VOICE_LEVEL_EVENT, payload);
+                        crate::account_events::emit_account(
+                            &app,
+                            state.event_session_id(),
+                            VOICE_LEVEL_EVENT,
+                            &payload,
+                        );
                     }
                 }
                 EventStep::MicTest => {
                     if let Some(mic_test) = &mic_test {
                         let payload: ScopedVoiceMicTestResponse = *mic_test.borrow();
-                        let _ = app.emit(VOICE_MIC_TEST_EVENT, payload);
+                        crate::account_events::emit_account(
+                            &app,
+                            state.event_session_id(),
+                            VOICE_MIC_TEST_EVENT,
+                            &payload,
+                        );
                     }
                 }
                 EventStep::Due => {
                     if links_throttle.fire(now) {
-                        emit_changed(&app, VoiceChangedEvent::Links);
+                        emit_changed(&app, &state, VoiceChangedEvent::Links);
                     }
                     if speakers_throttle.fire(now) {
-                        emit_speakers(&app);
+                        emit_speakers(&app, &state);
                     }
                 }
                 // A closed subscription resolves at once on every poll: it
@@ -415,14 +420,19 @@ pub(crate) fn spawn_events(app: AppHandle) {
     });
 }
 
-fn emit_changed(app: &AppHandle, event: VoiceChangedEvent) {
-    let _ = app.emit(VOICE_CHANGED_EVENT, event);
+fn emit_changed(app: &AppHandle, state: &crate::state::DesktopState, event: VoiceChangedEvent) {
+    crate::account_events::emit_account(app, state.event_session_id(), VOICE_CHANGED_EVENT, &event);
 }
 
 /// Sends the speaking set as it is now.
-fn emit_speakers(app: &AppHandle) {
-    let speakers = app.state::<DesktopState>().scoped_voice_speakers();
-    let _ = app.emit(VOICE_SPEAKING_EVENT, speakers);
+fn emit_speakers(app: &AppHandle, state: &crate::state::DesktopState) {
+    let speakers = state.scoped_voice_speakers();
+    crate::account_events::emit_account(
+        app,
+        state.event_session_id(),
+        VOICE_SPEAKING_EVENT,
+        &speakers,
+    );
 }
 
 /// Whether `receiver`'s value changed; `false` once its sender is gone, and

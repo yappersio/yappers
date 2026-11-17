@@ -197,7 +197,7 @@ static TOLD_COUNTS: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
 /// is only logged and never leaves the device without one.
 #[tauri::command]
 pub fn set_background_notify_policy(
-    state: tauri::State<'_, crate::state::DesktopState>,
+    state: crate::account_host::Active,
     policy: Option<Policy>,
 ) -> Result<(), String> {
     let policy = match policy {
@@ -751,13 +751,12 @@ pub(crate) use watcher::spawn;
 #[cfg(target_os = "android")]
 mod watcher {
     use hub_app::{DmCallDirection, DmCallPhase, StateInvalidationScope};
-    use tauri::{AppHandle, Manager};
     use tokio::sync::broadcast::error::RecvError;
 
     use super::{
         ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, channel_subject,
         chat_locked_notice, count_told, direct_message_open, direct_notice, direct_open,
-        first_tell, level_admits, news_from, policy, shown_caller, summarized,
+        direct_target, first_tell, level_admits, news_from, policy, shown_caller, summarized,
     };
     use crate::{
         android_background,
@@ -765,13 +764,13 @@ mod watcher {
     };
 
     /// Follows the events of the module doc for as long as the state lives.
-    pub(crate) fn spawn(app: AppHandle) {
-        let state = app.state::<DesktopState>();
+    pub(crate) fn spawn(runtime: &std::sync::Arc<crate::account_host::AccountRuntime>) {
+        let state = std::sync::Arc::clone(runtime.state());
         let mut invalidations = state.subscribe_state_invalidations();
         let mut calls = state.subscribe_dm_call();
         // The Lock setting the lock-screen call screen reads; Rust holds the truth.
         android_background::mirror_calls_require_unlock(state.lock_calls_require_unlock());
-        crate::crash_capture::spawn_logged(async move {
+        runtime.spawn("background-notify", async move {
             let mut ringing: Option<String> = None;
             let mut current: Option<String> = None;
             loop {
@@ -784,12 +783,12 @@ mod watcher {
                                 match scope {
                                     StateInvalidationScope::Conversation { peer_account_id } => {
                                         let peer = encode_id(peer_account_id.as_bytes());
-                                        direct(&app, &account, &peer, since).await;
+                                        direct(&state, &account, &peer, since).await;
                                     }
                                     StateInvalidationScope::SpaceChannel { room_id, channel_id } => {
                                         let space = encode_id(room_id.as_bytes());
                                         let channel = encode_id(channel_id.as_bytes());
-                                        channel_message(&app, &account, &space, &channel, since).await;
+                                        channel_message(&state, &account, &space, &channel, since).await;
                                     }
                                     _ => {}
                                 }
@@ -823,7 +822,7 @@ mod watcher {
                         }
                         if let (Some(view), Some(call)) = (ring, call) {
                             let peer = encode_id(view.peer_account_id.as_bytes());
-                            if ring_call(&app, &peer, &call, view.video) {
+                            if ring_call(&state, &peer, &call, view.video) {
                                 ringing = Some(call);
                             }
                         }
@@ -834,13 +833,13 @@ mod watcher {
     }
 
     /// Whether the app is locked; a failed read counts as locked.
-    fn locked(app: &AppHandle) -> bool {
-        app.state::<DesktopState>()
+    fn locked(state: &DesktopState) -> bool {
+        state
             .app_lock_status()
             .map_or(true, |status| status.locked())
     }
 
-    async fn direct(app: &AppHandle, account: &str, peer: &str, since: u64) {
+    async fn direct(state: &DesktopState, account: &str, peer: &str, since: u64) {
         // Never a text or an id in the log (m12).
         let Some(policy) = policy().filter(|policy| policy.account_id == account) else {
             tracing::info!("background notice: suppressed, no notification policy from the app");
@@ -850,7 +849,6 @@ mod watcher {
             tracing::info!("background notice: suppressed by notification settings");
             return;
         }
-        let state = app.state::<DesktopState>();
         let Ok(page) = state.conversation_page(peer.to_owned(), None).await else {
             return;
         };
@@ -869,7 +867,7 @@ mod watcher {
         }
         let count = count_told(&key, fresh);
         tracing::info!(count, "background notice: direct message posted");
-        let app_locked = locked(app);
+        let app_locked = locked(state);
         let chat_locked = crate::state::parse_chat_key(&format!("dm:{peer}"))
             .is_some_and(|target| state.chat_lock_is_locked(target));
         let notice = if chat_locked {
@@ -885,7 +883,7 @@ mod watcher {
     }
 
     async fn channel_message(
-        app: &AppHandle,
+        state: &DesktopState,
         account: &str,
         space: &str,
         channel: &str,
@@ -897,7 +895,6 @@ mod watcher {
         let Some(level) = channel_level(&policy, space, channel) else {
             return;
         };
-        let state = app.state::<DesktopState>();
         let chat_locked = crate::state::parse_chat_key(&format!("group:{space}"))
             .is_some_and(|target| state.chat_lock_is_locked(target));
         let Ok(page) = state
@@ -940,7 +937,7 @@ mod watcher {
             return;
         }
         let count = count_told(&key, fresh);
-        let app_locked = locked(app);
+        let app_locked = locked(state);
         let notice = if chat_locked {
             let target = (!app_locked && !state.chat_lock_entry_hidden()).then(|| {
                 serde_json::json!({ "kind": "channel", "spaceId": space, "channelId": channel })
@@ -963,7 +960,7 @@ mod watcher {
     }
 
     /// Rings for an incoming DM call while in the background; whether it rang.
-    fn ring_call(app: &AppHandle, peer: &str, call: &str, video: bool) -> bool {
+    fn ring_call(state: &DesktopState, peer: &str, call: &str, video: bool) -> bool {
         if super::background_since().is_none() {
             return false;
         }
@@ -973,7 +970,7 @@ mod watcher {
         if !direct_open(&policy, peer) {
             return false;
         }
-        let locked = locked(app);
+        let locked = locked(state);
         let notice = call_notice(&policy, peer, locked, video);
         // The same rule as the title: a name only while content shows and the app is unlocked.
         let caller = shown_caller(Some(&*policy), peer, locked).map(String::as_str);

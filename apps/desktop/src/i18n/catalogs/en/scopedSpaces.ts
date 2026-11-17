@@ -738,6 +738,7 @@ export const scopedSpacesMessages = {
   privateLabel: "Private",
   readOnlyLabel: "Read only",
   timelineDegradedTitle: "Couldn't refresh channel",
+  removedMemberMayRead: "A removed member may still read new messages here until an admin is online.",
   channelStartLine: "This is the start of the channel.",
   groupStartWelcome: (groupName: string) => `Welcome to ${groupName}`,
   groupStartLine: "This is the start of the group.",
@@ -747,7 +748,7 @@ export const scopedSpacesMessages = {
   jumpToNewest: (count: number) =>
     count === 0 ? "Jump to newest" : count === 1 ? "1 new message" : `${count} new messages`,
   newMessagesDivider: "New messages",
-  newMessagesAnnouncement: (count: number) => (count === 1 ? "1 new message" : `${count} new messages`),
+  newMessageAnnouncement: (name: string, text: string) => `${name}: ${text}`,
   olderFailed: "Couldn't load older messages.",
   newerFailed: "Couldn't load newer messages.",
   messageActions: "Message actions",

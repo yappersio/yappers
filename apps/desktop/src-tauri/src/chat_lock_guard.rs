@@ -644,6 +644,7 @@ pub(crate) const PASSIVE: &[&str] = &[
     "cancel_delivery",
     "cancel_link_image",
     "dm_call_accept",
+    "dm_call_accept_permission",
     "dm_call_decline",
     "dm_call_hang_up",
     "dm_call_set_flags",
@@ -1006,7 +1007,7 @@ pub(crate) fn guarded<R: Runtime>(
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
         let webview = invoke.message.webview();
-        let Some(state) = webview.try_state::<DesktopState>() else {
+        let Some(state) = crate::account_host::current(webview.app_handle()) else {
             return handler(invoke);
         };
         if before_command(&state, invoke.message.command(), invoke.message.payload())

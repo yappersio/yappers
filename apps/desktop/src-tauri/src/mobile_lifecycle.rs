@@ -2,8 +2,6 @@ use std::time::Duration;
 
 use tauri::{App, AppHandle, Manager, RunEvent};
 
-use crate::state::DesktopState;
-
 const EXIT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn install(_app: &mut App) -> tauri::Result<()> {
@@ -20,7 +18,7 @@ pub(crate) fn mark_main_window_shown(_app: &AppHandle) {}
 pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     if let RunEvent::WindowEvent { event, .. } = &event {
-        if let Some(state) = app.try_state::<DesktopState>() {
+        if let Some(state) = crate::account_host::current(app.app_handle()) {
             match event {
                 tauri::WindowEvent::Suspended => {
                     state.foreground_changed(false);
@@ -29,7 +27,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
                     crate::chat_lock_commands::emit_current(app);
                     let app = app.clone();
                     crate::crash_capture::spawn_blocking_logged(move || {
-                        if let Some(state) = app.try_state::<DesktopState>() {
+                        if let Some(state) = crate::account_host::current(app.app_handle()) {
                             state.prepare_for_background();
                         }
                     });
@@ -52,13 +50,10 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             ..
         }
     ) {
-        if let Some(state) = app.try_state::<DesktopState>() {
+        if let Some(state) = crate::account_host::current(app.app_handle()) {
             let generation = state.network_change_generation();
-            let app = app.clone();
             crate::crash_capture::spawn_logged(async move {
-                app.state::<DesktopState>()
-                    .notify_network_change(generation)
-                    .await;
+                state.notify_network_change(generation).await;
             });
         }
     }
@@ -77,7 +72,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
         // FT-08: the transfer service never outlives the app that owns the transfers.
         #[cfg(target_os = "android")]
         crate::android_background::stop_transfer_service();
-        let Some(state) = app.try_state::<DesktopState>() else {
+        let Some(state) = crate::account_host::current(app.app_handle()) else {
             return;
         };
         let outcome = crate::shutdown_on_worker(app, EXIT_SHUTDOWN_TIMEOUT);

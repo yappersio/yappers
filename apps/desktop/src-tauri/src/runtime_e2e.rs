@@ -17,6 +17,32 @@ pub(crate) fn background() -> bool {
     *BACKGROUND.get_or_init(|| std::env::var_os(BACKGROUND_ENV).is_some_and(|value| value == "1"))
 }
 
+/// H1: the harness owns restarts when this is `1`; the app exits with
+/// [`RESTART_EXIT_CODE`] instead of re-execing outside the harness's job.
+#[cfg(feature = "runtime-e2e")]
+const RESTART_EXITS_ENV: &str = "HUB_E2E_RESTART_EXITS";
+/// H1: the process exit a harness restart produces, distinct from a crash.
+#[cfg(feature = "runtime-e2e")]
+pub(crate) const RESTART_EXIT_CODE: i32 = 75;
+
+/// H1: whether a harness restart should exit instead of re-execing.
+#[cfg(feature = "runtime-e2e")]
+pub(crate) fn restart_exits() -> bool {
+    restart_exits_value(std::env::var_os(RESTART_EXITS_ENV).as_deref())
+}
+
+#[cfg(feature = "runtime-e2e")]
+fn restart_exits_value(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value == "1")
+}
+
+/// H1: ends this process with the harness restart code (the harness then
+/// starts the same client on the same data dir).
+#[cfg(feature = "runtime-e2e")]
+pub(crate) fn exit_for_restart() -> ! {
+    std::process::exit(RESTART_EXIT_CODE);
+}
+
 /// Opens a window unfocused, unfocusable, outside the taskbar and off every screen. Its first
 /// show then does not activate it, and it stays shown: WebView2 can stop producing frames for a
 /// hidden or minimised window.
@@ -27,6 +53,25 @@ pub(crate) fn place_in_background(window: &mut WindowConfig) {
     window.center = false;
     window.x = Some(OFFSCREEN);
     window.y = Some(OFFSCREEN);
+}
+
+/// BKP-03: set by the runtime harness to one directory for every client of a run; the clients
+/// publish and look up short codes and restore locators there instead of a pkarr relay, which
+/// local-only mode never reaches.
+const REGISTRY_ENV: &str = "HUB_E2E_REGISTRY_DIR";
+
+/// Points `app`'s short codes and restore locators at the harness's shared directory, when the
+/// harness set one.
+pub(crate) fn install_registry(app: &hub_app::HubApp) {
+    let Some(directory) = std::env::var_os(REGISTRY_ENV) else {
+        return;
+    };
+    match hub_net::short_code_registry::file::FileShortCodeRegistry::new(directory) {
+        Ok(registry) => app
+            .short_codes()
+            .use_registry(std::sync::Arc::new(registry)),
+        Err(error) => tracing::warn!(%error, "runtime-e2e: the shared registry is unavailable"),
+    }
 }
 
 /// The path the next backup export/import/stage command answers for its native dialog, set by
@@ -100,7 +145,7 @@ fn emit_drop(
         "tauri://drag-over",
         serde_json::json!({ "position": position }),
     )?;
-    if let Some(state) = window.try_state::<crate::state::DesktopState>() {
+    if let Some(state) = crate::account_host::current(window.app_handle()) {
         state.grant_dropped_paths(&paths);
     }
     emit(
@@ -407,6 +452,15 @@ pub(crate) fn capture_notice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "runtime-e2e")]
+    #[test]
+    fn only_the_value_one_owns_a_restart() {
+        assert!(restart_exits_value(Some(std::ffi::OsStr::new("1"))));
+        assert!(!restart_exits_value(Some(std::ffi::OsStr::new("0"))));
+        assert!(!restart_exits_value(None));
+        assert_eq!(RESTART_EXIT_CODE, 75);
+    }
 
     #[test]
     fn a_backup_path_is_consumed_once_and_can_be_cleared() {

@@ -12,7 +12,6 @@ import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubToolbar } from "../../shared/ui/primitive/HubToolbar";
 import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
-import { loadEmojiGraphics, useEmojiGraphic } from "../../shared/emoji/emojiGraphics";
 
 import { loadEmojiCatalog, useEmojiCatalog } from "./emojiCatalog";
 import type { EmojiEntry } from "./emojiData";
@@ -92,7 +91,6 @@ export function EmojiPickerBody({ onPick, onClose }: { onPick(emoji: string): vo
   const { locale, messages } = useI18n();
   const text = messages.composer;
   const state = useEmojiCatalog(true);
-  const graphics = useEmojiGraphic("\u{1F44B}");
   const { catalog } = state;
   const tone = useEmojiTone();
   const [query, setQuery] = useState("");
@@ -110,8 +108,8 @@ export function EmojiPickerBody({ onPick, onClose }: { onPick(emoji: string): vo
   const hasRecents = useMemo(() => catalog !== null &&
     recentEmojiEntries(recents, catalog).some((entry) => entry.group !== 2), [catalog, recents]);
   const category = shownEmojiCategory(chosen === "recent" && !hasRecents ? "all" : chosen ?? (hasRecents ? "recent" : "all"), searching);
-  const ready = catalog !== null && graphics.phase === "ready";
-  const busy = state.phase === "idle" || state.phase === "loading" || graphics.phase === "idle" || graphics.phase === "loading";
+  const ready = catalog !== null;
+  const busy = state.phase === "idle" || state.phase === "loading";
   const entries = useMemo(() => {
     if (catalog === null || !ready) return [];
     if (variantOf !== null) return getEmojiVariants(variantOf, catalog).filter((entry) => entry.group !== 2);
@@ -213,7 +211,7 @@ export function EmojiPickerBody({ onPick, onClose }: { onPick(emoji: string): vo
       {busy ? <HubSpinner size={24} label={text.emojiLoading} /> : <>
         <span>{text.emojiLoadFailed}</span>
         <HubButton type="button" variant="link" size="sm" onClick={() => {
-          void Promise.all([loadEmojiCatalog(), loadEmojiGraphics()]).catch(() => undefined);
+          void loadEmojiCatalog().catch(() => undefined);
         }}>
           {text.emojiRetry}
         </HubButton>

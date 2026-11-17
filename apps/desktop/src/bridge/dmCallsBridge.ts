@@ -1,5 +1,5 @@
 import { BridgeValidationError } from "./commandErrors";
-// DM voice calls (`docs/design/dm-calls.md`). Mirrors the eight `dm_call_*` Tauri commands
+// DM voice calls (`docs/design/dm-calls.md`). Mirrors the nine `dm_call_*` Tauri commands
 // registered from `src-tauri/src/dm_call_commands.rs`, whose state methods live in
 // `src-tauri/src/state/dm_calls.rs`, and the four events that module sends.
 //
@@ -121,6 +121,10 @@ export interface DmCallState {
   call: DmCall | null;
   /** Incoming accept acknowledged a surface that displayed video. */
   cameraOnAccept: boolean;
+  /** A native answer still waits for this webview's OS permission step (#187). */
+  permissionPending: boolean;
+  /** This webview refused the microphone: the connected call stays muted without devices. */
+  permissionDenied: boolean;
   /** Whether the devices are open on the call's media. */
   mediaActive: boolean;
   mediaError: DmCallMediaError | null;
@@ -254,14 +258,19 @@ function parseDmCallState(value: unknown): DmCallState {
   const state = record(value, "DM call state");
   exactKeys(
     state,
-    ["owner", "call", "cameraOnAccept", "mediaActive", "mediaError", "deviceState", "muted",
-      "deafened"],
+    ["owner", "call", "cameraOnAccept", "permissionPending", "permissionDenied", "mediaActive",
+      "mediaError", "deviceState", "muted", "deafened"],
     "DM call state",
   );
   const call = state.call === null ? null : parseDmCall(state.call);
   const owner = state.owner === null ? null : parseDmCallOwner(state.owner);
   if (call !== null && owner === null) throw new BridgeValidationError("DM call owner is missing");
   assertBoolean(state.cameraOnAccept, "DM call cameraOnAccept");
+  assertBoolean(state.permissionPending, "DM call state permissionPending");
+  assertBoolean(state.permissionDenied, "DM call state permissionDenied");
+  if (state.permissionPending && state.permissionDenied) {
+    throw new BridgeValidationError("DM call state cannot both wait for and refuse the permission");
+  }
   assertBoolean(state.mediaActive, "DM call state mediaActive");
   let mediaError: DmCallMediaError | null = null;
   if (state.mediaError !== null) {
@@ -275,6 +284,8 @@ function parseDmCallState(value: unknown): DmCallState {
     owner,
     call,
     cameraOnAccept: state.cameraOnAccept,
+    permissionPending: state.permissionPending,
+    permissionDenied: state.permissionDenied,
     mediaActive: state.mediaActive,
     mediaError,
     deviceState,
@@ -392,6 +403,21 @@ export async function dmCallAccept(callId: string, owner: DmCallOwner,
   assertBoolean(video, "video");
   return invoke<unknown>("dm_call_accept", { callId, owner,
     video }).then((state) => parseOwnedDmCallState(state, owner));
+}
+
+/**
+ * Answers the OS permission step after a lock-screen or CallKit answer (#187): a granted
+ * microphone opens the call's devices, `camera` arms a granted video answer, and a refusal keeps
+ * the connected call muted with its notice.
+ */
+export async function dmCallAcceptPermission(callId: string, owner: DmCallOwner,
+  granted: boolean, camera: boolean): Promise<DmCallState> {
+  assertCallId(callId, "callId");
+  parseDmCallOwner(owner);
+  assertBoolean(granted, "granted");
+  assertBoolean(camera, "camera");
+  return invoke<unknown>("dm_call_accept_permission", { callId, owner, granted,
+    camera }).then((state) => parseOwnedDmCallState(state, owner));
 }
 
 /**

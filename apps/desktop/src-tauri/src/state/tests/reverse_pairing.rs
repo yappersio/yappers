@@ -99,15 +99,17 @@ fn spawn_joiner_attempt(
     let cancel = started.cancel;
     let task_joiner = Arc::clone(joiner);
     let progress_joiner = Arc::clone(joiner);
-    let task = tokio::spawn(async move {
+    let (done, completed) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
         let result = attempt
             .complete(cancel, move |progress| {
                 progress_joiner.update_joiner_pairing_progress(attempt_id, progress);
             })
             .await;
         task_joiner.finish_joiner_pairing(attempt_id, result).await;
+        let _ = done.send(());
     });
-    started.task_registration.send(task).unwrap();
+    started.task_registration.send(completed).unwrap();
 }
 
 async fn join_from_code(joiner: &Arc<DesktopState>, code: &str) {

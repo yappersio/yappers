@@ -8,6 +8,9 @@ import { accountId, channelId, spaceId } from "../ids.mjs";
 
 const TOKYO_GENERAL_ROUTE = `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`;
 const AIKO_ROUTE = `/messages/classic/${accountId("aiko")}`;
+// Aiko's chat starts locked in the preview (the chat lock's default), so the caller's own
+// permission state opens Kenji's chat, which is not.
+const KENJI_ROUTE = `/messages/classic/${accountId("kenji")}`;
 
 export const DM_CALLS_SCENARIOS = [
   { id: "dm-video-header", world: "dm-video-header", route: AIKO_ROUTE },
@@ -39,6 +42,35 @@ export const DM_CALLS_SCENARIOS = [
   { id: "dm-call-incoming", world: "dm-call-incoming", route: TOKYO_GENERAL_ROUTE },
   { id: "dm-call-incoming-in-voice", world: "dm-call-incoming-in-voice", route: TOKYO_GENERAL_ROUTE },
   { id: "dm-call-ringing-out", world: "dm-call-ringing-out", route: AIKO_ROUTE },
+  { id: "dm-call-permission-caller", world: "dm-call-permission-caller", route: KENJI_ROUTE, steps: [
+    // The preview's locked-chat read failure raises a two-second toast on mount; let it go.
+    { kind: "wait", ms: 2_500 },
+    { kind: "wait-for", selector: "[data-call-kind=voice]:not([aria-disabled=true])" },
+    { kind: "click-target", selector: "[data-call-kind=voice]" },
+    { kind: "wait-for", selector: "[data-call-permission=microphone]" },
+  ] },
+  { id: "dm-call-permission-callee", world: "dm-call-permission-callee",
+    route: TOKYO_GENERAL_ROUTE, steps: [
+      { kind: "wait", ms: 2_500 },
+      { kind: "wait-for", selector: "[data-scope=dm-call-card] [data-part=actions] button" },
+      // Accept is the card's second action, after Decline, in every language.
+      { kind: "click-target", selector: "[data-scope=dm-call-card] [data-part=actions] button:last-child" },
+      // Accepting opens Aiko's conversation, which the preview starts locked; open it behind the card.
+      { kind: "wait-for", selector: "[data-locked-chat-gate] button" },
+      { kind: "click-target", selector: "[data-locked-chat-gate] button" },
+      // The chat's first read after opening raises the preview's two-second failure toast.
+      { kind: "wait", ms: 2_500 },
+      { kind: "wait-for", selector: "[data-scope=dm-call-card][data-allow=microphone]" },
+    ] },
+  { id: "dm-call-native-permission", world: "dm-call-native-permission",
+    route: AIKO_ROUTE, steps: [
+      // The shell's call card follows every route; wait for the permission state to settle.
+      { kind: "wait-for", selector: "[data-allow=microphone]" },
+    ] },
+  { id: "dm-call-native-denied", world: "dm-call-native-denied",
+    route: AIKO_ROUTE, steps: [
+      { kind: "wait-for", selector: "[data-permission=denied]" },
+    ] },
   { id: "dm-call-in-call", world: "dm-call-in-call", route: AIKO_ROUTE },
   { id: "dm-call-log", world: "dm-call-log", route: AIKO_ROUTE },
 ];

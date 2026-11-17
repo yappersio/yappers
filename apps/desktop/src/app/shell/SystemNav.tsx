@@ -23,6 +23,7 @@ import { unreadDmSummaries } from "../../features/messages/dmSummaryModel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { getThemePack, navLabelsStoreFor } from "../../shared/theme/packRegistry";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubMenu, type HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { SlidingIndicator } from "../../shared/ui/primitive/HubSegmented";
@@ -208,10 +209,9 @@ export function SystemNav({ accountId }: { accountId: string }) {
   const { compactNav } = useShellMetrics();
   const navigate = useNavigate();
   const experience = useStore(appliedAppearanceStore, state => state.effective.experience);
-  const vertical = experience === "horizon";
-  // Relay may keep its row to icons at every width (Settings > Appearance).
-  const labels = useStore(appliedAppearanceStore, state =>
-    state.effective.experience !== "relay" || state.effective.relayLabels === "on");
+  const vertical = getThemePack(experience).navOrientation === "vertical";
+  // A pack may keep its row to icons at every width (Relay's Settings > Appearance switch).
+  const labels = useStore(navLabelsStoreFor(experience), state => state.value === "on");;
   const root = useRef<HTMLElement>(null);
   const capacity = useVerticalNavFit(root, vertical, DESTINATIONS.length + 1);
   const bell = useInboxBell();

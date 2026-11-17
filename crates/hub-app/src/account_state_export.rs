@@ -4,7 +4,7 @@ use crate::{DeviceAuthorityStatus, HubApp};
 use hub_core::{
     account_state_export::{
         ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport, ExportBlock, ExportContactName,
-        ExportContactReachability, ExportPreferences, ExportRelationship,
+        ExportContactReachability, ExportIgnore, ExportPreferences, ExportRelationship,
     },
     bounded::{BoundedString, BoundedVec},
     codec::encode_canonical_body,
@@ -205,6 +205,56 @@ impl HubApp {
                 *contact = row.contact.clone();
             }
         }
+        // BKP-03: each ignore with the signed time of its policy, so a restored device keeps it
+        // in force. An ignore a restored backup carried here goes on, newest first while the
+        // list has room, until a request of its own replaces it.
+        let mut ignored_at: BTreeMap<_, _> = prepared
+            .relationships
+            .iter()
+            .filter_map(|pair| {
+                let contact = pair
+                    .contact()
+                    .filter(|contact| contact.state == hub_core::wire::ContactState::IGNORED)?;
+                Some((contact.peer_account, pair.ignored_at_ms()?))
+            })
+            .collect();
+        let mut restored: Vec<_> = self
+            .store()
+            .restored_ignores(identity.account_id())?
+            .into_iter()
+            .collect();
+        restored.sort_by_key(|(peer, at)| (std::cmp::Reverse(*at), *peer));
+        for (peer, at) in restored {
+            if contacts.len() >= hub_core::limits::MAX_RELATIONSHIP_PEERS {
+                break;
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) = contacts.entry(peer) {
+                entry.insert(hub_core::account_state_export::ExportContact {
+                    peer_account: peer,
+                    state: hub_core::wire::ContactState::IGNORED,
+                    request_id: None,
+                });
+                ignored_at.insert(peer, at);
+            }
+        }
+        let ignores: Vec<_> = ignored_at
+            .into_iter()
+            .map(|(account_id, ignored_at_ms)| ExportIgnore {
+                account_id,
+                ignored_at_ms,
+            })
+            .collect();
+        // BKP-03: this account's own signed buddy statements, so a restored device lists its
+        // buddies before any of them is reachable.
+        let buddy_trust = budget::own_statements(
+            self.store()
+                .backup_buddies()
+                .standings(identity.account_id())
+                .map_err(|_| AccountStateExportError::Incomplete)?
+                .into_iter()
+                .filter_map(|(_, standing)| standing.own)
+                .collect(),
+        );
         let mut relationships = Vec::new();
         for document in prepared.evidence.documents() {
             let Some(descriptor) = &document.descriptor.relationship else {
@@ -470,6 +520,14 @@ impl HubApp {
                 created_at_ms: Some(hub_core::time::unix_now_ms_saturating()),
                 contact_names: (!contact_names.is_empty())
                     .then(|| BoundedVec::new(contact_names))
+                    .transpose()
+                    .map_err(|_| AccountStateExportError::Snapshot)?,
+                ignores: (!ignores.is_empty())
+                    .then(|| BoundedVec::new(ignores))
+                    .transpose()
+                    .map_err(|_| AccountStateExportError::Snapshot)?,
+                buddy_trust: (!buddy_trust.is_empty())
+                    .then(|| BoundedVec::new(buddy_trust))
                     .transpose()
                     .map_err(|_| AccountStateExportError::Snapshot)?,
                 ..Default::default()

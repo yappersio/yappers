@@ -135,7 +135,7 @@ export function ScopedVoiceMicTestControls({
           title={text.micTestFailed}
           actions={
             <HubButton size="sm" busy={pending} disabled={unsupported}
-              onClick={refusalNeedsSettings(status.error) ? openAppSettings : onRetry}>
+              onClick={refusalNeedsSettings(status.error) ? () => openAppSettings("microphone") : onRetry}>
               {refusalNeedsSettings(status.error) ? text.openSettings : text.retryMedia}
             </HubButton>
           }

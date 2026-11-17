@@ -718,8 +718,12 @@ fn wire_level_uses_processed_pcm_power_and_preserves_a_six_db_increase() {
     for (index, dbov) in [30.0_f32, 24.0].into_iter().enumerate() {
         // Whole-cycle sine RMS is peak / sqrt(2); all processing disabled.
         let peak = 32768.0 * 2.0_f32.sqrt() * 10.0_f32.powf(-dbov / 20.0);
+        // The gate fades its first frame in over 5 ms; the next frame carries the level.
+        sender
+            .encode(&tone(1000, peak), timestamp(index as u64 * 2), false)
+            .unwrap();
         let frame = sender
-            .encode(&tone(1000, peak), timestamp(index as u64), false)
+            .encode(&tone(1000, peak), timestamp(index as u64 * 2 + 1), false)
             .unwrap()
             .unwrap();
         assert_eq!(frame.level, dbov as u8);

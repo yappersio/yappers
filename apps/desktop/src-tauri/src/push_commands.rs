@@ -1,8 +1,9 @@
 //! Native agents install a NativePushAdapter when their platform plugin is available.
 //! Builds without it return Unsupported("no native push") without requesting tokens.
+use crate::account_host::Active;
 use crate::{
     commands::CommandError,
-    state::{DesktopState, DesktopStateError, PushSettingsResponse, PushWakeResponse},
+    state::{DesktopStateError, PushSettingsResponse, PushWakeResponse},
 };
 use hub_app::push_registration::{
     LastPushRegistration, PushAttemptError, PushFuture, PushHost, PushRegistration, PushSnapshot,
@@ -10,7 +11,7 @@ use hub_app::push_registration::{
 };
 use hub_core::push::{PushRegistrationPlain, PushWakeClass};
 use std::{sync::Arc, time::Duration};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager};
 
 /// Install before start_services. Enable must report permission failure or request a fresh
 /// token callback, and a late native answer as `Retry`; APNs/PushKit tokens are raw bytes, and
@@ -47,13 +48,16 @@ pub async fn push_native_disable(app: &AppHandle) -> Result<(), PushUnsupported>
     }
     app.state::<NativePushAdapter>().0.disable().await
 }
-struct Host(AppHandle);
+struct Host {
+    app: AppHandle,
+    state: Arc<crate::state::DesktopState>,
+}
 impl PushHost for Host {
     fn native_enable(&self) -> PushFuture<'_, Result<(), PushAttemptError>> {
-        Box::pin(push_native_enable(&self.0))
+        Box::pin(push_native_enable(&self.app))
     }
     fn native_disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
-        Box::pin(push_native_disable(&self.0))
+        Box::pin(push_native_disable(&self.app))
     }
     fn register(
         &self,
@@ -62,8 +66,8 @@ impl PushHost for Host {
     ) -> PushFuture<'_, Result<Option<LastPushRegistration>, PushAttemptError>> {
         Box::pin(async move {
             let clearing = tokens.is_none();
+            let state = Arc::clone(&self.state);
             let result = tokio::time::timeout(Duration::from_secs(30), async {
-                let state = self.0.state::<DesktopState>();
                 let (generation, _, context) = state.push_network_context().await;
                 let context = context.ok_or(PushAttemptError::Retry)?;
                 let selection = context.registration_selection().await?;
@@ -103,18 +107,23 @@ impl PushHost for Host {
         );
         #[cfg(target_os = "android")]
         if !snapshot.enabled {
-            tauri::async_runtime::spawn(crate::android_push::suspend_delivery());
+            crate::crash_capture::spawn_logged(crate::android_push::suspend_delivery());
         }
-        let _ = self.0.emit("push-settings-changed", response);
+        crate::account_events::emit_account(
+            &self.app,
+            self.state.event_session_id(),
+            "push-settings-changed",
+            &response,
+        );
     }
 }
 
 pub(crate) async fn run(
     app: AppHandle,
+    state: Arc<crate::state::DesktopState>,
     registration: Arc<PushRegistration>,
     mut changes: tokio::sync::watch::Receiver<()>,
 ) {
-    let state = app.state::<DesktopState>();
     let (mut generation, mut privacy, mut context) = state.push_network_context().await;
     // Nothing registers before this device runs an account (owner, 2026-10-25): the native
     // enable asks for notifications, and the first launch asks for them in onboarding's
@@ -138,7 +147,10 @@ pub(crate) async fn run(
         tracing::warn!(%error, "push registration could not start");
         return;
     }
-    let host = Host(app.clone());
+    let host = Host {
+        app: app.clone(),
+        state: Arc::clone(&state),
+    };
     let result = tokio::select! {
         result = registration.run(&host) => result,
         result = async {
@@ -172,15 +184,13 @@ pub(crate) async fn run(
 }
 
 #[tauri::command]
-pub(crate) async fn push_settings_get(
-    state: State<'_, DesktopState>,
-) -> Result<PushSettingsResponse, CommandError> {
+pub(crate) async fn push_settings_get(state: Active) -> Result<PushSettingsResponse, CommandError> {
     state.push_settings_get().map_err(Into::into)
 }
 #[tauri::command]
 pub(crate) async fn push_settings_set(
     enabled: bool,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PushSettingsResponse, CommandError> {
     let result = state
         .push_settings_set(enabled)
@@ -198,7 +208,7 @@ pub(crate) async fn push_token_updated(
     token: Vec<u8>,
     voip_token: Option<Vec<u8>>,
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: Active,
 ) -> Result<PushSettingsResponse, CommandError> {
     if !native_available(&app) {
         return state.push_settings_get().map_err(Into::into);
@@ -208,10 +218,7 @@ pub(crate) async fn push_token_updated(
         .map_err(Into::into)
 }
 #[tauri::command]
-pub(crate) async fn push_wake(
-    class: u8,
-    state: State<'_, DesktopState>,
-) -> Result<PushWakeResponse, CommandError> {
+pub(crate) async fn push_wake(class: u8, state: Active) -> Result<PushWakeResponse, CommandError> {
     let class = match class {
         1 => PushWakeClass::MESSAGE,
         2 => PushWakeClass::CALL,

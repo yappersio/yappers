@@ -11,6 +11,7 @@ import { EmptyArt } from "./EmptyArt";
 import { Frame } from "./Frame";
 import { HomeHero } from "./HomeHero";
 import { LinkMap } from "./LinkMap";
+import { LoaderArt } from "./LoaderArt";
 import { OnboardingStage } from "./OnboardingStage";
 import { ShellLayout } from "./ShellLayout";
 import { SpaceHeader } from "./SpaceHeader";
@@ -18,6 +19,7 @@ import { SpacePeek } from "./SpacePeek";
 import { SpaceSwitcher } from "./SpaceSwitcher";
 import { SpeakingRing } from "./SpeakingRing";
 import { Texture } from "./Texture";
+import { TrafficArt } from "./TrafficArt";
 import { VoiceStageDecor } from "./VoiceStageDecor";
 import { Wordmark } from "./Wordmark";
 import { WorldBackdrop } from "./WorldBackdrop";
@@ -42,4 +44,6 @@ export const nightDecor: DecorKit = {
   OnboardingStage,
   HomeHero,
   ContextCard,
+  TrafficArt,
+  LoaderArt,
 };

@@ -153,7 +153,7 @@ export function PeopleLibrary({
   }
 
   function requestRemoveIgnored(contact: ContactSnapshot) {
-    if (contact.state !== "ignored" || contact.requestId === null) return;
+    if (contact.state !== "ignored") return;
     void confirm(
       removeIgnoredRequestConfirm(
         contact.accountId,

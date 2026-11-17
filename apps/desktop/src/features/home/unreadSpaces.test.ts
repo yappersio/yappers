@@ -32,6 +32,7 @@ function channel(channelId: string, unreadCount: number, extra: Partial<ScopedCh
     categoryId: null,
     topic: null,
     pinnedCount: 0,
+    removedMemberMayRead: false,
     ...extra,
   } as ScopedChannelSummary;
 }
