@@ -1466,7 +1466,18 @@ impl AccountHost {
         }
         if let Err(error) = self.set_active(&target, now_ms) {
             tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
-            return Err(CommandError::from_code("accounts_registry_write_failed"));
+            // The swap is past tearing A down but cannot commit B: restarting is the only
+            // outcome that leaves neither account half-switched.
+            self.fail(
+                Some(target.clone()),
+                DesktopStartupFailure::AccountSwitchDrainTimeout,
+            );
+            platform.request_restart();
+            return Ok(SwapReport {
+                drained: false,
+                restarted: true,
+                timed_out: true,
+            });
         }
         let failure = DesktopStartupFailure::AccountSwitchDrainTimeout;
         self.fail(Some(target.clone()), failure);
@@ -2440,6 +2451,36 @@ mod tests {
         let platform = TestPlatform::new(Arc::clone(&log));
         let report = swap(&host, &b, &platform);
         assert!(report.timed_out && !report.drained && report.restarted);
+        assert!(platform.restart.load(Ordering::Acquire));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+
+    /// Finding 10: a timed-out swap that cannot write the registry restarts instead of
+    /// staying in `Switching` with no way forward.
+    #[test]
+    fn a_timed_out_swap_that_cannot_write_the_registry_restarts() {
+        let (_root, host, _a, b) = two_slots();
+        host.set_drain_timeout(Duration::from_millis(30));
+        let host = Arc::new(host);
+        let cleared = Arc::clone(&host);
+        host.watch_steps(Arc::new(move |step| {
+            if step == SwapStep::ShutdownReturned {
+                *cleared.slots.lock_unpoisoned() = None;
+            }
+        }));
+        let runtime = host.current_runtime().unwrap();
+        let (entered, is_entered) = std::sync::mpsc::channel();
+        runtime.spawn("stuck", async move {
+            entered.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        });
+        is_entered.recv().unwrap();
+        drop(runtime);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let report =
+            tauri::async_runtime::block_on(host.swap_for_test(b, false, &platform)).unwrap();
+        assert!(report.timed_out && report.restarted && !report.drained);
         assert!(platform.restart.load(Ordering::Acquire));
         std::thread::sleep(std::time::Duration::from_millis(400));
     }
