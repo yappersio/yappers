@@ -20,11 +20,13 @@ const KENJI: StreamPeer = { accountId: "account-kenji", deviceId: "device-kenji"
 
 function state(streams: StreamPeer[]): ScreenShareState {
   return {
-    live: null,
-    watching: null,
+    live: [],
+    watching: [],
     streams: streams.map((sharer) => ({
-      sharer,
-      info: { generation: "5", codec: "vp8", width: 1_280, height: 720, fps: 30, audio: false, source: "screen" },
+      sharer, track: "screen",
+      info: { generation: "5", sound: false,
+        encodings: [{ id: 0, codec: "vp8", width: 1_280, height: 720, fps: 30,
+          bitrateKbps: 2500, temporalLayers: 0 }] },
     })),
   };
 }
