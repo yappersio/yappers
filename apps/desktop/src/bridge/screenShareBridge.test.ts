@@ -204,6 +204,12 @@ describe("parsers", () => {
       type: "ended",
       reason: "stream_ended",
     });
+    expect(parseViewerEvent({ type: "serving", generation: "7", encoding: 1, reason: 1 }))
+      .toEqual({ type: "serving", generation: "7", encoding: 1, reason: 1 });
+    expect(parseViewerEvent({ type: "serving", generation: "7", encoding: null, reason: 2 }))
+      .toEqual({ type: "serving", generation: "7", encoding: null, reason: 2 });
+    expect(parseViewerEvent({ type: "serving", generation: "7", encoding: 3, reason: 1 }))
+      .toBeNull();
     expect(parseViewerEvent({ type: "ended", reason: "somewhere" })).toBeNull();
   });
 });
@@ -432,6 +438,33 @@ describe("subscribing", () => {
     await handle.requestKeyframe();
     expect(invokeMock).toHaveBeenLastCalledWith("screen_share_request_keyframe", {
       subscription: 3,
+    });
+  });
+
+  it("reports the decoder's drawn pictures with the queue", async () => {
+    invokeMock
+      .mockResolvedValueOnce({ subscription: 3 })
+      .mockResolvedValueOnce(null);
+    const handlers: WatchHandlers = {
+      onInfo: vi.fn(),
+      onFrame: vi.fn(),
+      onNotice: vi.fn(),
+      onEnded: vi.fn(),
+    };
+    const handle = await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], 40,
+      handlers);
+    handle.reportDecoder(2, 9);
+    openFrames!.send(
+      encodeFrameBatch(2, [
+        { subscription: 3, message: encodeFrameMessage(frameHeader(1), new Uint8Array([1])) },
+      ]),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    const ack = invokeMock.mock.calls.find(([command]) => command === "screen_share_ack_frames");
+    expect(ack?.[1]).toEqual({
+      batch: 2,
+      queues: [{ subscription: 3, queued: 2, decoded: 9 }],
     });
   });
 

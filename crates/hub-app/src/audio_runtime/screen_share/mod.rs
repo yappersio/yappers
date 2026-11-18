@@ -290,6 +290,8 @@ pub enum ViewerEvent {
     Info(StreamInfo),
     Frame(ViewerFrame),
     Notice(ViewerNotice),
+    /// The publisher lowered this subscription from what it asked.
+    Serving(hub_core::video_media::StreamServing),
     Ended(WatchEnd),
 }
 

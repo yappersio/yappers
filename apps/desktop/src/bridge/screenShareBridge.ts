@@ -739,6 +739,7 @@ export function parseSharerEvent(value: unknown): SharerEvent | null {
 export type ViewerEvent =
   | { type: "info"; info: StreamInfo }
   | { type: "notice"; notice: ViewerNotice }
+  | { type: "serving"; generation: string; encoding: number | null; reason: number }
   | { type: "ended"; reason: WatchEndReason };
 
 /** The event a subscription carried, or `null` when it is malformed. */
@@ -753,6 +754,14 @@ export function parseViewerEvent(value: unknown): ViewerEvent | null {
         exactKeys(event, ["type", "notice"], "Viewer event");
         assertClosedValue(event.notice, VIEWER_NOTICES, "Viewer event notice");
         return { type: "notice", notice: event.notice };
+      case "serving": {
+        exactKeys(event, ["type", "generation", "encoding", "reason"], "Viewer event");
+        assertGeneration(event.generation, "Viewer event generation");
+        if (event.encoding !== null) assertSafeCount(event.encoding, "Viewer event encoding", 2);
+        assertSafeCount(event.reason, "Viewer event reason", 65_535);
+        return { type: "serving", generation: event.generation,
+          encoding: event.encoding as number | null, reason: event.reason };
+      }
       case "ended":
         exactKeys(event, ["type", "reason"], "Viewer event");
         assertClosedValue(event.reason, WATCH_END_REASONS, "Viewer event reason");
@@ -1249,6 +1258,8 @@ export interface WatchHandlers {
   onInfo(info: StreamInfo): void;
   onFrame(frame: ViewerFrame): void;
   onNotice(notice: ViewerNotice): void;
+  /** The publisher lowered this subscription from what it asked. */
+  onServing?(serving: { generation: string; encoding: number | null; reason: number }): void;
   /** The subscription is over, whichever way; no other handler is called after it. */
   onEnded(reason: WatchEndReason): void;
 }
@@ -1264,8 +1275,8 @@ export interface WatchHandle {
   requestKeyframe(): Promise<void>;
   /** The subscription's path, counted frames and measured bitrate. */
   status(): Promise<SubscriptionStatus>;
-  /** How many frames wait in the decoder now; sent in the next acknowledgement. */
-  reportDecoder(queuedFrames: number): void;
+  /** How many frames wait in the decoder and how many it has drawn; sent in the next acknowledgement. */
+  reportDecoder(queuedFrames: number, decodedFrames?: number): void;
   /** Stops watching. Nothing is delivered afterwards; one that is over already is no error. */
   stop(): Promise<void>;
 }
@@ -1281,6 +1292,9 @@ interface Subscription {
   acknowledgedDelivered: number;
   /** The decoder's queue as last reported, for the next acknowledgement. */
   queued: number | null;
+  /** The decoder's drawn pictures as last reported, and what was acknowledged. */
+  decoded: number | null;
+  acknowledgedDecoded: number;
 }
 
 const subscriptions = new Map<number, Subscription>();
@@ -1325,9 +1339,13 @@ function acknowledge(batch: number, subscriptionsInBatch: readonly number[]): vo
   const report = [...queues].flatMap((id) => {
     const subscription = subscriptions.get(id);
     if (subscription === undefined) return [];
-    const decoded = subscription.delivered - subscription.acknowledgedDelivered;
-    const entry = { subscription: id, queued: subscription.queued ?? 0, decoded };
+    const delivered = subscription.delivered - subscription.acknowledgedDelivered;
+    const decoded = subscription.decoded === null
+      ? delivered
+      : Math.max(0, subscription.decoded - subscription.acknowledgedDecoded);
     subscription.acknowledgedDelivered = subscription.delivered;
+    if (subscription.decoded !== null) subscription.acknowledgedDecoded = subscription.decoded;
+    const entry = { subscription: id, queued: subscription.queued ?? 0, decoded };
     subscription.queued = null;
     return [entry];
   });
@@ -1582,6 +1600,10 @@ async function subscribeOnce(
         case "notice":
           handlers.onNotice(event.notice);
           return;
+        case "serving":
+          handlers.onServing?.({ generation: event.generation, encoding: event.encoding,
+            reason: event.reason });
+          return;
         case "ended":
           entry.over = true;
           subscriptions.delete(subscription);
@@ -1593,6 +1615,8 @@ async function subscribeOnce(
     delivered: 0,
     acknowledgedDelivered: 0,
     queued: null,
+    decoded: null,
+    acknowledgedDecoded: 0,
   };
   subscriptions.set(subscription, entry);
   afterCaller(() => {
@@ -1617,8 +1641,11 @@ async function subscribeOnce(
     async status() {
       return invoke<unknown>("screen_share_subscription_status", { subscription }).then(parseStatus);
     },
-    reportDecoder(queuedFrames) {
+    reportDecoder(queuedFrames, decodedFrames) {
       entry.queued = Math.min(Math.max(Math.trunc(queuedFrames), 0), 65_535);
+      if (decodedFrames !== undefined) {
+        entry.decoded = Math.min(Math.max(Math.trunc(decodedFrames), 0), Number.MAX_SAFE_INTEGER);
+      }
     },
     async stop() {
       entry.over = true;

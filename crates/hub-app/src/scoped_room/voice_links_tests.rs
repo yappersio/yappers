@@ -1606,7 +1606,7 @@ async fn next_video_frame(watch: &mut WatchSession) -> ViewerFrame {
         match event {
             ViewerEvent::Frame(frame) => return frame,
             ViewerEvent::Ended(end) => panic!("the watch ended: {end:?}"),
-            ViewerEvent::Info(_) | ViewerEvent::Notice(_) => {}
+            ViewerEvent::Info(_) | ViewerEvent::Notice(_) | ViewerEvent::Serving(_) => {}
         }
     }
 }

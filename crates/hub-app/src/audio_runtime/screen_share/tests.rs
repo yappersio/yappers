@@ -861,7 +861,7 @@ async fn next_frame(watch: &mut WatchSession) -> ViewerFrame {
         match next_event(watch).await {
             ViewerEvent::Frame(frame) => return frame,
             ViewerEvent::Ended(end) => panic!("the watch ended: {end:?}"),
-            ViewerEvent::Info(_) | ViewerEvent::Notice(_) => {}
+            ViewerEvent::Info(_) | ViewerEvent::Notice(_) | ViewerEvent::Serving(_) => {}
         }
     }
 }
@@ -1482,13 +1482,16 @@ fn no_relay() -> RelaySettings {
 
 /// How a watch begins, read as its events come: when its first frame or
 /// its end came, and which.
-fn first_outcome(mut watch: WatchSession) -> JoinHandle<(Instant, Result<u64, WatchEnd>)> {
+fn first_outcome(watch: WatchSession) -> JoinHandle<(Instant, Result<u64, WatchEnd>)> {
     tokio::spawn(async move {
+        let mut watch = watch;
         loop {
             match timeout(BOUND, watch.events.recv()).await {
                 Ok(Some(ViewerEvent::Frame(frame))) => return (Instant::now(), Ok(frame.sequence)),
                 Ok(Some(ViewerEvent::Ended(end))) => return (Instant::now(), Err(end)),
-                Ok(Some(ViewerEvent::Info(_) | ViewerEvent::Notice(_))) => {}
+                Ok(Some(
+                    ViewerEvent::Info(_) | ViewerEvent::Notice(_) | ViewerEvent::Serving(_),
+                )) => {}
                 Ok(None) => panic!("the watch went away without an end"),
                 Err(_) => panic!("neither a frame nor an end in time"),
             }

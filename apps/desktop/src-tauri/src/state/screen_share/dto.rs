@@ -13,6 +13,7 @@ use hub_app::{
 };
 use hub_core::{
     ids::{AccountId, DeviceId},
+    video_media::StreamServing,
     wire::AudioCodecProfile,
 };
 use serde::{Deserialize, Serialize};
@@ -1129,6 +1130,12 @@ pub enum ViewerEventDto {
     Info { info: StreamInfoDto },
     /// `reconnecting` or `catching_up`.
     Notice { notice: ViewerNoticeDto },
+    /// The publisher now serves this encoding, when it differs from the ask.
+    Serving {
+        generation: String,
+        encoding: Option<u8>,
+        reason: u16,
+    },
     /// The watch ended; the channel closes after it.
     Ended { reason: WatchEndDto },
 }
@@ -1169,6 +1176,14 @@ impl ViewerEventDto {
                 ViewerNotice::Reconnecting => ViewerNoticeDto::Reconnecting,
                 ViewerNotice::CatchingUp => ViewerNoticeDto::CatchingUp,
             },
+        }
+    }
+
+    pub(super) fn serving(serving: StreamServing) -> Self {
+        Self::Serving {
+            generation: generation_text(serving.generation),
+            encoding: serving.encoding,
+            reason: serving.reason,
         }
     }
 
@@ -1638,6 +1653,36 @@ mod tests {
                 json!({ "type": "ended", "reason": word })
             );
         }
+    }
+
+    #[test]
+    fn a_serving_event_names_the_generation_encoding_and_reason() {
+        let serving = StreamServing {
+            generation: 7,
+            encoding: Some(1),
+            reason: StreamServing::UPLOAD,
+            ext: hub_core::codec::OpaqueExtensions::empty(),
+        };
+        assert_eq!(
+            serde_json::to_value(ViewerEventDto::serving(serving.clone())).unwrap(),
+            json!({
+                "type": "serving", "generation": "7", "encoding": 1,
+                "reason": StreamServing::UPLOAD
+            })
+        );
+        let paused = StreamServing {
+            generation: 7,
+            encoding: None,
+            reason: StreamServing::RELAY_BUDGET,
+            ext: hub_core::codec::OpaqueExtensions::empty(),
+        };
+        assert_eq!(
+            serde_json::to_value(ViewerEventDto::serving(paused)).unwrap(),
+            json!({
+                "type": "serving", "generation": "7", "encoding": null,
+                "reason": StreamServing::RELAY_BUDGET
+            })
+        );
     }
 
     #[test]
