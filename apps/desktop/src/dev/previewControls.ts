@@ -632,8 +632,12 @@ function waitForMount(): Promise<void> {
   return new Promise((resolve) => {
     const check = () => {
       const root = document.getElementById("root");
-      if (root !== null && root.firstElementChild !== null &&
-        root.querySelector("[data-appearance-loading]") === null) resolve();
+      // Before the app lock is known, the cover lives in its own root above the
+      // app and #root stays empty by design (design-system 10.14, T30).
+      const lockRoot = document.getElementById("hub-lock-root");
+      if (((root !== null && root.firstElementChild !== null) ||
+          (lockRoot !== null && lockRoot.firstElementChild !== null)) &&
+        root?.querySelector("[data-appearance-loading]") === null) resolve();
       else requestAnimationFrame(check);
     };
     check();

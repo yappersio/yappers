@@ -11,6 +11,8 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout, type HubCalloutTone } from "../../shared/ui/primitive/HubCallout";
+import { HubLoading } from "../../shared/ui/primitive/HubLoading";
+import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubSurface } from "../../shared/ui/primitive/HubSurface";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobileSettingsPage, MobileSettingsRow } from "../../mobile/MobileSettingsPage";
@@ -67,6 +69,25 @@ export function SettingsPage({
         </footer>
       )}
     </section>
+  );
+}
+
+/**
+ * A section-sized first load: three skeleton lines in the group's own column,
+ * so the form replaces them without moving the page. The one status and the
+ * hidden label come from `HubLoading`.
+ */
+export function SettingsLoading({ label }: { label: string }) {
+  return (
+    <HubLoading size="panel" label={label}>
+      <span data-scope="settings-page" data-part="loading-skeleton"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading-skeleton"
+      >
+        <HubSkeleton width="long" />
+        <HubSkeleton width="medium" />
+        <HubSkeleton width="short" />
+      </span>
+    </HubLoading>
   );
 }
 

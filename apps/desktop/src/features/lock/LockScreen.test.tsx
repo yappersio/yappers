@@ -265,7 +265,8 @@ describe("what the lock layer shows for each phase", () => {
     const html = render(<LockScreen phase="unknown" />);
     expect(html).toContain('data-part="cover"');
     expect(byRole(html, "status", "Loading")).not.toBeNull();
-    expect(textContent(parseMarkup(html)).trim()).toBe("Loading");
+    // "Loading" is the hidden accessible name; the screen never shows the word.
+    expect(textContent(parseMarkup(html)).trim()).toBe("");
   });
 
   it("says the lock could not be read, and offers a retry, with nothing of the app", () => {

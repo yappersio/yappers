@@ -64,6 +64,12 @@
   gap: var(--hub-space-5);
 }
 
+.hub-scope-settings-page.hub-part-loading-skeleton {
+  display: grid;
+  gap: var(--hub-space-3);
+  padding-block: var(--hub-space-2);
+}
+
 .hub-scope-settings-page.hub-part-actions {
   display: flex;
   flex-wrap: wrap;
@@ -521,13 +527,6 @@
   .hub-scope-settings-page.hub-part-transfers :is(th, td):nth-child(4) {
     display: none;
   }
-}
-
-.hub-scope-settings-page.hub-part-loading {
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-  color: var(--hub-text-muted);
 }
 
 /* -- Appearance: the portal Play preview -- */

@@ -29,13 +29,13 @@ import { SpaceContextMenu } from "./spaceContextMenu";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { useSpaceArt } from "../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { catalogImage, type CatalogImageId } from "../../shared/ui/art/catalogModel";
 import { useCatalogBackground } from "../../shared/ui/art/useCatalogBackground";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
-import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 
 import { ScopedSpaceAvatar } from "./ScopedSpaceAvatar";
@@ -171,13 +171,13 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
       {mobile && <MobileSpacesHeader query={query} onQueryChange={setQuery} sort={sort} onSortChange={setSort}
         onCreate={onCreate} onJoin={onJoin} />}
       <ScopedPendingJoinsList />
-      <div data-scope="spaces-dashboard" data-part="feedback" role="status" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-feedback">
+      <div data-scope="spaces-dashboard" data-part="feedback" role={errorCode !== null ? "alert" : undefined} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-feedback">
         {errorCode !== null ? <HubCallout tone="warning" title={text.dashboardRefreshFailed}
           actions={<HubButton type="button" variant="link" size="sm" icon={<RotateCcw />} onClick={onRetry}>
             {text.retry}
           </HubButton>}>
           {text.errorMessage(errorCode)}
-        </HubCallout> : loading ? <HubSpinner size={20} label={text.dashboardLoading} /> : null}
+        </HubCallout> : loading ? <HubLoading size="inline" label={text.dashboardLoading} /> : null}
       </div>
       <ul data-scope="spaces-dashboard" data-part="grid" aria-label={text.railTitle} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-grid">
         {shown.length === 0 && query.trim() !== "" && <li data-scope="spaces-dashboard" data-part="no-match" data-type="caption"
