@@ -850,7 +850,7 @@ fn measure_a3_make_present_split() {
     let _no_coverage_cross = crate::governance::without_coverage_cross_check();
     let _no_stub_cross = crate::governance::without_stub_cross_check();
     let _no_frontier_cross = crate::governance::without_frontier_cross_check();
-    let _no_stub_eligibility = crate::governance::without_stub_eligibility_cross_check();
+    let _no_stub_delta = crate::governance::without_stub_delta_cross_check();
     let _no_reduced = crate::governance::without_reduced_frontier_cross_check();
     let _no_newest = crate::governance::without_newest_loss_cross_check();
     let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
