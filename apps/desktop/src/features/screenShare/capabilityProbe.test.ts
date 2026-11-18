@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ScreenSharePreset, ScreenShareSettings } from "../../bridge/screenShareBridge";
+import type {
+  CameraEncoding,
+  ScreenSharePreset,
+  ScreenShareSettings,
+} from "../../bridge/screenShareBridge";
 
 import {
   browserProbeEnvironment,
@@ -29,6 +33,12 @@ function presets(): ScreenSharePreset[] {
     })),
   );
 }
+
+/** The host's camera table: 720p30 main, 320x180 at 15 low. */
+const CAMERA_ENCODINGS: CameraEncoding[] = [
+  { id: 0, width: 1_280, height: 720, fps: 30, targetBps: 2_500_000, floorBps: 1_250_000 },
+  { id: 1, width: 320, height: 180, fps: 15, targetBps: 150_000, floorBps: 75_000 },
+];
 
 /** An environment that answers by `supports` and records what it was asked. */
 function environment(
@@ -71,18 +81,46 @@ describe("the encoders", () => {
     expect(presetOf(capabilities, "source", 15)?.encoder?.codecString).toBe("avc1.640032");
   });
 
-  it("sends the camera at 720p30, with two temporal layers where the encoder takes them", async () => {
-    const layered = environment((config) => isH264(config) && isHardware(config));
-    const camera = (await probeScreenShareCapabilities(presets(), "none", layered.env, true))
-      .cameraPreset;
-    expect(camera).toMatchObject({ resolution: "p720", frameRate: 30, targetBps: 1_500_000 });
-    expect(camera?.encoder?.scalabilityMode).toBe("L1T2");
-    expect(layered.asked.at(-1)).toMatchObject({ scalabilityMode: "L1T2", framerate: 30 });
-    const flat = environment((config) => isH264(config) && config.scalabilityMode === undefined);
-    const plain = (await probeScreenShareCapabilities(presets(), "none", flat.env, true))
-      .cameraPreset;
-    expect(plain?.encoder).toMatchObject({ codec: "h264_annexb" });
-    expect(plain?.encoder?.scalabilityMode).toBeUndefined();
+  it("answers for the camera's main at 720p and 360p, and its low encoding in software", async () => {
+    const { env, asked } = environment((config) => isH264(config));
+    const capabilities = await probeScreenShareCapabilities(
+      presets(),
+      "none",
+      env,
+      true,
+      CAMERA_ENCODINGS,
+    );
+    expect(capabilities.cameraPreset).toMatchObject({
+      resolution: "p720",
+      frameRate: 30,
+      targetBps: 1_500_000,
+    });
+    expect(capabilities.cameraPreset?.encoder).toEqual({
+      codec: "h264_annexb",
+      codecString: "avc1.64001f",
+      hardwareAcceleration: "prefer-hardware",
+    });
+    expect(capabilities.cameraMain).toEqual({
+      encoding: CAMERA_ENCODINGS[0],
+      encoder: {
+        codec: "h264_annexb",
+        codecString: "avc1.64001f",
+        hardwareAcceleration: "prefer-hardware",
+      },
+    });
+    expect(capabilities.cameraMainSmall?.encoding).toMatchObject({
+      width: 640,
+      height: 360,
+      fps: 30,
+    });
+    expect(capabilities.cameraLow?.encoding).toEqual(CAMERA_ENCODINGS[1]);
+    expect(capabilities.cameraLow?.encoder).toMatchObject({
+      codec: "h264_annexb",
+      codecString: "avc1.64001e",
+      hardwareAcceleration: "prefer-software",
+    });
+    // L1T2 stays off (MD-15): no camera config asks for it.
+    expect(asked.every((config) => config.scalabilityMode === undefined)).toBe(true);
   });
 
   it("tries hardware before software, and High, Main and Baseline in turn", async () => {
@@ -217,7 +255,7 @@ describe("the encoders", () => {
 });
 
 describe("the decoders", () => {
-  it("lists H.264 first, then VP8, as far as the device decodes them", async () => {
+  it("lists H.264 first, then VP8, and the highest H.264 level the device decodes", async () => {
     const decoded: VideoDecoderConfig[] = [];
     const both = environment(() => false, {
       decoderSupported: async (config) => {
@@ -227,19 +265,34 @@ describe("the decoders", () => {
     });
     const bothCapabilities = await probeScreenShareCapabilities(presets(), "webview", both.env);
     expect(bothCapabilities.decoders).toEqual(["h264_annexb", "vp8"]);
-    // H.264 is probed as High at 1080p30's level, tuned for latency.
-    expect(decoded).toContainEqual({ codec: "avc1.640028", optimizeForLatency: true });
+    expect(bothCapabilities.h264Level).toBe(51);
+    expect(decoded[0]).toEqual({ codec: "avc1.640033", optimizeForLatency: true });
     expect(decoded).toContainEqual({ codec: "vp8", optimizeForLatency: true });
+
+    const level42 = environment(() => false, {
+      decoderSupported: async (config) => config.codec !== "avc1.640033",
+    });
+    const at42 = await probeScreenShareCapabilities(presets(), "webview", level42.env);
+    expect(at42.decoders).toEqual(["h264_annexb", "vp8"]);
+    expect(at42.h264Level).toBe(42);
+
+    const level40 = environment(() => false, {
+      decoderSupported: async (config) => config.codec === "avc1.640028",
+    });
+    const at40 = await probeScreenShareCapabilities(presets(), "webview", level40.env);
+    expect(at40.h264Level).toBe(40);
 
     const vp8Only = environment(() => false, {
       decoderSupported: async (config) => config.codec === "vp8",
     });
     const vp8 = await probeScreenShareCapabilities(presets(), "webview", vp8Only.env);
     expect(vp8.decoders).toEqual(["vp8"]);
+    expect(vp8.h264Level).toBe(0);
 
     const none = environment(() => false, { decoderSupported: async () => false });
     const neither = await probeScreenShareCapabilities(presets(), "webview", none.env);
     expect(neither.decoders).toEqual([]);
+    expect(neither.h264Level).toBe(0);
   });
 
   it("finds them even where the device cannot share", async () => {

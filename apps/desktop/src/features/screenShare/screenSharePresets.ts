@@ -95,11 +95,6 @@ export interface EncoderChoice {
   /** The WebCodecs codec string. */
   codecString: string;
   hardwareAcceleration: "prefer-hardware" | "no-preference" | "prefer-software";
-  /**
-   * Two temporal layers (`L1T2`), where the probe found the encoder takes them (a camera): every
-   * other frame is one no frame refers to.
-   */
-  scalabilityMode?: "L1T2";
 }
 
 /**
@@ -123,7 +118,6 @@ export function encoderConfig(
     bitrateMode: bestFor === "motion" ? "constant" : "variable",
     latencyMode: "realtime",
     hardwareAcceleration: choice.hardwareAcceleration,
-    ...(choice.scalabilityMode === undefined ? {} : { scalabilityMode: choice.scalabilityMode }),
     ...(choice.codec === "h264_annexb" ? { avc: { format: "annexb" as const } } : {}),
   };
 }

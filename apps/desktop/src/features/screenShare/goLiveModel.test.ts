@@ -51,7 +51,7 @@ function capabilities(
       return { ...preset, encoder: encoderOf(preset) };
     }),
   );
-  return { canCapture: true, native: false, presets, decoders: ["h264_annexb", "vp8"], cameraPreset: null };
+  return { canCapture: true, native: false, presets, decoders: ["h264_annexb", "vp8"], h264Level: 51, cameraPreset: null };
 }
 
 function memoryStorage(initial: Record<string, string> = {}): ChoiceStorage & {

@@ -55,10 +55,18 @@ import {
   type MediaTrack,
   type StreamPeer,
 } from "../../bridge/screenShareBridge";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { cameraCapture } from "./cameraCapture";
 import { cameraFrames } from "./cameraFrames";
-import { presetOf, type PresetCapability, type ScreenShareCapabilities } from "./capabilityProbe";
+import {
+  CAMERA_SMALL_SIZE,
+  presetOf,
+  type CameraEncodingPlan,
+  type PresetCapability,
+  type ScreenShareCapabilities,
+} from "./capabilityProbe";
+import { dualEncoderSupport, type DualEncoderPlan } from "./dualEncoderProbe";
 import {
   createEncodeClient,
   splitBatchMessages,
@@ -202,6 +210,13 @@ export interface ShareControllerDependencies {
   errorCode(error: unknown): string;
   setTimeout(callback: () => void, ms: number): number;
   clearTimeout(timer: number): void;
+  /**
+   * Whether the bridge and host take a camera's second encoding. The bridge's `StreamSettings`
+   * has no `low` yet (join list), so production starts main only.
+   */
+  publishesCameraLow?: boolean;
+  /** The session's "two encoders run" answer; the first camera start probes it. */
+  dualEncoders?(main: DualEncoderPlan, low: DualEncoderPlan): Promise<boolean>;
 }
 
 /** What a capture strategy hands the publisher. */
@@ -274,6 +289,10 @@ interface Session {
   track: MediaStreamTrack;
   /** The size the capture delivers, under the quality's cap. */
   sourceSize: Size;
+  /** The cap the main encoding is kept inside (a phone's 360p, or the host's main shape). */
+  mainCap: Size;
+  /** The camera's low encoding when it is published; `null` for a screen and the fallback. */
+  lowPlan: CameraEncodingPlan | null;
   /** The size the encoder produces now. */
   size: Size;
   fps: number;
@@ -320,6 +339,29 @@ function qualityOf(request: StartRequest, preset: PresetCapability, camera: bool
   return camera
     ? { resolution: "p720", frameRate: preset.frameRate }
     : { resolution: "p1080", frameRate: preset.frameRate };
+}
+
+/** The probe preset of one of the host's camera encodings at `cap`. */
+function cameraPresetAt(plan: CameraEncodingPlan, cap: Size): PresetCapability {
+  return {
+    resolution: "p720",
+    frameRate: plan.encoding.fps as 15 | 30 | 60,
+    maxWidth: cap.width,
+    maxHeight: cap.height,
+    targetBps: plan.encoding.targetBps,
+    directViewers: 0,
+    encoder: plan.encoder,
+  };
+}
+
+/** One camera encoding as the dual-encoder probe asks for it. */
+function dualPlanOf(plan: CameraEncodingPlan): DualEncoderPlan {
+  return {
+    choice: plan.encoder,
+    size: { width: plan.encoding.width, height: plan.encoding.height },
+    fps: plan.encoding.fps,
+    bitrateBps: plan.encoding.targetBps,
+  };
 }
 
 export function createPublisher(
@@ -454,11 +496,18 @@ export function createPublisher(
   /** The backend's targets for the encoder: a bitrate, a frame rate, a size preset. */
   const onTargets = (candidate: Session, targets: EncoderTargets) => {
     if (!running(candidate)) return;
-    const cap = capOf(candidate, targets.resolution);
-    const size = capture.encodeSize(candidate.sourceSize, cap);
-    const resized = size.width !== candidate.size.width || size.height !== candidate.size.height;
-    candidate.resolution = targets.resolution;
-    candidate.size = size;
+    const plan = candidate.plans.find((each) => each.id === targets.encoding);
+    if (plan === undefined) return;
+    const main = !candidate.camera || targets.encoding === 0;
+    const cap = candidate.camera ? candidate.mainCap : capOf(candidate, targets.resolution);
+    const size = main ? capture.encodeSize(candidate.sourceSize, cap) : plan.size;
+    const resized =
+      main && (size.width !== candidate.size.width || size.height !== candidate.size.height);
+    if (main) {
+      candidate.resolution = targets.resolution;
+      candidate.mainCap = cap;
+      candidate.size = size;
+    }
     applyEncodingTargets(candidate, {
       encoding: targets.encoding,
       bitrateBps: targets.bitrateBps,
@@ -469,7 +518,7 @@ export function createPublisher(
       void capture.constrain(candidate.track, cap, targets.fps).catch(() => undefined);
       void candidate.handle?.update(streamSettings(candidate)).catch(() => undefined);
     }
-    update({ encoding: encodingOf(candidate) });
+    if (main) update({ encoding: encodingOf(candidate) });
   };
 
   /** The share is over on the backend's side already: its own end is awaited a moment. */
@@ -503,6 +552,7 @@ export function createPublisher(
     preset: PresetCapability,
     choice: EncoderChoice,
     current: { cancelRequested: boolean },
+    cameraLow: CameraEncodingPlan | null,
   ): Promise<ShareResult> => {
     const camera = capture.camera;
     const surface: PublisherSurface = camera ? "camera" : (request.surface ?? "monitor");
@@ -520,10 +570,31 @@ export function createPublisher(
     }
 
     const sourceSize = captured.size;
-    const encodeCap = capture.cap(preset, camera ? sourceSize : null);
-    const size = capture.encodeSize(sourceSize, encodeCap);
+    const mainCap = capture.cap(preset, camera ? sourceSize : null);
+    const size = capture.encodeSize(sourceSize, mainCap);
     const bestFor: BestFor = request.bestFor ?? (preset.frameRate >= 60 ? "motion" : "text");
     captured.track.contentHint = capture.hint(bestFor);
+    const plans: EncodeEncoding[] = [{
+      id: 0,
+      choice,
+      size,
+      fps: preset.frameRate,
+      bitrateBps: preset.targetBps,
+      keyframeIntervalMs: camera ? CAMERA_KEYFRAME_INTERVAL_MS : undefined,
+      scale: false,
+      bestFor,
+    }];
+    if (cameraLow !== null) {
+      plans.push({
+        id: 1,
+        choice: cameraLow.encoder,
+        size: { width: cameraLow.encoding.width, height: cameraLow.encoding.height },
+        fps: cameraLow.encoding.fps,
+        bitrateBps: cameraLow.encoding.targetBps,
+        keyframeIntervalMs: CAMERA_KEYFRAME_INTERVAL_MS,
+        scale: true,
+      });
+    }
     const candidate: Session = {
       request,
       surface,
@@ -535,19 +606,12 @@ export function createPublisher(
       stream: captured.stream,
       track: captured.track,
       sourceSize,
+      mainCap,
+      lowPlan: cameraLow,
       size,
       fps: preset.frameRate,
       bitrateBps: preset.targetBps,
-      plans: [{
-        id: 0,
-        choice,
-        size,
-        fps: preset.frameRate,
-        bitrateBps: preset.targetBps,
-        keyframeIntervalMs: camera ? CAMERA_KEYFRAME_INTERVAL_MS : undefined,
-        scale: false,
-        bestFor,
-      }],
+      plans,
       bestFor,
       sound: request.soundAvailable === true && request.sound === true,
       soundAvailable: request.soundAvailable === true,
@@ -634,9 +698,41 @@ export function createPublisher(
     if (attempt !== null || session !== null) return { ok: false, reason: "busy" };
     const camera = capture.camera;
     const quality = request.quality ?? { resolution: "p1080", frameRate: 30 };
-    const preset = camera
-      ? (request.capabilities.cameraPreset ?? undefined)
-      : presetOf(request.capabilities, quality.resolution, quality.frameRate);
+    let preset: PresetCapability | undefined;
+    let lowPlan: CameraEncodingPlan | null = null;
+    if (camera) {
+      const main = request.capabilities.cameraMain;
+      if (main === null || main === undefined) return { ok: false, reason: "unsupported" };
+      const small = isMobileRuntime() && request.oneToOne !== true;
+      const mainSmall = request.capabilities.cameraMainSmall ?? null;
+      const mainPlan = small && mainSmall !== null ? mainSmall : main;
+      preset = cameraPresetAt(
+        mainPlan,
+        small ? CAMERA_SMALL_SIZE : { width: main.encoding.width, height: main.encoding.height },
+      );
+      const wantedLow =
+        dependencies.publishesCameraLow === true
+          ? (request.capabilities.cameraLow ?? null)
+          : null;
+      if (wantedLow !== null) {
+        const dual = await (dependencies.dualEncoders ?? dualEncoderSupport)(
+          dualPlanOf(main),
+          dualPlanOf(wantedLow),
+        );
+        if (dual) {
+          lowPlan = wantedLow;
+        } else {
+          // Two encoder sessions do not run: main only, at 360p30.
+          const fallback: CameraEncodingPlan = {
+            encoding: { ...main.encoding, width: CAMERA_SMALL_SIZE.width, height: CAMERA_SMALL_SIZE.height, fps: 30 },
+            encoder: mainSmall?.encoder ?? main.encoder,
+          };
+          preset = cameraPresetAt(fallback, CAMERA_SMALL_SIZE);
+        }
+      }
+    } else {
+      preset = presetOf(request.capabilities, quality.resolution, quality.frameRate);
+    }
     if ((!camera && !request.capabilities.canCapture) || preset === undefined || preset.encoder === null) {
       return { ok: false, reason: "unsupported" };
     }
@@ -649,7 +745,7 @@ export function createPublisher(
       quality: camera ? qualityOf(request, preset, true) : quality,
     });
     try {
-      return await launch(request, preset, preset.encoder, current);
+      return await launch(request, preset, preset.encoder, current, lowPlan);
     } finally {
       attempt = null;
     }
@@ -693,6 +789,7 @@ export function createPublisher(
       const cap = capture.cap(candidate.preset, candidate.camera ? captured.size : null);
       const size = capture.encodeSize(captured.size, cap);
       const resized = size.width !== candidate.size.width || size.height !== candidate.size.height;
+      candidate.mainCap = cap;
       candidate.size = size;
       if (resized) {
         applyEncodingTargets(candidate, {
@@ -926,6 +1023,10 @@ function browserDependencies(track: MediaTrack): ShareControllerDependencies {
     errorCode: commandErrorCode,
     setTimeout: (callback, ms) => window.setTimeout(callback, ms),
     clearTimeout: (timer) => window.clearTimeout(timer),
+    // The bridge's `StreamSettings` carries no `low` yet (join list); until it does, a camera
+    // publishes its main encoding only.
+    publishesCameraLow: false,
+    dualEncoders: dualEncoderSupport,
   };
 }
 

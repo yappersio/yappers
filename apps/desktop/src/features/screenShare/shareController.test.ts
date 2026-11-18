@@ -66,7 +66,7 @@ function capabilities(
       return { ...preset, encoder: encoderOf(preset) };
     }),
   );
-  return { canCapture, native: false, presets, decoders: ["h264_annexb", "vp8"], cameraPreset: null };
+  return { canCapture, native: false, presets, decoders: ["h264_annexb", "vp8"], h264Level: 51, cameraPreset: null };
 }
 
 const Q1080: ShareQuality = { resolution: "p1080", frameRate: 30 };
@@ -202,6 +202,8 @@ function harness(options: {
   caps?: ScreenShareCapabilities;
   encoderStartError?: Error;
   track?: MediaTrack;
+  publishesCameraLow?: boolean;
+  dual?: boolean;
 } = {}) {
   const pick = picker();
   const order: string[] = [];
@@ -264,6 +266,8 @@ function harness(options: {
       return id;
     },
     clearTimeout: (id) => void timers.delete(id),
+    publishesCameraLow: options.publishesCameraLow === true,
+    dualEncoders: async () => options.dual !== false,
   });
   const caps = options.caps ?? capabilities();
   return {
@@ -1220,26 +1224,90 @@ describe("the share's sound", () => {
 });
 
 describe("the camera", () => {
+  const MAIN = { id: 0, width: 1_280, height: 720, fps: 30, targetBps: 2_500_000, floorBps: 1_250_000 };
+  const LOW = { id: 1, width: 320, height: 180, fps: 15, targetBps: 150_000, floorBps: 75_000 };
+
   function cameraCaps(): ScreenShareCapabilities {
     const caps = capabilities();
-    const preset = caps.presets.find((each) => each.resolution === "p720" && each.frameRate === 15);
-    return { ...caps, canCapture: false, cameraPreset: preset ?? null };
+    const preset = caps.presets.find((each) => each.resolution === "p720" && each.frameRate === 30);
+    return {
+      ...caps,
+      canCapture: false,
+      cameraPreset: preset === undefined ? null : { ...preset, encoder: H264 },
+      cameraMain: { encoding: MAIN, encoder: H264 },
+      cameraMainSmall: { encoding: { ...MAIN, width: 640, height: 360 }, encoder: H264 },
+      cameraLow: { encoding: LOW, encoder: { ...H264, hardwareAcceleration: "prefer-software" } },
+    };
   }
 
   async function cameraLive(native = { width: 360, height: 640 }) {
     const h = harness({ caps: cameraCaps(), track: "camera" });
     const track = new FakeTrack(native);
-    const started = h.controller.start({ quality: Q720_15, capabilities: h.caps });
+    const started = h.controller.start({ capabilities: h.caps });
     await tick();
     h.pick.answers.at(-1)?.resolve(new FakeStream(track));
     return { h, track, result: await started };
   }
 
+  it("publishes the host's main and low encodings when two sessions run", async () => {
+    const h = harness({ caps: cameraCaps(), track: "camera", publishesCameraLow: true, dual: true });
+    const track = new FakeTrack({ width: 1_280, height: 720 });
+    const started = h.controller.start({ capabilities: h.caps });
+    await tick();
+    h.pick.answers.at(-1)?.resolve(new FakeStream(track));
+    expect(await started).toEqual({ ok: true });
+    const [start] = h.encoder().named("start") as Array<{ encodings: Array<Record<string, unknown>> }>;
+    expect(start?.encodings).toHaveLength(2);
+    expect(start?.encodings[0]).toMatchObject({
+      id: 0,
+      size: { width: 1_280, height: 720 },
+      fps: 30,
+      bitrateBps: 2_500_000,
+      keyframeIntervalMs: 3_000,
+    });
+    expect(start?.encodings[1]).toMatchObject({
+      id: 1,
+      size: { width: 320, height: 180 },
+      fps: 15,
+      bitrateBps: 150_000,
+      scale: true,
+      keyframeIntervalMs: 3_000,
+    });
+  });
+
+  it("publishes main only at 360p30 when the device cannot run two encoders", async () => {
+    const h = harness({ caps: cameraCaps(), track: "camera", publishesCameraLow: true, dual: false });
+    const track = new FakeTrack({ width: 1_280, height: 720 });
+    const started = h.controller.start({ capabilities: h.caps });
+    await tick();
+    h.pick.answers.at(-1)?.resolve(new FakeStream(track));
+    expect(await started).toEqual({ ok: true });
+    const [start] = h.encoder().named("start") as Array<{ encodings: Array<Record<string, unknown>> }>;
+    expect(start?.encodings).toHaveLength(1);
+    expect(start?.encodings[0]).toMatchObject({
+      id: 0,
+      size: { width: 640, height: 360 },
+      fps: 30,
+    });
+  });
+
+  it("keeps one main encoding while the bridge carries no low flag", async () => {
+    const h = harness({ caps: cameraCaps(), track: "camera" });
+    const track = new FakeTrack({ width: 1_280, height: 720 });
+    const started = h.controller.start({ capabilities: h.caps });
+    await tick();
+    h.pick.answers.at(-1)?.resolve(new FakeStream(track));
+    expect(await started).toEqual({ ok: true });
+    const [start] = h.encoder().named("start") as Array<{ encodings: Array<Record<string, unknown>> }>;
+    expect(start?.encodings).toHaveLength(1);
+    expect(start?.encodings[0]).toMatchObject({ size: { width: 1_280, height: 720 }, fps: 30 });
+  });
+
   it("publishes beside the screen, in either order, and one failing leaves the other", async () => {
     const screen = harness();
     const camera = harness({ caps: cameraCaps(), track: "camera" });
     await screen.goLive();
-    const started = camera.controller.start({ quality: Q720_15, capabilities: camera.caps });
+    const started = camera.controller.start({ capabilities: camera.caps });
     await tick();
     camera.pick.answers.at(-1)?.resolve(new FakeStream(new FakeTrack({ width: 360, height: 640 })));
     expect(await started).toEqual({ ok: true });
@@ -1258,7 +1326,7 @@ describe("the camera", () => {
     // The other order: the camera first, then the screen, stopping the camera leaves the screen.
     const cameraAgain = harness({ caps: cameraCaps(), track: "camera" });
     const screenAgain = harness();
-    const again = cameraAgain.controller.start({ quality: Q720_15, capabilities: cameraAgain.caps });
+    const again = cameraAgain.controller.start({ capabilities: cameraAgain.caps });
     await tick();
     cameraAgain.pick.answers.at(-1)?.resolve(new FakeStream(new FakeTrack({ width: 360, height: 640 })));
     await again;
@@ -1296,15 +1364,15 @@ describe("the camera", () => {
         facingMode: { ideal: "user" },
         width: { ideal: 1_280, max: 1_280 },
         height: { ideal: 720, max: 1_280 },
-        frameRate: { ideal: 15, max: 30 },
+        frameRate: { ideal: 30, max: 30 },
       },
       audio: false,
     });
     expect(track.contentHint).toBe("motion");
     // A phone held upright: the portrait picture keeps its size under the stood-up cap.
     expect(h.backendStart.mock.calls[0]?.[0]).toEqual({
-      quality: Q720_15,
-      stream: { codec: "h264_annexb", width: 360, height: 640, fps: 15, audio: false },
+      quality: { resolution: "p720", frameRate: 30 },
+      stream: { codec: "h264_annexb", width: 360, height: 640, fps: 30, audio: false },
     });
     expect(h.controller.getState()).toMatchObject({ phase: "live", surface: "camera", facing: "user" });
   });
@@ -1364,7 +1432,7 @@ describe("the camera", () => {
 
   it("answers a refused camera as denied, and a device without a camera preset as unsupported", async () => {
     const h = harness({ caps: cameraCaps(), track: "camera" });
-    const started = h.controller.start({ quality: Q720_15, capabilities: h.caps });
+    const started = h.controller.start({ capabilities: h.caps });
     await tick();
     h.pick.answers.at(-1)?.reject(Object.assign(new Error("no"), { name: "NotAllowedError" }));
     expect(await started).toEqual({ ok: false, reason: "capture_denied" });
@@ -1374,7 +1442,7 @@ describe("the camera", () => {
       caps: { ...capabilities(), cameraPreset: null },
       track: "camera",
     });
-    const refused = await none.controller.start({ quality: Q720_15, capabilities: none.caps });
+    const refused = await none.controller.start({ capabilities: none.caps });
     expect(refused).toEqual({ ok: false, reason: "unsupported" });
   });
 });
