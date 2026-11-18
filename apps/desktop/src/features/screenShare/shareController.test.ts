@@ -11,16 +11,18 @@ import type {
 } from "../../bridge/screenShareBridge";
 
 import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
+import { cameraCapture } from "./cameraCapture";
 import type { EncodedFrame, EncodeClient, EncodeHandlers } from "./encodeClient";
 import type { EncodeStart } from "./encodeRuntime";
 import type { EncoderChoice } from "./screenSharePresets";
 import { MAX_REFUSED_FRAMES } from "./pushPipeline";
 import {
-  createShareController,
+  createPublisher,
   STALE_END_GRACE_MS,
   type ShareControllerDependencies,
   type ShareResult,
 } from "./shareController";
+import { screenCapture } from "./screenCapture";
 
 // The controller runs against fakes for everything the webview and the bridge would do: a
 // picker the test answers, tracks that can end, an encoder that records its calls, and a
@@ -199,7 +201,25 @@ function harness(options: {
     handlers = given;
     return handle;
   });
-  const controller = createShareController(options.track ?? "screen", {
+  const getUserMedia = (constraints: MediaStreamConstraints) => {
+    order.push("camera");
+    return pick.getDisplayMedia(constraints as DisplayMediaStreamOptions);
+  };
+  const controller = createPublisher(options.track ?? "screen",
+    options.track === "camera"
+      ? cameraCapture({
+          getUserMedia: (constraints) => getUserMedia(constraints),
+          errorCode: (error) => (error as { code?: string }).code ?? "backend_unavailable",
+        })
+      : screenCapture({
+          arm: async () => void order.push("arm"),
+          disarm: async () => void order.push("disarm"),
+          getDisplayMedia: (constraints) => {
+            order.push("pick");
+            return pick.getDisplayMedia(constraints);
+          },
+        }),
+    {
     arm: vi.fn(async () => void order.push("arm")),
     disarm: vi.fn(async () => void order.push("disarm")),
     start: backendStart,
@@ -207,10 +227,7 @@ function harness(options: {
       order.push("pick");
       return pick.getDisplayMedia(constraints);
     },
-    getUserMedia: (constraints) => {
-      order.push("camera");
-      return pick.getDisplayMedia(constraints as DisplayMediaStreamOptions);
-    },
+    getUserMedia: (constraints) => getUserMedia(constraints),
     readFrames: vi.fn((track) => ({ track }) as unknown as ReadableStream<VideoFrame>),
     createEncoder: (given) => {
       const encoder = fakeEncoder();
@@ -439,7 +456,11 @@ describe("a picker or a start that does not end in a share", () => {
 
   it("does not open the picker when the host refuses to arm the capture", async () => {
     const h = harness();
-    const refused = createShareController("screen", {
+    const refused = createPublisher("screen", screenCapture({
+      arm: async () => Promise.reject({ code: "app_locked" }),
+      disarm: vi.fn(async () => undefined),
+      getDisplayMedia: h.pick.getDisplayMedia as never,
+    }), {
       arm: async () => Promise.reject({ code: "app_locked" }),
       disarm: vi.fn(async () => undefined),
       start: h.backendStart,
@@ -447,7 +468,7 @@ describe("a picker or a start that does not end in a share", () => {
       getUserMedia: h.pick.getDisplayMedia as never,
       readFrames: vi.fn(),
       createEncoder: vi.fn(),
-      errorCode: (error) => (error as { code: string }).code,
+      errorCode: (error: unknown) => (error as { code: string }).code,
       setTimeout: () => 0,
       clearTimeout: () => undefined,
     });
@@ -1160,17 +1181,50 @@ describe("the camera", () => {
   async function cameraLive(native = { width: 360, height: 640 }) {
     const h = harness({ caps: cameraCaps(), track: "camera" });
     const track = new FakeTrack(native);
-    const started = h.controller.start({ surface: "camera", quality: Q720_15, capabilities: h.caps });
+    const started = h.controller.start({ quality: Q720_15, capabilities: h.caps });
     await tick();
     h.pick.answers.at(-1)?.resolve(new FakeStream(track));
     return { h, track, result: await started };
   }
 
+  it("publishes beside the screen, in either order, and one failing leaves the other", async () => {
+    const screen = harness();
+    const camera = harness({ caps: cameraCaps(), track: "camera" });
+    await screen.goLive();
+    const started = camera.controller.start({ quality: Q720_15, capabilities: camera.caps });
+    await tick();
+    camera.pick.answers.at(-1)?.resolve(new FakeStream(new FakeTrack({ width: 360, height: 640 })));
+    expect(await started).toEqual({ ok: true });
+    expect(screen.controller.getState().phase).toBe("live");
+    expect(camera.controller.getState().phase).toBe("live");
+
+    // A camera failure while the screen is live leaves the screen alone.
+    camera.encoder().fail("the camera's encoder failed");
+    await tick();
+    expect(camera.controller.getState()).toMatchObject({
+      phase: "idle",
+      ended: { reason: "encoder_failed" },
+    });
+    expect(screen.controller.getState().phase).toBe("live");
+
+    // The other order: the camera first, then the screen, stopping the camera leaves the screen.
+    const cameraAgain = harness({ caps: cameraCaps(), track: "camera" });
+    const screenAgain = harness();
+    const again = cameraAgain.controller.start({ quality: Q720_15, capabilities: cameraAgain.caps });
+    await tick();
+    cameraAgain.pick.answers.at(-1)?.resolve(new FakeStream(new FakeTrack({ width: 360, height: 640 })));
+    await again;
+    await screenAgain.goLive();
+    await cameraAgain.controller.stop();
+    expect(cameraAgain.controller.getState().phase).toBe("idle");
+    expect(screenAgain.controller.getState().phase).toBe("live");
+  });
+
   it.each(["hang-up", "replacement voice call", "activation change"])(
     "drops a delayed camera after %s", async (change) => {
       const h = harness({ caps: cameraCaps(), track: "camera" });
       let callId: string | null = "video-A", activation = 1;
-      const started = h.controller.start({ surface: "camera", quality: Q720_15,
+      const started = h.controller.start({ quality: Q720_15,
         capabilities: h.caps, current: () => callId === "video-A" && activation === 1 });
       await tick();
       if (change === "activation change") activation++;
@@ -1262,14 +1316,17 @@ describe("the camera", () => {
 
   it("answers a refused camera as denied, and a device without a camera preset as unsupported", async () => {
     const h = harness({ caps: cameraCaps(), track: "camera" });
-    const started = h.controller.start({ surface: "camera", quality: Q720_15, capabilities: h.caps });
+    const started = h.controller.start({ quality: Q720_15, capabilities: h.caps });
     await tick();
     h.pick.answers.at(-1)?.reject(Object.assign(new Error("no"), { name: "NotAllowedError" }));
     expect(await started).toEqual({ ok: false, reason: "capture_denied" });
     expect(h.backendStart).not.toHaveBeenCalled();
 
-    const none = harness();
-    const refused = await none.controller.start({ surface: "camera", quality: Q720_15, capabilities: none.caps });
+    const none = harness({
+      caps: { ...capabilities(), cameraPreset: null },
+      track: "camera",
+    });
+    const refused = await none.controller.start({ quality: Q720_15, capabilities: none.caps });
     expect(refused).toEqual({ ok: false, reason: "unsupported" });
   });
 });
