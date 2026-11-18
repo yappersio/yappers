@@ -1060,10 +1060,11 @@ mod tests {
     /// ADR 0063: the owner offers the Space to a member, which accepts and
     /// every list then shows as the owner; each refusal maps to its kind --
     /// the old owner offering again or a member offering
-    /// (`scoped_rejected`), an offer to oneself (`scoped_rejected`), an heir
-    /// that is no member (`scoped_not_member`) and malformed ids
-    /// (`scoped_invalid_input`). The account root unlocks through the
-    /// platform user, as these accounts were made.
+    /// (`scoped_ownership_offer_not_owner`), an offer to oneself
+    /// (`scoped_ownership_offer_self`), an heir that is no member
+    /// (`scoped_not_member`) and malformed ids (`scoped_invalid_input`). The
+    /// account root unlocks through the platform user, as these accounts were
+    /// made.
     #[tokio::test]
     async fn the_owner_hands_the_space_over_and_each_refusal_maps_to_its_kind() {
         let (_owner_directory, owner) = ready_state().await;
@@ -1077,7 +1078,7 @@ mod tests {
                 &owner,
                 space_id.clone(),
                 owner_account_id.clone(),
-                ScopedErrorKind::Rejected,
+                ScopedErrorKind::OwnershipOfferSelf,
             ),
             (
                 &owner,
@@ -1089,7 +1090,7 @@ mod tests {
                 &member,
                 space_id.clone(),
                 owner_account_id.clone(),
-                ScopedErrorKind::Rejected,
+                ScopedErrorKind::OwnershipOfferNotOwner,
             ),
             (
                 &owner,
@@ -1139,7 +1140,7 @@ mod tests {
             owner
                 .scoped_offer_ownership(space_id.clone(), member_account_id.clone(), None)
                 .await,
-            ScopedErrorKind::Rejected,
+            ScopedErrorKind::OwnershipOfferNotOwner,
         );
         assert_refused(
             owner
