@@ -158,6 +158,9 @@ impl UnlockThrottle {
         let body = &encoded[THROTTLE_MAGIC.len()..];
         let (wire, trailing) = postcard::take_from_bytes::<UnlockThrottleWire>(body)
             .map_err(|_| VaultError::InvalidRecord)?;
+        if wire.version > 1 {
+            return Err(VaultError::NeedsNewerApp("a vault unlock throttle"));
+        }
         if !trailing.is_empty() || wire.version != 1 {
             return Err(VaultError::InvalidRecord);
         }
@@ -263,6 +266,10 @@ pub enum VaultError {
     UnlockThrottled { retry_at_ms: u64 },
     #[error("vault plaintext is invalid")]
     InvalidPayload,
+    /// A newer app wrote this record, payload, throttle or journal in a format this build does
+    /// not read. The data is good; updating the app opens it, and this build never rewrites it.
+    #[error("{0} was written by a newer app; update the app to open it")]
+    NeedsNewerApp(&'static str),
 }
 
 impl From<EntropyError> for VaultError {

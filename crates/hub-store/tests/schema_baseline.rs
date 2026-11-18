@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 251] = [
+const EXPECTED_TABLES: [&str; 252] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -315,6 +315,7 @@ const EXPECTED_TABLES: [&str; 251] = [
     "space_wake_registration_counts",
     "space_wake_registrations",
     "space_wake_routes",
+    "webxdc_storage",
 ];
 
 fn table_names(path: std::path::PathBuf) -> BTreeSet<String> {
@@ -332,7 +333,8 @@ fn table_names(path: std::path::PathBuf) -> BTreeSet<String> {
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 140);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 1);
+    assert_eq!(hub_store::MIN_READER_SCHEMA_VERSION, 1);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -405,21 +407,12 @@ fn store_at_stamp(data_dir: &std::path::Path, version: u64, min_reader: u64) -> 
     database
 }
 
-/// Every older marker, including 131, is refused before decoding account rows.
-/// Repeated attempts leave the database and its identity/vault files unchanged.
+/// A store below the first shipped schema, and the one-time pre-release generation this
+/// baseline squashes, are refused as schemas to start fresh from -- before decoding account
+/// rows. Repeated attempts leave the database and its identity/vault files unchanged.
 #[test]
-fn other_schema_version_is_refused_without_touching_the_store() {
-    for version in [
-        1,
-        125,
-        126,
-        127,
-        128,
-        129,
-        130,
-        131,
-        CURRENT_SCHEMA_VERSION - 1,
-    ] {
+fn pre_baseline_and_pre_release_stores_are_refused_without_touching_the_store() {
+    for version in [0, 139] {
         let temp = tempfile::tempdir().unwrap();
         drop(store_at_version(temp.path(), version));
         write_markers(temp.path());

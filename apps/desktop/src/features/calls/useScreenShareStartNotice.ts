@@ -1,8 +1,8 @@
 // The start of a screen share (#191): a remote tile's Watch is the standing prompt, and this
-// hook adds the one-off toast when a share appears in the call the reader is in. A 1:1 DM opens
-// the friend's stream on its own (`autoWatchScreen` in `callMediaRuntime`), so it expands the
-// call's stage instead of offering a Watch. The first answer of a call only seeds the known
-// sharers: a stream that was already live when the call opened was told before, or is no news.
+// hook adds the one-off toast when a share appears in a call the reader is not watching it in. A
+// DM opens the friend's stream on its own (`selectSubscriptions` in `callMediaModel.ts`), so it
+// expands the call's stage instead of offering a Watch. The first answer of a call only seeds the
+// known sharers: a stream that was already live when the call opened was told before, or is no news.
 
 import { useEffect, useMemo, useRef } from "react";
 

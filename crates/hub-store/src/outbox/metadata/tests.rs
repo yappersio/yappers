@@ -23,6 +23,14 @@ fn pending() -> DeliveryMeta {
         ext: Default::default(),
     }
 }
+/// The house outbox metadata row is a baseline-1 local body.
+#[test]
+fn house_outbox_metadata_is_written_at_baseline_one() {
+    let body: HouseOutboxMetadata =
+        decode_canonical_body(&encode_meta(&pending()).unwrap()).unwrap();
+    assert_eq!(body.version, 1);
+}
+
 #[test]
 fn actual_retry_writer_preserves_unknown_even_extension_bytes() {
     let temp = tempfile::tempdir().unwrap();
@@ -59,7 +67,7 @@ fn retired_fixed_metadata_is_rejected_with_zero_or_nonzero_copy_suffix() {
     }
     let mut body: HouseOutboxMetadata =
         decode_canonical_body(&encode_meta(&pending()).unwrap()).unwrap();
-    body.version = 1;
+    body.version = OUTBOX_METADATA_VERSION + 1;
     assert!(encode_canonical_body(&body).is_err());
 }
 #[test]

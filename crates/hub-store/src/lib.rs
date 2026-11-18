@@ -234,6 +234,7 @@ mod store_health;
 #[cfg(feature = "swarm-hooks")]
 pub mod swarm_hooks;
 mod vault;
+mod webxdc_storage;
 
 pub use accepted_contact_manifest_adoption::{
     AcceptedContactExactRouteAdoption, AcceptedContactExactRouteOutcome,
@@ -424,7 +425,12 @@ pub use relationship::{
 };
 pub use restore_rendezvous_grants::MAX_RESTORE_RENDEZVOUS_GRANTS;
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
-pub use schema_init::{CURRENT_SCHEMA_VERSION, MIN_READER_SCHEMA_VERSION};
+#[cfg(any(test, feature = "test-support"))]
+pub use schema_init::initialize_with_migrations_for_test;
+pub use schema_init::{
+    CURRENT_SCHEMA_VERSION, FIRST_SCHEMA_VERSION, MIN_READER_SCHEMA_VERSION, MigrationStep,
+    SHIPPED_SCHEMA_VERSIONS,
+};
 pub use scoped_attachment_reference_page::{
     MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE, ScopedAttachmentReferenceCandidate,
     ScopedAttachmentReferenceCursor, ScopedAttachmentReferencePage,
@@ -445,6 +451,10 @@ pub use store_health::{
 pub use vault::{
     VaultAccessError, VaultKey, VaultRepository, VaultSnapshot, read_vault_records,
     remove_vault_directory,
+};
+pub use webxdc_storage::{
+    MAX_WEBXDC_INSTANCE_BYTES, MAX_WEBXDC_STORAGE_ROW_BYTES, WebxdcStorageRepository,
+    WebxdcStorageStoreError,
 };
 
 pub use account_restore::{

@@ -362,9 +362,21 @@ fn resigned(
     operation: &SignedRoomScopedOperation,
     change: impl FnOnce(&mut GovernanceHeader),
 ) -> SignedRoomScopedOperation {
+    resigned_at(device, operation, 0, change)
+}
+
+/// [`resigned`] signed `later_ms` later, so several copies of one record get
+/// distinct ids.
+fn resigned_at(
+    device: &DeviceKeyBundle,
+    operation: &SignedRoomScopedOperation,
+    later_ms: u64,
+    change: impl FnOnce(&mut GovernanceHeader),
+) -> SignedRoomScopedOperation {
     let mut record = decode_governance_record(operation).expect("decode the record");
     change(&mut record.header);
     let mut id_body = operation.unsigned.id_body.clone();
+    id_body.created_at_ms = id_body.created_at_ms.saturating_add(later_ms);
     id_body.operation_body =
         BoundedBytes::new(encode_canonical_body(&record).expect("encode the record"))
             .expect("bound the record");
@@ -376,6 +388,17 @@ fn resigned(
             id_body,
         })
         .expect("sign the record")
+}
+
+/// Changes every write of `header` to supersede `head`, which must be a
+/// present record that does not write the write's subject: the evaluator
+/// refuses the record as `InvalidSupersedes`.
+fn name_a_foreign_head(header: &mut GovernanceHeader, head: RoomOperationId) {
+    let mut writes = header.writes.clone().into_inner();
+    for write in &mut writes {
+        write.supersedes = BoundedVec::new(vec![head]).expect("one head");
+    }
+    header.writes = BoundedVec::new(writes).expect("bound the writes");
 }
 
 /// Whether `account`'s store holds `operation_id` in `scope`.
@@ -589,45 +612,38 @@ fn a_record_forged_below_a_kicks_frontier_is_admitted_without_effect() {
     );
 }
 
-/// Design test 12 (design section 3.1.3) over admission: a record whose
-/// header states a clock entry beyond the join of what it supersedes plus
-/// its own dot is refused `Governance(InvalidClock)` and never stored.
+/// Design test 12 (design section 3.1.3) over admission: a record naming a
+/// head that does not write its subject is refused `Governance(InvalidSupersedes)`
+/// and never stored.
 #[test]
-fn an_inflated_clock_is_refused_as_invalid() {
+fn a_record_naming_a_head_that_does_not_write_its_subject_is_refused() {
     let owner = TestAccount::create("s46m-clock-owner");
     let member = TestAccount::create("s46m-clock-member");
     let room_id = space_with_member(&owner, &member, 1_000);
+    let genesis = space_state(&owner, room_id)
+        .genesis_operation_id()
+        .expect("the Space's genesis");
     let honest = sign_space(&owner, room_id, &[rename(1)], 1_100)
         .pop()
         .expect("one route");
-    let inflated = resigned(owner.device(), &honest, |header| {
-        let mut writes = header.writes.clone().into_inner();
-        for write in &mut writes {
-            let mut entries = write.clock.entries.clone().into_inner();
-            for (_, seq) in &mut entries {
-                *seq += 5;
-            }
-            write.clock.entries = BoundedVec::new(entries).expect("bound the clock");
-        }
-        header.writes = BoundedVec::new(writes).expect("bound the writes");
+    let invalid = resigned(owner.device(), &honest, |header| {
+        name_a_foreign_head(header, genesis);
     });
-    let inflated_id = inflated.unsigned.operation_id;
+    let invalid_id = invalid.unsigned.operation_id;
 
-    let report = admit(&owner, &member, room_id, vec![inflated]);
+    let report = admit(&owner, &member, room_id, vec![invalid]);
     assert!(report.admitted.is_empty(), "{report:?}");
     assert!(
         report.rejected.iter().any(|rejection| {
-            rejection.operation_id == inflated_id
+            rejection.operation_id == invalid_id
                 && rejection.reason
-                    == ScopedAdmissionRejectReason::Governance(GovernanceRejectReason::InvalidClock)
+                    == ScopedAdmissionRejectReason::Governance(
+                        GovernanceRejectReason::InvalidSupersedes,
+                    )
         }),
         "{report:?}"
     );
-    assert!(!holds(
-        &member,
-        authoring::space_scope(room_id),
-        inflated_id
-    ));
+    assert!(!holds(&member, authoring::space_scope(room_id), invalid_id));
 }
 
 /// Erratum-level guard on eviction (ADR 0055 plan slice S46m): a rejected
@@ -664,16 +680,11 @@ fn a_rejected_record_leaves_the_evaluator_and_decides_nothing() {
         .expect("one transfer");
     // The honest transfer is never committed: the owner's evaluator drops it.
     governance::reload(&owner.app, room_id);
+    let genesis = space_state(&owner, room_id)
+        .genesis_operation_id()
+        .expect("the Space's genesis");
     let rejected = resigned(owner.device(), &honest, |header| {
-        let mut writes = header.writes.clone().into_inner();
-        for write in &mut writes {
-            let mut entries = write.clock.entries.clone().into_inner();
-            for (_, seq) in &mut entries {
-                *seq += 5;
-            }
-            write.clock.entries = BoundedVec::new(entries).expect("bound the clock");
-        }
-        header.writes = BoundedVec::new(writes).expect("bound the writes");
+        name_a_foreign_head(header, genesis);
     });
     let rejected_id = rejected.unsigned.operation_id;
     let kick = owner
@@ -874,11 +885,11 @@ fn a_store_reopen_refuses_a_writers_changes_that_did_not_land() {
 
 /// The evaluator's removal and the rejection budget (ADR 0055 plan slice
 /// S46m): a member floods the owner, over its session, with 1,000 signed
-/// governance records the owner's evaluator rejects for their clocks. Each
-/// rejected record leaves the evaluator with no reload -- counted through the
-/// test hook -- until the member has spent `governance::REJECTION_BUDGET`,
-/// in the first batch; the rest of it, and every later batch, is dropped
-/// unjudged.
+/// governance records the owner's evaluator rejects for a named head that does
+/// not write their subject. Each rejected record leaves the evaluator with no
+/// reload -- counted through the test hook -- until the member has spent
+/// `governance::REJECTION_BUDGET`, in the first batch; the rest of it, and
+/// every later batch, is dropped unjudged.
 /// Nothing is stored, and the evaluator equals one loaded afresh.
 #[test]
 fn a_flood_of_rejected_records_costs_no_reload() {
@@ -888,6 +899,9 @@ fn a_flood_of_rejected_records_costs_no_reload() {
     let member = TestAccount::create("s46m-flood-member");
     let room_id = space_with_member(&owner, &member, 1_000);
     let_members_rename(&owner, &member, room_id, 1_050);
+    let genesis = space_state(&member, room_id)
+        .genesis_operation_id()
+        .expect("the Space's genesis");
     let honest = sign_space(&member, room_id, &[rename(1)], 1_100)
         .pop()
         .expect("one route");
@@ -895,16 +909,8 @@ fn a_flood_of_rejected_records_costs_no_reload() {
     let flood: Vec<SignedRoomScopedOperation> = (0..FLOOD)
         .map(|index| {
             let raise = u64::try_from(index).expect("an index") + 1;
-            resigned(member.device(), &honest, |header| {
-                let mut writes = header.writes.clone().into_inner();
-                for write in &mut writes {
-                    let mut entries = write.clock.entries.clone().into_inner();
-                    for (_, seq) in &mut entries {
-                        *seq += raise;
-                    }
-                    write.clock.entries = BoundedVec::new(entries).expect("bound the clock");
-                }
-                header.writes = BoundedVec::new(writes).expect("bound the writes");
+            resigned_at(member.device(), &honest, raise, |header| {
+                name_a_foreign_head(header, genesis);
             })
         })
         .collect();
@@ -1053,10 +1059,11 @@ fn a_refusal_after_a_signed_record_still_reloads() {
 /// S46m, wave-3 review B2): a member pushes the owner 100 records that wait
 /// on a route of its the owner lacks, then the route. The route is admitted
 /// and releases the 100 in one batch, which the owner's evaluator rejects
-/// for their clocks: they are charged to the member that pushed them as they
-/// are judged, so no more than `governance::REJECTION_BUDGET` are judged and
-/// the rest are dropped unjudged, not rejected as governance; the member's
-/// next record is dropped too, and none cost a reload.
+/// for a named head that does not write their subject: they are charged to the
+/// member that pushed them as they are judged, so no more than
+/// `governance::REJECTION_BUDGET` are judged and the rest are dropped
+/// unjudged, not rejected as governance; the member's next record is dropped
+/// too, and none cost a reload.
 #[test]
 fn rejections_released_from_the_pending_buffer_spend_their_pushers_budget() {
     const STAGED: usize = 100;
@@ -1064,26 +1071,21 @@ fn rejections_released_from_the_pending_buffer_spend_their_pushers_budget() {
     let member = TestAccount::create("s46m-staged-member");
     let room_id = space_with_member(&owner, &member, 1_000);
     let_members_rename(&owner, &member, room_id, 1_050);
+    let genesis = space_state(&owner, room_id)
+        .genesis_operation_id()
+        .expect("the Space's genesis");
     let mut routes = sign_space(&member, room_id, &[rename(1), rename(2)], 1_100);
     governance::reload(&member.app, room_id);
     let next = routes.pop().expect("the second route");
     let first = routes.pop().expect("the first route");
     let first_id = first.unsigned.operation_id;
-    let inflated = |raise: u64| {
-        resigned(member.device(), &next, |header| {
-            let mut writes = header.writes.clone().into_inner();
-            for write in &mut writes {
-                let mut entries = write.clock.entries.clone().into_inner();
-                for (_, seq) in &mut entries {
-                    *seq += raise;
-                }
-                write.clock.entries = BoundedVec::new(entries).expect("bound the clock");
-            }
-            header.writes = BoundedVec::new(writes).expect("bound the writes");
+    let invalid = |raise: u64| {
+        resigned_at(member.device(), &next, raise, |header| {
+            name_a_foreign_head(header, genesis);
         })
     };
     let staged: Vec<SignedRoomScopedOperation> = (0..STAGED)
-        .map(|index| inflated(u64::try_from(index).expect("an index") + 1))
+        .map(|index| invalid(u64::try_from(index).expect("an index") + 1))
         .collect();
     space_state(&owner, room_id);
     let loads = governance::loads(&owner.app);
@@ -1120,7 +1122,7 @@ fn rejections_released_from_the_pending_buffer_spend_their_pushers_budget() {
     let released: BTreeSet<RoomOperationId> = judged.union(&dropped).copied().collect();
     assert_eq!(released, staged_ids);
 
-    let late = inflated(1_000);
+    let late = invalid(1_000);
     let late_id = late.unsigned.operation_id;
     let report = rooms
         .admit_batch_from_peer(room_id, vec![late], Vec::new(), member.account_id())
@@ -1214,16 +1216,10 @@ fn a_record_omitting_a_seen_head_is_only_concurrent_with_it() {
         .find(|write| write.subject == topic)
         .expect("the update writes the topic");
     assert_eq!(honest_write.supersedes.as_slice(), &[owners]);
-    let body = &honest.unsigned.id_body;
-    let own_dot = (
-        governance_chain_ref(body).expect("the Admin's chain"),
-        body.author_seq,
-    );
     let omitting = resigned(member.device(), &honest, |header| {
         let mut writes = header.writes.clone().into_inner();
         for write in writes.iter_mut().filter(|write| write.subject == topic) {
             write.supersedes = BoundedVec::new(Vec::new()).expect("supersede nothing");
-            write.clock.entries = BoundedVec::new(vec![own_dot]).expect("its own dot");
         }
         header.writes = BoundedVec::new(writes).expect("bound the writes");
     });

@@ -398,12 +398,12 @@ fn read_state(
         .map(|value| value.unwrap_or_default())
 }
 
-// Exact bounded private Store encoding: u16 version=2, u64 reservation, u8 presence and
+// Exact bounded private Store encoding: u16 version=1, u64 reservation, u8 presence and
 // optionally u64 counter + fixed device-id + ciphertext hash (the signed floor), then u8
 // presence and optionally u64 counter + fixed device-id (the adopted floor).
 fn encode_state(state: OwnAccountBackupVersionState) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(124);
-    bytes.extend_from_slice(&2u16.to_be_bytes());
+    bytes.extend_from_slice(&1u16.to_be_bytes());
     bytes.extend_from_slice(&state.reserved_counter.to_be_bytes());
     match state.signed_floor {
         None => bytes.push(0),
@@ -436,7 +436,7 @@ pub(crate) fn decode_state(
     bytes: &[u8],
 ) -> Result<OwnAccountBackupVersionState, OwnAccountBackupVersionError> {
     let bad = || OwnAccountBackupVersionError::Corrupt;
-    if bytes.len() < 12 || bytes[..2] != 2u16.to_be_bytes() {
+    if bytes.len() < 12 || bytes[..2] != 1u16.to_be_bytes() {
         return Err(bad());
     }
     let reserved_counter = u64::from_be_bytes(bytes[2..10].try_into().map_err(|_| bad())?);

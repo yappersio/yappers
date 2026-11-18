@@ -24,11 +24,12 @@
 //!   operation at `author_seq - 1`; a gap is `Reject(ChainGap)`;
 //! - its header writes exactly the subjects its action implies and reads
 //!   only subjects its kind may consult (see `subject`);
-//! - each written clock is the exact join of its superseded records' clocks
-//!   plus its own dot, and each read clock the join of the heads it names;
-//!   a truncated clock (erratum E10) must state every entry it keeps
-//!   exactly, and domination for an omitted chain falls back to the
-//!   causal past.
+//! - each subject's clock is derived from the heads its write supersedes or
+//!   its read names as seen: their pointwise maximum, plus a write's own dot.
+//!   A named head must write the subject, and a write whose join already
+//!   holds its own chain at or past its dot is refused. A head pruned to a
+//!   stub contributes nothing, and a chain the clock then omits falls back to
+//!   the causal past.
 //!
 //! `Reject` is only ever self-contained invalidity -- shape, clocks, chain
 //! continuity, a record the action names being of the wrong kind or for
@@ -279,6 +280,23 @@ pub(crate) use checkpoint::{
     without_stub_delta_cross_check,
 };
 
+/// Test-only: whether an acceptance binds to an invite through the decoded
+/// records alone.
+#[cfg(test)]
+impl GovernanceEvaluator {
+    pub(crate) fn acceptance_context_for_test(
+        &self,
+        acceptance: RoomOperationId,
+        invite: RoomOperationId,
+    ) -> bool {
+        let (Some(acceptance), Some(invite)) = (self.graph.get(acceptance), self.graph.get(invite))
+        else {
+            return false;
+        };
+        rules::Ctx::new(&self.graph, &self.cuts, self.now_ms).acceptance_context(acceptance, invite)
+    }
+}
+
 /// Test-only: runs `run` with every loss keeping its whole frontier (see
 /// `graph::Graph::reduce_frontier`).
 #[cfg(test)]
@@ -304,9 +322,7 @@ mod stub;
 mod subject;
 mod view;
 
-pub use author::{
-    GovernanceDraft, GovernanceDraftError, HEADER_CLOCK_ENTRY_BUDGET, acceptance_header,
-};
+pub use author::{GovernanceDraft, GovernanceDraftError, acceptance_header};
 pub use checkpoint::CheckpointDigest;
 pub use graph::Frontier;
 pub use input::governance_chain_ref;
@@ -317,6 +333,10 @@ pub use state::{
 };
 pub use store::{GovernanceReference, SubjectHeads};
 pub use stub::GovernanceStub;
+#[cfg(test)]
+pub(crate) use stub::retain_head_clocks;
+#[cfg(test)]
+pub(crate) use subject::DerivedClock;
 /// Whether a record of this action gets a frontier when it becomes present:
 /// a loss, or a channel's record of one.
 pub use subject::is_loss as has_frontier;
@@ -504,8 +524,6 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) causal_fallbacks: u64,
     pub(crate) ancestry_walk_visits: u64,
     pub(crate) checkpoint_subject_scans: u64,
-    pub(crate) truncated_clocks: u64,
-    pub(crate) max_clock_entries: u64,
     pub(crate) coverage_walks: u64,
     pub(crate) coverage_walk_visits: u64,
     pub(crate) coverage_nanos: u64,
@@ -783,8 +801,6 @@ impl GovernanceEvaluator {
             causal_fallbacks: self.graph.causal_fallbacks.load(Relaxed),
             ancestry_walk_visits: self.graph.ancestry_walk_visits.load(Relaxed),
             checkpoint_subject_scans: self.graph.checkpoint_subject_scans.load(Relaxed),
-            truncated_clocks: self.graph.truncated_clocks.load(Relaxed),
-            max_clock_entries: self.graph.max_clock_entries.load(Relaxed),
             coverage_walks: self.graph.coverage_walks.load(Relaxed),
             coverage_walk_visits: self.graph.coverage_walk_visits.load(Relaxed),
             coverage_nanos: self.graph.coverage_nanos.load(Relaxed),
@@ -865,6 +881,39 @@ impl GovernanceEvaluator {
             .collect()
     }
 
+    /// Test-only: how many derived values the rules memo holds.
+    #[cfg(test)]
+    pub(crate) fn rule_memo_entries(&self) -> usize {
+        self.cuts.memo.entries(&self.graph)
+    }
+
+    /// Test-only: one role's effective versions as the incremental maxima and
+    /// the pairwise oracle, for the order test.
+    #[cfg(test)]
+    pub(crate) fn role_maxima_for_test(
+        &self,
+        role: RoomOperationId,
+    ) -> (Vec<RoomOperationId>, Vec<RoomOperationId>) {
+        let subject = subject::SubjectId::Role(role);
+        let versions: Vec<graph::NodeId> = self
+            .graph
+            .bucket(graph::Watch::Subject(subject))
+            .iter()
+            .copied()
+            .filter(|node| self.graph.nodes[*node].verdict.is_effective())
+            .collect();
+        let ids = |nodes: Vec<graph::NodeId>| {
+            nodes
+                .into_iter()
+                .map(|node| self.graph.nodes[node].id())
+                .collect()
+        };
+        (
+            ids(rules::maxima_for_test(&self.graph, subject, &versions)),
+            ids(rules::maxima_pairwise(&self.graph, subject, &versions)),
+        )
+    }
+
     /// Whether the bounded past walk answers as the full walk for `node` and
     /// `other`, for the equality test.
     #[cfg(test)]
@@ -888,6 +937,50 @@ impl GovernanceEvaluator {
             self.graph.in_past(node, other),
             self.graph.in_past_oracle(node, other),
         ))
+    }
+
+    /// Test-only: whether `node`'s derived clock for `subject` dominates
+    /// `other`'s dot.
+    #[cfg(test)]
+    pub(crate) fn subject_dominates(
+        &self,
+        node: RoomOperationId,
+        subject: &hub_core::room_scoped_governance::SubjectKey,
+        other: RoomOperationId,
+    ) -> Option<bool> {
+        let node = self.graph.get(node)?;
+        let other = self.graph.get(other)?;
+        Some(subject::dominates(
+            &self.graph,
+            node,
+            subject::SubjectId::of(subject),
+            other,
+        ))
+    }
+
+    /// Test-only: a record's derived clock entries for `subject`, ascending.
+    #[cfg(test)]
+    pub(crate) fn subject_clock_entries(
+        &self,
+        operation_id: RoomOperationId,
+        subject: &hub_core::room_scoped_governance::SubjectKey,
+    ) -> Option<Vec<(hub_core::ids::ChainRef, u64)>> {
+        let node = self.graph.get(operation_id)?;
+        self.graph.nodes[node]
+            .clocks
+            .get(&subject::SubjectId::of(subject))
+            .map(|clock| clock.entries().collect())
+    }
+
+    /// Test-only: a record's device chain and sequence.
+    #[cfg(test)]
+    pub(crate) fn chain_and_seq(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<(hub_core::ids::ChainRef, u64)> {
+        let node = self.graph.get(operation_id)?;
+        let record = &self.graph.nodes[node];
+        Some((self.graph.chains[record.chain].chain_ref, record.seq()))
     }
 
     /// Whether a checkpoint's kept coverage holds the list of checkpoints in

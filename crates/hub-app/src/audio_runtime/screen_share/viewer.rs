@@ -1147,6 +1147,7 @@ impl ShareHub {
             encoding = ?serving.encoding,
             "screen share: the publisher lowered this subscription"
         );
+        viewer.emit(ViewerEvent::Serving(serving.clone()));
         match serving.encoding {
             Some(encoding) if encoding != viewer.encoding => viewer.change_encoding(encoding),
             None => {

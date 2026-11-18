@@ -6,7 +6,6 @@
 // pull (`frameChannel.ts`), or, for a camera where the worker has a `MediaStreamTrackProcessor`,
 // the camera track itself moves to the worker and is read there (M5, MD-13).
 
-import { readFrameBatch } from "../../bridge/screenShareFrame";
 import type {
   EncodeChunkInfo,
   EncodeEncodingStats,
@@ -199,13 +198,4 @@ export function createEncodeClient(
       finally { worker.terminate(); }
     },
   };
-}
-
-/** The individual frame messages of an encoded batch, for a bridge that has no batch entry. */
-export function splitBatchMessages(batch: ArrayBuffer): ArrayBuffer[] {
-  const read = readFrameBatch(batch);
-  if (read === null) return [];
-  return read.records.map((record) =>
-    batch.slice(record.messageOffset, record.messageOffset + record.messageLength),
-  );
 }

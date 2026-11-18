@@ -11,13 +11,13 @@ import { scopedChannelPermissionsKey, scopedVoiceParticipantsKey } from "./scope
 import { refreshScopedVoiceState } from "./scopedVoiceActions";
 import { fetchScopedChannelPermissions } from "./scopedChannelPermissionsQuery";
 import { fetchScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { groupDataSnapshot } from "../groups/groupData";
 import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge";
+import type { CallKind } from "../calls/callMediaModel";
 
 export function bindScopedCallMedia(store: ScopedVoiceStore, runtime: CallMediaRuntime,
   facts: () => { available: boolean | null; visible: boolean; participants: readonly StreamPeer[];
-    streams: readonly AnnouncedStream[]; cameraHints?: readonly StreamPeer[]; self?: StreamPeer;
-    cap: 2 | 4 }) {
+    streams: readonly AnnouncedStream[]; kind: CallKind; self?: StreamPeer }) {
   return bindCallMedia(runtime, () => {
     const state = store.getState(), channel = state.voice?.channel, now = facts();
     if (!channel || activeCallOwner(state, dmCallStore.getState())?.kind !== "scoped") {
@@ -31,7 +31,8 @@ export function bindScopedCallMedia(store: ScopedVoiceStore, runtime: CallMediaR
       requestKey: callRequestKey(state.accountId, channel),
       ready: state.voice?.mediaActive === true, cancelled: state.pending === "leave",
       requested: channel.video, granted: channel.video && state.cameraJoinId === channel.joinId,
-      mayShare: channel.canShare, ...now, current,
+      mayShare: channel.canShare, available: now.available, streams: now.streams,
+      kind: now.kind, participants: now.participants, self: now.self, current,
     } };
   }, [update => store.subscribe((next, before) => {
     if (next.voice !== before.voice || next.activation !== before.activation ||
@@ -58,16 +59,19 @@ function bindScopedMedia(available: () => boolean | null) {
     const channel = scopedVoiceStore.getState().voice?.channel;
     const entry = channel ? scopedSpaceQueryStore.getState().entries[
       scopedVoiceParticipantsKey(channel.spaceId, channel.channelId)] : null;
+    const people = entry?.kind === "voiceParticipants"
+      ? entry.participants.filter(person => !person.blocked) : [];
+    const self = people.find(person => person.isLocal);
+    const group = channel != null && groupDataSnapshot().groups.some(
+      candidate => candidate.groupId === channel.spaceId);
     return { available: available(),
       visible: callMediaVisible(scopedVoiceStore.getState().accountId),
-      participants: entry?.kind === "voiceParticipants" ? entry.participants
-        .filter(person => !person.isLocal && !person.blocked) : [],
+      participants: people.map(person => ({ accountId: person.accountId,
+        deviceId: person.deviceId })),
       streams: screenShareStore.getState().state.streams,
-      cameraHints: entry?.kind === "voiceParticipants" ? entry.participants
-        .filter(person => person.video && !person.isLocal && !person.blocked) : [],
-      self: entry?.kind === "voiceParticipants"
-        ? entry.participants.find(person => person.isLocal) : undefined,
-      cap: isMobileRuntime() ? 2 : 4 };
+      kind: group ? "group" : "space",
+      self: self === undefined ? undefined
+        : { accountId: self.accountId, deviceId: self.deviceId } };
   });
   const stopQueries = scopedSpaceQueryStore.subscribe((next, previous) => {
     const channel = scopedVoiceStore.getState().voice?.channel;

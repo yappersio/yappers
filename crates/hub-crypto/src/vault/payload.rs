@@ -117,7 +117,7 @@ pub(super) fn encode_device_payload(
     encode_secret(&DevicePayloadRef {
         // Version 2 adds the device-held recovery material. An older payload
         // is invalid, as the local layout has no migration.
-        version: 2,
+        version: 1,
         device_id: device.device_id().into_bytes(),
         device_generation: device.generation(),
         signing_seed: &signing_seed,
@@ -141,6 +141,9 @@ pub(super) fn decode_root_session(
     #[cfg(feature = "internal-test-hooks")]
     ROOT_OPENS.fetch_add(1, Ordering::AcqRel);
     let payload = decode_secret::<RootPayload>(plaintext)?;
+    if payload.version > 1 {
+        return Err(VaultError::NeedsNewerApp("a root vault payload"));
+    }
     if payload.version != 1 {
         return Err(VaultError::InvalidPayload);
     }
@@ -166,7 +169,10 @@ pub(super) fn decode_device_session(
     #[cfg(feature = "internal-test-hooks")]
     DEVICE_OPENS.fetch_add(1, Ordering::AcqRel);
     let mut payload = decode_secret::<DevicePayload>(plaintext)?;
-    if payload.version != 2
+    if payload.version > 1 {
+        return Err(VaultError::NeedsNewerApp("a device vault payload"));
+    }
+    if payload.version != 1
         || payload
             .recovery
             .as_ref()

@@ -27,7 +27,7 @@ use crate::{Store, StoreResult, schema};
 /// Per-store cap on each table's rows: one per contact, far below this.
 pub const MAX_RESTORE_RENDEZVOUS_GRANTS: usize = 4_096;
 
-const HELD_VALUE_VERSION: u16 = 2;
+const HELD_VALUE_VERSION: u16 = 1;
 /// version(2) + holder(32) + device(32) + generation(4) + locator key(32) + two sealed secrets,
 /// each an encapsulated key (32) and a ciphertext (48).
 const HELD_VALUE_BYTES: usize = 2 + 32 + 32 + 4 + 32 + 2 * (32 + 48);

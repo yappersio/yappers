@@ -587,6 +587,11 @@ pub(crate) const ROOM_SCOPED_PENDING_LEAVES: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ROOM_SCOPED_DELETION_ROOMS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_deletion_rooms");
 
+/// Note 33 S2: one sealed storage row per mini app instance, account || instance -> version ||
+/// sealed bytes (`webxdc_storage`). Device-local and never synced.
+pub(crate) const WEBXDC_STORAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_storage");
+
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.
 pub(crate) const MIN_READER_KEY: &str = "min_reader_level";

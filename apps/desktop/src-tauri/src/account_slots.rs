@@ -1,5 +1,5 @@
-//! Account slots: the accounts root, its durable registry and the native push
-//! route file.
+//! Account slots: the accounts root, its durable registry and the push route
+//! snapshot.
 //!
 //! An accounts root `R` holds `accounts.json`, one complete data directory per
 //! slot under `accounts/<slot>/`, and the mobile-only `push-routes.json`:
@@ -39,10 +39,13 @@ use crate::state::settings_file::{read_settings_file, write_settings_file};
 pub const ACCOUNTS_FILE: &str = "accounts.json";
 /// The directory holding one complete data directory per account.
 pub const ACCOUNTS_DIRECTORY: &str = "accounts";
-/// The mobile-only route list native push code reads.
+/// The mobile-only route snapshot the host writes for external push tooling. The
+/// routed lookup itself is answered by the Rust host from the registry, not read
+/// back from this file.
 pub const PUSH_ROUTES_FILE: &str = "push-routes.json";
-/// The registry schema version this build writes.
-pub const REGISTRY_VERSION: u32 = 2;
+/// The registry schema version this build writes: baseline 1 (FC-17). A higher
+/// version is a newer app's registry and is refused as "update the app", never rebuilt.
+pub const REGISTRY_VERSION: u32 = 1;
 /// Random bytes in a slot: 8, written as 16 lowercase hex characters.
 pub const SLOT_BYTES: usize = 8;
 /// Random bytes in a push route: 8, written as 16 lowercase hex characters.
@@ -141,7 +144,8 @@ pub struct AccountRegistry {
     pub accounts: Vec<AccountEntry>,
 }
 
-/// One entry of `push-routes.json`, read by native push code.
+/// One entry of `push-routes.json`; the host writes it for external push tooling
+/// and answers routed lookups from the registry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PushRouteEntry {
@@ -185,6 +189,10 @@ pub enum RegistryError {
 pub enum AccountSlotsError {
     #[error("the data directory holds a pre-multi-account store")]
     LegacyLayout,
+    /// A newer app wrote the registry in a version this build does not read. The slot
+    /// directories still hold every account; updating the app reads the registry.
+    #[error("accounts.json was written by a newer app; update the app")]
+    NeedsNewerApp,
     #[error("account slot is unknown")]
     UnknownSlot,
     #[error("account slot is active")]
@@ -226,6 +234,9 @@ impl AccountSlots {
         let directories = slot_directories(&accounts_dir)?;
         let path = registry_path(root);
         let loaded = match read_settings_file::<AccountRegistry>(&path) {
+            Ok(Some(registry)) if registry.version > REGISTRY_VERSION => {
+                return Err(AccountSlotsError::NeedsNewerApp);
+            }
             Ok(Some(registry)) => match registry.validate() {
                 Ok(()) => Some(registry),
                 Err(error) => {
@@ -234,6 +245,9 @@ impl AccountSlots {
                 }
             },
             Ok(None) => None,
+            Err(crate::state::settings_file::SettingsFileError::NeedsNewerApp { .. }) => {
+                return Err(AccountSlotsError::NeedsNewerApp);
+            }
             Err(error) => {
                 tracing::warn!(%error, "accounts registry is unreadable; rebuilding it");
                 None
@@ -575,7 +589,7 @@ impl AccountSlots {
             .collect()
     }
 
-    /// Rewrites `push-routes.json` for native push code.
+    /// Rewrites the `push-routes.json` snapshot external push tooling reads.
     pub fn write_push_routes(&self) -> Result<(), AccountSlotsError> {
         let path = self.root.join(PUSH_ROUTES_FILE);
         write_settings_file(&path, &self.push_routes())
@@ -1245,8 +1259,9 @@ mod tests {
         assert_eq!(slots.accounts().len(), 1);
         assert_eq!(slots.active().slot, slots.accounts()[0].slot);
         assert!(slots.slot_dir(&slot(&slots.active().slot)).is_dir());
-        let stored: AccountRegistry =
-            serde_json::from_slice(&fs::read(root.path().join(ACCOUNTS_FILE)).unwrap()).unwrap();
+        let stored: AccountRegistry = read_settings_file(&root.path().join(ACCOUNTS_FILE))
+            .unwrap()
+            .unwrap();
         assert_eq!(stored, *slots.registry());
         assert!(!root.path().join(PUSH_ROUTES_FILE).exists());
 
@@ -1441,10 +1456,59 @@ mod tests {
                     .collect::<Vec<_>>(),
                 ["0001020304050607", "1011121314151617"]
             );
-            let stored: AccountRegistry =
-                serde_json::from_slice(&fs::read(root.path().join(ACCOUNTS_FILE)).unwrap())
-                    .unwrap();
+            let stored: AccountRegistry = read_settings_file(&root.path().join(ACCOUNTS_FILE))
+                .unwrap()
+                .unwrap();
             assert_eq!(stored, *slots.registry());
+        }
+    }
+
+    /// FC-17: a registry file a newer app wrote is good data this build cannot
+    /// read. It is refused as "update the app" and never rebuilt from the slot
+    /// directories or overwritten.
+    #[test]
+    fn a_newer_registry_file_asks_for_an_update_and_is_not_rebuilt() {
+        let root = tempfile::tempdir().unwrap();
+        let accounts = root.path().join(ACCOUNTS_DIRECTORY);
+        fs::create_dir_all(accounts.join("0001020304050607")).unwrap();
+        let path = root.path().join(ACCOUNTS_FILE);
+        let bytes =
+            br#"{"version":2,"value":{"version":1,"active":"0001020304050607","accounts":[]}}"#;
+        fs::write(&path, bytes).unwrap();
+
+        for _ in 0..2 {
+            assert!(matches!(
+                AccountSlots::open(root.path(), 0),
+                Err(AccountSlotsError::NeedsNewerApp)
+            ));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    /// A registry body at a newer inner version is a newer app's data too: refused,
+    /// never rebuilt from the slot directories or overwritten.
+    #[test]
+    fn a_newer_inner_registry_version_asks_for_an_update_and_is_not_rebuilt() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(
+            root.path()
+                .join(ACCOUNTS_DIRECTORY)
+                .join("0001020304050607"),
+        )
+        .unwrap();
+        let path = root.path().join(ACCOUNTS_FILE);
+        let bytes = format!(
+            r#"{{"version":1,"value":{{"version":{},"active":"0001020304050607","accounts":[]}}}}"#,
+            REGISTRY_VERSION + 1
+        );
+        fs::write(&path, &bytes).unwrap();
+
+        for _ in 0..2 {
+            assert!(matches!(
+                AccountSlots::open(root.path(), 0),
+                Err(AccountSlotsError::NeedsNewerApp)
+            ));
+            assert_eq!(fs::read(&path).unwrap(), bytes.as_bytes());
         }
     }
 
@@ -1482,8 +1546,9 @@ mod tests {
         slots.set_auto_open(&second, true).unwrap();
         assert!(!slots.entry(&first).unwrap().auto_open);
         assert!(slots.entry(&second).unwrap().auto_open);
-        let stored: AccountRegistry =
-            serde_json::from_slice(&fs::read(root.path().join(ACCOUNTS_FILE)).unwrap()).unwrap();
+        let stored: AccountRegistry = read_settings_file(&root.path().join(ACCOUNTS_FILE))
+            .unwrap()
+            .unwrap();
         assert!(stored.validate().is_ok());
         slots.set_auto_open(&second, false).unwrap();
         assert!(!slots.entry(&second).unwrap().auto_open);
@@ -1585,8 +1650,9 @@ mod tests {
         slots.set_push_enabled(&slot(&second), false).unwrap();
         slots.write_push_routes().unwrap();
 
-        let routes: Vec<PushRouteEntry> =
-            serde_json::from_slice(&fs::read(root.path().join(PUSH_ROUTES_FILE)).unwrap()).unwrap();
+        let routes: Vec<PushRouteEntry> = read_settings_file(&root.path().join(PUSH_ROUTES_FILE))
+            .unwrap()
+            .unwrap();
         assert_eq!(routes.len(), 2);
         assert_eq!(
             routes[0],

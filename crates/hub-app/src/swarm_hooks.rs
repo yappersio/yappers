@@ -34,7 +34,10 @@
 
 use std::{
     borrow::Cow,
-    sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+    },
 };
 
 /// Skip the composer's pacing refusal (see the module doc).
@@ -299,6 +302,13 @@ static HISTORY_PAGES: AtomicU64 = AtomicU64::new(0);
 static HISTORY_PAGE_BYTES: AtomicU64 = AtomicU64::new(0);
 static FIRST_HISTORY_PAGE_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_HISTORY_PAGE_MS: AtomicU64 = AtomicU64::new(0);
+static HISTORY_PAGE_SEEDS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static GOVERNANCE_CLOSED_MS: AtomicU64 = AtomicU64::new(0);
+static FIRST_MESSAGE_MS: AtomicU64 = AtomicU64::new(0);
+static FIRST_MESSAGE_FROM_HISTORY: AtomicBool = AtomicBool::new(false);
+static FIRST_LIVE_MESSAGE_MS: AtomicU64 = AtomicU64::new(0);
+static BYTES_AT_FIRST_SCREEN: AtomicU64 = AtomicU64::new(0);
+static PASS_DONE_MS: AtomicU64 = AtomicU64::new(0);
 static PULL_ANSWERS: AtomicU64 = AtomicU64::new(0);
 static PULL_OPERATIONS: AtomicU64 = AtomicU64::new(0);
 static PULL_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -338,6 +348,84 @@ pub fn catch_up() -> CatchUp {
     }
 }
 
+/// S7/S8's join probe: when a joiner's governance closed, the first message
+/// and the first live message reached its projection, each history page's
+/// lowest seed time, the bytes it had taken by the first screen, and when
+/// its pass finished. Milliseconds since the epoch; 0 means not yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JoinProbe {
+    pub governance_closed_ms: u64,
+    pub first_message_ms: u64,
+    /// Whether the first message came from a history page rather than live.
+    pub first_message_from_history: bool,
+    pub first_live_message_ms: u64,
+    pub page_seed_times_ms: Vec<u64>,
+    pub bytes_at_first_screen: u64,
+    pub pass_done_ms: u64,
+}
+
+/// This process's join probe (see [`JoinProbe`]). A run resets it before the
+/// join it measures.
+#[must_use]
+pub fn join_probe() -> JoinProbe {
+    JoinProbe {
+        governance_closed_ms: GOVERNANCE_CLOSED_MS.load(Ordering::Relaxed),
+        first_message_ms: FIRST_MESSAGE_MS.load(Ordering::Relaxed),
+        first_message_from_history: FIRST_MESSAGE_FROM_HISTORY.load(Ordering::Relaxed),
+        first_live_message_ms: FIRST_LIVE_MESSAGE_MS.load(Ordering::Relaxed),
+        page_seed_times_ms: HISTORY_PAGE_SEEDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone(),
+        bytes_at_first_screen: BYTES_AT_FIRST_SCREEN.load(Ordering::Relaxed),
+        pass_done_ms: PASS_DONE_MS.load(Ordering::Relaxed),
+    }
+}
+
+/// Clears [`join_probe`] for the next join.
+pub fn reset_join_probe() {
+    GOVERNANCE_CLOSED_MS.store(0, Ordering::Relaxed);
+    FIRST_MESSAGE_MS.store(0, Ordering::Relaxed);
+    FIRST_MESSAGE_FROM_HISTORY.store(false, Ordering::Relaxed);
+    FIRST_LIVE_MESSAGE_MS.store(0, Ordering::Relaxed);
+    BYTES_AT_FIRST_SCREEN.store(0, Ordering::Relaxed);
+    PASS_DONE_MS.store(0, Ordering::Relaxed);
+    HISTORY_PAGE_SEEDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
+/// The join exchange closed: the joiner holds the Space's governance and
+/// the seal target is queued.
+pub(crate) fn note_governance_closed() {
+    let _ =
+        GOVERNANCE_CLOSED_MS.compare_exchange(0, epoch_ms(), Ordering::Relaxed, Ordering::Relaxed);
+}
+
+/// A visible message reached the projection; `from_history` when a history
+/// page carried it.
+pub(crate) fn note_message_projected(from_history: bool) {
+    if FIRST_MESSAGE_MS
+        .compare_exchange(0, epoch_ms(), Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+    {
+        FIRST_MESSAGE_FROM_HISTORY.store(from_history, Ordering::Relaxed);
+        BYTES_AT_FIRST_SCREEN.store(
+            HISTORY_PAGE_BYTES.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+    }
+    if !from_history && FIRST_LIVE_MESSAGE_MS.load(Ordering::Relaxed) == 0 {
+        FIRST_LIVE_MESSAGE_MS.store(epoch_ms(), Ordering::Relaxed);
+    }
+}
+
+/// A channel's windowed pass finished.
+pub(crate) fn note_pass_done() {
+    let _ = PASS_DONE_MS.compare_exchange(0, epoch_ms(), Ordering::Relaxed, Ordering::Relaxed);
+}
+
 fn epoch_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -352,11 +440,18 @@ fn note_arrival(first: &AtomicU64, last: &AtomicU64) {
     last.store(now, Ordering::Relaxed);
 }
 
-/// Counts one ranged history page the backfill took, of `bytes` encoded.
-pub(crate) fn note_history_page(bytes: u64) {
+/// Counts one ranged history page the backfill took, of `bytes` encoded,
+/// and records its lowest seed's time for the join probe.
+pub(crate) fn note_history_page(bytes: u64, lowest_seed_ms: Option<u64>) {
     HISTORY_PAGES.fetch_add(1, Ordering::Relaxed);
     HISTORY_PAGE_BYTES.fetch_add(bytes, Ordering::Relaxed);
     note_arrival(&FIRST_HISTORY_PAGE_MS, &LAST_HISTORY_PAGE_MS);
+    if let Some(seed) = lowest_seed_ms {
+        HISTORY_PAGE_SEEDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(seed);
+    }
 }
 
 /// Counts one pull answer a session received: `operations` operations and

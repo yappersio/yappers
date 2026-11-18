@@ -1,9 +1,9 @@
 //! Explicit provider choice and retained pins use the existing bounded catalog configuration.
+use super::super::settings_file::{SettingsFileError, read_settings_file_with_limit};
 use super::{CatalogSources, DesktopStateError, MailboxCatalogSource, catalog};
 use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::{
-    io::Read,
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -185,20 +185,20 @@ impl DesktopMailboxSettings {
     }
 }
 pub(super) fn read_setting(path: &Path) -> Result<MailboxSetting, catalog::CatalogFileError> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(MailboxSetting::default());
+    match read_settings_file_with_limit::<MailboxSetting>(
+        path,
+        catalog::MAX_CATALOG_FILE_BYTES as u64,
+    ) {
+        Ok(Some(setting)) => Ok(setting),
+        Ok(None) => Ok(MailboxSetting::default()),
+        Err(SettingsFileError::Io(error)) => Err(error.into()),
+        Err(SettingsFileError::Parse(_)) => Err(catalog::CatalogFileError::Json(
+            serde_json::Error::io(std::io::Error::other("mailbox settings are invalid")),
+        )),
+        Err(SettingsFileError::NeedsNewerApp { .. }) => {
+            Err(catalog::CatalogFileError::NeedsNewerApp)
         }
-        Err(error) => return Err(error.into()),
-    };
-    let mut bytes = Vec::new();
-    file.take((catalog::MAX_CATALOG_FILE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > catalog::MAX_CATALOG_FILE_BYTES {
-        return Err(catalog::CatalogFileError::Limit);
     }
-    Ok(serde_json::from_slice(&bytes)?)
 }
 
 /// APK assets use the compiled installed catalog; other shells prefer their resource file.

@@ -76,6 +76,9 @@ enum Part {
     Everyone,
     Category(RoomCategoryId),
     Channel(RoomChannelId),
+    /// One role's shared losses: which reductions and deletions reach a
+    /// channel, and whether a removal of it does (rules lane R2, D2).
+    RoleLosses(RoomOperationId),
     Account(AccountId),
     /// Every word-filter record's place among its part's (R5-D-02): last,
     /// once the records it ranks are in, and only when one of them came,
@@ -90,8 +93,6 @@ enum Dep {
     Graph(Watch),
     /// Whether a role stands, and whether an access grant names it.
     Role(RoomOperationId),
-    /// The revoked access grants of every channel.
-    Revoked,
 }
 
 /// What one loss takes of one account: the loss, the account, the
@@ -195,7 +196,10 @@ struct Book {
     /// Each role an effective access grant of an existing channel names,
     /// revoked or not, to those grants.
     access_roles: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
-    /// Every revoked access grant, by id.
+    /// Each role to the shared losses `Part::RoleLosses` published for it.
+    role_losses: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
+    /// Test-only: every revoked access grant, for the takes oracle.
+    #[cfg(test)]
     revoked: BTreeMap<RoomOperationId, Revoked>,
     /// Every effective word-filter record, by (creation time, id).
     word_filter: BTreeMap<(u64, RoomOperationId), GovernanceWordFilterVersion>,
@@ -233,6 +237,9 @@ impl StateTracker {
     /// part that read it is computed again.
     pub(in crate::governance) fn touch(&mut self, watch: Watch) {
         self.stale = true;
+        if let Watch::Subject(SubjectId::Role(role)) = watch {
+            self.book.dirty.insert(Part::RoleLosses(role));
+        }
         self.book.mark(Dep::Graph(watch));
     }
 
@@ -366,7 +373,7 @@ impl Book {
                     Part::Record(_) => 0,
                     Part::Everyone => 1,
                     Part::Channel(_) | Part::Category(_) => 2,
-                    Part::Account(_) => 3,
+                    Part::RoleLosses(_) | Part::Account(_) => 3,
                     Part::WordFilter => 4,
                 };
                 self.permission_work[slot] += 1;
@@ -378,6 +385,7 @@ impl Book {
                 Part::Everyone => self.everyone(state, &ctx),
                 Part::Category(category_id) => self.category(state, &ctx, category_id),
                 Part::Channel(channel_id) => self.channel(state, &ctx, channel_id),
+                Part::RoleLosses(role_id) => self.role_losses(state, &ctx, role_id),
                 Part::Account(account_id) => self.account(state, &ctx, account_id, &mut deps),
                 Part::WordFilter => {
                     if resolve_word_filter(&ctx, &mut self.word_filter) {
@@ -398,6 +406,8 @@ impl Book {
             self.moderation_changed = false;
             state.moderation = Arc::new(SpaceModeration::from_records(self.moderation.values()));
         }
+        #[cfg(test)]
+        self.cross_check_all_takes(state, graph, cuts, now_ms);
     }
 
     // ---- The Space ----------------------------------------------------
@@ -625,6 +635,53 @@ impl Book {
         view.everyone_losses = everyone_losses;
     }
 
+    /// One role's shared losses: which of its reductions and deletions take
+    /// bits a channel judges, and whether a removal of it does (rules lane
+    /// R2, D2). One part per role, never one per holder.
+    fn role_losses(
+        &mut self,
+        state: &mut GovernanceState,
+        ctx: &Ctx<'_>,
+        role_id: RoomOperationId,
+    ) {
+        let access_named = self.access_roles.contains_key(&role_id);
+        let reaches_all =
+            ctx.loss_reaches_channels(Some(role_id), RoomPermissions::ALL_ASSIGNABLE, |_| {
+                access_named
+            });
+        let graph = ctx.graph();
+        let mut losses = BTreeSet::new();
+        for (loss, bits) in ctx.reductions(role_id) {
+            if ctx.loss_reaches_channels(Some(role_id), bits, |_| access_named) {
+                losses.insert(graph.nodes[loss].id());
+            }
+        }
+        if reaches_all {
+            losses.extend(
+                ctx.deletions(role_id)
+                    .into_iter()
+                    .map(|loss| graph.nodes[loss].id()),
+            );
+        }
+        let old = self.role_losses.remove(&role_id).unwrap_or_default();
+        for loss in old {
+            if !losses.contains(&loss) {
+                state.role_losses.remove(&loss);
+            }
+        }
+        for loss in &losses {
+            state.role_losses.insert(*loss, role_id);
+        }
+        let before = state.role_channels.contains_key(&role_id);
+        if before != reaches_all {
+            state.role_channels.set(role_id, reaches_all.then_some(()));
+            // Holders' removal takes read this: a role that starts or stops
+            // reaching channels must refresh every account part that holds it.
+            self.mark(Dep::Role(role_id));
+        }
+        self.role_losses.insert(role_id, losses);
+    }
+
     // ---- Records ------------------------------------------------------
 
     /// One record's part: what it gives now, in place of what it gave.
@@ -639,6 +696,16 @@ impl Book {
             .get(operation_id)
             .map(|node| contributions(ctx, node))
             .unwrap_or_default();
+        // Any role record may have added, changed or lost a reduction: its
+        // shared losses are computed again even when its contribution to the
+        // role's current definition did not change (rules lane R2).
+        if let Some(node) = ctx.graph().get(operation_id) {
+            for write in ctx.graph().nodes[node].header.writes.as_slice() {
+                if let SubjectKey::Role(role_id) = write.subject {
+                    self.dirty.insert(Part::RoleLosses(role_id));
+                }
+            }
+        }
         let old = self.contributed.remove(&operation_id).unwrap_or_default();
         if old != contributions {
             for contribution in &old {
@@ -806,6 +873,7 @@ impl Book {
             Contribution::Role(role) => {
                 set(&mut state.roles, id, role.clone(), add);
                 self.mark(Dep::Role(id));
+                self.dirty.insert(Part::RoleLosses(role.role_id));
             }
             Contribution::WordFilter(version) => {
                 let key = (version.created_at_ms, id);
@@ -894,11 +962,20 @@ impl Book {
                 index(&mut self.access_roles, *role, id, add);
                 if named != self.access_roles.contains_key(role) {
                     self.mark(Dep::Role(*role));
+                    self.dirty.insert(Part::RoleLosses(*role));
                 }
             }
             Contribution::Revoked(revoked) => {
+                for revocation in &revoked.revocations {
+                    set(
+                        &mut state.access_revocations,
+                        *revocation,
+                        (revoked.channel, revoked.grantee),
+                        add,
+                    );
+                }
+                #[cfg(test)]
                 keep(&mut self.revoked, id, revoked.clone(), add);
-                self.mark(Dep::Revoked);
             }
             Contribution::Access(channel, grant) => {
                 Arc::make_mut(&mut state.view).access.update(
@@ -1190,30 +1267,7 @@ impl Book {
 
         let mut takes: Vec<Take> = Vec::new();
         for incarnation in &incarnations {
-            self.incarnation_takes(ctx, account, *incarnation, deps, &mut takes);
-        }
-        if let Some(member) = &standing
-            && state.owner != Some(account)
-        {
-            deps.push(Dep::Revoked);
-            for revoked in self.revoked.values() {
-                let reached = match revoked.grantee {
-                    RoomChannelAccessGrantee::Member {
-                        account_id,
-                        membership_operation_id,
-                    } => (account_id == account).then_some(membership_operation_id),
-                    RoomChannelAccessGrantee::Role { role_id } => member
-                        .roles
-                        .contains_key(&role_id)
-                        .then_some(member.membership),
-                    RoomChannelAccessGrantee::Everyone => Some(member.membership),
-                };
-                if let Some(incarnation) = reached {
-                    for revocation in &revoked.revocations {
-                        takes.push((*revocation, account, incarnation, Some(revoked.channel)));
-                    }
-                }
-            }
+            self.incarnation_takes(ctx, state, account, *incarnation, deps, &mut takes);
         }
 
         let view_known =
@@ -1245,6 +1299,8 @@ impl Book {
         state.report_moderators -=
             usize::from(before.is_some_and(Member::grants_report_moderation));
         state.report_moderators += usize::from(after.is_some_and(Member::grants_report_moderation));
+        #[cfg(test)]
+        let standing_for_takes = standing.clone();
         state.replace_member(account, standing);
         state
             .open_invites
@@ -1268,6 +1324,36 @@ impl Book {
             view.incarnations.set(account, view_incarnations);
             view.grants.set(account, view_grants);
         }
+        #[cfg(test)]
+        if super::super::rules::rule_memo_cross_check() {
+            let mut oracle = self.takes_oracle(
+                ctx,
+                state,
+                account,
+                &incarnations,
+                standing_for_takes.as_ref(),
+            );
+            let mut descriptors = self.descriptor_takes(state, account);
+            oracle.sort_unstable();
+            oracle.dedup();
+            descriptors.sort_unstable();
+            descriptors.dedup();
+            if known && !view_known {
+                // `grants_of` and the view need `view_known`; the pre-R2
+                // takes needed only `known`. They still agree because an
+                // account holding a grant always has a chain or an
+                // acceptance, so assert it rather than assume it.
+                let shared: Vec<&Take> = oracle
+                    .iter()
+                    .filter(|take| state.role_losses.contains_key(&take.0))
+                    .collect();
+                assert!(
+                    shared.is_empty(),
+                    "grants of {account:?} outside view_known: {shared:?}"
+                );
+            }
+            assert_eq!(descriptors, oracle, "shared takes for {account:?}");
+        }
     }
 
     /// What every loss takes of one incarnation of `account` (today's
@@ -1280,6 +1366,7 @@ impl Book {
     fn incarnation_takes(
         &self,
         ctx: &Ctx<'_>,
+        state: &GovernanceState,
         account: AccountId,
         incarnation: NodeId,
         deps: &mut Vec<Dep>,
@@ -1311,13 +1398,164 @@ impl Book {
             if let Some(role) = role {
                 deps.push(Dep::Role(role));
             }
-            let reductions = role.map(|role| ctx.reductions(role)).unwrap_or_default();
-            for (loss, bits, _) in ctx.grant_losses(grant, role, account, incarnation, reductions) {
-                let access_named = |role| self.access_roles.contains_key(&role);
-                if ctx.loss_reaches_channels(role, bits, access_named) {
-                    takes.push((graph.nodes[loss].id(), account, incarnation_id, None));
+            // Role reductions and deletions are shared descriptors now; only
+            // the grant's own removals are one take each (rules lane R2).
+            let reaches = match role {
+                None => true,
+                Some(role) => state.role_channels.contains_key(&role),
+            };
+            if !reaches {
+                continue;
+            }
+            for removal in ctx.removals(grant) {
+                if ctx.grant_saw(grant, removal, role)
+                    || ctx.saw_ending(removal, account, incarnation)
+                {
+                    continue;
+                }
+                takes.push((graph.nodes[removal].id(), account, incarnation_id, None));
+            }
+        }
+    }
+
+    /// Test-only: the pre-R2 per-member role and access takes, for the
+    /// equality check. Every descriptor's read-time answer must equal it.
+    #[cfg(test)]
+    fn takes_oracle(
+        &self,
+        ctx: &Ctx<'_>,
+        state: &GovernanceState,
+        account: AccountId,
+        incarnations: &[NodeId],
+        standing: Option<&Member>,
+    ) -> Vec<Take> {
+        let graph = ctx.graph();
+        let mut takes = Vec::new();
+        for incarnation in incarnations {
+            let incarnation_id = graph.nodes[*incarnation].id();
+            for denial in ctx.lane_takers(account, *incarnation) {
+                takes.push((graph.nodes[denial].id(), account, incarnation_id, None));
+            }
+            let assigned = ctx.bucket(Watch::AssignOf(incarnation_id)).iter();
+            let appointed = ctx.subject(SubjectId::Admin(incarnation_id)).iter();
+            for grant in assigned.chain(appointed).copied() {
+                let record = &graph.nodes[grant];
+                if !record.verdict.is_effective() {
+                    continue;
+                }
+                let role = match &record.action {
+                    Action::RoleAssigned(assignment)
+                        if assignment.subject_account_id == account =>
+                    {
+                        Some(assignment.role_id)
+                    }
+                    Action::AdminAppointed(appointment)
+                        if appointment.subject_account_id == account =>
+                    {
+                        None
+                    }
+                    _ => continue,
+                };
+                let reductions = role.map(|role| ctx.reductions(role)).unwrap_or_default();
+                for (loss, bits, _) in
+                    ctx.grant_losses(grant, role, account, *incarnation, reductions)
+                {
+                    let access_named = |role| self.access_roles.contains_key(&role);
+                    if ctx.loss_reaches_channels(role, bits, access_named) {
+                        takes.push((graph.nodes[loss].id(), account, incarnation_id, None));
+                    }
                 }
             }
+        }
+        if let Some(member) = standing
+            && state.owner != Some(account)
+        {
+            for revoked in self.revoked.values() {
+                let reached = match revoked.grantee {
+                    RoomChannelAccessGrantee::Member {
+                        account_id,
+                        membership_operation_id,
+                    } => (account_id == account).then_some(membership_operation_id),
+                    RoomChannelAccessGrantee::Role { role_id } => member
+                        .roles
+                        .contains_key(&role_id)
+                        .then_some(member.membership),
+                    RoomChannelAccessGrantee::Everyone => Some(member.membership),
+                };
+                if let Some(incarnation) = reached {
+                    for revocation in &revoked.revocations {
+                        takes.push((*revocation, account, incarnation, Some(revoked.channel)));
+                    }
+                }
+            }
+        }
+        takes
+    }
+
+    /// Test-only: the state's full take answer, as its read methods give it:
+    /// every loss it records for `account`, per-member takes included. The
+    /// ownership chain's takes are not an account part's.
+    #[cfg(test)]
+    fn descriptor_takes(&self, state: &GovernanceState, account: AccountId) -> Vec<Take> {
+        let chain: BTreeSet<RoomOperationId> = self.chain_takes.iter().map(|take| take.0).collect();
+        let mut losses: BTreeSet<RoomOperationId> =
+            state.takes.iter().map(|(loss, _)| *loss).collect();
+        losses.extend(state.role_losses.keys().copied());
+        losses.extend(state.access_revocations.keys().copied());
+        losses.retain(|loss| !chain.contains(loss));
+        let mut takes = Vec::new();
+        for loss in losses {
+            let channel = state
+                .access_revocations
+                .get(&loss)
+                .map(|(channel, _)| *channel);
+            for incarnation in state.loss_incarnations(loss, account) {
+                takes.push((loss, account, incarnation, channel));
+            }
+        }
+        takes
+    }
+
+    /// Test-only: after a full apply, every account's take answer must equal
+    /// the pre-R2 expansion, including accounts no part recomputed this time
+    /// (a stale hit would show here). Small fixtures only: the oracle is the
+    /// pairwise fold this lane replaced.
+    #[cfg(test)]
+    fn cross_check_all_takes(
+        &self,
+        state: &GovernanceState,
+        graph: &Graph,
+        cuts: &Cuts,
+        now_ms: u64,
+    ) {
+        if !super::super::rules::rule_memo_cross_check() {
+            return;
+        }
+        let accounts: BTreeSet<AccountId> = self
+            .founders_of
+            .keys()
+            .copied()
+            .chain(self.accepted.keys().copied())
+            .chain(self.chain_owners.iter().copied())
+            .chain(state.members.keys().copied())
+            .chain(state.incarnations.keys().copied())
+            .chain(state.view.grants.keys().copied())
+            .chain(self.account_takes.keys().copied())
+            .collect();
+        if accounts.len() > 32 {
+            return;
+        }
+        for account in accounts {
+            let ctx = Ctx::new(graph, cuts, now_ms);
+            let incarnations = ctx.incarnations(account);
+            let standing = state.members.get(&account);
+            let mut oracle = self.takes_oracle(&ctx, state, account, &incarnations, standing);
+            let mut descriptors = self.descriptor_takes(state, account);
+            oracle.sort_unstable();
+            oracle.dedup();
+            descriptors.sort_unstable();
+            descriptors.dedup();
+            assert_eq!(descriptors, oracle, "all takes for {account:?}");
         }
     }
 }
@@ -1688,16 +1926,13 @@ fn channel_exists(ctx: &Ctx<'_>, channel: RoomChannelId) -> bool {
 /// another's -- and its mask now. `None` once deleted.
 fn role_of(ctx: &Ctx<'_>, role_id: RoomOperationId) -> Option<ScopedSpaceRole> {
     let graph = ctx.graph();
-    let subject = SubjectId::Role(role_id);
-    let deleted = effective_of(ctx, subject)
-        .into_iter()
-        .any(|write| matches!(graph.nodes[write].action, Action::RoleDeleted(_)));
-    if deleted {
+    if ctx.role_deleted(role_id) {
         return None;
     }
-    let namer = current(ctx, subject, |action| {
-        matches!(action, Action::RoleDefined(_) | Action::RoleUpdated(_))
-    })?;
+    let namer = ctx
+        .role_maxima(role_id)
+        .into_iter()
+        .max_by_key(|node| conflict_key(ctx, *node))?;
     let (name, color, badge, hoist) = match &graph.nodes[namer].action {
         Action::RoleDefined(definition) => (
             definition.name.clone(),

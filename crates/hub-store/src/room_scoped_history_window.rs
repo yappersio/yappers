@@ -10,7 +10,13 @@ pub enum RoomScopedHistoryChoice {
     Last30Days,
     /// #182: the newest 90 days, beside the join dialog's two shorter windows.
     Last90Days,
+    /// Everything, for a member who already holds it: ordinary sync serves
+    /// it and a pass only fills below a window's floors.
     All,
+    /// Everything, chosen at a join (S8): `since = 0` through the windowed
+    /// newest-first pass, so the first screen arrives as a window's does.
+    /// A local choice; nothing on the wire names it.
+    AllNewestFirst,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +41,7 @@ impl RoomScopedHistoryWindow {
             RoomScopedHistoryChoice::Last7Days => 7,
             RoomScopedHistoryChoice::Last30Days => 30,
             RoomScopedHistoryChoice::Last90Days => 90,
-            RoomScopedHistoryChoice::All => 0,
+            RoomScopedHistoryChoice::All | RoomScopedHistoryChoice::AllNewestFirst => 0,
         };
         let since_ms = if days == 0 {
             0
@@ -48,9 +54,10 @@ impl RoomScopedHistoryWindow {
             chosen_at_ms: now_ms,
         }
     }
-    /// Whether this device holds the Space's channels from a window rather
-    /// than from their start: every choice but `All`, which ordinary sync
-    /// serves.
+    /// Whether this device holds the Space's channels through the windowed
+    /// pass rather than ordinary sync: every choice but `All`. A join's
+    /// `AllNewestFirst` counts as windowed although it starts at the epoch,
+    /// which is what gives a joiner the newest-first first screen.
     #[must_use]
     pub fn windowed(self) -> bool {
         self.choice != RoomScopedHistoryChoice::All
@@ -63,6 +70,7 @@ impl RoomScopedHistoryWindow {
             RoomScopedHistoryChoice::Last30Days => 2,
             RoomScopedHistoryChoice::Last90Days => 4,
             RoomScopedHistoryChoice::All => 3,
+            RoomScopedHistoryChoice::AllNewestFirst => 5,
         };
         bytes[2..10].copy_from_slice(&self.since_ms.to_be_bytes());
         bytes[10..18].copy_from_slice(&self.chosen_at_ms.to_be_bytes());
@@ -77,6 +85,7 @@ impl RoomScopedHistoryWindow {
             2 => RoomScopedHistoryChoice::Last30Days,
             3 => RoomScopedHistoryChoice::All,
             4 => RoomScopedHistoryChoice::Last90Days,
+            5 => RoomScopedHistoryChoice::AllNewestFirst,
             _ => return None,
         };
         let since_ms = u64::from_be_bytes(bytes[2..10].try_into().ok()?);
@@ -425,6 +434,21 @@ mod tests {
             RoomScopedHistoryWindow::decode(&window.encode()),
             Some(window)
         );
+    }
+
+    /// S8: everything chosen at a join starts at the epoch and still counts
+    /// as windowed, so the newest-first pass serves it.
+    #[test]
+    fn an_all_join_window_starts_at_the_epoch_and_counts_as_windowed() {
+        let now = 100 * 86_400_000;
+        let window = RoomScopedHistoryWindow::at(RoomScopedHistoryChoice::AllNewestFirst, now);
+        assert_eq!(window.since_ms, 0);
+        assert!(window.windowed());
+        assert_eq!(
+            RoomScopedHistoryWindow::decode(&window.encode()),
+            Some(window)
+        );
+        assert!(!RoomScopedHistoryWindow::at(RoomScopedHistoryChoice::All, now).windowed());
     }
 
     #[test]

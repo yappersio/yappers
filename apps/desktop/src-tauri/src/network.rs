@@ -926,8 +926,10 @@ impl DesktopNetwork {
                 guard.complete_start(&result);
                 let supervisor = result?;
                 // A password unlock before this start left its root open for
-                // the mailbox pass; run it here and release that hold.
-                supervisor.resume_mailbox_setup().await;
+                // the mailbox pass; run it here and release that hold. The
+                // mailbox pass owns a large future of its own, so keep it off
+                // this shared lifecycle future's stack.
+                Box::pin(supervisor.resume_mailbox_setup()).await;
                 #[cfg(test)]
                 self.mailbox_resume_runs.fetch_add(1, Ordering::AcqRel);
                 self.started_without_content = without_content;

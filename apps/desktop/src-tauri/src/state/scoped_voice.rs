@@ -93,6 +93,7 @@ use super::scoped_spaces::{
     ScopedErrorKind, map_scoped_projection_error, map_scoped_room_error, parse_scoped_channel_id,
     parse_scoped_room_id, scoped_invalid_input, scoped_stale_binding,
 };
+use super::settings_file::{read_settings_file, write_settings_file};
 use super::{DesktopState, DesktopStateError, StartupAccount, encode_id, parse_account_id};
 
 mod device_keeper;
@@ -266,10 +267,7 @@ impl DesktopVoice {
     /// Imports a salvaged settings file through this owner's typed reader and writer; whether it
     /// did. The gate, tuning and selected devices change with it.
     pub(super) async fn import_salvaged(&self, from: &Path) -> bool {
-        let Ok(bytes) = std::fs::read(from) else {
-            return false;
-        };
-        let Ok(settings) = serde_json::from_slice::<VoiceSettings>(&bytes) else {
+        let Ok(Some(settings)) = read_settings_file::<VoiceSettings>(from) else {
             return false;
         };
         if write_settings(&self.settings_path, &settings).is_err() {
@@ -505,19 +503,13 @@ fn attach_failure(error: &ScopedVoiceMediaError) -> Option<VoiceMediaFailure> {
 }
 
 fn read_settings(path: &Path) -> VoiceSettings {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    read_settings_file(path).ok().flatten().unwrap_or_default()
 }
 
-/// Writes `settings` to `path` through a temporary file, so a crash never
-/// leaves half a file.
+/// Writes `settings` through the shared durable, versioned settings writer, so a crash never
+/// leaves half a file and a newer document is never overwritten.
 fn write_settings(path: &Path, settings: &VoiceSettings) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec(settings).map_err(std::io::Error::other)?;
-    let staged = path.with_extension("json.tmp");
-    std::fs::write(&staged, bytes)?;
-    std::fs::rename(&staged, path)
+    write_settings_file(path, settings)
 }
 
 /// An audio device id a command names: `None` for the system default, else
@@ -1334,8 +1326,8 @@ mod tests {
     };
 
     use hub_app::{
-        MeterReading, ScreenShareError, ShareFrameRate, ShareQuality, ShareResolution,
-        ShareSession, ShareSettings, StreamSettings,
+        MeterReading, ScreenShareError, ShareBestFor, ShareFrameRate, ShareQuality,
+        ShareResolution, ShareSession, ShareSettings, StreamSettings,
     };
     use hub_core::room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode};
     use hub_core::wire::AudioCodecProfile;
@@ -1879,6 +1871,7 @@ mod tests {
             quality: ShareQuality {
                 resolution: ShareResolution::P720,
                 frame_rate: ShareFrameRate::Fps30,
+                best_for: ShareBestFor::Motion,
             },
             stream: StreamSettings {
                 codec: AudioCodecProfile::H264_ANNEXB,

@@ -438,6 +438,9 @@ fn decode_attempt(bytes: &[u8]) -> StoreResult<Attempt> {
     }
     let value: Attempt = postcard::from_bytes(bytes)
         .map_err(|_| StoreError::IdentityInitCorrupt("invalid pairing attempt"))?;
+    if value.version > 1 {
+        return Err(StoreError::NeedsNewerApp("a pairing attempt journal"));
+    }
     if value.version != 1
         || value.session_id.as_bytes().iter().all(|byte| *byte == 0)
         || postcard::to_allocvec(&value)

@@ -26,11 +26,16 @@ pub use peer_state::{
     PeerSyncStateSnapshot, PeerSyncStateUpdate,
 };
 
-const DOCUMENT_VALUE_VERSION: u16 = 2;
+/// The wrapper layout this build writes and reads. A change keeps a reader for every shipped
+/// value here, or migrates every document row in the schema ladder.
+const DOCUMENT_VALUE_VERSION: u16 = 1;
+/// The Automerge internal format of the saved bytes, stored beside them (FC-18). A crate bump
+/// that changes the saved bytes raises this and ships a schema migration plus a fixture.
+const AUTOMERGE_DOCUMENT_FORMAT_LEVEL: u16 = 1;
 const CHECKPOINT_VALUE_VERSION: u16 = 1;
 const DOCUMENT_KEY_BYTES: usize = AccountId::BYTE_LEN + DocumentId::BYTE_LEN;
-const DOCUMENT_HEADER_BYTES: usize = 2 + 32 + 32 + 8 + 2 + 2 + 4;
-const CHECKPOINT_HEADER_BYTES: usize = 2 + 32 + 32 + 8 + 8 + 2 + 2 + 4;
+const DOCUMENT_HEADER_BYTES: usize = 2 + 2 + 32 + 32 + 8 + 2 + 2 + 4;
+const CHECKPOINT_HEADER_BYTES: usize = 2 + 2 + 32 + 32 + 8 + 8 + 2 + 2 + 4;
 pub const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_DOCUMENT_HEADS: usize = hub_core::limits::DOCUMENT_SYNC_HEADS;
@@ -1916,6 +1921,7 @@ fn encode_persisted_document(
         DOCUMENT_HEADER_BYTES + descriptor_bytes.len() + heads.len() * 32 + bytes.len(),
     );
     encoded.extend_from_slice(&DOCUMENT_VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(&AUTOMERGE_DOCUMENT_FORMAT_LEVEL.to_be_bytes());
     encoded.extend_from_slice(account_id.as_bytes());
     encoded.extend_from_slice(document_id.as_bytes());
     encoded.extend_from_slice(&revision.to_be_bytes());
@@ -1983,13 +1989,21 @@ fn decode_stored_document_metadata(
             "document value version is unsupported",
         ));
     }
-    let account_id = AccountId::from_bytes(encoded[2..34].try_into().expect("account id"));
-    let document_id = DocumentId::from_bytes(encoded[34..66].try_into().expect("document id"));
-    let revision = u64::from_be_bytes(encoded[66..74].try_into().expect("revision"));
+    let format_level = u16::from_be_bytes(encoded[2..4].try_into().expect("format level"));
+    if format_level != AUTOMERGE_DOCUMENT_FORMAT_LEVEL {
+        return Err(if format_level > AUTOMERGE_DOCUMENT_FORMAT_LEVEL {
+            DocumentStoreError::NeedsNewerApp("a saved Automerge document")
+        } else {
+            DocumentStoreError::Corrupt("document format level is unsupported")
+        });
+    }
+    let account_id = AccountId::from_bytes(encoded[4..36].try_into().expect("account id"));
+    let document_id = DocumentId::from_bytes(encoded[36..68].try_into().expect("document id"));
+    let revision = u64::from_be_bytes(encoded[68..76].try_into().expect("revision"));
     let descriptor_len =
-        u16::from_be_bytes(encoded[74..76].try_into().expect("descriptor len")) as usize;
-    let head_count = u16::from_be_bytes(encoded[76..78].try_into().expect("head count")) as usize;
-    let byte_len = u32::from_be_bytes(encoded[78..82].try_into().expect("byte len")) as usize;
+        u16::from_be_bytes(encoded[76..78].try_into().expect("descriptor len")) as usize;
+    let head_count = u16::from_be_bytes(encoded[78..80].try_into().expect("head count")) as usize;
+    let byte_len = u32::from_be_bytes(encoded[80..84].try_into().expect("byte len")) as usize;
     if account_id != key_account_id || document_id != key_document_id {
         return Err(DocumentStoreError::Corrupt(
             "document value identity mismatches key",
@@ -2118,6 +2132,7 @@ fn encode_checkpoint(
         u32::try_from(bytes.len()).map_err(|_| DocumentStoreError::CheckpointTooLarge)?;
     let mut encoded = Vec::with_capacity(CHECKPOINT_HEADER_BYTES + heads.len() * 32 + bytes.len());
     encoded.extend_from_slice(&CHECKPOINT_VALUE_VERSION.to_be_bytes());
+    encoded.extend_from_slice(&AUTOMERGE_DOCUMENT_FORMAT_LEVEL.to_be_bytes());
     encoded.extend_from_slice(account_id.as_bytes());
     encoded.extend_from_slice(document_id.as_bytes());
     encoded.extend_from_slice(&checkpoint_revision.to_be_bytes());
@@ -2145,17 +2160,25 @@ fn decode_checkpoint(
             "checkpoint value version is unsupported",
         ));
     }
-    let account_id = AccountId::from_bytes(encoded[2..34].try_into().expect("account id"));
-    let document_id = DocumentId::from_bytes(encoded[34..66].try_into().expect("document id"));
+    let format_level = u16::from_be_bytes(encoded[2..4].try_into().expect("format level"));
+    if format_level != AUTOMERGE_DOCUMENT_FORMAT_LEVEL {
+        return Err(if format_level > AUTOMERGE_DOCUMENT_FORMAT_LEVEL {
+            DocumentStoreError::NeedsNewerApp("a saved Automerge checkpoint")
+        } else {
+            DocumentStoreError::Corrupt("checkpoint format level is unsupported")
+        });
+    }
+    let account_id = AccountId::from_bytes(encoded[4..36].try_into().expect("account id"));
+    let document_id = DocumentId::from_bytes(encoded[36..68].try_into().expect("document id"));
     let checkpoint_revision =
-        u64::from_be_bytes(encoded[66..74].try_into().expect("checkpoint revision"));
+        u64::from_be_bytes(encoded[68..76].try_into().expect("checkpoint revision"));
     let document_revision =
-        u64::from_be_bytes(encoded[74..82].try_into().expect("document revision"));
+        u64::from_be_bytes(encoded[76..84].try_into().expect("document revision"));
     let kind = CheckpointKind::try_from(u16::from_be_bytes(
-        encoded[82..84].try_into().expect("kind"),
+        encoded[84..86].try_into().expect("kind"),
     ))?;
-    let head_count = u16::from_be_bytes(encoded[84..86].try_into().expect("head count")) as usize;
-    let byte_len = u32::from_be_bytes(encoded[86..90].try_into().expect("byte len")) as usize;
+    let head_count = u16::from_be_bytes(encoded[86..88].try_into().expect("head count")) as usize;
+    let byte_len = u32::from_be_bytes(encoded[88..92].try_into().expect("byte len")) as usize;
     if account_id != key_account_id || document_id != key_document_id {
         return Err(DocumentStoreError::Corrupt(
             "checkpoint value identity mismatches key",
@@ -2248,6 +2271,10 @@ pub enum DocumentStoreError {
     RelationshipReservationUnavailable,
     #[error("document does not exist")]
     DocumentNotFound,
+    /// A newer app saved this document in a format level this build does not read. The bytes are
+    /// good; updating the app reads them, and they are never rewritten by this build.
+    #[error("{0} was saved by a newer app; update the app to open it")]
+    NeedsNewerApp(&'static str),
     #[error("document bytes exceed local limit")]
     DocumentTooLarge,
     #[error("checkpoint bytes exceed local limit")]
@@ -2360,6 +2387,68 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    /// FC-18: a document saved by a newer Automerge format is good data this build cannot
+    /// read. It asks for an update and is never rewritten.
+    #[test]
+    fn a_document_or_checkpoint_at_a_newer_format_asks_for_an_update() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([74; 32]);
+        let descriptor = account_descriptor(account, DocumentKind::ACCOUNT_CORE);
+        let snapshot = store
+            .documents()
+            .compare_and_replace(&descriptor, None, &[], b"automerge bytes")
+            .unwrap();
+        let key = document_key(account, descriptor.document_id);
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write.open_table(schema::DOCUMENTS).unwrap();
+            let mut value = table.get(key.as_slice()).unwrap().unwrap().value().to_vec();
+            value[2..4].copy_from_slice(&(AUTOMERGE_DOCUMENT_FORMAT_LEVEL + 1).to_be_bytes());
+            table.insert(key.as_slice(), value.as_slice()).unwrap();
+        }
+        write.commit().unwrap();
+        assert!(matches!(
+            store.documents().get(account, descriptor.document_id),
+            Err(DocumentStoreError::NeedsNewerApp(_))
+        ));
+        assert_eq!(snapshot.revision, 1);
+
+        let checkpoint_key = document_key(account, descriptor.document_id);
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write.open_table(schema::CHECKPOINTS).unwrap();
+            let mut value = Vec::new();
+            value.extend_from_slice(&CHECKPOINT_VALUE_VERSION.to_be_bytes());
+            value.extend_from_slice(&(AUTOMERGE_DOCUMENT_FORMAT_LEVEL + 1).to_be_bytes());
+            value.extend_from_slice(account.as_bytes());
+            value.extend_from_slice(descriptor.document_id.as_bytes());
+            value.extend_from_slice(&1_u64.to_be_bytes());
+            value.extend_from_slice(&1_u64.to_be_bytes());
+            value.extend_from_slice(&(CheckpointKind::AutomergeSave as u16).to_be_bytes());
+            value.extend_from_slice(&0_u16.to_be_bytes());
+            value.extend_from_slice(&0_u32.to_be_bytes());
+            table
+                .insert(checkpoint_key.as_slice(), value.as_slice())
+                .unwrap();
+        }
+        write.commit().unwrap();
+        let checkpoint_value = {
+            let read = store.database().begin_read().unwrap();
+            read.open_table(schema::CHECKPOINTS)
+                .unwrap()
+                .get(checkpoint_key.as_slice())
+                .unwrap()
+                .unwrap()
+                .value()
+                .to_vec()
+        };
+        assert!(matches!(
+            decode_checkpoint(account, descriptor.document_id, &checkpoint_value),
+            Err(DocumentStoreError::NeedsNewerApp(_))
+        ));
     }
 
     #[test]

@@ -220,6 +220,10 @@ impl Store {
         crate::VaultRepository::new(self)
     }
 
+    pub fn webxdc_storage(&self) -> crate::WebxdcStorageRepository<'_> {
+        crate::WebxdcStorageRepository::new(self)
+    }
+
     #[must_use]
     pub fn account_backup(&self) -> crate::AccountBackupRepository<'_> {
         crate::AccountBackupRepository::new(self)

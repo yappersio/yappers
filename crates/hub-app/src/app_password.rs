@@ -1011,6 +1011,11 @@ fn read_swap_journal(data_dir: &Path) -> Result<Option<VaultSwapJournal>, AppPas
     }
     let (journal, trailing) = postcard::take_from_bytes::<VaultSwapJournal>(&encoded)
         .map_err(|_| AppPasswordError::Vault(VaultError::InvalidPayload))?;
+    if journal.version > SWAP_JOURNAL_VERSION {
+        return Err(AppPasswordError::Vault(VaultError::NeedsNewerApp(
+            "a vault re-seal journal",
+        )));
+    }
     if !trailing.is_empty() || journal.version != SWAP_JOURNAL_VERSION {
         return Err(AppPasswordError::Vault(VaultError::InvalidPayload));
     }

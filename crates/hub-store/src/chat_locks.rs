@@ -206,9 +206,27 @@ impl ChatLockRepository<'_> {
         Ok(removed)
     }
 
-    /// The account's settings; an unreadable or absent row reads as the defaults.
+    /// The account's settings for display; a damaged or absent row reads as the defaults.
+    /// Guard and unlock paths use [`Self::try_settings`], which reports a newer row instead of
+    /// turning it into defaults.
     pub fn settings(&self, account_id: AccountId) -> ChatLockSettings {
         self.try_settings(account_id).unwrap_or_default()
+    }
+
+    /// The account's settings, with an absent row as the defaults. A row from a newer app is
+    /// [`StoreError::NeedsNewerApp`], never the defaults: a future layout must not unlock chats
+    /// or drop a code this build does not know.
+    pub fn try_settings(&self, account_id: AccountId) -> Result<ChatLockSettings, StoreError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::CHAT_LOCK_SETTINGS)?;
+        match table.get(account_id.as_bytes().as_slice())? {
+            Some(value) => match decode_settings(value.value()) {
+                SettingsDecode::Current(settings) => Ok(settings),
+                SettingsDecode::Newer => Err(StoreError::NeedsNewerApp("the chat-lock settings")),
+                SettingsDecode::Corrupt => Ok(ChatLockSettings::default()),
+            },
+            None => Ok(ChatLockSettings::default()),
+        }
     }
 
     /// Replaces the account's settings.
@@ -245,15 +263,6 @@ impl ChatLockRepository<'_> {
         rows.sort_by_key(|(target, _)| *target);
         Ok(rows)
     }
-
-    fn try_settings(&self, account_id: AccountId) -> Result<ChatLockSettings, StoreError> {
-        let read = self.store.database().begin_read()?;
-        let table = read.open_table(schema::CHAT_LOCK_SETTINGS)?;
-        match table.get(account_id.as_bytes().as_slice())? {
-            Some(value) => Ok(decode_settings(value.value()).unwrap_or_default()),
-            None => Ok(ChatLockSettings::default()),
-        }
-    }
 }
 
 fn encode_settings(settings: ChatLockSettings) -> [u8; SETTINGS_RECORD_BYTES] {
@@ -274,31 +283,49 @@ fn encode_settings(settings: ChatLockSettings) -> [u8; SETTINGS_RECORD_BYTES] {
     encoded
 }
 
-fn decode_settings(bytes: &[u8]) -> Option<ChatLockSettings> {
+enum SettingsDecode {
+    Current(ChatLockSettings),
+    /// A version this build does not read: good data from a newer app.
+    Newer,
+    Corrupt,
+}
+
+fn decode_settings(bytes: &[u8]) -> SettingsDecode {
     if bytes.len() != SETTINGS_RECORD_BYTES {
-        return None;
+        return SettingsDecode::Corrupt;
     }
     if blake3::derive_key(SETTINGS_CHECKSUM_CONTEXT, &bytes[..SETTINGS_BODY_BYTES]).as_slice()
         != &bytes[SETTINGS_BODY_BYTES..]
     {
-        return None;
+        return SettingsDecode::Corrupt;
     }
-    if u16::from_be_bytes(bytes[0..2].try_into().ok()?) != SETTINGS_VERSION {
-        return None;
+    let Ok(version) = bytes[0..2].try_into().map(u16::from_be_bytes) else {
+        return SettingsDecode::Corrupt;
+    };
+    if version > SETTINGS_VERSION {
+        return SettingsDecode::Newer;
+    }
+    if version != SETTINGS_VERSION {
+        return SettingsDecode::Corrupt;
     }
     let flags = bytes[2];
     if flags & !SETTINGS_FLAG_ENTRY_HIDDEN != 0 {
-        return None;
+        return SettingsDecode::Corrupt;
     }
     let code = match bytes[3] {
         0 => None,
-        1 => Some(ChatLockCode {
-            salt: bytes[4..20].try_into().ok()?,
-            hash: bytes[20..52].try_into().ok()?,
-        }),
-        _ => return None,
+        1 => {
+            let Ok(salt) = bytes[4..20].try_into() else {
+                return SettingsDecode::Corrupt;
+            };
+            let Ok(hash) = bytes[20..52].try_into() else {
+                return SettingsDecode::Corrupt;
+            };
+            Some(ChatLockCode { salt, hash })
+        }
+        _ => return SettingsDecode::Corrupt,
     };
-    Some(ChatLockSettings {
+    SettingsDecode::Current(ChatLockSettings {
         entry_hidden: flags & SETTINGS_FLAG_ENTRY_HIDDEN != 0,
         code,
     })
@@ -426,6 +453,37 @@ mod tests {
             "a caller that must not unlock on a failed read sees the error"
         );
         assert_eq!(store.chat_locks().settings(me), ChatLockSettings::default());
+    }
+
+    /// FC-12: a settings row from a newer app is good data, never the defaults. The guard path
+    /// asks `try_settings` and keeps chats locked rather than dropping a future policy.
+    #[test]
+    fn a_future_settings_row_does_not_unlock() {
+        let (_directory, store) = store();
+        let me = account(1);
+        let mut encoded = encode_settings(ChatLockSettings {
+            entry_hidden: true,
+            code: Some(ChatLockCode {
+                salt: [1; 16],
+                hash: [2; 32],
+            }),
+        });
+        encoded[0..2].copy_from_slice(&(SETTINGS_VERSION + 1).to_be_bytes());
+        let checksum =
+            blake3::derive_key(SETTINGS_CHECKSUM_CONTEXT, &encoded[..SETTINGS_BODY_BYTES]);
+        encoded[SETTINGS_BODY_BYTES..].copy_from_slice(&checksum);
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::CHAT_LOCK_SETTINGS)
+            .unwrap()
+            .insert(me.as_bytes().as_slice(), encoded.as_slice())
+            .unwrap();
+        write.commit().unwrap();
+
+        assert!(matches!(
+            store.chat_locks().try_settings(me),
+            Err(StoreError::NeedsNewerApp(_))
+        ));
     }
 
     /// #173: a settings row with a broken checksum reads as the defaults.
