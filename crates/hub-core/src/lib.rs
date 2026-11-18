@@ -110,6 +110,7 @@ pub mod room_scoped_authority;
 pub mod room_scoped_control;
 pub mod room_scoped_governance;
 pub mod room_scoped_operation;
+pub mod room_scoped_poll;
 pub mod room_scoped_reaction;
 pub mod room_scoped_session;
 pub mod room_scoped_support;

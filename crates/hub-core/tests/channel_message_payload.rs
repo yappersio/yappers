@@ -370,7 +370,7 @@ fn payload_and_reply_regions_have_separate_unambiguous_boundaries() {
                 reply_to: Some(reply_value()),
             };
             if payload_field {
-                body.payload.ext = postcard::from_bytes(&[3, 8, 1, 0xa5]).unwrap();
+                body.payload.ext = postcard::from_bytes(&[3, 10, 1, 0xa5]).unwrap();
             }
             if reply_field {
                 body.reply_to.as_mut().unwrap().ext =
@@ -775,12 +775,12 @@ fn unusable_references_are_skipped_and_the_rest_kept() {
 fn reference_region_keeps_unknown_fields_and_caps_each_kind() {
     let mut value = with_refs("#a", vec![channel_ref(0, 2, 1)], vec![]);
     let mut raw = encode_canonical_body(&value).unwrap();
-    // Append field 8 (ignorable) after field 2: rebuild the region by hand.
+    // Append field 10 (ignorable) after field 2: rebuild the region by hand.
     let region_at = encode_canonical_body(&payload(Some("#a"), vec![]))
         .unwrap()
         .len();
     let mut entries = raw[region_at + 1..].to_vec();
-    entries.extend_from_slice(&[8, 1, 0xa5]);
+    entries.extend_from_slice(&[10, 1, 0xa5]);
     raw.truncate(region_at);
     raw.push(u8::try_from(entries.len()).unwrap());
     raw.extend_from_slice(&entries);
@@ -790,7 +790,7 @@ fn reference_region_keeps_unknown_fields_and_caps_each_kind() {
 
     let mut critical = raw.clone();
     let field = critical.len() - 3;
-    critical[field] = 9;
+    critical[field] = 11;
     assert!(matches!(
         decode_canonical_body::<ChannelMessagePayload>(&critical),
         Err(hub_core::codec::CanonicalWireError::Unknown(_))

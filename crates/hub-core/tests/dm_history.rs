@@ -297,11 +297,11 @@ fn a_history_pin_entry_is_kind_ten_and_a_reader_without_it_moves_past() {
 
     // A kind this build does not know, even as 10 is, keeps its bytes and
     // still pages the cursor past it.
-    let unknown_kind = postcard::from_bytes::<DmHistoryEntryKind>(&[12]).unwrap();
+    let unknown_kind = postcard::from_bytes::<DmHistoryEntryKind>(&[18]).unwrap();
     let elsewhere = raw_entry(9, peer(), unknown_kind, vec![1, 2, 3]);
     assert!(matches!(
         elsewhere.decode(),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(12)))
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(18)))
     ));
     elsewhere.validate_shape().unwrap();
     page(vec![row, elsewhere], 9, 9).validate_shape().unwrap();
@@ -891,4 +891,77 @@ fn cleared_conversations_have_no_shared_wire_kind() {
         removed.decode(),
         Err(CanonicalWireError::Unknown(UnknownPart::Kind(4)))
     ));
+}
+
+/// Polls: the three new history rows round-trip under even, skippable kinds,
+/// and each refuses a zero or self-named target.
+#[test]
+fn poll_history_entries_round_trip_under_even_kinds() {
+    use hub_core::direct_message::{PollOption, PollOptions, PollQuestion};
+
+    let poll = DmHistoryPoll {
+        target: DeliveryId::from_bytes([1; 16]),
+        definition_delivery_id: DeliveryId::from_bytes([2; 16]),
+        author: AccountId::from_bytes([3; 32]),
+        question: PollQuestion::new("Lunch?".to_owned()).unwrap(),
+        options: PollOptions::new(vec![
+            PollOption::new("Pizza".to_owned()).unwrap(),
+            PollOption::new("Sushi".to_owned()).unwrap(),
+        ])
+        .unwrap(),
+        multiple: false,
+        show_voters: true,
+        ends_at_ms: Some(5_000),
+        created_at_ms: 1_000,
+        ext: Default::default(),
+    };
+    let vote = DmHistoryPollVote {
+        target: DeliveryId::from_bytes([1; 16]),
+        vote_delivery_id: DeliveryId::from_bytes([4; 16]),
+        voter: AccountId::from_bytes([5; 32]),
+        choices: 0b11,
+        voted_at_ms: 2_000,
+        ext: Default::default(),
+    };
+    let end = DmHistoryPollEnd {
+        target: DeliveryId::from_bytes([1; 16]),
+        end_delivery_id: DeliveryId::from_bytes([6; 16]),
+        author: AccountId::from_bytes([3; 32]),
+        ended_at_ms: 3_000,
+        ext: Default::default(),
+    };
+    for (entry, kind) in [
+        (
+            DecodedDmHistoryEntry::Poll(poll.clone()),
+            DmHistoryEntryKind::POLL,
+        ),
+        (
+            DecodedDmHistoryEntry::PollVote(vote.clone()),
+            DmHistoryEntryKind::POLL_VOTE,
+        ),
+        (
+            DecodedDmHistoryEntry::PollEnd(end.clone()),
+            DmHistoryEntryKind::POLL_END,
+        ),
+    ] {
+        assert_eq!(
+            kind.code() % 2,
+            0,
+            "an older sibling must be able to skip it"
+        );
+        let row = DmHistoryEntry::encode(1, AccountId::from_bytes([9; 32]), &entry).unwrap();
+        assert_eq!(row.kind, kind);
+        assert_eq!(row.decode().unwrap(), entry);
+        assert!(row.validate_shape().is_ok());
+    }
+
+    let mut refused = poll;
+    refused.target = DeliveryId::from_bytes([0; 16]);
+    assert!(refused.validate_shape().is_err());
+    let mut refused = vote;
+    refused.vote_delivery_id = refused.target;
+    assert!(refused.validate_shape().is_err());
+    let mut refused = end;
+    refused.ended_at_ms = 0;
+    assert!(refused.validate_shape().is_err());
 }

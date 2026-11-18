@@ -275,6 +275,9 @@ fn signature_domain_registry_is_exact() {
         SignatureDomain::ProfileCard,
         SignatureDomain::RoomMemberProfileCard,
         SignatureDomain::RoomScopedReactionState,
+        SignatureDomain::RoomScopedPollDefinitionState,
+        SignatureDomain::RoomScopedPollVoteState,
+        SignatureDomain::RoomScopedPollEndState,
         SignatureDomain::SpaceTitleRecord,
         SignatureDomain::Packet,
         SignatureDomain::Receipt,
@@ -420,6 +423,21 @@ fn signature_domain_registry_is_exact() {
         (
             SignatureDomain::RoomScopedReactionState,
             b"hub.room-scoped-reaction-state.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
+        (
+            SignatureDomain::RoomScopedPollDefinitionState,
+            b"hub.room-scoped-poll-definition-state.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
+        (
+            SignatureDomain::RoomScopedPollVoteState,
+            b"hub.room-scoped-poll-vote-state.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
+        (
+            SignatureDomain::RoomScopedPollEndState,
+            b"hub.room-scoped-poll-end-state.v1".as_slice(),
             MessageType::RoomScoped,
         ),
         (
@@ -1102,6 +1120,9 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::ProfileCard,
         SignatureDomain::RoomMemberProfileCard,
         SignatureDomain::RoomScopedReactionState,
+        SignatureDomain::RoomScopedPollDefinitionState,
+        SignatureDomain::RoomScopedPollVoteState,
+        SignatureDomain::RoomScopedPollEndState,
         SignatureDomain::SpaceTitleRecord,
         SignatureDomain::Packet,
         SignatureDomain::Receipt,

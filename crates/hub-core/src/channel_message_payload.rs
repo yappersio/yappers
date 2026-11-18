@@ -61,6 +61,7 @@ use crate::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, ContentFileName,
         content_chunk_count,
     },
+    direct_message::PollMarker,
     ids::{AccountId, CiphertextBlobHash, ContentId, RoomChannelId, RoomOperationId},
     limits::{
         CHANNEL_MESSAGE_EXTENSION_BYTES, CHANNEL_OBJECT_PLAINTEXT_BYTES, DISPLAY_NAME_BYTES,
@@ -233,6 +234,9 @@ extensions! {
         4 => member_refs: MemberRefs,
         /// `@role` references, ascending by `start`.
         6 => role_refs: RoleRefs,
+        /// The message is the fallback of a poll; the definition travels as
+        /// its own signed state. Even, so an older client shows the text.
+        8 => poll: PollMarker,
     }
 }
 
@@ -551,6 +555,14 @@ impl ChannelMessagePayload {
         for reference in self.attachments.as_slice() {
             reference.validate_shape()?;
         }
+        if self
+            .ext
+            .poll
+            .as_ref()
+            .is_some_and(|marker| marker.validate_shape().is_err())
+        {
+            return Err(ChannelMessagePayloadError::InvalidPollMarker);
+        }
         Ok(())
     }
 }
@@ -668,4 +680,6 @@ pub enum ChannelMessagePayloadError {
     InvalidAttachmentSize,
     #[error("channel message reply reference names no operation")]
     InvalidReplyReference,
+    #[error("channel message poll marker is invalid")]
+    InvalidPollMarker,
 }

@@ -118,6 +118,10 @@ use crate::{
     room_member_profile_card::RoomMemberProfileCard,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::{RoomScopedOperationShapeError, SignedRoomScopedOperation},
+    room_scoped_poll::{
+        ROOM_SCOPED_POLL_DEFINITION_BYTES, ROOM_SCOPED_POLL_END_BYTES, ROOM_SCOPED_POLL_VOTE_BYTES,
+        RoomScopedPollDefinitionState, RoomScopedPollEndState, RoomScopedPollVoteState,
+    },
     room_scoped_reaction::{ROOM_SCOPED_REACTION_STATE_BYTES, RoomScopedReactionState},
     room_target_join::SignedRoomTargetJoinRequest,
     space_blob_get::{SpaceBlobChunkRanges, validate_chunk_ranges},
@@ -392,6 +396,89 @@ fn validate_reaction_targets(
             .any(|pair| pair[0].target >= pair[1].target)
         || cursor.is_some_and(|cursor| {
             cursor.reactor.as_bytes() == &[0; 32]
+                || !targets
+                    .iter()
+                    .any(|summary| summary.target == cursor.target)
+        })
+    {
+        return Err(RoomScopedSessionShapeError::InvalidSelector);
+    }
+    Ok(())
+}
+
+/// Polls: every carried state must be well formed, belong to `topic` and name
+/// the page's `target`; votes run strictly ascending by voter, behind `next`.
+fn validate_poll_states(
+    topic: &RoomScopeId,
+    poll: &RoomScopedPollStatePage,
+) -> Result<(), RoomScopedSessionShapeError> {
+    let target = poll.target;
+    if all_zero(target.as_bytes())
+        || (poll.definition.is_none() && poll.end.is_none() && poll.votes.is_empty())
+    {
+        return Err(RoomScopedSessionShapeError::InvalidSelector);
+    }
+    if poll.definition.as_ref().is_some_and(|definition| {
+        definition.validate_shape().is_err()
+            || definition.unsigned.topic().ok().as_ref() != Some(topic)
+            || definition.unsigned.target_create_operation_id != target
+    }) {
+        return Err(RoomScopedSessionShapeError::InvalidSelector);
+    }
+    if poll.end.as_ref().is_some_and(|end| {
+        end.validate_shape().is_err()
+            || end.unsigned.topic().ok().as_ref() != Some(topic)
+            || end.unsigned.target_create_operation_id != target
+    }) {
+        return Err(RoomScopedSessionShapeError::InvalidSelector);
+    }
+    for vote in poll.votes.as_slice() {
+        if vote.validate_shape().is_err()
+            || vote.unsigned.topic().ok().as_ref() != Some(topic)
+            || vote.unsigned.target_create_operation_id != target
+        {
+            return Err(RoomScopedSessionShapeError::InvalidSelector);
+        }
+    }
+    if poll
+        .votes
+        .as_slice()
+        .windows(2)
+        .any(|pair| pair[0].unsigned.voter_account_id >= pair[1].unsigned.voter_account_id)
+    {
+        return Err(RoomScopedSessionShapeError::InvalidSelector);
+    }
+    if let Some(next) = &poll.next
+        && (next.target != target
+            || all_zero(next.voter.as_bytes())
+            || poll
+                .votes
+                .as_slice()
+                .last()
+                .is_some_and(|last| last.unsigned.voter_account_id >= next.voter))
+    {
+        return Err(RoomScopedSessionShapeError::InvalidSelector);
+    }
+    Ok(())
+}
+
+/// Polls: targets run strictly ascending, name a live operation and a nonzero
+/// end when present; a cursor names one of them and a nonzero voter.
+fn validate_poll_targets(
+    targets: &[RoomScopedPollSummary],
+    cursor: Option<&RoomScopedPollCursor>,
+) -> Result<(), RoomScopedSessionShapeError> {
+    if targets.is_empty() {
+        return Err(RoomScopedSessionShapeError::EmptySelector);
+    }
+    if targets
+        .iter()
+        .any(|summary| summary.target.as_bytes() == &[0; 32] || summary.ended_at_ms == Some(0))
+        || targets
+            .windows(2)
+            .any(|pair| pair[0].target >= pair[1].target)
+        || cursor.is_some_and(|cursor| {
+            all_zero(cursor.voter.as_bytes())
                 || !targets
                     .iter()
                     .any(|summary| summary.target == cursor.target)
