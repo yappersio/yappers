@@ -3216,6 +3216,7 @@ mod tests {
                 "mode",
                 "name",
                 "pinnedCount",
+                "removedMemberMayRead",
                 "topic",
                 "unreadCount",
             ]
