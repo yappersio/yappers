@@ -54,13 +54,20 @@ const CAMERA_TALL_TILE_HEIGHT: u16 = 400;
 /// The least time between two audience-driven camera main size changes.
 const CAMERA_MAIN_SIZE_INTERVAL: Duration = Duration::from_secs(10);
 
+/// What a viewer asks of an encoding beyond which one it gets: its decoders,
+/// temporal limit and tile height.
+#[derive(Clone, Copy)]
+struct WatchLimits {
+    decoders: VideoDecoders,
+    max_temporal: u8,
+    max_height: u16,
+}
+
 /// A viewer in the admission queue: no node had a place for it yet.
 struct Queued {
     viewer: StreamPeer,
-    decoders: VideoDecoders,
+    limits: WatchLimits,
     encoding: u8,
-    max_temporal: u8,
-    max_height: u16,
     paused: bool,
     since: Instant,
 }
@@ -897,17 +904,21 @@ impl ShareHub {
             return;
         }
         let paused = watch.encoding.is_none();
-        let max_temporal = watch.max_temporal.min(MAX_TEMPORAL);
+        let limits = WatchLimits {
+            decoders: watch.decoders,
+            max_temporal: watch.max_temporal.min(MAX_TEMPORAL),
+            max_height: watch.max_height,
+        };
         let _ = self.with_publication(track, |_, sharer| {
             sharer.wish.insert(from, requested);
-            sharer.max_height.insert(from, watch.max_height);
+            sharer.max_height.insert(from, limits.max_height);
         });
         let already = self
             .published
             .get(&track)
             .is_some_and(|sharer| sharer.tree.contains(from));
         if already {
-            self.update_subscription(track, from, selected, max_temporal, paused);
+            self.update_subscription(track, from, selected, limits.max_temporal, paused);
             self.reconcile_camera_main_size(track);
             return;
         }
@@ -923,24 +934,14 @@ impl ShareHub {
         if queued {
             let _ = self.with_publication(track, |_, sharer| {
                 if let Some(queued) = sharer.queue.iter_mut().find(|queued| queued.viewer == from) {
-                    queued.decoders = watch.decoders;
+                    queued.limits = limits;
                     queued.encoding = selected;
-                    queued.max_temporal = max_temporal;
-                    queued.max_height = watch.max_height;
                     queued.paused = paused;
                 }
             });
             return;
         }
-        let admitted = self.admit(
-            track,
-            from,
-            watch.decoders,
-            selected,
-            max_temporal,
-            watch.max_height,
-            paused,
-        );
+        let admitted = self.admit(track, from, selected, limits, paused);
         if admitted {
             self.viewers_changed(track);
             self.reconcile_camera_main_size(track);
@@ -958,10 +959,8 @@ impl ShareHub {
             let _ = self.with_publication(track, |_, sharer| {
                 sharer.queue.push_back(Queued {
                     viewer: from,
-                    decoders: watch.decoders,
+                    limits,
                     encoding: selected,
-                    max_temporal,
-                    max_height: watch.max_height,
                     paused,
                     since: Instant::now(),
                 });
@@ -976,10 +975,8 @@ impl ShareHub {
         &mut self,
         track: TrackKind,
         viewer: StreamPeer,
-        decoders: VideoDecoders,
         encoding: u8,
-        max_temporal: u8,
-        max_height: u16,
+        limits: WatchLimits,
         paused: bool,
     ) -> bool {
         let (relayed, rtt) = self.path_of(viewer);
@@ -995,10 +992,10 @@ impl ShareHub {
             .map(|sharer| sharer.rate.bitrate_bps());
         let placed = self.with_publication(track, |_, sharer| {
             sharer.tree.add(viewer, relayed, rtt);
-            sharer.decoders.insert(viewer, decoders);
+            sharer.decoders.insert(viewer, limits.decoders);
             sharer.encoding.insert(viewer, encoding);
-            sharer.max_temporal.insert(viewer, max_temporal);
-            sharer.max_height.insert(viewer, max_height);
+            sharer.max_temporal.insert(viewer, limits.max_temporal);
+            sharer.max_height.insert(viewer, limits.max_height);
             if paused {
                 sharer.paused.insert(viewer);
                 sharer.tree.set_paused(viewer, true);
@@ -1080,10 +1077,8 @@ impl ShareHub {
             } else if !self.admit(
                 track,
                 queued.viewer,
-                queued.decoders,
                 queued.encoding,
-                queued.max_temporal,
-                queued.max_height,
+                queued.limits,
                 queued.paused,
             ) {
                 let _ = self.with_publication(track, |_, sharer| {
@@ -1368,36 +1363,32 @@ impl ShareHub {
                 self.assign(track, viewer, placement);
                 continue;
             }
-            let Some((orphans, decoders, encoding, max_temporal, max_height, paused)) = self
-                .with_publication(track, |_, sharer| {
+            let Some((orphans, limits, encoding, paused)) =
+                self.with_publication(track, |_, sharer| {
                     let orphans = sharer.tree.orphan(viewer);
                     let decoders = sharer.decoders.remove(&viewer);
                     let encoding = sharer.encoding.remove(&viewer);
                     let max_temporal = sharer.max_temporal.remove(&viewer);
                     let max_height = sharer.max_height.remove(&viewer);
                     let paused = sharer.paused.remove(&viewer);
-                    (
-                        orphans,
+                    let limits = decoders.map(|decoders| WatchLimits {
                         decoders,
-                        encoding,
-                        max_temporal,
-                        max_height,
-                        paused,
-                    )
+                        max_temporal: max_temporal.unwrap_or(0),
+                        max_height: max_height.unwrap_or(0),
+                    });
+                    (orphans, limits, encoding, paused)
                 })
             else {
                 break;
             };
             waiting.extend(orphans);
-            match decoders {
-                Some(decoders) => {
+            match limits {
+                Some(limits) => {
                     let _ = self.with_publication(track, |_, sharer| {
                         sharer.queue.push_back(Queued {
                             viewer,
-                            decoders,
+                            limits,
                             encoding: encoding.unwrap_or(0),
-                            max_temporal: max_temporal.unwrap_or(0),
-                            max_height: max_height.unwrap_or(0),
                             paused,
                             since: Instant::now(),
                         });
