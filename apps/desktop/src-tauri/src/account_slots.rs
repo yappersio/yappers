@@ -1546,8 +1546,9 @@ mod tests {
         slots.set_auto_open(&second, true).unwrap();
         assert!(!slots.entry(&first).unwrap().auto_open);
         assert!(slots.entry(&second).unwrap().auto_open);
-        let stored: AccountRegistry =
-            serde_json::from_slice(&fs::read(root.path().join(ACCOUNTS_FILE)).unwrap()).unwrap();
+        let stored: AccountRegistry = read_settings_file(&root.path().join(ACCOUNTS_FILE))
+            .unwrap()
+            .unwrap();
         assert!(stored.validate().is_ok());
         slots.set_auto_open(&second, false).unwrap();
         assert!(!slots.entry(&second).unwrap().auto_open);
