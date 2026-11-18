@@ -75,8 +75,8 @@ site's build is unchanged; `node build.mjs` still writes `public/` only.
 
 The build also emits `.well-known/assetlinks.json` (Android App Links, package
 `io.yappers.app`) and `.well-known/apple-app-site-association` (iOS Universal Links) from
-`src/contact/`. Replace the `TEAMID` in the Apple file's `appID` with the Apple Developer team
-ID, and keep the Android release certificate fingerprint in `assetlinks.json` current (include
+`src/contact/`. The Apple file's `appID` carries the Apple Developer team
+ID (`P2U76XY7TY`). Keep the Android release certificate fingerprint in `assetlinks.json` current (include
 the Play App Signing certificate too when Play re-signs the upload). Deploy both files with the
 page.
 
