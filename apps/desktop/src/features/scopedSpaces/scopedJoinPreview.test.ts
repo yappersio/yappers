@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ScopedJoinPreview } from "../../bridge/linkPreviewBridge";
-import { createScopedJoinPreview, joinPreviewInput } from "./scopedJoinPreview";
+import { createScopedJoinPreview, joinPreviewInput, joinPreviewShowsHistory, type JoinPreviewState } from "./scopedJoinPreview";
 
 const answer = (name: string): ScopedJoinPreview => ({ status: "open", spaceId: "a".repeat(64),
   linkKind: "join", linkText: "yapjoin1:AAAA", hintedName: null,
@@ -15,6 +15,25 @@ function setup(input = "7K2P9-QXMAB") {
   return { controller, load, pending, invalidate: () => { owned = false; } };
 }
 afterEach(() => vi.useRealTimers());
+
+describe("the join history line", () => {
+  const ready = (preview: ScopedJoinPreview): JoinPreviewState =>
+    ({ input: "x", phase: "ready", answer: preview });
+
+  it("offers a window for an open Space unless it holds joiners from their grant", () => {
+    expect(joinPreviewShowsHistory(ready(answer("Book club")))).toBe(true);
+    const details = answer("Book club").details!;
+    expect(joinPreviewShowsHistory(ready({
+      ...answer("Book club"),
+      details: { ...details, historyPolicy: "fromGrant" },
+    }))).toBe(false);
+    expect(joinPreviewShowsHistory(ready({
+      ...answer("Book club"),
+      details: { ...details, admission: "invite_only" },
+    }))).toBe(false);
+    expect(joinPreviewShowsHistory({ input: "x", phase: "loading", answer: null })).toBe(false);
+  });
+});
 
 describe("join dialog preview ownership", () => {
   it("does not fetch incomplete or empty codes; groups a complete code", () => {
