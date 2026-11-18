@@ -1,0 +1,15 @@
+:root {
+  color-scheme: light;
+}
+
+body {
+  margin: 0;
+  padding: 16px;
+  font: 14px/1.4 system-ui, sans-serif;
+  background: #fff;
+  color: #17181c;
+}
+
+#status {
+  margin: 0;
+}

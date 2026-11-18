@@ -214,6 +214,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "dm_history_share_incoming",
     "dm_history_share_outgoing",
     "peer_device_first_seen",
+    "webxdc_storage",
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistedRowsFingerprint {
