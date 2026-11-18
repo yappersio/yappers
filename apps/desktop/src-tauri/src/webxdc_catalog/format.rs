@@ -181,7 +181,7 @@ fn decode_signature(bytes: &[u8]) -> Result<Signature, CatalogError> {
         return Err(CatalogError::OversizeSignature);
     }
     let text = std::str::from_utf8(bytes).map_err(|_| CatalogError::BadSignature)?;
-    let text = text.trim_matches(|character: char| character.is_ascii_whitespace());
+    let text = text.trim_end_matches(|character: char| character == '\r' || character == '\n');
     if text.len() != 128
         || !text
             .bytes()
