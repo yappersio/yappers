@@ -1,5 +1,5 @@
-//! Account slots: the accounts root, its durable registry and the native push
-//! route file.
+//! Account slots: the accounts root, its durable registry and the push route
+//! snapshot.
 //!
 //! An accounts root `R` holds `accounts.json`, one complete data directory per
 //! slot under `accounts/<slot>/`, and the mobile-only `push-routes.json`:
@@ -35,7 +35,9 @@ use crate::state::settings_file::{read_settings_file, write_settings_file};
 pub const ACCOUNTS_FILE: &str = "accounts.json";
 /// The directory holding one complete data directory per account.
 pub const ACCOUNTS_DIRECTORY: &str = "accounts";
-/// The mobile-only route list native push code reads.
+/// The mobile-only route snapshot the host writes for external push tooling. The
+/// routed lookup itself is answered by the Rust host from the registry, not read
+/// back from this file.
 pub const PUSH_ROUTES_FILE: &str = "push-routes.json";
 /// The registry schema version this build writes.
 pub const REGISTRY_VERSION: u32 = 1;
@@ -133,7 +135,8 @@ pub struct AccountRegistry {
     pub accounts: Vec<AccountEntry>,
 }
 
-/// One entry of `push-routes.json`, read by native push code.
+/// One entry of `push-routes.json`; the host writes it for external push tooling
+/// and answers routed lookups from the registry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PushRouteEntry {
@@ -522,7 +525,7 @@ impl AccountSlots {
             .collect()
     }
 
-    /// Rewrites `push-routes.json` for native push code.
+    /// Rewrites the `push-routes.json` snapshot external push tooling reads.
     pub fn write_push_routes(&self) -> Result<(), AccountSlotsError> {
         let path = self.root.join(PUSH_ROUTES_FILE);
         write_settings_file(&path, &self.push_routes())
@@ -1382,6 +1385,28 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(stored, *slots.registry());
+        }
+    }
+
+    /// FC-17: a registry file a newer app wrote is good data this build cannot
+    /// read. It is refused as "update the app" and never rebuilt from the slot
+    /// directories or overwritten.
+    #[test]
+    fn a_newer_registry_file_asks_for_an_update_and_is_not_rebuilt() {
+        let root = tempfile::tempdir().unwrap();
+        let accounts = root.path().join(ACCOUNTS_DIRECTORY);
+        fs::create_dir_all(accounts.join("0001020304050607")).unwrap();
+        let path = root.path().join(ACCOUNTS_FILE);
+        let bytes =
+            br#"{"version":2,"value":{"version":1,"active":"0001020304050607","accounts":[]}}"#;
+        fs::write(&path, bytes).unwrap();
+
+        for _ in 0..2 {
+            assert!(matches!(
+                AccountSlots::open(root.path(), 0),
+                Err(AccountSlotsError::NeedsNewerApp)
+            ));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
         }
     }
 

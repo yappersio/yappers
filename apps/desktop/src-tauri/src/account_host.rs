@@ -497,6 +497,7 @@ pub(crate) fn slot_error_code(error: &AccountSlotsError) -> &'static str {
         AccountSlotsError::ActiveSlot => "account_slot_active",
         AccountSlotsError::LabelInvalid => "account_label_invalid",
         AccountSlotsError::LegacyLayout => "store_schema_reset_required",
+        AccountSlotsError::NeedsNewerApp => "store_needs_newer_app",
         AccountSlotsError::Registry(_)
         | AccountSlotsError::Io { .. }
         | AccountSlotsError::Entropy => "accounts_registry_write_failed",
@@ -508,6 +509,7 @@ pub(crate) fn slot_error_code(error: &AccountSlotsError) -> &'static str {
 fn root_failure(error: &AccountSlotsError) -> DesktopStartupFailure {
     match error {
         AccountSlotsError::LegacyLayout => DesktopStartupFailure::SchemaResetRequired,
+        AccountSlotsError::NeedsNewerApp => DesktopStartupFailure::NewerAppRequired,
         // 112 is a full disk on Windows, 28 on Unix.
         AccountSlotsError::Io { source, .. }
             if matches!(source.raw_os_error(), Some(112) | Some(28)) =>
@@ -2893,6 +2895,27 @@ mod tests {
         );
         assert!(host.root_failed());
         assert!(tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).is_err());
+    }
+
+    /// FC-17: a registry a newer app wrote asks for an update at startup and
+    /// never offers Start fresh; the file and its slot directories stay.
+    #[test]
+    fn a_newer_registry_asks_for_an_update_without_offering_a_fresh_start() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join(crate::account_slots::ACCOUNTS_DIRECTORY))
+            .unwrap();
+        let path = root.path().join(crate::account_slots::ACCOUNTS_FILE);
+        let bytes =
+            br#"{"version":2,"value":{"version":1,"active":"0001020304050607","accounts":[]}}"#;
+        std::fs::write(&path, bytes).unwrap();
+
+        let host = AccountHost::open(root.path(), 0);
+        assert_eq!(
+            host.failure(),
+            Some(DesktopStartupFailure::NewerAppRequired)
+        );
+        assert!(!DesktopStartupFailure::NewerAppRequired.allows_fresh_start());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
 
     #[test]
