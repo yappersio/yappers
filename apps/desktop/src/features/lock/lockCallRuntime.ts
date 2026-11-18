@@ -13,7 +13,7 @@ import { leaveScopedVoiceChannel } from "../scopedSpaces/scopedVoiceActions";
 import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
 import { scopedVoiceStore, useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 import { screenShareStore } from "../screenShare/screenShareStore";
-import { shareController } from "../screenShare/shareController";
+import { cameraOn, cameraPublisher, screenPublisher, subscribePublishers } from "../screenShare/publishers";
 import {
   createAnswerAfterUnlock,
   liveOnDevice,
@@ -60,8 +60,8 @@ export function liveNow(): LiveOnDevice {
   return liveOnDevice(
     scopedVoiceStore.getState().voice,
     dmCallStore.getState().state,
-    shareController.getState(),
-    screenShareStore.getState().state.live !== null,
+    cameraOn() ? cameraPublisher.getState() : screenPublisher.getState(),
+    screenShareStore.getState().state.live.length > 0,
   );
 }
 
@@ -70,13 +70,14 @@ export function subscribeLive(listener: () => void): () => void {
   const stops = [
     scopedVoiceStore.subscribe(listener),
     dmCallStore.subscribe(listener),
-    shareController.subscribe(listener),
+    subscribePublishers(listener),
     screenShareStore.subscribe(listener),
   ];
   return () => stops.forEach((stop) => stop());
 }
 
 /** Ends this device's share (screen, Go Live or camera) the way its Stop button does. */
-export function endOwnStream(): Promise<void> {
-  return shareController.stop();
+export async function endOwnStream(): Promise<void> {
+  await screenPublisher.stop();
+  await cameraPublisher.stop();
 }

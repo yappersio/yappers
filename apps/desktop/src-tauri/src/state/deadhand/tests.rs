@@ -34,7 +34,7 @@ async fn password_state(directory: &Path) -> DesktopState {
 /// vault, as the settings screen would ask for them.
 async fn words_proof(state: &DesktopState) -> DeadhandProofInput {
     // An account created with an app password seals both vaults with it: the platform unlock
-    // cannot open the root, so the helper uses the password the test knows.
+    // cannot open the root, so the helper uses the password the test knows (SEC-2).
     let root = match state.app.unlock_local_root_platform_user().await {
         Ok(root) => root,
         Err(hub_app::LocalRootUnlockError::AppPasswordRequired) => state

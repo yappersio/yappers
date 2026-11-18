@@ -22,6 +22,34 @@ fn unchanged(text: &str) {
 
 // -- Long tokens --
 
+/// P14: the account host and the registry log slot ids only; a label, a
+/// display name and an account id never appear in one of their log calls.
+#[test]
+fn account_host_and_registry_logs_name_only_slots() {
+    let source_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for file in [
+        "account_host.rs",
+        "account_slots.rs",
+        "account_slots_commands.rs",
+    ] {
+        let text = std::fs::read_to_string(source_root.join(file)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            if !line.contains("tracing::") {
+                continue;
+            }
+            let window = lines[index..(index + 5).min(lines.len())].join("\n");
+            for forbidden in ["label", "display_name", "account_id", "shown_label"] {
+                assert!(
+                    !window.contains(forbidden),
+                    "{file}:{} logs {forbidden}: {window}",
+                    index + 1
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_long_hex_run_keeps_its_first_eight_digits() {
     let text = format!("account {} joined", hex_key());

@@ -25,11 +25,11 @@ export function fitSize(source: Size, cap: Size): Size {
 }
 
 /**
- * The track's `contentHint`: `detail` for the 15 and 30 fps presets, so text stays sharp and the
- * frame rate drops first; `motion` for 60 fps, so the resolution drops first.
+ * The track's `contentHint` from the screen's "Best for": `motion` for Smooth motion, `detail`
+ * for Sharp text.
  */
-export function contentHintFor(fps: number): "detail" | "motion" {
-  return fps >= 60 ? "motion" : "detail";
+export function contentHintFor(bestFor: "motion" | "text"): "detail" | "motion" {
+  return bestFor === "motion" ? "motion" : "detail";
 }
 
 // -- H.264 --
@@ -94,12 +94,7 @@ export interface EncoderChoice {
   codec: ScreenShareCodec;
   /** The WebCodecs codec string. */
   codecString: string;
-  hardwareAcceleration: "prefer-hardware" | "no-preference";
-  /**
-   * Two temporal layers (`L1T2`), where the probe found the encoder takes them (a camera): every
-   * other frame is one no frame refers to.
-   */
-  scalabilityMode?: "L1T2";
+  hardwareAcceleration: "prefer-hardware" | "no-preference" | "prefer-software";
 }
 
 /**
@@ -112,6 +107,7 @@ export function encoderConfig(
   size: Size,
   fps: number,
   bitrateBps: number,
+  bestFor?: "motion" | "text",
 ): VideoEncoderConfig {
   return {
     codec: choice.codecString,
@@ -119,10 +115,9 @@ export function encoderConfig(
     height: size.height,
     framerate: fps,
     bitrate: bitrateBps,
-    bitrateMode: "variable",
+    bitrateMode: bestFor === "motion" ? "constant" : "variable",
     latencyMode: "realtime",
     hardwareAcceleration: choice.hardwareAcceleration,
-    ...(choice.scalabilityMode === undefined ? {} : { scalabilityMode: choice.scalabilityMode }),
     ...(choice.codec === "h264_annexb" ? { avc: { format: "annexb" as const } } : {}),
   };
 }

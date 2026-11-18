@@ -6,31 +6,30 @@ import {
   previewIds,
   type PreviewScenarioName,
 } from "../../e2e/preview/index.mjs";
-import { parsePlaceRef, spaceArtStore } from "../state/appearance/spaceArtStore";
-import { seedMockupLocalState } from "./previewMockupSeed";
+import { memoryStorage, useSlot } from "../test/scopedStorage";
 
-/** A `localStorage` stand-in; the tests run in Node, with no `window`. */
-function memoryStorage(): Storage {
-  const items = new Map<string, string>();
-  return {
-    get length() {
-      return items.size;
-    },
-    clear: () => items.clear(),
-    getItem: (key) => items.get(key) ?? null,
-    key: (index) => [...items.keys()][index] ?? null,
-    removeItem: (key) => void items.delete(key),
-    setItem: (key, value) => void items.set(key, value),
-  };
-}
+const SLOT = "0123456789abcdef";
+const PREFIX = `a.${SLOT}.`;
 
 let storage: Storage;
+let spaceArt: typeof import("../state/appearance/spaceArtStore");
+let seedMockupLocalState: typeof import("./previewMockupSeed").seedMockupLocalState;
 
-beforeEach(() => {
-  const store = spaceArtStore.getState();
-  for (const key of Object.keys(store.entries)) store.set(key, null);
-  storage = memoryStorage();
-  vi.stubGlobal("window", { localStorage: storage });
+/** The open account's keys in the page's storage, without the slot prefix. */
+function accountKeys(): string[] {
+  const keys: string[] = [];
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (key?.startsWith(PREFIX)) keys.push(key.slice(PREFIX.length));
+  }
+  return keys;
+}
+
+beforeEach(async () => {
+  storage = useSlot(SLOT, memoryStorage());
+  vi.resetModules();
+  spaceArt = await import("../state/appearance/spaceArtStore");
+  ({ seedMockupLocalState } = await import("./previewMockupSeed"));
 });
 
 afterEach(() => {
@@ -43,9 +42,9 @@ describe("seedMockupLocalState", () => {
       const experience = MOCKUP_EXPERIENCES[expKey];
       if (experience === undefined) throw new Error(`no experience for ${expKey}`);
       seedMockupLocalState(`mockup-${expKey}` as PreviewScenarioName);
-      const entries = spaceArtStore.getState().entries;
+      const entries = spaceArt.spaceArtStore.getState().entries;
       for (const [spaceKey, place] of Object.entries(experience.places)) {
-        expect(entries[previewIds.space(spaceKey)]).toEqual(parsePlaceRef(place) ?? undefined);
+        expect(entries[previewIds.space(spaceKey)]).toEqual(spaceArt.parsePlaceRef(place) ?? undefined);
         expect(entries[spaceKey]).toBeUndefined();
       }
     }
@@ -55,7 +54,7 @@ describe("seedMockupLocalState", () => {
     const experience = MOCKUP_EXPERIENCES.relay;
     if (experience === undefined) throw new Error("no relay experience");
     seedMockupLocalState("mockup-relay");
-    const stored = storage.getItem(`hub.ui-layout.v1.${previewIds.localAccountId}`);
+    const stored = storage.getItem(`${PREFIX}hub.ui-layout.v1.${previewIds.localAccountId}`);
     const layout = JSON.parse(stored ?? "null") as {
       dock: { order: { kind: string; spaceId?: string }[] };
     };
@@ -65,9 +64,10 @@ describe("seedMockupLocalState", () => {
   });
 
   it("leaves a world that is not a mockup untouched", () => {
+    const before = accountKeys();
     seedMockupLocalState("default");
-    expect(spaceArtStore.getState().entries).toEqual({});
-    expect(storage.length).toBe(0);
+    expect(spaceArt.spaceArtStore.getState().entries).toEqual({});
+    expect(accountKeys()).toEqual(before);
   });
 
   it("seeds night's own push-to-talk key V, and no other experience's", () => {

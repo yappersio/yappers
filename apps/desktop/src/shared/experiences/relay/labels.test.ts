@@ -1,77 +1,81 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  previewRelayLabels,
-  relayLabelsPreview,
-  relayLabelsStore,
-  setRelayLabels,
-} from "./labels";
+import { useSlot } from "../../../test/scopedStorage";
 
-function storage(initial: Record<string, string> = {}): Storage {
-  const values = new Map(Object.entries(initial));
-  return {
-    get length() { return values.size; },
-    clear: () => values.clear(),
-    getItem: (key) => values.get(key) ?? null,
-    key: (index) => [...values.keys()][index] ?? null,
-    removeItem: (key) => { values.delete(key); },
-    setItem: (key, value) => { values.set(key, value); },
-  };
-}
+const SLOT = "0123456789abcdef";
 
 const STORAGE_KEY = "hub.relay-labels.v1";
 
+/** Re-imports Relay's labels over the open account's storage, with an optional stored value. */
+async function load(stored?: string) {
+  vi.resetModules();
+  const { accountStorage } = await import("../../storage/scopedStorage");
+  if (stored !== undefined) accountStorage.setItem(STORAGE_KEY, stored);
+  const labels = await import("./labels");
+  return { accountStorage, ...labels };
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
-  relayLabelsStore.setState({ value: "on", committed: "on", preview: null });
   vi.resetModules();
 });
 
 describe("Relay's header labels", () => {
-  it("defaults to names and remembers the chosen value", () => {
-    const local = storage();
-    vi.stubGlobal("window", { localStorage: local });
+  it("defaults to names and remembers the chosen value", async () => {
+    useSlot(SLOT);
+    const { accountStorage, relayLabelsStore, setRelayLabels } = await load();
     expect(relayLabelsStore.getState().value).toBe("on");
     setRelayLabels("off");
     expect(relayLabelsStore.getState().value).toBe("off");
-    expect(local.getItem(STORAGE_KEY)).toBe("off");
+    expect(accountStorage.getItem(STORAGE_KEY)).toBe("off");
   });
 
   it("treats an unknown stored value as names", async () => {
-    vi.stubGlobal("window", { localStorage: storage({ [STORAGE_KEY]: "icons" }) });
-    vi.resetModules();
-    const { relayLabelsStore: reopened } = await import("./labels");
-    expect(reopened.getState().value).toBe("on");
+    useSlot(SLOT);
+    const { relayLabelsStore } = await load("icons");
+    expect(relayLabelsStore.getState().value).toBe("on");
   });
 
-  it("shows a preview until Cancel restores the committed value", () => {
-    const local = storage({ [STORAGE_KEY]: "on" });
-    vi.stubGlobal("window", { localStorage: local });
+  it("shows a preview until Cancel restores the committed value", async () => {
+    useSlot(SLOT);
+    const {
+      accountStorage,
+      previewRelayLabels,
+      relayLabelsPreview,
+      relayLabelsStore,
+      setRelayLabels,
+    } = await load("on");
     setRelayLabels("on");
 
     previewRelayLabels("off");
     expect(relayLabelsStore.getState().value).toBe("off");
     expect(relayLabelsPreview.isPending()).toBe(true);
-    expect(local.getItem(STORAGE_KEY)).toBe("on");
+    expect(accountStorage.getItem(STORAGE_KEY)).toBe("on");
 
     relayLabelsPreview.rollback();
     expect(relayLabelsStore.getState().value).toBe("on");
     expect(relayLabelsPreview.isPending()).toBe(false);
-    expect(local.getItem(STORAGE_KEY)).toBe("on");
+    expect(accountStorage.getItem(STORAGE_KEY)).toBe("on");
   });
 
-  it("persists a previewed value only when Keep commits it", () => {
-    const local = storage({ [STORAGE_KEY]: "on" });
-    vi.stubGlobal("window", { localStorage: local });
+  it("persists a previewed value only when Keep commits it", async () => {
+    useSlot(SLOT);
+    const {
+      accountStorage,
+      previewRelayLabels,
+      relayLabelsPreview,
+      relayLabelsStore,
+      setRelayLabels,
+    } = await load("on");
     setRelayLabels("on");
 
     previewRelayLabels("off");
     expect(relayLabelsStore.getState().value).toBe("off");
-    expect(local.getItem(STORAGE_KEY)).toBe("on");
+    expect(accountStorage.getItem(STORAGE_KEY)).toBe("on");
 
     relayLabelsPreview.commit();
     expect(relayLabelsStore.getState().value).toBe("off");
     expect(relayLabelsPreview.isPending()).toBe(false);
-    expect(local.getItem(STORAGE_KEY)).toBe("off");
+    expect(accountStorage.getItem(STORAGE_KEY)).toBe("off");
   });
 });

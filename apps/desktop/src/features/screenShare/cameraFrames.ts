@@ -1,3 +1,18 @@
+/** The ways a camera's frames reach the encode worker (M5, MD-13). */
+export type CameraFramePath = "worker" | "page" | "video";
+
+/**
+ * Where a camera's frames are read: in the worker when its own `MediaStreamTrackProcessor` is
+ * there (WebKit's path), else the page's processor, else the video-callback fallback.
+ */
+export function selectCameraFramePath(facts: {
+  workerTrackProcessor: boolean;
+  pageTrackProcessor: boolean;
+}): CameraFramePath {
+  if (facts.workerTrackProcessor) return "worker";
+  return facts.pageTrackProcessor ? "page" : "video";
+}
+
 /** WebKit camera frames without a main-thread MediaStreamTrackProcessor. No frame queue:
  * a video callback produces one frame only for a pending read, at the camera's own rate. */
 export function hasVideoFrameSource(): boolean {

@@ -113,6 +113,7 @@ export const settingsMessages = {
   groupNetwork: "Network",
   groupSystem: "System",
   sectionProfile: "Profile",
+  sectionAccounts: "Accounts",
   sectionAppearance: "Appearance",
   sectionLanguage: "Language",
   sectionPrivacy: "Privacy",

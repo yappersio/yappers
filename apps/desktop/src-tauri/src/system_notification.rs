@@ -214,6 +214,63 @@ pub fn clear_system_notifications(app: AppHandle, history: NotificationHistory) 
     let _ = (app, key);
 }
 
+/// Removes every delivered notification of this app: a swap must not leave the old
+/// account's notices in the tray or Action Center.
+pub(crate) fn clear_all_delivered(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        let exe_directory = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+        let app_id = toast_app_id(&app.config().identifier, exe_directory.as_deref());
+        if app
+            .run_on_main_thread(move || {
+                use windows::UI::Notifications::ToastNotificationManager;
+                use windows::core::HSTRING;
+                if let Ok(history) = ToastNotificationManager::History()
+                    && let Err(error) = history.ClearWithId(&HSTRING::from(app_id))
+                {
+                    tracing::warn!(%error, "delivered notifications could not be cleared");
+                }
+            })
+            .is_err()
+        {
+            tracing::warn!("delivered notification cleanup could not be queued");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // The plugin shows through NSUserNotificationCenter on this platform: its centre
+        // owns this app's delivered notices and can remove them all.
+        if app
+            .run_on_main_thread(clear_macos_delivered_notifications)
+            .is_err()
+        {
+            tracing::warn!("delivered notification cleanup could not be queued");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // `tauri-plugin-notification` shows through notify-rust, which only closes a
+        // notification through the id/handle its `show` returned; the plugin drops that
+        // handle, and the freedesktop notification API has no "clear this app's
+        // notifications" call. Nothing can be cleared here without taking over the show
+        // path with a direct notify-rust dependency.
+        let _ = app;
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let _ = app;
+}
+
+/// Removes every delivered notification this app put in Notification Center.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn clear_macos_delivered_notifications() {
+    use objc2_foundation::NSUserNotificationCenter;
+
+    NSUserNotificationCenter::defaultUserNotificationCenter().removeAllDeliveredNotifications();
+}
+
 /// `text` cut at [`MAX_TEXT_CHARS`] characters.
 fn clip(text: &str) -> String {
     text.chars().take(MAX_TEXT_CHARS).collect()

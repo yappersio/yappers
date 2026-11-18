@@ -1,21 +1,43 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import type { AccountSlotEntry } from "../bridge/accountsBridge";
 import type { LoadState } from "../state/canonical/canonicalStore";
 import type { OnboardingStage } from "../features/onboarding/model/deriveStage";
 import { I18nProvider } from "../i18n/I18nProvider";
 import { AppContent } from "./AppStates";
 
-function render(state: LoadState, onboardingStage: OnboardingStage): string {
+function account(overrides: Partial<AccountSlotEntry>): AccountSlotEntry {
+  return {
+    slot: "a".repeat(16),
+    label: "Deniz",
+    displayName: null,
+    accountId: null,
+    hasAvatar: false,
+    active: false,
+    state: "ready",
+    lastFailure: null,
+    lastActiveAtMs: 1,
+    pushWaiting: false,
+    ...overrides,
+  };
+}
+
+function render(
+  state: LoadState,
+  onboardingStage: OnboardingStage,
+  accounts?: readonly AccountSlotEntry[] | null,
+): string {
   return renderToStaticMarkup(
     <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-      <AppContent state={state} onboardingStage={onboardingStage} onRetry={() => {}} onRefresh={async () => {}} />
+      <AppContent state={state} onboardingStage={onboardingStage} onRetry={() => {}} onRefresh={async () => {}}
+        accounts={accounts} />
     </I18nProvider>,
   );
 }
 
-function startupError(code: string): string {
-  return render({ kind: "error", code }, { kind: "startup_error", code });
+function startupError(code: string, accounts?: readonly AccountSlotEntry[] | null): string {
+  return render({ kind: "error", code }, { kind: "startup_error", code }, accounts);
 }
 
 describe("startup schema rejection", () => {
@@ -126,6 +148,58 @@ describe("startup schema rejection", () => {
   it("explains a fresh start that could not run or move the folder", () => {
     expect(startupError("startup_fresh_start_unavailable")).toContain("Start fresh isn&#x27;t available");
     expect(startupError("startup_fresh_start_failed")).toContain("Your data wasn&#x27;t moved");
+  });
+});
+
+describe("startup failures with accounts on the device", () => {
+  function withAccounts(code: string, entries: AccountSlotEntry[]): string {
+    return startupError(code, entries);
+  }
+
+  it("offers the duplicate copy and only the two account actions, never Start fresh", () => {
+    const markup = withAccounts("account_duplicate_on_device", [
+      account({ active: true, slot: "b".repeat(16), state: "attention",
+        lastFailure: "account_duplicate_on_device" }),
+      account({ slot: "c".repeat(16) }),
+    ]);
+    expect(markup).toContain("This account is already on this device.");
+    expect(markup).toContain("Use another account");
+    expect(markup).toContain("Remove this account from this device");
+    expect(markup).not.toContain("Start fresh");
+    expect(markup).not.toContain("Retry");
+  });
+
+  it("shows the switch-busy line with Retry after a drain timeout", () => {
+    const markup = withAccounts("account_switch_drain_timeout", [
+      account({ active: true, slot: "b".repeat(16), state: "attention",
+        lastFailure: "account_switch_drain_timeout" }),
+      account({ slot: "c".repeat(16) }),
+    ]);
+    expect(markup).toContain("That account is still closing. Try again in a moment.");
+    expect(markup).toContain("Retry");
+    expect(markup).not.toContain("Start fresh");
+  });
+
+  it("adds Use another account and Remove to every other failure when a second account exists", () => {
+    const markup = withAccounts("store_corrupt", [
+      account({ active: true, slot: "b".repeat(16), state: "attention", lastFailure: "store_corrupt" }),
+      account({ slot: "c".repeat(16) }),
+    ]);
+    expect(markup).toContain("Use another account");
+    expect(markup).toContain("Remove this account from this device");
+    expect(markup).toContain("Retry");
+    expect(markup).toContain("Start fresh");
+  });
+
+  it("keeps Remove without a second account, and drops both at root scope", () => {
+    const one = withAccounts("store_corrupt", [
+      account({ active: true, slot: "b".repeat(16), state: "attention", lastFailure: "store_corrupt" }),
+    ]);
+    expect(one).not.toContain("Use another account");
+    expect(one).toContain("Remove this account from this device");
+    const root = withAccounts("store_io_failed", []);
+    expect(root).not.toContain("Use another account");
+    expect(root).not.toContain("Remove this account from this device");
   });
 });
 

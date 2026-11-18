@@ -25,6 +25,7 @@ export function sectionLabel(
   id: SettingsSectionId,
   messages: {
     sectionProfile: string;
+    sectionAccounts: string;
     sectionAppearance: string;
     sectionLanguage: string;
     sectionPrivacy: string;
@@ -42,6 +43,8 @@ export function sectionLabel(
   switch (id) {
     case "profile":
       return messages.sectionProfile;
+    case "accounts":
+      return messages.sectionAccounts;
     case "privacy":
       return messages.sectionPrivacy;
     case "appearance":

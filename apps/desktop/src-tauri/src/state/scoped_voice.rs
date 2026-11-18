@@ -105,17 +105,6 @@ use media_hub::{MediaHub, VolumeError};
 use mic_test::MicTest;
 pub use mic_test::{ScopedVoiceLevel, ScopedVoiceMicTestResponse};
 
-pub(super) fn parse_voice_join_id(
-    value: &str,
-) -> Result<hub_core::voice_state::VoiceJoinId, DesktopStateError> {
-    data_encoding::HEXLOWER
-        .decode(value.as_bytes())
-        .ok()
-        .and_then(|bytes| bytes.try_into().ok())
-        .map(hub_core::voice_state::VoiceJoinId::from_bytes)
-        .ok_or_else(scoped_invalid_input)
-}
-
 /// Where the voice settings persist, in the data directory.
 const VOICE_SETTINGS_FILE: &str = "voice-settings.json";
 
@@ -233,6 +222,7 @@ impl DesktopState {
     }
 
     /// B3/B10: the host's rebuildable caches go while the window sits dormant in the tray.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn release_idle_caches(&self) {
         self.app.release_idle_caches();
     }
@@ -935,7 +925,6 @@ impl DesktopState {
         &self,
         space_id: String,
         channel_id: String,
-        video: bool,
     ) -> Result<ScopedVoiceStateResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
@@ -957,7 +946,7 @@ impl DesktopState {
                 .join_space_voice(|| {
                     self.app
                         .scoped_rooms()
-                        .join_voice_with_video(&device, room_id, channel_id, video)
+                        .join_voice(&device, room_id, channel_id)
                 })
                 .map_err(map_dm_call_error)?
                 .map_err(map_scoped_room_error)?;
@@ -982,25 +971,6 @@ impl DesktopState {
         DesktopVoice::detach(&mut media).await;
         self.voice.gate.set_held(false);
         left?;
-        self.voice.changed();
-        Ok(self.voice_state_response(identity, &media))
-    }
-
-    pub async fn scoped_voice_set_video(
-        &self,
-        join_id: String,
-        video: bool,
-    ) -> Result<ScopedVoiceStateResponse, DesktopStateError> {
-        if video {
-            self.require_app_unlocked()?;
-        }
-        let join_id = parse_voice_join_id(&join_id)?;
-        let identity = self.voice_identity().await?;
-        let media = self.voice.media.lock().await;
-        self.app
-            .scoped_rooms()
-            .set_voice_video(join_id, video)
-            .map_err(map_scoped_room_error)?;
         self.voice.changed();
         Ok(self.voice_state_response(identity, &media))
     }
@@ -1261,6 +1231,7 @@ impl DesktopState {
     }
 
     /// P3: follows every group call's ringing/live change for the tray window's dormancy.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn subscribe_group_calls(&self) -> watch::Receiver<u64> {
         self.app.scoped_rooms().subscribe_group_calls()
     }
@@ -1306,8 +1277,8 @@ impl DesktopState {
         let tuning = self.voice.media_hub.tuning();
         let channel =
             rooms
-                .local_voice_video()
-                .map(|(room_id, channel_id, join_id, video)| {
+                .local_voice_join()
+                .map(|(room_id, channel_id, join_id)| {
                     let own = rooms.voice_participants(room_id, channel_id).ok().and_then(
                         |participants| {
                             participants.into_iter().find(|participant| {
@@ -1320,7 +1291,7 @@ impl DesktopState {
                         space_id: encode_id(room_id.as_bytes()),
                         channel_id: encode_id(channel_id.as_bytes()),
                         join_id: encode_id(join_id.as_bytes()),
-                        video,
+                        video: own.as_ref().is_some_and(|participant| participant.video),
                         can_share: own
                             .as_ref()
                             .is_some_and(|participant| participant.can_stream),
@@ -1763,7 +1734,7 @@ mod tests {
 
         let joined = json(
             state
-                .scoped_voice_join(space_id.clone(), lounge.clone(), false)
+                .scoped_voice_join(space_id.clone(), lounge.clone())
                 .await
                 .unwrap(),
         );
@@ -1781,7 +1752,7 @@ mod tests {
 
         let moved = json(
             state
-                .scoped_voice_join(space_id.clone(), stage.clone(), false)
+                .scoped_voice_join(space_id.clone(), stage.clone())
                 .await
                 .unwrap(),
         );
@@ -1819,7 +1790,7 @@ mod tests {
 
         let joined = json(
             state
-                .scoped_voice_join(space_id.clone(), lounge.clone(), false)
+                .scoped_voice_join(space_id.clone(), lounge.clone())
                 .await
                 .unwrap(),
         );
@@ -1839,7 +1810,7 @@ mod tests {
         let (space, lounge, _, _) = voice_space(&state).await;
         audio.refuse(Some(VoiceAudioError::PermissionDenied));
         state
-            .scoped_voice_join(space.clone(), lounge.clone(), false)
+            .scoped_voice_join(space.clone(), lounge.clone())
             .await
             .unwrap();
         let failed = {
@@ -1850,7 +1821,7 @@ mod tests {
         assert!(state.android_space_audio_action(failed, 0, 0).await);
         assert!(json(state.scoped_voice_state().await.unwrap())["channel"].is_null());
         assert!(state.voice.media.lock().await.audio_session.is_none());
-        state.scoped_voice_join(space, lounge, false).await.unwrap();
+        state.scoped_voice_join(space, lounge).await.unwrap();
         let old = state.voice.media.lock().await.audio_session.unwrap();
         audio.refuse(None);
         state.scoped_voice_select_devices(None, None).await.unwrap();
@@ -1866,10 +1837,7 @@ mod tests {
     async fn selecting_devices_reopens_them_on_the_same_media_and_persists() {
         let (directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        state
-            .scoped_voice_join(space_id, lounge, false)
-            .await
-            .unwrap();
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
         let media = audio.media();
 
         let selected = json(
@@ -1942,7 +1910,7 @@ mod tests {
         let (_directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
         state
-            .scoped_voice_join(space_id, lounge.clone(), false)
+            .scoped_voice_join(space_id, lounge.clone())
             .await
             .unwrap();
         let media = audio.media();
@@ -1977,10 +1945,7 @@ mod tests {
     async fn a_changed_default_device_reopens_the_streams_on_the_same_media() {
         let (_directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        state
-            .scoped_voice_join(space_id, lounge, false)
-            .await
-            .unwrap();
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
         let media = audio.media();
         let _share = go_live(&state).await;
 
@@ -2009,10 +1974,7 @@ mod tests {
             .scoped_voice_select_devices(Some("mic-2".to_owned()), None)
             .await
             .unwrap();
-        state
-            .scoped_voice_join(space_id, lounge, false)
-            .await
-            .unwrap();
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
         let media = audio.media();
         assert_eq!(audio.opened()[0].input_device_id.as_deref(), Some("mic-2"));
 
@@ -2046,10 +2008,7 @@ mod tests {
     async fn a_device_that_does_not_open_on_a_switch_keeps_the_media_and_the_share() {
         let (_directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        state
-            .scoped_voice_join(space_id, lounge, false)
-            .await
-            .unwrap();
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
         let media = audio.media();
         let _share = go_live(&state).await;
 
@@ -2084,10 +2043,7 @@ mod tests {
     async fn a_missing_device_is_retried_with_a_growing_pause() {
         let (_directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        state
-            .scoped_voice_join(space_id, lounge, false)
-            .await
-            .unwrap();
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
 
         audio.refuse(Some(VoiceAudioError::DeviceUnavailable));
         audio.lose_device();
@@ -2163,10 +2119,7 @@ mod tests {
     async fn flags_go_through_presence_and_mute_the_media() {
         let (_directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        state
-            .scoped_voice_join(space_id, lounge, false)
-            .await
-            .unwrap();
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
 
         let muted = json(state.scoped_voice_set_flags(true, false).await.unwrap());
         assert_eq!(muted["channel"]["muted"], true);
@@ -2184,10 +2137,7 @@ mod tests {
     async fn push_to_talk_gates_capture_without_touching_presence() {
         let (directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        state
-            .scoped_voice_join(space_id, lounge, false)
-            .await
-            .unwrap();
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
 
         let enabled = json(state.scoped_voice_set_push_to_talk(true).await.unwrap());
         assert_eq!(enabled["pushToTalk"], true);
@@ -2218,13 +2168,13 @@ mod tests {
 
         assert!(matches!(
             state
-                .scoped_voice_join("short".to_owned(), text.clone(), false)
+                .scoped_voice_join("short".to_owned(), text.clone())
                 .await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
         ));
         // A text channel gives no voice standing (P8 #27 keeps that cause apart from Rejected).
         assert!(matches!(
-            state.scoped_voice_join(space_id.clone(), text, false).await,
+            state.scoped_voice_join(space_id.clone(), text).await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::NoChannelAccess))
         ));
         assert!(matches!(
@@ -2258,10 +2208,7 @@ mod tests {
         }))
         .unwrap();
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        state
-            .scoped_voice_join(space_id, lounge, false)
-            .await
-            .unwrap();
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
 
         assert!(matches!(
             state
@@ -2344,7 +2291,7 @@ mod tests {
             callee.accept_contact(requested.request_id).await.unwrap();
 
             let (space_id, lounge, _, _) = voice_space(&callee).await;
-            callee.scoped_voice_join(space_id, lounge, false).await.unwrap();
+            callee.scoped_voice_join(space_id, lounge).await.unwrap();
             let _share = go_live(&callee).await;
             assert!(share_is_live(&callee));
 
@@ -2491,7 +2438,7 @@ mod tests {
         assert_eq!(idle["inputSensitivity"], 0);
 
         state
-            .scoped_voice_join(space_id.clone(), lounge, false)
+            .scoped_voice_join(space_id.clone(), lounge)
             .await
             .unwrap();
         let settings = audio.media().settings();
@@ -2537,10 +2484,7 @@ mod tests {
 
         // A media that opens after the settings changed is tuned by them.
         state.scoped_voice_leave().await.unwrap();
-        state
-            .scoped_voice_join(space_id, stage, false)
-            .await
-            .unwrap();
+        state.scoped_voice_join(space_id, stage).await.unwrap();
         assert_eq!(
             audio.media().settings().tuning(),
             VoiceTuning {
@@ -2598,7 +2542,7 @@ mod tests {
         assert!(!path.exists(), "a slider being dragged is not written");
 
         state
-            .scoped_voice_join(space_id.clone(), lounge, false)
+            .scoped_voice_join(space_id.clone(), lounge)
             .await
             .unwrap();
         let settings = audio.media().settings();
@@ -2629,10 +2573,7 @@ mod tests {
         assert!(path.exists());
 
         state.scoped_voice_leave().await.unwrap();
-        state
-            .scoped_voice_join(space_id, stage, false)
-            .await
-            .unwrap();
+        state.scoped_voice_join(space_id, stage).await.unwrap();
         assert!(
             audio.media().settings().peer_volume(account).muted,
             "the next media plays the person as before"
@@ -2774,10 +2715,7 @@ mod tests {
         assert_eq!(audio.live_mics(), 1);
         assert!(audio.mic().hearing.load(Ordering::Acquire));
 
-        state
-            .scoped_voice_join(space_id, lounge, false)
-            .await
-            .unwrap();
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
         assert_eq!(
             audio.live_mics(),
             0,

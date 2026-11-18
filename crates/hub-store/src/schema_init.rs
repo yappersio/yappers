@@ -16,7 +16,8 @@ pub const FIRST_SCHEMA_VERSION: u64 = 1;
 /// lacks and leaves the newer stamp in place. Any other store is refused (`MissingSchema`,
 /// `UnsupportedSchema`, `NeedsNewerApp`) without touching the file. A table this build does not
 /// know is left alone: a dropped table never refuses a store, and an older build never wipes a
-/// newer build's table.
+/// newer build's table. The baseline includes every pre-release table and row format, including
+/// the governance-checkpoint rows added before the set-root format.
 pub const CURRENT_SCHEMA_VERSION: u64 = 1;
 
 /// The forward marker: the oldest schema version whose builds read a store this build writes.

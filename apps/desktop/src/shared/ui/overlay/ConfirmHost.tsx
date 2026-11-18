@@ -144,6 +144,7 @@ function ConfirmDialog({
       role="alertdialog"
       size="sm"
       title={request.title}
+      titleWrap={request.titleWrap}
       description={request.description}
       closeLabel={messages.common.close}
       dismissLocked={busy}

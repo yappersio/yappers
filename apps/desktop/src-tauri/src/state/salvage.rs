@@ -45,6 +45,11 @@ fn release_job_slot() {
     SALVAGE_RUNNING.store(false, Ordering::Release);
 }
 
+/// Whether an import, a scan or a deletion holds the one salvage job slot.
+pub(crate) fn salvage_running() -> bool {
+    SALVAGE_RUNNING.load(Ordering::Acquire)
+}
+
 /// Releases the one job slot however the work that claimed it ends.
 struct JobSlot;
 
@@ -253,6 +258,20 @@ fn now_ms() -> u64 {
 
 fn data_dir(state: &DesktopState) -> PathBuf {
     state.app.store().data_dir().to_path_buf()
+}
+
+/// The journal, or the source the move left behind, for a directory read
+/// without an open account (the startup error screen).
+pub(crate) fn salvage_status_in(directory: &Path) -> SalvageStatusDto {
+    // A crash left the journal importing with no job alive: report it failed, so the screen
+    // offers the categories that did not finish.
+    if !SALVAGE_RUNNING.load(Ordering::Acquire) {
+        fail_interrupted_journal(directory);
+    }
+    match load_journal(directory) {
+        Some(journal) => status_from_journal(&journal),
+        None => status_from_source(resolve_source(directory)),
+    }
 }
 
 /// The request file the move writes into the fresh folder.
@@ -597,16 +616,7 @@ impl Drop for SalvageTask {
 impl DesktopState {
     /// The current journal, or the source the move left behind.
     pub(crate) fn salvage_status(&self) -> SalvageStatusDto {
-        let directory = data_dir(self);
-        // A crash left the journal importing with no job alive: report it failed, so the screen
-        // offers the categories that did not finish.
-        if !SALVAGE_RUNNING.load(Ordering::Acquire) {
-            fail_interrupted_journal(&directory);
-        }
-        match load_journal(&directory) {
-            Some(journal) => status_from_journal(&journal),
-            None => status_from_source(resolve_source(&directory)),
-        }
+        salvage_status_in(&data_dir(self))
     }
 
     /// Scans the old folder and writes the first journal. Never called at startup. Claims the

@@ -20,7 +20,6 @@ import {
   scopedVoiceSetPeerVolume,
   scopedVoiceSetPushToTalk,
   scopedVoiceSetTransmit,
-  scopedVoiceSetVideo,
   scopedVoiceSpeakers,
   scopedVoiceState,
   SCOPED_VOICE_CHANGED_EVENT,
@@ -136,7 +135,6 @@ describe("scopedVoiceJoin", () => {
     expect(invoke).toHaveBeenCalledWith("scoped_voice_join", {
       spaceId: SPACE_ID,
       channelId: CHANNEL_ID,
-      video: false,
     });
   });
 
@@ -559,14 +557,7 @@ describe("microphone test events", () => {
 });
 
 describe("the camera hint", () => {
-  it("sets the camera of one join and refuses a bad join id before invoking", async () => {
-    vi.mocked(invoke).mockResolvedValue(joinedState);
-    await scopedVoiceSetVideo("1".repeat(32), true);
-    expect(invoke).toHaveBeenLastCalledWith("scoped_voice_set_video",
-      { joinId: "1".repeat(32), video: true });
-    await expect(scopedVoiceSetVideo("XYZ", true)).rejects.toThrow();
-    expect(invoke).toHaveBeenCalledTimes(1);
-  });
+  ;
 
   it.each([{ joinId: "1".repeat(31) }, { video: "yes" }, { canShare: 1 }])(
     "refuses a channel with %o", async field => {

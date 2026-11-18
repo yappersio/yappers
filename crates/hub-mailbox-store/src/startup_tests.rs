@@ -1,13 +1,16 @@
-//! Current-format startup, lost-image replay and stopped byte-preserving compaction.
+//! Release-format startup and ladder, lost-image replay and stopped byte-preserving compaction.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use crate::{Store, StoreError, counters, schema, tables, test_support::Fixture};
+use crate::{
+    Store, StoreError, counters, db::CURRENT_FORMAT, schema, tables, test_support::Fixture,
+};
 use hub_core::{
     codec::{CanonicalBytes, CanonicalWireError, encode_canonical_body},
-    mailbox::{ops::FrameKind, provisioning::Plan, requests::ControlMutation},
+    mailbox::{copy::Wake, ops::FrameKind, provisioning::Plan, requests::ControlMutation},
     wire::Ed25519Signature,
 };
+use redb::ReadableDatabase;
 
 #[test]
 fn ordinary_restart_keeps_identity_and_stopped_compaction_keeps_future_bytes() {
@@ -70,7 +73,7 @@ fn unknown_critical_current_row_does_not_select_a_fresh_start() {
 }
 
 #[test]
-fn unsupported_marker_and_missing_ledger_are_refused_without_replacing_message_data() {
+fn newer_marker_and_missing_ledger_are_refused_without_replacing_message_data() {
     for missing_ledger in [false, true] {
         let fixture = Fixture::new(1);
         if !missing_ledger {
@@ -96,7 +99,19 @@ fn unsupported_marker_and_missing_ledger_are_refused_without_replacing_message_d
         if missing_ledger {
             assert!(matches!(opened, Err(StoreError::LedgerMissing)));
         } else {
-            assert!(matches!(opened, Err(StoreError::Format)));
+            let error = opened.err().unwrap();
+            assert!(matches!(
+                error,
+                StoreError::NewerFormat {
+                    found: 999,
+                    current: CURRENT_FORMAT
+                }
+            ));
+            assert!(
+                error
+                    .to_string()
+                    .contains("newer than this server supports")
+            );
         }
         assert!(
             std::fs::read(&message).unwrap() == closed,
@@ -185,6 +200,93 @@ fn fresh_absent_zero_length_and_empty_redb_images_can_initialize() {
         let reopened = Store::open(&message, &ledger, config, clock, [90; 16]).unwrap();
         assert_eq!(reopened.incarnation().as_bytes(), &[89; 16]);
     }
+}
+
+fn set_format(path: &std::path::Path, format: u32) {
+    let db = redb::Database::create(path).unwrap();
+    let tx = db.begin_write().unwrap();
+    {
+        let mut meta = tx.open_table(schema::META).unwrap();
+        let bytes = format.to_be_bytes();
+        meta.insert(b"format".as_slice(), bytes.as_slice()).unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+fn stored_format(store: &Store, ledger: bool) -> u32 {
+    let read = if ledger {
+        store.ledger.begin_read().unwrap()
+    } else {
+        store.db.begin_read().unwrap()
+    };
+    let bytes = tables::raw_get(&read, schema::META, b"format")
+        .unwrap()
+        .unwrap();
+    u32::from_be_bytes(bytes.as_slice().try_into().unwrap())
+}
+
+#[test]
+fn previous_format_store_creates_missing_table_and_preserves_queued_mail_and_slots() {
+    let fixture = Fixture::new(2);
+    let request = crate::put::tests::copy_request(&fixture, 41, Wake::NONE);
+    crate::put::tests::submit(&fixture, &request);
+    let message = fixture.message_path();
+    let ledger = fixture.ledger_path();
+    let config = fixture.store.config().clone();
+    let clock = fixture.clock;
+    let allocation = fixture.allocation;
+    let slots = fixture.slots.clone();
+    let queued = fixture
+        .store
+        .read(|tx| tables::raw_get(tx, schema::COPY_BODIES, &[41; 32]))
+        .unwrap()
+        .unwrap();
+    let slot_rows = slots
+        .iter()
+        .map(|slot| {
+            fixture
+                .store
+                .read(|tx| tables::raw_get(tx, schema::SLOTS, &schema::slot_key(allocation, *slot)))
+                .unwrap()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    drop(fixture.store);
+
+    set_format(&message, 0);
+    set_format(&ledger, 0);
+    let db = redb::Database::create(&message).unwrap();
+    let tx = db.begin_write().unwrap();
+    assert!(tx.delete_table(schema::RECORD_RETIRED).unwrap());
+    tx.commit().unwrap();
+    drop(db);
+
+    let store = Store::open(&message, &ledger, config, clock, [91; 16]).unwrap();
+    assert_eq!(stored_format(&store, false), CURRENT_FORMAT);
+    assert_eq!(stored_format(&store, true), CURRENT_FORMAT);
+    assert!(
+        store
+            .read(|tx| tables::raw_get(tx, schema::RECORD_RETIRED, b"absent"))
+            .unwrap()
+            .is_none(),
+        "the ladder must create the missing table"
+    );
+    store
+        .read(|tx| {
+            assert_eq!(
+                tables::raw_get(tx, schema::COPY_BODIES, &[41; 32])?,
+                Some(queued.clone())
+            );
+            for (slot, row) in slots.iter().zip(&slot_rows) {
+                assert_eq!(
+                    tables::raw_get(tx, schema::SLOTS, &schema::slot_key(allocation, *slot))?,
+                    Some(row.clone())
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(store.statistics().unwrap().resident_items, 1);
 }
 
 #[test]

@@ -3,6 +3,7 @@ import { createStore } from "zustand/vanilla";
 
 import { readPhotoSize, sniffPhotoKind } from "../../shared/ui/photo/photoSource";
 import { SPACE_ICON_TARGET_BYTES } from "../scopedSpaces/spaceIconPhoto";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 export type FolderArt = { kind: "icon"; iconId: string } | { kind: "photo"; url: string };
 export const FOLDER_ART_STORAGE_PREFIX = "hub.dock-folder-art.v1:";
@@ -103,7 +104,7 @@ export function createFolderArtStore(storage: () => ArtStorage | null) {
   }));
 }
 
-export const folderArtStore = createFolderArtStore(() => typeof window === "undefined" ? null : window.localStorage);
+export const folderArtStore = createFolderArtStore(() => accountStorage);
 export function folderArtForAccount(state: FolderArtState, accountId: string, folderId: string): FolderArt | undefined {
   return state.accountId === accountId ? state.entries[folderId] : undefined;
 }

@@ -30,6 +30,8 @@ export interface HubMenuCheckboxItem {
   kind: "checkbox";
   id: string;
   label: string;
+  /** A second line under the label, such as an account's state. */
+  description?: string;
   icon?: ReactNode;
   shortcut?: readonly string[];
   keyShortcuts?: string;

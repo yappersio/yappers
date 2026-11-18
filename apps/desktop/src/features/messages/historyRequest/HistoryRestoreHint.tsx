@@ -5,6 +5,7 @@ import { History } from "lucide-react";
 import { useState } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
+import { accountStorage } from "../../../shared/storage/scopedStorage";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { useChatLockHides } from "../../chatLock/chatLockStore";
 import { useHistoryShare } from "./store";
@@ -14,7 +15,7 @@ const DISMISSED_PREFIX = "hub.history-restore-hint.v1:";
 
 function readDismissed(key: string): boolean {
   try {
-    return globalThis.localStorage?.getItem(key) === "1";
+    return accountStorage.getItem(key) === "1";
   } catch {
     return false;
   }
@@ -22,7 +23,7 @@ function readDismissed(key: string): boolean {
 
 function rememberDismissed(key: string): void {
   try {
-    globalThis.localStorage?.setItem(key, "1");
+    accountStorage.setItem(key, "1");
   } catch {
     // A browser without storage still dismisses for this render.
   }

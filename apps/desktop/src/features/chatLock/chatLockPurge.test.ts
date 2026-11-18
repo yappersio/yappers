@@ -1,40 +1,42 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { readCommandRecents, recordCommandRecent } from "../../app/command/recents";
-import { dmDrafts, keepDmDraft } from "../messages/dmDrafts";
-import { conversationStore } from "../messages/conversationStore";
-import { dmSummaryStore } from "../messages/useDmSummaries";
+import { useSlot } from "../../test/scopedStorage";
 import type { ChatKey } from "../groups/chatModel";
-import { readChatPreferences, updateChatPreferences } from "../groups/chatPreferences";
-import { purgeChatLockTraces, sourceIsLocked } from "./chatLockPurge";
 
 const ACCOUNT = "a".repeat(64);
 const PEER = "b".repeat(64);
 const KEY = `dm:${PEER}` as ChatKey;
+const SLOT = "0123456789abcdef";
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  conversationStore.setState({ accountId: null, entries: {} });
-  dmSummaryStore.setState({ accountId: null, entries: {} });
-  dmDrafts.clear();
 });
 
-function storage(): Storage {
-  const items = new Map<string, string>();
+/** Opens the account's storage and loads the purge with fresh stores over it. */
+async function load() {
+  useSlot(SLOT);
+  vi.resetModules();
+  const [recents, drafts, conversations, summaries, preferences, purge, scoped] = await Promise.all([
+    import("../../app/command/recents"),
+    import("../messages/dmDrafts"),
+    import("../messages/conversationStore"),
+    import("../messages/useDmSummaries"),
+    import("../groups/chatPreferences"),
+    import("./chatLockPurge"),
+    import("../../shared/storage/scopedStorage"),
+  ]);
   return {
-    get length() { return items.size; },
-    key: (index) => [...items.keys()][index] ?? null,
-    getItem: (key) => items.get(key) ?? null,
-    setItem: (key, value) => void items.set(key, value),
-    removeItem: (key) => void items.delete(key),
-    clear: () => items.clear(),
+    ...recents, ...drafts, ...conversations, ...summaries, ...preferences, ...purge,
+    accountStorage: scoped.accountStorage,
   };
 }
 
 describe("purging a locked chat's local traces", () => {
-  it("drops its conversation, summary, draft, command recent and last chat", () => {
-    const local = storage();
-    vi.stubGlobal("localStorage", local);
+  it("drops its conversation, summary, draft, command recent and last chat", async () => {
+    const {
+      accountStorage, conversationStore, dmDrafts, dmSummaryStore, keepDmDraft, purgeChatLockTraces,
+      readChatPreferences, readCommandRecents, recordCommandRecent, updateChatPreferences,
+    } = await load();
     conversationStore.setState({
       accountId: ACCOUNT,
       entries: { [`${ACCOUNT}:${PEER}`]: { messages: [] } as never },
@@ -44,7 +46,7 @@ describe("purging a locked chat's local traces", () => {
       entries: { [PEER]: { peerAccountId: PEER, locked: true, preview: "MARKER" } as never },
     });
     keepDmDraft(`${ACCOUNT}:${PEER}`, "MARKER draft");
-    recordCommandRecent(local, ACCOUNT, `message:${PEER}`, 1_000);
+    recordCommandRecent(accountStorage, ACCOUNT, `message:${PEER}`, 1_000);
     updateChatPreferences(ACCOUNT, (prefs) => ({ ...prefs, lastChat: KEY }));
 
     purgeChatLockTraces(ACCOUNT, new Set([KEY]));
@@ -52,14 +54,13 @@ describe("purging a locked chat's local traces", () => {
     expect(conversationStore.getState().entries[`${ACCOUNT}:${PEER}`]).toBeUndefined();
     expect(dmSummaryStore.getState().entries[PEER]).toBeUndefined();
     expect(dmDrafts.has(`${ACCOUNT}:${PEER}`)).toBe(false);
-    expect(readCommandRecents(local, ACCOUNT).some((item) => item.destinationId === `message:${PEER}`)).toBe(false);
+    expect(readCommandRecents(accountStorage, ACCOUNT).some((item) => item.destinationId === `message:${PEER}`)).toBe(false);
     expect(readChatPreferences(ACCOUNT).lastChat).toBeNull();
     expect(JSON.stringify({ ...conversationStore.getState(), ...dmSummaryStore.getState() })).not.toContain("MARKER");
   });
 
-  it("keeps pins, archive and mute", () => {
-    const local = storage();
-    vi.stubGlobal("localStorage", local);
+  it("keeps pins, archive and mute", async () => {
+    const { purgeChatLockTraces, readChatPreferences, updateChatPreferences } = await load();
     updateChatPreferences(ACCOUNT, (prefs) => ({
       ...prefs, pinned: [KEY], archived: [KEY], muted: [KEY],
     }));
@@ -67,7 +68,8 @@ describe("purging a locked chat's local traces", () => {
     expect(readChatPreferences(ACCOUNT)).toMatchObject({ pinned: [KEY], archived: [KEY], muted: [KEY] });
   });
 
-  it("names a bell row's source as locked for a DM, a channel and an invite", () => {
+  it("names a bell row's source as locked for a DM, a channel and an invite", async () => {
+    const { sourceIsLocked } = await load();
     expect(sourceIsLocked({ type: "direct", peer: PEER, sequence: "1", createdAt: 1 }, new Set([KEY]))).toBe(true);
     expect(sourceIsLocked({ type: "channel", space: PEER, channel: "c", message: "m", createdAt: 1 }, new Set([KEY]))).toBe(false);
     expect(sourceIsLocked({ type: "call", peer: PEER, callId: "c", endedAt: 1, video: false }, new Set([KEY]))).toBe(true);

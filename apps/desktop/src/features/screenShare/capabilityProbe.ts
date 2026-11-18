@@ -11,15 +11,20 @@
 //     Baseline, at the level the preset needs; then VP8. A preset no encoder takes is not
 //     offered. (Windows N editions lack the H.264 encoder without the Media Feature Pack: the
 //     probe finds that and falls back to VP8.)
-//   - The camera (a DM call's, `cameraPreset`): where the host allows it and the webview has
-//     `getUserMedia`, a frame source (track processor or video callbacks), WebCodecs and workers, the
-//     camera preset (720p at 30 fps) is probed like any other, H.264 only: a software VP8 encoder
-//     runs a phone hot.
-//   - The codecs this device decodes -- H.264 at 1080p30's level, and VP8 -- are what a watch tells
-//     the sharer, which refuses a viewer that decodes the codec it sends.
+//   - The camera (a DM call's, `cameraMain` / `cameraLow`): where the host allows it and the
+//     webview has `getUserMedia`, a frame source (track processor or video callbacks), WebCodecs
+//     and workers, the host's main shape is probed at 720p and at 640x360 (a phone outside a
+//     one-to-one call), and its low shape at 320x180 with `prefer-software` (MD-10). H.264 only:
+//     a software VP8 encoder runs a phone hot. `cameraPreset` stays the "this device can send a
+//     camera" answer.
+//   - The codecs this device decodes -- H.264 at levels 4.0, 4.2 and 5.1, and VP8 -- are what a
+//     watch tells the sharer, which refuses a viewer that decodes the codec it sends. The highest
+//     H.264 level travels in `h264Level` (40, 42 or 51; 0 without H.264).
+//   - `L1T2` stays off (MD-15, M3's decision): no encoder config asks for temporal layers.
 
 import {
   getScreenShareSettings,
+  type CameraEncoding,
   type ScreenShareCaptureKind,
   type ScreenShareCodec,
   type ScreenSharePreset,
@@ -32,6 +37,7 @@ import {
   decoderConfig,
   encoderConfig,
   type EncoderChoice,
+  type Size,
 } from "./screenSharePresets";
 import { hasVideoFrameSource } from "./cameraFrames";
 
@@ -39,6 +45,13 @@ import { hasVideoFrameSource } from "./cameraFrames";
 export interface PresetCapability extends ScreenSharePreset {
   /** `null` when this device encodes none for the preset: it is not offered. */
   encoder: EncoderChoice | null;
+}
+
+/** One of the host's camera encodings, and the encoder this device runs it with. */
+export interface CameraEncodingPlan {
+  /** The host's fixed shape: size, rate, target and floor. */
+  encoding: CameraEncoding;
+  encoder: EncoderChoice;
 }
 
 export interface ScreenShareCapabilities {
@@ -50,15 +63,20 @@ export interface ScreenShareCapabilities {
   presets: PresetCapability[];
   /** The codecs this device decodes, H.264 first. */
   decoders: ScreenShareCodec[];
+  /** The highest H.264 level this device decodes: 40, 42 or 51; 0 without H.264. */
+  h264Level: number;
   /** The preset a DM call's camera is sent at, `null` where this device sends no camera. */
   cameraPreset: PresetCapability | null;
+  /** The camera's main encoding (the host's 720p shape), `null` where it cannot run. */
+  cameraMain?: CameraEncodingPlan | null;
+  /** The same encoding at 640x360, for a phone outside a one-to-one call. */
+  cameraMainSmall?: CameraEncodingPlan | null;
+  /** The camera's 320x180 low encoding in software, `null` where it cannot run. */
+  cameraLow?: CameraEncodingPlan | null;
 }
 
-/**
- * The camera's quality: 720p at most, 30 fps, at the preset's 1.5 Mbit/s (up to its ceiling,
- * down to 40% of it under congestion).
- */
-export const CAMERA_QUALITY = { resolution: "p720", frameRate: 30 } as const;
+/** A camera's low main shape: a phone outside a one-to-one call caps at 360p30. */
+export const CAMERA_SMALL_SIZE: Size = { width: 640, height: 360 };
 
 /** What the probe needs of the webview, so a test can stand in for it. */
 export interface ProbeEnvironment {
@@ -151,30 +169,135 @@ function nativeEncoder(preset: ScreenSharePreset): EncoderChoice | null {
     : { codec: "h264_annexb", codecString, hardwareAcceleration: "prefer-hardware" };
 }
 
-/** The codecs this device decodes: H.264 at the level of 1080p30, VP8. */
-async function probeDecoders(environment: ProbeEnvironment): Promise<ScreenShareCodec[]> {
-  const probed = await Promise.all(
-    (["h264_annexb", "vp8"] as const).map(async (codec) => {
-      const config = decoderConfig(codec, { width: 1_920, height: 1_080 }, 30);
-      return config !== null && (await environment.decoderSupported(config)) ? codec : null;
-    }),
+/** The H.264 levels the probe answers for: 4.0, 4.2 and 5.1, High profile. */
+export const H264_DECODER_LEVELS = [
+  { level: 40, codecString: "avc1.640028" },
+  { level: 42, codecString: "avc1.64002a" },
+  { level: 51, codecString: "avc1.640033" },
+] as const;
+
+/** The codecs this device decodes, and the highest H.264 level it takes: 4.0, 4.2 or 5.1. */
+async function probeDecoders(
+  environment: ProbeEnvironment,
+): Promise<{ decoders: ScreenShareCodec[]; h264Level: number }> {
+  let h264Level = 0;
+  // Highest first: the first that works is the answer.
+  for (const candidate of [...H264_DECODER_LEVELS].reverse()) {
+    const supported = await environment.decoderSupported({
+      codec: candidate.codecString,
+      optimizeForLatency: true,
+    });
+    if (supported) {
+      h264Level = candidate.level;
+      break;
+    }
+  }
+  const vp8 = await environment.decoderSupported(decoderConfig("vp8", { width: 1, height: 1 }, 30)!);
+  const decoders: ScreenShareCodec[] = [];
+  if (h264Level > 0) decoders.push("h264_annexb");
+  if (vp8) decoders.push("vp8");
+  return { decoders, h264Level };
+}
+
+/** The H.264 encoder that takes `size` at `fps`, trying `acceleration` in order, or `null`. */
+async function chooseCameraEncoder(
+  size: Size,
+  fps: number,
+  targetBps: number,
+  environment: ProbeEnvironment,
+  acceleration: ReadonlyArray<EncoderChoice["hardwareAcceleration"]>,
+): Promise<EncoderChoice | null> {
+  for (const hardwareAcceleration of acceleration) {
+    for (const profile of AVC_PROFILES) {
+      const codecString = avcCodecString(profile, size, fps);
+      if (codecString === null) continue;
+      const choice: EncoderChoice = { codec: "h264_annexb", codecString, hardwareAcceleration };
+      if (await environment.encoderSupported(encoderConfig(choice, size, fps, targetBps))) {
+        return choice;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * The camera's encodings: the host's main shape at 720p and at 640x360, and its 320x180 low one
+ * in software. `cameraPreset` stays the "this device sends a camera" answer.
+ */
+async function probeCamera(
+  presets: readonly ScreenSharePreset[],
+  encodings: readonly CameraEncoding[],
+  environment: ProbeEnvironment,
+): Promise<{
+  preset: PresetCapability | null;
+  main: CameraEncodingPlan | null;
+  mainSmall: CameraEncodingPlan | null;
+  low: CameraEncodingPlan | null;
+}> {
+  const mainEncoding = encodings.find((each) => each.id === 0);
+  const lowEncoding = encodings.find((each) => each.id === 1);
+  if (mainEncoding === undefined) {
+    return { preset: null, main: null, mainSmall: null, low: null };
+  }
+  const mainSize = { width: mainEncoding.width, height: mainEncoding.height };
+  const mainEncoder = await chooseCameraEncoder(
+    mainSize,
+    mainEncoding.fps,
+    mainEncoding.targetBps,
+    environment,
+    ["prefer-hardware", "no-preference"],
   );
-  return probed.filter((codec): codec is ScreenShareCodec => codec !== null);
+  if (mainEncoder === null) {
+    return { preset: null, main: null, mainSmall: null, low: null };
+  }
+  const smallEncoder = await chooseCameraEncoder(
+    CAMERA_SMALL_SIZE,
+    mainEncoding.fps,
+    mainEncoding.targetBps,
+    environment,
+    ["prefer-hardware", "no-preference"],
+  );
+  const lowEncoder =
+    lowEncoding === undefined
+      ? null
+      : await chooseCameraEncoder(
+          { width: lowEncoding.width, height: lowEncoding.height },
+          lowEncoding.fps,
+          lowEncoding.targetBps,
+          environment,
+          ["prefer-software", "no-preference"],
+        );
+  const preset = presets.find(
+    (each) => each.resolution === "p720" && each.frameRate === mainEncoding.fps,
+  );
+  return {
+    preset: preset === undefined ? null : { ...preset, encoder: mainEncoder },
+    main: { encoding: mainEncoding, encoder: mainEncoder },
+    mainSmall:
+      smallEncoder === null
+        ? null
+        : { encoding: { ...mainEncoding, width: CAMERA_SMALL_SIZE.width, height: CAMERA_SMALL_SIZE.height }, encoder: smallEncoder },
+    low:
+      lowEncoding === undefined || lowEncoder === null
+        ? null
+        : { encoding: lowEncoding, encoder: lowEncoder },
+  };
 }
 
 /**
  * What this device can share and watch. `capture` is the host's word on how it captures
- * (`ScreenShareSettings.capture`).
+ * (`ScreenShareSettings.capture`); `cameraEncodings` is the host's fixed camera table.
  */
 export async function probeScreenShareCapabilities(
   presets: readonly ScreenSharePreset[],
   capture: ScreenShareCaptureKind,
   environment: ProbeEnvironment,
   camera = false,
+  cameraEncodings: readonly CameraEncoding[] = [],
 ): Promise<ScreenShareCapabilities> {
   const native = capture === "native";
   const webview = capture === "webview" && environment.hasCapture;
-  const [encoders, decoders] = await Promise.all([
+  const [encoders, decoded] = await Promise.all([
     Promise.all(
       presets.map((preset) => {
         if (native) return nativeEncoder(preset);
@@ -184,36 +307,21 @@ export async function probeScreenShareCapabilities(
     probeDecoders(environment),
   ]);
   const offered = presets.map((preset, index) => ({ ...preset, encoder: encoders[index] ?? null }));
+  const cameraPlan =
+    camera && environment.hasCamera
+      ? await probeCamera(presets, cameraEncodings, environment)
+      : { preset: null, main: null, mainSmall: null, low: null };
   return {
     canCapture: (native || webview) && encoders.some((encoder) => encoder !== null),
     native,
     presets: offered,
-    decoders,
-    cameraPreset: camera && environment.hasCamera ? await probeCamera(presets, environment) : null,
+    decoders: decoded.decoders,
+    h264Level: decoded.h264Level,
+    cameraPreset: cameraPlan.preset,
+    cameraMain: cameraPlan.main,
+    cameraMainSmall: cameraPlan.mainSmall,
+    cameraLow: cameraPlan.low,
   };
-}
-
-/**
- * The camera preset with an H.264 encoder for it, or `null`; with two temporal layers where that
- * encoder takes them.
- */
-async function probeCamera(
-  presets: readonly ScreenSharePreset[],
-  environment: ProbeEnvironment,
-): Promise<PresetCapability | null> {
-  const preset = presets.find(
-    (each) =>
-      each.resolution === CAMERA_QUALITY.resolution && each.frameRate === CAMERA_QUALITY.frameRate,
-  );
-  if (preset === undefined) return null;
-  const encoder = await chooseEncoder(preset, environment);
-  if (encoder?.codec !== "h264_annexb") return null;
-  const layered: EncoderChoice = { ...encoder, scalabilityMode: "L1T2" };
-  const size = { width: preset.maxWidth, height: preset.maxHeight };
-  const takesLayers = await environment.encoderSupported(
-    encoderConfig(layered, size, preset.frameRate, preset.targetBps),
-  );
-  return { ...preset, encoder: takesLayers ? layered : encoder };
 }
 
 /** The preset of `resolution` at `frameRate`, if the host lists it. */
@@ -251,6 +359,7 @@ export function createCapabilityLoader(dependencies: {
             settings.capture,
             dependencies.environment(),
             settings.camera,
+            settings.cameraEncodings,
           ),
         )
         .then((capabilities) => {

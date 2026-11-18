@@ -9,6 +9,7 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import { parseTheme, THEME_MAX_BYTES, THEME_STORAGE_KEY, type ThemeFile } from "./themeData";
+import { accountStorage } from "../storage/scopedStorage";
 
 export interface ThemeState {
   installed: ThemeFile | null;
@@ -23,20 +24,12 @@ export function currentTheme(state: Pick<ThemeState, "installed" | "preview">): 
   return state.preview ?? state.installed;
 }
 
-export function browserThemeStorage(): Storage | null {
-  try {
-    return typeof window === "undefined" ? null : window.localStorage;
-  } catch {
-    return null;
-  }
-}
-
 function byteLength(value: string): number {
   return new TextEncoder().encode(value).byteLength;
 }
 
 /** The stored theme, or null when absent, oversized, malformed or unknown. */
-export function readStoredTheme(storage: Storage | null = browserThemeStorage()): ThemeFile | null {
+export function readStoredTheme(storage: Storage | null = accountStorage): ThemeFile | null {
   if (storage === null) return null;
   let serialized: string | null;
   try {
@@ -56,7 +49,7 @@ export function readStoredTheme(storage: Storage | null = browserThemeStorage())
 }
 
 /** Writes the compact form; false when storage refused it. */
-export function writeStoredTheme(theme: ThemeFile, storage: Storage | null = browserThemeStorage()): boolean {
+export function writeStoredTheme(theme: ThemeFile, storage: Storage | null = accountStorage): boolean {
   if (storage === null) return false;
   const serialized = JSON.stringify(theme);
   if (byteLength(serialized) > THEME_MAX_BYTES) return false;
@@ -69,7 +62,7 @@ export function writeStoredTheme(theme: ThemeFile, storage: Storage | null = bro
 }
 
 /** Removes the stored theme; false when storage refused or is absent. */
-export function clearStoredTheme(storage: Storage | null = browserThemeStorage()): boolean {
+export function clearStoredTheme(storage: Storage | null = accountStorage): boolean {
   if (storage === null) return false;
   try {
     storage.removeItem(THEME_STORAGE_KEY);

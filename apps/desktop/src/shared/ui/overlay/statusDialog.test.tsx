@@ -9,6 +9,7 @@ function render(props: {
   tip?: boolean;
   content?: boolean;
   stageContent?: boolean;
+  closeButton?: boolean;
 } = {}): string {
   return renderToStaticMarkup(
     <HubStatusDialog
@@ -17,6 +18,7 @@ function render(props: {
       onClose={() => {}}
       title="Hamzalar"
       closeLabel="Close"
+      closeButton={props.closeButton}
       step="Getting this Space from a member."
       result={props.result}
       tip={props.tip === true ? { label: "Sync status", children: "Last tried just now" } : undefined}
@@ -68,5 +70,10 @@ describe("HubStatusDialog", () => {
     const html = render({ tip: true });
     expect(html.match(/data-scope="info-tip" data-part="trigger"/g)).toHaveLength(1);
     expect(byRole(html, "button", "Sync status")).not.toBeNull();
+  });
+
+  it("can omit the close button when there is nothing to cancel", () => {
+    expect(byRole(render(), "button", "Close")).not.toBeNull();
+    expect(byRole(render({ closeButton: false }), "button", "Close")).toBeNull();
   });
 });

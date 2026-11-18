@@ -13,12 +13,13 @@ import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 
 import { clockAmountParts, clockCorrected, clockNoticeDue, clockPlatform } from "./messageClockModel";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 const LAST_SHOWN_KEY = "hub.messageClock.noticeShownMs.v1";
 
 function readLastShown(): number | null {
   try {
-    const value = Number(window.localStorage.getItem(LAST_SHOWN_KEY));
+    const value = Number(accountStorage.getItem(LAST_SHOWN_KEY));
     return Number.isFinite(value) && value > 0 ? value : null;
   } catch {
     return null;
@@ -27,7 +28,7 @@ function readLastShown(): number | null {
 
 function writeLastShown(atMs: number): void {
   try {
-    window.localStorage.setItem(LAST_SHOWN_KEY, String(atMs));
+    accountStorage.setItem(LAST_SHOWN_KEY, String(atMs));
   } catch {
     // Not kept: the notice may show once more after a restart.
   }

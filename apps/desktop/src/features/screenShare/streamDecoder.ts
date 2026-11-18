@@ -26,7 +26,7 @@
 //     which the decoder asks for by `onKeyframeNeeded` (at most once a second).
 //   - `close` is final; calls after it do nothing.
 
-import type { StreamInfo, ViewerFrame } from "../../bridge/screenShareBridge";
+import { mainEncoding, type StreamInfo, type ViewerFrame } from "../../bridge/screenShareBridge";
 
 import { KEYFRAME_REQUEST_INTERVAL_MS } from "./decodeRuntime";
 import type { DecodeFailure, DecodeRequest, DecodeResponse } from "./decodeRuntime";
@@ -128,13 +128,14 @@ export function createStreamDecoder(
     },
     configure(info) {
       if (closed) return;
+      const main = mainEncoding(info);
       worker.postMessage({
         type: "configure",
         generation: info.generation,
-        codec: info.codec,
-        width: info.width,
-        height: info.height,
-        fps: info.fps,
+        codec: main.codec,
+        width: main.width,
+        height: main.height,
+        fps: main.fps,
       });
     },
     decode(frame) {

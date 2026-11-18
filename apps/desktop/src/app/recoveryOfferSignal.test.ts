@@ -1,31 +1,23 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  clearRecoveryOfferPending,
-  markRecoveryOfferPending,
-  peekRecoveryOfferPending,
-} from "./recoveryOfferSignal";
+import { useSlot } from "../test/scopedStorage";
 
-function memoryStorage(): Storage {
-  const data = new Map<string, string>();
-  return {
-    get length() {
-      return data.size;
-    },
-    clear: () => data.clear(),
-    getItem: (key) => data.get(key) ?? null,
-    key: (index) => [...data.keys()][index] ?? null,
-    removeItem: (key) => void data.delete(key),
-    setItem: (key, value) => void data.set(key, value),
-  };
+const SLOT = "0123456789abcdef";
+
+/** Re-imports the flag over the open account's storage. */
+async function load() {
+  vi.resetModules();
+  return import("./recoveryOfferSignal");
 }
 
 describe("the recovery offer flag", () => {
-  beforeEach(() => {
-    vi.stubGlobal("window", { localStorage: memoryStorage() });
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
-  it("keeps a marked restart until it is cleared", () => {
+  it("keeps a marked restart until it is cleared", async () => {
+    useSlot(SLOT);
+    const { clearRecoveryOfferPending, markRecoveryOfferPending, peekRecoveryOfferPending } = await load();
     markRecoveryOfferPending();
     expect(peekRecoveryOfferPending()).toBe(true);
     expect(peekRecoveryOfferPending()).toBe(true);
@@ -33,30 +25,35 @@ describe("the recovery offer flag", () => {
     expect(peekRecoveryOfferPending()).toBe(false);
   });
 
-  it("never offers a start that was not marked for recovery", () => {
+  it("never offers a start that was not marked for recovery", async () => {
+    useSlot(SLOT);
+    const { peekRecoveryOfferPending } = await load();
     expect(peekRecoveryOfferPending()).toBe(false);
   });
 
-  it("clears a mark whose restart was refused", () => {
+  it("clears a mark whose restart was refused", async () => {
+    useSlot(SLOT);
+    const { clearRecoveryOfferPending, markRecoveryOfferPending, peekRecoveryOfferPending } = await load();
     markRecoveryOfferPending();
     clearRecoveryOfferPending();
     expect(peekRecoveryOfferPending()).toBe(false);
   });
 
-  it("survives a storage that refuses every write", () => {
-    vi.stubGlobal("window", {
-      localStorage: {
-        getItem: () => {
-          throw new Error("denied");
-        },
-        setItem: () => {
-          throw new Error("denied");
-        },
-        removeItem: () => {
-          throw new Error("denied");
-        },
+  it("survives a storage that refuses every write", async () => {
+    const refusing = {
+      getItem: (key: string) => {
+        if (key === "yappers.active-slot.v1") return SLOT;
+        throw new Error("denied");
       },
-    });
+      setItem: () => {
+        throw new Error("denied");
+      },
+      removeItem: () => {
+        throw new Error("denied");
+      },
+    };
+    vi.stubGlobal("localStorage", refusing);
+    const { markRecoveryOfferPending, peekRecoveryOfferPending } = await load();
     expect(() => markRecoveryOfferPending()).not.toThrow();
     expect(peekRecoveryOfferPending()).toBe(false);
   });
