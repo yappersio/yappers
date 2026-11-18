@@ -23,16 +23,17 @@
 //! ## Pairing
 //!
 //! Exactly one side dials each pair of participant devices: the one with the
-//! lower (account id, device id) -- except a link a share needs on demand,
-//! which the side that needs it may dial whichever of the two it is: a
-//! camera's publisher knows its viewer only once the watch reaches it (see
-//! "Screen sharing"). A first dial waits a random 0 to 1,500 ms,
-//! and at most [`MAX_DIALS_IN_FLIGHT`] dials run at once. A failed dial, or a
-//! link that fails, is dialed again after a jittered backoff doubling from 1
-//! to 30 seconds; a `BUSY` refusal waits the retry hint it carries. A link
-//! carries audio over whatever path it has, direct or relayed, so it is
-//! never closed, or retried, for lacking a direct one. A device of this
-//! device's own account is never dialed.
+//! lower (account id, device id). A link a share needs on demand is the
+//! exception: the side the other feeds dials it -- a camera's viewer, which
+//! its publisher knows only once the watch reaches it, and a relaying viewer
+//! to its parent -- and the feeding side waits for that dial; where each
+//! feeds the other, the lower dials. A first dial waits a random 0 to
+//! 1,500 ms, and at most [`MAX_DIALS_IN_FLIGHT`] dials run at once. A failed
+//! dial, or a link that fails, is dialed again after a jittered backoff
+//! doubling from 1 to 30 seconds; a `BUSY` refusal waits the retry hint it
+//! carries. A link carries audio over whatever path it has, direct or
+//! relayed, so it is never closed, or retried, for lacking a direct one. A
+//! device of this device's own account is never dialed.
 //!
 //! ## Connection lost
 //!
@@ -187,9 +188,9 @@ use crate::{
     audio_runtime::{
         CallMode, ClaimStep, Directed, ForwardEvent, ForwardInbound, ForwarderElection,
         ForwardingPlan, ForwardingSettings, HomeCandidate, LinkRole, LiveAudioMediaControls,
-        LocalSpeech, ModeTracker, ShareScope, ShareScopeKey, SpaceLinkEnded, SpaceLinkSetup,
-        VoiceLinkCarrier, VoiceSpeaker, home_order, over_the_cap, relayed_slots, reported_capacity,
-        voice_reserve, voice_upload_bps,
+        LocalSpeech, ModeTracker, ScreenShareState, ShareScope, ShareScopeKey, SpaceLinkEnded,
+        SpaceLinkSetup, VoiceLinkCarrier, VoiceSpeaker, home_order, over_the_cap, relayed_slots,
+        reported_capacity, voice_reserve, voice_upload_bps,
     },
     start_voice_session,
 };
@@ -621,6 +622,25 @@ impl ScopedRoomUseCases {
                     .send(ForwardEvent::AnotherRoute)
                     .is_ok()
             })
+    }
+
+    /// Test-only: closes this device's open voice link to `peer`, as a
+    /// connection that failed does, so the manager links again.
+    #[cfg(test)]
+    pub(super) fn close_voice_link_for_test(&self, account_id: AccountId, device_id: DeviceId) {
+        let link = self
+            .app
+            .scoped_voice_links
+            .state()
+            .media
+            .as_ref()
+            .and_then(|media| match media.status.get(&(account_id, device_id)) {
+                Some(LinkStatus::Connected { link, .. }) => Some(Arc::clone(link)),
+                _ => None,
+            });
+        if let Some(link) = link {
+            close_later(link, VoiceLinkCloseReason::DONE);
+        }
     }
 }
 
@@ -1111,6 +1131,31 @@ impl Peer {
     }
 }
 
+/// The viewers this device feeds itself: the root children of its own
+/// publications, whose count the tree's fan-out bounds. A viewer under a
+/// relaying one is fed by that viewer, not by this device.
+pub(super) fn direct_viewers(state: &ScreenShareState) -> BTreeSet<PeerKey> {
+    state
+        .live
+        .values()
+        .flat_map(|live| live.viewers.iter())
+        .filter(|viewer| viewer.parent.is_none())
+        .map(|viewer| (viewer.peer.account_id, viewer.peer.device_id))
+        .collect()
+}
+
+/// Whether this device dials `key`'s device (see the module doc's
+/// "Pairing"): the lower of a pair dials, except that the side fed by a
+/// share dials its feeder and the feeder waits, so exactly one dials; where
+/// each feeds the other, the lower dials.
+pub(super) fn dials_for(local: PeerKey, key: PeerKey, upstream: bool, downstream: bool) -> bool {
+    if downstream {
+        upstream && local < key
+    } else {
+        local < key || upstream
+    }
+}
+
 /// How one dial ended.
 struct DialOutcome {
     key: PeerKey,
@@ -1452,17 +1497,11 @@ impl LinkManager {
             .streamers(local.room_id, local.channel_id)
             .into_iter()
             .collect();
-        let share_wants = app.screen_share_runtime.link_wants();
-        // The viewers placed under this device's own publications: a link
-        // one of them opened for a camera stays theirs while they watch.
-        let viewers: BTreeSet<PeerKey> = app
-            .screen_share()
-            .state()
-            .live
-            .values()
-            .flat_map(|live| live.viewers.iter())
-            .map(|viewer| (viewer.peer.account_id, viewer.peer.device_id))
-            .collect();
+        let link_wants = app.screen_share_runtime.link_wants();
+        // The viewers this device feeds itself: the tree's root children,
+        // whose count its fan-out bounds. A viewer under a relaying one is
+        // fed by that viewer, not by this device.
+        let viewers = direct_viewers(&app.screen_share().state());
         drop(app);
 
         let relink = local.room_id != self.local.room_id
@@ -1490,7 +1529,7 @@ impl LinkManager {
             };
             if sharing
                 || streamers.contains(key)
-                || share_wants.contains(&peer)
+                || link_wants.peers.contains(&peer)
                 || viewers.contains(key)
             {
                 self.share_links.insert(*key, now + SHARE_LINGER);
@@ -1546,14 +1585,17 @@ impl LinkManager {
         }
         let local_key = self.local_key();
         for (key, channel_peer) in desired {
-            // A watch opens its publisher's link on demand, whichever of the
-            // pair is lower: the publisher knows the viewer only once the
-            // watch reaches it.
-            let wanted = share_wants.contains(&StreamPeer {
+            // A share's link is dialed by the side it feeds, whichever of
+            // the pair is lower: the publisher knows a camera's viewer only
+            // once the watch reaches it, and a relaying viewer dials its
+            // parent.
+            let peer = StreamPeer {
                 account_id: key.0,
                 device_id: key.1,
-            }) && !streamers.contains(&key);
-            let dials = local_key < key || wanted;
+            };
+            let upstream = link_wants.upstream.contains(&peer);
+            let downstream = link_wants.downstream.contains(&peer) || viewers.contains(&key);
+            let dials = dials_for(local_key, key, upstream, downstream);
             let peer = self
                 .peers
                 .entry(key)

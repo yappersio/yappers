@@ -117,7 +117,7 @@ fn hub() -> ShareHub {
     let token = Arc::clone(&memory.lock().unwrap().token);
     let (state, _) = watch::channel(ScreenShareState::default());
     let (inbound, _) = mpsc::channel(8);
-    let (link_wants, _) = watch::channel(BTreeSet::new());
+    let (link_wants, _) = watch::channel(LinkWants::default());
     let publisher = Publisher {
         state,
         link_wants,
@@ -727,11 +727,20 @@ async fn a_sharer_adding_children_past_the_fan_out_is_refused() {
     // The publisher is wanted too, for the viewer's own watch; every child
     // past the tree's fan-out is not.
     assert!(
-        wants.contains(&root.peer.peer),
+        wants.peers.contains(&root.peer.peer),
         "the publisher stays wanted"
     );
+    assert!(
+        wants.upstream.contains(&root.peer.peer),
+        "the viewer dials its publisher"
+    );
     assert_eq!(
-        wants.len() - 1,
+        wants.downstream.len(),
+        usize::from(hub_core::limits::STREAM_MAX_CHILDREN),
+        "the viewer feeds the children the tree placed, no more"
+    );
+    assert_eq!(
+        wants.peers.len() - 1,
         usize::from(hub_core::limits::STREAM_MAX_CHILDREN),
         "{wants:?}"
     );
@@ -1685,8 +1694,12 @@ async fn a_watch_without_a_link_sends_its_control_when_the_link_stands() {
     );
     assert_eq!(
         hub.subscriptions_link_wants(),
-        BTreeSet::from([root.peer.peer]),
-        "the link manager is asked for the publisher"
+        LinkWants {
+            peers: BTreeSet::from([root.peer.peer]),
+            upstream: BTreeSet::from([root.peer.peer]),
+            downstream: BTreeSet::new(),
+        },
+        "the link manager is asked for the publisher, which it dials"
     );
     hub.link_up(2, root.clone(), false);
     settle().await;

@@ -26,8 +26,8 @@ use tokio::{
 };
 
 use super::{
-    ScreenShareError, ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk, WatchEnd, WatchParent,
-    WatchStatus, WatchTotals,
+    LinkWants, ScreenShareError, ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk, WatchEnd,
+    WatchParent, WatchStatus, WatchTotals,
     frame::ShareFrame,
     hub::ShareHub,
     receiver::{InboundFrame, OriginWindow, ReorderBuffer, Reordered},
@@ -1250,31 +1250,37 @@ impl ShareHub {
     /// The peers every watch needs a link to beyond its publisher: its relay
     /// parent and its children, placed or waiting for their link, and the
     /// publisher while it feeds this device itself (before a placement, or a
-    /// camera's direct one).
-    pub(super) fn subscriptions_link_wants(&self) -> BTreeSet<StreamPeer> {
-        let mut wanted = BTreeSet::new();
+    /// camera's direct one). A peer that feeds this device is `upstream`, one
+    /// this device feeds is `downstream`: the first dials, the second waits.
+    pub(super) fn subscriptions_link_wants(&self) -> LinkWants {
+        let mut wants = LinkWants::default();
         for viewer in self.subscriptions.values() {
             if !self.stream_allowed(viewer.sharer) || self.is_blocked(viewer.sharer) {
                 continue;
             }
             if viewer.parent.flatten().is_none() {
-                wanted.insert(viewer.sharer);
+                wants.peers.insert(viewer.sharer);
+                wants.upstream.insert(viewer.sharer);
             }
-            wanted.extend(
+            for parent in viewer.parent.flatten().into_iter().chain(
                 viewer
-                    .parent
-                    .flatten()
-                    .into_iter()
-                    .chain(
-                        viewer
-                            .awaiting_parent
-                            .and_then(|(placement, _)| placement.parent),
-                    )
-                    .chain(viewer.children.iter().copied())
-                    .chain(viewer.awaiting_children.keys().copied()),
-            );
+                    .awaiting_parent
+                    .and_then(|(placement, _)| placement.parent),
+            ) {
+                wants.peers.insert(parent);
+                wants.upstream.insert(parent);
+            }
+            for child in viewer
+                .children
+                .iter()
+                .copied()
+                .chain(viewer.awaiting_children.keys().copied())
+            {
+                wants.peers.insert(child);
+                wants.downstream.insert(child);
+            }
         }
-        wanted
+        wants
     }
 
     /// A placement or a child whose link did not stand within [`LINK_WAIT`]

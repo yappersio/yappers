@@ -13,7 +13,9 @@
 //! Screen sharing in such a call links on demand (section 3.12):
 //! [`a_listener_watches_another_listeners_share_over_a_share_only_link`],
 //! and a camera's viewer opens its publisher's link the same way:
-//! [`a_listener_watches_a_camera_over_a_link_opened_on_demand`].
+//! [`a_listener_watches_a_camera_over_a_link_opened_on_demand`]. A share's
+//! link is dialed by one side only, and a dropped one is dialed again by that
+//! side: [`a_dropped_viewer_link_is_dialed_by_one_side`].
 //!
 //! [`seventy_five_participants_hold_one_forwarded_call`] is `#[ignore]` and
 //! runs alone, in release mode:
@@ -370,6 +372,17 @@ fn connected(account: &TestAccount) -> BTreeSet<Key> {
         .filter(|status| matches!(status.state, ScopedVoiceLinkState::Connected { .. }))
         .map(|status| (status.account_id, status.device_id))
         .collect()
+}
+
+/// How `account`'s link to `peer`'s device stands, if it has one.
+fn link_to(account: &TestAccount, peer: &TestAccount) -> Option<ScopedVoiceLinkState> {
+    account
+        .app
+        .scoped_rooms()
+        .voice_links()
+        .into_iter()
+        .find(|status| (status.account_id, status.device_id) == peer.key())
+        .map(|status| status.state)
 }
 
 fn tone() -> Vec<i16> {
@@ -1046,6 +1059,112 @@ async fn a_listener_watches_a_camera_over_a_link_opened_on_demand() {
         encoder.await.expect("the encoder ran"),
         Some(ShareEnd::Stopped)
     );
+    call.stop().await;
+}
+
+/// P-VOICE-FORWARDERS section 3.12: one side dials a share's link. A
+/// viewer opens its camera's link, the lower-keyed publisher waits, and a
+/// dropped link comes back as exactly one link that stays put.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_viewer_link_is_dialed_by_one_side() {
+    let _clock = TestClock::start();
+    let call = Call::new("vf-viewer-redial", 12).await;
+    let joined: Vec<usize> = (0..12).collect();
+    let _handles = call.join(joined.clone());
+    assert!(
+        eventually(SETTLE_BOUND, &call.sessions, || call.settled(&joined)).await,
+        "the call never settled on forwarders"
+    );
+    let forwarders = call.forwarders_seen_by(&call.accounts[0]);
+    let mut listeners: Vec<&TestAccount> = joined
+        .iter()
+        .copied()
+        .filter(|index| !forwarders.contains(&call.accounts[*index].key()))
+        .map(|index| &call.accounts[index])
+        .collect();
+    listeners.sort_by_key(|account| account.key());
+    let publisher = listeners.remove(0);
+    let viewer = listeners[0];
+    assert!(
+        publisher.key() < viewer.key(),
+        "the publisher is not the lower device"
+    );
+
+    let share = publisher
+        .app
+        .screen_share()
+        .start(camera_settings())
+        .await
+        .expect("the camera goes live");
+    let _encoder = encode(&publisher.app, TrackKind::CAMERA, share.events, 4_000);
+    let mut watch = tokio::time::timeout(
+        LIVE_BOUND,
+        viewer.app.screen_share().watch(
+            publisher.stream_peer(),
+            TrackKind::CAMERA,
+            VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
+        ),
+    )
+    .await
+    .expect("the watch answered in time")
+    .expect("the viewer watches the camera");
+    assert!(next_video_frame(&mut watch).await.keyframe);
+    // The camera's viewer opens the link; the publisher has no viewer of its
+    // own to dial yet.
+    assert!(matches!(
+        link_to(viewer, publisher),
+        Some(ScopedVoiceLinkState::Connected {
+            initiator: true,
+            ..
+        })
+    ));
+    assert!(matches!(
+        link_to(publisher, viewer),
+        Some(ScopedVoiceLinkState::Connected {
+            initiator: false,
+            ..
+        })
+    ));
+
+    // Dropped, the watch ends with its link; whichever side's want is still
+    // there dials it again, and the duplicate-inbound rule keeps one link.
+    viewer
+        .app
+        .scoped_rooms()
+        .close_voice_link_for_test(publisher.account_id(), publisher.device.device_id());
+    assert_eq!(watch_end(&mut watch).await, WatchEnd::LinkLost);
+    let back = || {
+        matches!(
+            link_to(publisher, viewer),
+            Some(ScopedVoiceLinkState::Connected { .. })
+        ) && matches!(
+            link_to(viewer, publisher),
+            Some(ScopedVoiceLinkState::Connected { .. })
+        )
+    };
+    assert!(
+        eventually(LIVE_BOUND, &call.sessions, back).await,
+        "the link never came back: {:?} / {:?}",
+        link_to(publisher, viewer),
+        link_to(viewer, publisher)
+    );
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(
+            back(),
+            "the link flapped: {:?} / {:?}",
+            link_to(publisher, viewer),
+            link_to(viewer, publisher)
+        );
+    }
+
+    publisher
+        .app
+        .screen_share()
+        .stop(TrackKind::CAMERA)
+        .await
+        .expect("the camera stops");
     call.stop().await;
 }
 

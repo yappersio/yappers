@@ -27,9 +27,9 @@ use tokio::{
 };
 
 use super::{
-    EncodedVideoFrame, LiveShare, LiveViewer, PushOutcome, RelaySettings, ScreenShareError,
-    ScreenShareState, ShareEnd, ShareScope, ShareScopeKey, ShareSettings, SharerEvent, ViewerEvent,
-    WatchAsk, WatchEnd, WatchStatus,
+    EncodedVideoFrame, LinkWants, LiveShare, LiveViewer, PushOutcome, RelaySettings,
+    ScreenShareError, ScreenShareState, ShareEnd, ShareScope, ShareScopeKey, ShareSettings,
+    SharerEvent, ViewerEvent, WatchAsk, WatchEnd, WatchStatus,
     audio::{StreamAudioFrame, StreamAudioOutput},
     carrier::{CarrierPeer, LinkControl, StreamCarrier, StreamInbox},
     keys::{LinkKeys, VideoOpeners, VideoSealer},
@@ -157,7 +157,7 @@ impl HubHandle {
         scope: ShareScope,
         upload_memory: Arc<Mutex<RelayMemory>>,
         state: watch::Sender<ScreenShareState>,
-        link_wants: watch::Sender<BTreeSet<StreamPeer>>,
+        link_wants: watch::Sender<LinkWants>,
         voice: Arc<VoiceReserve>,
         current: Arc<AtomicU64>,
         stream_audio: Arc<StreamAudioOutput>,
@@ -175,7 +175,7 @@ impl HubHandle {
             (relay, Arc::clone(&memory.token))
         };
         state.send_replace(ScreenShareState::default());
-        link_wants.send_replace(BTreeSet::new());
+        link_wants.send_replace(LinkWants::default());
         let (inputs, inputs_rx) = mpsc::unbounded_channel();
         let (controls, controls_rx) = mpsc::channel(CONTROL_QUEUE);
         let (inbound, inbound_rx) = mpsc::channel(INBOUND_QUEUE);
@@ -246,9 +246,9 @@ impl HubHandle {
 /// what voice takes of the upload.
 pub(super) struct Publisher {
     state: watch::Sender<ScreenShareState>,
-    /// The peers the hub needs a link to for the publications it watches,
-    /// beyond what the call links anyway (P-VOICE-FORWARDERS section 3.12).
-    link_wants: watch::Sender<BTreeSet<StreamPeer>>,
+    /// The peers a share or watch of this hub needs a link to, and which
+    /// side dials each (P-VOICE-FORWARDERS section 3.12).
+    link_wants: watch::Sender<LinkWants>,
     pub(super) voice: Arc<VoiceReserve>,
     id: u64,
     current: Arc<AtomicU64>,
@@ -274,7 +274,7 @@ impl Publisher {
         self.current.load(Ordering::Acquire) == self.id
     }
 
-    fn publish(&self, value: ScreenShareState, link_wants: BTreeSet<StreamPeer>) {
+    fn publish(&self, value: ScreenShareState, link_wants: LinkWants) {
         if !self.is_current() {
             return;
         }

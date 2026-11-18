@@ -408,6 +408,22 @@ pub struct LiveViewer {
     pub depth: u8,
 }
 
+/// What a call's hub asks of this device's voice links now
+/// (P-VOICE-FORWARDERS section 3.12).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LinkWants {
+    /// Every peer a share or a watch needs a link to, beyond the ones the
+    /// call links anyway: a watch's publisher and its relay parent and
+    /// children.
+    pub peers: BTreeSet<StreamPeer>,
+    /// The peers that feed this device: a watch's publisher while it has no
+    /// relaying parent, and its relay parents. This device dials them.
+    pub upstream: BTreeSet<StreamPeer>,
+    /// The peers this device feeds: the children it relays a watched stream
+    /// to. They dial this device.
+    pub downstream: BTreeSet<StreamPeer>,
+}
+
 /// Screen sharing in this device's call now.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScreenShareState {
@@ -570,10 +586,10 @@ pub(crate) struct ScreenShareRuntime {
     current: Mutex<Option<HubHandle>>,
     relay: Arc<Mutex<upload_estimate::RelayMemory>>,
     state: watch::Sender<ScreenShareState>,
-    /// The peers the served call's hub needs a link to for the stream it
-    /// watches: in a large voice call, its relay parent and children
-    /// (P-VOICE-FORWARDERS section 3.12).
-    link_wants: watch::Sender<BTreeSet<StreamPeer>>,
+    /// What the served call's hub needs of the voice links now: the peers a
+    /// share or watch needs, and which side dials each (P-VOICE-FORWARDERS
+    /// section 3.12).
+    link_wants: watch::Sender<LinkWants>,
     /// What voice forwarding takes of the upload, ahead of any share.
     voice: Arc<upload_estimate::VoiceReserve>,
     /// The number of the hub that publishes `state`, 0 for none.
@@ -590,7 +606,7 @@ impl Default for ScreenShareRuntime {
             current: Mutex::new(None),
             relay: Arc::new(Mutex::new(upload_estimate::RelayMemory::default())),
             state: watch::Sender::new(ScreenShareState::default()),
-            link_wants: watch::Sender::new(BTreeSet::new()),
+            link_wants: watch::Sender::new(LinkWants::default()),
             voice: Arc::new(upload_estimate::VoiceReserve::default()),
             publishing: Arc::new(AtomicU64::new(0)),
             next_link: Mutex::new(0),
@@ -644,18 +660,18 @@ impl ScreenShareRuntime {
                 self.publishing.store(0, Ordering::Release);
             }
             self.state.send_replace(ScreenShareState::default());
-            self.link_wants.send_replace(BTreeSet::new());
+            self.link_wants.send_replace(LinkWants::default());
         }
     }
 
-    /// The peers the served call's hub needs a link to now (see
+    /// What the served call's hub needs of the voice links now (see
     /// `link_wants`).
-    pub(crate) fn link_wants(&self) -> BTreeSet<StreamPeer> {
+    pub(crate) fn link_wants(&self) -> LinkWants {
         self.link_wants.borrow().clone()
     }
 
     /// Follows [`Self::link_wants`].
-    pub(crate) fn subscribe_link_wants(&self) -> watch::Receiver<BTreeSet<StreamPeer>> {
+    pub(crate) fn subscribe_link_wants(&self) -> watch::Receiver<LinkWants> {
         self.link_wants.subscribe()
     }
 
