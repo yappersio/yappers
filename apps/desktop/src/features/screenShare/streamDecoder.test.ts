@@ -4,7 +4,7 @@ import type { StreamInfo, ViewerFrame } from "../../bridge/screenShareBridge";
 
 import type { DecodeRequest, DecodeResponse } from "./decodeRuntime";
 import {
-  createStreamDecoder,
+  createDecodeHost,
   MAX_DECODE_MESSAGES,
   MAX_DECODE_BYTES,
   type DecodeWorkerLike,
@@ -30,6 +30,7 @@ function hooks(): StreamDecoderHooks {
     onQueue: vi.fn(),
     onSize: vi.fn(),
     onFailed: vi.fn(),
+    onCanvasReplaced: vi.fn(),
   };
 }
 
@@ -56,91 +57,143 @@ function viewerFrame(): ViewerFrame {
   };
 }
 
-describe("the stream decoder", () => {
-  it("hands the canvas's control to the worker", () => {
+function fakeCanvas(): HTMLCanvasElement {
+  const offscreen = {} as OffscreenCanvas;
+  return { transferControlToOffscreen: vi.fn(() => offscreen) } as unknown as HTMLCanvasElement;
+}
+
+describe("the decode host", () => {
+  it("hands a canvas's control to the worker, named by its decoder", () => {
     const { worker, posted } = fakeWorker();
-    const decoder = createStreamDecoder(hooks(), () => worker);
-    const offscreen = {} as OffscreenCanvas;
-    const canvas = { transferControlToOffscreen: vi.fn(() => offscreen) };
-    decoder.attachCanvas(canvas as unknown as HTMLCanvasElement);
+    const host = createDecodeHost(() => worker);
+    const canvas = fakeCanvas();
+    host.create(hooks(), { encoding: 0, canvas });
     expect(canvas.transferControlToOffscreen).toHaveBeenCalledOnce();
-    expect(posted[0]?.request).toEqual({ type: "attach", canvas: offscreen });
-    expect(posted[0]?.transfer).toEqual([offscreen]);
+    expect(posted[0]?.request).toMatchObject({ type: "attach", decoder: 1 });
+    expect(posted[0]?.transfer).toEqual([(canvas.transferControlToOffscreen as ReturnType<typeof vi.fn>)
+      .mock.results[0]?.value]);
+    host.close();
   });
 
-  it("passes the stream's info on as the decoder's configuration", () => {
+  it("passes the asked encoding's configuration and its software wish", () => {
     const { worker, posted } = fakeWorker();
-    createStreamDecoder(hooks(), () => worker).configure(info);
+    const twoEncoding: StreamInfo = {
+      ...info,
+      encodings: [
+        info.encodings[0]!,
+        { id: 1, codec: "vp8", width: 320, height: 180, fps: 15, bitrateKbps: 150,
+          temporalLayers: 0 },
+      ],
+    };
+    const host = createDecodeHost(() => worker);
+    host.create(hooks(), { encoding: 1, software: true }).configure(twoEncoding);
     expect(posted[0]?.request).toEqual({
-      type: "configure",
-      generation: "12345678901234567890",
-      codec: "h264_annexb",
-      width: 1_920,
-      height: 1_080,
-      fps: 30,
+      type: "configure", decoder: 1, generation: "12345678901234567890", codec: "vp8",
+      width: 320, height: 180, fps: 15, software: true,
     });
-    expect(posted[0]?.transfer).toBeUndefined();
+    host.close();
   });
 
-  it("moves a frame's buffer to the worker", () => {
+  it("moves a frame's buffer to its own decoder", () => {
     const { worker, posted } = fakeWorker();
+    const host = createDecodeHost(() => worker);
+    const decoder = host.create(hooks(), { encoding: 0 });
     const frame = viewerFrame();
-    createStreamDecoder(hooks(), () => worker).decode(frame);
+    decoder.decode(frame);
     expect(posted[0]?.request).toEqual({
-      type: "frame",
-      id: 1,
-      keyframe: true,
-      sequence: 7,
-      timestampUs: 231_000,
-      message: frame.message,
-      payloadOffset: 40,
+      type: "frame", decoder: 1, id: 1, keyframe: true, sequence: 7, timestampUs: 231_000,
+      message: frame.message, payloadOffset: 40,
     });
     expect(posted[0]?.transfer).toEqual([frame.message]);
+    host.close();
   });
 
-  it("tells the page what the worker tells it", () => {
+  it("tells each decoder's hooks what the worker says", () => {
     const { worker, reply } = fakeWorker();
-    const seen = hooks();
-    createStreamDecoder(seen, () => worker);
-    reply({ type: "queue", frames: 2 });
-    reply({ type: "keyframe-needed" });
-    reply({ type: "size", width: 1_280, height: 720 });
-    reply({ type: "failed", reason: "unsupported" });
-    expect(seen.onQueue).toHaveBeenCalledExactlyOnceWith(2);
-    expect(seen.onKeyframeNeeded).toHaveBeenCalledOnce();
-    expect(seen.onSize).toHaveBeenCalledExactlyOnceWith({ width: 1_280, height: 720 });
-    expect(seen.onFailed).toHaveBeenCalledExactlyOnceWith("unsupported");
+    const first = hooks(), second = hooks();
+    const host = createDecodeHost(() => worker);
+    host.create(first, { encoding: 0 });
+    host.create(second, { encoding: 1 });
+    reply({ type: "queue", decoder: 1, frames: 2, drawn: 5, lastDrawnAt: 123 });
+    reply({ type: "keyframe-needed", decoder: 1 });
+    reply({ type: "size", decoder: 2, width: 1_280, height: 720 });
+    reply({ type: "failed", decoder: 2, reason: "unsupported" });
+    expect(first.onQueue).toHaveBeenCalledExactlyOnceWith(2, 5, 123);
+    expect(second.onQueue).not.toHaveBeenCalled();
+    expect(first.onKeyframeNeeded).toHaveBeenCalledOnce();
+    expect(second.onSize).toHaveBeenCalledExactlyOnceWith({ width: 1_280, height: 720 });
+    expect(second.onFailed).toHaveBeenCalledExactlyOnceWith("unsupported");
+    expect(first.onFailed).not.toHaveBeenCalled();
+    host.close();
   });
 
-  it("takes a worker that dies for a stream that cannot be played", () => {
-    const { worker } = fakeWorker();
-    const seen = hooks();
-    createStreamDecoder(seen, () => worker);
-    worker.onerror?.({ message: "worker crashed" } as ErrorEvent);
-    expect(seen.onFailed).toHaveBeenCalledExactlyOnceWith("decode_error");
+  it("restarts a dead shared worker and reattaches every decoder to a fresh canvas", () => {
+    const first = fakeWorker(), second = fakeWorker();
+    const workers = [first.worker, second.worker];
+    let built = 0;
+    const host = createDecodeHost(() => workers[built++]!);
+    const one = hooks(), two = hooks();
+    const oneCanvas = { current: fakeCanvas() };
+    const twoCanvas = { current: fakeCanvas() };
+    const a = host.create(one, {
+      encoding: 0,
+      canvas: oneCanvas.current,
+      freshCanvas: () => (oneCanvas.current = fakeCanvas()),
+    });
+    const b = host.create(two, {
+      encoding: 1,
+      canvas: twoCanvas.current,
+      freshCanvas: () => (twoCanvas.current = fakeCanvas()),
+    });
+    a.configure(info);
+    b.configure(info);
+    first.worker.onerror?.({ message: "crash" } as ErrorEvent);
+    expect(first.worker.terminate).toHaveBeenCalledOnce();
+    expect(one.onCanvasReplaced).toHaveBeenCalledOnce();
+    expect(two.onCanvasReplaced).toHaveBeenCalledOnce();
+    expect(second.posted.filter(({ request }) => request.type === "attach")).toHaveLength(2);
+    expect(second.posted.filter(({ request }) => request.type === "configure")).toHaveLength(2);
+    host.close();
   });
 
-  it("closes the worker once, and does and hears nothing afterwards", () => {
+  it("fails only the decoder whose picture cannot be restarted", () => {
+    const first = fakeWorker(), second = fakeWorker();
+    const workers = [first.worker, second.worker];
+    let built = 0;
+    const host = createDecodeHost(() => workers[built++]!);
+    const one = hooks(), two = hooks();
+    host.create(one, { encoding: 0, canvas: fakeCanvas() });
+    host.create(two, { encoding: 0, canvas: fakeCanvas(), freshCanvas: fakeCanvas });
+    first.worker.onerror?.({ message: "crash" } as ErrorEvent);
+    expect(one.onFailed).toHaveBeenCalledExactlyOnceWith("decode_error");
+    expect(two.onFailed).not.toHaveBeenCalled();
+    expect(two.onCanvasReplaced).toHaveBeenCalledOnce();
+    host.close();
+  });
+
+  it("hands a canvas back to the page, transferred", async () => {
     const { worker, posted, reply } = fakeWorker();
-    const seen = hooks();
-    const decoder = createStreamDecoder(seen, () => worker);
-    decoder.close();
-    decoder.close();
-    expect(posted.map(({ request }) => request)).toEqual([{ type: "close" }]);
+    const host = createDecodeHost(() => worker);
+    const offscreen = {} as OffscreenCanvas;
+    const decoder = host.create(hooks(), { encoding: 0, canvas: offscreen });
+    const pending = decoder.detach();
+    const detach = posted.find(({ request }) => request.type === "detach")?.request;
+    expect(detach).toEqual({ type: "detach", decoder: 1 });
+    reply({ type: "detached", decoder: 1, canvas: offscreen });
+    await expect(pending).resolves.toBe(offscreen);
+    host.close();
+  });
+
+  it("closes only its own decoder", () => {
+    const { worker, posted } = fakeWorker();
+    const host = createDecodeHost(() => worker);
+    const one = host.create(hooks(), { encoding: 0 });
+    host.create(hooks(), { encoding: 0 });
+    one.close();
+    expect(posted.at(-1)?.request).toEqual({ type: "close-decoder", decoder: 1 });
+    host.close();
     expect(worker.terminate).toHaveBeenCalledOnce();
-
-    const canvas = { transferControlToOffscreen: vi.fn() };
-    decoder.attachCanvas(canvas as unknown as HTMLCanvasElement);
-    decoder.configure(info);
-    decoder.decode(viewerFrame());
-    expect(canvas.transferControlToOffscreen).not.toHaveBeenCalled();
-    expect(posted).toHaveLength(1);
-
-    reply({ type: "queue", frames: 3 });
-    reply({ type: "failed", reason: "decode_error" });
-    worker.onerror?.({ message: "late" } as ErrorEvent);
-    expect(seen.onQueue).not.toHaveBeenCalled();
-    expect(seen.onFailed).not.toHaveBeenCalled();
+    expect(posted.at(-1)?.request).toEqual({ type: "close" });
   });
 });
 
@@ -162,18 +215,20 @@ function pausedWorker() {
     consume() {
       const id = buffers.keys().next().value!;
       buffers.delete(id);
-      worker.onmessage?.({ data: { type: "consumed", id } } as MessageEvent<DecodeResponse>);
+      worker.onmessage?.({ data: { type: "consumed", decoder: 1, id } } as MessageEvent<DecodeResponse>);
     },
   };
 }
 
-it("bounds a stalled worker by message count and bytes while another watch flows", () => {
+it("bounds a stalled decoder by message count and bytes while another flows", () => {
   for (let lifetime = 0; lifetime < 50; lifetime++) {
     const size = lifetime % 2 === 0 ? 64 * 1024 : MAX_DECODE_BYTES / 2;
     const blocked = pausedWorker(), healthy = pausedWorker();
     const seen = { ...hooks(), onOverload: vi.fn() };
-    const decoder = createStreamDecoder(seen, () => blocked.worker);
-    const other = createStreamDecoder(hooks(), () => healthy.worker);
+    const blockedHost = createDecodeHost(() => blocked.worker);
+    const healthyHost = createDecodeHost(() => healthy.worker);
+    const decoder = blockedHost.create(seen, { encoding: 0 });
+    const other = healthyHost.create(hooks(), { encoding: 0 });
     for (let i = 0; i < 50; i++) {
       const frame = { ...viewerFrame(), sequence: i, message: new ArrayBuffer(size) };
       decoder.decode(frame);
@@ -186,7 +241,7 @@ it("bounds a stalled worker by message count and bytes while another watch flows
     }
     expect(blocked.buffers.size).toBe(size < MAX_DECODE_BYTES / 2 ? 4 : 2);
     expect(seen.onOverload).toHaveBeenCalledOnce();
-    decoder.close(); other.close();
+    blockedHost.close(); healthyHost.close();
     for (const closed of [blocked, healthy]) {
       expect(closed.bytes()).toBe(0);
       expect(closed.worker.terminate).toHaveBeenCalledOnce();
@@ -198,7 +253,8 @@ it("bounds a stalled worker by message count and bytes while another watch flows
 
 it("resumes at a keyframe after worker-inbox overflow, with one coalesced request", () => {
   const stalled = pausedWorker(), seen = hooks();
-  const decoder = createStreamDecoder(seen, () => stalled.worker);
+  const host = createDecodeHost(() => stalled.worker);
+  const decoder = host.create(seen, { encoding: 0 });
   for (let i = 0; i <= MAX_DECODE_MESSAGES; i++) {
     decoder.decode({ ...viewerFrame(), sequence: i });
   }
@@ -209,5 +265,5 @@ it("resumes at a keyframe after worker-inbox overflow, with one coalesced reques
   expect(stalled.buffers.size).toBe(room);
   decoder.decode({ ...viewerFrame(), sequence: 7, keyframe: true });
   expect(stalled.buffers.size).toBe(room + 1);
-  decoder.close();
+  host.close();
 });

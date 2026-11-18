@@ -3604,6 +3604,12 @@ impl<'a> IndexBatch<'a> {
             &messages_key(operation_id),
             message.encode(),
         );
+        #[cfg(feature = "swarm-hooks")]
+        if self.judging != Judging::Rebuild && row.listed() {
+            crate::swarm_hooks::note_message_projected(
+                self.history_required.contains(&operation_id),
+            );
+        }
         let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
         // P2: a listed create at or below the newest the channel already shows is a late
         // arrival, not an append: an after-read cannot return it.

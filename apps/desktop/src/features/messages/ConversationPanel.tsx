@@ -25,6 +25,7 @@ import { useStageComposer } from "../../app/shell/StageFrame";
 import { friendName } from "../people/personName";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
@@ -285,18 +286,19 @@ export const ConversationPanel = memo(function ConversationPanel({
       <div
         data-scope="messages-conversation"
         data-part="loading"
-        role="status"
-        aria-label={text.loadingHistory} className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-loading"
+        className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-loading"
       >
-        {Array.from({ length: SKELETON_GROUPS }, (_, index) => (
-          <div key={index} data-scope="messages-conversation" data-part="skeleton-group" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-skeleton-group">
-            <HubSkeleton shape="avatar" />
-            <span data-scope="messages-conversation" data-part="skeleton-lines" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-skeleton-lines">
-              <HubSkeleton width="short" />
-              <HubSkeleton width={index % 3 === 0 ? "long" : "medium"} />
-            </span>
-          </div>
-        ))}
+        <HubLoading size="panel" label={text.loadingHistory}>
+          {Array.from({ length: SKELETON_GROUPS }, (_, index) => (
+            <div key={index} data-scope="messages-conversation" data-part="skeleton-group" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-skeleton-group">
+              <HubSkeleton shape="avatar" />
+              <span data-scope="messages-conversation" data-part="skeleton-lines" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-skeleton-lines">
+                <HubSkeleton width="short" />
+                <HubSkeleton width={index % 3 === 0 ? "long" : "medium"} />
+              </span>
+            </div>
+          ))}
+        </HubLoading>
       </div>
     );
   }

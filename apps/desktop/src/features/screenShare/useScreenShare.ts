@@ -1,17 +1,18 @@
-// React's view of screen sharing (T13, SS5 and SS6): the share controller's and the watch
-// controller's states for `useSyncExternalStore`, what this device can share, and the one question
-// the calls ask of the share -- whether it is going, which the calls' words depend on.
+// React's view of screen sharing (M6; design 4.11): the publishers' states and the subscription
+// registry's per-entry state for `useSyncExternalStore`, what this device can share, and the one
+// question the calls ask of the share -- whether it is going, which the calls' words depend on.
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import type { ShareNotice, StreamPeer } from "../../bridge/screenShareBridge";
+import type { MediaTrack, ShareNotice, StreamPeer } from "../../bridge/screenShareBridge";
 
 import { screenShareCapabilities, type ScreenShareCapabilities } from "./capabilityProbe";
-import { liveBadgeMode, type LiveBadgeMode } from "./liveBadgeModel";
+import { viewerCause, SHARER_WEAK_MS, type StreamHealthCause } from "./streamHealth";
 import { screenPublisher } from "./publishers";
 import type { ShareController, ShareControllerState } from "./shareController";
-import { SHARER_WEAK_MS, viewerCause, type StreamHealthCause } from "./streamHealth";
-import { watchController, type WatchController, type WatchState } from "./watchController";
+import {
+  mediaKey, mediaRegistry, type MediaEntryState, type ViewerStats,
+} from "./watchController";
 
 // The controllers live in the page, so what a server render (the markup tests) sees is the same
 // state the client reads: each hook passes its snapshot as its server snapshot too.
@@ -33,34 +34,24 @@ export function useShareSelector<Selected extends string | number | boolean | nu
   return useSyncExternalStore(publisher.subscribe, snapshot, snapshot);
 }
 
-export function useWatchState(controller: WatchController = watchController): WatchState {
-  return useSyncExternalStore(
-    controller.subscribe,
-    controller.getState,
-    controller.getState,
-  );
+/** One subscription's state, by its media key. */
+export function useMediaEntry(key: string): MediaEntryState {
+  const snapshot = () => mediaRegistry.getState(key);
+  return useSyncExternalStore(mediaRegistry.subscribe, snapshot, snapshot);
 }
 
-export function useWatchSelector<Selected extends string | number | boolean | null>(
-  select: (state: WatchState) => Selected,
-): Selected {
-  const snapshot = () => select(watchController.getState());
-  return useSyncExternalStore(watchController.subscribe, snapshot, snapshot);
+/** One subscription's state by peer and track. */
+export function useMediaEntryState(peer: StreamPeer, track: MediaTrack): MediaEntryState {
+  return useMediaEntry(mediaKey(peer, track));
 }
 
-/** What the LIVE badge of `peer` does now (`liveBadgeModel.ts`). */
-export function useLiveBadgeMode(
-  peer: StreamPeer,
-  facts: { own: boolean; blocked: boolean },
-): LiveBadgeMode {
-  return useWatchSelector((state) => liveBadgeMode(state, peer, facts));
+/** The registry's version, for a view that reads several entries at once. */
+export function useMediaVersion(): number {
+  return useSyncExternalStore(mediaRegistry.subscribe, mediaRegistry.version,
+    mediaRegistry.version);
 }
 
-/**
- * What is wrong with this device's own stream, for its LIVE badge's dot: the last lowering of the
- * quality, for `SHARER_WEAK_MS` (the backend never says it recovered). What was there when the
- * badge mounted is not news.
- */
+/** What is wrong with this device's own stream, for its LIVE badge's dot. */
 export function useShareHealthCause(
   publisher: ShareController = screenPublisher,
 ): StreamHealthCause | null {
@@ -81,8 +72,14 @@ export function useShareHealthCause(
 }
 
 /** What is wrong with the stream this device watches, for the LIVE badge's dot. */
-export function useWatchHealthCause(): StreamHealthCause | null {
-  return useWatchSelector((state) => viewerCause(state.notice, state.catchingUp));
+export function useMediaHealthCause(key: string): StreamHealthCause | null {
+  const state = useMediaEntry(key);
+  return viewerCause(state.notice, state.catchingUp);
+}
+
+/** The 10 s numbers of one subscription, for a stage's Stats. */
+export function useMediaStats(key: string): ViewerStats | null {
+  return useMediaEntry(key).stats;
 }
 
 /** Whether this device's share is live or starting (a picker that is open is not one yet). */

@@ -19,7 +19,7 @@ import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { AccountAvatar } from "../../shared/ui/account/AccountAvatar";
+import { ACCOUNT_ROW_AVATAR_SIZE, AccountAvatar } from "../../shared/ui/account/AccountAvatar";
 import {
   accountLabel,
   removeAccount,
@@ -77,7 +77,7 @@ function AccountRow({ entry }: { entry: AccountSlotEntry }) {
           data-part="identity"
           className="hub-has-scope hub-scope-settings-accounts hub-has-part hub-part-identity"
         >
-          <AccountAvatar entry={entry} name={name} />
+          <AccountAvatar entry={entry} name={name} size={ACCOUNT_ROW_AVATAR_SIZE} />
           <div
             data-scope="settings-accounts"
             data-part="meta"

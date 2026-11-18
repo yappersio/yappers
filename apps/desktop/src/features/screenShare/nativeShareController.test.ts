@@ -32,6 +32,7 @@ function nativeCapabilities(native = true): ScreenShareCapabilities {
         maxWidth,
         maxHeight,
         targetBps: 2_500_000,
+        sharpTextBps: 1_500_000,
         directViewers: 3,
       };
       return {
@@ -47,8 +48,8 @@ function nativeCapabilities(native = true): ScreenShareCapabilities {
   return { canCapture: true, native, presets, decoders: ["h264_annexb", "vp8"], h264Level: 51, cameraPreset: null };
 }
 
-const Q1080: ShareQuality = { resolution: "p1080", frameRate: 30 };
-const Q720_15: ShareQuality = { resolution: "p720", frameRate: 15 };
+const Q1080: ShareQuality = { resolution: "p1080", frameRate: 30, bestFor: "motion" };
+const Q720_15: ShareQuality = { resolution: "p720", frameRate: 15, bestFor: "motion" };
 const GENERATION = "4242";
 
 function request(overrides: Partial<StartRequest> = {}): StartRequest {
@@ -129,8 +130,23 @@ describe("going live natively", () => {
     expect(state.encoding).toBeNull();
   });
 
-  it("asks for no sound where the host cannot capture it", async () => {
-    const rust = fakeRust();
+  it("changes Best for through the native update, without a restart", async () => {
+    const { rust, controller } = await live();
+    expect(controller.getState().bestFor).toBe("motion");
+    expect(await controller.setBestFor("text")).toEqual({ ok: true });
+    expect(rust.handle.update).toHaveBeenCalledExactlyOnceWith({
+      quality: { ...Q1080, bestFor: "text" },
+      sound: true,
+    });
+    expect(controller.getState()).toMatchObject({
+      phase: "live",
+      quality: { ...Q1080, bestFor: "text" },
+      bestFor: "text",
+    });
+    expect(rust.asked).toHaveLength(1);
+  });
+
+  it("asks for no sound where the host cannot capture it", async () => {    const rust = fakeRust();
     const controller = createNativeShareController(rust.dependencies);
     await controller.start(request({ soundAvailable: false, sound: true }));
     expect(rust.asked[0]?.sound).toBe(false);

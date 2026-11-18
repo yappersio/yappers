@@ -66,6 +66,7 @@ describe("Settings › Accounts", () => {
     expect(html).toContain(enCatalog.accounts.keepConnected.description);
     expect(html.match(/role="switch"/g)).toHaveLength(1);
     expect(html.match(/data-scope="info-tip" data-part="trigger"/g)).toHaveLength(1);
+    expect(html.match(/data-part="avatar"[^>]*data-size="xl"/g)).toHaveLength(2);
   });
 
   it("offers the light-mode switch only when another account exists", () => {

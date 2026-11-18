@@ -326,7 +326,10 @@ pub async fn export_dm_attachment(
         .await
 }
 
-pub use hub_app::swarm_hooks::{CatchUp, PathTotals, catch_up, cpu_paths, presence_members};
+pub use hub_app::swarm_hooks::{
+    CatchUp, JoinProbe, PathTotals, catch_up, cpu_paths, join_probe, presence_members,
+    reset_join_probe,
+};
 pub use hub_store::swarm_hooks::{
     CacheStats, DatabaseSpace, FILE_SAMPLE_INTERVAL_MS, FileSample, PAGE_BYTES, TableSize,
     WriteChurn, WriteCounters, WriteSite, write_churn,

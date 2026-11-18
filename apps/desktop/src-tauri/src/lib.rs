@@ -120,6 +120,7 @@ mod voice_audio;
 mod voice_idle;
 mod webview_environment;
 mod webview_profile;
+mod webxdc;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_bounds;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -343,6 +344,11 @@ pub fn run() {
             window.visible = true;
         }
     }
+    // A runtime-e2e client needs its main page reachable over CDP without the
+    // process-wide WebView2 variables that would also reach the raw app view's
+    // separate environment.
+    #[cfg(all(windows, feature = "runtime-e2e"))]
+    webxdc::configure_e2e_main_window(&mut context);
     // Before any window exists, including the installer-splash path's deferred main window.
     #[cfg(all(
         feature = "runtime-e2e",
@@ -551,6 +557,18 @@ pub fn run() {
             salvage_commands::list_old_data,
             salvage_commands::delete_old_data,
             commands::get_desktop_build_provenance,
+            webxdc::webxdc_platform_status,
+            webxdc::webxdc_open,
+            webxdc::webxdc_close,
+            webxdc::webxdc_set_visible,
+            webxdc::webxdc_status,
+            webxdc::webxdc_forget_instance,
+            #[cfg(all(windows, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_open_hostile,
+            #[cfg(all(windows, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_deliver_update,
+            #[cfg(all(windows, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_updates,
             commands::get_app_snapshot,
             state::mirror_spaces::scoped_mirror_spaces,
             state::mirror_spaces::scoped_set_mirror_space,

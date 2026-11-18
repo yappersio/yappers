@@ -24,7 +24,6 @@ export function QualityFields({
   offered,
   quality,
   bestFor,
-  showBestFor = true,
   disabled = false,
   onChange,
   onBestForChange,
@@ -32,8 +31,6 @@ export function QualityFields({
   offered: readonly PresetCapability[];
   quality: ShareQuality;
   bestFor: BestFor;
-  /** `false` where the host cannot take the choice yet (the native screen capture). */
-  showBestFor?: boolean;
   disabled?: boolean;
   onChange(quality: ShareQuality): void;
   onBestForChange(bestFor: BestFor): void;
@@ -88,31 +85,33 @@ export function QualityFields({
           }))}
           value={String(quality.frameRate)}
           onValueChange={(value) =>
-            onChange({ resolution: quality.resolution, frameRate: Number(value) as ShareFrameRate })
+            onChange({
+              resolution: quality.resolution,
+              frameRate: Number(value) as ShareFrameRate,
+              bestFor: quality.bestFor,
+            })
           }
         />
       </div>
-      {showBestFor && (
-        <div data-scope="quality-fields" data-part="field"
-          className="hub-has-scope hub-scope-quality-fields hub-has-part hub-part-field"
+      <div data-scope="quality-fields" data-part="field"
+        className="hub-has-scope hub-scope-quality-fields hub-has-part hub-part-field"
+      >
+        <span id={bestForId} data-scope="quality-fields" data-part="label"
+          className="hub-has-scope hub-scope-quality-fields hub-has-part hub-part-label"
         >
-          <span id={bestForId} data-scope="quality-fields" data-part="label"
-            className="hub-has-scope hub-scope-quality-fields hub-has-part hub-part-label"
-          >
-            {text.bestFor}
-          </span>
-          <HubSegmented
-            aria-labelledby={bestForId}
-            disabled={disabled}
-            options={[
-              { value: "motion", label: text.smoothMotion },
-              { value: "text", label: text.sharpText },
-            ]}
-            value={bestFor}
-            onValueChange={(value) => onBestForChange(value as BestFor)}
-          />
-        </div>
-      )}
+          {text.bestFor}
+        </span>
+        <HubSegmented
+          aria-labelledby={bestForId}
+          disabled={disabled}
+          options={[
+            { value: "motion", label: text.smoothMotion },
+            { value: "text", label: text.sharpText },
+          ]}
+          value={bestFor}
+          onValueChange={(value) => onBestForChange(value as BestFor)}
+        />
+      </div>
     </div>
   );
 }

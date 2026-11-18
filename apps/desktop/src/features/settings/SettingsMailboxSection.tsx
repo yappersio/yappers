@@ -14,7 +14,7 @@ import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubRadioGroup } from "../../shared/ui/primitive/HubRadioGroup";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
-import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
+import { SettingsGroup, SettingsLoading, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
 import { parseMailboxRouteText } from "./mailboxSettingsModel";
 import { mailboxSwitchCopy } from "./mailboxSwitchCopy";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
@@ -68,7 +68,7 @@ export function MailboxSettingsView({ settings, loading, loadError, onRetry, onC
       </HubButton>
     </>}
     info={<HubTermTip term="mailbox" />}>
-    {loading && <p role="status">{messages.common.loading}</p>}
+    {loading && <SettingsLoading label={messages.common.loading} />}
     {loadError !== null && <SettingsResult tone="error">{text.loadError}
       <HubButton type="button" variant="secondary" onClick={onRetry}>{messages.common.retry}</HubButton>
     </SettingsResult>}

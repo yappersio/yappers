@@ -9,7 +9,7 @@ use hub_core::{
     ids::{ChainRef, RoomOperationId},
     room_scoped_control::RoomScopedControlKind,
     room_scoped_governance::{
-        GovernanceRecord, RoomScopedChainRefIdBody, SubjectClock, SubjectKey, SubjectWrite,
+        GovernanceRecord, RoomScopedChainRefIdBody, SubjectKey, SubjectWrite,
         decode_governance_record, derive_room_scoped_chain_ref,
     },
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
@@ -88,19 +88,11 @@ impl GovernanceInput {
                 .map_err(|_| GovernanceRefusal::InvalidHeader)?;
         }
         if let Some(subject) = own_subject(kind, operation_id) {
-            let body = &operation.unsigned.id_body;
-            let chain = governance_chain_ref(body).ok_or(GovernanceRefusal::Undecodable)?;
-            let clock = SubjectClock {
-                entries: BoundedVec::new(vec![(chain, body.author_seq)])
-                    .map_err(|_| GovernanceRefusal::InvalidHeader)?,
-                truncated: false,
-            };
             let mut writes = header.writes.into_inner();
             writes.push(SubjectWrite {
                 subject,
                 supersedes: BoundedVec::new(Vec::new())
                     .map_err(|_| GovernanceRefusal::InvalidHeader)?,
-                clock,
             });
             header.writes =
                 BoundedVec::new(writes).map_err(|_| GovernanceRefusal::InvalidHeader)?;

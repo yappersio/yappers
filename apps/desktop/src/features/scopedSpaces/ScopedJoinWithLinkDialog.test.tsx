@@ -132,7 +132,7 @@ function preview(status: string, linkText: string | null = "yapjoin1:x", admissi
       status, spaceId: status === "unreachable" && linkText === null ? null : SPACE_ID,
       linkKind: "join", linkText, hintedName: null,
       details: status === "open"
-        ? { spaceName: "Book club", memberCount: 3, onlineCount: 1, inviterName: null, admission, expiresAtMs: null }
+        ? { spaceName: "Book club", memberCount: 3, onlineCount: 1, inviterName: null, admission, expiresAtMs: null, historyPolicy: "all" }
         : null,
     },
   } as JoinPreviewState;

@@ -12,7 +12,7 @@ import {
   type ScreenShareNotice,
 } from "./screenShareNotices";
 import type { ShareControllerState, ShareEndedReason } from "./shareController";
-import type { WatchEndedReason, WatchState } from "./watchController";
+import type { MediaEndedReason, MediaEntryState } from "./watchController";
 
 const text = enCatalog.screenShare;
 
@@ -32,21 +32,34 @@ const SHARE_IDLE: ShareControllerState = {
   facing: null,
 };
 
-const WATCH_IDLE: WatchState = {
-  phase: "idle",
+const AIKO = { accountId: "account-aiko", deviceId: "device-aiko" };
+
+const WATCH_IDLE: MediaEntryState = {
+  key: "account-aiko:device-aiko:screen",
+  peer: AIKO,
   track: "screen",
-  sharer: null,
-  session: 0,
+  phase: "watching",
+  session: 1,
+  canvasVersion: 0,
   info: null,
-  playing: false,
+  playing: true,
   size: null,
   notice: null,
   catchingUp: false,
   video: true,
+  serving: null,
   ended: null,
+  stats: null,
 };
 
-const AIKO = { accountId: "account-aiko", deviceId: "device-aiko" };
+function ended(reason: MediaEndedReason, seq = 1): MediaEntryState {
+  return {
+    ...WATCH_IDLE,
+    phase: "idle",
+    playing: false,
+    ended: { peer: AIKO, track: "screen", reason, seq },
+  };
+}
 
 function desk(options: { locked?: boolean; stage?: boolean } = {}) {
   const shown: ScreenShareNotice[] = [];
@@ -58,7 +71,7 @@ function desk(options: { locked?: boolean; stage?: boolean } = {}) {
     stageShown: () => state.stage,
   });
   // The desk opens on the state as it is.
-  notices.observe(SHARE_IDLE, WATCH_IDLE);
+  notices.observe(SHARE_IDLE, []);
   return { notices, shown, state };
 }
 
@@ -88,7 +101,7 @@ describe("what a share that ended tells", () => {
 });
 
 describe("what a watch that ended tells", () => {
-  const reasons: WatchEndedReason[] = [
+  const reasons: MediaEndedReason[] = [
     "stream_ended",
     "full",
     "not_live",
@@ -154,19 +167,16 @@ describe("the refusals", () => {
   });
 
   it("explains a refused watch and stays silent for one the person took back", () => {
-    expect(watchFailureText(text, { reason: "cancelled" })).toBeNull();
-    expect(watchFailureText(text, { reason: "backend", code: "screen_share_blocked" })).toContain(
-      "blocked",
-    );
-    expect(
-      watchFailureText(text, { reason: "backend", code: "screen_share_sharer_unreachable" }),
-    ).toContain("Couldn't reach");
-    expect(
-      watchFailureText(text, { reason: "backend", code: "screen_share_own_stream" }),
-    ).toContain("your own");
-    expect(watchFailureText(text, { reason: "backend", code: "nothing_known" })).toContain(
-      "Detail code: nothing_known",
-    );
+    expect(watchFailureText(text, { ok: false, reason: "cancelled" })).toBeNull();
+    expect(watchFailureText(text, { ok: true })).toBeNull();
+    expect(watchFailureText(text, { ok: false, reason: "backend", code: "screen_share_blocked" }))
+      .toContain("blocked");
+    expect(watchFailureText(text, { ok: false, reason: "backend",
+      code: "screen_share_sharer_unreachable" })).toContain("Couldn't reach");
+    expect(watchFailureText(text, { ok: false, reason: "backend", code: "screen_share_own_stream" }))
+      .toContain("your own");
+    expect(watchFailureText(text, { ok: false, reason: "backend", code: "nothing_known" }))
+      .toContain("Detail code: nothing_known");
   });
 });
 
@@ -175,7 +185,7 @@ describe("the notice desk", () => {
     const { notices, shown } = desk();
     notices.observe(
       { ...SHARE_IDLE, notice: { kind: "sound_blocked" as const, seq: 1 } },
-      WATCH_IDLE,
+      [],
     );
     expect(shown).toEqual([
       {
@@ -190,9 +200,8 @@ describe("the notice desk", () => {
 
   it("raises no toast for a lowered quality, however often it comes", () => {
     const { notices, shown } = desk();
-    notices.observe(SHARE_IDLE, WATCH_IDLE);
     for (const [seq, kind] of [[1, "slow_upload"], [2, "slow_upload"], [3, "relay_budget"]] as const) {
-      notices.observe({ ...SHARE_IDLE, notice: { kind, seq } }, WATCH_IDLE);
+      notices.observe({ ...SHARE_IDLE, notice: { kind, seq } }, []);
     }
     expect(shown).toEqual([]);
   });
@@ -211,52 +220,45 @@ describe("the notice desk", () => {
         notice: { kind: "slow_upload", seq: 4 },
         ended: { reason: "source_closed" },
       },
-      { ...WATCH_IDLE, ended: { sharer: AIKO, reason: "full", seq: 2 } },
+      [ended("full", 2)],
     );
     expect(shown).toEqual([]);
   });
 
   it("tells why a share ended once, and nothing for a stop by the person", () => {
     const { notices, shown } = desk();
-    const ended = { reason: "source_closed" as const };
-    notices.observe({ ...SHARE_IDLE, ended }, WATCH_IDLE);
-    notices.observe({ ...SHARE_IDLE, ended }, WATCH_IDLE);
-    notices.observe(SHARE_IDLE, WATCH_IDLE);
-    notices.observe({ ...SHARE_IDLE, ended: { reason: "call_left" } }, WATCH_IDLE);
+    const closing = { reason: "source_closed" as const };
+    notices.observe({ ...SHARE_IDLE, ended: closing }, []);
+    notices.observe({ ...SHARE_IDLE, ended: closing }, []);
+    notices.observe(SHARE_IDLE, []);
+    notices.observe({ ...SHARE_IDLE, ended: { reason: "call_left" } }, []);
     expect(shown.map((notice) => notice.key)).toEqual(["share-ended:source_closed"]);
   });
 
   it("leaves a watch's ending to the stage while a stage shows, and tells it when none does", () => {
     const { notices, shown, state } = desk({ stage: true });
-    const ended = { sharer: AIKO, reason: "stream_ended" as const, seq: 1 };
-    notices.observe(SHARE_IDLE, { ...WATCH_IDLE, ended });
+    notices.observe(SHARE_IDLE, [ended("stream_ended", 1)]);
     expect(shown).toEqual([]);
     state.stage = false;
-    notices.observe(SHARE_IDLE, { ...WATCH_IDLE, ended: { ...ended, reason: "full", seq: 2 } });
+    notices.observe(SHARE_IDLE, [ended("full", 2)]);
     expect(shown.map((notice) => notice.key)).toEqual(["watch-ended:full"]);
-    notices.observe(SHARE_IDLE, { ...WATCH_IDLE, ended: { ...ended, reason: "full", seq: 2 } });
+    notices.observe(SHARE_IDLE, [ended("full", 2)]);
     expect(shown).toHaveLength(1);
   });
 
   it("tells the app lock's ending even where a stage shows", () => {
     const { notices, shown } = desk({ stage: true });
-    notices.observe(SHARE_IDLE, {
-      ...WATCH_IDLE,
-      ended: { sharer: AIKO, reason: "app_locked", seq: 1 },
-    });
+    notices.observe(SHARE_IDLE, [ended("app_locked", 1)]);
     expect(shown.map((notice) => notice.key)).toEqual(["watch-ended:app_locked"]);
   });
 
   it("holds every notice while the app is locked and tells them, oldest first, after the unlock", () => {
     const { notices, shown, state } = desk({ locked: true });
-    notices.observe({ ...SHARE_IDLE, ended: { reason: "app_locked" } }, WATCH_IDLE);
-    notices.observe(SHARE_IDLE, {
-      ...WATCH_IDLE,
-      ended: { sharer: AIKO, reason: "app_locked", seq: 1 },
-    });
+    notices.observe({ ...SHARE_IDLE, ended: { reason: "app_locked" } }, []);
+    notices.observe(SHARE_IDLE, [ended("app_locked", 1)]);
     notices.observe(
       { ...SHARE_IDLE, notice: { kind: "sound_blocked", seq: 1 } },
-      { ...WATCH_IDLE, ended: { sharer: AIKO, reason: "app_locked", seq: 1 } },
+      [ended("app_locked", 1)],
     );
     expect(shown).toEqual([]);
     state.locked = false;
@@ -273,7 +275,7 @@ describe("the notice desk", () => {
   it("keeps one held notice per key, the newest", () => {
     const { notices, shown, state } = desk({ locked: true });
     for (const seq of [1, 2, 3]) {
-      notices.observe({ ...SHARE_IDLE, notice: { kind: "sound_blocked", seq } }, WATCH_IDLE);
+      notices.observe({ ...SHARE_IDLE, notice: { kind: "sound_blocked", seq } }, []);
     }
     state.locked = false;
     notices.lockChanged();
@@ -288,8 +290,8 @@ describe("the notice desk", () => {
       locked: () => true,
       stageShown: () => false,
     });
-    notices.observe(SHARE_IDLE, WATCH_IDLE);
-    notices.observe({ ...SHARE_IDLE, ended: { reason: "encoder_failed" } }, WATCH_IDLE);
+    notices.observe(SHARE_IDLE, []);
+    notices.observe({ ...SHARE_IDLE, ended: { reason: "encoder_failed" } }, []);
     notices.lockChanged();
     expect(show).not.toHaveBeenCalled();
   });

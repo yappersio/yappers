@@ -12,7 +12,7 @@
 //!   for less ([`hub_app::SharerEvent::Targets`]), which skips captured frames
 //!   ([`FramePacer`]).
 
-use hub_app::{ShareQuality, ShareResolution};
+use hub_app::{ShareBestFor, ShareQuality, ShareResolution};
 
 /// The H.264 levels a share uses (Table A-1 of the standard), smallest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -179,7 +179,7 @@ impl FramePacer {
 
 #[cfg(test)]
 mod tests {
-    use hub_app::ShareFrameRate;
+    use hub_app::{ShareBestFor, ShareFrameRate};
 
     use super::*;
 
@@ -187,6 +187,7 @@ mod tests {
         ShareQuality {
             resolution,
             frame_rate,
+            best_for: ShareBestFor::Motion,
         }
     }
 

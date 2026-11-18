@@ -31,14 +31,14 @@ import { useI18n } from "../i18n/I18nProvider";
 import type { MessageCatalog } from "../i18n/types";
 import { presentCommandError } from "../i18n/commandErrors";
 import { useSingleFlight } from "../shared/hooks/singleFlight";
-import { useDecor } from "../shared/theme/decorSlots";
 import { AlertIcon } from "../shared/ui/icons/HubIcons";
 import type { ConfirmActionResult } from "../shared/ui/overlay/confirmQueue";
 import { toast } from "../shared/ui/overlay/toast";
 import { useConfirm } from "../shared/ui/overlay/useConfirm";
 import { HubButton, type HubButtonState } from "../shared/ui/primitive/HubButton";
-import { HubSpinner } from "../shared/ui/primitive/HubSpinner";
+import { HubLoading } from "../shared/ui/primitive/HubLoading";
 import { HubStatus } from "../shared/ui/primitive/HubStatus";
+import { HubVisuallyHidden } from "../shared/ui/primitive/HubVisuallyHidden";
 import { useCanonicalStore, type LoadState } from "../state/canonical/canonicalStore";
 import {
   clearRecoveryOfferPending,
@@ -82,7 +82,6 @@ export function AppContent({
 
 function LoadingState() {
   const { messages } = useI18n();
-  const Wordmark = useDecor("Wordmark");
   const [shown, setShown] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
   useEffect(() => observeStartupPhase(setOptimizing), []);
@@ -90,34 +89,15 @@ function LoadingState() {
     const timer = window.setTimeout(() => setShown(true), LOADING_SHOW_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, []);
+  if (!shown) {
+    return <HubVisuallyHidden as="span" role="status" aria-busy="true">{messages.common.loading}</HubVisuallyHidden>;
+  }
   return (
-    <div
-      data-scope="startup"
-      data-part="loading"
-      data-shown={shown ? "" : undefined}
-      role="status"
-      aria-busy="true"
-      style={{ minWidth: 0, maxWidth: "calc(100vw - var(--hub-space-20))", whiteSpace: "normal" }}
-      className="hub-has-scope hub-scope-startup hub-has-part hub-part-loading"
-    >
-      {shown ? (
-        <>
-          <Wordmark size="lg" />
-          <span
-            data-scope="startup"
-            data-part="loading-line"
-            data-type="body"
-            style={{ maxWidth: "100%" }}
-            className="hub-has-scope hub-scope-startup hub-has-part hub-part-loading-line"
-          >
-            <HubSpinner size={20} />
-            <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>
-              {optimizing ? messages.app.optimizingStorage : messages.app.appOpening}
-            </span>
-          </span>
-        </>
-      ) : null}
-    </div>
+    <HubLoading
+      size="screen"
+      label={messages.common.loading}
+      step={optimizing ? messages.app.optimizingStorage : messages.app.appOpening}
+    />
   );
 }
 
