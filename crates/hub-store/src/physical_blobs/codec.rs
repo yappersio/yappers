@@ -8,15 +8,15 @@ use super::model::{
     PhysicalBlobServeClass, PhysicalBlobStoreError, PhysicalBlobTag,
 };
 
-const VERSION: u16 = 2;
+const VERSION: u16 = 1;
 // Store schema 60 dropped the legacy room-branding and Space-attachment
 // owners, lease scopes and claim tags, so every owner, lease and claim tag
 // now names exactly one content id: kind 1 is plain content, kind 2 a scoped
 // attachment (ADR 0055 plan slices S23b2 and S23c1), kind 3 a downloaded copy
 // of another account's scoped attachment (test round 1, T38).
-const OWNER_VERSION: u16 = 4;
-const LEASE_VERSION: u16 = 4;
-const CLAIM_VERSION: u16 = 5;
+const OWNER_VERSION: u16 = 1;
+const LEASE_VERSION: u16 = 1;
+const CLAIM_VERSION: u16 = 1;
 const CHECKSUM_BYTES: usize = 32;
 const MAX_RECORD_BYTES: usize = 256;
 const MAX_OWNER_BYTES: usize = 512;

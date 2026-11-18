@@ -35,9 +35,16 @@ pub enum ChatLockError {
 }
 
 impl HubApp {
-    /// The account's chat-lock settings, defaulted when absent or unreadable.
-    pub fn chat_lock_settings(&self, account_id: AccountId) -> ChatLockSettings {
-        self.store().chat_locks().settings(account_id)
+    /// The account's chat-lock settings, defaulted when absent or damaged. A row from a newer
+    /// app is an error: a future layout must never be read as "no code, not hidden".
+    pub fn chat_lock_settings(
+        &self,
+        account_id: AccountId,
+    ) -> Result<ChatLockSettings, ChatLockError> {
+        self.store()
+            .chat_locks()
+            .try_settings(account_id)
+            .map_err(ChatLockError::Store)
     }
 
     /// Locks `target` for `account_id` at `locked_at_ms`.

@@ -47,9 +47,9 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use crate::{Store, StoreError, schema};
 
 const KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN;
-/// 2 since P-PRESENCE-SCALE: the signed state ends in its extension region.
-/// Schema 85 drops the rows of version 1.
-const VALUE_VERSION: u16 = 2;
+/// The baseline layout: the signed state ends in its extension region. A future change keeps a
+/// reader for every shipped version or migrates the rows in the schema ladder.
+const VALUE_VERSION: u16 = 1;
 /// Version and last-seen time; the canonical signed state fills the rest of
 /// the value.
 const VALUE_FIXED_BYTES: usize = size_of::<u16>() + size_of::<u64>();

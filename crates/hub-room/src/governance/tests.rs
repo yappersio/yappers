@@ -10915,8 +10915,6 @@ fn the_heads_found_through_namers_are_the_pairwise_heads() {
     assert_subject_heads_agree(&fork);
 }
 
-mod growth_tests;
-
 #[path = "stub_order_tests.rs"]
 mod stub_order_tests;
 
@@ -12261,6 +12259,15 @@ mod ownership_handover_tests;
 mod ownership_loop_tests;
 #[path = "self_leave_tests.rs"]
 mod self_leave_tests;
+
+/// Growth fixtures for the rules lane (the 24-governance-growth-audit,
+/// G0/R1/R2): ignored measurements of one write at H, 2H and 4H.
+#[path = "growth_tests.rs"]
+mod growth_tests;
+
+/// Regressions of the r2 backbone review of the rules memo and state tracker.
+#[path = "rules_fix_tests.rs"]
+mod rules_fix_tests;
 
 /// R5-D-02: the word filter's records are ranked again only when one of them
 /// came, went or changed: a record of anything else leaves their ranking

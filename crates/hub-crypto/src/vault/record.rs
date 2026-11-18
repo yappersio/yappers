@@ -124,6 +124,9 @@ impl VaultRecord {
         let body = &encoded[MAGIC.len()..];
         let (wire, trailing) = postcard::take_from_bytes::<VaultRecordWire>(body)
             .map_err(|_| VaultError::InvalidRecord)?;
+        if wire.version > Self::VERSION {
+            return Err(VaultError::NeedsNewerApp("a vault record"));
+        }
         if !trailing.is_empty() {
             return Err(VaultError::InvalidRecord);
         }

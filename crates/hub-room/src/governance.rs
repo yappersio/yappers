@@ -279,6 +279,23 @@ pub(crate) use checkpoint::{
     without_stub_delta_cross_check,
 };
 
+/// Test-only: whether an acceptance binds to an invite through the decoded
+/// records alone.
+#[cfg(test)]
+impl GovernanceEvaluator {
+    pub(crate) fn acceptance_context_for_test(
+        &self,
+        acceptance: RoomOperationId,
+        invite: RoomOperationId,
+    ) -> bool {
+        let (Some(acceptance), Some(invite)) = (self.graph.get(acceptance), self.graph.get(invite))
+        else {
+            return false;
+        };
+        rules::Ctx::new(&self.graph, &self.cuts, self.now_ms).acceptance_context(acceptance, invite)
+    }
+}
+
 /// Test-only: runs `run` with every loss keeping its whole frontier (see
 /// `graph::Graph::reduce_frontier`).
 #[cfg(test)]
@@ -863,6 +880,68 @@ impl GovernanceEvaluator {
             .copied()
             .filter(|node| self.graph.nodes[*node].is_present())
             .collect()
+    }
+
+    /// Test-only: turns a present record into its stub, as pruning would,
+    /// without settling the records that name it.
+    #[cfg(test)]
+    pub(crate) fn replace_with_stub_for_test(&mut self, operation_id: RoomOperationId) -> bool {
+        let Some(node) = self.graph.get(operation_id) else {
+            return false;
+        };
+        let stub = self.graph.stub_of(node);
+        self.graph.remove(&[node]);
+        self.graph
+            .seed_stubs(BTreeMap::from([(operation_id, stub)]));
+        true
+    }
+
+    /// Test-only: how many derived values the rules memo holds.
+    #[cfg(test)]
+    pub(crate) fn rule_memo_entries(&self) -> usize {
+        self.cuts.memo.entries(&self.graph)
+    }
+
+    /// Test-only: one role's effective versions as the incremental maxima and
+    /// the pairwise oracle, for the order test.
+    #[cfg(test)]
+    pub(crate) fn role_maxima_for_test(
+        &self,
+        role: RoomOperationId,
+    ) -> (Vec<RoomOperationId>, Vec<RoomOperationId>) {
+        let subject = subject::SubjectId::Role(role);
+        let versions: Vec<graph::NodeId> = self
+            .graph
+            .bucket(graph::Watch::Subject(subject))
+            .iter()
+            .copied()
+            .filter(|node| self.graph.nodes[*node].verdict.is_effective())
+            .collect();
+        let ids = |nodes: Vec<graph::NodeId>| {
+            nodes
+                .into_iter()
+                .map(|node| self.graph.nodes[node].id())
+                .collect()
+        };
+        (
+            ids(rules::maxima_for_test(&self.graph, subject, &versions)),
+            ids(rules::maxima_pairwise(&self.graph, subject, &versions)),
+        )
+    }
+
+    /// Test-only: whether a role's effective versions form a single
+    /// supersedes chain under the fast path's checks.
+    #[cfg(test)]
+    pub(crate) fn role_is_chain_for_test(&self, role: RoomOperationId) -> bool {
+        let subject = subject::SubjectId::Role(role);
+        let versions: Vec<graph::NodeId> = self
+            .graph
+            .bucket(graph::Watch::Subject(subject))
+            .iter()
+            .copied()
+            .filter(|node| self.graph.nodes[*node].verdict.is_effective())
+            .collect();
+        rules::chain_positions_for_test(&self.graph, subject, &versions).is_some()
     }
 
     /// Whether the bounded past walk answers as the full walk for `node` and

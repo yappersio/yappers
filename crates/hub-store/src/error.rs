@@ -41,13 +41,10 @@ pub enum StoreError {
     #[error("Hub database schema metadata is missing")]
     MissingSchema,
     /// Local data a newer app wrote in a format this build cannot read: the database stamped a
-    /// higher reader level. Updating the app reads it; the data is good and is never moved aside.
+    /// higher reader level, or a file's own version field is past this build's. Updating the app
+    /// reads it; the data is good and is never moved aside.
     #[error("{0} was written by a newer app; update the app to open it")]
     NeedsNewerApp(&'static str),
-    /// A stored file's format-version field names a level past this build's: a newer app or a
-    /// damaged field. Start fresh is offered behind a second confirmation (D9a).
-    #[error("{0} has a format version this build does not read")]
-    VersionUnreadable(&'static str),
     #[error("Hub durable index is corrupt: {0}")]
     Corrupt(&'static str),
     /// A retained account body has future semantics; callers keep it read-only.
@@ -124,9 +121,6 @@ pub enum StoreFailureKind {
     Schema,
     /// Good data a newer app wrote: only updating the app reads it.
     NeedsNewerApp,
-    /// A file's own version field is past this build's: newer data or damage; Start fresh behind
-    /// a second confirmation.
-    VersionUnreadable,
     /// Anything else.
     Other,
 }
@@ -156,8 +150,9 @@ impl StoreError {
                 _ => StoreFailureKind::Other,
             },
             Self::UnsupportedSchema { .. } | Self::MissingSchema => StoreFailureKind::Schema,
-            Self::NeedsNewerApp(_) => StoreFailureKind::NeedsNewerApp,
-            Self::VersionUnreadable(_) => StoreFailureKind::VersionUnreadable,
+            Self::NeedsNewerApp(_) | Self::VaultCodec(hub_crypto::VaultError::NeedsNewerApp(_)) => {
+                StoreFailureKind::NeedsNewerApp
+            }
             Self::Corrupt(_)
             | Self::VaultCodec(_)
             | Self::VaultCorrupt { .. }

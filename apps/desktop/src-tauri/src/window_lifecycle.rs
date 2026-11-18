@@ -602,10 +602,21 @@ mod tests {
         );
         assert_eq!(worker.matches("startup.open().await").count(), 1);
         assert!(worker.contains("crash_capture::spawn_logged(async move"));
+        assert!(worker.contains("host.finish_startup_open(&startup, &slot, state, &app).await"));
         assert!(
             worker.find("startup.open().await").unwrap()
-                < worker.find("startup.start_services_once(&app)").unwrap()
+                < worker.find("host.finish_startup_open(").unwrap()
         );
+        let host = include_str!("account_host.rs").replace("\r\n", "\n");
+        let finish_open = host
+            .split_once("pub(crate) async fn finish_startup_open(")
+            .unwrap()
+            .1
+            .split_once("\n    }\n")
+            .unwrap()
+            .0;
+        assert!(finish_open.contains("startup.start_app_services_once(app)"));
+        assert!(finish_open.contains("runtime.start_services_once(app)"));
         assert!(worker.contains(".backup_exclusion_failed()"));
         assert!(worker.contains("StartupStoreNotice::ios_backup_exclusion_failed"));
         assert!(worker.contains("startup.initial_open_done.send_replace(true)"));

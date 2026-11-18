@@ -94,6 +94,9 @@ const STAGED_SETTINGS_FILE: &str = "deadhand.bin.tmp";
 const ACTIVITY_FILE: &str = "deadhand.activity";
 const STAGED_ACTIVITY_FILE: &str = "deadhand.activity.tmp";
 const ACTIVITY_MAGIC: &[u8; 8] = b"HUBDHA1\0";
+/// The activity record's layout, after its magic. A newer version is good data this build does
+/// not read: it never treats it as "no activity" and never disarms the timer.
+const ACTIVITY_VERSION: u16 = 1;
 const ACTIVITY_WRITE_ATTEMPTS: u8 = 5;
 const ACTIVITY_RETRY_DELAY: Duration = Duration::from_millis(50);
 const WIPE_MARKER_FILE: &str = "deadhand.wipe";
@@ -116,6 +119,8 @@ const ARMED_FILE: &str = "deadhand.armed";
 /// How long after the inactivity wipe is armed a check may wipe.
 pub const WIPE_GRACE_MS: u64 = DAY_MS;
 const SETTINGS_MAGIC: &[u8; 8] = b"HUBDHD1\0";
+/// The settings layout, after its magic. A newer version is never read as "all triggers off".
+const SETTINGS_VERSION: u16 = 1;
 const WIPE_MARKER: &[u8; 8] = b"HUBWIPE1";
 const MAX_SETTINGS_BYTES: usize = 512;
 const FLAG_PANIC: u8 = 1;
@@ -219,6 +224,10 @@ pub enum DeadhandError {
     PanicOff,
     #[error("the deadhand settings file is corrupt")]
     Corrupt,
+    /// A newer app wrote the deadhand settings or activity record. The data is good; update the
+    /// app. This build never reads it as "triggers off" and never rewrites it.
+    #[error("{0} was written by a newer app; update the app to open it")]
+    NeedsNewerApp(&'static str),
     #[error("deadhand {operation} failed for {path}: {source}")]
     Io {
         operation: &'static str,
@@ -708,7 +717,18 @@ pub async fn deadhand_start(
         finish_wipe(data_dir, keep, webview_profile).await?;
         return Ok(DeadhandStart::FinishedWipe);
     }
-    if !load_settings(data_dir).is_ok_and(|stored| inactivity_wipe_due(data_dir, &stored, now_ms)) {
+    let stored = match load_settings(data_dir) {
+        Ok(stored) => stored,
+        Err(DeadhandError::NeedsNewerApp(_)) => {
+            return Err(DeadhandError::NeedsNewerApp(
+                "the deadhand settings or activity record",
+            ));
+        }
+        // Damaged metadata is not a newer app: the timer cannot prove a wipe is due, and the
+        // settings screen offers the password-checked reset. It must never be read as newly off.
+        Err(_) => return Ok(DeadhandStart::Continue),
+    };
+    if !inactivity_wipe_due(data_dir, &stored, now_ms) {
         return Ok(DeadhandStart::Continue);
     }
     write_wipe_marker(data_dir)?;
@@ -905,6 +925,7 @@ impl StoredDeadhand {
         }
         let mut encoded = Vec::with_capacity(MAX_SETTINGS_BYTES);
         encoded.extend_from_slice(SETTINGS_MAGIC);
+        encoded.extend_from_slice(&SETTINGS_VERSION.to_be_bytes());
         encoded.push(flags);
         encoded.extend_from_slice(&self.inactivity_days.unwrap_or(0).to_be_bytes());
         encoded.extend_from_slice(&self.last_unlocked_ms.to_be_bytes());
@@ -921,6 +942,13 @@ impl StoredDeadhand {
         }
         let mut cursor = Cursor(encoded);
         if cursor.take(SETTINGS_MAGIC.len())? != SETTINGS_MAGIC {
+            return Err(DeadhandError::Corrupt);
+        }
+        let version = u16::from_be_bytes(cursor.array()?);
+        if version > SETTINGS_VERSION {
+            return Err(DeadhandError::NeedsNewerApp("the deadhand settings file"));
+        }
+        if version != SETTINGS_VERSION {
             return Err(DeadhandError::Corrupt);
         }
         let flags = cursor.byte()?;
@@ -1084,6 +1112,8 @@ fn settings_for_edit(data_dir: &Path) -> Result<StoredDeadhand, DeadhandError> {
             tracing::warn!("deadhand settings are corrupt; showing all triggers off");
             Ok(StoredDeadhand::default())
         }
+        // A newer app's settings are not damage and must never show every trigger off.
+        Err(error @ DeadhandError::NeedsNewerApp(_)) => Err(error),
         result => result,
     }
 }
@@ -1105,14 +1135,23 @@ fn load_activity(data_dir: &Path) -> Result<Option<u64>, DeadhandError> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(io_error("read activity", &path, error)),
     };
-    let mut bytes = Vec::with_capacity(17);
-    file.take(17)
+    let mut bytes = Vec::with_capacity(19);
+    file.take(19)
         .read_to_end(&mut bytes)
         .map_err(|error| io_error("read activity", &path, error))?;
-    if bytes.len() != 16 || &bytes[..8] != ACTIVITY_MAGIC {
+    if bytes.len() != 18 || &bytes[..8] != ACTIVITY_MAGIC {
         return Err(DeadhandError::Corrupt);
     }
-    Ok(Some(u64::from_be_bytes(bytes[8..].try_into().unwrap())))
+    let version = u16::from_be_bytes(bytes[8..10].try_into().expect("activity version"));
+    if version > ACTIVITY_VERSION {
+        return Err(DeadhandError::NeedsNewerApp("the deadhand activity record"));
+    }
+    if version != ACTIVITY_VERSION {
+        return Err(DeadhandError::Corrupt);
+    }
+    Ok(Some(u64::from_be_bytes(
+        bytes[10..].try_into().expect("activity timestamp"),
+    )))
 }
 
 fn store_activity(data_dir: &Path, activity: u64) -> Result<(), DeadhandError> {
@@ -1120,9 +1159,10 @@ fn store_activity(data_dir: &Path, activity: u64) -> Result<(), DeadhandError> {
 }
 
 fn store_activity_once(data_dir: &Path, activity: u64) -> Result<(), DeadhandError> {
-    let mut bytes = [0; 16];
+    let mut bytes = [0; 18];
     bytes[..8].copy_from_slice(ACTIVITY_MAGIC);
-    bytes[8..].copy_from_slice(&activity.to_be_bytes());
+    bytes[8..10].copy_from_slice(&ACTIVITY_VERSION.to_be_bytes());
+    bytes[10..].copy_from_slice(&activity.to_be_bytes());
     let staged = data_dir.join(STAGED_ACTIVITY_FILE);
     let path = data_dir.join(ACTIVITY_FILE);
     remove_non_file(&staged)

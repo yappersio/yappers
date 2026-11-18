@@ -49,12 +49,12 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use crate::{Store, StoreError, schema};
 
 const KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN;
-/// 2 since P-PRESENCE-SCALE: the card names its photo in its extension
-/// region. Schema 85 dropped the rows of version 1.
-const VALUE_VERSION: u16 = 2;
+/// The baseline layout: the card names its photo in its extension region. A future change
+/// keeps a reader for every shipped version or migrates the rows in the schema ladder.
+const VALUE_VERSION: u16 = 1;
 /// The version; the canonical signed card fills the rest of the value.
 const VALUE_FIXED_BYTES: usize = size_of::<u16>();
-const NAME_VALUE_VERSION: u16 = 3;
+const NAME_VALUE_VERSION: u16 = 1;
 /// A names row's version, manifest generation, profile revision and photo
 /// flag; the photo's hash and length follow when the photo flag is set, then
 /// the invite flag, its seal time and code when set, then the display name's
@@ -838,12 +838,12 @@ mod tests {
     }
 
     #[test]
-    fn a_names_row_of_the_old_version_does_not_decode() {
+    fn a_names_row_of_another_version_does_not_decode() {
         let source = card(1, 3, 2, "Ada");
         let name = RoomScopedMemberName::of(&source.unsigned);
         let key = encode_key(source.unsigned.room_id, name.account_id);
         let mut value = encode_name(&name);
-        value[..2].copy_from_slice(&1_u16.to_be_bytes());
+        value[..2].copy_from_slice(&2_u16.to_be_bytes());
         assert!(matches!(
             decode_name(&key, &value),
             Err(RoomScopedMemberProfileError::Corrupt)

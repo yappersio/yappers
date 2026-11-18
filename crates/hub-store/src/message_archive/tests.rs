@@ -451,7 +451,7 @@ fn message_archive_keeps_a_reply_target_beside_plain_records() {
         })
     };
     // One record version; the flags byte says a reply follows.
-    assert_eq!(versions, [[0, 2, 0], [0, 2, 1]]);
+    assert_eq!(versions, [[0, 1, 0], [0, 1, 1]]);
 
     drop(store);
     let store = Store::open(Some(directory.path())).unwrap();
@@ -655,7 +655,7 @@ fn message_archive_seals_an_attachments_body_beside_its_reply_target() {
         })
     };
     // One record version; the flags byte says an attachments body, then also a reply.
-    assert_eq!(versions, [[0, 2, 2], [0, 2, 3]]);
+    assert_eq!(versions, [[0, 1, 2], [0, 1, 3]]);
 
     drop(store);
     let store = Store::open(Some(directory.path())).unwrap();
@@ -773,7 +773,7 @@ fn message_archive_record_refuses_unknown_flags_and_other_versions() {
             .value()
             .to_vec()
     };
-    assert_eq!(frame_and_flags(&row), [0, 2, 0]);
+    assert_eq!(frame_and_flags(&row), [0, 1, 0]);
     assert!(super::codec::decode_record(account, 1, &row).is_ok());
     let mut flagged = row.clone();
     flagged[6] = 4;

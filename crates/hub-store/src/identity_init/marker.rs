@@ -24,7 +24,7 @@ const MARKER_TEMP_FILE: &str = "identity.current.tmp";
 const MARKER_MAGIC: &[u8; 8] = b"HUBIDENT";
 const MAX_MARKER_BYTES: usize = 512;
 /// The marker's format version, written first in its body.
-const MARKER_VERSION: u16 = 2;
+const MARKER_VERSION: u16 = 1;
 /// The store health entry a restored identity's failed history audit is noted under.
 const RESTORED_HISTORY_TABLE: &str = "local_identity";
 
@@ -475,7 +475,7 @@ fn decode(encoded: &[u8]) -> StoreResult<LocalIdentity> {
     let (version, _) = postcard::take_from_bytes::<u16>(body)
         .map_err(|_| StoreError::IdentityInitCorrupt("local identity decoding failed"))?;
     if version > MARKER_VERSION {
-        return Err(StoreError::VersionUnreadable("the local identity marker"));
+        return Err(StoreError::NeedsNewerApp("the local identity marker"));
     }
     let (wire, trailing) = postcard::take_from_bytes::<MarkerWire>(body)
         .map_err(|_| StoreError::IdentityInitCorrupt("local identity decoding failed"))?;

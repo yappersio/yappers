@@ -92,7 +92,7 @@ impl PushRecord {
             PushState::Unsupported(reason) => (4, reason as u8),
         };
         postcard::to_allocvec(&(
-            2_u8,
+            1_u8,
             self.push_choice,
             &self.platform_tokens,
             self.last_registered.map(|r| {
@@ -120,7 +120,12 @@ impl PushRecord {
             unregister_pending,
             decision_version,
         ): Saved = postcard::from_bytes(bytes).map_err(io::Error::other)?;
-        if version != 2 {
+        if version > 1 {
+            return Err(io::Error::other(
+                "push settings were written by a newer app; update the app",
+            ));
+        }
+        if version != 1 {
             return Err(io::Error::other("unknown push settings version"));
         }
         if let Some(tokens) = &platform_tokens {

@@ -196,6 +196,9 @@ fn decode_marker(bytes: &[u8]) -> StoreResult<BackupMarker> {
         return Err(StoreError::AccountBackupCorrupt("invalid marker header"));
     }
     let version = u16::from_be_bytes([bytes[8], bytes[9]]);
+    if version > MARKER_VERSION {
+        return Err(StoreError::NeedsNewerApp("the account backup marker"));
+    }
     let tag = u16::from_be_bytes([bytes[10], bytes[11]]);
     match (version, tag, bytes.len()) {
         (MARKER_VERSION, BOUND_TAG, BOUND_BYTES) => {

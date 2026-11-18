@@ -721,6 +721,11 @@ pub(super) struct Graph {
     pub(super) digest_extended_records: std::sync::atomic::AtomicU64,
     pub(super) nodes: Vec<Node>,
     pub(super) by_id: BTreeMap<RoomOperationId, NodeId>,
+    /// Bumped whenever records leave or are renumbered. A cache keyed by the
+    /// `NodeId`s of an earlier shape must drop its entries: the same number
+    /// then names a different record, even when the node and id counts return
+    /// to what they were.
+    pub(super) shape: u64,
     pub(super) chains: Vec<Chain>,
     /// Every present Space record no present Space record has as a causal
     /// parent or previous operation: the heads a channel checkpoint's Space
@@ -1123,6 +1128,7 @@ impl Graph {
     /// ([`Graph::namer_closure`]): no frontier, jump table or presence of a
     /// record staying reads it.
     pub(super) fn remove(&mut self, nodes: &[NodeId]) {
+        self.shape = self.shape.wrapping_add(1);
         self.live_state_ready = false;
         let mut removed = BTreeSet::new();
         let mut operation_ids = Vec::with_capacity(nodes.len());
@@ -1374,6 +1380,7 @@ impl Graph {
     /// number's new one, `None` for a slot dropped: what every index outside
     /// the graph renumbers by.
     pub(super) fn compact(&mut self) -> Vec<Option<NodeId>> {
+        self.shape = self.shape.wrapping_add(1);
         self.live_state_ready = false;
         self.release_kept_coverage();
         let mut map = Vec::with_capacity(self.nodes.len());

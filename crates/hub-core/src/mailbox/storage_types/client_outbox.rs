@@ -6,12 +6,13 @@ use crate::{
     mailbox::mailbox_body,
 };
 
-/// Metadata body format; 3 adds the queue sequence the pending index orders a route by.
-pub const OUTBOX_METADATA_VERSION: u16 = 3;
+/// Metadata body format. Baseline 1 includes the queue sequence the pending index orders a
+/// route by; any other value is another build's row.
+pub const OUTBOX_METADATA_VERSION: u16 = 1;
 mailbox_body! {
     /// Current house outbox metadata; custody belongs only to ClientSendRow.
     HouseOutboxMetadata, max=256, ext=64, {
-        /// Exact local body discriminator, currently 3; no retired-layout reader.
+        /// Exact local body discriminator, currently 1; no retired-layout reader.
         version: u16,
         /// Open local state: 1 pending, 2 delivered, 3 canceled, 4 expired, 5 dead letter.
         state: u16,
