@@ -1842,7 +1842,20 @@ fn delta_candidates(
         let Some(chain) = graph.chain_index(*chain_ref) else {
             continue;
         };
-        for node in &graph.chains[chain].nodes {
+        let previous_top = previous_tops
+            .as_ref()
+            .and_then(|tops| tops.get(chain_ref))
+            .copied();
+        let chain_nodes = &graph.chains[chain].nodes;
+        let nodes: Box<dyn Iterator<Item = &NodeId>> =
+            if graph.chains[chain].monotonic_seq && previous_top.is_some() {
+                Box::new(chain_nodes.iter().rev().take_while(|node| {
+                    previous_top.is_none_or(|previous| graph.nodes[**node].seq() > previous)
+                }))
+            } else {
+                Box::new(chain_nodes.iter())
+            };
+        for node in nodes {
             let record = &graph.nodes[*node];
             if record.removed || record.seq() > *top {
                 continue;

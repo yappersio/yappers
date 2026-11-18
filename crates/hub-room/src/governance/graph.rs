@@ -223,6 +223,10 @@ pub(super) struct Chain {
     pub(super) scope: RoomScopeIdBody,
     /// Every present record of the chain.
     pub(super) nodes: Vec<NodeId>,
+    /// Whether `nodes` is strictly ascending by sequence (no fork), so a
+    /// suffix above a checkpoint's covered top can be read without scanning
+    /// the whole chain.
+    pub(super) monotonic_seq: bool,
     /// The chain's present seq-1 records, the roots that decide whether any
     /// record of the chain is in a past closed under `previous` (P1). A
     /// chain can carry more than one when a device signed a seq-1 fork.
@@ -967,6 +971,7 @@ impl Graph {
             generation,
             scope,
             nodes: Vec::new(),
+            monotonic_seq: true,
             roots: BTreeSet::new(),
         });
         let chain = self.chains.len() - 1;
@@ -1598,6 +1603,14 @@ impl Graph {
         }
         self.nodes[node].presence = Presence::Present;
         self.present_revision = self.present_revision.wrapping_add(1);
+        let sequence = self.nodes[node].seq();
+        if self.chains[chain]
+            .nodes
+            .last()
+            .is_some_and(|last| self.nodes[*last].seq() >= sequence)
+        {
+            self.chains[chain].monotonic_seq = false;
+        }
         self.chains[chain].nodes.push(node);
         if self.nodes[node].channel().is_none() {
             let parents = self.nodes[node].parents();
