@@ -64,16 +64,12 @@ const productionDependencies: CameraActionDependencies = {
   notify: (notice) => void toast.show(notice),
 };
 
-/** The call the camera was asked in, kept for the one-to-one size cap. */
-let cameraCall: { oneToOne: boolean } | null = null;
-
 /** Turns the camera on. `true` when it is on. */
 export async function startCamera(
   current: () => boolean,
   call: { oneToOne: boolean },
   dependencies: CameraActionDependencies = productionDependencies,
 ): Promise<boolean> {
-  cameraCall = call;
   const text = dependencies.text();
   const { share } = dependencies;
   const state = share.getState();
