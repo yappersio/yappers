@@ -1,0 +1,293 @@
+// One tile of the call stage (M6; design 4.12): a camera or a screen, remote or this device's,
+// in every state of the design's table. The component is presentational apart from the live
+// canvas it takes from the registry and this device's own preview; the stage decides the layout.
+//
+// A remote picture's canvas is the registry's kept element for its media key, so a tile that moves
+// between the grid, the focus slot, a page and another host never re-attaches the stream (#189).
+// The name and marks sit on the tile's own scrim, never on the raw video or backdrop. A screen
+// that is announced but not watched is a card with Watch; its gentle pulse is opacity only and
+// stops once the share was opened once.
+
+import { Eye, Maximize2, Minimize2, Pause, ScreenShare, VideoOff, BarChart3 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubPopover } from "../../shared/ui/primitive/HubPopover";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+import { screenPublisher } from "../screenShare/publishers";
+import { ShareLocalPreview } from "../screenShare/ShareLocalPreview";
+import { StreamVolumeControl } from "../screenShare/StreamVolume";
+import { mediaRegistry } from "../screenShare/watchController";
+import { useMediaStats, useShareState } from "../screenShare/useScreenShare";
+import { callMediaRuntime } from "./callMediaRuntime";
+import type { CallTile } from "./callStageModel";
+import { tileFlipKey } from "./callStageModel";
+import { SelfCameraControls, SelfCameraPicture } from "./CameraViews";
+import { useFullscreenStage } from "./StreamStage";
+
+/** The screens this device has opened once: a reopened Watch card no longer pulses. */
+const opened = new Set<string>();
+
+/**
+ * The canvas of a subscription, kept by the registry. The element is made once per watch and
+ * moved between hosts; a restarted worker swaps in a new one (`canvasVersion`).
+ */
+function MediaPicture({ mediaKey, session, canvasVersion }: {
+  mediaKey: string; session: number; canvasVersion: number;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const node = host.current;
+    if (node === null) return undefined;
+    const canvas = mediaRegistry.canvasOf(mediaKey);
+    if (canvas !== null) {
+      if (canvas.parentElement !== node) node.append(canvas);
+      return () => {
+        if (canvas.parentElement === node) canvas.remove();
+      };
+    }
+    // The registry makes the canvas when the watch starts; follow it until it exists.
+    const stop = mediaRegistry.subscribe(() => {
+      const next = mediaRegistry.canvasOf(mediaKey);
+      if (next !== null && next.parentElement !== node) node.append(next);
+    });
+    return () => {
+      stop();
+      const held = node.firstElementChild;
+      if (held !== null) held.remove();
+    };
+  }, [mediaKey, session, canvasVersion]);
+  return <div ref={host} className="call-tile-canvas" data-part="canvas-host" />;
+}
+
+/** The picture of a live camera or a watched screen. */
+function RemotePicture({ tile }: { tile: CallTile }) {
+  if (tile.key === null) return null;
+  return <MediaPicture mediaKey={tile.key} session={tile.session}
+    canvasVersion={tile.canvasVersion} />;
+}
+
+/** The name and state marks of a tile, on the tile's own scrim. */
+function TileLabel({ tile, name }: { tile: CallTile; name: string }) {
+  const text = useI18n().messages.voice;
+  const paused = tile.state === "paused";
+  const cannot = tile.state === "cannot-play";
+  return (
+    <span className="call-tile-label" data-part="label">
+      <span className="call-tile-name" data-truncate="" data-user-text="">{name}</span>
+      {paused && (
+        <HubTooltip content={text.screenPaused}>
+          <span className="call-tile-mark" data-mark="paused" role="img"
+            aria-label={text.screenPaused}>
+            <Pause size={14} aria-hidden="true" />
+          </span>
+        </HubTooltip>
+      )}
+      {cannot && (
+        <HubTooltip content={text.cannotPlay}>
+          <span className="call-tile-mark" data-mark="cannot-play" role="img"
+            aria-label={text.cannotPlay}>
+            <VideoOff size={14} aria-hidden="true" />
+          </span>
+        </HubTooltip>
+      )}
+    </span>
+  );
+}
+
+/** The muted and deafened marks of a person's tile. */
+function TileFlags({ tile }: { tile: CallTile }) {
+  const voice = useI18n().messages.voice;
+  return (
+    <span className="call-tile-flags" aria-hidden="true">
+      {tile.state === "camera-off" && <VideoOff size={13} />}
+      {tile.sound && <ScreenShare size={13} aria-label={voice.listening} />}
+    </span>
+  );
+}
+
+/** The watched stream's last 10 s, in the words of the voice catalog (M6; design 4.13). */
+function ViewerStats({ mediaKey }: { mediaKey: string }) {
+  const { messages } = useI18n();
+  const text = messages.voice;
+  const stats = useMediaStats(mediaKey);
+  const path = stats?.path === "direct" ? text.pathDirect
+    : stats?.path === "relay" ? text.pathRelayed : null;
+  return (
+    <HubPopover
+      label={text.statsTitle}
+      title={text.statsTitle}
+      closeLabel={messages.screenShare.statsClose}
+      size="md"
+      trigger={{
+        render: (props) => (
+          <button
+            {...props}
+            type="button"
+            className="hub-icon-button"
+            data-scope="icon-button"
+            data-part="root"
+            data-size="sm"
+            data-tone="neutral"
+            data-call-part="viewer-stats"
+            aria-label={text.statsTitle}
+          >
+            <span data-scope="icon-button" data-part="icon" aria-hidden="true"
+              className="hub-has-scope hub-scope-icon-button hub-has-part hub-part-icon">
+              <BarChart3 size={16} />
+            </span>
+          </button>
+        ),
+      }}
+      renderContent={() => (
+        <div data-scope="viewer-stats" data-part="body"
+          className="hub-has-scope hub-scope-viewer-stats hub-has-part hub-part-body">
+          {stats === null ? <p data-part="empty">{messages.screenShare.statsEmpty}</p> : <>
+            <p data-part="row" data-numeric="">{text.statsReceived(Math.round(stats.receivedFps))}</p>
+            <p data-part="row" data-numeric="">{text.statsDecoded(Math.round(stats.decodedFps))}</p>
+            <p data-part="row" data-numeric="">
+              {stats.delayMs === null ? text.statsDelayUnknown : text.statsDelay(stats.delayMs)}
+            </p>
+            <p data-part="row" data-numeric="">
+              {text.statsFrozen(stats.frozenCount, Math.round(stats.frozenMs / 1000))}
+            </p>
+            <p data-part="row">{path === null ? text.statsPathUnknown
+              : stats.rttMs === null ? path : `${path} \u00b7 ${text.rttShort(stats.rttMs)}`}</p>
+          </>}
+        </div>
+      )}
+    />
+  );
+}
+
+/**
+ * One tile. `onPin` is the stage's click: a press pins the tile, a second press unpins it. A screen
+ * tile keeps Full screen, the volume when it has sound, the stream's stats, and Stop watching. This
+ * device's own camera is its capture preview, mirrored, never decoded; its own screen is a small
+ * live preview with Stop.
+ */
+export function CallTileView({ tile, onPin, size, onStopWatching }: {
+  tile: CallTile; onPin(): void; size?: "big" | "small"; onStopWatching?(): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.screenShare;
+  const voice = messages.voice;
+  const screenWatched = tile.state === "screen-watched";
+  const { fullscreen, toggle } = useFullscreenStage(screenWatched);
+  const [pulse, setPulse] = useState(() => tile.kind === "screen" && !opened.has(tile.id));
+  const share = useShareState(screenPublisher);
+  const screenStream = tile.state === "own-screen" ? share.preview : null;
+  const picture = (() => {
+    switch (tile.state) {
+      case "own-camera":
+        return <SelfCameraPicture />;
+      case "own-screen":
+        return <ShareLocalPreview stream={screenStream} label={voice.ownScreen} />;
+      case "live":
+      case "screen-watched":
+        return <RemotePicture tile={tile} />;
+      case "connecting":
+        return <span className="call-tile-avatar">
+          <HubAvatar seed={tile.peer?.accountId ?? tile.personKey} name={tile.name}
+            size="stage" stage standalone={false} />
+        </span>;
+      case "reconnecting":
+        return <>
+          <RemotePicture tile={tile} />
+          <span className="call-tile-avatar call-tile-over" data-dim="">
+            <HubAvatar seed={tile.peer?.accountId ?? tile.personKey} name={tile.name}
+              size="stage" stage standalone={false} />
+          </span>
+        </>;
+      case "paused":
+      case "cannot-play":
+      case "camera-off":
+        return <span className="call-tile-avatar">
+          <HubAvatar seed={tile.peer?.accountId ?? tile.personKey} name={tile.name}
+            size="stage" stage standalone={false} />
+        </span>;
+      case "screen-not-watched":
+        return <span className="call-tile-avatar">
+          <ScreenShare size={28} aria-hidden="true" />
+        </span>;
+    }
+  })();
+  const name = tile.kind === "screen" && tile.state !== "own-screen"
+    ? voice.screenOf(tile.name) : tile.name;
+  const spinner = tile.state === "connecting" || tile.state === "reconnecting";
+  return (
+    <li className="call-tile" data-kind={tile.kind} data-state={tile.state}
+      data-local={tile.peer === null ? "" : undefined}
+      data-size={size}
+      data-pulse={pulse ? "" : undefined}
+      data-offpage={tile.offPage ? "" : undefined}
+      data-fullscreen={fullscreen ? "" : undefined}
+      data-pinned={tile.pinned ? "" : undefined}
+      data-flip-key={tileFlipKey(tile)} data-call-tile="">
+      <div className="call-tile-body" data-part="video">{picture}</div>
+      {spinner && <span className="call-tile-spinner"><HubSpinner size={24} /></span>}
+      {tile.state === "screen-not-watched" && tile.peer !== null && (
+        <div className="call-tile-watch">
+          <HubButton size="sm" icon={<Eye size={15} aria-hidden="true" />}
+            data-call-part="watch"
+            onClick={() => {
+              opened.add(tile.id);
+              setPulse(false);
+              void callMediaRuntime.watchScreen(tile.peer!);
+            }}>
+            {voice.watch}
+          </HubButton>
+        </div>
+      )}
+      {tile.state === "own-screen" && (
+        <div className="call-tile-watch" data-own-screen="">
+          <span data-truncate="">{voice.ownScreen}</span>
+          <HubButton size="sm" variant="danger" data-call-part="stop-screen"
+            onClick={() => void screenPublisher.stop()}>
+            {text.stop}
+          </HubButton>
+        </div>
+      )}
+      {screenWatched && (
+        <div className="call-tile-bar" data-part="bar">
+          {tile.sound && <StreamVolumeControl />}
+          {tile.key !== null && <ViewerStats mediaKey={tile.key} />}
+          <HubIconButton size="sm" data-call-part="fullscreen"
+            label={fullscreen ? text.exitFullScreen : text.fullScreen}
+            pressed={fullscreen}
+            icon={fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            onClick={toggle} />
+          <HubIconButton size="sm" data-call-part="stop-watching"
+            label={text.stopWatchingLabel(name)}
+            icon={<Eye size={16} />}
+            onClick={() => {
+              if (onStopWatching !== undefined) onStopWatching();
+              else void callMediaRuntime.stopScreen();
+            }} />
+        </div>
+      )}
+      {tile.state !== "own-screen" && <TileLabel tile={tile} name={name} />}
+      {tile.kind === "camera" && tile.state !== "own-camera" && <TileFlags tile={tile} />}
+      {tile.state === "own-camera" && (
+        <div className="call-tile-controls" data-part="controls">
+          <SelfCameraControls muted={false} muteDisabled onMute={() => undefined} />
+        </div>
+      )}
+      {(tile.state === "live" || tile.state === "paused" || tile.state === "camera-off" ||
+        tile.state === "cannot-play" || tile.state === "screen-not-watched") &&
+        tile.peer !== null && (
+        <button type="button" className="call-tile-pin" data-call-part="pin"
+          aria-pressed={tile.pinned} aria-label={messages.voice.cameraFocus(tile.name)}
+          onClick={onPin} />
+      )}
+      {screenWatched && (
+        <button type="button" className="call-tile-pin" data-call-part="pin"
+          aria-pressed={tile.focused} aria-label={text.fullScreen}
+          onClick={onPin} />
+      )}
+    </li>
+  );
+}

@@ -2962,9 +2962,7 @@
 /* ------------------------------------------------------------------ */
 /* The call's voice room (test 0.0.1 #88, #89). Each look's content    */
 /* inset, the stage header's own start, which the call bar, the grid,  */
-/* a focused picture and the strip share (features/calls/call-media.css); */
-/* and the room's compact cards: camera-off cards fit their content,   */
-/* camera cards keep a 16:9 picture at two cards' width.              */
+/* a focused picture and the strip share (features/calls/call-media.css). */
 
 .hub-exp-sky { --voice-room-inset: 15px; }
 .hub-exp-night { --voice-room-inset: 16px; --voice-room-inset-end: 14px; }
@@ -2973,27 +2971,6 @@
 .hub-exp-pixel { --voice-room-inset: 24px; }
 .hub-exp-relay { --voice-room-inset: 24px; }
 .hub-exp-terminal { --voice-room-inset: 20px; --voice-room-inset-end: 14px; }
-
-/* The grid's cards and the strip's beside a focused picture alike. */
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root {
-  inline-size: var(--voice-pitch);
-  block-size: auto;
-  min-block-size: 0;
-  padding: var(--hub-space-4) var(--hub-space-2) var(--hub-space-3);
-}
-
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root .hub-scope-voice-tile.hub-part-avatar
-  > .hub-scope-avatar.hub-part-root {
-  inline-size: 64px;
-  block-size: 64px;
-}
-
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root[data-video] {
-  inline-size: min(100%, calc(2 * var(--voice-pitch) + var(--voice-gap)));
-  block-size: auto;
-  aspect-ratio: 16 / 9;
-  padding: 0;
-}
 
 /* ------------------------------------------------------------------ */
 /* The voice panel's one rhythm (test 0.0.1 #91), in every look: its   */
@@ -3099,229 +3076,39 @@
   box-shadow: none;
 }
 
-/* The room's compact cards, in every look (test 0.0.1 #89, #92): the avatar, the LIVE badge, the
- * name, the state and the relayed-link chip each hold a place of their own in the card's flow;
- * the decorations drawn around a large card (corner brackets, the corner line with its device
- * code, the level bar) are left out, the link standing in the name's path mark. */
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root
-  > :is(.hub-part-frame, .hub-part-topline, .hub-part-level) {
-  display: none;
-}
-
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root
-  > :is(.hub-part-avatar, .hub-part-live, .hub-part-name, .hub-part-state, .hub-part-relay-chip) {
-  position: relative;
-  inset: auto;
-  transform: none;
-}
-
-/* The avatar keeps room for the speaking ring a look draws outside it, above and below. */
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root > .hub-part-avatar {
-  inline-size: auto;
-  block-size: auto;
-  margin-block: 0 var(--hub-space-3);
-}
-
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video]) {
-  gap: var(--hub-space-1);
-  padding-block: var(--hub-space-5);
-}
-
-/* The card's chips (its state, a relayed link) share one shape and height, on one line, with
- * room for a Turkish dot or descender inside them. */
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root
-  > :is(.hub-part-state, .hub-part-relay-chip) {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-1);
-  max-inline-size: 100%;
-  min-block-size: var(--hub-control-xs);
-  margin: 0;
-  padding: var(--hub-ink-room) var(--hub-space-2);
-  border: 0;
-  border-radius: var(--hub-radius-pill);
-  background: color-mix(in srgb, currentColor 12%, transparent);
-  box-shadow: none;
-  font: var(--hub-type-caption);
-  font-stretch: var(--hub-type-caption-stretch);
-  letter-spacing: var(--hub-type-caption-tracking);
-  text-transform: var(--hub-type-caption-case);
-  line-height: normal;
-  white-space: nowrap;
-}
-
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root > .hub-part-state:empty {
-  display: none;
-}
-
-/* A line with nothing to say takes no row of the panel's rhythm. */
-.hub-scope-voice-panel.hub-part-line:empty:is([class*="hub-exp-"] *) {
-  display: none;
-}
-
-/* Relay's compact cards are plain: no cut corners, so no chamfer lines at two of them. */
-.hub-exp-relay :is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root {
-  --hub-cut-tr: 0px;
-  --hub-cut-bl: 0px;
-}
-
-/* ------------------------------------------------------------------ */
-/* One card shape in a room (test 0.0.1 #127), in every look: a compact */
-/* card holds the same rows whatever its state. Its avatar, then the    */
-/* badge row (the LIVE badge and the relayed-link chip side by side),   */
-/* the name, the state; the badge row is held in every card of a room   */
-/* where any card wears a badge, so a sharer's name and state stand on  */
-/* the same lines as their neighbours'. A badge sits one gap from the   */
-/* avatar and the same from the name.                                   */
-
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video]) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto minmax(0, 1fr);
-  grid-template-areas:
-    "avatar avatar avatar avatar"
-    "name name name name"
-    "state state state state";
-  align-content: start;
-  justify-items: center;
-  row-gap: var(--hub-space-1);
-  column-gap: 0;
-}
-
-:is(.call-grid, .call-strip-list):has(
-  > .hub-scope-voice-tile:is([data-live], [data-path="relayed"]):not([data-video]))
-  > .hub-scope-voice-tile.hub-part-root:not([data-video]) {
-  grid-template-rows: auto var(--hub-control-xs) auto auto;
-  grid-template-areas:
-    "avatar avatar avatar avatar"
-    ". live relay ."
-    "name name name name"
-    "state state state state";
-}
-
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video])
-  > .hub-part-avatar {
-  grid-area: avatar;
-}
-
-:is(.call-grid, .call-strip-list):has(
-  > .hub-scope-voice-tile:is([data-live], [data-path="relayed"]):not([data-video]))
-  > .hub-scope-voice-tile.hub-part-root:not([data-video]) > .hub-part-avatar {
-  margin-block-end: var(--hub-space-3);
-}
-
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video])
-  > :is(.hub-part-live, .hub-part-relay-chip) {
-  align-self: center;
-  margin: 0;
-}
-
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video])
-  > .hub-part-live {
-  grid-area: live;
-}
-
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video])
-  > .hub-part-relay-chip {
-  grid-area: relay;
-}
-
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video])
-  > .hub-part-live + .hub-part-relay-chip {
-  margin-inline-start: var(--hub-space-1);
-}
-
-/* The name row spans the card; its parts centre in it, the name the one that gives way. */
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video])
-  > .hub-part-name {
-  grid-area: name;
-  justify-self: center;
-  inline-size: 100%;
-  justify-content: center;
-  column-gap: var(--hub-space-1);
-  margin: 0;
-}
-
-/* This device's card says "(you)" in every look, the large card's corner tag being left out. */
-:is(.hub-exp-night, .hub-exp-relay) :is(.call-grid, .call-strip-list)
-  > .hub-scope-voice-tile.hub-part-root:not([data-video]) > .hub-part-name > .hub-part-you {
-  display: inline;
-}
-
-:is(.call-grid, .call-strip-list):has(
-  > .hub-scope-voice-tile:is([data-live], [data-path="relayed"]):not([data-video]))
-  > .hub-scope-voice-tile.hub-part-root:not([data-video]) > .hub-part-name {
-  margin-block-start: var(--hub-space-3);
-}
-
-:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video])
-  > .hub-part-state {
-  grid-area: state;
-  justify-self: stretch;
-}
-
-/* The state chip keeps each look's width: the card's breadth, or its words' in the looks whose
- * chips are tags. */
-:is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) :is(.call-grid, .call-strip-list)
-  > .hub-scope-voice-tile.hub-part-root:not([data-video]) > .hub-part-state {
-  justify-self: center;
-}
-
 /* #199: the call grid's cells own each card's size, camera or avatar alike. */
-.call-grid > .hub-scope-voice-tile.hub-part-root {
-  inline-size: auto;
-  block-size: auto;
-  min-block-size: 0;
-}
-
-.call-grid > .hub-scope-voice-tile.hub-part-root[data-video] {
-  inline-size: auto;
-  block-size: auto;
-  aspect-ratio: auto;
-}
-
-.call-grid > .hub-scope-voice-tile.hub-part-root:not([data-video]) {
+.call-grid > .call-tile:not([data-state="live"]):not([data-state="screen-watched"]) {
   align-content: center;
   padding-block: var(--hub-space-3);
 }
 
-.call-grid > .hub-scope-voice-tile.hub-part-root .hub-scope-voice-tile.hub-part-avatar
-  > .hub-scope-avatar.hub-part-root {
+.call-grid > .call-tile .call-tile-avatar > .hub-scope-avatar.hub-part-root {
   inline-size: clamp(36px, 8cqi, 72px);
   block-size: clamp(36px, 8cqi, 72px);
 }
-/* #199: the call grid, the one-to-one stage and the enlarged person own their avatar's size. */
-.call-grid > .hub-scope-voice-tile.hub-part-root:only-child .hub-scope-voice-tile.hub-part-avatar
-  > .hub-scope-avatar.hub-part-root {
+/* #199: the call grid and the one-to-one stage own their avatar's size. */
+.call-grid > .call-tile:only-child .call-tile-avatar > .hub-scope-avatar.hub-part-root {
   inline-size: clamp(96px, 18cqi, 220px);
   block-size: clamp(96px, 18cqi, 220px);
 }
 
-.call-one-grid > .hub-scope-voice-tile.hub-part-root[data-call-role="big"]:not([data-video])
-  .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root,
-.call-focus-avatar-list > .hub-scope-voice-tile.hub-part-root
-  .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root {
+.call-one-grid > .call-tile[data-size="big"] .call-tile-avatar > .hub-scope-avatar.hub-part-root {
   inline-size: clamp(96px, 20cqi, 240px);
   block-size: clamp(96px, 20cqi, 240px);
 }
 
-.call-one-grid > .hub-scope-voice-tile.hub-part-root[data-call-role="pip"]
-  .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root {
+.call-one-grid > .call-tile[data-size="small"] .call-tile-avatar > .hub-scope-avatar.hub-part-root {
   inline-size: 40px;
   block-size: 40px;
 }
-
-.call-surface .call-grid > .hub-scope-voice-tile.hub-part-root:not([data-video])
-  > .hub-part-state {
-  justify-self: center;
-}
 /* #199: a one-to-one picture takes the whole stage, and its small copy keeps a 16:9 card,
    whatever a look's compact tile height is. */
-.call-one-grid > .hub-scope-voice-tile.hub-part-root {
+.call-one-grid > .call-tile {
   block-size: auto;
   padding: 0;
 }
 
-.call-one-grid > .hub-scope-voice-tile.hub-part-root[data-call-role="pip"] {
+.call-one-grid > .call-tile[data-size="small"] {
   block-size: auto;
   aspect-ratio: 16 / 9;
 }

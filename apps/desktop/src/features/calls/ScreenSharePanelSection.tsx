@@ -1,4 +1,5 @@
 import { callMediaRuntime } from "./callMediaRuntime";
+import { useCallMedia } from "./useCallMedia";
 import { cameraOn } from "../screenShare/publishers";
 import { Eye, ScreenShare, ScreenShareOff } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
@@ -13,8 +14,8 @@ import { GoLiveDialog } from "../screenShare/GoLiveDialog";
 import { ShareLiveSection } from "../screenShare/ShareLiveSection";
 import type { ScreenShareCapabilities } from "../screenShare/capabilityProbe";
 import { stopShare } from "../screenShare/shareActions";
-import { useScreenShareCapabilities, useShareState,
-  useWatchState } from "../screenShare/useScreenShare";
+import { useScreenShareCapabilities, useShareState } from "../screenShare/useScreenShare";
+import { parseMediaKey } from "../screenShare/watchController";
 
 /** Whether the Go Live modal is open: the panel's button and the stage's button each hold one. */
 function useGoLive() {
@@ -54,14 +55,14 @@ export function ScreenSharePanelSection({
 }) {
   const capabilities = useScreenShareCapabilities();
   const share = useShareState();
-  const watch = useWatchState();
+  const media = useCallMedia();
   const goLive = useGoLive();
   const mobile = isMobileRuntime();
   const canCapture = shareButton && !mobile && capabilities?.canCapture === true;
   // A DM call's camera is no screen share: the call view shows it, and the watch of it.
   const camera = cameraOn();
-  const watched =
-    watch.phase !== "idle" && watch.track !== "camera" ? watch.sharer : null;
+  const watched = media.watchedScreen === null ? null
+    : parseMediaKey(media.watchedScreen)?.peer ?? null;
   return (
     <ScreenSharePanelView
       canCapture={canCapture}
@@ -82,7 +83,7 @@ export function ScreenSharePanelSection({
       }
       onShare={goLive.show}
       onOpenStage={onOpenStage}
-      onStopWatching={() => callMediaRuntime.showCameras()}
+      onStopWatching={() => callMediaRuntime.stopScreen()}
     />
   );
 }

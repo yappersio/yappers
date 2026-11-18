@@ -23,7 +23,6 @@ export const voiceMessages = {
   cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
   cameraFocus: (name: string) => `Enlarge ${name}'s camera`,
   cameraUnfocus: (name: string) => `Shrink ${name}'s camera`,
-  personFocus: (name: string) => `Make ${name} big`,
   callPeople: (count: number) =>
     count === 1 ? "1 person in this call" : `${count} people in this call`,
 
@@ -55,6 +54,21 @@ export const voiceMessages = {
   // Before this device joins, the count is who is there, never a connection of its own.
   stageMetaHere: (count: number) =>
     count === 1 ? "Voice \u00b7 1 person here" : `Voice \u00b7 ${count} people here`,
+  // The call stage's tiles and cards (M6).
+  screenOf: (name: string) => `${name}'s screen`,
+  watch: "Watch",
+  ownScreen: "You're sharing your screen",
+  screenPaused: "Video paused to keep the call smooth",
+  cannotPlay: "This device can't play this video",
+  shownInCallPanel: "Shown in the call panel",
+  statsTitle: "Stream stats",
+  statsReceived: (fps: number) => `Received: ${fps} fps`,
+  statsDecoded: (fps: number) => `Decoded: ${fps} fps`,
+  statsDelay: (ms: number) => `Delay: about ${ms} ms`,
+  statsDelayUnknown: "Delay: not measured",
+  statsFrozen: (count: number, seconds: number) =>
+    count === 0 ? "Frozen: never" : `Frozen: ${count} times, ${seconds} s`,
+  statsPathUnknown: "Path: not measured",
   live: "Live",
   liveFor: (minutes: number) =>
     minutes === 0

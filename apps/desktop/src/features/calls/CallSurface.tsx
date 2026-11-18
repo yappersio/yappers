@@ -1,22 +1,28 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
-import { StreamStage } from "./StreamStage";
-import { useCamera } from "./cameraHooks";
-import { useWatchState } from "../screenShare/useScreenShare";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import type { VoiceTileModel } from "../scopedSpaces/voiceStageModel";
-import type { VoiceTileVideo } from "../scopedSpaces/ScopedVoiceTile";
 import { useCallMedia, useCallMediaStage } from "./useCallMedia";
 import { callMediaRuntime } from "./callMediaRuntime";
-import type { CameraWatch } from "./callMediaModel";
 import { useCallStrip, type CallStripModel } from "./useCallStrip";
 import { CallSummary } from "./CallStrip";
-import { CALL_GRID_MAX, callColumns, callLayout, callOneToOne } from "./callPeopleModel";
-import { CallCompactFace, CallFocusAvatar, CallFocusCard, CallParticipant } from "./CallParticipant";
+import { CALL_GRID_MAX, callColumns } from "./callPeopleModel";
+import { CallCompactFace } from "./CallParticipant";
 import { CallStageBar } from "./CallStageBar";
 import { useCallChatOpen } from "./callPresentation";
-import { PeerCameraPicture, SelfCameraControls, SelfCameraPicture } from "./CameraViews";
+import {
+  callStageLayout, callStageTiles, tileFlipKey,
+  type CallStageInput, type StagePerson,
+} from "./callStageModel";
+import { CallTileView } from "./CallTile";
+import {
+  useMediaVersion, useShareState,
+} from "../screenShare/useScreenShare";
+import { useAnnouncedStreams } from "../screenShare/screenShareStore";
+import { screenOn } from "../screenShare/publishers";
+import { useCamera } from "./cameraHooks";
+import { mediaRegistry } from "../screenShare/watchController";
 import { useDmCallSpeakers } from "../messages/calls/useDmCallSpeakers";
 import "./call-media.css";
 
@@ -32,6 +38,8 @@ export function stageUnmountDelay(appMotion: string | undefined, systemReduced: 
 export interface CallSurfaceProps {
   /** The Canvas call panel keeps the stage mounted while its call runs, even when hidden. */
   forceExpanded?: boolean;
+  /** Which host this surface is: the Canvas panel outranks the classic view for one call. */
+  host?: "classic" | "canvas";
   /** The Canvas panel header is the place line; the classic call place bar is not repeated. */
   showPlaceBar?: boolean;
   /** The Canvas panel already shows the chat; the stage's "show chat" key would do nothing. */
@@ -42,7 +50,7 @@ export interface CallSurfaceProps {
   escapeDisabled?: boolean;
 }
 
-export function CallSurface({ forceExpanded = false, showPlaceBar = true,
+export function CallSurface({ forceExpanded = false, host = "classic", showPlaceBar = true,
   showChatToggle = true, compact = false, escapeDisabled = false }: CallSurfaceProps = {}) {
   const model = useCallStrip(), expanded = model !== null && (forceExpanded || model.expanded);
   const chatOpen = useCallChatOpen(model?.key ?? "");
@@ -55,7 +63,7 @@ export function CallSurface({ forceExpanded = false, showPlaceBar = true,
     const frame = requestAnimationFrame(() => setOpen(expanded));
     return () => { cancelAnimationFrame(frame); if (timer !== null) clearTimeout(timer); };
   }, [expanded]);
-  useCallMediaStage(model?.key ?? null, expanded);
+  const standing = useCallMediaStage(model?.key ?? null, expanded, host);
   return model && <>
     {showPlaceBar && !isMobileRuntime() && <CallPlaceBar model={model} />}
     <div className="call-expansion" data-call-expansion="" data-expanded={open}
@@ -65,7 +73,8 @@ export function CallSurface({ forceExpanded = false, showPlaceBar = true,
         if (!expanded && event.target === event.currentTarget.firstElementChild) setMounted(false);
       }}>
       <div className="call-expansion-inner">{mounted && <CallStage model={model} compact={compact}
-        showChatToggle={showChatToggle} escapeDisabled={escapeDisabled} />}</div>
+        showChatToggle={showChatToggle} escapeDisabled={escapeDisabled}
+        secondary={standing === "secondary"} />}</div>
     </div>
   </>;
 }
@@ -104,120 +113,168 @@ function useEscapeTo(active: boolean, back: () => void) {
 }
 
 /**
- * The call's stage: one shared surface for a direct call, a group and a Space voice channel. A
- * direct call gives the other person the stage and this device a small draggable picture in a
- * corner, which a tap swaps with the big one. Every other call is a grid that counts its people
- * into one, two, two by two or three by three cells and scrolls past nine; a pressed card becomes
- * the big slot with the others in a strip, and a watched screen takes that slot. The bar floats
- * over the picture and sleeps when nothing happens.
+ * The call's stage: one shared surface for a direct call, a group and a Space voice channel, in
+ * the classic view and in the Canvas call panel. The pure model (`callStageModel.ts`) names every
+ * tile and its state; this component lays them out: a grid that pages past the device's camera
+ * cap, a focus slot with a strip when a screen is watched or a tile pinned, and a phone's
+ * one-to-one picture with this device's small draggable tile.
  */
-function CallStage({ model, compact, showChatToggle, escapeDisabled }: {
+function CallStage({ model, compact, showChatToggle, escapeDisabled, secondary }: {
   model: CallStripModel; compact: boolean; showChatToggle: boolean; escapeDisabled: boolean;
+  secondary: boolean;
 }) {
-  const state = useCallMedia(), camera = useCamera(), watch = useWatchState();
-  const dm = useDmCallSpeakers(model.scope.kind === "dm" ? model.scope.callId : "");
-  const { messages } = useI18n(), mobile = isMobileRuntime();
-  const [focus, setFocus] = useState<string | null>(null);
+  const { messages } = useI18n();
+  const state = useCallMedia();
+  const version = useMediaVersion();
   const [swapped, setSwapped] = useState(false);
-  const screen = state.mode === "screen";
-  const layout = useMemo(() => callLayout(model.people, state.cameras, camera.on,
-    screen ? null : focus), [model.people, state.cameras, camera.on, screen, focus]);
-  const oneToOne = callOneToOne(model.people.length, screen);
-  const watchedName = model.people.find(person =>
-    person.accountId === watch.sharer?.accountId)?.name;
-  const focused = layout.focused !== null || screen;
-  useEscapeTo(!escapeDisabled && (focused || (oneToOne && swapped)), () => {
-    if (screen) callMediaRuntime.showCameras();
-    else if (oneToOne) setSwapped(false);
-    else setFocus(null);
-  });
+  useEffect(() => { setSwapped(false); }, [state.kind, model.key]);
+  const streams = useAnnouncedStreams();
+  const camera = useCamera();
+  const share = useShareState();
+  const mobile = isMobileRuntime();
+  const dm = useDmCallSpeakers(model.scope.kind === "dm" ? model.scope.callId : "");
+  void dm;
+  const media = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof mediaRegistry.getState>>();
+    for (const entry of mediaRegistry.states()) map.set(entry.key, entry);
+    return map;
+    // `version` is the registry's change counter.
+  }, [version]);
+  const people: StagePerson[] = useMemo(() => model.people.map(person => ({
+    key: person.key,
+    accountId: person.accountId,
+    deviceId: person.deviceId,
+    name: person.name,
+    isLocal: person.isLocal,
+    muted: person.muted,
+    deafened: person.deafened,
+  })), [model.people]);
+  const ownScreen = screenOn() && (share.phase === "live" || share.phase === "starting");
+  const input: CallStageInput = useMemo(() => ({
+    people,
+    streams,
+    media,
+    ownCamera: camera.on,
+    ownScreen,
+    watchedScreen: state.watchedScreen,
+    pinned: state.pinned,
+    visibleCameras: new Set(state.cameras ?? []),
+    kind: state.kind,
+    device: mobile ? "phone" : "desktop",
+    page: state.page,
+    pages: state.pages,
+  }), [people, streams, media, camera.on, ownScreen, state.watchedScreen, state.pinned,
+    state.kind, state.cameras, mobile, state.page, state.pages]);
+  const tiles = useMemo(() => callStageTiles(input), [input]);
+  const layout = useMemo(() => callStageLayout(input, tiles), [input, tiles]);
+  const signature = `${model.key}:${layout.mode}:${state.page}:${state.pinned ?? ""}:` +
+    `${state.watchedScreen ?? ""}:${tiles.length}:${layout.focused?.id ?? ""}`;
   const surface = useRef<HTMLDivElement>(null);
-  useFlip(surface, `${model.key}:${screen}:${focus ?? ""}:${swapped}:${model.people.length}`);
-  const video = (person: VoiceTileModel, enlarged: boolean): VoiceTileVideo | undefined => {
-    const watched = layout.watching.get(person.key);
-    if (!watched && !(person.isLocal && camera.on)) return undefined;
-    return { focused: enlarged, onFocus: () => setFocus(current =>
-      current === person.key ? null : person.key),
-      picture: <CallCameraPicture person={person} camera={watched} />,
-      controls: person.isLocal ? <SelfCameraControls muted={model.muted}
-        muteDisabled={model.busy || model.flagsDisabled}
-        onMute={() => model.toggle("mute")} /> : undefined };
+  const tilesRef = useRef(tiles);
+  tilesRef.current = tiles;
+  useFlip(surface, signature);
+  useEscapeTo(!escapeDisabled && layout.focused !== null, () => callMediaRuntime.clearFocus());
+
+  // Every rendered camera tile reports its measured height; selection turns it into low/main.
+  useLayoutEffect(() => {
+    const root = surface.current;
+    if (root === null) return undefined;
+    let frame = 0;
+    const report = () => {
+      frame = 0;
+      const byFlip = new Map(tilesRef.current.map(tile => [tileFlipKey(tile), tile]));
+      const measured: { peer: { accountId: string; deviceId: string }; height: number }[] = [];
+      for (const node of root.querySelectorAll<HTMLElement>("[data-call-tile][data-kind='camera']")) {
+        const key = node.dataset.flipKey;
+        const tile = key === undefined ? undefined : byFlip.get(key);
+        if (tile?.peer === null || tile === undefined) continue;
+        measured.push({ peer: { accountId: tile.peer.accountId,
+          deviceId: tile.peer.deviceId }, height: node.getBoundingClientRect().height });
+      }
+      callMediaRuntime.setTiles(measured.map(({ peer, height }) => ({
+        peer, track: "camera", height,
+      })));
+    };
+    const schedule = () => { if (frame === 0) frame = requestAnimationFrame(report); };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(root);
+    schedule();
+    return () => { observer.disconnect(); if (frame !== 0) cancelAnimationFrame(frame); };
+  }, [signature]);
+
+  const pin = (tileId: string) => {
+    callMediaRuntime.setPinned(state.pinned === tileId ? null : tileId);
   };
-  const oneToOneVideo = (person: VoiceTileModel, big: boolean): VoiceTileVideo | undefined => {
-    const watched = layout.watching.get(person.key);
-    if (!watched && !(person.isLocal && camera.on)) return undefined;
-    return { focused: big, onFocus: () => undefined,
-      picture: <CallCameraPicture person={person} camera={watched} />,
-      controls: person.isLocal && big ? <SelfCameraControls muted={model.muted}
-        muteDisabled={model.busy || model.flagsDisabled}
-        onMute={() => model.toggle("mute")} /> : undefined };
-  };
-  const local = model.people.find(person => person.isLocal) ?? null;
-  const remote = model.people.find(person => !person.isLocal) ?? null;
-  const focusVideo = layout.focused === null ? undefined : video(layout.focused, true);
-  let stage: ReactNode;
-  if (oneToOne && local !== null && remote !== null) {
-    const big = swapped ? local : remote, pip = swapped ? remote : local;
-    stage = <>
-      <div ref={surface} className="call-surface" data-mobile={mobile || undefined}
-        data-one-to-one="" data-swapped={swapped || undefined}>
-        <ul className="call-one-grid" data-call-roster=""
-          aria-label={messages.voice.callPeople(model.people.length)}>
-          <CallParticipant key={big.key} person={big} scope={model.scope} dm={dm}
-            callRole="big" pressable={false} flipKey={big.key}
-            video={oneToOneVideo(big, true)} />
-          <CallParticipant key={pip.key} person={pip} scope={model.scope} dm={dm}
-            callRole="pip" pressable={false} flipKey={pip.key}
-            video={oneToOneVideo(pip, false)} />
-        </ul>
+  const compactScreen = compact && layout.focused?.kind === "screen";
+  const offPage = tiles.filter(tile => tile.offPage);
+  const offPageList = offPage.length === 0 ? null : (
+    <ul className="call-offpage" aria-hidden="true">
+      {offPage.map(tile => <CallTileView key={`off-${tile.id}`} tile={tile}
+        onPin={() => undefined} />)}
+    </ul>
+  );
+  const canSwap = layout.focused?.kind === "camera" && layout.small.length === 1 &&
+    layout.small[0]?.kind === "camera";
+  const bigTile = canSwap && swapped ? layout.small[0]! : layout.big;
+  const smallTiles = canSwap && swapped ? (layout.big === null ? [] : [layout.big]) : layout.small;
+  const stage = secondary ? (
+    <div ref={surface} className="call-surface" data-secondary="">
+      <p className="call-shown-elsewhere" role="status">{messages.voice.shownInCallPanel}</p>
+    </div>
+  ) : layout.mode === "one-to-one" && bigTile !== null ? (
+    <div ref={surface} className="call-surface" data-mobile="" data-one-to-one="">
+      <ul className="call-one-grid" data-call-roster=""
+        aria-label={messages.voice.callPeople(model.people.length)}>
+        <CallTileView tile={bigTile} size="big" onPin={() => pin(bigTile.id)} />
+        {smallTiles.map(tile => <CallTileView key={tile.id} tile={tile}
+          size="small" onPin={() => pin(tile.id)} />)}
+      </ul>
+      {canSwap && <PipDrag surface={surface} pipKey={smallTiles[0]?.id ?? ""}
+        onTap={() => setSwapped(value => !value)} />}
+    </div>
+  ) : layout.focused !== null ? (
+    <div ref={surface} className="call-surface" data-mobile={mobile || undefined}
+      data-focus="" data-compact-screen={compactScreen || undefined}>
+      <div className="call-focus">
+        <CallTileView tile={layout.focused} onPin={() => pin(layout.focused!.id)} />
       </div>
-      <PipDrag surface={surface} pipKey={pip.key} onTap={() => setSwapped(value => !value)} />
-    </>;
-  } else {
-    const columns = callColumns(model.people.length);
-    const scrolling = model.people.length > CALL_GRID_MAX;
-    stage = <div ref={surface} className="call-surface" data-mobile={mobile || undefined}
-      data-focus={focused || undefined} data-grid-scroll={scrolling || undefined}
-      style={{ "--call-cols": columns } as CSSProperties}>
-      {focused && <div className="call-focus">
-        {screen ? <StreamStage name={watchedName ?? model.name} />
-          : layout.focused && (focusVideo
-            ? <CallFocusCard person={layout.focused} scope={model.scope} dm={dm}
-              video={focusVideo} />
-            : <CallFocusAvatar person={layout.focused} scope={model.scope} dm={dm}
-              onFocus={() => setFocus(null)} />)}
-      </div>}
       <div className="call-others">
-        {layout.cards.length > 0 && <ul data-call-roster=""
-          className={focused ? "call-strip-list" : "call-grid"}
+        <ul data-call-roster="" className="call-strip-list"
           aria-label={messages.voice.callPeople(model.people.length)}>
-          {layout.cards.map(person => <CallParticipant key={person.key} person={person}
-            scope={model.scope} dm={dm} flipKey={person.key}
-            onFocus={() => setFocus(person.key)}
-            video={video(person, false)} />)}
-        </ul>}
+          {layout.strip.map(tile => <CallTileView key={tile.id} tile={tile} onPin={() => pin(tile.id)} />)}
+        </ul>
+        {offPageList}
         <CallCameraPager />
       </div>
-    </div>;
-  }
-  // Compact hides the stage with CSS; the camera videos and the watched canvas stay mounted, so
+    </div>
+  ) : (
+    <div ref={surface} className="call-surface" data-mobile={mobile || undefined}
+      data-grid-scroll={(layout.grid.length > CALL_GRID_MAX) || undefined}
+      style={{ "--call-cols": callColumns(layout.grid.length) } as CSSProperties}>
+      {layout.grid.length > 0 && <ul data-call-roster="" className="call-grid"
+        aria-label={messages.voice.callPeople(model.people.length)}>
+        {layout.grid.map(tile => <CallTileView key={tile.id} tile={tile} onPin={() => pin(tile.id)} />)}
+      </ul>}
+      {offPageList}
+      <CallCameraPager />
+    </div>
+  );
+  // Compact hides the stage with CSS; the camera pictures and the watched canvas stay mounted, so
   // shrinking, hiding and reopening the panel never re-attaches a stream (#189).
   return <>
-    {compact && <div className="call-compact" data-call-compact="">
-      <ul className="call-compact-faces" aria-label={messages.voice.callPeople(model.people.length)}>
-        {model.people.map(person => <CallCompactFace key={person.key} person={person}
-          scope={model.scope} dm={dm} />)}
-      </ul>
-    </div>}
-    <div className="call-stage-kept" data-compact-hidden={compact || undefined}>{stage}</div>
+    {compact && !compactScreen && (
+      <div className="call-compact" data-call-compact="">
+        <ul className="call-compact-faces" aria-label={messages.voice.callPeople(model.people.length)}>
+          {model.people.map(person => <CallCompactFace key={person.key} person={person}
+            scope={model.scope} dm={dm} />)}
+        </ul>
+      </div>
+    )}
+    <div className="call-stage-kept" data-compact-hidden={(compact && !compactScreen) || undefined}>
+      {stage}
+    </div>
     <CallStageBar model={model} showChatToggle={showChatToggle} />
   </>;
-}
-
-/** A card's face while the person's camera shows: their picture, or this device's own. */
-function CallCameraPicture({ person, camera }: { person: VoiceTileModel; camera?: CameraWatch }) {
-  return person.isLocal ? <SelfCameraPicture />
-    : camera ? <PeerCameraPicture name={person.name} camera={camera} /> : null;
 }
 
 /** More cameras than this device receives at once: their pages. */
@@ -248,7 +305,7 @@ function useFlip(surface: React.RefObject<HTMLDivElement | null>, signature: str
     if (root === null) return;
     const next = new Map<string, DOMRect>();
     for (const node of root.querySelectorAll<HTMLElement>(
-      "[data-flip-key]:not([data-call-role='pip'])")) {
+      "[data-flip-key]:not([data-size='small'])")) {
       const key = node.dataset.flipKey;
       if (key === undefined) continue;
       const after = node.getBoundingClientRect();
@@ -276,9 +333,9 @@ function useFlip(surface: React.RefObject<HTMLDivElement | null>, signature: str
 type PipCorner = "tl" | "tr" | "bl" | "br";
 
 /**
- * The small picture in a one-to-one call: dragged with a transform only, kept inside the stage,
- * and snapped to the nearest corner on release. A press that never moves swaps it with the big
- * picture. Sizes are measured on the press and on a resize, never per frame.
+ * The small picture in a phone's one-to-one call: dragged with a transform only, kept inside the
+ * stage, and snapped to the nearest corner on release. A press that never moves swaps it with the
+ * big picture. Sizes are measured on the press and on a resize, never per frame.
  */
 function PipDrag({ surface, pipKey, onTap }: {
   surface: React.RefObject<HTMLDivElement | null>; pipKey: string; onTap(): void;
@@ -288,10 +345,9 @@ function PipDrag({ surface, pipKey, onTap }: {
   tap.current = onTap;
   useLayoutEffect(() => {
     const stage = surface.current;
-    const pip = stage?.querySelector<HTMLElement>("[data-call-role='pip']");
+    const pip = stage?.querySelector<HTMLElement>("[data-size='small']");
     if (stage === null || pip === null || pip === undefined) return undefined;
-    // The card that was the small one a moment ago is the big one now: its drag transform goes.
-    const big = stage.querySelector<HTMLElement>("[data-call-role='big']");
+    const big = stage.querySelector<HTMLElement>("[data-size='big']");
     if (big !== null) {
       big.style.transform = "";
       big.style.transition = "";
@@ -301,8 +357,6 @@ function PipDrag({ surface, pipKey, onTap }: {
     let x = 0, y = 0;
     let cleanupDrag: (() => void) | null = null;
     const margin = parseFloat(getComputedStyle(stage).getPropertyValue("--hub-space-3")) || 0;
-    // The floating bar keeps the bottom strip; the small card sits above it rather than under it.
-    // The bar is a sibling of the kept stage (not of `.call-surface`), so look from their shared root.
     const root = stage.closest<HTMLElement>(".call-expansion-inner");
     const bar = root?.querySelector<HTMLElement>("[data-part='bar']");
     const bottom = 2 * margin + (bar?.offsetHeight ?? 0);
@@ -364,7 +418,6 @@ function PipDrag({ surface, pipKey, onTap }: {
         corner.current = where;
         const spot = target(where);
         pip.dataset.snapping = "";
-        // One reflow, so the release point is the transition's start.
         void pip.offsetWidth;
         apply(spot.x, spot.y);
       };
