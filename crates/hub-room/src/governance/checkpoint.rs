@@ -1739,36 +1739,30 @@ fn covered_by(graph: &Graph, node: NodeId, tops: &BTreeMap<ChainRef, u64>) -> bo
         .is_some_and(|top| record.seq() <= *top)
 }
 
-/// The candidates of `subject` that another record covered by `tops`
-/// dominates. A record is dominated when any other covered record of the
-/// subject has seen it: that record's clock holds its dot and its clock does
-/// not hold that record's. The records, by descending depth, that no earlier
-/// one dominates are the maxima of the subject's covered writes. A maximum
-/// answers "yes" for every record it dominates, but `dominates` is not
-/// transitive across a chain's own later write and ties at one depth follow
-/// the bucket's arrival order, so a maximum's "no" is not the answer: a
-/// candidate no maximum dominates is decided against the whole covered
-/// bucket, as the pairwise oracle decides it.
+/// The candidates of `subject` that another record in `present` dominates. A
+/// record is dominated when any other present record of the subject has seen
+/// it: that record's clock holds its dot and its clock does not hold that
+/// record's. The records, by descending depth, that no earlier one dominates
+/// are the maxima of the present writes. A maximum answers "yes" for every
+/// record it dominates, but `dominates` is not transitive across a chain's
+/// own later write and ties at one depth follow the bucket's arrival order, so
+/// a maximum's "no" is not the answer: a candidate no maximum dominates is
+/// decided against every present record, as the pairwise oracle decides it.
 fn dominated_writes(
     graph: &Graph,
     subject: SubjectId,
     candidates: &BTreeSet<NodeId>,
-    covered: &BTreeMap<ChainRef, u64>,
+    present: &[NodeId],
 ) -> BTreeSet<NodeId> {
-    let mut present: Vec<NodeId> = graph
-        .bucket(Watch::Subject(subject))
-        .iter()
-        .copied()
-        .filter(|node| covered_by(graph, *node, covered))
-        .collect();
+    let mut present = present.to_vec();
     present.sort_unstable_by_key(|node| std::cmp::Reverse(graph.nodes[*node].depth));
     let mut maxima: Vec<NodeId> = Vec::new();
-    for node in present {
+    for node in &present {
         if !maxima
             .iter()
-            .any(|maximal| super::subject::dominates(graph, *maximal, subject, node))
+            .any(|maximal| super::subject::dominates(graph, *maximal, subject, *node))
         {
-            maxima.push(node);
+            maxima.push(*node);
         }
     }
     candidates
@@ -1778,10 +1772,8 @@ fn dominated_writes(
             maxima
                 .iter()
                 .any(|maximal| super::subject::dominates(graph, *maximal, subject, *node))
-                || graph
-                    .bucket(Watch::Subject(subject))
+                || present
                     .iter()
-                    .filter(|other| covered_by(graph, **other, covered))
                     .any(|other| super::subject::dominates(graph, *other, subject, *node))
         })
         .collect()
@@ -1824,12 +1816,9 @@ fn previous_checkpoint_in(
         .map(|(_, id)| id)
 }
 
-/// The records a stub commit of `scope` may weigh for the delta at `coverage`:
-/// every record newly covered since `previous` and what its writes supersede.
-/// A record becomes a stub only when it is dominated by another covered
-/// record, so a delta weighs the records coverage added, not every record of
-/// the scope.
-fn delta_candidates(
+/// The records covered at this checkpoint and not at `previous`: the only
+/// records a stub delta can add, and the only possible dominators of one.
+fn newly_covered(
     graph: &Graph,
     coverage: &Coverage,
     previous: Option<RoomOperationId>,
@@ -1837,7 +1826,7 @@ fn delta_candidates(
     let previous_tops = previous
         .and_then(|id| graph.get(id))
         .map(|node| checkpoint_tops(graph, node));
-    let mut candidates = BTreeSet::new();
+    let mut newly = BTreeSet::new();
     for (chain_ref, top) in &coverage.tops {
         let Some(chain) = graph.chain_index(*chain_ref) else {
             continue;
@@ -1866,34 +1855,43 @@ fn delta_candidates(
             {
                 continue;
             }
-            candidates.insert(*node);
-            for write in record.header.writes.as_slice() {
-                for id in write.supersedes.as_slice() {
-                    if let Some(candidate) = graph.get(*id) {
-                        candidates.insert(candidate);
-                    }
+            newly.insert(*node);
+        }
+    }
+    newly
+}
+
+/// The records a stub commit of `scope` may weigh for the delta: every newly
+/// covered record and what its writes supersede. A replaceable write that
+/// names no head still holds its own chain's earlier writes for the subject,
+/// so those are candidates too.
+fn delta_candidates(graph: &Graph, newly: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+    let mut candidates = newly.clone();
+    for node in newly {
+        let record = &graph.nodes[*node];
+        for write in record.header.writes.as_slice() {
+            for id in write.supersedes.as_slice() {
+                if let Some(candidate) = graph.get(*id) {
+                    candidates.insert(candidate);
                 }
-                // A replaceable write that names no head still holds its own
-                // chain's earlier writes for the subject: a valid clock may
-                // dominate them without naming them.
-                if write.supersedes.as_slice().is_empty() && replaceable(&record.action) {
-                    for earlier in &graph.chains[record.chain].nodes {
-                        let earlier_record = &graph.nodes[*earlier];
-                        if earlier_record.removed
-                            || earlier_record.seq() >= record.seq()
-                            || earlier_record.body().scope != record.body().scope
-                        {
-                            continue;
-                        }
-                        if earlier_record
-                            .header
-                            .writes
-                            .as_slice()
-                            .iter()
-                            .any(|other| other.subject == write.subject)
-                        {
-                            candidates.insert(*earlier);
-                        }
+            }
+            if write.supersedes.as_slice().is_empty() && replaceable(&record.action) {
+                for earlier in &graph.chains[record.chain].nodes {
+                    let earlier_record = &graph.nodes[*earlier];
+                    if earlier_record.removed
+                        || earlier_record.seq() >= record.seq()
+                        || earlier_record.body().scope != record.body().scope
+                    {
+                        continue;
+                    }
+                    if earlier_record
+                        .header
+                        .writes
+                        .as_slice()
+                        .iter()
+                        .any(|other| other.subject == write.subject)
+                    {
+                        candidates.insert(*earlier);
                     }
                 }
             }
@@ -1916,7 +1914,20 @@ fn stubs(
     previous: Option<RoomOperationId>,
 ) -> Vec<Vec<u8>> {
     let group = state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
-    let candidates = delta_candidates(graph, coverage, previous);
+    let newly = newly_covered(graph, coverage, previous);
+    let candidates = delta_candidates(graph, &newly);
+    // Only a record newly covered at this checkpoint can newly dominate
+    // another: an older record's clock cannot hold a record it never saw.
+    let mut present: BTreeMap<SubjectId, Vec<NodeId>> = BTreeMap::new();
+    for node in &newly {
+        let record = &graph.nodes[*node];
+        for write in record.header.writes.as_slice() {
+            present
+                .entry(SubjectId::of(&write.subject))
+                .or_default()
+                .push(*node);
+        }
+    }
     let mut writes: BTreeMap<SubjectId, BTreeSet<NodeId>> = BTreeMap::new();
     for candidate in &candidates {
         let record = &graph.nodes[*candidate];
@@ -1943,7 +1954,12 @@ fn stubs(
     for (subject, candidates) in &writes {
         dominated.insert(
             *subject,
-            dominated_writes(graph, *subject, candidates, &coverage.tops),
+            dominated_writes(
+                graph,
+                *subject,
+                candidates,
+                present.get(subject).map_or(&[], Vec::as_slice),
+            ),
         );
     }
     let mut entries = Vec::new();
@@ -2022,9 +2038,15 @@ fn stubs_oracle(
             .copied()
             .filter(|node| covered_by(graph, *node, tops))
             .collect();
+        let present: Vec<NodeId> = graph
+            .bucket(Watch::Subject(*subject))
+            .iter()
+            .copied()
+            .filter(|node| covered_by(graph, *node, tops))
+            .collect();
         dominated.insert(
             *subject,
-            dominated_writes(graph, *subject, &candidates, tops),
+            dominated_writes(graph, *subject, &candidates, &present),
         );
     }
     let mut entries = Vec::new();
