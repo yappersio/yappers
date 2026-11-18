@@ -748,3 +748,44 @@ fn as_of_layer_chain_path_matches_the_pairwise_oracle_and_stops_at_a_second_writ
         "another writer's version disables the path for every version"
     );
 }
+
+/// The acceptance's context is read from the decoded records already in the
+/// graph, and a pair that does not bind is refused by both it and the
+/// decoding oracle.
+#[test]
+fn acceptance_context_reads_the_decoded_records() {
+    let cast = cast();
+    let mut history = SignedPermissionStory::new(&cast, 7221, member_bits());
+    let first = history.join(2);
+    let second = history.join(3);
+    let inputs = history.inputs();
+    let evaluator = evaluate(&inputs);
+    let invite_of = |acceptance| {
+        let input = inputs
+            .iter()
+            .find(|input| input.operation.unsigned.operation_id == acceptance)
+            .expect("the acceptance input");
+        match decode_room_scoped_control_action(&input.operation).expect("decodes") {
+            Action::TargetInviteAccepted(acceptance) => acceptance.invite_operation_id,
+            action => panic!("not an acceptance: {action:?}"),
+        }
+    };
+    let first_invite = invite_of(first);
+    let second_invite = invite_of(second);
+    assert!(
+        evaluator.acceptance_context_for_test(first, first_invite),
+        "the first acceptance binds to its invite"
+    );
+    assert!(
+        evaluator.acceptance_context_for_test(second, second_invite),
+        "the second acceptance binds to its invite"
+    );
+    assert!(
+        !evaluator.acceptance_context_for_test(first, second_invite),
+        "another invite's target does not bind"
+    );
+    assert!(
+        !evaluator.acceptance_context_for_test(second, first_invite),
+        "the pairing is checked from both sides"
+    );
+}

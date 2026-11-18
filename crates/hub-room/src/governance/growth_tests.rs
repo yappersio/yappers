@@ -849,6 +849,7 @@ fn measure_growth_paths() {
 #[test]
 #[ignore = "opt-in A3 measurement: make-present time and ancestry visits by caller"]
 fn measure_a3_make_present_split() {
+    let _no_memo_cross = crate::GovernanceState::without_rule_memo_cross_check_for_test();
     let _no_live_cross = crate::governance::without_live_digest_cross_check();
     let _no_self_cross = crate::governance::without_self_denial_cross_check();
     let _no_frontier_index_cross = crate::governance::without_frontier_index_cross_check();
@@ -875,7 +876,7 @@ fn measure_a3_make_present_split() {
             .unwrap_or_default();
         eprintln!(
             "G0 A3 split at {records} records ({leaves} leaves): make present {:.1} ms; \
-             judgment {:.1} ms; accept {} judgments {:.1} ms; ancestry visits {}; newest losses \
+             judgment {:.1} ms; accept {} judgments {:.3} ms; ancestry visits {}; newest losses \
              shared {} merged {}; loss frontier builds {} visits {} bases {} full walks {}",
             millis(measured.settle_present_nanos),
             millis(measured.judgment_nanos),

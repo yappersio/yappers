@@ -279,6 +279,23 @@ pub(crate) use checkpoint::{
     without_stub_delta_cross_check,
 };
 
+/// Test-only: whether an acceptance binds to an invite through the decoded
+/// records alone.
+#[cfg(test)]
+impl GovernanceEvaluator {
+    pub(crate) fn acceptance_context_for_test(
+        &self,
+        acceptance: RoomOperationId,
+        invite: RoomOperationId,
+    ) -> bool {
+        let (Some(acceptance), Some(invite)) = (self.graph.get(acceptance), self.graph.get(invite))
+        else {
+            return false;
+        };
+        rules::Ctx::new(&self.graph, &self.cuts, self.now_ms).acceptance_context(acceptance, invite)
+    }
+}
+
 /// Test-only: runs `run` with every loss keeping its whole frontier (see
 /// `graph::Graph::reduce_frontier`).
 #[cfg(test)]

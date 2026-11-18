@@ -26,10 +26,12 @@ use hub_core::{
         validate_ownership_offer_closed_context, validate_ownership_offer_context,
         validate_revocation_cutoff_context, validate_role_reference_context,
         validate_role_unassignment_context, validate_scoped_denial_context,
-        validate_space_created_context, validate_target_invite_acceptance_context,
-        validate_target_invite_cancellation_context,
+        validate_space_created_context, validate_target_invite_cancellation_context,
     },
 };
+
+#[cfg(test)]
+use hub_core::room_scoped_control::validate_target_invite_acceptance_context;
 
 use super::{
     FUTURE_DATED_MS, GovernanceRejectReason, GovernanceVerdict, GovernanceWait, checkpoint,
@@ -4373,6 +4375,33 @@ impl<'a> Ctx<'a> {
         )
     }
 
+    /// The shape checks of
+    /// [`hub_core::room_scoped_control::validate_target_invite_acceptance_context`]
+    /// read from the decoded records already in the graph, rather than decoding
+    /// both bodies on every re-judgment (the A3 measurement's
+    /// `TargetInviteAccepted` cost).
+    pub(super) fn acceptance_context(&self, node: NodeId, invite: NodeId) -> bool {
+        let acceptance = self.record(node);
+        let Action::TargetInviteAccepted(accepted) = &acceptance.action else {
+            return false;
+        };
+        let invitation = self.record(invite);
+        let Action::TargetInviteCreated(created) = &invitation.action else {
+            return false;
+        };
+        let request = &accepted.request.unsigned;
+        let accepted_body = &acceptance.operation.unsigned.id_body;
+        let invitation_body = &invitation.operation.unsigned.id_body;
+        invitation_body.scope.room_id == request.room_id
+            && accepted_body.scope.room_id == request.room_id
+            && invitation.id() == request.invite_operation_id
+            && accepted.invite_operation_id == invitation.id()
+            && accepted.target_account_id == created.target_account_id
+            && accepted.target_account_id == request.requester_account_id
+            && accepted_body.created_at_ms >= invitation_body.created_at_ms
+            && accepted_body.created_at_ms < created.expires_at_ms
+    }
+
     /// An acceptance on its own (today's `authorize_target_invite_accepted`
     /// and `join_standing`), weighing no other record of its invite: its
     /// author is the invite's target, the invite has effect, the join
@@ -4390,10 +4419,16 @@ impl<'a> Ctx<'a> {
         if record.author() != action.target_account_id {
             return Ok(reject(Reason::InvalidTargetInviteContext));
         }
-        let context = validate_target_invite_acceptance_context(
-            &self.record(invite).operation,
-            &record.operation,
-        );
+        let context = self.acceptance_context(node, invite);
+        #[cfg(test)]
+        if rule_memo_cross_check() {
+            let oracle = validate_target_invite_acceptance_context(
+                &self.record(invite).operation,
+                &record.operation,
+            )
+            .is_ok();
+            assert_eq!(context, oracle, "acceptance context reading");
+        }
         match self.verdict(invite) {
             GovernanceVerdict::Effective => {}
             // An invite a loss of its issuer took is judged at the acceptance
@@ -4401,8 +4436,8 @@ impl<'a> Ctx<'a> {
             // past: a lagging loss voids the invite and no join past it (ADR
             // 0055 decision 92 as amended 2026-11-12, adversarial review G2).
             GovernanceVerdict::NoEffect(Reason::AfterDenialCutoff | Reason::PermissionRevoked)
-                if context.is_ok() => {}
-            GovernanceVerdict::NoEffect(_) if context.is_ok() => {
+                if context => {}
+            GovernanceVerdict::NoEffect(_) if context => {
                 return Ok(no_effect(Reason::IneffectiveReference));
             }
             GovernanceVerdict::NoEffect(_) => {
@@ -4410,7 +4445,7 @@ impl<'a> Ctx<'a> {
             }
             _ => return Err(dependency()),
         }
-        if context.is_err() {
+        if !context {
             return Ok(reject(Reason::InvalidTargetInviteContext));
         }
         self.join_standing(node, action.target_account_id, invite)?;
