@@ -139,7 +139,6 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   openStage: "Yayını aç",
 
   // The stream stage.
-  stageLabel: (name: string) => `${name} kişisinin ekranı`,
   stageMeta: (width: number, height: number, frameRate: number) =>
     `${width} × ${height} · ${frameRate} fps`,
   viewportLabel: (name: string) => `${name} kişisinin paylaşılan ekranı`,
@@ -181,9 +180,6 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   cameraOff: "Kamerayı kapat",
   flipCamera: "Kamerayı çevir",
   selfCameraLabel: "Kameran",
-  peerCameraLabel: (name: string) => `${name} kişisinin kamerası`,
-  cameraFull: "Kamera dolu",
-  cameraUnavailable: "Kamera kullanılamıyor",
   cameraDenied: "Kamera izni verilmedi",
   cameraFailed: "Kamera açılamadı",
   cameraNotAllowed: "Burada kamera açamazsın",

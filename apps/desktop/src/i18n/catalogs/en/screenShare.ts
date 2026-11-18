@@ -6,7 +6,7 @@ import { commandErrorMessage } from "../../commandErrors";
 // (`calls.askStopStreamAndMove`): they belong to the one-call rules.
 
 import type { ShareEndedReason } from "../../../features/screenShare/shareController";
-import type { WatchEndedReason } from "../../../features/screenShare/watchController";
+import type { MediaEndedReason } from "../../../features/screenShare/watchController";
 import type { ShareNotice, ViewerNotice } from "../../../bridge/screenShareBridge";
 
 export const screenShareMessages = {
@@ -143,7 +143,6 @@ export const screenShareMessages = {
   openStage: "Open the stream",
 
   // The stream stage.
-  stageLabel: (name: string) => `${name}'s screen`,
   stageMeta: (width: number, height: number, frameRate: number) =>
     `${width} × ${height} · ${frameRate} fps`,
   viewportLabel: (name: string) => `The shared screen of ${name}`,
@@ -164,7 +163,7 @@ export const screenShareMessages = {
         return "Poor connection: catching up";
     }
   },
-  watchEnded: (reason: WatchEndedReason): string => commandErrorMessage("en", "screen_watch_" + reason, "screenShare.watchEnded"),
+  watchEnded: (reason: MediaEndedReason): string => commandErrorMessage("en", "screen_watch_" + reason, "screenShare.watchEnded"),
   watchFailure: (code: string): string => commandErrorMessage("en", code, "screenShare.watchFailure"),
   streamEndedBeforeWatch: "The stream ended before you could watch",
 
@@ -174,9 +173,6 @@ export const screenShareMessages = {
   cameraOff: "Turn camera off",
   flipCamera: "Flip camera",
   selfCameraLabel: "Your camera",
-  peerCameraLabel: (name: string) => `${name}'s camera`,
-  cameraFull: "Camera full",
-  cameraUnavailable: "Camera unavailable",
   cameraDenied: "Camera access denied",
   cameraFailed: "The camera couldn't start",
   cameraNotAllowed: "You can't turn on a camera here",

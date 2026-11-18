@@ -1,29 +1,28 @@
-// The stream decoder (T13, SS4; `docs/design/screen-share.md`, "Decoding and display"): the page's
-// side of the decode worker, one per watched stream, for the viewer's stage (SS5) to use.
+// The page's side of the decode workers (M6; design 4.11, MD-05): a host owns one worker and hands
+// out one decoder per subscription, so several pictures can share a worker.
 //
-//   const decoder = createStreamDecoder({
-//     onKeyframeNeeded: () => void watch?.requestKeyframe(),
-//     onQueue: (frames) => watch?.reportDecoderQueue(frames),
-//     onSize: (size) => showPicture(size),        // the first frame is drawn; the size changed
-//     onFailed: (reason) => showCannotPlay(reason),
-//   });
-//   decoder.attachCanvas(stageCanvas);
-//   const watch = await watchScreenShare(sharer, capabilities.decoders, {
-//     onInfo: (info) => decoder.configure(info),
-//     onFrame: (frame) => decoder.decode(frame),
-//     onNotice: ...,
-//     onEnded: (reason) => decoder.close(),
-//   });
+//   const host = createDecodeHost();                  // one worker
+//   const decoder = host.create(hooks, { encoding: 1, software: true });
+//   decoder.attachCanvas(stageCanvas);                // or attachOffscreen(handedBack)
+//   decoder.configure(info);
+//   decoder.decode(frame);                            // frame.message is transferred
+//   const offscreen = await decoder.detach();         // hands the canvas back
+//   decoder.close(); host.close();
 //
-// The worker draws each decoded frame to the canvas and closes it: decoded frames never reach the
-// page, so a look switch or a re-render of the stage neither stalls the video nor is stalled by it.
+// One shared host carries every `low` camera picture; a `main` camera and a screen each get a host
+// of their own. The worker draws each decoded frame to the canvas and closes it: decoded frames
+// never reach the page, so a look switch or a re-render of the stage neither stalls the video nor
+// is stalled by it.
 //   - `attachCanvas` moves control of a canvas element to the worker
-//     (`transferControlToOffscreen`), which a canvas allows once. A stage that mounts anew brings
-//     a new canvas element and attaches it: the worker keeps the last picture on it.
+//     (`transferControlToOffscreen`), which a canvas allows once. A stage that mounts anew takes
+//     the kept element; `attachOffscreen` takes one handed back by another worker.
 //   - `decode` takes the frame's buffer along (it is transferred): the frame's `message` is
 //     unusable afterwards.
 //   - Frames may come before `configure` or before the decoder is ready; they wait for a keyframe,
 //     which the decoder asks for by `onKeyframeNeeded` (at most once a second).
+//   - A worker that dies is made anew: every decoder of the old worker is attached to a fresh
+//     canvas (`freshCanvas`), configured again and asked for a keyframe. One decoder's failure
+//     only tells its own hooks.
 //   - `close` is final; calls after it do nothing.
 
 import { mainEncoding, type StreamInfo, type ViewerFrame } from "../../bridge/screenShareBridge";
@@ -34,14 +33,19 @@ import type { DecodeFailure, DecodeRequest, DecodeResponse } from "./decodeRunti
 export interface StreamDecoderHooks {
   /** The decoder needs a keyframe: ask the sharer for one. */
   onKeyframeNeeded(): void;
-  /** How many frames wait in the decoder, about twice a second while it runs. */
-  onQueue(frames: number): void;
+  /**
+   * How many frames wait in the decoder and how many pictures it has drawn, about twice a second
+   * while it runs; `lastDrawnAt` is the worker's clock, `null` before the first picture.
+   */
+  onQueue(frames: number, drawn: number, lastDrawnAt: number | null): void;
   /** The picture's size: sent when the first frame is drawn, and whenever it changes. */
   onSize(size: { width: number; height: number }): void;
   /** The stream cannot be played on this device. */
   onFailed(reason: DecodeFailure): void;
   /** Sustained worker-inbox pressure, independently of the native decoder queue. */
   onOverload?(): void;
+  /** A restarted worker draws to a fresh element; the host must show this one instead. */
+  onCanvasReplaced?(canvas: HTMLCanvasElement): void;
 }
 
 /** What the decoder needs of a worker. */
@@ -52,20 +56,41 @@ export interface DecodeWorkerLike {
   onerror: ((event: ErrorEvent) => void) | null;
 }
 
+export interface DecodeDecoderOptions {
+  /** `0` main, `1` a camera's low encoding: the one this decoder plays. */
+  encoding: 0 | 1;
+  /** Ask the decoder for software where the platform takes it (`low` pictures). */
+  software?: boolean;
+  /** The element to draw to, or an offscreen handed back by another worker. */
+  canvas?: HTMLCanvasElement | OffscreenCanvas;
+  /** A fresh element when the worker died; without one the picture fails. */
+  freshCanvas?(): HTMLCanvasElement;
+}
+
 export interface StreamDecoder {
-  /** Hands the worker the canvas it draws to; see the module comment. */
+  /** Hands the worker the element it draws to; see the module comment. */
   attachCanvas(canvas: HTMLCanvasElement): void;
+  /** Hands the worker an `OffscreenCanvas` another worker gave back. */
+  attachOffscreen(canvas: OffscreenCanvas): void;
   /** The stream's info, at the start and at every change. */
   configure(info: StreamInfo): void;
   /** One frame, in order; its buffer moves to the worker. */
   decode(frame: ViewerFrame): void;
+  /** Hands the canvas back, transferred; `null` when the worker holds none. */
+  detach(): Promise<OffscreenCanvas | null>;
   close(): void;
 }
 
-export function browserDecodeWorker(): DecodeWorkerLike {
+export interface DecodeHost {
+  create(hooks: StreamDecoderHooks, options: DecodeDecoderOptions): StreamDecoder;
+  /** Ends the worker; every decoder of it is over. */
+  close(): void;
+}
+
+export function browserDecodeWorker(name = "hub-screen-decode"): DecodeWorkerLike {
   return new Worker(new URL("./decode.worker.ts", import.meta.url), {
     type: "module",
-    name: "hub-screen-decode",
+    name,
   });
 }
 
@@ -73,87 +98,166 @@ export const MAX_DECODE_MESSAGES = 4;
 export const MAX_DECODE_BYTES = 2 * 1024 * 1024;
 const OVERLOAD_DROPS = 8;
 
-export function createStreamDecoder(
-  hooks: StreamDecoderHooks,
-  createWorker: () => DecodeWorkerLike = browserDecodeWorker,
-): StreamDecoder {
-  const worker = createWorker();
+interface Client {
+  id: number;
+  hooks: StreamDecoderHooks;
+  options: DecodeDecoderOptions;
+  closed: boolean;
+  nextId: number;
+  bytes: number;
+  awaitingKeyframe: boolean;
+  lastRequest: number;
+  dropped: number;
+  pending: Map<number, number>;
+  configure: Extract<DecodeRequest, { type: "configure" }> | null;
+  detachWaiter: ((canvas: OffscreenCanvas | null) => void) | null;
+}
+
+export function createDecodeHost(
+  createWorker: () => DecodeWorkerLike = () => browserDecodeWorker(),
+): DecodeHost {
+  let worker = createWorker();
   let closed = false;
-  let nextId = 0;
-  let bytes = 0;
-  let awaitingKeyframe = false;
-  let lastRequest = -Infinity;
-  let dropped = 0;
-  const pending = new Map<number, number>();
-  const requestKeyframe = () => {
-    if (performance.now() - lastRequest < KEYFRAME_REQUEST_INTERVAL_MS) return;
-    lastRequest = performance.now();
-    hooks.onKeyframeNeeded();
+  let nextDecoder = 0;
+  const clients = new Map<number, Client>();
+
+  const requestKeyframe = (client: Client) => {
+    if (performance.now() - client.lastRequest < KEYFRAME_REQUEST_INTERVAL_MS) return;
+    client.lastRequest = performance.now();
+    client.hooks.onKeyframeNeeded();
   };
-  worker.onmessage = (event) => {
+
+  const postConfigure = (client: Client) => {
+    if (client.configure === null || client.closed) return;
+    worker.postMessage(client.configure);
+  };
+
+  const handleFailure = (client: Client, reason: DecodeFailure) => {
+    if (client.closed) return;
+    client.hooks.onFailed(reason);
+  };
+
+  const restart = () => {
+    if (closed) return;
+    worker.terminate();
+    worker = createWorker();
+    worker.onmessage = onMessage;
+    worker.onerror = onError;
+    for (const client of clients.values()) {
+      if (client.closed) continue;
+      const fresh = client.options.freshCanvas?.();
+      if (fresh === undefined) {
+        handleFailure(client, "decode_error");
+        continue;
+      }
+      client.options.canvas = fresh;
+      client.hooks.onCanvasReplaced?.(fresh);
+      let offscreen: OffscreenCanvas;
+      try {
+        offscreen = fresh.transferControlToOffscreen();
+      } catch {
+        handleFailure(client, "decode_error");
+        continue;
+      }
+      worker.postMessage({ type: "attach", decoder: client.id, canvas: offscreen }, [offscreen]);
+      client.awaitingKeyframe = true;
+      postConfigure(client);
+    }
+  };
+
+  const onError = () => restart();
+
+  const onMessage = (event: MessageEvent<DecodeResponse>) => {
     if (closed) return;
     const response = event.data;
+    const client = clients.get(response.decoder);
+    if (client === undefined) return;
     switch (response.type) {
       case "consumed": {
-        const size = pending.get(response.id);
+        const size = client.pending.get(response.id);
         if (size === undefined) return;
-        pending.delete(response.id);
-        bytes -= size;
-        if (awaitingKeyframe) requestKeyframe();
-        else dropped = 0;
+        client.pending.delete(response.id);
+        client.bytes -= size;
+        if (client.awaitingKeyframe) requestKeyframe(client);
+        else client.dropped = 0;
         return;
       }
       case "queue":
-        hooks.onQueue(response.frames);
+        client.hooks.onQueue(response.frames, response.drawn, response.lastDrawnAt);
         return;
       case "keyframe-needed":
-        hooks.onKeyframeNeeded();
+        client.hooks.onKeyframeNeeded();
         return;
       case "size":
-        hooks.onSize({ width: response.width, height: response.height });
+        client.hooks.onSize({ width: response.width, height: response.height });
         return;
       case "failed":
-        hooks.onFailed(response.reason);
+        handleFailure(client, response.reason);
+        return;
+      case "detached": {
+        const waiter = client.detachWaiter;
+        client.detachWaiter = null;
+        waiter?.(response.canvas);
+      }
     }
   };
-  // A worker that dies leaves the stream not playable.
-  worker.onerror = () => {
-    if (!closed) hooks.onFailed("decode_error");
-  };
-  return {
+
+  worker.onmessage = onMessage;
+  worker.onerror = onError;
+
+  const decoderOf = (client: Client): StreamDecoder => ({
     attachCanvas(canvas) {
-      if (closed) return;
-      const offscreen = canvas.transferControlToOffscreen();
-      worker.postMessage({ type: "attach", canvas: offscreen }, [offscreen]);
-    },
-    configure(info) {
-      if (closed) return;
-      const main = mainEncoding(info);
-      worker.postMessage({
-        type: "configure",
-        generation: info.generation,
-        codec: main.codec,
-        width: main.width,
-        height: main.height,
-        fps: main.fps,
-      });
-    },
-    decode(frame) {
-      if (closed) return;
-      const full = bytes + frame.message.byteLength > MAX_DECODE_BYTES;
-      if (pending.size >= MAX_DECODE_MESSAGES || full) {
-        awaitingKeyframe = true;
-        if (++dropped === OVERLOAD_DROPS) hooks.onOverload?.();
+      if (client.closed) return;
+      let offscreen: OffscreenCanvas;
+      try {
+        offscreen = canvas.transferControlToOffscreen();
+      } catch {
+        handleFailure(client, "decode_error");
         return;
       }
-      if (awaitingKeyframe && !frame.keyframe) { requestKeyframe(); return; }
-      awaitingKeyframe = false;
-      const id = ++nextId;
-      pending.set(id, frame.message.byteLength);
-      bytes += frame.message.byteLength;
+      client.options.canvas = canvas;
+      worker.postMessage({ type: "attach", decoder: client.id, canvas: offscreen }, [offscreen]);
+    },
+    attachOffscreen(canvas) {
+      if (client.closed) return;
+      client.options.canvas = canvas;
+      worker.postMessage({ type: "attach", decoder: client.id, canvas }, [canvas]);
+    },
+    configure(info) {
+      if (client.closed) return;
+      const encoding = info.encodings.find((each) => each.id === client.options.encoding) ??
+        mainEncoding(info);
+      const configure: Extract<DecodeRequest, { type: "configure" }> = {
+        type: "configure",
+        decoder: client.id,
+        generation: info.generation,
+        codec: encoding.codec,
+        width: encoding.width,
+        height: encoding.height,
+        fps: encoding.fps,
+        software: client.options.software === true,
+      };
+      client.configure = configure;
+      client.awaitingKeyframe = true;
+      worker.postMessage(configure);
+    },
+    decode(frame) {
+      if (client.closed) return;
+      const full = client.bytes + frame.message.byteLength > MAX_DECODE_BYTES;
+      if (client.pending.size >= MAX_DECODE_MESSAGES || full) {
+        client.awaitingKeyframe = true;
+        if (++client.dropped === OVERLOAD_DROPS) client.hooks.onOverload?.();
+        return;
+      }
+      if (client.awaitingKeyframe && !frame.keyframe) { requestKeyframe(client); return; }
+      client.awaitingKeyframe = false;
+      const id = ++client.nextId;
+      client.pending.set(id, frame.message.byteLength);
+      client.bytes += frame.message.byteLength;
       worker.postMessage(
         {
           type: "frame",
+          decoder: client.id,
           id,
           keyframe: frame.keyframe,
           sequence: frame.sequence,
@@ -164,11 +268,63 @@ export function createStreamDecoder(
         [frame.message],
       );
     },
+    detach() {
+      if (client.closed) return Promise.resolve(null);
+      return new Promise((resolve) => {
+        client.detachWaiter = resolve;
+        worker.postMessage({ type: "detach", decoder: client.id });
+      });
+    },
+    close() {
+      if (client.closed) return;
+      client.closed = true;
+      client.pending.clear();
+      client.bytes = 0;
+      client.detachWaiter?.(null);
+      client.detachWaiter = null;
+      clients.delete(client.id);
+      if (!closed) worker.postMessage({ type: "close-decoder", decoder: client.id });
+    },
+  });
+
+  return {
+    create(hooks, options) {
+      if (closed) throw new Error("decode host is closed");
+      const client: Client = {
+        id: ++nextDecoder,
+        hooks,
+        options: { ...options },
+        closed: false,
+        nextId: 0,
+        bytes: 0,
+        awaitingKeyframe: false,
+        lastRequest: -Infinity,
+        dropped: 0,
+        pending: new Map(),
+        configure: null,
+        detachWaiter: null,
+      };
+      clients.set(client.id, client);
+      const decoder = decoderOf(client);
+      if (options.canvas !== undefined) {
+        if (typeof (options.canvas as HTMLCanvasElement).transferControlToOffscreen === "function") {
+          decoder.attachCanvas(options.canvas as HTMLCanvasElement);
+        } else {
+          decoder.attachOffscreen(options.canvas as OffscreenCanvas);
+        }
+      }
+      return decoder;
+    },
     close() {
       if (closed) return;
       closed = true;
-      pending.clear();
-      bytes = 0;
+      for (const client of clients.values()) {
+        client.closed = true;
+        client.pending.clear();
+        client.detachWaiter?.(null);
+        client.detachWaiter = null;
+      }
+      clients.clear();
       worker.onmessage = null;
       worker.onerror = null;
       worker.postMessage({ type: "close" });

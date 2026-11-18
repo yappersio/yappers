@@ -1,22 +1,25 @@
-// The decode worker's runtime (T13, SS4; `docs/design/screen-share.md`, "Decoding and display"),
-// kept apart from the worker entry so it can be tested without a worker. It decodes the frames of
-// one watched stream with WebCodecs and draws each decoded frame to an `OffscreenCanvas` the stage
-// handed over, closing it at once: decoded frames never leave the worker.
+// The decode worker's runtime (M6; design 4.11, MD-05), kept apart from the worker entry so it can
+// be tested without a worker. One runtime hosts several decoders -- one per subscription -- each
+// with its own canvas, queue, playout delay, keyframe pacing and failure window. The worker itself
+// is shared by every `low` camera picture; a `main` camera and a screen each get their own.
 //
-//   - It is configured from the stream's info, and again whenever the info changes the codec or
-//     the size; until the decoder is ready, and after any trouble, it waits for a keyframe and asks
-//     for one (at most once a second).
-//   - At most `MAX_DECODE_QUEUE` frames wait in the decoder. A delta frame that finds it fuller
-//     waits for the next keyframe; a keyframe that finds it fuller starts the decoder over.
+//   - A decoder is configured from its stream's info, and again whenever the info changes the codec
+//     or the size; until it is ready, and after any trouble, it waits for a keyframe and asks for
+//     one (at most once a second, per decoder).
+//   - At most `MAX_DECODE_QUEUE` frames wait in a decoder. A delta frame that finds it fuller waits
+//     for the next keyframe; a keyframe that finds it fuller starts the decoder over.
 //   - A gap in the sequence (a frame that never came) breaks the chain: the frames after it wait
 //     for a keyframe. The sequence jumps where the sharer skipped frames on purpose, but only ever
 //     up to a keyframe, so a gap before a delta frame is a real loss.
 //   - A decoder that fails is made anew and waits for a keyframe; three failures in ten seconds
-//     end the stream as not playable.
-//   - The queue size is reported every half second while a decoder runs.
+//     end that stream as not playable. Other decoders in the runtime are untouched.
+//   - The queue, the drawn count and the last drawn moment are reported every half second while a
+//     decoder runs, which the page turns into received/decoded fps and freeze time.
 //   - A decoded picture is shown on the sharer's clock, a short adaptive moment (40-120 ms, see
 //     `playoutDelay.ts`) after it could be, so uneven arrivals play evenly. At most
 //     `MAX_HELD_PICTURES` wait; past that the oldest shows at once.
+//   - `detach` hands a canvas back to the page (transferred), so it can be moved to another worker
+//     when a tile changes between `low` and `main`. `attach` takes the canvas of a new decoder.
 
 import { createPlayoutDelay } from "./playoutDelay";
 import { decoderConfig, type Size } from "./screenSharePresets";
@@ -29,6 +32,8 @@ export interface DecodeConfigure {
   width: number;
   height: number;
   fps: number;
+  /** Ask for software decoding (a `low` camera picture), so hardware stays for main and screen. */
+  software?: boolean;
 }
 
 export interface DecodeFrame {
@@ -42,27 +47,33 @@ export interface DecodeFrame {
 }
 
 export type DecodeRequest =
-  /** The canvas frames are drawn to; a new one replaces the old and takes over its picture. */
-  | { type: "attach"; canvas: OffscreenCanvas }
-  | ({ type: "configure" } & DecodeConfigure)
-  | ({ type: "frame"; id: number } & DecodeFrame)
+  /** The canvas a decoder draws to; a new one replaces the old and takes over its picture. */
+  | { type: "attach"; decoder: number; canvas: OffscreenCanvas }
+  | ({ type: "configure"; decoder: number } & DecodeConfigure)
+  | ({ type: "frame"; decoder: number; id: number } & DecodeFrame)
+  /** Hands the canvas back in the reply, transferred; the decoder is forgotten. */
+  | { type: "detach"; decoder: number }
+  /** Forgets one decoder without a reply. */
+  | { type: "close-decoder"; decoder: number }
   | { type: "close" };
 
 export type DecodeFailure = "unsupported" | "decode_error";
 
 export type DecodeResponse =
-  | { type: "consumed"; id: number }
-  /** How many frames wait in the decoder. */
-  | { type: "queue"; frames: number }
-  | { type: "keyframe-needed" }
+  | { type: "consumed"; decoder: number; id: number }
+  /** How many frames wait in the decoder, how many pictures it drew, and when it last drew one. */
+  | { type: "queue"; decoder: number; frames: number; drawn: number; lastDrawnAt: number | null }
+  | { type: "keyframe-needed"; decoder: number }
   /** The size of the picture: sent with the first frame drawn, and whenever it changes. */
-  | { type: "size"; width: number; height: number }
-  /** The stream cannot be played; the runtime decodes no more until it is configured again. */
-  | { type: "failed"; reason: DecodeFailure };
+  | { type: "size"; decoder: number; width: number; height: number }
+  /** The stream cannot be played; this decoder decodes no more until it is configured again. */
+  | { type: "failed"; decoder: number; reason: DecodeFailure }
+  /** The answer to `detach`: the canvas, handed back, or `null` when there was none. */
+  | { type: "detached"; decoder: number; canvas: OffscreenCanvas | null };
 
 /** What the runtime needs of its worker scope, so a test can stand in for it. */
 export interface DecodeScope {
-  postMessage(message: DecodeResponse): void;
+  postMessage(message: DecodeResponse, transfer?: Transferable[]): void;
   VideoDecoder: (new (init: VideoDecoderInit) => VideoDecoder) & {
     isConfigSupported(config: VideoDecoderConfig): Promise<VideoDecoderSupport>;
   };
@@ -91,48 +102,58 @@ export const FAILURE_WINDOW_MS = 10_000;
 /** The most decoded pictures that wait for their moment to show. */
 export const MAX_HELD_PICTURES = 6;
 
-export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
-  let canvas: OffscreenCanvas | null = null;
-  let context: OffscreenCanvasRenderingContext2D | null = null;
-  let drawn: Size | null = null;
-  let stream: DecodeConfigure | null = null;
-  let config: VideoDecoderConfig | null = null;
-  let decoder: VideoDecoder | null = null;
-  /** Counts the configurations, so that an answer for an old one is not used. */
-  let epoch = 0;
-  let awaitingKeyframe = true;
-  let lastSequence: number | null = null;
-  let lastKeyframeRequest: number | null = null;
-  let failures: number[] = [];
-  let failed = false;
-  let queueTimer: number | null = null;
-  const playout = createPlayoutDelay();
-  /** Decoded pictures waiting for their moment, oldest first, and the timer of the first. */
-  let held: VideoFrame[] = [];
-  let showTimer: number | null = null;
+interface DecoderState {
+  id: number;
+  canvas: OffscreenCanvas | null;
+  context: OffscreenCanvasRenderingContext2D | null;
+  drawn: Size | null;
+  stream: DecodeConfigure | null;
+  config: VideoDecoderConfig | null;
+  decoder: VideoDecoder | null;
+  epoch: number;
+  awaitingKeyframe: boolean;
+  lastSequence: number | null;
+  lastKeyframeRequest: number | null;
+  failures: number[];
+  failed: boolean;
+  queueTimer: number | null;
+  playout: ReturnType<typeof createPlayoutDelay>;
+  held: VideoFrame[];
+  showTimer: number | null;
+  drawnFrames: number;
+  lastDrawnAt: number | null;
+}
 
-  const requestKeyframe = () => {
+export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
+  const decoders = new Map<number, DecoderState>();
+
+  const stateOf = (id: number) => decoders.get(id) ?? null;
+
+  const requestKeyframe = (state: DecoderState) => {
     const now = scope.now();
-    if (lastKeyframeRequest !== null && now - lastKeyframeRequest < KEYFRAME_REQUEST_INTERVAL_MS) {
+    if (state.lastKeyframeRequest !== null &&
+      now - state.lastKeyframeRequest < KEYFRAME_REQUEST_INTERVAL_MS) {
       return;
     }
-    lastKeyframeRequest = now;
-    scope.postMessage({ type: "keyframe-needed" });
+    state.lastKeyframeRequest = now;
+    scope.postMessage({ type: "keyframe-needed", decoder: state.id });
   };
 
-  const draw = (frame: VideoFrame) => {
+  const draw = (state: DecoderState, frame: VideoFrame) => {
     try {
-      if (canvas === null || context === null) return;
+      if (state.canvas === null || state.context === null) return;
       const width = frame.displayWidth;
       const height = frame.displayHeight;
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
+      if (state.canvas.width !== width || state.canvas.height !== height) {
+        state.canvas.width = width;
+        state.canvas.height = height;
       }
-      context.drawImage(frame, 0, 0);
-      if (drawn === null || drawn.width !== width || drawn.height !== height) {
-        drawn = { width, height };
-        scope.postMessage({ type: "size", width, height });
+      state.context.drawImage(frame, 0, 0);
+      state.drawnFrames += 1;
+      state.lastDrawnAt = scope.now();
+      if (state.drawn === null || state.drawn.width !== width || state.drawn.height !== height) {
+        state.drawn = { width, height };
+        scope.postMessage({ type: "size", decoder: state.id, width, height });
       }
     } finally {
       frame.close();
@@ -140,147 +161,162 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
   };
 
   /** Shows every held picture that is due, then waits for the next. */
-  const showDue = () => {
-    showTimer = null;
-    while (held.length > 0) {
-      const next = held[0]!;
-      const wait = held.length > MAX_HELD_PICTURES ? 0 : playout.wait(next.timestamp, scope.now());
+  const showDue = (state: DecoderState) => {
+    state.showTimer = null;
+    while (state.held.length > 0) {
+      const next = state.held[0]!;
+      const wait = state.held.length > MAX_HELD_PICTURES
+        ? 0 : state.playout.wait(next.timestamp, scope.now());
       if (wait > 0) {
-        showTimer = scope.setTimeout(showDue, wait);
+        state.showTimer = scope.setTimeout(() => showDue(state), wait);
         return;
       }
-      held.shift();
-      draw(next);
+      state.held.shift();
+      draw(state, next);
     }
   };
 
-  const present = (frame: VideoFrame) => {
-    held.push(frame);
-    if (showTimer === null) showDue();
+  const present = (state: DecoderState, frame: VideoFrame) => {
+    state.held.push(frame);
+    if (state.showTimer === null) showDue(state);
   };
 
-  const dropHeld = () => {
-    if (showTimer !== null) scope.clearTimeout(showTimer);
-    showTimer = null;
-    for (const frame of held) frame.close();
-    held = [];
-    playout.reset();
+  const dropHeld = (state: DecoderState) => {
+    if (state.showTimer !== null) scope.clearTimeout(state.showTimer);
+    state.showTimer = null;
+    for (const frame of state.held) frame.close();
+    state.held = [];
+    state.playout.reset();
   };
 
-  const stopQueueReports = () => {
-    if (queueTimer !== null) scope.clearInterval(queueTimer);
-    queueTimer = null;
+  const stopQueueReports = (state: DecoderState) => {
+    if (state.queueTimer !== null) scope.clearInterval(state.queueTimer);
+    state.queueTimer = null;
   };
 
-  const closeDecoder = () => {
-    stopQueueReports();
-    dropHeld();
-    if (decoder !== null && decoder.state !== "closed") decoder.close();
-    decoder = null;
+  const closeDecoder = (state: DecoderState) => {
+    stopQueueReports(state);
+    dropHeld(state);
+    if (state.decoder !== null && state.decoder.state !== "closed") state.decoder.close();
+    state.decoder = null;
   };
 
-  const fail = (reason: DecodeFailure) => {
-    failed = true;
-    closeDecoder();
-    scope.postMessage({ type: "failed", reason });
+  const fail = (state: DecoderState, reason: DecodeFailure) => {
+    state.failed = true;
+    closeDecoder(state);
+    scope.postMessage({ type: "failed", decoder: state.id, reason });
   };
 
-  const openDecoder = () => {
-    if (config === null) return;
-    closeDecoder();
-    awaitingKeyframe = true;
-    lastSequence = null;
-    try {
-      decoder = new scope.VideoDecoder({ output: present, error: onDecoderError });
-      decoder.configure(config);
-    } catch {
-      fail("unsupported");
-      return;
-    }
-    queueTimer = scope.setInterval(() => {
-      scope.postMessage({ type: "queue", frames: decoder?.decodeQueueSize ?? 0 });
-    }, QUEUE_REPORT_INTERVAL_MS);
-    requestKeyframe();
-  };
-
-  function onDecoderError() {
-    if (failed) return;
+  const onDecoderError = (state: DecoderState) => {
+    if (state.failed) return;
     const now = scope.now();
-    failures = [...failures.filter((at) => now - at < FAILURE_WINDOW_MS), now];
-    if (failures.length >= MAX_DECODER_FAILURES) {
-      fail("decode_error");
+    state.failures = [...state.failures.filter((at) => now - at < FAILURE_WINDOW_MS), now];
+    if (state.failures.length >= MAX_DECODER_FAILURES) {
+      fail(state, "decode_error");
       return;
     }
-    openDecoder();
-  }
+    openDecoder(state);
+  };
 
-  const configure = (next: DecodeConfigure) => {
+  const openDecoder = (state: DecoderState) => {
+    if (state.config === null) return;
+    closeDecoder(state);
+    state.awaitingKeyframe = true;
+    state.lastSequence = null;
+    try {
+      state.decoder = new scope.VideoDecoder({
+        output: (frame) => present(state, frame),
+        error: () => onDecoderError(state),
+      });
+      state.decoder.configure(state.config);
+    } catch {
+      fail(state, "unsupported");
+      return;
+    }
+    state.queueTimer = scope.setInterval(() => {
+      scope.postMessage({
+        type: "queue",
+        decoder: state.id,
+        frames: state.decoder?.decodeQueueSize ?? 0,
+        drawn: state.drawnFrames,
+        lastDrawnAt: state.lastDrawnAt,
+      });
+    }, QUEUE_REPORT_INTERVAL_MS);
+    requestKeyframe(state);
+  };
+
+  const configure = (state: DecoderState, next: DecodeConfigure) => {
     if (
-      stream !== null &&
-      stream.generation === next.generation &&
-      stream.codec === next.codec &&
-      stream.width === next.width &&
-      stream.height === next.height &&
-      stream.fps === next.fps
+      state.stream !== null &&
+      state.stream.generation === next.generation &&
+      state.stream.codec === next.codec &&
+      state.stream.width === next.width &&
+      state.stream.height === next.height &&
+      state.stream.fps === next.fps &&
+      state.stream.software === next.software
     ) {
       return;
     }
-    epoch += 1;
-    stream = next;
-    failed = false;
-    failures = [];
-    lastKeyframeRequest = null;
-    closeDecoder();
-    awaitingKeyframe = true;
-    lastSequence = null;
-    config = decoderConfig(next.codec, { width: next.width, height: next.height }, next.fps);
-    if (config === null) {
-      fail("unsupported");
+    state.epoch += 1;
+    state.stream = next;
+    state.failed = false;
+    state.failures = [];
+    state.lastKeyframeRequest = null;
+    closeDecoder(state);
+    state.awaitingKeyframe = true;
+    state.lastSequence = null;
+    const base = decoderConfig(next.codec, { width: next.width, height: next.height }, next.fps);
+    if (base === null) {
+      fail(state, "unsupported");
       return;
     }
-    const mine = epoch;
-    const wanted = config;
+    state.config = next.software === true
+      ? { ...base, hardwareAcceleration: "prefer-software" }
+      : base;
+    const mine = state.epoch;
+    const wanted = state.config;
     scope.VideoDecoder.isConfigSupported(wanted).then(
       (support) => {
-        if (mine !== epoch) return;
-        if (support.supported === true) openDecoder();
-        else fail("unsupported");
+        if (mine !== state.epoch) return;
+        if (support.supported === true) openDecoder(state);
+        else fail(state, "unsupported");
       },
       () => {
-        if (mine === epoch) fail("unsupported");
+        if (mine === state.epoch) fail(state, "unsupported");
       },
     );
   };
 
-  const decode = (frame: DecodeFrame) => {
-    if (failed) return;
-    if (decoder === null || decoder.state !== "configured") {
-      requestKeyframe();
+  const decode = (state: DecoderState, frame: DecodeFrame) => {
+    if (state.failed) return;
+    if (state.decoder === null || state.decoder.state !== "configured") {
+      requestKeyframe(state);
       return;
     }
-    if (lastSequence !== null && frame.sequence <= lastSequence) return;
-    if (!frame.keyframe && lastSequence !== null && frame.sequence !== lastSequence + 1) {
-      awaitingKeyframe = true;
+    if (state.lastSequence !== null && frame.sequence <= state.lastSequence) return;
+    if (!frame.keyframe && state.lastSequence !== null &&
+      frame.sequence !== state.lastSequence + 1) {
+      state.awaitingKeyframe = true;
     }
-    if (awaitingKeyframe && !frame.keyframe) {
-      requestKeyframe();
+    if (state.awaitingKeyframe && !frame.keyframe) {
+      requestKeyframe(state);
       return;
     }
-    if (decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
+    if (state.decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
       if (!frame.keyframe) {
-        awaitingKeyframe = true;
-        requestKeyframe();
+        state.awaitingKeyframe = true;
+        requestKeyframe(state);
         return;
       }
       // Behind at a keyframe: start over from it rather than wait for the queue.
-      if (config !== null) {
-        decoder.reset();
-        decoder.configure(config);
-        dropHeld();
+      if (state.config !== null) {
+        state.decoder.reset();
+        state.decoder.configure(state.config);
+        dropHeld(state);
       }
     }
     try {
-      decoder.decode(
+      state.decoder.decode(
         new scope.EncodedVideoChunk({
           type: frame.keyframe ? "key" : "delta",
           timestamp: frame.timestampUs,
@@ -288,52 +324,105 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
         }),
       );
     } catch {
-      onDecoderError();
+      onDecoderError(state);
       return;
     }
-    playout.arrived(frame.timestampUs, scope.now());
-    awaitingKeyframe = false;
-    lastSequence = frame.sequence;
+    state.playout.arrived(frame.timestampUs, scope.now());
+    state.awaitingKeyframe = false;
+    state.lastSequence = frame.sequence;
   };
 
-  const attach = (next: OffscreenCanvas) => {
+  const attach = (state: DecoderState, next: OffscreenCanvas) => {
     const nextContext = next.getContext("2d", { alpha: false, desynchronized: true });
     if (nextContext === null) return;
-    // The stage got a new canvas: it keeps the picture the old one showed.
-    if (canvas !== null && drawn !== null) {
-      next.width = canvas.width;
-      next.height = canvas.height;
-      nextContext.drawImage(canvas, 0, 0);
+    // A new canvas keeps the picture the old one showed.
+    if (state.canvas !== null && state.drawn !== null) {
+      next.width = state.canvas.width;
+      next.height = state.canvas.height;
+      nextContext.drawImage(state.canvas, 0, 0);
     }
-    canvas = next;
-    context = nextContext;
+    state.canvas = next;
+    state.context = nextContext;
   };
 
-  const close = () => {
-    epoch += 1;
-    closeDecoder();
-    stream = null;
-    config = null;
-    canvas = null;
-    context = null;
-    drawn = null;
+  const create = (id: number): DecoderState => ({
+    id,
+    canvas: null,
+    context: null,
+    drawn: null,
+    stream: null,
+    config: null,
+    decoder: null,
+    epoch: 0,
+    awaitingKeyframe: true,
+    lastSequence: null,
+    lastKeyframeRequest: null,
+    failures: [],
+    failed: false,
+    queueTimer: null,
+    playout: createPlayoutDelay(),
+    held: [],
+    showTimer: null,
+    drawnFrames: 0,
+    lastDrawnAt: null,
+  });
+
+  const detach = (id: number) => {
+    const state = stateOf(id);
+    if (state === null) {
+      scope.postMessage({ type: "detached", decoder: id, canvas: null });
+      return;
+    }
+    const canvas = state.canvas;
+    state.epoch += 1;
+    closeDecoder(state);
+    decoders.delete(id);
+    if (canvas === null) {
+      scope.postMessage({ type: "detached", decoder: id, canvas: null });
+      return;
+    }
+    scope.postMessage({ type: "detached", decoder: id, canvas }, [canvas]);
   };
 
   return {
     handle(request) {
       switch (request.type) {
-        case "attach":
-          attach(request.canvas);
+        case "attach": {
+          const state = stateOf(request.decoder) ?? create(request.decoder);
+          decoders.set(request.decoder, state);
+          attach(state, request.canvas);
           return;
-        case "configure":
-          configure(request);
+        }
+        case "configure": {
+          const state = stateOf(request.decoder) ?? create(request.decoder);
+          decoders.set(request.decoder, state);
+          configure(state, request);
           return;
-        case "frame":
-          try { decode(request); }
-          finally { scope.postMessage({ type: "consumed", id: request.id }); }
+        }
+        case "frame": {
+          const state = stateOf(request.decoder) ?? create(request.decoder);
+          decoders.set(request.decoder, state);
+          try { decode(state, request); }
+          finally { scope.postMessage({ type: "consumed", decoder: state.id, id: request.id }); }
           return;
+        }
+        case "detach":
+          detach(request.decoder);
+          return;
+        case "close-decoder": {
+          const state = stateOf(request.decoder);
+          if (state === null) return;
+          state.epoch += 1;
+          closeDecoder(state);
+          decoders.delete(request.decoder);
+          return;
+        }
         case "close":
-          close();
+          for (const state of decoders.values()) {
+            state.epoch += 1;
+            closeDecoder(state);
+          }
+          decoders.clear();
       }
     },
   };

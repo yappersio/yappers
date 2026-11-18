@@ -1,823 +1,378 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type {
-  ScreenShareCodec,
-  StreamInfo,
-  StreamPeer,
-  ViewerFrame,
-  WatchEndReason,
-  WatchHandle,
-  WatchHandlers,
+  StreamInfo, StreamPeer, WatchHandle, WatchHandlers, WatchWant,
 } from "../../bridge/screenShareBridge";
 
-import type { StreamDecoder, StreamDecoderHooks } from "./streamDecoder";
+import type { DecodeHost, DecodeDecoderOptions, StreamDecoder, StreamDecoderHooks } from "./streamDecoder";
 import {
-  ENDED_LINGER_MS,
-  ENDED_STAGE_LINGER_MS,
-  watchStageShown,
-  HIDDEN_PAUSE_MS,
-  NOTICE_MAX_MS,
-  NOTICE_MIN_MS,
-  UNREACHABLE_GIVE_UP_MS,
-  UNREACHABLE_RETRY_MS,
-  createWatchController,
-  samePeer,
-  type WatchControllerDependencies,
+  createMediaRegistry,
+  mediaKey,
+  type MediaAsk,
+  type MediaRegistryDependencies,
 } from "./watchController";
 
-// The controller runs against fakes for everything the webview and the bridge would do: a share
-// that answers when the test says, a decode worker that records what it is told, a clock, and a
-// window that can be hidden.
+const AIKO = { accountId: "account-aiko", deviceId: "device-aiko" };
+const KENJI = { accountId: "account-kenji", deviceId: "device-kenji" };
+const SCREEN = mediaKey(AIKO, "screen");
+const CAMERA = mediaKey(AIKO, "camera");
+const OTHER_CAMERA = mediaKey(KENJI, "camera");
+const ASK: MediaAsk = { encoding: 0, maxTemporal: 1, maxHeight: 720 };
 
-const AIKO: StreamPeer = { accountId: "account-aiko", deviceId: "device-aiko" };
-const KENJI: StreamPeer = { accountId: "account-kenji", deviceId: "device-kenji" };
+const info = (generation = "7"): StreamInfo => ({
+  generation,
+  sound: true,
+  encodings: [{ id: 0, codec: "h264_annexb", width: 1_280, height: 720, fps: 30,
+    bitrateKbps: 2_500, temporalLayers: 1 }],
+});
 
-const INFO: StreamInfo = {
-  generation: "77",
-  sound: false,
-  encodings: [{ id: 0, codec: "vp8", width: 1_280, height: 720, fps: 30,
-    bitrateKbps: 2500, temporalLayers: 0 }],
-};
-
-class FakeDecoder implements StreamDecoder {
-  attached: unknown[] = [];
-  configured: StreamInfo[] = [];
-  decoded: ViewerFrame[] = [];
-  closed = false;
-  constructor(public hooks: StreamDecoderHooks) {}
-  attachCanvas(canvas: HTMLCanvasElement) {
-    this.attached.push(canvas);
-  }
-  configure(info: StreamInfo) {
-    this.configured.push(info);
-  }
-  decode(frame: ViewerFrame) {
-    this.decoded.push(frame);
-  }
-  close() {
-    this.closed = true;
-  }
-}
-
-interface FakeWatch {
-  sharer: StreamPeer;
-  decoders: readonly ScreenShareCodec[];
+interface FakeSubscription {
+  peer: StreamPeer;
+  track: "camera" | "screen";
+  ask: WatchWant;
+  decoders: readonly string[];
   h264Level: number;
   handlers: WatchHandlers;
-  handle: WatchHandle & {
-    setWant: ReturnType<typeof vi.fn>;
-    requestKeyframe: ReturnType<typeof vi.fn>;
-    reportDecoder: ReturnType<typeof vi.fn>;
-    stop: ReturnType<typeof vi.fn>;
-  };
+  wants: WatchWant[];
+  keyframes: number;
+  stopped: boolean;
 }
 
-function frame(sequence: number, keyframe = false): ViewerFrame {
-  return {
-    keyframe,
-    codec: "vp8",
-    track: "screen",
-    encoding: 0,
-    temporal: 0,
-    generation: 77n,
-    sequence,
-    timestampUs: sequence * 33_000,
-    captureUnixUs: 0,
-    message: new ArrayBuffer(40),
-    payloadOffset: 40,
-  };
+interface FakeDecoder {
+  hooks: StreamDecoderHooks;
+  options: DecodeDecoderOptions;
+  configured: StreamInfo[];
+  frames: unknown[];
+  closed: boolean;
+  attachCanvas(canvas: HTMLCanvasElement): void;
+  attachOffscreen(canvas: OffscreenCanvas): void;
+  configure(info: StreamInfo): void;
+  decode(frame: unknown): void;
+  detach(): Promise<OffscreenCanvas | null>;
+  close(): void;
 }
 
-function setup(options: { live?: boolean; random?: () => number; decoders?: WatchControllerDependencies["decoders"] } = {}) {
+function harness(options: {
+  subscribeError?: string | null;
+  live?: boolean;
+} = {}) {
   let now = 0;
-  const timers: { id: number; at: number; callback: () => void }[] = [];
-  let timerIds = 0;
+  let nextTimer = 1;
+  const timers = new Map<number, { at: number; callback: () => void }>();
+  const subscriptions: FakeSubscription[] = [];
   const decoders: FakeDecoder[] = [];
-  const watches: FakeWatch[] = [];
-  const visibility: (() => void)[] = [];
-  let visible = true;
+  const hosts: DecodeHost[] = [];
+  const canvases: Array<{ remove: ReturnType<typeof vi.fn> }> = [];
+  let error: string | null = options.subscribeError ?? null;
   let live = options.live ?? true;
-  const callListeners: (() => void)[] = [];
-  let call: string | null = "voice:space:channel";
-  /** What the next `watch` does: answer with a handle, or fail with a code, or wait. */
-  let script: (call: { sharer: StreamPeer; index: number }) => Promise<void> | void = () =>
-    undefined;
-  const liveChecks: StreamPeer[] = [];
-  const dependencies: WatchControllerDependencies = {
-    track: "screen",
-    decoders: options.decoders ?? (async () => ["h264_annexb", "vp8"]),
-    h264Level: async () => 51,
-    async watch(sharer, decodersOffered, h264Level, handlers) {
-      await script({ sharer, index: watches.length });
-      const handle = {
-        sharer,
-        setWant: vi.fn(() => Promise.resolve()),
-        requestKeyframe: vi.fn(() => Promise.resolve()),
-        reportDecoder: vi.fn(),
-        stop: vi.fn(() => Promise.resolve()),
-      } as FakeWatch["handle"];
-      watches.push({ sharer, decoders: decodersOffered, h264Level, handlers, handle });
+  const deps: MediaRegistryDependencies = {
+    decoders: async () => ["h264_annexb"],
+    h264Level: async () => 42,
+    subscribe: async (peer, track, ask, decoders, h264Level, handlers) => {
+      if (error !== null) throw { code: error };
+      const subscription: FakeSubscription = { peer, track, ask, decoders, h264Level, handlers,
+        wants: [], keyframes: 0, stopped: false };
+      subscriptions.push(subscription);
+      const handle: WatchHandle = {
+        sharer: peer, track, subscription: subscriptions.length,
+        setWant: async (want) => void subscription.wants.push(want),
+        requestKeyframe: async () => void (subscription.keyframes += 1),
+        status: async () => ({ sharer: peer, track, generation: null, parent: null, depth: null,
+          path: "direct", parentRttMs: 12, measuredBps: 2_000_000,
+          totals: { receivedFrames: 0, receivedBytes: 0, skippedFrames: 0, lateFrames: 0,
+            reparents: 0, relayedFrames: 0, relayDropped: 0, relaySkips: 0 } }),
+        reportDecoder: () => undefined,
+        stop: async () => void (subscription.stopped = true),
+      };
       return handle;
     },
-    createDecoder(hooks) {
-      const decoder = new FakeDecoder(hooks);
-      decoders.push(decoder);
-      return decoder;
+    createDecoderHost: () => {
+      const host: DecodeHost = {
+        create(hooks, decoderOptions) {
+          const decoder: FakeDecoder = {
+            hooks, options: decoderOptions, configured: [], frames: [], closed: false,
+            attachCanvas: () => undefined,
+            attachOffscreen: () => undefined,
+            configure: (stream) => void decoder.configured.push(stream),
+            decode: (frame) => void decoder.frames.push(frame),
+            detach: async () => null,
+            close: () => void (decoder.closed = true),
+          };
+          decoders.push(decoder);
+          return decoder as unknown as StreamDecoder;
+        },
+        close: () => undefined,
+      };
+      hosts.push(host);
+      return host;
     },
-    createCanvas: () => ({ hidden: true }) as unknown as HTMLCanvasElement,
-    async isSharerLive(sharer) {
-      liveChecks.push(sharer);
-      return live;
+    createCanvas: () => {
+      const canvas = { remove: vi.fn() };
+      canvases.push(canvas);
+      return canvas as unknown as HTMLCanvasElement;
     },
-    onCallChange(listener) {
-      callListeners.push(listener);
-      return ()=>{const at=callListeners.indexOf(listener);if(at>=0)callListeners.splice(at,1);};
-    },
-    callKey: () => call,
-    windowVisible: () => visible,
-    onWindowVisibility(listener) {
-      visibility.push(listener);
-      return () => void visibility.splice(visibility.indexOf(listener), 1);
-    },
-    errorCode: (error) => (error as { code?: string }).code ?? "unknown",
+    isSharerLive: async () => live,
+    onCallChange: () => () => undefined,
+    callKey: () => "call:1",
+    windowVisible: () => true,
+    onWindowVisibility: () => () => undefined,
+    errorCode: (value) => (value as { code?: string }).code ?? "unknown",
     now: () => now,
-    random: options.random ?? (() => 0),
-    setTimeout(callback, ms) {
-      timerIds += 1;
-      timers.push({ id: timerIds, at: now + ms, callback });
-      return timerIds;
+    random: () => 0.5,
+    setTimeout: (callback, ms) => {
+      const id = nextTimer++;
+      timers.set(id, { at: now + ms, callback });
+      return id;
     },
-    clearTimeout(id) {
-      const at = timers.findIndex((timer) => timer.id === id);
-      if (at !== -1) timers.splice(at, 1);
-    },
+    clearTimeout: (id) => void timers.delete(id),
   };
-  const controller = createWatchController(dependencies);
-  const advance = async (ms: number) => {
-    const until = now + ms;
-    await flush();
-    for (;;) {
-      const due = timers.filter((timer) => timer.at <= until).sort((a, b) => a.at - b.at)[0];
-      if (due === undefined) break;
-      timers.splice(timers.indexOf(due), 1);
-      now = Math.max(now, due.at);
-      due.callback();
-      await flush();
-    }
-    now = until;
-    await flush();
-  };
+  const registry = createMediaRegistry(deps);
   return {
-    dependencies,
-    controller,
-    decoders,
-    watches,
-    liveChecks,
-    advance,
-    setScript(next: typeof script) {
-      script = next;
+    registry, subscriptions, decoders, hosts, canvases, timers,
+    advance(ms: number) {
+      now += ms;
+      for (const [id, timer] of [...timers]) {
+        if (timer.at > now) continue;
+        timers.delete(id);
+        timer.callback();
+      }
     },
-    setLive(value: boolean) {
-      live = value;
-    },
-    setCall(value: string | null) {
-      call = value;
-      for(const listener of [...callListeners])listener();
-    },
-    callWatchers: () => callListeners.length,
-    setVisible(value: boolean) {
-      visible = value;
-      for (const listener of [...visibility]) listener();
-    },
-    pendingTimers: () => timers.length,
-    visibilityWatchers: () => visibility.length,
+    failNext(code: string | null) { error = code; },
+    setLive(next: boolean) { live = next; },
+    now: () => now,
   };
 }
 
-async function flush() {
-  for (let index = 0; index < 8; index += 1) await Promise.resolve();
+async function settle() {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-/** Starts a watch of `sharer` and lets it settle. */
-async function started(sharer: StreamPeer = AIKO) {
-  const world = setup();
-  const result = await world.controller.watch(sharer);
-  expect(result).toEqual({ ok: true });
-  return world;
+async function start(h: ReturnType<typeof harness>, key: string, ask: MediaAsk = ASK) {
+  await h.registry.want(key, ask);
+  await settle();
+  return h.subscriptions.at(-1)!;
 }
 
-describe("starting a watch", () => {
-  it("asks the sharer to send, with the decoders this device has", async () => {
-    const { controller, watches } = setup();
-    const promise = controller.watch(AIKO);
-    expect(controller.getState()).toMatchObject({ phase: "starting", sharer: AIKO });
-    await promise;
-    expect(watches).toHaveLength(1);
-    expect(watches[0]?.sharer).toEqual(AIKO);
-    expect(watches[0]?.decoders).toEqual(["h264_annexb", "vp8"]);
-    expect(watches[0]?.h264Level).toBe(51);
-    expect(controller.getState()).toMatchObject({
-      phase: "watching",
-      sharer: AIKO,
-      playing: false,
-      size: null,
-      notice: null,
-      ended: null,
-    });
+function frame(generation: string, sequence: number, keyframe = true) {
+  return {
+    keyframe, codec: "h264_annexb" as const, track: "screen" as const, encoding: 0, temporal: 0,
+    generation: BigInt(generation), sequence, timestampUs: sequence * 33_333, captureUnixUs: 0,
+    message: new ArrayBuffer(8), payloadOffset: 0,
+  };
+}
+
+describe("the subscription registry", () => {
+  it("keeps one entry per (peer, track): stopping one leaves the other running", async () => {
+    const h = harness();
+    await start(h, CAMERA);
+    await start(h, OTHER_CAMERA);
+    expect(h.subscriptions).toHaveLength(2);
+    expect(h.registry.getState(CAMERA).phase).toBe("watching");
+    expect(h.registry.getState(OTHER_CAMERA).phase).toBe("watching");
+
+    await h.registry.want(CAMERA, null);
+    expect(h.subscriptions[0]?.stopped).toBe(true);
+    expect(h.subscriptions[1]?.stopped).toBe(false);
+    expect(h.registry.getState(CAMERA).phase).toBe("idle");
+    expect(h.registry.getState(OTHER_CAMERA).phase).toBe("watching");
+    expect(h.registry.getState(OTHER_CAMERA).peer).toEqual(KENJI);
   });
 
-  it("gives the worker a canvas of its own before the stage has one", async () => {
-    const { decoders } = await started();
-    expect(decoders).toHaveLength(1);
-    expect(decoders[0]?.attached).toHaveLength(1);
+  it("subscribes with this device's decoders and its highest H.264 level", async () => {
+    const h = harness();
+    const subscription = await start(h, CAMERA);
+    expect(subscription.decoders).toEqual(["h264_annexb"]);
+    expect(subscription.h264Level).toBe(42);
+    expect(subscription.ask).toEqual(ASK);
   });
 
-  it("configures the decoder from the stream's info and hands it every frame in order", async () => {
-    const { controller, decoders, watches } = await started();
-    const handlers = watches[0]!.handlers;
-    handlers.onInfo(INFO);
-    handlers.onFrame(frame(1, true));
-    handlers.onFrame(frame(2));
-    expect(decoders[0]?.configured).toEqual([INFO]);
-    expect(decoders[0]?.decoded.map((each) => each.sequence)).toEqual([1, 2]);
-    expect(controller.getState().info).toEqual(INFO);
-  });
-
-  it("plays once a picture is drawn, and knows its size", async () => {
-    const { controller, decoders } = await started();
-    expect(controller.getState().playing).toBe(false);
-    decoders[0]?.hooks.onSize({ width: 1_280, height: 720 });
-    expect(controller.getState()).toMatchObject({
-      playing: true,
-      size: { width: 1_280, height: 720 },
-    });
-  });
-
-  it("asks the share for a keyframe and reports the decoder's queue when the worker says so", async () => {
-    const { decoders, watches } = await started();
-    decoders[0]?.hooks.onKeyframeNeeded();
-    decoders[0]?.hooks.onQueue(2);
-    expect(watches[0]?.handle.requestKeyframe).toHaveBeenCalledOnce();
-    expect(watches[0]?.handle.reportDecoder).toHaveBeenCalledWith(2);
-  });
-
-  it("uses the stage's canvas of the session, and no canvas of an old one", async () => {
-    const { controller, decoders } = await started();
-    const session = controller.getState().session;
-    const stage = { stage: true, isConnected:true, remove:vi.fn() } as unknown as HTMLCanvasElement;
-    controller.attachCanvas(stage, session - 1);
-    expect(decoders[0]?.attached).toHaveLength(1);
-    controller.attachCanvas(stage, session);
-    expect(decoders[0]?.attached).toHaveLength(2);
-    expect(decoders[0]?.attached[1]).toBe(stage);
-  });
-
-  it("gives the backend's refusal back and stays idle", async () => {
-    const { controller, decoders, setScript } = setup();
-    setScript(() => Promise.reject({ code: "screen_share_blocked" }));
-    const result = await controller.watch(AIKO);
+  it("fails one entry without touching the others", async () => {
+    const h = harness();
+    await start(h, OTHER_CAMERA);
+    h.failNext("screen_share_blocked");
+    const result = await h.registry.want(CAMERA, ASK);
+    await settle();
     expect(result).toEqual({ ok: false, reason: "backend", code: "screen_share_blocked" });
-    expect(controller.getState()).toMatchObject({ phase: "idle", sharer: null, ended: null });
-    expect(decoders).toHaveLength(0);
+    expect(h.registry.getState(CAMERA).phase).toBe("idle");
+    expect(h.registry.getState(OTHER_CAMERA).phase).toBe("watching");
   });
 
-  it("gives the failure of the decoder lookup back too", async () => {
-    const world = setup();
-    const failing = createWatchController({
-      track: "screen",
-      decoders: () => Promise.reject({ code: "screen_share_settings_unavailable" }),
-      h264Level: async () => 0,
-      watch: () => Promise.reject(new Error("not reached")),
-      createDecoder: () => new FakeDecoder({} as StreamDecoderHooks),
-      createCanvas: () => ({}) as HTMLCanvasElement,
-      isSharerLive: async () => false,
-      onCallChange: () => () => undefined,
-      callKey: () => null,
-      windowVisible: () => true,
-      onWindowVisibility: () => () => undefined,
-      errorCode: (error) => (error as { code: string }).code,
-      now: () => 0,
-      random: () => 0,
-      setTimeout: () => 0,
-      clearTimeout: () => undefined,
-    });
-    expect(await failing.watch(AIKO)).toEqual({
-      ok: false,
-      reason: "backend",
-      code: "screen_share_settings_unavailable",
-    });
-    expect(world.controller.getState().phase).toBe("idle");
-  });
-});
-
-describe("clicking Watch more than once", () => {
-  it("takes a second click on the sharer already being reached for nothing", async () => {
-    const { controller, watches, setScript } = setup();
-    let release = () => {};
-    setScript(() => new Promise<void>((resolve) => (release = resolve)));
-    const first = controller.watch(AIKO);
-    const second = await controller.watch(AIKO);
-    expect(second).toEqual({ ok: true });
-    await flush();
+  it("keeps the canvas of a watch across a layout change and makes a new one for a new watch", async () => {
+    const h = harness();
+    const subscription = await start(h, CAMERA);
+    const canvas = h.registry.canvasOf(CAMERA);
+    expect(canvas).not.toBeNull();
+    const release = h.registry.holdStage(CAMERA);
     release();
-    expect(await first).toEqual({ ok: true });
-    expect(watches).toHaveLength(1);
+    expect(h.registry.canvasOf(CAMERA)).toBe(canvas);
+    expect(h.canvases).toHaveLength(1);
+
+    subscription.handlers.onEnded("stream_ended");
+    await h.registry.want(CAMERA, null);
+    await start(h, CAMERA);
+    expect(h.registry.canvasOf(CAMERA)).not.toBe(canvas);
+    expect(h.canvases).toHaveLength(2);
   });
 
-  it("takes a click on the sharer already watched for nothing", async () => {
-    const { controller, watches } = await started();
-    expect(await controller.watch(AIKO)).toEqual({ ok: true });
-    expect(watches).toHaveLength(1);
-  });
-
-  it("lets the last click win: the first watch is stopped, and one under way is cancelled", async () => {
-    const world = setup();
-    await world.controller.watch(AIKO);
-    const first = world.watches[0]!;
-    const kenji = await world.controller.watch(KENJI);
-    expect(kenji).toEqual({ ok: true });
-    expect(first.handle.stop).toHaveBeenCalledOnce();
-    expect(world.decoders[0]?.closed).toBe(true);
-    expect(world.controller.getState()).toMatchObject({ phase: "watching", sharer: KENJI });
-
-    let release = () => {};
-    world.setScript(({ index }) =>
-      index === 2 ? new Promise<void>((resolve) => (release = resolve)) : undefined,
-    );
-    const slow = world.controller.watch(AIKO);
-    await flush();
-    const quick = world.controller.watch(KENJI);
-    release();
-    expect(await slow).toEqual({ ok: false, reason: "cancelled" });
-    expect(await quick).toEqual({ ok: true });
-    expect(world.controller.getState()).toMatchObject({ phase: "watching", sharer: KENJI });
-    // The watch of Aiko that came in late was stopped again at once.
-    const late = world.watches.find((each) => samePeer(each.sharer, AIKO) && each !== first);
-    expect(late?.handle.stop).toHaveBeenCalledOnce();
-  });
-});
-
-describe("stopping", () => {
-  it("stops the watch, closes the worker and forgets the sharer", async () => {
-    const { controller, decoders, watches } = await started();
-    await controller.stop();
-    expect(watches[0]?.handle.stop).toHaveBeenCalledOnce();
-    expect(decoders[0]?.closed).toBe(true);
-    expect(controller.getState()).toMatchObject({ phase: "idle", sharer: null, ended: null });
-  });
-
-  it("takes back a watch that is under way, and stops the one it got", async () => {
-    const { controller, watches, setScript } = setup();
-    let release = () => {};
-    setScript(() => new Promise<void>((resolve) => (release = resolve)));
-    const pending = controller.watch(AIKO);
-    await flush();
-    await controller.stop();
-    release();
-    expect(await pending).toEqual({ ok: false, reason: "cancelled" });
-    expect(watches[0]?.handle.stop).toHaveBeenCalledOnce();
-    expect(controller.getState().phase).toBe("idle");
-  });
-
-  it("is nothing where nothing is watched, however often it is asked", async () => {
-    const { controller } = setup();
-    await controller.stop();
-    await controller.stop();
-    expect(controller.getState().phase).toBe("idle");
-  });
-});
-
-describe("a sharer without a link yet", () => {
-  it("asks again while the link is coming up, then goes on", async () => {
-    const { controller, watches, setScript, advance } = setup();
-    let failures = 0;
-    setScript(() => {
-      failures += 1;
-      if (failures > 2) return undefined;
-      return Promise.reject({ code: "screen_share_sharer_unreachable" });
-    });
-    const pending = controller.watch(AIKO);
-    await flush();
-    expect(controller.getState().phase).toBe("starting");
-    await advance(UNREACHABLE_RETRY_MS);
-    await advance(UNREACHABLE_RETRY_MS);
-    expect(await pending).toEqual({ ok: true });
-    expect(failures).toBe(3);
-    expect(watches).toHaveLength(1);
-  });
-
-  it("gives up after a while with the backend's answer", async () => {
-    const { controller, setScript, advance } = setup();
-    setScript(() => Promise.reject({ code: "screen_share_sharer_unreachable" }));
-    const pending = controller.watch(AIKO);
-    await advance(UNREACHABLE_GIVE_UP_MS + UNREACHABLE_RETRY_MS);
-    expect(await pending).toEqual({
-      ok: false,
-      reason: "backend",
-      code: "screen_share_sharer_unreachable",
-    });
-    expect(controller.getState().phase).toBe("idle");
-  });
-
-  it("stops asking when the person stops", async () => {
-    const { controller, setScript, advance } = setup();
-    let asked = 0;
-    setScript(() => {
-      asked += 1;
-      return Promise.reject({ code: "screen_share_sharer_unreachable" });
-    });
-    const pending = controller.watch(AIKO);
-    await flush();
-    await controller.stop();
-    await advance(UNREACHABLE_RETRY_MS * 3);
-    expect(await pending).toEqual({ ok: false, reason: "cancelled" });
-    expect(asked).toBe(1);
-  });
-});
-
-describe("the video, while the stage shows and while it does not", () => {
-  it("asks the sharer to stop sending ten seconds after no stage shows, and to send again at once", async () => {
-    const { controller, watches, advance } = await started();
-    const handle = watches[0]!.handle;
-    const release = controller.holdStage();
-    expect(handle.setWant).not.toHaveBeenCalled();
-    release();
-    await advance(HIDDEN_PAUSE_MS - 1);
-    expect(handle.setWant).not.toHaveBeenCalled();
-    await advance(1);
-    expect(handle.setWant).toHaveBeenLastCalledWith(expect.objectContaining({ encoding: null }));
-    expect(controller.getState().video).toBe(false);
-    controller.holdStage();
-    expect(handle.setWant).toHaveBeenLastCalledWith(expect.objectContaining({ encoding: 0 }));
-    expect(controller.getState().video).toBe(true);
-  });
-
-  it("does not pause when a stage shows again within the ten seconds", async () => {
-    const { controller, watches, advance } = await started();
-    const release = controller.holdStage();
-    release();
-    await advance(HIDDEN_PAUSE_MS - 1_000);
-    controller.holdStage();
-    await advance(HIDDEN_PAUSE_MS * 2);
-    expect(watches[0]?.handle.setWant).not.toHaveBeenCalled();
-    expect(controller.getState().video).toBe(true);
-  });
-
-  it("keeps the video while any of two stages shows", async () => {
-    const { controller, watches, advance } = await started();
-    const first = controller.holdStage();
-    const second = controller.holdStage();
+  it("pauses the sharer's video after ten hidden seconds, and resumes on the next hold", async () => {
+    const h = harness();
+    const subscription = await start(h, CAMERA);
+    subscription.handlers.onInfo(info());
+    const first = h.registry.holdStage(CAMERA);
+    h.advance(10_000);
+    expect(subscription.wants).toEqual([]);
     first();
-    first();
-    await advance(HIDDEN_PAUSE_MS * 2);
-    expect(watches[0]?.handle.setWant).not.toHaveBeenCalled();
-    second();
-    await advance(HIDDEN_PAUSE_MS);
-    expect(watches[0]?.handle.setWant).toHaveBeenLastCalledWith(expect.objectContaining({ encoding: null }));
+    h.advance(10_000);
+    expect(subscription.wants.at(-1)).toEqual({ ...ASK, encoding: null });
+    h.registry.holdStage(CAMERA);
+    expect(subscription.wants.at(-1)).toEqual(ASK);
   });
 
-  it("pauses for a hidden window even while a stage is held, and resumes when it is back", async () => {
-    const { controller, watches, advance, setVisible } = await started();
-    controller.holdStage();
-    setVisible(false);
-    await advance(HIDDEN_PAUSE_MS);
-    expect(watches[0]?.handle.setWant).toHaveBeenLastCalledWith(expect.objectContaining({ encoding: null }));
-    setVisible(true);
-    expect(watches[0]?.handle.setWant).toHaveBeenLastCalledWith(expect.objectContaining({ encoding: 0 }));
-  });
-
-  it("pauses a watch that started with no stage, and stops watching the window when it ends", async () => {
-    const world = await started();
-    await world.advance(HIDDEN_PAUSE_MS);
-    expect(world.watches[0]?.handle.setWant).toHaveBeenLastCalledWith(expect.objectContaining({ encoding: null }));
-    expect(world.visibilityWatchers()).toBe(1);
-    await world.controller.stop();
-    expect(world.visibilityWatchers()).toBe(0);
-    expect(world.pendingTimers()).toBe(0);
-  });
-});
-
-describe("the notices of a watch", () => {
-  it("shows Reconnecting on the stage and Catching up only as the badge's dot, and clears them at the next keyframe after the minimum", async () => {
-    const { controller, watches, advance } = await started();
-    const handlers = watches[0]!.handlers;
-    handlers.onNotice("catching_up");
-    expect(controller.getState()).toMatchObject({ notice: null, catchingUp: true });
-    handlers.onFrame(frame(1, true));
-    expect(controller.getState().catchingUp).toBe(true);
-    await advance(NOTICE_MIN_MS);
-    handlers.onFrame(frame(2));
-    expect(controller.getState().catchingUp).toBe(true);
-    handlers.onFrame(frame(3, true));
-    expect(controller.getState()).toMatchObject({ notice: null, catchingUp: false });
-    handlers.onNotice("reconnecting");
-    expect(controller.getState().notice).toBe("reconnecting");
-  });
-
-  it("clears a notice after a while when only delta frames come", async () => {
-    const { controller, watches, advance } = await started();
-    const handlers = watches[0]!.handlers;
-    handlers.onNotice("catching_up");
-    await advance(NOTICE_MAX_MS - 1);
-    handlers.onFrame(frame(1));
-    expect(controller.getState().catchingUp).toBe(true);
-    await advance(1);
-    handlers.onFrame(frame(2));
-    expect(controller.getState().catchingUp).toBe(false);
-  });
-});
-
-describe("why a watch ended", () => {
-  const news: WatchEndReason[] = [
-    "stream_ended",
-    "full",
-    "not_live",
-    "unsupported_codec",
-    "unavailable",
-    "blocked",
-    "app_locked",
-  ];
-
-  it.each(news)("tells %s", async (reason) => {
-    const { controller, decoders, watches } = await started();
-    watches[0]?.handlers.onEnded(reason);
-    expect(decoders[0]?.closed).toBe(true);
-    expect(controller.getState()).toMatchObject({
-      phase: "idle",
-      sharer: null,
-      ended: { sharer: AIKO, reason, seq: 1 },
-    });
-  });
-
-  it.each<WatchEndReason>(["stopped", "call_left"])("does not tell %s", async (reason) => {
-    const { controller, watches } = await started();
-    watches[0]?.handlers.onEnded(reason);
-    expect(controller.getState()).toMatchObject({ phase: "idle", ended: null });
-  });
-
-  it("numbers the endings, so a notice for each shows once", async () => {
-    const world = await started();
-    world.watches[0]?.handlers.onEnded("stream_ended");
-    await world.controller.watch(KENJI);
-    world.watches[1]?.handlers.onEnded("full");
-    expect(world.controller.getState().ended).toMatchObject({ reason: "full", seq: 2 });
-  });
-
-  it("forgets the reason when it is dismissed, after a while and at the next watch", async () => {
-    const world = await started();
-    world.watches[0]?.handlers.onEnded("stream_ended");
-    world.controller.dismissEnded();
-    expect(world.controller.getState().ended).toBeNull();
-
-    await world.controller.watch(KENJI);
-    world.watches[1]?.handlers.onEnded("stream_ended");
-    await world.advance(ENDED_LINGER_MS - 1);
-    expect(world.controller.getState().ended).not.toBeNull();
-    await world.advance(1);
-    expect(world.controller.getState().ended).toBeNull();
-
-    world.watches[1]?.handlers.onEnded("stream_ended");
-    world.watches[1]?.handlers.onEnded("full");
-    await world.controller.watch(AIKO);
-    expect(world.controller.getState().ended).toBeNull();
-  });
-
-  it("ignores what a watch that is over still tells", async () => {
-    const { controller, decoders, watches } = await started();
-    const handlers = watches[0]!.handlers;
-    handlers.onEnded("stream_ended");
-    handlers.onInfo(INFO);
-    handlers.onFrame(frame(1, true));
-    handlers.onNotice("reconnecting");
-    handlers.onEnded("full");
-    expect(decoders[0]?.decoded).toEqual([]);
-    expect(controller.getState()).toMatchObject({ notice: null, info: null });
-    expect(controller.getState().ended?.reason).toBe("stream_ended");
-  });
-
-  it("ends a stream this device cannot play, and stops the watch", async () => {
-    const { controller, decoders, watches } = await started();
-    decoders[0]?.hooks.onFailed("unsupported");
-    expect(watches[0]?.handle.stop).toHaveBeenCalledOnce();
-    expect(decoders[0]?.closed).toBe(true);
-    expect(controller.getState().ended).toMatchObject({ reason: "unsupported_codec" });
-  });
-
-  it("ends a stream whose decoder keeps failing", async () => {
-    const { controller, decoders } = await started();
-    decoders[0]?.hooks.onFailed("decode_error");
-    expect(controller.getState().ended).toMatchObject({ reason: "decode_failed" });
-  });
-});
-
-describe("a lost link", () => {
-  it("watches again once on its own when the sharer is still live", async () => {
-    const world = await started();
-    world.watches[0]?.handlers.onEnded("link_lost");
-    expect(world.decoders[0]?.closed).toBe(true);
-    expect(world.controller.getState()).toMatchObject({
-      phase: "starting",
-      sharer: AIKO,
-      notice: "reconnecting",
-      ended: null,
-    });
-    await flush();
-    expect(world.liveChecks).toEqual([AIKO]);
-    expect(world.watches).toHaveLength(2);
-    expect(world.controller.getState()).toMatchObject({
-      phase: "watching",
-      notice: "reconnecting",
-    });
-    // The picture is back: nothing to say any more.
-    world.decoders[1]?.hooks.onSize({ width: 1_280, height: 720 });
-    expect(world.controller.getState()).toMatchObject({ playing: true, notice: null });
-  });
-
-  it("waits a random moment of up to 1.5 s first, so viewers lost together come back apart", async () => {
-    for (const [random, wait] of [
-      [0.5, 750],
-      [0.999, 1_498],
-    ] as const) {
-      const world = setup({ random: () => random });
-      await world.controller.watch(AIKO);
-      world.watches[0]?.handlers.onEnded("link_lost");
-      await flush();
-      expect(world.watches).toHaveLength(1);
-      expect(world.controller.getState()).toMatchObject({
-        phase: "starting",
-        notice: "reconnecting",
-      });
-      await world.advance(wait - 1);
-      expect(world.watches).toHaveLength(1);
-      await world.advance(1);
-      expect(world.watches).toHaveLength(2);
+  it("asks an unreachable sharer again every 750 ms, then gives up", async () => {
+    const h = harness({ subscribeError: "screen_share_sharer_unreachable" });
+    const result = h.registry.want(CAMERA, ASK);
+    await settle();
+    expect(h.subscriptions).toHaveLength(0);
+    for (let i = 0; i < 3; i += 1) {
+      h.advance(750);
+      await settle();
     }
+    expect(h.subscriptions).toHaveLength(0);
+    h.failNext(null);
+    h.advance(750);
+    await settle();
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(h.subscriptions).toHaveLength(1);
   });
 
-  it("does not watch again when the person stops during the wait", async () => {
-    const world = setup({ random: () => 0.5 });
-    await world.controller.watch(AIKO);
-    world.watches[0]?.handlers.onEnded("link_lost");
-    await world.advance(100);
-    await world.controller.stop();
-    await world.advance(2_000);
-    expect(world.watches).toHaveLength(1);
-    expect(world.controller.getState().phase).toBe("idle");
+  it("keeps the reason a watch ended for eight seconds, and a stop is no news", async () => {
+    const h = harness();
+    const subscription = await start(h, CAMERA);
+    subscription.handlers.onEnded("full");
+    await settle();
+    expect(h.registry.getState(CAMERA).ended?.reason).toBe("full");
+    h.advance(8_000);
+    expect(h.registry.getState(CAMERA).ended).toBeNull();
+
+    const next = await start(h, CAMERA);
+    next.handlers.onEnded("stopped");
+    await settle();
+    expect(h.registry.getState(CAMERA).ended).toBeNull();
   });
 
-  it("tells the stream is gone when the sharer is not live any more", async () => {
-    const world = await started();
-    world.setLive(false);
-    world.watches[0]?.handlers.onEnded("link_lost");
-    await flush();
-    expect(world.watches).toHaveLength(1);
-    expect(world.controller.getState()).toMatchObject({
-      phase: "idle",
-      ended: { sharer: AIKO, reason: "link_lost" },
-    });
+  it("asks a full sharer again after 15 s, then 30 s", async () => {
+    const h = harness();
+    const subscription = await start(h, CAMERA);
+    subscription.handlers.onEnded("full");
+    await settle();
+    h.advance(15_000);
+    await settle();
+    expect(h.subscriptions).toHaveLength(2);
+    h.subscriptions[1]!.handlers.onEnded("full");
+    await settle();
+    h.advance(30_000);
+    await settle();
+    expect(h.subscriptions).toHaveLength(3);
   });
 
-  it("does not chase a watch that was lost again before it drew anything", async () => {
-    const world = await started();
-    world.watches[0]?.handlers.onEnded("link_lost");
-    await flush();
-    world.watches[1]?.handlers.onEnded("link_lost");
-    await flush();
-    expect(world.watches).toHaveLength(2);
-    expect(world.controller.getState().ended).toMatchObject({ reason: "link_lost" });
+  it("makes a lost link again on its own after a random moment, if the sharer is live", async () => {
+    const h = harness();
+    const subscription = await start(h, CAMERA);
+    subscription.handlers.onInfo(info());
+    subscription.handlers.onEnded("link_lost");
+    await settle();
+    expect(h.subscriptions).toHaveLength(1);
+    h.advance(750);
+    await settle();
+    expect(h.subscriptions).toHaveLength(2);
   });
 
-  it("chases a watch that drew a picture before it was lost again", async () => {
-    const world = await started();
-    world.watches[0]?.handlers.onEnded("link_lost");
-    await flush();
-    world.decoders[1]?.hooks.onSize({ width: 1_280, height: 720 });
-    world.watches[1]?.handlers.onEnded("link_lost");
-    await flush();
-    expect(world.watches).toHaveLength(3);
-    expect(world.controller.getState().phase).toBe("watching");
+  it("does not chase a second lost link before a picture was drawn", async () => {
+    const h = harness();
+    const subscription = await start(h, CAMERA);
+    subscription.handlers.onEnded("link_lost");
+    await settle();
+    h.advance(750);
+    await settle();
+    h.subscriptions[1]!.handlers.onEnded("link_lost");
+    await settle();
+    h.advance(1_500);
+    await settle();
+    expect(h.subscriptions).toHaveLength(2);
+    expect(h.registry.getState(CAMERA).ended?.reason).toBe("link_lost");
   });
 
-  it("tells the loss when the watch made again is refused", async () => {
-    const world = await started();
-    world.setScript(({ index }) =>
-      index >= 1 ? Promise.reject({ code: "screen_share_not_live" }) : undefined,
-    );
-    world.watches[0]?.handlers.onEnded("link_lost");
-    await flush();
-    expect(world.controller.getState()).toMatchObject({
-      phase: "idle",
-      ended: { reason: "link_lost" },
-    });
+  it("watches a screen that restarted within the minute again, spread by the jitter", async () => {
+    const h = harness();
+    const subscription = await start(h, SCREEN);
+    subscription.handlers.onEnded("stream_ended");
+    await settle();
+    await h.registry.want(SCREEN, ASK);
+    await settle();
+    expect(h.subscriptions).toHaveLength(1);
+    h.advance(750);
+    await settle();
+    expect(h.subscriptions).toHaveLength(2);
   });
 
-  it("gives up the second try when the person stops meanwhile", async () => {
-    const world = await started();
-    let release = () => {};
-    world.watches[0]?.handlers.onEnded("link_lost");
-    world.setScript(() => new Promise<void>((resolve) => (release = resolve)));
-    await flush();
-    await world.controller.stop();
-    release();
-    await flush();
-    expect(world.controller.getState().phase).toBe("idle");
-    expect(world.controller.getState().ended).toBeNull();
+  it("reports the stream info, a drawn picture and the ending on that entry", async () => {
+    const h = harness();
+    const subscription = await start(h, CAMERA);
+    const decoder = h.decoders.at(-1)!;
+    subscription.handlers.onInfo(info("9"));
+    expect(h.registry.getState(CAMERA).info?.generation).toBe("9");
+    expect(decoder.configured.at(-1)?.generation).toBe("9");
+    decoder.hooks.onSize({ width: 1_280, height: 720 });
+    expect(h.registry.getState(CAMERA).playing).toBe(true);
+    expect(h.registry.getState(CAMERA).size).toEqual({ width: 1_280, height: 720 });
+    expect(h.registry.getState(CAMERA).phase).toBe("watching");
   });
 
-  it("gives up the second try when the person picks another sharer meanwhile", async () => {
-    const world = await started();
-    let release = () => {};
-    world.watches[0]?.handlers.onEnded("link_lost");
-    world.setScript(({ sharer }) =>
-      samePeer(sharer, AIKO) ? new Promise<void>((resolve) => (release = resolve)) : undefined,
-    );
-    await flush();
-    const kenji = await world.controller.watch(KENJI);
-    release();
-    await flush();
-    expect(kenji).toEqual({ ok: true });
-    expect(world.controller.getState()).toMatchObject({ phase: "watching", sharer: KENJI });
+  it("counts its changes for useSyncExternalStore and lists its states", async () => {
+    const h = harness();
+    const before = h.registry.version();
+    const listener = vi.fn();
+    const stop = h.registry.subscribe(listener);
+    await start(h, CAMERA);
+    expect(h.registry.version()).toBeGreaterThan(before);
+    expect(listener).toHaveBeenCalled();
+    expect(h.registry.states().some((state) => state.key === CAMERA)).toBe(true);
+    stop();
   });
-});
 
-describe("a stream that ended", () => {
-  it("drops owned DOM frames at once and shows the ended stage only briefly", async () => {
-    const world = setup();
-    await world.controller.watch(AIKO);
-    world.watches[0]?.handlers.onInfo(INFO);
-    world.decoders[0]?.hooks.onSize({ width: 1280, height: 720 });
-    const remove = vi.fn(), canvas = { isConnected: true, remove } as unknown as HTMLCanvasElement;
-    world.controller.attachCanvas(canvas, world.controller.getState().session);
-    const release = world.controller.holdStage();
-    world.watches[0]?.handlers.onEnded("stream_ended");
-    expect(remove).toHaveBeenCalledTimes(1);
-    expect(world.decoders[0]?.closed).toBe(true);
-    expect(world.controller.getState())
-      .toMatchObject({ phase: "idle", playing: false, size: null, info: null });
-    expect(watchStageShown(world.controller.getState())).toBe(true);
-    world.decoders[0]?.hooks.onSize({ width: 999, height: 999 });
-    world.watches[0]?.handlers.onFrame(frame(9));
-    expect(world.controller.getState().playing).toBe(false);
-    expect(world.decoders[0]?.decoded).toHaveLength(0);
-    await world.advance(ENDED_STAGE_LINGER_MS);
-    release();
-    expect(watchStageShown(world.controller.getState())).toBe(false);
-    expect(world.controller.getState().ended?.reason).toBe("stream_ended");
-    expect(world.callWatchers()).toBe(0);
+  it("hosts every low camera picture in one worker and main or screen each in its own", async () => {
+    const h = harness();
+    await start(h, CAMERA, { encoding: 1, maxTemporal: 0, maxHeight: 0 });
+    await start(h, OTHER_CAMERA, { encoding: 1, maxTemporal: 0, maxHeight: 0 });
+    expect(h.hosts).toHaveLength(1);
+    expect(h.decoders).toHaveLength(2);
+    await start(h, SCREEN, ASK);
+    expect(h.hosts).toHaveLength(2);
+    await h.registry.stopAll();
+    expect(h.decoders.every((decoder) => decoder.closed)).toBe(true);
   });
-});
 
-it("stopping a pending retry releases its timer without waiting for the deadline", async () => {
-  const world = setup();
-  world.setScript(() => { throw { code: "screen_share_sharer_unreachable" }; });
-  const starting = world.controller.watch(AIKO);
-  await flush();
-  expect(world.pendingTimers()).toBe(1);
-  await world.controller.stop();
-  expect(world.pendingTimers()).toBe(0);
-  await expect(starting).resolves.toEqual({ ok: false, reason: "cancelled" });
-});
-
-it("drains a cancelled automatic open before another media mode can claim its peer", async () => {
-  const world = await started();
-  let release = () => {};
-  world.setScript(() => new Promise<void>(resolve => { release = resolve; }));
-  world.watches[0]!.handlers.onEnded("link_lost");
-  await flush();
-  await world.controller.stop();
-  let done = false;
-  const drained = world.controller.drained().then(() => { done = true; });
-  await flush();
-  expect(done).toBe(false);
-  release();
-  await drained;
-  expect(world.watches[1]!.handle.stop).toHaveBeenCalledOnce();
-  expect(world.decoders).toHaveLength(1);
-});
-
-it("stops the native watch when allocating its decoder fails", async () => {
-  const world = setup();
-  world.dependencies.createDecoder = () => { throw { code: "worker_failed" }; };
-  await expect(world.controller.watch(AIKO)).resolves.toEqual({
-    ok: false, reason: "backend", code: "screen_share_decode_failed",
+  it("moves a camera picture to the encoding the publisher serves", async () => {
+    const h = harness();
+    const subscription = await start(h, CAMERA);
+    subscription.handlers.onInfo(info());
+    expect(h.decoders.at(-1)?.options.encoding).toBe(0);
+    const shown = h.registry.canvasOf(CAMERA);
+    subscription.handlers.onServing?.({ generation: "7", encoding: 1, reason: 1 });
+    await settle();
+    expect(h.registry.getState(CAMERA).serving).toBe(1);
+    expect(h.decoders.at(-1)?.options.encoding).toBe(1);
+    expect(h.decoders.at(-1)?.options.software).toBe(true);
+    // The platform refused the hand-back: a fresh canvas waits for the first drawn frame.
+    const fresh = h.decoders.at(-1)?.options.canvas;
+    expect(fresh).not.toBe(shown);
+    expect(h.registry.canvasOf(CAMERA)).toBe(shown);
+    h.decoders.at(-1)?.hooks.onSize({ width: 320, height: 180 });
+    expect(h.registry.canvasOf(CAMERA)).toBe(fresh);
+    subscription.handlers.onServing?.({ generation: "7", encoding: 0, reason: 1 });
+    await settle();
+    expect(h.decoders.at(-1)?.options.encoding).toBe(0);
+    expect(h.decoders.at(-1)?.options.software).toBe(false);
   });
-  expect(world.watches[0]!.handle.stop).toHaveBeenCalledOnce();
-  expect(world.pendingTimers()).toBe(0);
-  expect(world.visibilityWatchers()).toBe(0);
-});
-
-it.each(["full", "stream_ended", "not_live"] as const)(
-  "lets an observer dispose %s without leaving notice resources", async reason => {
-  const world = await started();
-  world.watches[0]!.handlers.onInfo(INFO);
-  const release = world.controller.subscribe(() => {
-    if (world.controller.getState().ended) void world.controller.stop();
-  });
-  world.watches[0]!.handlers.onEnded(reason);
-  await flush();
-  expect(world.pendingTimers()).toBe(0);
-  expect(world.visibilityWatchers()).toBe(0);
-  expect(world.callWatchers()).toBe(0);
-  expect(world.decoders[0]!.closed).toBe(true);
-  release();
 });
