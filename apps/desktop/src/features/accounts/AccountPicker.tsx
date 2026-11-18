@@ -1,5 +1,5 @@
 // The startup picker (#156, owner decision 2026-11-15): when no account opens
-// by itself the app starts here, with every account listed, its unread badge,
+// by itself the app starts here, with every account listed, its state line,
 // its "Start with this account" checkbox and Add account. It reuses the account
 // row pieces of the switcher and renders in the pre-product frame, so every look
 // and both languages show it.
@@ -14,7 +14,6 @@ import {
 import { OnboardingCard } from "../../features/onboarding/OnboardingCard";
 import { useI18n } from "../../i18n/I18nProvider";
 import { AccountAvatar } from "../../shared/ui/account/AccountAvatar";
-import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
@@ -30,10 +29,6 @@ import { loadAccounts, useAccounts } from "./accountsStore";
 
 function lastUsed(ms: number, localeTag: string): string {
   return new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(ms);
-}
-
-function countText(count: number): string {
-  return count > 99 ? "99+" : String(count);
 }
 
 export function AccountPicker({
@@ -130,10 +125,17 @@ export function AccountPicker({
                 ? text.row.attention
                 : entry.state === "setup"
                   ? text.row.setup
-                  : entry.lastActiveAtMs !== null
-                    ? text.row.lastUsed(lastUsed(entry.lastActiveAtMs, localeTag))
-                    : null;
+                  : null;
             const unread = entry.unreadCount > 0 ? picker.unread(entry.unreadCount) : null;
+            const lastUsedText =
+              entry.lastActiveAtMs !== null
+                ? text.row.lastUsed(lastUsed(entry.lastActiveAtMs, localeTag))
+                : null;
+            // One caption line answers why this row differs: its state, then unread;
+            // the last use is the quiet fallback when neither is there.
+            const facts = [state, unread].filter((fact): fact is string => fact !== null);
+            const caption = facts.length > 0 ? facts.join(" · ") : lastUsedText;
+            const captionId = caption !== null ? `account-picker-state-${entry.slot}` : undefined;
             return (
               <li
                 key={entry.slot}
@@ -146,31 +148,39 @@ export function AccountPicker({
                   type="button"
                   data-account-picker-start=""
                   aria-label={picker.open(name)}
+                  aria-describedby={captionId}
                   onClick={() => void switchToAccount(entry, confirm, text, locale)}
                   className="hub-scope-accounts hub-part-picker-start"
                 >
                   <AccountAvatar entry={entry} name={name} />
-                  <span className="hub-scope-accounts hub-part-picker-name" translate="no" dir="auto">
-                    {name}
+                  <span className="hub-scope-accounts hub-part-picker-body">
+                    <span
+                      data-type="row-title"
+                      className="hub-scope-accounts hub-part-picker-name"
+                      translate="no"
+                      dir="auto"
+                    >
+                      {name}
+                    </span>
+                    {caption !== null && (
+                      <span
+                        id={captionId}
+                        data-type="caption"
+                        className="hub-scope-accounts hub-part-picker-state"
+                      >
+                        {caption}
+                      </span>
+                    )}
                   </span>
-                  {unread !== null && (
-                    <span className="hub-scope-accounts hub-part-picker-unread">
-                      <HubBadge kind="attention" tone="danger" value={entry.unreadCount} format={countText} />
-                      <span className="hub-visually-hidden">{unread}</span>
-                    </span>
-                  )}
-                  {state !== null && (
-                    <span data-type="caption" className="hub-scope-accounts hub-part-picker-state">
-                      {state}
-                    </span>
-                  )}
                 </button>
                 <HubCheckbox
                   checked={entry.autoOpen}
                   onCheckedChange={(checked) =>
                     void setAccountAutoOpen(entry, checked, locale)
                   }
-                  label={picker.autoOpen}
+                  label={<span data-type="caption">{picker.autoOpen}</span>}
+                  aria-label={`${picker.autoOpen}, ${name}`}
+                  aria-labelledby={undefined}
                   size={16}
                   className="hub-scope-accounts hub-part-picker-auto"
                 />

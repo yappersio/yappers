@@ -61,7 +61,7 @@ export const accountsMessages = {
   },
   picker: {
     title: "Bir hesap seç",
-    lead: "Bir hesapla başla. Diğerleri çevrimdışı kalır, geri döndüğünde yetişir.",
+    lead: "Açılacak hesabı seç. Diğerlerinden de mesaj bildirimi almaya devam edersin.",
     add: "Hesap ekle",
     start: "Başlat",
     autoOpen: "Bu hesapla başla",

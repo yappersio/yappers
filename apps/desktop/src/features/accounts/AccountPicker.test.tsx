@@ -23,16 +23,16 @@ function entry(overrides: Partial<AccountSlotEntry>): AccountSlotEntry {
   };
 }
 
-function render(entries: readonly AccountSlotEntry[]): string {
+function render(entries: readonly AccountSlotEntry[], preference: "en" | "tr" = "en"): string {
   return renderToStaticMarkup(
-    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+    <I18nProvider initialPreference={preference} systemLanguages={[preference]}>
       <AccountPicker accounts={entries} />
     </I18nProvider>,
   );
 }
 
 describe("the startup picker", () => {
-  it("lists every account with its badge and one checked auto-open box", () => {
+  it("lists every account with its state and one checked auto-open box", () => {
     const markup = render([
       entry({ slot: "a".repeat(16), label: "Deniz" }),
       entry({ slot: "b".repeat(16), label: "Work", autoOpen: true, unreadCount: 3 }),
@@ -41,11 +41,45 @@ describe("the startup picker", () => {
     expect(markup).toContain("Choose an account");
     expect(markup).toContain("Start with this account");
     expect(markup).toContain("3 unread");
-    expect(markup).toContain("99+");
+    expect(markup).toContain("120 unread");
     expect(markup.match(/data-account-picker-row/g)).toHaveLength(3);
     expect(markup.match(/checked=""/g)).toHaveLength(1);
     expect(markup).toContain("Start Work");
     expect(markup).toContain("Start Mert");
+  });
+
+  it("gives the name the row-title role and the state the caption role", () => {
+    const markup = render([
+      entry({ slot: "a".repeat(16), label: "Deniz" }),
+      entry({ slot: "b".repeat(16), label: "Work", unreadCount: 3 }),
+    ]);
+    expect(markup).toContain('data-type="row-title"');
+    expect(markup).toMatch(/data-type="caption"[^>]*>3 unread</);
+    expect(markup).toContain('data-size="16"');
+    expect(markup).toMatch(/type="checkbox"/);
+    expect(markup).toMatch(/data-type="caption">Start with this account</);
+    expect(markup).toContain('aria-label="Start with this account, Deniz"');
+    expect(markup).toContain('aria-label="Start with this account, Work"');
+    expect(markup).not.toMatch(/<input[^>]*aria-labelledby[^>]*>/);
+  });
+
+  it("describes the start control with its state without renaming it", () => {
+    const markup = render([
+      entry({ slot: "a".repeat(16), label: "Deniz", state: "attention" }),
+    ]);
+    expect(markup).toContain('aria-label="Start Deniz"');
+    expect(markup).toContain('aria-describedby="account-picker-state-' + "a".repeat(16) + '"');
+  });
+
+  it("leads with the line that stays true in both account modes", () => {
+    const markup = render([]);
+    expect(markup).toContain(
+      "Pick the account to open. You still get message notifications from the others.",
+    );
+    expect(markup).not.toContain("stay offline");
+    expect(render([], "tr")).toContain(
+      "Açılacak hesabı seç. Diğerlerinden de mesaj bildirimi almaya devam edersin.",
+    );
   });
 
   it("shows Add account and the empty line without an account", () => {
