@@ -27,7 +27,7 @@ import { watchEndedNotice, watchFailureText,
 import type { MessageCatalog } from "../../i18n/types";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import {
-  cameraIntentStep, fullRetryDelay, healthStep, initialHealth, mediaPeerKey,
+  cameraIntentStep, healthStep, initialHealth, mediaPeerKey,
   screenKey, selectSubscriptions, type CallMediaSession, type CallMediaSnapshot,
   type HealthState, type SelectionResult, type VisibleTile, type WatchedScreen,
 } from "./callMediaModel";
