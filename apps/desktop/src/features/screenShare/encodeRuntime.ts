@@ -18,7 +18,11 @@
 //   - Timestamps stay strictly increasing across a change of source, whose clock starts elsewhere.
 //   - The runtime posts nothing after `stop`.
 
-import { FRAME_HEADER_BYTES, writeFrameHeader } from "../../bridge/screenShareFrame";
+import {
+  FRAME_HEADER_BYTES,
+  writeFrameHeader,
+  type MediaTrack,
+} from "../../bridge/screenShareFrame";
 
 import { encoderConfig, type EncoderChoice, type Size } from "./screenSharePresets";
 
@@ -30,6 +34,10 @@ export interface EncodeStart {
   bitrateBps: number;
   /** The share's number, as the frame header carries it. */
   generation: bigint;
+  /** The publication this encoder feeds. */
+  track: MediaTrack;
+  /** The encoding this encoder produces: `0` main, `1` a camera's low one. */
+  encoding: number;
   /** A keyframe at least this often (a camera's), else only on demand. */
   keyframeIntervalMs?: number;
 }
@@ -51,7 +59,13 @@ export type EncodeRequest =
   | { type: "stop" };
 
 export type EncodeResponse =
-  | { type: "chunk"; message: ArrayBuffer; keyframe: boolean; sequence: number }
+  | {
+      type: "chunk";
+      message: ArrayBuffer;
+      keyframe: boolean;
+      sequence: number;
+      encoding: number;
+    }
   /** The encoder or the capture failed: the runtime has stopped. */
   | { type: "error"; message: string };
 
@@ -82,6 +96,8 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
   let encoder: VideoEncoder | null = null;
   let choice: EncoderChoice | null = null;
   let generation = 0n;
+  let track: MediaTrack = "screen";
+  let encoding = 0;
   let size: Size = { width: 0, height: 0 };
   let fps = 30;
   let bitrateBps = 0;
@@ -128,12 +144,16 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
     writeFrameHeader(new DataView(message), {
       keyframe,
       codec: choice.codec,
+      track,
+      encoding,
+      temporal: 0,
       generation,
       sequence,
       timestampUs,
+      captureUnixUs: 0,
     });
     chunk.copyTo(new Uint8Array(message, FRAME_HEADER_BYTES));
-    scope.postMessage({ type: "chunk", message, keyframe, sequence }, [message]);
+    scope.postMessage({ type: "chunk", message, keyframe, sequence, encoding }, [message]);
   };
 
   /** Whether a frame captured at `timestamp` follows the last one kept too closely. */
@@ -275,6 +295,8 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
           stopped = false;
           choice = request.choice;
           generation = request.generation;
+          track = request.track;
+          encoding = request.encoding;
           size = request.size;
           fps = request.fps;
           bitrateBps = request.bitrateBps;

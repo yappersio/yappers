@@ -1,3 +1,5 @@
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -148,6 +150,9 @@ pub struct DesktopNetwork {
     /// Wave R3: the same for a rebind while the custom relays' fallback had dropped them.
     start_off_custom_relays: bool,
     start_off_space_relays: Vec<hub_net::IrohRelayUrl>,
+    /// Tests count the mailbox resumes an unlock drives.
+    #[cfg(test)]
+    mailbox_resume_runs: AtomicUsize,
 }
 
 enum DesktopNetworkOwner {
@@ -429,7 +434,28 @@ impl DesktopNetwork {
             start_on_last_resort: false,
             start_off_custom_relays: false,
             start_off_space_relays: Vec::new(),
+            #[cfg(test)]
+            mailbox_resume_runs: AtomicUsize::new(0),
         }
+    }
+
+    /// Runs the foreground mailbox pass for a password unlock that opened the
+    /// root; `false` while no full network runs, so the caller keeps the root
+    /// for the start that follows (`ensure_running` runs the same pass).
+    pub(crate) async fn resume_mailbox_setup(&self) -> bool {
+        let Some(supervisor) = self.full_supervisor() else {
+            return false;
+        };
+        supervisor.resume_mailbox_setup().await;
+        #[cfg(test)]
+        self.mailbox_resume_runs.fetch_add(1, Ordering::AcqRel);
+        true
+    }
+
+    /// Tests: how many unlock-driven mailbox resumes this network ran.
+    #[cfg(test)]
+    pub(crate) fn mailbox_resume_runs(&self) -> usize {
+        self.mailbox_resume_runs.load(Ordering::Acquire)
     }
 
     pub(crate) fn configure(&mut self, config: DesktopNetworkConfig) {
@@ -899,6 +925,11 @@ impl DesktopNetwork {
                 };
                 guard.complete_start(&result);
                 let supervisor = result?;
+                // A password unlock before this start left its root open for
+                // the mailbox pass; run it here and release that hold.
+                supervisor.resume_mailbox_setup().await;
+                #[cfg(test)]
+                self.mailbox_resume_runs.fetch_add(1, Ordering::AcqRel);
                 self.started_without_content = without_content;
                 self.full_owner_generation = attempted_generation;
                 self.owner = Some(DesktopNetworkOwner::Full(Box::new(supervisor)));

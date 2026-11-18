@@ -26,6 +26,7 @@ import { screenShareWorldFor } from "./fixtures/screen-share.mjs";
 import { MESSAGE_LAB_CHANNEL, withMessageLab, withMessageLabDm } from "./fixtures/message-body.mjs";
 import { MOCKUP_EXPERIENCES } from "./fixtures/mockups.mjs";
 import { MAILBOX_RECOVERY_SCENARIOS, mailboxRecoveryFieldsFor } from "./fixtures/mailbox-recovery.mjs";
+import { accountsFor } from "./fixtures/accounts.mjs";
 import { BOOK_CLUB, DEFAULT_SPACES, SUNDAY_HIKES } from "./fixtures/spaces.mjs";
 import { accountId, channelId, hexId, minutesAgo, spaceId } from "./ids.mjs";
 import { PREVIEW_MAILBOX_SOURCE, mailboxConfiguration } from "./mailbox-backend.mjs";
@@ -46,6 +47,7 @@ import { SETTINGS_SCENARIOS } from "./scenarios/settings.mjs";
 import { SYNC_STATUS_SCENARIOS } from "./scenarios/sync-status.mjs";
 import { ONBOARDING_SCENARIOS } from "./scenarios/onboarding.mjs";
 import { RECOVERY_SCENARIOS } from "./scenarios/recovery.mjs";
+import { ACCOUNTS_SCENARIOS } from "./scenarios/accounts.mjs";
 import { buildSpaceState, participantRecord } from "./scoped-state.mjs";
 
 export const PREVIEW_SCENARIOS = {
@@ -77,6 +79,14 @@ export const PREVIEW_SCENARIOS = {
     "Like voice-storm, the call on forwarders (P-VOICE-FORWARDERS) and this device's connection struggling",
   empty: "A new account: no Spaces, no friends, no messages",
   "new-space": "One freshly created Space with no messages yet",
+  "accounts-one": "One account on this device: the switcher shows only Add and Manage",
+  "accounts-two": "Two accounts: the open one and Work",
+  "accounts-five": "Five accounts: a push-waiting row, an attention row and a setup row",
+  "accounts-switching": "Two accounts with the switch status to Work showing",
+  "accounts-duplicate": "Two accounts, the open one failed with account_duplicate_on_device",
+  "accounts-drain-timeout": "Two accounts, the open one failed with account_switch_drain_timeout",
+  "accounts-onboarding-added": "An empty account added from Deniz: Back to Deniz on the first step",
+  "accounts-mobile-banner": "Five accounts, with Mert's routed wake waiting: the phone banner",
   loading: "Like default, but every read answers after a long delay",
   error: "Like default, but scoped reads fail with typed error codes",
   onboarding: "No account yet: the onboarding flow",
@@ -334,7 +344,7 @@ export function buildPreviewWorld(scenario, options = {}) {
   const offline = scenario === "offline";
   const networkColdStart = scenario === "network-cold-start";
   const networkStarting = scenario === "network-starting" || networkColdStart;
-  const onboarding = scenario === "onboarding";
+  const onboarding = scenario === "onboarding" || scenario === "accounts-onboarding-added";
   const mockup = mockupExperienceFor(scenario);
   const baseSpecs =
     mockup !== null ? mockup.spaces : empty ? [] : scenario === "new-space" ? [SUNDAY_HIKES] : DEFAULT_SPACES;
@@ -569,6 +579,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     networkReadyAfterMs: networkColdStart ? NETWORK_COLD_START_MS : null,
     failures: scenario === "error" ? { ...SCOPED_READ_FAILURES } : {},
     localKey: LOCAL_KEY,
+    accounts: accountsFor(scenario),
     snapshot: onboarding
       ? onboardingSnapshot()
       : readySnapshot({
@@ -635,6 +646,7 @@ export const SCENARIO_MODULE_OWNERS = {
   onboarding: "P10",
   recovery: "P10",
   reporting: "P4",
+  accounts: "156",
 };
 
 const SCENARIO_MODULES = {
@@ -655,6 +667,7 @@ const SCENARIO_MODULES = {
   "sync-status": SYNC_STATUS_SCENARIOS,
   onboarding: ONBOARDING_SCENARIOS,
   recovery: RECOVERY_SCENARIOS,
+  accounts: ACCOUNTS_SCENARIOS,
 };
 
 /** Every catalogue entry across every owner module, keyed by id (`?scenario=` accepts these too, section 6.3). */

@@ -5,11 +5,12 @@ import {
   type InboxCategory,
   type InboxPreferences,
 } from "./inboxRegistry";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 const KEY = "hub.notification-categories.v1";
 let extensions: Record<string, unknown> = {};
 function read(): InboxPreferences {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = accountStorage.getItem(KEY);
     if (!raw || raw.length > 4096) return DEFAULT_INBOX_PREFERENCES;
     const value = JSON.parse(raw);
     if (value.version !== 1 || !value.categories) return DEFAULT_INBOX_PREFERENCES;
@@ -46,7 +47,7 @@ export function updateInboxPreferences(
       : { ...before, [patch.optIn]: patch.enabled };
   let saveFailed = false;
   try {
-    localStorage.setItem(KEY, JSON.stringify({ version: 1, ...preferences, ext: extensions }));
+    accountStorage.setItem(KEY, JSON.stringify({ version: 1, ...preferences, ext: extensions }));
   } catch {
     saveFailed = true;
   }

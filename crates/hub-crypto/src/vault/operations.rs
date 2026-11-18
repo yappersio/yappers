@@ -2,7 +2,7 @@ use hub_core::ids::{AccountId, DeviceId};
 use zeroize::Zeroizing;
 
 use crate::{
-    AccountMnemonic, DeviceKeyBundle, EntropySource, IrohEndpointSecret,
+    AccountMnemonic, DeviceKeyBundle, DeviceRecoveryMaterial, EntropySource, IrohEndpointSecret,
     provider::{open_payload, seal_payload},
 };
 
@@ -30,6 +30,28 @@ use super::linux_secret_service::{LinuxDekStore, SystemLinuxDekStore};
 
 #[cfg(test)]
 use super::payload::EncodedVaultPayload;
+
+#[cfg(feature = "internal-test-hooks")]
+static PLATFORM_DISCARDS: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
+
+/// Test hook: the encoded records whose platform credential was discarded
+/// since the last reset.
+#[cfg(feature = "internal-test-hooks")]
+#[must_use]
+pub fn platform_discard_calls_for_test() -> Vec<Vec<u8>> {
+    PLATFORM_DISCARDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+#[cfg(feature = "internal-test-hooks")]
+pub fn reset_platform_discard_calls_for_test() {
+    PLATFORM_DISCARDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
 
 #[must_use = "a pending platform vault record must be committed or discarded"]
 pub struct PendingPlatformVaultRecord {
@@ -182,7 +204,23 @@ impl VaultRecord {
         entropy: &mut impl EntropySource,
         store: std::sync::Arc<dyn AndroidDekStore>,
     ) -> Result<PreparedPlatformVaultRecord, VaultError> {
-        let plaintext = encode_device_payload(device, endpoint)?;
+        Self::prepare_device_android_with_async_recovery(
+            account_id, device, endpoint, None, entropy, store,
+        )
+        .await
+    }
+
+    #[cfg(any(test, target_os = "android"))]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn prepare_device_android_with_async_recovery(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        endpoint: &IrohEndpointSecret,
+        recovery: Option<&DeviceRecoveryMaterial>,
+        entropy: &mut impl EntropySource,
+        store: std::sync::Arc<dyn AndroidDekStore>,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        let plaintext = encode_device_payload(device, endpoint, recovery)?;
         let material = Self::prepare_android_material(
             VaultRecordKind::Device,
             account_id,
@@ -220,7 +258,21 @@ impl VaultRecord {
         entropy: &mut impl EntropySource,
         store: std::sync::Arc<dyn AndroidDekStore>,
     ) -> Result<PreparedPlatformVaultRecord, VaultError> {
-        let plaintext = encode_device_payload(device, endpoint)?;
+        Self::prepare_device_android_with_recovery(
+            account_id, device, endpoint, None, entropy, store,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_device_android_with_recovery(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        endpoint: &IrohEndpointSecret,
+        recovery: Option<&DeviceRecoveryMaterial>,
+        entropy: &mut impl EntropySource,
+        store: std::sync::Arc<dyn AndroidDekStore>,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        let plaintext = encode_device_payload(device, endpoint, recovery)?;
         Self::prepare_android_raw(
             VaultRecordKind::Device,
             account_id,
@@ -372,7 +424,7 @@ impl VaultRecord {
     ) -> Result<DeviceVaultSession, VaultError> {
         self.require_kind(VaultRecordKind::Device)?;
         let plaintext = self.unlock_android_raw_with(store)?;
-        decode_device_session(&plaintext)
+        decode_device_session(self.account_id, &plaintext)
             .map_err(|_| VaultError::InvalidPayload)?
             .bind_opened_record(self)
     }
@@ -444,6 +496,85 @@ impl VaultRecord {
         }
     }
 
+    /// Prepares the root's platform sealing without publishing its keystore
+    /// credential, so the app-password swap can journal the exact record
+    /// first (SEC-2). The caller must publish before swapping it in.
+    pub async fn prepare_root_platform_user_async(
+        mnemonic: &AccountMnemonic,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        #[cfg(target_os = "android")]
+        {
+            Self::prepare_root_android_with_async(
+                mnemonic,
+                entropy,
+                android_keystore::system_store()?,
+            )
+            .await
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Self::prepare_root_platform_user(mnemonic, entropy)
+        }
+    }
+
+    pub fn prepare_root_platform_user(
+        mnemonic: &AccountMnemonic,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        #[cfg(target_os = "android")]
+        {
+            Self::prepare_root_android_with(mnemonic, entropy, android_keystore::system_store()?)
+        }
+        #[cfg(windows)]
+        {
+            Self::seal_root_windows(mnemonic, entropy).map(|record| PreparedPlatformVaultRecord {
+                record,
+                dek: None,
+                android_alias: None,
+            })
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let root = mnemonic
+                .derive_root_signing_key()
+                .map_err(|_| VaultError::InvalidPayload)?;
+            let plaintext = encode_root_payload(mnemonic)?;
+            Self::prepare_external_raw(
+                VaultRecordKind::Root,
+                root.account_id(),
+                plaintext.as_ref(),
+                entropy,
+                VaultProtectorKind::LinuxSecretService,
+            )
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            let root = mnemonic
+                .derive_root_signing_key()
+                .map_err(|_| VaultError::InvalidPayload)?;
+            let plaintext = encode_root_payload(mnemonic)?;
+            Self::prepare_external_raw(
+                VaultRecordKind::Root,
+                root.account_id(),
+                plaintext.as_ref(),
+                entropy,
+                VaultProtectorKind::MacOsUserKeychain,
+            )
+        }
+        #[cfg(not(any(
+            windows,
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android"
+        )))]
+        {
+            let _ = (mnemonic, entropy);
+            Err(VaultError::ProtectorUnavailable)
+        }
+    }
+
     pub async fn seal_device_platform_user(
         account_id: AccountId,
         device: &DeviceKeyBundle,
@@ -456,6 +587,27 @@ impl VaultRecord {
             .await
     }
 
+    /// Seals a device vault that holds the account root, with the root-derived
+    /// material in its payload (SEC-2).
+    pub async fn seal_device_platform_user_with_recovery(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        iroh_endpoint_secret: &IrohEndpointSecret,
+        recovery: &DeviceRecoveryMaterial,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PendingPlatformVaultRecord, VaultError> {
+        Self::prepare_device_platform_user_async_with_recovery(
+            account_id,
+            device,
+            iroh_endpoint_secret,
+            Some(recovery),
+            entropy,
+        )
+        .await?
+        .publish()
+        .await
+    }
+
     /// Async preparation offloads Android's synchronous JNI bridge. Call this
     /// entry point from async application code, before journaling the record.
     pub async fn prepare_device_platform_user_async(
@@ -464,12 +616,30 @@ impl VaultRecord {
         iroh_endpoint_secret: &IrohEndpointSecret,
         entropy: &mut impl EntropySource,
     ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        Self::prepare_device_platform_user_async_with_recovery(
+            account_id,
+            device,
+            iroh_endpoint_secret,
+            None,
+            entropy,
+        )
+        .await
+    }
+
+    pub async fn prepare_device_platform_user_async_with_recovery(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        iroh_endpoint_secret: &IrohEndpointSecret,
+        recovery: Option<&DeviceRecoveryMaterial>,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
         #[cfg(target_os = "android")]
         {
-            Self::prepare_device_android_with_async(
+            Self::prepare_device_android_with_async_recovery(
                 account_id,
                 device,
                 iroh_endpoint_secret,
+                recovery,
                 entropy,
                 android_keystore::system_store()?,
             )
@@ -477,7 +647,13 @@ impl VaultRecord {
         }
         #[cfg(not(target_os = "android"))]
         {
-            Self::prepare_device_platform_user(account_id, device, iroh_endpoint_secret, entropy)
+            Self::prepare_device_platform_user_with_recovery(
+                account_id,
+                device,
+                iroh_endpoint_secret,
+                recovery,
+                entropy,
+            )
         }
     }
 
@@ -489,29 +665,51 @@ impl VaultRecord {
         iroh_endpoint_secret: &IrohEndpointSecret,
         entropy: &mut impl EntropySource,
     ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        Self::prepare_device_platform_user_with_recovery(
+            account_id,
+            device,
+            iroh_endpoint_secret,
+            None,
+            entropy,
+        )
+    }
+
+    pub fn prepare_device_platform_user_with_recovery(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        iroh_endpoint_secret: &IrohEndpointSecret,
+        recovery: Option<&DeviceRecoveryMaterial>,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
         #[cfg(target_os = "android")]
         {
-            Self::prepare_device_android_with(
+            Self::prepare_device_android_with_recovery(
                 account_id,
                 device,
                 iroh_endpoint_secret,
+                recovery,
                 entropy,
                 android_keystore::system_store()?,
             )
         }
         #[cfg(windows)]
         {
-            Self::seal_device_windows(account_id, device, iroh_endpoint_secret, entropy).map(
-                |record| PreparedPlatformVaultRecord {
-                    record,
-                    dek: None,
-                    android_alias: None,
-                },
+            Self::seal_device_windows_with_recovery(
+                account_id,
+                device,
+                iroh_endpoint_secret,
+                recovery,
+                entropy,
             )
+            .map(|record| PreparedPlatformVaultRecord {
+                record,
+                dek: None,
+                android_alias: None,
+            })
         }
         #[cfg(target_os = "linux")]
         {
-            let plaintext = encode_device_payload(device, iroh_endpoint_secret)?;
+            let plaintext = encode_device_payload(device, iroh_endpoint_secret, recovery)?;
             Self::prepare_external_raw(
                 VaultRecordKind::Device,
                 account_id,
@@ -522,7 +720,7 @@ impl VaultRecord {
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            let plaintext = encode_device_payload(device, iroh_endpoint_secret)?;
+            let plaintext = encode_device_payload(device, iroh_endpoint_secret, recovery)?;
             Self::prepare_external_raw(
                 VaultRecordKind::Device,
                 account_id,
@@ -539,7 +737,7 @@ impl VaultRecord {
             target_os = "android"
         )))]
         {
-            let _ = (account_id, device, iroh_endpoint_secret, entropy);
+            let _ = (account_id, device, iroh_endpoint_secret, recovery, entropy);
             Err(VaultError::ProtectorUnavailable)
         }
     }
@@ -653,7 +851,8 @@ impl VaultRecord {
         device_id: DeviceId,
         generation: u32,
     ) -> Result<(), VaultError> {
-        let session = decode_device_session(plaintext).map_err(|_| VaultError::UnlockFailed)?;
+        let session = decode_device_session(self.account_id, plaintext)
+            .map_err(|_| VaultError::UnlockFailed)?;
         if session.device().device_id() != device_id || session.device().generation() != generation
         {
             return Err(VaultError::UnlockFailed);
@@ -712,14 +911,14 @@ impl VaultRecord {
         #[cfg(target_os = "linux")]
         {
             let plaintext = self.unlock_linux_raw_with(&SystemLinuxDekStore).await?;
-            decode_device_session(&plaintext)
+            decode_device_session(self.account_id, &plaintext)
                 .map_err(|_| VaultError::InvalidPayload)?
                 .bind_opened_record(self)
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             let plaintext = self.unlock_macos_raw_with(&SYSTEM_DEK_STORE).await?;
-            decode_device_session(&plaintext)
+            decode_device_session(self.account_id, &plaintext)
                 .map_err(|_| VaultError::InvalidPayload)?
                 .bind_opened_record(self)
         }
@@ -742,6 +941,13 @@ impl VaultRecord {
 
     async fn discard_external_credential(&self) -> Result<(), VaultError> {
         self.validate()?;
+        #[cfg(feature = "internal-test-hooks")]
+        if let Ok(encoded) = self.encode() {
+            PLATFORM_DISCARDS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(encoded);
+        }
         #[cfg(target_os = "android")]
         if matches!(self.protector, ProtectorRecord::AndroidKeystore { .. }) {
             let record = self.clone();
@@ -794,7 +1000,27 @@ impl VaultRecord {
         password: &VaultPassword,
         entropy: &mut impl EntropySource,
     ) -> Result<Self, VaultError> {
-        let plaintext = encode_device_payload(device, iroh_endpoint_secret)?;
+        Self::seal_device_password_with_recovery(
+            account_id,
+            device,
+            iroh_endpoint_secret,
+            None,
+            password,
+            entropy,
+        )
+    }
+
+    /// Seals a password-protected device vault that holds the account root,
+    /// carrying the root-derived material in its payload (SEC-2).
+    pub fn seal_device_password_with_recovery(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        iroh_endpoint_secret: &IrohEndpointSecret,
+        recovery: Option<&DeviceRecoveryMaterial>,
+        password: &VaultPassword,
+        entropy: &mut impl EntropySource,
+    ) -> Result<Self, VaultError> {
+        let plaintext = encode_device_payload(device, iroh_endpoint_secret, recovery)?;
         Self::seal_password_raw(
             VaultRecordKind::Device,
             account_id,
@@ -827,7 +1053,23 @@ impl VaultRecord {
         iroh_endpoint_secret: &IrohEndpointSecret,
         entropy: &mut impl EntropySource,
     ) -> Result<Self, VaultError> {
-        let plaintext = encode_device_payload(device, iroh_endpoint_secret)?;
+        Self::seal_device_windows_with_recovery(
+            account_id,
+            device,
+            iroh_endpoint_secret,
+            None,
+            entropy,
+        )
+    }
+
+    pub fn seal_device_windows_with_recovery(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        iroh_endpoint_secret: &IrohEndpointSecret,
+        recovery: Option<&DeviceRecoveryMaterial>,
+        entropy: &mut impl EntropySource,
+    ) -> Result<Self, VaultError> {
+        let plaintext = encode_device_payload(device, iroh_endpoint_secret, recovery)?;
         Self::seal_windows_raw(
             VaultRecordKind::Device,
             account_id,
@@ -861,7 +1103,7 @@ impl VaultRecord {
     ) -> Result<DeviceVaultSession, VaultError> {
         self.require_kind(VaultRecordKind::Device)?;
         let plaintext = self.unlock_password_raw(password, throttle, now_ms)?;
-        match decode_device_session(&plaintext) {
+        match decode_device_session(self.account_id, &plaintext) {
             Ok(session) => {
                 throttle.reset();
                 session.bind_opened_record(self)
@@ -883,7 +1125,7 @@ impl VaultRecord {
         self.require_kind(VaultRecordKind::Device)?;
         let dek = self.password_dek(password, throttle, now_ms)?;
         match self.open_with_dek(&dek).and_then(|plaintext| {
-            decode_device_session(&plaintext).map_err(|_| VaultError::UnlockFailed)
+            decode_device_session(self.account_id, &plaintext).map_err(|_| VaultError::UnlockFailed)
         }) {
             Ok(_) => {
                 throttle.reset();
@@ -902,7 +1144,7 @@ impl VaultRecord {
             return Err(VaultError::ProtectorMismatch);
         }
         let plaintext = self.open_with_dek(dek)?;
-        decode_device_session(&plaintext)
+        decode_device_session(self.account_id, &plaintext)
             .map_err(|_| VaultError::UnlockFailed)?
             .bind_opened_record(self)
     }
@@ -937,7 +1179,7 @@ impl VaultRecord {
     pub fn unlock_device_windows(&self) -> Result<DeviceVaultSession, VaultError> {
         self.require_kind(VaultRecordKind::Device)?;
         let plaintext = self.unlock_windows_raw()?;
-        decode_device_session(&plaintext)
+        decode_device_session(self.account_id, &plaintext)
             .map_err(|_| VaultError::InvalidPayload)?
             .bind_opened_record(self)
     }
@@ -1108,7 +1350,7 @@ impl VaultRecord {
         endpoint: &IrohEndpointSecret,
         entropy: &mut impl EntropySource,
     ) -> Result<PreparedPlatformVaultRecord, VaultError> {
-        let plaintext = encode_device_payload(device, endpoint)?;
+        let plaintext = encode_device_payload(device, endpoint, None)?;
         Self::prepare_external_raw(
             VaultRecordKind::Device,
             account_id,
@@ -1381,5 +1623,97 @@ impl VaultRecord {
             return Err(VaultError::ProtectorMismatch);
         };
         store.delete(credential_id).await
+    }
+}
+
+impl DeviceVaultSession {
+    /// Seals this session's exact secrets (including its recovery material)
+    /// under `password`.
+    pub fn seal_password(
+        &self,
+        account_id: AccountId,
+        password: &VaultPassword,
+        entropy: &mut impl EntropySource,
+    ) -> Result<VaultRecord, VaultError> {
+        VaultRecord::seal_device_password_with_recovery(
+            account_id,
+            &self.device,
+            &self.iroh_endpoint_secret,
+            self.recovery.as_ref(),
+            password,
+            entropy,
+        )
+    }
+
+    /// Seals this session's exact secrets (including its recovery material)
+    /// to the platform keystore.
+    pub fn prepare_platform_user(
+        &self,
+        account_id: AccountId,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        VaultRecord::prepare_device_platform_user_with_recovery(
+            account_id,
+            &self.device,
+            &self.iroh_endpoint_secret,
+            self.recovery.as_ref(),
+            entropy,
+        )
+    }
+
+    pub async fn prepare_platform_user_async(
+        &self,
+        account_id: AccountId,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        VaultRecord::prepare_device_platform_user_async_with_recovery(
+            account_id,
+            &self.device,
+            &self.iroh_endpoint_secret,
+            self.recovery.as_ref(),
+            entropy,
+        )
+        .await
+    }
+
+    #[cfg(windows)]
+    pub fn seal_windows(
+        &self,
+        account_id: AccountId,
+        entropy: &mut impl EntropySource,
+    ) -> Result<VaultRecord, VaultError> {
+        VaultRecord::seal_device_windows_with_recovery(
+            account_id,
+            &self.device,
+            &self.iroh_endpoint_secret,
+            self.recovery.as_ref(),
+            entropy,
+        )
+    }
+}
+
+impl RootVaultSession {
+    /// Seals this root's exact words under `password`.
+    pub fn seal_password(
+        &self,
+        password: &VaultPassword,
+        entropy: &mut impl EntropySource,
+    ) -> Result<VaultRecord, VaultError> {
+        VaultRecord::seal_root_password(&self.mnemonic, password, entropy)
+    }
+
+    pub async fn prepare_platform_user_async(
+        &self,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        VaultRecord::prepare_root_platform_user_async(&self.mnemonic, entropy).await
+    }
+
+    #[cfg(windows)]
+    pub fn seal_windows(
+        &self,
+        entropy: &mut impl EntropySource,
+    ) -> Result<VaultRecord, VaultError> {
+        VaultRecord::seal_root_windows(&self.mnemonic, entropy)
     }
 }

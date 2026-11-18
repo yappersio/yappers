@@ -20,8 +20,9 @@ import type {
 } from "../../state/appearance/appearanceSchema";
 import { appearanceStore, currentDocument } from "../../state/appearance/appearanceStore";
 import { resolveLook } from "../../state/appearance/resolveLook";
-import { writeTerminalColors, type TerminalColors } from "../../state/appearance/terminalColors";
 import { LOOKS, type ExperienceId, type LookId, type Scheme } from "./experiences";
+import { writeThemeOverrides } from "./themePaints";
+import { currentTheme, themeStateStore } from "./themeState";
 
 /** What the platform reports; read from media queries. */
 export interface AppearanceEnv {
@@ -33,7 +34,6 @@ export interface AppearanceEnv {
 }
 
 export interface EffectiveAppearance {
-  terminalColors: TerminalColors;
   look: LookId;
   experience: ExperienceId;
   scheme: Scheme;
@@ -90,7 +90,6 @@ export function resolveEffective(document: AppearanceDocument, env: AppearanceEn
   else if (env.reducedTransparency && ambient === "on") ambient = "low";
   return {
     look,
-    terminalColors: document.terminalColors,
     experience: info.experience,
     scheme: info.scheme,
     material,
@@ -110,9 +109,7 @@ export function effectiveEqual(a: EffectiveAppearance, b: EffectiveAppearance): 
     a.portals === b.portals &&
     a.ambient === b.ambient &&
     a.density === b.density &&
-    a.dpr === b.dpr &&
-    a.terminalColors.ink === b.terminalColors.ink &&
-    a.terminalColors.paper === b.terminalColors.paper
+    a.dpr === b.dpr
   );
 }
 
@@ -131,7 +128,8 @@ export function writeEffective(effective: EffectiveAppearance, root: HTMLElement
   root.dataset.hubDensity = effective.density;
   root.style.colorScheme = effective.scheme;
   root.style.setProperty("--hub-dpr", String(effective.dpr));
-  writeTerminalColors(effective.terminalColors, root.style);
+  // The look's class supplies all 157 tokens; a theme's inline values win.
+  writeThemeOverrides(root.style, currentTheme(themeStateStore.getState()), effective.look);
 }
 
 export interface AppliedAppearanceState {

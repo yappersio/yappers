@@ -206,7 +206,6 @@ pub(super) struct LocalVoiceParticipation {
     pub(super) join_id: VoiceJoinId,
     pub(super) muted: bool,
     pub(super) deafened: bool,
-    pub(super) video: bool,
 }
 
 /// One live participation the book holds, for voice links (plan slice
@@ -642,7 +641,6 @@ impl ScopedVoicePresence {
             join_id: unsigned.join_id,
             muted: flags.contains(VoiceStateFlags::SELF_MUTED),
             deafened: flags.contains(VoiceStateFlags::SELF_DEAFENED),
-            video: join.ext().tracks().contains(PublishedTracks::CAMERA),
         })
     }
 
@@ -699,7 +697,6 @@ impl ScopedVoicePresence {
         channel_id: RoomChannelId,
         join_id: VoiceJoinId,
         capacity: u8,
-        video: bool,
         now_ms: u64,
     ) -> Result<Effects, ScopedRoomError> {
         let mut presence = self.state();
@@ -734,7 +731,6 @@ impl ScopedVoicePresence {
                 voice_features: Some(VoiceFeatures::FORWARDED_RECEIVE),
                 forward_capacity: (capacity > 0).then_some(capacity),
                 joined_at_ms: Some(created_at_ms),
-                tracks: video.then_some(PublishedTracks::CAMERA),
                 ..VoiceStateExt::default()
             },
         };
@@ -834,20 +830,8 @@ impl ScopedVoicePresence {
             .ok_or(ScopedRoomError::NotInVoiceChannel)?;
         let mut ext = join.ext().clone();
         let flags = join.flags();
-        let tracks = match change {
-            // A camera request names the camera alone: a screen published
-            // beside it keeps its place in the set.
-            MediaPresence::CameraRequest(video) => {
-                let published = ext.tracks.unwrap_or_default();
-                if video {
-                    published | PublishedTracks::CAMERA
-                } else {
-                    published.without(PublishedTracks::CAMERA)
-                }
-            }
-            // The hub reports every published track, the screen's sound too.
-            MediaPresence::PublishedTracks(tracks) => tracks,
-        };
+        // The hub reports every published track, the screen's sound too.
+        let MediaPresence::PublishedTracks(tracks) = change;
         ext.tracks = (!tracks.is_empty()).then_some(tracks);
         if ext == *join.ext() && flags == join.flags() {
             return Ok(Effects::default());
@@ -1488,7 +1472,6 @@ impl SessionVoice {
 }
 
 enum MediaPresence {
-    CameraRequest(bool),
     /// The tracks the hub publishes now; presence follows the hub.
     PublishedTracks(PublishedTracks),
 }
@@ -1557,16 +1540,6 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         channel_id: RoomChannelId,
     ) -> Result<(), ScopedRoomError> {
-        self.join_voice_with_video(device, room_id, channel_id, false)
-    }
-
-    pub fn join_voice_with_video(
-        &self,
-        device: &Arc<DeviceKeyBundle>,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        video: bool,
-    ) -> Result<(), ScopedRoomError> {
         let account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
         if state.voice_standing(account_id, channel_id).is_none() {
@@ -1576,8 +1549,6 @@ impl ScopedRoomUseCases {
                 account_id,
             });
         }
-        // Only the camera needs stream standing: a listener asking for it still joins voice.
-        let video = video && state.stream_standing(account_id, channel_id);
         let presence = self.app.scoped_room_runtime.voice_presence();
         let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
         let capacity = voice_links::local_capacity(&self.app, 2);
@@ -1624,7 +1595,6 @@ impl ScopedRoomUseCases {
                 channel_id,
                 VoiceJoinId::from_bytes(join_id),
                 capacity,
-                video,
                 now_ms,
             )?
             .apply(&self.app);
@@ -1644,41 +1614,12 @@ impl ScopedRoomUseCases {
     }
 
     #[must_use]
-    pub fn local_voice_video(&self) -> Option<(RoomId, RoomChannelId, VoiceJoinId, bool)> {
+    pub fn local_voice_join(&self) -> Option<(RoomId, RoomChannelId, VoiceJoinId)> {
         self.app
             .scoped_room_runtime
             .voice_presence()
             .local_participation()
-            .map(|local| (local.room_id, local.channel_id, local.join_id, local.video))
-    }
-
-    pub fn set_voice_video(
-        &self,
-        join_id: VoiceJoinId,
-        video: bool,
-    ) -> Result<(), ScopedRoomError> {
-        let presence = self.app.scoped_room_runtime.voice_presence();
-        let local = presence
-            .local_participation()
-            .ok_or(ScopedRoomError::NotInVoiceChannel)?;
-        if video
-            && !governance::state(&self.app, local.room_id)?
-                .stream_standing(local.account_id, local.channel_id)
-        {
-            return Err(ScopedRoomError::NoStreamStanding {
-                room_id: local.room_id,
-                channel_id: local.channel_id,
-                account_id: local.account_id,
-            });
-        }
-        presence
-            .media_state(
-                join_id,
-                MediaPresence::CameraRequest(video),
-                presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?,
-            )?
-            .apply(&self.app);
-        Ok(())
+            .map(|local| (local.room_id, local.channel_id, local.join_id))
     }
 
     /// Leaves the voice channel this device is in (plan slice V4) with a

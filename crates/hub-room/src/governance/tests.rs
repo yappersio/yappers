@@ -2048,7 +2048,7 @@ fn derived_frontier_is_deterministic() {
                 maxima.sort_unstable();
             }
             // A loss of one subject keeps only the chains its rules read by
-            // chain (`Graph::derive_reduced_frontier`); each one it keeps is
+            // chain (`Graph::reduce_frontier`); each one it keeps is
             // exact.
             let kept: BTreeMap<ChainRef, Vec<RoomOperationId>> = expected
                 .iter()
@@ -4247,7 +4247,7 @@ fn concurrent_revocation_cuts_self_assignment_and_held_role_update() {
 
 /// A role assignment to the kicked member that another owner device signed
 /// without seeing the kick lies on a chain the kick's reduced frontier
-/// (`Graph::derive_reduced_frontier`) does not keep: it is judged exactly as
+/// (`Graph::reduce_frontier`) does not keep: it is judged exactly as
 /// with the whole frontier and as the fold judges it, and the kicked member
 /// holds nothing.
 #[test]
@@ -7317,6 +7317,7 @@ fn an_acceptance_past_the_member_cap_has_effect() {
 /// frontier memory. Every record is signed under the production-derived header,
 /// so subject clocks truncate exactly as they do in a client.
 fn measure_member_space(members: usize, channel_updates: usize, losses: usize) {
+    let _no_self_denial_cross_check = crate::governance::without_self_denial_cross_check();
     let started = std::time::Instant::now();
     let mut cast = cast();
     for index in 0..members - 2 {
@@ -7660,17 +7661,20 @@ fn checkpoint_life_with_role_updates(
     (inputs, ids)
 }
 
-/// N6 item 4: `stubs()` cost with 2,000 replaceable records over 50 role
-/// subjects, 50 per checkpoint. Ignored by default; prints the stub scan's
-/// share of each digest at 10/20/40 checkpoints.
+/// N6 items 4 and 6: the settle split and the `stubs()` cost with replaceable
+/// records over 50 role subjects, 50 per checkpoint. Ignored by default;
+/// prints each digest's stub scan and the settle sub-steps at 10/20/40/80
+/// checkpoints (80 only when the fixture stays under three minutes).
 #[test]
-#[ignore = "opt-in measurement: signs up to 40 checkpoints, 2,000 role updates and 10,240 invites"]
+#[ignore = "opt-in measurement: signs up to 80 checkpoints, 4,000 role updates and 20,480 invites"]
 fn measure_checkpoint_stub_scan_cost_over_replaceable_history() {
     let _no_cross_check = crate::governance::without_digest_cross_check();
     let _no_stub_cross_check = crate::governance::without_stub_cross_check();
     let _no_coverage_cross_check = crate::governance::without_coverage_cross_check();
     let _no_frontier_cross_check = crate::governance::without_frontier_cross_check();
-    for checkpoints in [10_usize, 20, 40] {
+    let _no_stub_eligibility_cross_check =
+        crate::governance::without_stub_eligibility_cross_check();
+    for checkpoints in [10_usize, 20, 40, 80] {
         let fixture_started = std::time::Instant::now();
         let (inputs, ids) = checkpoint_life_with_role_updates(checkpoints);
         let fixture_elapsed = fixture_started.elapsed();
@@ -7685,6 +7689,21 @@ fn measure_checkpoint_stub_scan_cost_over_replaceable_history() {
             &evaluator,
             started.elapsed(),
             fixture_elapsed,
+        );
+        let measured = evaluator.measurements();
+        eprintln!(
+            "N6 replaceable settle split: {} checks, {} ms in all: check {:.1} ms, make present \
+             {:.1} ms (loss frontier {:.1} ms over {} builds, {} base visits, {} bases, {} full \
+             walks)",
+            measured.settle_checks,
+            measured.settle_nanos as f64 / 1_000_000.0,
+            measured.settle_check_nanos as f64 / 1_000_000.0,
+            measured.settle_present_nanos as f64 / 1_000_000.0,
+            measured.settle_frontier_nanos as f64 / 1_000_000.0,
+            measured.loss_frontier_builds,
+            measured.loss_frontier_visits,
+            measured.loss_frontier_bases,
+            measured.loss_frontier_full_walks,
         );
     }
 }
@@ -8499,9 +8518,444 @@ fn channel_checkpoint_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) 
     (story.inputs(), vec![first, second])
 }
 
+/// A channel checkpoint at `head`, with a Space role deletion and a kick of
+/// the channel grant's issuer signed after the Space heads `head`'s anchor
+/// names. The live state holds both; the channel checkpoint's replay does
+/// not. Returns whether the authoring digest came from the live state.
+fn channel_checkpoint_with_a_later_space_loss() -> (Vec<GovernanceInput>, RoomOperationId, bool) {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 9611, member_bits());
+    let member = story.join(2);
+    let third = story.join(4);
+    let channel = story.channel();
+    let role = story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
+            version: WireVersion::new(),
+            name: RoomChannelName::new("checkpoint role".into()).unwrap(),
+            permissions: RoomPermissions::MANAGE_CHANNELS,
+            color: None,
+            badge: None,
+            hoist: false,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_assigned(&RoomRoleAssignedAction {
+            version: WireVersion::new(),
+            role_id: role,
+            subject_account_id: THIRD,
+            subject_membership_operation_id: third,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    // THIRD grants MEMBER access: the kick below takes the grant with it.
+    story.control(
+        4,
+        Some(channel),
+        RoomScopedControlAction::channel_access_granted(&RoomChannelAccessGrantedAction {
+            version: WireVersion::new(),
+            grantee: RoomChannelAccessGrantee::Member {
+                account_id: MEMBER,
+                membership_operation_id: member,
+            },
+            history: RoomHistoryEntitlement::ALL_RETAINED,
+            mode: RoomChannelAccessMode::READ_WRITE,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    // The role's deletion flips this override's layer inactive.
+    story.override_(
+        0,
+        channel,
+        Target::Role { role_id: role },
+        RoomPermissions::ATTACH_FILES,
+        RoomPermissions::NONE,
+    );
+    let mut head = story.control(
+        0,
+        Some(channel),
+        RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomChannelName::new("checkpoint head 0".into()).unwrap()),
+            topic: None,
+            icon: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    // Enough channel records above the last checkpoint for one to be due.
+    for index in 1..256_u32 {
+        head = story.control(
+            0,
+            Some(channel),
+            RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+                version: WireVersion::new(),
+                name: Some(RoomChannelName::new(format!("checkpoint head {index}")).unwrap()),
+                topic: None,
+                icon: None,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        );
+    }
+    let deletion = story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_deleted(&RoomRoleDeletedAction {
+            version: WireVersion::new(),
+            role_id: role,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    let scope = story.story.space();
+    let (_, previous) = story.story.next(0, &scope);
+    let mut roots = vec![deletion];
+    roots.extend(previous);
+    let cutoffs = story.story.exact_cutoffs(scope, &roots, THIRD, None);
+    story.parents = Some(vec![deletion]);
+    story.control(
+        0,
+        None,
+        RoomScopedControlAction::denial(&RoomScopedDenialAction {
+            version: WireVersion::new(),
+            kind: RoomScopedDenialKind::GRANT_REVOKED,
+            subject_account_id: THIRD,
+            grant_operation_id: Some(third),
+            cutoffs: BoundedVec::new(cutoffs).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    let _ = story.evaluator.current_state();
+    let uses_before = story.evaluator.measurements().live_digest_uses;
+    let scope = super::channel_scope(story.story.room(), channel);
+    let digest = story
+        .evaluator
+        .checkpoint_digest_at(scope, &[head])
+        .expect("the channel checkpoint digest");
+    let uses = story.evaluator.measurements().live_digest_uses > uses_before;
+    story.parents = Some(vec![head]);
+    let checkpoint = story.control(0, Some(channel), checkpoint_control(&digest, None));
+    (story.inputs(), checkpoint, uses)
+}
+
+/// Must-fix 1: a channel checkpoint whose Space anchor predates a role
+/// deletion and a kick of the grant's issuer must not commit the live state,
+/// which holds both, when its replay judges neither.
+#[test]
+fn a_channel_checkpoint_does_not_commit_space_records_past_its_anchor() {
+    let (inputs, checkpoint, live) = channel_checkpoint_with_a_later_space_loss();
+    assert!(
+        !live,
+        "the authoring digest took the live state over an unseen Space loss"
+    );
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::Effective,
+        "a peer replaying the checkpoint rejects it"
+    );
+}
+
+/// A Space checkpoint at `head`, with a channel record signed after it: the
+/// channel record writes no Space row, so the Space live digest stays exact.
+/// Returns whether the authoring digest came from the live state.
+fn space_checkpoint_with_a_later_channel_record() -> (Vec<GovernanceInput>, RoomOperationId, bool) {
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 9612, member_bits());
+    let _member = story.join(2);
+    let channel = story.channel();
+    let mut head = story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
+            version: WireVersion::new(),
+            name: RoomChannelName::new("checkpoint space head".into()).unwrap(),
+            permissions: RoomPermissions::NONE,
+            color: None,
+            badge: None,
+            hoist: false,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    // Enough Space records above the last checkpoint for one to be due.
+    for index in 0..256_u32 {
+        let mut target = [0xee; 32];
+        target[..4].copy_from_slice(&index.to_be_bytes());
+        head = story.control(
+            0,
+            None,
+            RoomScopedControlAction::target_invite_created(&RoomTargetInviteAction {
+                version: WireVersion::new(),
+                target_account_id: AccountId::from_bytes(target),
+                invite_nonce: story.story.builder.nonce(),
+                expires_at_ms: default_room_target_invite_expiry(story.story.builder.clock())
+                    .unwrap(),
+                ext: Default::default(),
+            })
+            .unwrap(),
+        );
+    }
+    // A valid channel-scope record, present after `head` and outside its
+    // past. The scope gate admits no channel-scope action that writes a
+    // Space row, so the Space live digest must still match its replay.
+    story.control(
+        0,
+        Some(channel),
+        RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomChannelName::new("after the space head".into()).unwrap()),
+            topic: None,
+            icon: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    let _ = story.evaluator.current_state();
+    let uses_before = story.evaluator.measurements().live_digest_uses;
+    let scope = story.story.space();
+    let digest = story
+        .evaluator
+        .checkpoint_digest_at(scope, &[head])
+        .expect("the Space checkpoint digest");
+    let uses = story.evaluator.measurements().live_digest_uses > uses_before;
+    story.parents = Some(vec![head]);
+    let checkpoint = story.control(0, None, checkpoint_control(&digest, None));
+    (story.inputs(), checkpoint, uses)
+}
+
+/// Must-fix 1 control: an uncovered channel record writes no Space row, so a
+/// Space checkpoint still takes the live digest and peers replay it alike.
+#[test]
+fn a_space_checkpoint_keeps_the_live_digest_over_uncovered_channel_records() {
+    let (inputs, checkpoint, live) = space_checkpoint_with_a_later_channel_record();
+    assert!(
+        live,
+        "the Space authoring digest needlessly left the live state"
+    );
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::Effective,
+        "a peer replaying the checkpoint rejects it"
+    );
+}
+
+/// A Space name update by `author`.
+fn space_name(story: &mut SignedPermissionStory<'_>, author: usize, text: &str) -> RoomOperationId {
+    story.control(
+        author,
+        None,
+        RoomScopedControlAction::space_updated(
+            &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+                version: WireVersion::new(),
+                name: Some(RoomName::new(text.to_string()).unwrap()),
+                description: None,
+                ext: Default::default(),
+            },
+        )
+        .unwrap(),
+    )
+}
+
+/// A channel checkpoint whose anchor names the highest branch of a forked
+/// Space chain and every other chain's top, but not the fork's other branch:
+/// a role deletion there flips a channel row the live state holds and the
+/// anchor's replay does not judge. Returns the inputs, the checkpoint, and
+/// whether the authoring digest came from the live state.
+fn channel_checkpoint_over_a_forked_space_chain() -> (Vec<GovernanceInput>, RoomOperationId, bool) {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 9613, member_bits());
+    let member = story.join(2);
+    let channel = story.channel();
+    let role = story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
+            version: WireVersion::new(),
+            name: RoomChannelName::new("forked role".into()).unwrap(),
+            permissions: RoomPermissions::MANAGE_CHANNELS,
+            color: None,
+            badge: None,
+            hoist: false,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    story.override_(
+        0,
+        channel,
+        Target::Role { role_id: role },
+        RoomPermissions::ATTACH_FILES,
+        RoomPermissions::NONE,
+    );
+    // The fork: the role deletion and a plain update share a sequence and
+    // previous operation, and the plain branch continues one record further.
+    // Its head is the chain's highest sequence, so an anchor naming only it
+    // passes a chain-top test while the deletion's branch stays unseen.
+    let prefix = space_name(&mut story, 0, "fork prefix");
+    let (sequence, _) = story.story.next(0, &story.story.space());
+    story.parents = Some(vec![prefix]);
+    story.place = Some((sequence, Some(prefix)));
+    story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_deleted(&RoomRoleDeletedAction {
+            version: WireVersion::new(),
+            role_id: role,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    story.parents = Some(vec![prefix]);
+    story.place = Some((sequence, Some(prefix)));
+    let fork = space_name(&mut story, 0, "fork sibling");
+    story.parents = Some(vec![fork]);
+    let fork_head = space_name(&mut story, 0, "fork head");
+    // Every channel record names the plain branch's head and the member
+    // chain's top, never the deletion's branch.
+    let anchor = space_anchor(vec![fork_head, member]);
+    story.anchor = Some(anchor.clone());
+    let mut head = story.control(
+        0,
+        Some(channel),
+        RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomChannelName::new("forked head 0".into()).unwrap()),
+            topic: None,
+            icon: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    // Enough channel records above the last checkpoint for one to be due.
+    for index in 1..256_u32 {
+        story.anchor = Some(anchor.clone());
+        head = story.control(
+            0,
+            Some(channel),
+            RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+                version: WireVersion::new(),
+                name: Some(RoomChannelName::new(format!("forked head {index}")).unwrap()),
+                topic: None,
+                icon: None,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        );
+    }
+    let _ = story.evaluator.current_state();
+    let uses_before = story.evaluator.measurements().live_digest_uses;
+    let scope = super::channel_scope(story.story.room(), channel);
+    let digest = story
+        .evaluator
+        .checkpoint_digest_at(scope, &[head])
+        .expect("the channel checkpoint digest");
+    let uses = story.evaluator.measurements().live_digest_uses > uses_before;
+    story.parents = Some(vec![head]);
+    let checkpoint = story.control(0, Some(channel), checkpoint_control(&digest, None));
+    (story.inputs(), checkpoint, uses)
+}
+
+/// Must-fix 1 (r14): a forked Space chain's other branch is a head, so a
+/// channel checkpoint whose anchor names only the highest branch must replay;
+/// the live state holds the deletion its anchor's past does not.
+#[test]
+fn a_forked_space_chain_keeps_a_channel_checkpoint_on_its_replay() {
+    let (inputs, checkpoint, live) = channel_checkpoint_over_a_forked_space_chain();
+    assert!(
+        !live,
+        "the authoring digest took the live state over the fork's unseen branch"
+    );
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::Effective,
+        "a peer replaying the checkpoint rejects it"
+    );
+}
+
+/// A channel checkpoint in a two-chain Space whose anchor names the only
+/// present Space head (the owner chain's top is that head's causal parent).
+/// Returns the inputs, the checkpoint, and whether the authoring digest came
+/// from the live state.
+fn channel_checkpoint_over_two_space_chains() -> (Vec<GovernanceInput>, RoomOperationId, bool) {
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 9614, member_bits());
+    let _member = story.join(2);
+    let owner_record = space_name(&mut story, 0, "two-chain owner");
+    story.parents = Some(vec![owner_record]);
+    space_name(&mut story, 2, "two-chain member head");
+    let channel = story.channel();
+    let mut head = story
+        .story
+        .history()
+        .iter()
+        .rev()
+        .find(|operation| operation.unsigned.id_body.scope.channel_id == Some(channel))
+        .map(|operation| operation.unsigned.operation_id)
+        .expect("the channel grant");
+    // Enough channel records above the last checkpoint for one to be due.
+    for index in 0..256_u32 {
+        head = story.control(
+            0,
+            Some(channel),
+            RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+                version: WireVersion::new(),
+                name: Some(RoomChannelName::new(format!("two-chain head {index}")).unwrap()),
+                topic: None,
+                icon: None,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        );
+    }
+    let _ = story.evaluator.current_state();
+    let uses_before = story.evaluator.measurements().live_digest_uses;
+    let scope = super::channel_scope(story.story.room(), channel);
+    let digest = story
+        .evaluator
+        .checkpoint_digest_at(scope, &[head])
+        .expect("the channel checkpoint digest");
+    let uses = story.evaluator.measurements().live_digest_uses > uses_before;
+    story.parents = Some(vec![head]);
+    let checkpoint = story.control(0, Some(channel), checkpoint_control(&digest, None));
+    (story.inputs(), checkpoint, uses)
+}
+
+/// Must-fix 1 control: a two-chain Space whose only present head the anchor
+/// names still takes the live digest; the old chain-top comparison treated
+/// the superseded owner-chain top as an anchor head and always replayed.
+#[test]
+fn a_covered_two_chain_space_keeps_a_channel_checkpoint_live() {
+    let (inputs, checkpoint, live) = channel_checkpoint_over_two_space_chains();
+    assert!(
+        live,
+        "the authoring digest needlessly left the live state over two covered chains"
+    );
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::Effective,
+        "a peer replaying the checkpoint rejects it"
+    );
+}
+
 /// The kept coverage of a chained checkpoint is one delta walk from its
-/// predecessor: a chain of six measures one full past and five deltas, each
-/// equal to the full walk by the always-on cross-check.
+/// predecessor: a chain of six measures one full past and five deltas. The
+/// coverage cross-check is off here so the counters see the production path
+/// alone; the chained fixtures elsewhere run with it on.
 #[test]
 fn checkpoint_coverage_is_measured_from_the_previous_checkpoint() {
     let _no_coverage_cross_check = crate::governance::without_coverage_cross_check();
@@ -8528,6 +8982,234 @@ fn checkpoint_coverage_is_measured_from_the_previous_checkpoint() {
             GovernanceVerdict::Effective
         );
     }
+}
+
+/// A single-chain fork below two chained checkpoints: one fork record lies in
+/// the first checkpoint's past and the other in the second's delta, so the
+/// second frontier has two maxima on one chain. It must extend the kept
+/// frontier, not fall back to a full walk.
+#[test]
+fn a_single_chain_fork_below_two_chained_checkpoints_extends_the_frontier() {
+    let name = |text: &str| {
+        RoomScopedControlAction::space_updated(
+            &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+                version: WireVersion::new(),
+                name: Some(RoomName::new(text.to_string()).unwrap()),
+                description: None,
+                ext: Default::default(),
+            },
+        )
+        .unwrap()
+    };
+    let description = |text: &str| {
+        RoomScopedControlAction::space_updated(
+            &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+                version: WireVersion::new(),
+                name: None,
+                description: Some(
+                    hub_core::room_scoped_control::RoomDescription::new(text.to_string()).unwrap(),
+                ),
+                ext: Default::default(),
+            },
+        )
+        .unwrap()
+    };
+    let invite = |story: &mut SignedPermissionStory<'_>, last: RoomOperationId, index: u32| {
+        let mut target = [0xe2; 32];
+        target[..4].copy_from_slice(&index.to_be_bytes());
+        let action = RoomTargetInviteAction {
+            version: WireVersion::new(),
+            target_account_id: AccountId::from_bytes(target),
+            invite_nonce: story.story.builder.nonce(),
+            expires_at_ms: default_room_target_invite_expiry(story.story.builder.clock()).unwrap(),
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+        story.parents = Some(vec![last]);
+        story.control(0, None, control)
+    };
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 95, member_bits());
+    let parent = story.control(0, None, name("Fork parent"));
+    let mut last = parent;
+    for index in 0..256_u32 {
+        last = invite(&mut story, last, index);
+    }
+    let fork_place = story.story.next(0, &story.story.space());
+    let fork_a = story.control(0, None, name("Fork A"));
+    let scope = story.story.space();
+    let first_digest = story
+        .evaluator
+        .checkpoint_digest_at(scope, &[fork_a])
+        .unwrap();
+    story.parents = Some(vec![fork_a]);
+    let first = story.control(0, None, checkpoint_control(&first_digest, None));
+    let mut last = first;
+    for index in 256..512_u32 {
+        last = invite(&mut story, last, index);
+    }
+    // The other fork record at the first one's place, above the same previous
+    // operation, and outside the first checkpoint's past.
+    story.parents = Some(vec![parent]);
+    story.place = Some(fork_place);
+    let fork_b = story.control(0, None, description("Fork B"));
+    let heads = vec![last, fork_b, first];
+    let second_digest = story.evaluator.checkpoint_digest_at(scope, &heads).unwrap();
+    let last_seq = story
+        .story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == last)
+        .expect("the last invite")
+        .unsigned
+        .id_body
+        .author_seq;
+    story.parents = Some(heads);
+    story.place = Some((last_seq + 1, Some(last)));
+    let second = story.control(0, None, checkpoint_control(&second_digest, Some(first)));
+    let inputs: Vec<GovernanceInput> = story
+        .story
+        .history()
+        .iter()
+        .cloned()
+        .map(|operation| GovernanceInput::from_operation(Arc::new(operation)).unwrap())
+        .collect();
+    let evaluator = evaluate(&inputs);
+    assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, second), GovernanceVerdict::Effective);
+    assert_eq!(
+        evaluator.measurements().incremental_frontier_extensions,
+        1,
+        "the second checkpoint must extend the kept frontier"
+    );
+    let frontier = evaluator
+        .derive_checkpoint_frontier(second)
+        .expect("a judged checkpoint");
+    assert!(
+        frontier.chains().any(|(_, maxima)| maxima.len() >= 2
+            && maxima.contains(&last)
+            && maxima.contains(&fork_b)),
+        "the fork record and the chain's tip must be maxima of one chain"
+    );
+}
+
+/// The fixture of [`a_removal_compaction_or_late_stub_drops_the_kept_coverage`]:
+/// one due Space checkpoint and two chained leaf renames that no checkpoint
+/// names.
+fn kept_coverage_drop_fixture() -> (
+    Vec<GovernanceInput>,
+    RoomOperationId,
+    RoomOperationId,
+    RoomOperationId,
+) {
+    let name = |text: &str| {
+        RoomScopedControlAction::space_updated(
+            &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+                version: WireVersion::new(),
+                name: Some(RoomName::new(text.to_string()).unwrap()),
+                description: None,
+                ext: Default::default(),
+            },
+        )
+        .unwrap()
+    };
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 96, member_bits());
+    let mut last = story.story.genesis;
+    for index in 0..256_u32 {
+        let mut target = [0xe1; 32];
+        target[..4].copy_from_slice(&index.to_be_bytes());
+        let action = RoomTargetInviteAction {
+            version: WireVersion::new(),
+            target_account_id: AccountId::from_bytes(target),
+            invite_nonce: story.story.builder.nonce(),
+            expires_at_ms: default_room_target_invite_expiry(story.story.builder.clock()).unwrap(),
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+        story.parents = Some(vec![last]);
+        last = story.control(0, None, control);
+    }
+    let digest = story
+        .evaluator
+        .checkpoint_digest_at(story.story.space(), &[last])
+        .unwrap();
+    story.parents = Some(vec![last]);
+    let checkpoint = story.control(0, None, checkpoint_control(&digest, None));
+    let first = story.control(0, None, name("Drop A"));
+    let second = story.control(0, None, name("Drop B"));
+    let inputs = story
+        .story
+        .history()
+        .iter()
+        .cloned()
+        .map(|operation| GovernanceInput::from_operation(Arc::new(operation)).unwrap())
+        .collect();
+    (inputs, checkpoint, first, second)
+}
+
+/// A real drop in a graph without stubs: a removal that leaves the measured
+/// checkpoint stored, a compaction, and a late stub each clear the kept
+/// coverage the graph can no longer read.
+#[test]
+fn a_removal_compaction_or_late_stub_drops_the_kept_coverage() {
+    let (inputs, checkpoint, first, second) = kept_coverage_drop_fixture();
+    let mut evaluator = evaluate(&inputs);
+    assert!(
+        evaluator.kept_coverage_bytes() > 0,
+        "the fixture must measure a kept set first"
+    );
+    let report = evaluator.remove(&[first]);
+    assert!(
+        report
+            .removed
+            .iter()
+            .any(|input| input.operation.unsigned.operation_id == second),
+        "the second name names the first"
+    );
+    assert!(
+        !report
+            .removed
+            .iter()
+            .any(|input| input.operation.unsigned.operation_id == checkpoint),
+        "the checkpoint names neither name"
+    );
+    assert_eq!(
+        evaluator.kept_coverage_bytes(),
+        0,
+        "a removal drops the kept set"
+    );
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::Effective,
+        "the measured checkpoint stays stored"
+    );
+
+    let mut evaluator = evaluate(&inputs);
+    assert!(evaluator.kept_coverage_bytes() > 0);
+    evaluator.compact_for_test();
+    assert_eq!(
+        evaluator.kept_coverage_bytes(),
+        0,
+        "a compaction renumbers the kept set away"
+    );
+
+    let stub = evaluate(&inputs)
+        .stub(second)
+        .expect("a present replaceable name");
+    let before_stub: Vec<GovernanceInput> = inputs
+        .iter()
+        .filter(|input| input.operation.unsigned.operation_id != second)
+        .cloned()
+        .collect();
+    let mut evaluator = evaluate(&before_stub);
+    assert!(evaluator.kept_coverage_bytes() > 0);
+    evaluator.seed_stubs(BTreeMap::from([(second, stub)]));
+    assert_eq!(
+        evaluator.kept_coverage_bytes(),
+        0,
+        "a late stub drops the set a stub graph can never read"
+    );
 }
 
 /// A channel checkpoint extends from the previous one in the channel scope
@@ -8779,12 +9461,12 @@ fn the_scale_fixtures_keep_their_verdicts() {
         (
             "12 checkpoints",
             &chain,
-            "63c68dbbd1bf4cbec92e7569773411b7abccd435422c9f779b5a10c0b58a25ac",
+            "4e9e6a74814d7c7cefb0dbee8038943e68569fb6491082e162c6069af7839762",
         ),
         (
             "80 concurrent checkpoints",
             &concurrent_inputs,
-            "8422966965fead588976e370eb804f80cb834326bf8414d347ed1ff3f797c3db",
+            "1569661ec8c0e6b7b7f26e1a573d0b15eea8d8053c3906352aed55f512f8d3e8",
         ),
     ] {
         let fingerprint = verdict_fingerprint(inputs);
@@ -9203,6 +9885,92 @@ fn second_stub_through_a_stub_loss_fixture() -> StubReachFixture {
         .expect("a seed whose lower stub id comes first")
 }
 
+/// One attempt at [`channel_checkpoint_through_a_stub_loss_fixture`]: a
+/// channel record anchored at a stored Space name whose parent is a Space
+/// stub, that stub's newest loss resting on a lower-id Space stub.
+fn channel_checkpoint_through_a_stub_loss(seed: u64) -> Option<StubReachFixture> {
+    let name = |text: &str| {
+        RoomScopedControlAction::space_updated(
+            &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+                version: WireVersion::new(),
+                name: Some(RoomName::new(text.to_string()).unwrap()),
+                description: None,
+                ext: Default::default(),
+            },
+        )
+        .unwrap()
+    };
+    let cast = cast();
+    let mut story = Story::new(&cast, seed, member_bits());
+    let (member, _) = join_both(&mut story);
+    story.tick();
+    let lower = story.space_record(0, &name("First Space name"), vec![story.genesis]);
+    story.tick();
+    let upper = story.space_record(0, &name("Second Space name"), vec![lower]);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    // The loss rests on `upper`, so it reaches `lower` through it; `mid` names
+    // the loss and is pruned to the stub the covered record rests on.
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![member, upper],
+    );
+    story.tick();
+    let mid = story.space_record(0, &name("Third Space name"), vec![kick]);
+    story.tick();
+    let later = story.space_record(0, &name("Fourth Space name"), vec![mid]);
+    let anchor = space_anchor(vec![later]);
+    let scope = super::channel_scope(story.room(), channel);
+    let renamed = rename_under(&mut story, 0, channel, Some(anchor.clone()), vec![grant]);
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(scope, &[renamed])
+        .unwrap();
+    let checkpoint = story.channel_record(
+        0,
+        channel,
+        &checkpoint_control(&digest, None).anchored(anchor),
+        vec![renamed],
+    );
+    let inputs = story.inputs();
+    let full = evaluate(&inputs);
+    // The loss branch decides only when the lower stub comes first.
+    if lower >= mid {
+        return None;
+    }
+    let lower_stub = full.stub(lower).expect("a superseded Space name");
+    let mid_stub = full.stub(mid).expect("a Space name resting on the loss");
+    let kept = inputs
+        .into_iter()
+        .filter(|input| {
+            let id = input.operation.unsigned.operation_id;
+            id != lower && id != mid
+        })
+        .collect();
+    Some((
+        kept,
+        BTreeMap::from([(lower, lower_stub), (mid, mid_stub)]),
+        checkpoint,
+        lower,
+    ))
+}
+
+/// A covered channel record resting on a stored Space record whose parent is
+/// a Space stub, with that stub's newest loss resting on a lower-id Space
+/// stub: only the stub's newest-loss reach arrives at the lower stub.
+fn channel_checkpoint_through_a_stub_loss_fixture() -> StubReachFixture {
+    (200..300)
+        .find_map(channel_checkpoint_through_a_stub_loss)
+        .expect("a seed whose lower stub id comes first")
+}
+
 /// The story of [`a_checkpoint_flood_without_new_records_is_not_due`]: one
 /// due checkpoint, then a flood naming no new records.
 fn checkpoint_flood_fixture() -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
@@ -9602,15 +10370,27 @@ fn assert_checkpoint_stub_answer(
     }
 }
 
-/// A stub reached only through a covered record's cross-scope named
-/// authority, and a lower-id stub reached only through a stub's newest loss:
-/// both answer from the per-record stub reach, not from the same-scope stub
-/// set the covered walk meets.
+/// A stub reached through a covered record's cross-scope named authority, and
+/// a lower-id stub `second_stub_through_a_stub_loss` reaches three ways
+/// (through the loss, through the covered set and through its own stub): both
+/// answer from the per-record stub reach, not from the same-scope stub set
+/// the covered walk meets. [`the_stub_loss_branch_reaches_a_lower_stub`]
+/// isolates the loss branch alone.
 #[test]
 fn the_kept_unresolved_stub_answer_reads_cross_scope_and_loss_reach() {
     let (inputs, stubs, checkpoint, expected) = channel_checkpoint_above_cross_scope_stub_fixture();
     assert_checkpoint_stub_answer(&inputs, &stubs, checkpoint, expected);
     let (inputs, stubs, checkpoint, expected) = second_stub_through_a_stub_loss_fixture();
+    assert_checkpoint_stub_answer(&inputs, &stubs, checkpoint, expected);
+}
+
+/// The loss branch of `derive_stub_reach`: the covered channel record's
+/// stored Space parent is pruned to a stub whose newest loss is the only
+/// route to the lower-id stub. Without the loss branch the answer is the
+/// parent's own stub id.
+#[test]
+fn the_stub_loss_branch_reaches_a_lower_stub() {
+    let (inputs, stubs, checkpoint, expected) = channel_checkpoint_through_a_stub_loss_fixture();
     assert_checkpoint_stub_answer(&inputs, &stubs, checkpoint, expected);
 }
 
@@ -9838,6 +10618,201 @@ fn a_restored_checkpoint_frontier_is_never_dropped() {
     );
 }
 
+/// The kept checkpoint's frontier survives the trim even when deeper channel
+/// records would push it out: trimming it would make the next checkpoint walk
+/// its whole past again.
+#[test]
+fn the_trim_keeps_the_kept_checkpoint_frontier() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 91, member_bits());
+    join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let mut last = grant;
+    for _ in 0..256 {
+        last = story.rename_channel(0, channel, vec![last]);
+    }
+    let scope = super::channel_scope(story.room(), channel);
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(scope, &[last])
+        .unwrap();
+    let checkpoint =
+        story.channel_record(0, channel, &checkpoint_control(&digest, None), vec![last]);
+    let mut deeper = Vec::new();
+    let mut last = checkpoint;
+    for _ in 0..5 {
+        last = story.rename_channel(0, channel, vec![last]);
+        deeper.push(last);
+    }
+    let mut evaluator = evaluate(&story.inputs());
+    assert!(
+        evaluator.kept_coverage_bytes() > 0,
+        "the channel checkpoint kept its coverage"
+    );
+    for record in &deeper {
+        let _ = evaluator
+            .derive_checkpoint_frontier(*record)
+            .expect("a channel record's past frontier");
+    }
+    evaluator.trim_checkpoint_frontiers();
+    assert_eq!(
+        evaluator.checkpoint_frontiers_held(),
+        GovernanceEvaluator::kept_checkpoint_frontier_limit(),
+        "the trim keeps its limit"
+    );
+    assert!(
+        evaluator.checkpoint_frontier_held(checkpoint),
+        "the kept checkpoint's frontier must survive though its channel records are deeper"
+    );
+}
+
+/// A graph holding a stub keeps no checkpoint coverage, even when the
+/// checkpoint's own walk meets none: a stub graph never measures coverage
+/// incrementally, so the set could never be read.
+#[test]
+fn a_stub_graph_keeps_no_checkpoint_coverage() {
+    let (inputs, checkpoint, _, second) = kept_coverage_drop_fixture();
+    let stub = evaluate(&inputs)
+        .stub(second)
+        .expect("a present replaceable name");
+    let kept: Vec<GovernanceInput> = inputs
+        .iter()
+        .filter(|input| input.operation.unsigned.operation_id != second)
+        .cloned()
+        .collect();
+    let room = kept[0].operation.unsigned.id_body.scope.room_id;
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+    evaluator.seed_stubs(BTreeMap::from([(second, stub)]));
+    evaluator.insert(kept);
+    assert_eq!(
+        verdict(&evaluator, checkpoint),
+        GovernanceVerdict::Effective,
+        "the checkpoint measured its coverage"
+    );
+    assert!(evaluator.measurements().coverage_walks >= 1);
+    assert_eq!(
+        evaluator.kept_coverage_bytes(),
+        0,
+        "a graph with a stub keeps no covered set"
+    );
+}
+
+/// A concurrent checkpoint's smaller full walk does not replace a larger kept
+/// coverage: the next honest checkpoint still extends the larger set instead
+/// of walking its whole past.
+#[test]
+fn a_concurrent_checkpoints_walk_does_not_replace_a_larger_kept_set() {
+    let _no_coverage_cross_check = crate::governance::without_coverage_cross_check();
+    let invite = |story: &mut SignedPermissionStory<'_>, last: RoomOperationId, index: u32| {
+        let mut target = [0xe3; 32];
+        target[..4].copy_from_slice(&index.to_be_bytes());
+        let action = RoomTargetInviteAction {
+            version: WireVersion::new(),
+            target_account_id: AccountId::from_bytes(target),
+            invite_nonce: story.story.builder.nonce(),
+            expires_at_ms: default_room_target_invite_expiry(story.story.builder.clock()).unwrap(),
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+        story.parents = Some(vec![last]);
+        story.control(0, None, control)
+    };
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 89, member_bits());
+    let mut last = story.story.genesis;
+    for index in 0..256_u32 {
+        last = invite(&mut story, last, index);
+    }
+    let first_head = last;
+    let digest = story
+        .evaluator
+        .checkpoint_digest_at(story.story.space(), &[first_head])
+        .unwrap();
+    story.parents = Some(vec![first_head]);
+    let first = story.control(0, None, checkpoint_control(&digest, None));
+    let mut last = first;
+    for index in 256..512_u32 {
+        last = invite(&mut story, last, index);
+    }
+    let second_head = last;
+    let digest = story
+        .evaluator
+        .checkpoint_digest_at(story.story.space(), &[second_head, first])
+        .unwrap();
+    story.parents = Some(vec![second_head, first]);
+    let second = story.control(0, None, checkpoint_control(&digest, Some(first)));
+    let main_end = story.story.history().len();
+    // Another member's checkpoint over the first head alone covers fewer
+    // records than the second one, and no honest later checkpoint reaches it.
+    let older = story
+        .evaluator
+        .checkpoint_digest_at(story.story.space(), &[first_head])
+        .unwrap();
+    let (_, concurrent) = sign_drafted_checkpoint(
+        &mut story.story,
+        &story.evaluator,
+        1,
+        &checkpoint_control(&older, None),
+        vec![first_head],
+    );
+    let concurrent_end = story.story.history().len();
+    let mut last = second_head;
+    for index in 512..768_u32 {
+        last = invite(&mut story, last, index);
+    }
+    let third_head = last;
+    let digest = story
+        .evaluator
+        .checkpoint_digest_at(story.story.space(), &[third_head, second])
+        .unwrap();
+    story.parents = Some(vec![third_head, second]);
+    let third = story.control(0, None, checkpoint_control(&digest, Some(second)));
+    let inputs = story.story.inputs();
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+    evaluator.insert(inputs[..main_end].to_vec());
+    let after_main = evaluator.measurements();
+    evaluator.insert(inputs[main_end..concurrent_end].to_vec());
+    let after_concurrent = evaluator.measurements();
+    evaluator.insert(inputs[concurrent_end..].to_vec());
+    let after_third = evaluator.measurements();
+    assert_eq!(
+        after_concurrent.coverage_walks,
+        after_main.coverage_walks + 1,
+        "the concurrent checkpoint walks its own past"
+    );
+    assert_eq!(
+        after_third.coverage_walks, after_concurrent.coverage_walks,
+        "the next honest checkpoint must not walk its whole past"
+    );
+    assert_eq!(
+        after_third.incremental_coverage_walks,
+        after_concurrent.incremental_coverage_walks + 1,
+        "the next honest checkpoint extends the larger kept set"
+    );
+    assert_eq!(
+        verdict(&evaluator, second),
+        GovernanceVerdict::Effective,
+        "the larger kept checkpoint stays effective"
+    );
+    assert!(
+        !matches!(
+            verdict(&evaluator, concurrent),
+            GovernanceVerdict::Pending(_)
+        ),
+        "the concurrent checkpoint is judged too"
+    );
+    assert!(
+        !matches!(verdict(&evaluator, third), GovernanceVerdict::Pending(_)),
+        "the third checkpoint is judged"
+    );
+}
+
 /// Two devices writing one channel field without seeing each other.
 fn concurrent_channel_writers_fixture() -> Vec<GovernanceInput> {
     let cast = cast();
@@ -9940,6 +10915,20 @@ fn the_heads_found_through_namers_are_the_pairwise_heads() {
     let fork = same_chain_fork_fixture();
     assert_subject_heads_agree(&fork);
 }
+
+mod growth_tests;
+
+#[path = "stub_order_tests.rs"]
+mod stub_order_tests;
+
+#[path = "trim_scope_tests.rs"]
+mod trim_scope_tests;
+
+#[path = "frontier_base_tests.rs"]
+mod frontier_base_tests;
+
+#[path = "leaves_growth_tests.rs"]
+mod leaves_growth_tests;
 
 #[path = "join_link_tests.rs"]
 mod join_link_tests;
@@ -10140,7 +11129,7 @@ fn assert_pruned_current_rows_and_kept_evidence(
     pruned: &GovernanceEvaluator,
     channels: &[Option<RoomChannelId>],
 ) {
-    use hub_core::governance_checkpoint::{CheckpointList, checkpoint_pages, checkpoint_root};
+    use hub_core::governance_checkpoint::{CheckpointList, checkpoint_set_root};
     let full_state = full.state();
     let pruned_state = pruned.state();
     for channel in std::iter::once(None).chain(channels.iter().copied()) {
@@ -10151,8 +11140,8 @@ fn assert_pruned_current_rows_and_kept_evidence(
             "exact current-state entry bytes, channel={channel:?}"
         );
         assert_eq!(
-            checkpoint_root(CheckpointList::State, &checkpoint_pages(actual)),
-            checkpoint_root(CheckpointList::State, &checkpoint_pages(expected)),
+            checkpoint_set_root(CheckpointList::State, actual.iter().map(Vec::as_slice)),
+            checkpoint_set_root(CheckpointList::State, expected.iter().map(Vec::as_slice)),
             "exact current-state root, channel={channel:?}"
         );
     }
@@ -10312,6 +11301,8 @@ struct SignedPermissionStory<'a> {
     /// writes it stale or concurrent on purpose.
     anchor: Option<RoomScopedAnchor>,
     parents: Option<Vec<RoomOperationId>>,
+    /// The chain place of the next record, when a test forks the chain.
+    place: Option<(u64, Option<RoomOperationId>)>,
 }
 impl<'a> SignedPermissionStory<'a> {
     fn new(cast: &'a [Author], seed: u64, mask: RoomPermissions) -> Self {
@@ -10371,6 +11362,7 @@ impl<'a> SignedPermissionStory<'a> {
             names: None,
             anchor: None,
             parents: None,
+            place: None,
         }
     }
     fn control(
@@ -10411,7 +11403,8 @@ impl<'a> SignedPermissionStory<'a> {
         }
         let author_key = &self.story.builder.cast[author];
         let public_key = author_key.key.signing_key().public_key();
-        let (seq, _) = self.story.next(author, &draft.scope);
+        let place = self.place.take();
+        let seq = place.map_or_else(|| self.story.next(author, &draft.scope).0, |(seq, _)| seq);
         let header = self
             .evaluator
             .draft_header(&crate::GovernanceDraft {
@@ -10451,7 +11444,7 @@ impl<'a> SignedPermissionStory<'a> {
             .parents
             .take()
             .unwrap_or_else(|| heads.values().copied().take(8).collect());
-        let id = self.story.sign(author, draft, parents, None);
+        let id = self.story.sign(author, draft, parents, place);
         let operation = self.story.history().last().unwrap().clone();
         hub_crypto::verify_room_scoped_operation_signature(public_key, &operation).unwrap();
         self.evaluator.insert(vec![
@@ -12631,3 +13624,6 @@ fn a_joiner_from_a_checkpoint_reads_the_chat() {
     assert_eq!(row[1..33], *voice.as_bytes());
     assert_eq!(row[33..65], *text.as_bytes());
 }
+
+#[path = "wire_tests.rs"]
+mod wire_tests;

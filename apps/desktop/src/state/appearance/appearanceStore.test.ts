@@ -36,12 +36,12 @@ function setup(initial: Record<string, string> = {}) {
 }
 
 describe("appearanceStore", () => {
-  it("retains the colour pair identity on unrelated appearance patches", () => {
-    const { store } = setup(), colors = store.getState().committed.terminalColors;
+  it("retains the selection identity on unrelated appearance patches", () => {
+    const { store } = setup(), selection = store.getState().committed.selection;
     store.getState().previewPatch({ density: "compact" });
-    expect(currentDocument(store.getState()).terminalColors).toBe(colors);
+    expect(currentDocument(store.getState()).selection).toBe(selection);
   });
-  it("rolls back a Threshold preview, then persists a committed choice across reload", () => {
+  it("rolls back a Threshold look preview, then persists a committed choice across reload", () => {
     const { store, memory } = setup();
     const initial = store.getState().committed;
     const saved = memory.items.get(APPEARANCE_STORAGE_KEY);

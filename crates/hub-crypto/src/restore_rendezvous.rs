@@ -56,6 +56,13 @@ const LOCATOR_RECORD_TTL_S: u32 = 300;
 /// pkarr's bound on one packet's DNS message.
 const MAX_PKARR_DNS_BYTES: usize = 1_000;
 
+/// The three derived secrets moved into or out of a device vault.
+type RestoreSecretParts = (
+    Zeroizing<[u8; 32]>,
+    Zeroizing<[u8; 32]>,
+    Zeroizing<[u8; 32]>,
+);
+
 /// The restore rendezvous secrets of one account (see the module doc). `Debug` hides them.
 pub struct RestoreRendezvousSecrets {
     account: AccountId,
@@ -82,6 +89,27 @@ impl RestoreRendezvousSecrets {
             seal_key: expand(LOCATOR_SEAL_INFO)?,
             holder_root: expand(HOLDER_ROOT_INFO)?,
         })
+    }
+
+    /// Rebuilds the secrets from the exact derived parts a device vault keeps
+    /// (see `vault::DeviceRecoveryMaterial`). Never called with words.
+    pub(crate) fn from_secret_parts(
+        account: AccountId,
+        locator_seed: Zeroizing<[u8; 32]>,
+        seal_key: Zeroizing<[u8; 32]>,
+        holder_root: Zeroizing<[u8; 32]>,
+    ) -> Self {
+        Self {
+            account,
+            locator: SigningSecret::from_seed(locator_seed),
+            seal_key,
+            holder_root,
+        }
+    }
+
+    /// The exact derived parts, moved out for sealing into a device vault.
+    pub(crate) fn into_secret_parts(self) -> RestoreSecretParts {
+        (self.locator.seed_bytes(), self.seal_key, self.holder_root)
     }
 
     #[must_use]

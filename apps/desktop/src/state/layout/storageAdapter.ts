@@ -1,4 +1,5 @@
 import { UI_LAYOUT_MAX_BYTES } from "./schema";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 export interface UiLayoutStorage {
   read(accountId: string): Promise<string | null>;
@@ -9,7 +10,7 @@ export interface UiLayoutStorage {
 const STORAGE_PREFIX = "hub.ui-layout.v1.";
 
 export function createBrowserUiLayoutStorage(
-  getStorage: () => Storage = () => window.localStorage,
+  getStorage: () => Storage = () => accountStorage,
 ): UiLayoutStorage {
   return {
     async read(accountId) {

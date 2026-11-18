@@ -39,6 +39,7 @@ function deferred<Value>() {
 
 function harness(
   getSnapshot: SnapshotCoordinatorDependencies["getSnapshot"],
+  extra: Partial<SnapshotCoordinatorDependencies> = {},
 ) {
   const store = createCanonicalStore();
   const order: string[] = [];
@@ -54,6 +55,7 @@ function harness(
       }
       return "backend_unavailable";
     },
+    ...extra,
   });
   return {
     store,
@@ -72,6 +74,15 @@ async function settle() {
 }
 
 describe("snapshot coordinator", () => {
+  it("waits for the account bind before the first snapshot and ends its notice after", async () => {
+    const test = harness(async () => snapshot(1), {
+      ready: async () => { test.order.push("bind"); },
+      settled: () => { test.order.push("settled"); },
+    });
+    await test.coordinator.start();
+    expect(test.order).toEqual(["bind", "fetch", "settled"]);
+  });
+
   it("keeps schema rejection in startup error without inventing an account", async () => {
     const test = harness(async () => {
       throw { code: "store_schema_reset_required" };

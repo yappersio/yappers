@@ -63,6 +63,11 @@ const ROOT_FILES: &[&str] = &[
     ".hub.startup.lock",
     ".yappers-last-install",
     ".start-fresh-confirmed",
+    // A whole-device wipe committed but not finished; the start sweep consumes it.
+    "accounts.wipe",
+    // A wipe could not move the WebView profile before its window opened; the
+    // next pre-window step retries it.
+    "webview-profile.pending",
 ];
 
 /// What an accounts root holds before any store opens.
@@ -417,6 +422,45 @@ impl AccountSlots {
         self.write()
     }
 
+    /// Drops the slots a start sweep finished wiping. When the active slot is
+    /// one of them, the first remaining slot takes its place; with none left,
+    /// a new empty slot is created. One durable write.
+    pub fn finish_start_sweep(
+        &mut self,
+        wiped: &[SlotId],
+        now_ms: u64,
+    ) -> Result<SlotId, AccountSlotsError> {
+        let before = self.registry.accounts.len();
+        self.registry
+            .accounts
+            .retain(|entry| !wiped.iter().any(|slot| entry.slot == slot.as_str()));
+        let mut changed = self.registry.accounts.len() != before;
+        if changed
+            && !self
+                .registry
+                .accounts
+                .iter()
+                .any(|entry| entry.slot == self.registry.active)
+        {
+            self.registry.active = self
+                .registry
+                .accounts
+                .first()
+                .map(|entry| entry.slot.clone())
+                .unwrap_or_default();
+        }
+        if self.registry.accounts.is_empty() {
+            let entry = new_entry(create_slot_directory(&self.accounts_dir())?, now_ms)?;
+            self.registry.active = entry.slot.clone();
+            self.registry.accounts.push(entry);
+            changed = true;
+        }
+        if changed {
+            self.write()?;
+        }
+        SlotId::parse(&self.registry.active)
+    }
+
     /// Forgets a non-active slot in the registry. Its directory is wiped by
     /// the caller, after the registry no longer opens it.
     pub fn remove_inactive(&mut self, slot: &SlotId) -> Result<AccountEntry, AccountSlotsError> {
@@ -463,7 +507,9 @@ impl AccountSlots {
             .map(|entry| PushRouteEntry {
                 route: entry.push_route.clone(),
                 slot: entry.slot.clone(),
-                label: entry.shown_label().to_owned(),
+                // Native notices may appear on a locked screen: the local label only, never
+                // the account's display name.
+                label: entry.label.clone(),
                 notify: entry.push_enabled,
             })
             .collect()
@@ -478,18 +524,6 @@ impl AccountSlots {
 
     fn write(&self) -> Result<(), AccountSlotsError> {
         write_registry(&self.root, &self.registry)
-    }
-}
-
-impl AccountEntry {
-    /// The name the switcher and a routed notice show.
-    #[must_use]
-    pub fn shown_label(&self) -> &str {
-        if self.label.is_empty() {
-            self.display_name.as_deref().unwrap_or("")
-        } else {
-            &self.label
-        }
     }
 }
 
@@ -811,7 +845,7 @@ fn validate_failure_code(failure: Option<&str>) -> Result<(), AccountSlotsError>
     Ok(())
 }
 
-fn is_real_directory(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_real_directory(metadata: &fs::Metadata) -> bool {
     let file_type = metadata.file_type();
     #[cfg(windows)]
     {
@@ -1382,9 +1416,14 @@ mod tests {
         slots
             .record_open(&id, Some(&"11".repeat(32)), Some("Ada"), Some("store_busy"))
             .unwrap();
-        assert_eq!(slots.entry(&id).unwrap().shown_label(), "Home");
+        assert_eq!(slots.push_routes()[0].label, "Home");
         slots.rename(&id, "").unwrap();
-        assert_eq!(slots.entry(&id).unwrap().shown_label(), "Ada");
+        // The display name stays in the registry; the native route list is local-label only.
+        assert_eq!(slots.push_routes()[0].label, "");
+        assert_eq!(
+            slots.entry(&id).unwrap().display_name.as_deref(),
+            Some("Ada")
+        );
         assert!(matches!(
             slots.record_open(&id, Some("xyz"), None, None),
             Err(AccountSlotsError::Registry(RegistryError::AccountId))

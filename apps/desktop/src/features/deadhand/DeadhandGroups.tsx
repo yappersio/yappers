@@ -151,6 +151,14 @@ export function DeadhandView({
                 </HubButton>
               </span>
             </SettingsRow>
+            <p
+              data-scope="deadhand"
+              data-part="shortcut-scope"
+              data-type="caption"
+              className="hub-has-scope hub-scope-deadhand hub-has-part hub-part-shortcut-scope"
+            >
+              {messages.accounts.deadhandShortcut}
+            </p>
             {shortcut === "unavailable" && (
               <SettingsResult tone="warning" icon={<AlertIcon aria-hidden="true" size={17} />}>
                 {text.shortcutUnavailable}

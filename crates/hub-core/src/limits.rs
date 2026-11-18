@@ -933,16 +933,25 @@ const _: () = assert!(
     ROOM_SCOPED_SESSION_OPS_PUSH_EXTENSION_BYTES <= ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES,
     "an OpsPush's region must fit a frame's region cap"
 );
+/// P-RANGED-HISTORY D3 (2026-11-16, W5): a `HistoryPage` names at most this
+/// many seeds (its `floors`), one per run. A page of short segments covers a
+/// 30-day window of a busy Space in about half the round trips eight seeds
+/// did; a `BoundedVec` bound cannot grow after the freeze.
+pub const ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS: usize = 32;
+/// One such floor as the page bound counts it: chain ref (32), position
+/// (10, the sequence and operation with framing slack, as the bound always
+/// counted it) and operation id (32): 74 bytes, W5's +24 x 74.
+pub const ROOM_SCOPED_SESSION_HISTORY_FLOOR_BYTES: usize = 32 + 10 + 32;
 /// `RoomScopedFrameKind` ceiling: `OpsPush` dominates every other variant
 /// (`Heads`, `WantOps`, `Objects`, `JoinRequest`, `JoinAccepted`, `Close`,
 /// `AuthorityPage`, whose own ceilings are all far smaller), plus slack for
 /// the manual tag/padding framing shared by every variant.
 /// RH1's final page includes full operation/object bounds, its own
-/// region, and eight (chain,seq,operation) floors. No payload cap is guessed.
+/// region, and the page's seeds (W5: 32). No payload cap is guessed.
 pub const ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES
     + ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES
     + ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES
-    + ROOM_SCOPED_SESSION_NOT_HELD_CHAINS * (32 + 10 + 32)
+    + ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS * ROOM_SCOPED_SESSION_HISTORY_FLOOR_BYTES
     + 128;
 pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize =
     (if ROOM_SCOPED_SESSION_OPS_PUSH_BYTES > ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES {

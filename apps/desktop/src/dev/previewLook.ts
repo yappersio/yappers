@@ -6,7 +6,7 @@
 // `seedPreviewDock`, `seedPreviewPushToTalkKey`, near the end of this file).
 //
 // `seedPreviewLook` runs before the app mounts and writes straight to
-// `appearanceStore`. Seeding `localStorage["hub.appearance.v4"]` alone is
+// `appearanceStore`. Seeding the stored appearance document alone is
 // not enough: `main.tsx`'s static `import { mountDesktopApp }` (and so
 // `appearanceStore`'s whole transitive import graph, `HubMotionProvider`
 // among it) fully evaluates before this module's *dynamic* import even
@@ -44,6 +44,7 @@ import type { PickerChoice } from "../state/appearance/appearanceSchema";
 import { parsePlaceRef, setSpaceArt } from "../state/appearance/spaceArtStore";
 import { createDefaultUiLayout, type DockLayout } from "../state/layout/schema";
 import { storageKey } from "../state/layout/storageAdapter";
+import { accountStorage } from "../shared/storage/scopedStorage";
 
 function fixedChoice(look: LookId): PickerChoice {
   return { selection: { kind: "fixed", look }, schemePreference: LOOKS[look].scheme };
@@ -116,7 +117,7 @@ export function switchPreviewLook(look: string): Promise<void> {
  * mount" approach `seedPreviewLook` uses for `appearanceStore` above --
  * `spaceArtStore` also reads `hub.space-art.v1` once, at its own module
  * evaluation, long before a preview entry's dynamic import even starts, so a
- * plain `localStorage` write alone would never reach an already-created
+ * plain `accountStorage` write alone would never reach an already-created
  * store. An absent or invalid place keeps the current default catalog image.
  */
 export function seedPreviewSpaceArt(entries: Readonly<Record<string, unknown>>): void {
@@ -132,14 +133,14 @@ export function seedPreviewSpaceArt(entries: Readonly<Record<string, unknown>>):
  * own key and schema). Unlike `spaceArtStore`, `uiLayoutStore` reads storage
  * lazily -- `hydrate`, called once `DesktopShell` first mounts for the
  * account, well after any preview entry runs -- so there is no live
- * singleton to mutate ahead of it; a plain, synchronous `localStorage` write
+ * singleton to mutate ahead of it; a plain, synchronous `accountStorage` write
  * here is picked up the same way a real previous session's own save would be.
  */
 export function seedPreviewDock(accountId: string, dock: DockLayout): void {
   const document = createDefaultUiLayout(accountId);
   document.dock = dock;
   try {
-    window.localStorage.setItem(storageKey(accountId), JSON.stringify(document));
+    accountStorage.setItem(storageKey(accountId), JSON.stringify(document));
   } catch {
     // No persisted layout; DesktopShell's own mount-time reconcile still
     // builds one from the account's contacts, devices and Spaces (falling
@@ -160,7 +161,7 @@ export function seedPreviewDock(accountId: string, dock: DockLayout): void {
  * lazily, at account activation (`useScopedVoiceOwner.ts`'s `start`, called
  * once `DesktopShell` mounts for the account) -- like `uiLayoutStore` above,
  * well after any preview entry runs, so there is no live singleton to
- * mutate ahead of it; a plain, synchronous `localStorage` write through the
+ * mutate ahead of it; a plain, synchronous `deviceStorage` write through the
  * module's own writer is picked up the same way a real previous session's
  * own save would be.
  */

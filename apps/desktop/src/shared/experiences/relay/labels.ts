@@ -7,6 +7,7 @@
 import { createStore } from "zustand/vanilla";
 
 import type { AppearancePreview, NavLabelsState } from "../../theme/themePack";
+import { accountStorage } from "../../storage/scopedStorage";
 
 const STORAGE_KEY = "hub.relay-labels.v1";
 
@@ -21,7 +22,7 @@ interface RelayLabelsState extends NavLabelsState {
 
 function storedValue(): RelayLabels {
   try {
-    return window.localStorage.getItem(STORAGE_KEY) === "off" ? "off" : "on";
+    return accountStorage.getItem(STORAGE_KEY) === "off" ? "off" : "on";
   } catch {
     return "on";
   }
@@ -29,7 +30,7 @@ function storedValue(): RelayLabels {
 
 function writeStored(value: RelayLabels): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, value);
+    accountStorage.setItem(STORAGE_KEY, value);
   } catch {
     // A full or blocked storage forgets the choice; the session keeps it.
   }

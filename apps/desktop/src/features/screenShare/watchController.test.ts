@@ -34,11 +34,9 @@ const KENJI: StreamPeer = { accountId: "account-kenji", deviceId: "device-kenji"
 
 const INFO: StreamInfo = {
   generation: "77",
-  codec: "vp8",
-  width: 1_280,
-  height: 720,
-  fps: 30,
-  audio: false, source: "screen",
+  sound: false,
+  encodings: [{ id: 0, codec: "vp8", width: 1_280, height: 720, fps: 30,
+    bitrateKbps: 2500, temporalLayers: 0 }],
 };
 
 class FakeDecoder implements StreamDecoder {
@@ -66,9 +64,9 @@ interface FakeWatch {
   decoders: readonly ScreenShareCodec[];
   handlers: WatchHandlers;
   handle: WatchHandle & {
-    setVideo: ReturnType<typeof vi.fn>;
+    setWant: ReturnType<typeof vi.fn>;
     requestKeyframe: ReturnType<typeof vi.fn>;
-    reportDecoderQueue: ReturnType<typeof vi.fn>;
+    reportDecoder: ReturnType<typeof vi.fn>;
     stop: ReturnType<typeof vi.fn>;
   };
 }
@@ -77,11 +75,15 @@ function frame(sequence: number, keyframe = false): ViewerFrame {
   return {
     keyframe,
     codec: "vp8",
+    track: "screen",
+    encoding: 0,
+    temporal: 0,
     generation: 77n,
     sequence,
     timestampUs: sequence * 33_000,
-    message: new ArrayBuffer(32),
-    payloadOffset: 28,
+    captureUnixUs: 0,
+    message: new ArrayBuffer(40),
+    payloadOffset: 40,
   };
 }
 
@@ -101,14 +103,15 @@ function setup(options: { live?: boolean; random?: () => number; decoders?: Watc
     undefined;
   const liveChecks: StreamPeer[] = [];
   const dependencies: WatchControllerDependencies = {
+    track: "screen",
     decoders: options.decoders ?? (async () => ["h264_annexb", "vp8"]),
     async watch(sharer, decodersOffered, handlers) {
       await script({ sharer, index: watches.length });
       const handle = {
         sharer,
-        setVideo: vi.fn(() => Promise.resolve()),
+        setWant: vi.fn(() => Promise.resolve()),
         requestKeyframe: vi.fn(() => Promise.resolve()),
-        reportDecoderQueue: vi.fn(),
+        reportDecoder: vi.fn(),
         stop: vi.fn(() => Promise.resolve()),
       } as FakeWatch["handle"];
       watches.push({ sharer, decoders: decodersOffered, handlers, handle });
@@ -252,7 +255,7 @@ describe("starting a watch", () => {
     decoders[0]?.hooks.onKeyframeNeeded();
     decoders[0]?.hooks.onQueue(2);
     expect(watches[0]?.handle.requestKeyframe).toHaveBeenCalledOnce();
-    expect(watches[0]?.handle.reportDecoderQueue).toHaveBeenCalledWith(2);
+    expect(watches[0]?.handle.reportDecoder).toHaveBeenCalledWith(2);
   });
 
   it("uses the stage's canvas of the session, and no canvas of an old one", async () => {
@@ -278,6 +281,7 @@ describe("starting a watch", () => {
   it("gives the failure of the decoder lookup back too", async () => {
     const world = setup();
     const failing = createWatchController({
+      track: "screen",
       decoders: () => Promise.reject({ code: "screen_share_settings_unavailable" }),
       watch: () => Promise.reject(new Error("not reached")),
       createDecoder: () => new FakeDecoder({} as StreamDecoderHooks),
@@ -432,15 +436,15 @@ describe("the video, while the stage shows and while it does not", () => {
     const { controller, watches, advance } = await started();
     const handle = watches[0]!.handle;
     const release = controller.holdStage();
-    expect(handle.setVideo).not.toHaveBeenCalled();
+    expect(handle.setWant).not.toHaveBeenCalled();
     release();
     await advance(HIDDEN_PAUSE_MS - 1);
-    expect(handle.setVideo).not.toHaveBeenCalled();
+    expect(handle.setWant).not.toHaveBeenCalled();
     await advance(1);
-    expect(handle.setVideo).toHaveBeenLastCalledWith(false);
+    expect(handle.setWant).toHaveBeenLastCalledWith(expect.objectContaining({ encoding: null }));
     expect(controller.getState().video).toBe(false);
     controller.holdStage();
-    expect(handle.setVideo).toHaveBeenLastCalledWith(true);
+    expect(handle.setWant).toHaveBeenLastCalledWith(expect.objectContaining({ encoding: 0 }));
     expect(controller.getState().video).toBe(true);
   });
 
@@ -451,7 +455,7 @@ describe("the video, while the stage shows and while it does not", () => {
     await advance(HIDDEN_PAUSE_MS - 1_000);
     controller.holdStage();
     await advance(HIDDEN_PAUSE_MS * 2);
-    expect(watches[0]?.handle.setVideo).not.toHaveBeenCalled();
+    expect(watches[0]?.handle.setWant).not.toHaveBeenCalled();
     expect(controller.getState().video).toBe(true);
   });
 
@@ -462,10 +466,10 @@ describe("the video, while the stage shows and while it does not", () => {
     first();
     first();
     await advance(HIDDEN_PAUSE_MS * 2);
-    expect(watches[0]?.handle.setVideo).not.toHaveBeenCalled();
+    expect(watches[0]?.handle.setWant).not.toHaveBeenCalled();
     second();
     await advance(HIDDEN_PAUSE_MS);
-    expect(watches[0]?.handle.setVideo).toHaveBeenLastCalledWith(false);
+    expect(watches[0]?.handle.setWant).toHaveBeenLastCalledWith(expect.objectContaining({ encoding: null }));
   });
 
   it("pauses for a hidden window even while a stage is held, and resumes when it is back", async () => {
@@ -473,15 +477,15 @@ describe("the video, while the stage shows and while it does not", () => {
     controller.holdStage();
     setVisible(false);
     await advance(HIDDEN_PAUSE_MS);
-    expect(watches[0]?.handle.setVideo).toHaveBeenLastCalledWith(false);
+    expect(watches[0]?.handle.setWant).toHaveBeenLastCalledWith(expect.objectContaining({ encoding: null }));
     setVisible(true);
-    expect(watches[0]?.handle.setVideo).toHaveBeenLastCalledWith(true);
+    expect(watches[0]?.handle.setWant).toHaveBeenLastCalledWith(expect.objectContaining({ encoding: 0 }));
   });
 
   it("pauses a watch that started with no stage, and stops watching the window when it ends", async () => {
     const world = await started();
     await world.advance(HIDDEN_PAUSE_MS);
-    expect(world.watches[0]?.handle.setVideo).toHaveBeenLastCalledWith(false);
+    expect(world.watches[0]?.handle.setWant).toHaveBeenLastCalledWith(expect.objectContaining({ encoding: null }));
     expect(world.visibilityWatchers()).toBe(1);
     await world.controller.stop();
     expect(world.visibilityWatchers()).toBe(0);

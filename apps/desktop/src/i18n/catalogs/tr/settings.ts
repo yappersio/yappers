@@ -114,6 +114,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   groupNetwork: "Ağ",
   groupSystem: "Sistem",
   sectionProfile: "Profil",
+  sectionAccounts: "Hesaplar",
   sectionAppearance: "Görünüm",
   sectionLanguage: "Dil",
   sectionPrivacy: "Gizlilik",

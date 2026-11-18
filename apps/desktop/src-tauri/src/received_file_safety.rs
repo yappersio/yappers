@@ -7,6 +7,22 @@ use std::{io, path::Path};
 
 static SAVED_ATTACHMENTS: Mutex<VecDeque<(AccountId, PathBuf)>> = Mutex::new(VecDeque::new());
 
+/// Forgets which files the last account saved; the next account starts with none.
+pub(crate) fn forget_process_state() {
+    SAVED_ATTACHMENTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
+#[cfg(test)]
+pub(crate) fn saved_attachments_empty_for_test() -> bool {
+    SAVED_ATTACHMENTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_empty()
+}
+
 /// A fresh private destination for a mobile document/share handoff. The existing
 /// authenticated export writes here; the trusted native engine owns OS access.
 #[cfg(any(target_os = "android", target_os = "ios"))]

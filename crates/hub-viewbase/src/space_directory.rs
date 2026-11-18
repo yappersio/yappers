@@ -52,7 +52,7 @@ type JoinedRank = (u64, OperationId);
 pub struct SpaceDirectoryReduction {
     entries: Vec<SpaceDirectoryView>,
     /// Each incarnation a left record ended, with its latest left record.
-    left: BTreeMap<Incarnation, OperationId>,
+    left: BTreeMap<Incarnation, JoinedRank>,
     dropped: BTreeSet<Incarnation>,
 }
 
@@ -82,7 +82,23 @@ impl SpaceDirectoryReduction {
         room_id: RoomId,
         membership_operation_id: RoomOperationId,
     ) -> Option<OperationId> {
-        self.left.get(&(room_id, membership_operation_id)).copied()
+        self.left
+            .get(&(room_id, membership_operation_id))
+            .map(|(_, operation_id)| *operation_id)
+    }
+
+    /// When the latest left record of `membership_operation_id` of `room_id`
+    /// was created, while it keeps the incarnation left: a joined record
+    /// lists it again only if it had seen that record (see the module doc).
+    #[must_use]
+    pub fn latest_left_at_ms(
+        &self,
+        room_id: RoomId,
+        membership_operation_id: RoomOperationId,
+    ) -> Option<u64> {
+        self.left
+            .get(&(room_id, membership_operation_id))
+            .map(|(created_at_ms, _)| *created_at_ms)
     }
 
     /// Rooms with proven LEFT records and no live incarnation, including live
@@ -217,7 +233,7 @@ fn fold_directory(records: impl IntoIterator<Item = DirectoryRecord>) -> SpaceDi
     }
     // An incarnation stays left unless a joined record named its latest
     // left record (see the module doc).
-    let left: BTreeMap<Incarnation, OperationId> = latest_left
+    let left: BTreeMap<Incarnation, JoinedRank> = latest_left
         .into_iter()
         .filter(|(incarnation, latest)| {
             !joined.contains_key(incarnation)
@@ -225,7 +241,6 @@ fn fold_directory(records: impl IntoIterator<Item = DirectoryRecord>) -> SpaceDi
                     .get(incarnation)
                     .is_none_or(|through| through < latest)
         })
-        .map(|(incarnation, (_, operation_id))| (incarnation, operation_id))
         .collect();
     let mut entries = Vec::new();
     for (incarnation, (_, bootstrap)) in joined {

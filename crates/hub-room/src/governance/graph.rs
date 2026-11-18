@@ -4,7 +4,7 @@
 //! loss's causal past (errata E2, E3 and E11).
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, BinaryHeap},
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -105,6 +105,10 @@ pub(super) struct Node {
     /// those first.
     pub(super) depth: u32,
     pub(super) frontier: Option<Derived>,
+    /// A loss's whole causal past frontier, kept beside the reduced one its
+    /// rules read so a later loss can use it as a base (P1). `None` when the
+    /// loss's frontier is whole already, or a stored reduced one was seeded.
+    pub(super) whole_past_frontier: Option<Box<Derived>>,
     /// A checkpoint's covered causal frontier. Kept separate from loss frontiers so
     /// existing standing/ownership rules never treat a checkpoint as a loss.
     pub(super) checkpoint_frontier: OnceLock<Derived>,
@@ -114,13 +118,23 @@ pub(super) struct Node {
     /// The newest losses seen (P-SPACE-CHECKPOINTS section 1): the losses of
     /// its scope in its causal past, itself included if it is one, that no
     /// other of them has in its own past. Fixed once present, from its
-    /// parents' own; a pruned record's stub keeps them.
-    pub(super) newest_losses: Vec<NodeId>,
+    /// parents' own; a pruned record's stub keeps them. Shared with the
+    /// previous operation when nothing new is seen (A3).
+    pub(super) newest_losses: Arc<Vec<NodeId>>,
     /// Every self-leave in its causal past, itself included when it is one
     /// (ADR 0063 F1).
     pub(super) self_leaves_seen: Vec<NodeId>,
     /// Every denial of its own author in its causal past, itself included.
     pub(super) self_denials_seen: Vec<NodeId>,
+    /// Whether this record or a previous operation on its chain is a
+    /// frontier loss: a stored frontier maximum's loss chain, without a walk
+    /// (P1).
+    pub(super) saw_loss: bool,
+    /// Test-only: every author's denials in its causal past, the list the
+    /// author index replaces, kept to check the index against the old
+    /// derivation.
+    #[cfg(test)]
+    pub(super) self_denials_seen_all: Vec<NodeId>,
     pub(super) verdict: GovernanceVerdict,
     /// Whether the record was removed ([`Graph::remove`]): its slot stays,
     /// reached by no index, until the next compaction drops it.
@@ -214,6 +228,10 @@ pub(super) struct Chain {
     pub(super) scope: RoomScopeIdBody,
     /// Every present record of the chain.
     pub(super) nodes: Vec<NodeId>,
+    /// The chain's present seq-1 records, the roots that decide whether any
+    /// record of the chain is in a past closed under `previous` (P1). A
+    /// chain can carry more than one when a device signed a seq-1 fork.
+    pub(super) roots: BTreeSet<NodeId>,
 }
 
 /// A loss's or channel record's frontier (ADR 0055 design section 3.1.7, errata E2
@@ -260,6 +278,7 @@ impl Frontier {
 
 /// A [`Frontier`] with the evaluator's own index of it: each chain's maximal
 /// operations by record number.
+#[derive(Clone)]
 pub(super) struct Derived {
     pub(super) public: Frontier,
     pub(super) maxima: BTreeMap<usize, Vec<NodeId>>,
@@ -267,17 +286,207 @@ pub(super) struct Derived {
     /// and id (P-SPACE-CHECKPOINTS SC4b).
     pub(super) stubbed: BTreeMap<usize, (u64, RoomOperationId)>,
     /// A loss's frontier keeps only the chains its rules read by chain (see
-    /// [`Graph::derive_reduced_frontier`]): for another chain, whether a record
+    /// [`Graph::reduce_frontier`]): for another chain, whether a record
     /// lies inside it is this loss's causal past ([`Graph::in_past`]).
     pub(super) partial_of: Option<RoomOperationId>,
 }
 
 #[cfg(test)]
 thread_local! {
+    /// Test-only: the make-present step, derived-frontier walk or coverage
+    /// walk whose ancestry visits are being counted.
+    static ANCESTRY_SITE: std::cell::Cell<&'static str> =
+        const { std::cell::Cell::new("other") };
     /// Test-only: losses on this thread keep their whole frontier, so a test
     /// can show the reduced one judges every record the same.
     pub(super) static WHOLE_LOSS_FRONTIERS: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    /// Test-only: every self-denial list read from the author index is also
+    /// derived by the parent union and compared. On by default; the scale
+    /// measurement turns it off.
+    static CROSS_CHECK_SELF_DENIALS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
+    /// Test-only: read self-denial lists from the author index. Off, the old
+    /// parent union runs, so the measurement can take its before numbers from
+    /// the same build.
+    static SELF_DENIAL_INDEX: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
+    /// Test-only: the trim visits its frontier index instead of every stored
+    /// record. Off, the old full scan runs, so the measurement can take its
+    /// before numbers from the same build.
+    static FRONTIER_INDEX: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
+    /// Test-only: every trim's index is also collected by the old full scan
+    /// and compared. On by default; the scale measurement turns it off.
+    static CROSS_CHECK_FRONTIER_INDEX: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
+    /// Test-only: every reduced loss frontier is also built by the old walk
+    /// and compared, kept chains and frontier alike. On by default; the
+    /// scale measurement turns it off.
+    static CROSS_CHECK_REDUCED_FRONTIERS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
+    /// Test-only: every newest-loss merge is also computed by the old
+    /// pairwise scan and compared. On by default; the scale measurement
+    /// turns it off.
+    static CROSS_CHECK_NEWEST_LOSSES: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
+}
+
+#[cfg(test)]
+fn frontier_index() -> bool {
+    FRONTIER_INDEX.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn cross_check_frontier_index() -> bool {
+    CROSS_CHECK_FRONTIER_INDEX.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn cross_check_reduced_frontiers() -> bool {
+    CROSS_CHECK_REDUCED_FRONTIERS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn cross_check_newest_losses() -> bool {
+    CROSS_CHECK_NEWEST_LOSSES.with(std::cell::Cell::get)
+}
+
+/// Test-only guard naming the make-present step, derived-frontier walk or
+/// coverage walk whose ancestry visits are counted.
+#[cfg(test)]
+pub(super) struct AncestrySiteGuard(&'static str);
+
+#[cfg(test)]
+impl Drop for AncestrySiteGuard {
+    fn drop(&mut self) {
+        ANCESTRY_SITE.with(|site| site.set(self.0));
+    }
+}
+
+/// Test-only: attributes ancestry visits to `site` while the guard lives.
+#[cfg(test)]
+pub(super) fn ancestry_site(site: &'static str) -> AncestrySiteGuard {
+    ANCESTRY_SITE.with(|current| {
+        let previous = current.get();
+        current.set(site);
+        AncestrySiteGuard(previous)
+    })
+}
+
+#[cfg(test)]
+fn self_denial_index() -> bool {
+    SELF_DENIAL_INDEX.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn cross_check_self_denials() -> bool {
+    CROSS_CHECK_SELF_DENIALS.with(std::cell::Cell::get)
+}
+
+/// Test-only guard that restores the self-denial cross-check on drop.
+#[cfg(test)]
+pub(crate) struct SelfDenialCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for SelfDenialCrossCheckGuard {
+    fn drop(&mut self) {
+        CROSS_CHECK_SELF_DENIALS.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the self-denial cross-check off while the guard lives.
+#[cfg(test)]
+pub(crate) fn without_self_denial_cross_check() -> SelfDenialCrossCheckGuard {
+    CROSS_CHECK_SELF_DENIALS.with(|flag| SelfDenialCrossCheckGuard(flag.replace(false)))
+}
+
+/// Test-only guard that restores the self-denial index on drop.
+#[cfg(test)]
+pub(crate) struct SelfDenialIndexGuard(bool);
+
+#[cfg(test)]
+impl Drop for SelfDenialIndexGuard {
+    fn drop(&mut self) {
+        SELF_DENIAL_INDEX.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: runs the old parent-union derivation while the guard lives, so
+/// the measurement can take its before numbers from the same build.
+#[cfg(test)]
+pub(crate) fn without_self_denial_index() -> SelfDenialIndexGuard {
+    SELF_DENIAL_INDEX.with(|flag| SelfDenialIndexGuard(flag.replace(false)))
+}
+
+/// Test-only guard that restores the frontier index on drop.
+#[cfg(test)]
+pub(crate) struct FrontierIndexGuard(bool);
+
+#[cfg(test)]
+impl Drop for FrontierIndexGuard {
+    fn drop(&mut self) {
+        FRONTIER_INDEX.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: runs the old full-scan trim while the guard lives.
+#[cfg(test)]
+pub(crate) fn without_frontier_index() -> FrontierIndexGuard {
+    FRONTIER_INDEX.with(|flag| FrontierIndexGuard(flag.replace(false)))
+}
+
+/// Test-only guard that restores the frontier-index cross-check on drop.
+#[cfg(test)]
+pub(crate) struct FrontierIndexCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for FrontierIndexCrossCheckGuard {
+    fn drop(&mut self) {
+        CROSS_CHECK_FRONTIER_INDEX.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the frontier-index cross-check off while the guard lives.
+#[cfg(test)]
+pub(crate) fn without_frontier_index_cross_check() -> FrontierIndexCrossCheckGuard {
+    CROSS_CHECK_FRONTIER_INDEX.with(|flag| FrontierIndexCrossCheckGuard(flag.replace(false)))
+}
+
+/// Test-only guard that restores the reduced-frontier cross-check on drop.
+#[cfg(test)]
+pub(crate) struct ReducedFrontierCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for ReducedFrontierCrossCheckGuard {
+    fn drop(&mut self) {
+        CROSS_CHECK_REDUCED_FRONTIERS.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the reduced-frontier cross-check off while the guard
+/// lives, so the scale measurement times the indexed path alone.
+#[cfg(test)]
+pub(crate) fn without_reduced_frontier_cross_check() -> ReducedFrontierCrossCheckGuard {
+    CROSS_CHECK_REDUCED_FRONTIERS.with(|flag| ReducedFrontierCrossCheckGuard(flag.replace(false)))
+}
+
+/// Test-only guard that restores the newest-loss cross-check on drop.
+#[cfg(test)]
+pub(crate) struct NewestLossCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for NewestLossCrossCheckGuard {
+    fn drop(&mut self) {
+        CROSS_CHECK_NEWEST_LOSSES.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the newest-loss cross-check off while the guard lives, so
+/// the scale measurement times the merge alone.
+#[cfg(test)]
+pub(crate) fn without_newest_loss_cross_check() -> NewestLossCrossCheckGuard {
+    CROSS_CHECK_NEWEST_LOSSES.with(|flag| NewestLossCrossCheckGuard(flag.replace(false)))
 }
 
 /// How many non-restored checkpoint frontiers a finished insert keeps. The
@@ -300,6 +509,17 @@ pub(super) struct Graph {
     /// [`Graph::remove`] and when it goes 60 s without a digest. Keyed by
     /// operation id, so a compaction does not matter.
     pub(super) last_digest: Mutex<Option<Box<super::checkpoint::KeptDigest>>>,
+    /// The live evaluator's state, when it is current for the whole graph:
+    /// what a checkpoint covering every present record of its scope commits
+    /// to, without a nested replay (B6/B7). `live_state_ready` is false while
+    /// a record is future-dated or deferred, a member is removed, or the
+    /// clock moves. `present_revision` counts every record that became
+    /// present or left; a live digest must add exactly the checkpoint it is
+    /// for to the revision its snapshot was taken at.
+    pub(super) live_state: Option<Arc<super::GovernanceState>>,
+    pub(super) live_state_ready: bool,
+    pub(super) live_state_revision: u64,
+    pub(super) present_revision: u64,
     /// Each scope's last measured checkpoint coverage: its covered set as one
     /// bit per record number, with its per-chain tops, counts and checkpoint
     /// list. Dropped by [`Graph::remove`] and [`Graph::compact`], whose record
@@ -308,8 +528,33 @@ pub(super) struct Graph {
     /// Every non-restored checkpoint frontier derived lazily, so a trim skips
     /// its scan while no more than [`KEPT_CHECKPOINT_FRONTIERS`] exist.
     pub(super) checkpoint_frontiers_derived: std::sync::atomic::AtomicUsize,
+    /// The nodes holding a non-restored derived frontier, so a trim visits
+    /// only them instead of every stored record (A4).
+    pub(super) checkpoint_frontier_index: Mutex<BTreeSet<NodeId>>,
+    /// Each node's last read of its derived frontier, so a trim keeps what
+    /// this batch is still reading (A5).
+    pub(super) checkpoint_frontier_uses: Mutex<BTreeMap<NodeId, u64>>,
+    pub(super) checkpoint_frontier_clock: std::sync::atomic::AtomicU64,
+    /// Nodes a trim visited (the index, or every record for the scan), for
+    /// the A4 measurement.
+    #[cfg(test)]
+    pub(super) trim_visited: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) ancestry_walk_visits: std::sync::atomic::AtomicU64,
+    /// Every ancestry visit by the make-present step or derived-frontier,
+    /// self-denial, incarnation or coverage walk that made it, for the A3
+    /// measurement.
+    #[cfg(test)]
+    pub(super) ancestry_visits_by_site: Mutex<BTreeMap<&'static str, u64>>,
+    /// The nanoseconds of each `make_present` step, for the A3 measurement.
+    #[cfg(test)]
+    pub(super) make_present_nanos_by_step: Mutex<BTreeMap<&'static str, u64>>,
+    /// Newest-loss lists shared with a parent, and lists merged instead, for
+    /// the A3 measurement.
+    #[cfg(test)]
+    pub(super) newest_loss_shares: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) newest_loss_merges: std::sync::atomic::AtomicU64,
     /// Every judgment of a record, for tests that bound the work a batch
     /// costs.
     #[cfg(test)]
@@ -373,6 +618,10 @@ pub(super) struct Graph {
     /// re-judgment, for the scale measurements.
     #[cfg(test)]
     pub(super) judgment_nanos: std::sync::atomic::AtomicU64,
+    /// Every judgment by its action kind, its count and nanoseconds, for the
+    /// per-kind table of the A3 measurement.
+    #[cfg(test)]
+    pub(super) judgments_by_kind: Mutex<BTreeMap<&'static str, (u64, u64)>>,
     /// The checkpoint, invite and cut-refresh parts of those judgments.
     #[cfg(test)]
     pub(super) checkpoint_judgment_nanos: std::sync::atomic::AtomicU64,
@@ -380,9 +629,34 @@ pub(super) struct Graph {
     pub(super) invite_judgment_nanos: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) cut_refresh_nanos: std::sync::atomic::AtomicU64,
-    /// The nanoseconds `Graph::settle` and the checkpoint-frontier trim took.
+    /// The nanoseconds `Graph::settle` and the checkpoint-frontier trim took,
+    /// with the settle split into its check and make-present halves and the
+    /// loss-frontier build, for the scale measurements.
     #[cfg(test)]
     pub(super) settle_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) settle_check_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) settle_present_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) settle_frontier_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) settle_checks: std::sync::atomic::AtomicU64,
+    /// The nanoseconds `derive_self_denials_seen` took in `make_present`,
+    /// for the A3 measurement.
+    #[cfg(test)]
+    pub(super) self_denial_nanos: std::sync::atomic::AtomicU64,
+    /// Every loss frontier build, the records its base walk visited, the
+    /// bases it found, and the full walks it fell back to, for the scale
+    /// measurements.
+    #[cfg(test)]
+    pub(super) loss_frontier_builds: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) loss_frontier_visits: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) loss_frontier_bases: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) loss_frontier_full_walks: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) trim_nanos: std::sync::atomic::AtomicU64,
     /// Every causal-past visit `reaches` made from `checkpoints_seen`, for
@@ -421,6 +695,13 @@ pub(super) struct Graph {
     /// measurements.
     #[cfg(test)]
     pub(super) digest_fresh_builds: std::sync::atomic::AtomicU64,
+    /// Every digest taken from the live state instead of a nested evaluator,
+    /// and the nanoseconds those took, for the scale measurements.
+    #[cfg(test)]
+    pub(super) live_digest_uses: std::sync::atomic::AtomicU64,
+    /// Every authoring digest replayed from scratch, for the B6 measurement.
+    #[cfg(test)]
+    pub(super) authoring_fresh_builds: std::sync::atomic::AtomicU64,
     /// Every digest that extended the kept evaluator instead of replaying,
     /// and the records those extensions inserted, for the scale measurements.
     #[cfg(test)]
@@ -430,6 +711,12 @@ pub(super) struct Graph {
     pub(super) nodes: Vec<Node>,
     pub(super) by_id: BTreeMap<RoomOperationId, NodeId>,
     pub(super) chains: Vec<Chain>,
+    /// Every present Space record no present Space record has as a causal
+    /// parent or previous operation: the heads a channel checkpoint's Space
+    /// anchors must all name (see [`Graph::space_anchor_covers_present`]).
+    pub(super) space_heads: BTreeSet<NodeId>,
+    /// Each account's device chains, by index (P1's subject chains).
+    pub(super) chains_by_account: BTreeMap<AccountId, BTreeSet<usize>>,
     chain_by_ref: BTreeMap<ChainRef, usize>,
     /// Each record id to the stored records waiting for it to be present.
     waiting: BTreeMap<RoomOperationId, Vec<NodeId>>,
@@ -448,6 +735,13 @@ pub(super) struct Graph {
         BTreeMap<(u8, AccountId, RoomOperationId, RoomScopeId), Vec<NodeId>>,
     /// Each subject's denials authored by another account (ADR 0063 F1).
     pub(super) foreign_denials: BTreeMap<AccountId, Vec<NodeId>>,
+    /// Each account to its own denials: what a record's self-denial list is
+    /// filtered from by its author, instead of carrying every author's list
+    /// (A3).
+    pub(super) self_denials_by_author: BTreeMap<AccountId, Vec<NodeId>>,
+    /// Each account to the present records founding or denying one of its
+    /// incarnations: the chains a loss's reduced frontier keeps (P1).
+    pub(super) incarnation_records: BTreeMap<AccountId, Vec<NodeId>>,
     /// Each bucket to its present records, in arrival order.
     buckets: BTreeMap<Watch, Vec<NodeId>>,
     /// Whether this graph is a checkpoint's recomputation: the checkpoints it
@@ -640,11 +934,15 @@ impl Graph {
             held_from: 0,
             depth: 0,
             frontier: None,
+            whole_past_frontier: None,
             checkpoint_frontier: OnceLock::new(),
             restored_checkpoint_frontier: false,
-            newest_losses: Vec::new(),
+            newest_losses: Arc::new(Vec::new()),
             self_leaves_seen: Vec::new(),
             self_denials_seen: Vec::new(),
+            saw_loss: false,
+            #[cfg(test)]
+            self_denials_seen_all: Vec::new(),
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
             digest: seeded_digest.map_or_else(OnceLock::new, OnceLock::from),
@@ -673,13 +971,18 @@ impl Graph {
         if let Some(key) = self_loss {
             self.self_losses_by_key.entry(key).or_default().push(node);
         }
-        if let DecodedRoomScopedControlAction::Denial(denial) = &self.nodes[node].action
-            && denial.subject_account_id != self.nodes[node].author()
-        {
-            self.foreign_denials
-                .entry(denial.subject_account_id)
-                .or_default()
-                .push(node);
+        if let DecodedRoomScopedControlAction::Denial(denial) = &self.nodes[node].action {
+            if denial.subject_account_id != self.nodes[node].author() {
+                self.foreign_denials
+                    .entry(denial.subject_account_id)
+                    .or_default()
+                    .push(node);
+            } else {
+                self.self_denials_by_author
+                    .entry(self.nodes[node].author())
+                    .or_default()
+                    .push(node);
+            }
         }
         if let Some(link) = offered_link {
             self.offers_by_link.entry(link).or_default().push(node);
@@ -726,8 +1029,13 @@ impl Graph {
             generation,
             scope,
             nodes: Vec::new(),
+            roots: BTreeSet::new(),
         });
         let chain = self.chains.len() - 1;
+        self.chains_by_account
+            .entry(account)
+            .or_default()
+            .insert(chain);
         self.chain_by_ref.insert(chain_ref, chain);
         Some(chain)
     }
@@ -798,6 +1106,7 @@ impl Graph {
     /// ([`Graph::namer_closure`]): no frontier, jump table or presence of a
     /// record staying reads it.
     pub(super) fn remove(&mut self, nodes: &[NodeId]) {
+        self.live_state_ready = false;
         let mut removed = BTreeSet::new();
         let mut operation_ids = Vec::with_capacity(nodes.len());
         for node in nodes {
@@ -820,6 +1129,7 @@ impl Graph {
     /// One node's part of [`Graph::remove`], returning its operation id.
     fn remove_one(&mut self, node: NodeId) -> RoomOperationId {
         let operation_id = self.nodes[node].id();
+        let was_present = self.nodes[node].is_present();
         let offered_link = match &self.nodes[node].action {
             DecodedRoomScopedControlAction::OwnershipOffered(_) => self.nodes[node]
                 .header
@@ -845,6 +1155,24 @@ impl Graph {
             {
                 Some(denial.subject_account_id)
             }
+            _ => None,
+        };
+        let self_denial = match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::Denial(denial)
+                if denial.subject_account_id == self.nodes[node].author() =>
+            {
+                Some(self.nodes[node].author())
+            }
+            _ => None,
+        };
+        let incarnation = match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::SpaceCreated(action) => {
+                Some(action.genesis.creator_account_id)
+            }
+            DecodedRoomScopedControlAction::TargetInviteAccepted(action) => {
+                Some(action.target_account_id)
+            }
+            DecodedRoomScopedControlAction::Denial(denial) => Some(denial.subject_account_id),
             _ => None,
         };
         let drop_node = |index: &mut BTreeMap<RoomOperationId, Vec<NodeId>>,
@@ -882,12 +1210,30 @@ impl Graph {
                 self.foreign_denials.remove(&subject);
             }
         }
+        if let Some(author) = self_denial
+            && let Some(nodes) = self.self_denials_by_author.get_mut(&author)
+        {
+            nodes.retain(|other| *other != node);
+            if nodes.is_empty() {
+                self.self_denials_by_author.remove(&author);
+            }
+        }
+        if let Some(account) = incarnation
+            && let Some(nodes) = self.incarnation_records.get_mut(&account)
+        {
+            nodes.retain(|other| *other != node);
+            if nodes.is_empty() {
+                self.incarnation_records.remove(&account);
+            }
+        }
         self.by_id.remove(&operation_id);
         self.stub_reach.remove(&operation_id);
         if self.nodes[node].is_present() {
             self.count(node, false);
+            self.present_revision = self.present_revision.wrapping_add(1);
             let chain = self.nodes[node].chain;
             self.chains[chain].nodes.retain(|other| *other != node);
+            self.chains[chain].roots.remove(&node);
             for watch in self.touched(node) {
                 if let Some(bucket) = self.buckets.get_mut(&watch) {
                     bucket.retain(|other| *other != node);
@@ -906,23 +1252,64 @@ impl Graph {
             }
         }
         self.namers.remove(&operation_id);
-        let record = &mut self.nodes[node];
-        if record.checkpoint_frontier.get().is_some() && !record.restored_checkpoint_frontier {
+        if self.nodes[node].checkpoint_frontier.get().is_some()
+            && !self.nodes[node].restored_checkpoint_frontier
+        {
             self.checkpoint_frontiers_derived
                 .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            self.checkpoint_frontier_index
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .remove(&node);
+            self.checkpoint_frontier_uses
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .remove(&node);
         }
+        let record = &mut self.nodes[node];
         record.removed = true;
         record.presence = Presence::Waiting(Vec::new());
         record.up = Vec::new();
         record.frontier = None;
+        record.whole_past_frontier = None;
         record.checkpoint_frontier = OnceLock::new();
         record.coverage = OnceLock::new();
         record.restored_checkpoint_frontier = false;
-        record.newest_losses = Vec::new();
+        record.newest_losses = Arc::new(Vec::new());
         record.self_leaves_seen = Vec::new();
         record.self_denials_seen = Vec::new();
+        record.saw_loss = false;
+        #[cfg(test)]
+        {
+            record.self_denials_seen_all = Vec::new();
+        }
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
+        if was_present && self.nodes[node].channel().is_none() {
+            self.space_heads.remove(&node);
+            for parent in self.nodes[node].parents() {
+                let Some(parent) = self.get(parent) else {
+                    continue;
+                };
+                if self.nodes[parent].channel().is_none()
+                    && self.nodes[parent].is_present()
+                    && !self.has_present_child(parent)
+                {
+                    self.space_heads.insert(parent);
+                }
+            }
+        }
         operation_id
+    }
+
+    /// Whether a present record other than `parent` names it as a causal
+    /// parent or its previous operation: a child edge in the Space-head test.
+    fn has_present_child(&self, parent: NodeId) -> bool {
+        let id = self.nodes[parent].id();
+        self.namers.get(&id).into_iter().flatten().any(|other| {
+            *other != parent
+                && self.nodes[*other].is_present()
+                && self.nodes[*other].parents().contains(&id)
+        })
     }
 
     /// How many slots removed records hold ([`Graph::remove`]).
@@ -970,6 +1357,7 @@ impl Graph {
     /// number's new one, `None` for a slot dropped: what every index outside
     /// the graph renumbers by.
     pub(super) fn compact(&mut self) -> Vec<Option<NodeId>> {
+        self.live_state_ready = false;
         self.release_kept_coverage();
         let mut map = Vec::with_capacity(self.nodes.len());
         let mut next = 0;
@@ -993,10 +1381,17 @@ impl Graph {
                 continue;
             }
             renumber(&mut record.up);
-            renumber(&mut record.newest_losses);
+            renumber(Arc::make_mut(&mut record.newest_losses));
             renumber(&mut record.self_leaves_seen);
             renumber(&mut record.self_denials_seen);
+            #[cfg(test)]
+            renumber(&mut record.self_denials_seen_all);
             if let Some(frontier) = &mut record.frontier {
+                for maxima in frontier.maxima.values_mut() {
+                    renumber(maxima);
+                }
+            }
+            if let Some(frontier) = &mut record.whole_past_frontier {
                 for maxima in frontier.maxima.values_mut() {
                     renumber(maxima);
                 }
@@ -1009,7 +1404,15 @@ impl Graph {
             kept.push(record);
         }
         self.nodes = kept;
+        self.space_heads = std::mem::take(&mut self.space_heads)
+            .into_iter()
+            .filter_map(|node| map.get(node).copied().flatten())
+            .collect();
         self.member_chains = MemberChains::default();
+        self.incarnation_records.clear();
+        for chain in &mut self.chains {
+            chain.roots.clear();
+        }
         for node in 0..self.nodes.len() {
             if self.nodes[node].is_present() {
                 self.index_member(node);
@@ -1035,10 +1438,28 @@ impl Graph {
             .chain(self.closes_by_offer.values_mut())
             .chain(self.self_losses_by_key.values_mut())
             .chain(self.foreign_denials.values_mut())
+            .chain(self.self_denials_by_author.values_mut())
             .chain(self.buckets.values_mut())
         {
             renumber(nodes);
         }
+        let index: BTreeSet<NodeId> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                !record.restored_checkpoint_frontier && record.checkpoint_frontier.get().is_some()
+            })
+            .map(|(node, _)| node)
+            .collect();
+        *self
+            .checkpoint_frontier_index
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = index;
+        self.checkpoint_frontier_uses
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
         map
     }
 
@@ -1069,9 +1490,27 @@ impl Graph {
         if !matches!(self.nodes[node].presence, Presence::Waiting(_)) {
             return false;
         }
-        match self.check(node) {
+        #[cfg(test)]
+        let check_started = std::time::Instant::now();
+        let checked = self.check(node);
+        #[cfg(test)]
+        self.settle_check_nanos.fetch_add(
+            check_started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        #[cfg(test)]
+        self.settle_checks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        match checked {
             Ok(()) => {
+                #[cfg(test)]
+                let present_started = std::time::Instant::now();
                 self.make_present(node);
+                #[cfg(test)]
+                self.settle_present_nanos.fetch_add(
+                    present_started.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 true
             }
             Err(Presence::Waiting(missing)) => {
@@ -1190,6 +1629,8 @@ impl Graph {
     /// Makes a checked record present: its jump table, depth, buckets and,
     /// for a loss or channel record, its frontier.
     fn make_present(&mut self, node: NodeId) {
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         let previous = self.nodes[node]
             .body()
             .previous_operation_id
@@ -1205,6 +1646,8 @@ impl Graph {
                 level += 1;
             }
         }
+        #[cfg(test)]
+        let dependencies_started = std::time::Instant::now();
         let mut depends = self.nodes[node].parents();
         depends.extend(self.nodes[node].named());
         let depth = depends
@@ -1217,6 +1660,8 @@ impl Graph {
             .max()
             .unwrap_or(0);
         let stub_reach = self.derive_stub_reach(&depends);
+        #[cfg(test)]
+        self.add_make_present_step_nanos("dependencies", dependencies_started.elapsed());
         let chain = self.nodes[node].chain;
         let operation_id = self.nodes[node].id();
         self.nodes[node].up = up;
@@ -1226,12 +1671,44 @@ impl Graph {
             self.stub_reach.insert(operation_id, stub);
         }
         self.nodes[node].presence = Presence::Present;
+        self.present_revision = self.present_revision.wrapping_add(1);
         self.chains[chain].nodes.push(node);
+        #[cfg(test)]
+        let heads_started = std::time::Instant::now();
+        if self.nodes[node].channel().is_none() {
+            let parents = self.nodes[node].parents();
+            for parent in parents {
+                if let Some(parent) = self.get(parent)
+                    && self.nodes[parent].channel().is_none()
+                    && self.nodes[parent].is_present()
+                {
+                    self.space_heads.remove(&parent);
+                }
+            }
+            self.space_heads.insert(node);
+        }
+        #[cfg(test)]
+        self.add_make_present_step_nanos("space heads", heads_started.elapsed());
+        let loss = self.is_frontier_loss(node)
+            || previous.is_some_and(|previous| self.nodes[previous].saw_loss);
+        self.nodes[node].saw_loss = loss;
+        #[cfg(test)]
+        let index_started = std::time::Instant::now();
         self.index_member(node);
+        #[cfg(test)]
+        self.add_make_present_step_nanos("index member", index_started.elapsed());
+        #[cfg(test)]
+        let count_started = std::time::Instant::now();
         self.count(node, true);
+        #[cfg(test)]
+        self.add_make_present_step_nanos("count", count_started.elapsed());
+        #[cfg(test)]
+        let touched_started = std::time::Instant::now();
         for watch in self.touched(node) {
             self.buckets.entry(watch).or_default().push(node);
         }
+        #[cfg(test)]
+        self.add_make_present_step_nanos("touched", touched_started.elapsed());
         if self.is_frontier_loss(node)
             || matches!(
                 self.nodes[node].action,
@@ -1248,7 +1725,29 @@ impl Graph {
                     // A stored frontier is whole or already reduced: either
                     // answers through `partial_of` exactly.
                     Some(seeded) => seeded,
-                    None => self.derive_reduced_frontier(node, subject),
+                    None => {
+                        #[cfg(test)]
+                        let frontier_started = std::time::Instant::now();
+                        #[cfg(test)]
+                        let _site = ancestry_site("loss frontier");
+                        let whole = self.derive_past_frontier(node);
+                        let frontier = if subject.is_some() {
+                            self.nodes[node].whole_past_frontier = Some(Box::new(whole.clone()));
+                            self.reduce_frontier(node, subject, whole)
+                        } else {
+                            whole
+                        };
+                        #[cfg(test)]
+                        {
+                            let elapsed = frontier_started.elapsed();
+                            self.settle_frontier_nanos.fetch_add(
+                                elapsed.as_nanos() as u64,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            self.add_make_present_step_nanos("loss frontier", elapsed);
+                        }
+                        frontier
+                    }
                 };
                 if subject.is_some() {
                     frontier.partial_of = Some(self.nodes[node].id());
@@ -1259,14 +1758,55 @@ impl Graph {
                 self.nodes[node].restored_checkpoint_frontier = true;
             }
         }
+        #[cfg(test)]
+        let newest_started = std::time::Instant::now();
         self.nodes[node].newest_losses = self.derive_newest_losses(node);
-        let denials = self.derive_self_denials_seen(node);
+        #[cfg(test)]
+        self.add_make_present_step_nanos("newest losses", newest_started.elapsed());
+        #[cfg(test)]
+        if cross_check_self_denials() {
+            let all = self.derive_self_denials_seen_all(node);
+            self.nodes[node].self_denials_seen_all = all;
+        }
+        // Only two readers ask for the lists: a self-leave's standing reads
+        // its own past leaves, and a rejoin reads its author's denials. No
+        // other record needs them, so they stay empty (A3).
+        let leaves_needed = self.self_loss_key(node).is_some_and(|key| key.0 == 0);
+        let denials_needed = matches!(
+            self.nodes[node].action,
+            DecodedRoomScopedControlAction::TargetInviteAccepted(_)
+        );
+        #[cfg(test)]
+        let all_lists = cross_check_self_denials();
+        #[cfg(not(test))]
+        let all_lists = false;
+        let denials = if leaves_needed || denials_needed || all_lists {
+            #[cfg(test)]
+            let denials_started = std::time::Instant::now();
+            #[cfg(test)]
+            let _site = ancestry_site("self denials");
+            let denials = self.derive_self_denials_seen(node);
+            #[cfg(test)]
+            {
+                let elapsed = denials_started.elapsed();
+                self.self_denial_nanos.fetch_add(
+                    elapsed.as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                self.add_make_present_step_nanos("self denials", elapsed);
+            }
+            denials
+        } else {
+            Vec::new()
+        };
         self.nodes[node].self_leaves_seen = denials
             .iter()
             .copied()
             .filter(|denial| self.self_loss_key(*denial).is_some_and(|key| key.0 == 0))
             .collect();
         self.nodes[node].self_denials_seen = denials;
+        #[cfg(test)]
+        self.add_make_present_step_nanos("total", started.elapsed());
     }
 
     /// ADR 0061: a channel record's causal past in its scope, derived once
@@ -1281,22 +1821,158 @@ impl Graph {
     /// Lazily derives a checkpoint's covered frontier. Loading an old stored digest must not
     /// invoke this; the fresh digest computation or the member-count consumer asks on first need.
     pub(super) fn checkpoint_frontier(&self, node: NodeId) -> &Derived {
-        self.nodes[node].checkpoint_frontier.get_or_init(|| {
+        let frontier = self.nodes[node].checkpoint_frontier.get_or_init(|| {
             self.checkpoint_frontiers_derived
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.checkpoint_frontier_index
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(node);
             self.derive_frontier(node)
-        })
+        });
+        // Only a trim can drop a frontier, and it never runs while the count
+        // is at the limit; recording uses until then would be unbounded.
+        if self
+            .checkpoint_frontiers_derived
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > KEPT_CHECKPOINT_FRONTIERS
+        {
+            let clock = self
+                .checkpoint_frontier_clock
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.checkpoint_frontier_uses
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(node, clock);
+        }
+        frontier
     }
 
-    /// Drops every non-restored checkpoint frontier beyond the deepest
-    /// [`KEPT_CHECKPOINT_FRONTIERS`]; readers derive a dropped one again on
-    /// demand. A restored frontier was loaded from the store and is never
-    /// dropped. Called once after a batch judges, never inside a judgment.
+    /// Drops every non-restored checkpoint frontier beyond the
+    /// [`KEPT_CHECKPOINT_FRONTIERS`] read most recently; readers derive a
+    /// dropped one again on demand. A restored frontier was loaded from the
+    /// store and is never dropped, and neither is the frontier of a checkpoint
+    /// a scope's kept coverage extends from: trimming it would make the next
+    /// checkpoint walk its whole past again. Called once after a batch judges,
+    /// never inside a judgment.
     pub(super) fn trim_checkpoint_frontiers(&mut self) {
+        #[cfg(test)]
+        if !frontier_index() {
+            return self.trim_checkpoint_frontiers_scan();
+        }
+        use std::sync::atomic::Ordering::Relaxed;
+        // Every scope whose kept coverage extends from a checkpoint pins that
+        // checkpoint's frontier. Once there are more of them than the limit,
+        // the count stays above it after every trim: a batch may skip while
+        // only the pinned frontiers are held.
+        let pinned_scopes = self
+            .kept_coverage
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len();
+        if self.checkpoint_frontiers_derived.load(Relaxed)
+            <= KEPT_CHECKPOINT_FRONTIERS.max(pinned_scopes)
+        {
+            return;
+        }
+        let kept: BTreeSet<RoomOperationId> = self
+            .kept_coverage
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .values()
+            .map(|coverage| coverage.checkpoint)
+            .collect();
+        let mut index = self
+            .checkpoint_frontier_index
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        #[cfg(test)]
+        self.trim_visited.fetch_add(index.len() as u64, Relaxed);
+        index.retain(|node| {
+            let record = &self.nodes[*node];
+            !record.removed
+                && !record.restored_checkpoint_frontier
+                && record.checkpoint_frontier.get().is_some()
+        });
+        #[cfg(test)]
+        {
+            if cross_check_frontier_index() {
+                let scanned: BTreeSet<NodeId> = self
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, record)| {
+                        !record.restored_checkpoint_frontier
+                            && record.checkpoint_frontier.get().is_some()
+                    })
+                    .map(|(node, _)| node)
+                    .collect();
+                assert_eq!(
+                    *index, scanned,
+                    "the frontier index differs from a scan of every record"
+                );
+            }
+        }
+        let pinned: BTreeSet<NodeId> = index
+            .iter()
+            .copied()
+            .filter(|node| kept.contains(&self.nodes[*node].id()))
+            .collect();
+        let limit = KEPT_CHECKPOINT_FRONTIERS.max(pinned.len());
+        let mut keep = pinned;
+        // Keep what this batch read last: a channel record's past frontier is
+        // derived by a walk, so evicting a frontier still in use repeats it
+        // (A5). The index is the only set scanned (A4).
+        let uses = self
+            .checkpoint_frontier_uses
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mut recent: Vec<(u64, NodeId)> = index
+            .iter()
+            .copied()
+            .filter(|node| !keep.contains(node))
+            .map(|node| (uses.get(&node).copied().unwrap_or(0), node))
+            .collect();
+        recent.sort_unstable_by(|left, right| right.cmp(left));
+        for (_, node) in recent {
+            if keep.len() >= limit {
+                break;
+            }
+            keep.insert(node);
+        }
+        for node in index.iter().copied().collect::<Vec<_>>() {
+            if !keep.contains(&node) {
+                let _ = self.nodes[node].checkpoint_frontier.take();
+                index.remove(&node);
+            }
+        }
+        drop(uses);
+        drop(index);
+        self.checkpoint_frontier_uses
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
+        self.checkpoint_frontiers_derived.store(keep.len(), Relaxed);
+    }
+
+    /// The full-scan trim the index replaces, for the A4 before measurement
+    /// and as the candidate-set oracle. Keeps the deepest frontiers.
+    #[cfg(test)]
+    fn trim_checkpoint_frontiers_scan(&mut self) {
         use std::sync::atomic::Ordering::Relaxed;
         if self.checkpoint_frontiers_derived.load(Relaxed) <= KEPT_CHECKPOINT_FRONTIERS {
             return;
         }
+        #[cfg(test)]
+        self.trim_visited
+            .fetch_add(self.nodes.len() as u64, Relaxed);
+        let kept: BTreeSet<RoomOperationId> = self
+            .kept_coverage
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .values()
+            .map(|coverage| coverage.checkpoint)
+            .collect();
         let mut candidates: Vec<(u32, NodeId)> = self
             .nodes
             .iter()
@@ -1307,32 +1983,84 @@ impl Graph {
             .map(|(node, record)| (record.depth, node))
             .collect();
         candidates.sort_unstable();
-        let keep = candidates.len().min(KEPT_CHECKPOINT_FRONTIERS);
-        let drop_count = candidates.len() - keep;
-        for (_, node) in candidates.drain(..drop_count) {
-            let _ = self.nodes[node].checkpoint_frontier.take();
+        let pinned: BTreeSet<NodeId> = candidates
+            .iter()
+            .filter(|(_, node)| kept.contains(&self.nodes[*node].id()))
+            .map(|(_, node)| *node)
+            .collect();
+        let limit = KEPT_CHECKPOINT_FRONTIERS.max(pinned.len());
+        let mut keep = pinned;
+        for (_, node) in candidates.iter().rev() {
+            if keep.len() >= limit {
+                break;
+            }
+            keep.insert(*node);
         }
-        self.checkpoint_frontiers_derived.store(keep, Relaxed);
+        for (_, node) in &candidates {
+            if !keep.contains(node) {
+                let _ = self.nodes[*node].checkpoint_frontier.take();
+            }
+        }
+        self.checkpoint_frontiers_derived.store(keep.len(), Relaxed);
+        let index: BTreeSet<NodeId> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                !record.restored_checkpoint_frontier && record.checkpoint_frontier.get().is_some()
+            })
+            .map(|(node, _)| node)
+            .collect();
+        *self
+            .checkpoint_frontier_index
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = index;
+        self.checkpoint_frontier_uses
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
     }
 
     fn index_member(&mut self, node: NodeId) {
         let record = &self.nodes[node];
-        if record.channel().is_some() {
-            return;
-        }
-        let (founder, denied) = match &record.action {
+        let seq = record.seq();
+        let chain = record.chain;
+        let channel = record.channel();
+        let incarnation = match &record.action {
             DecodedRoomScopedControlAction::SpaceCreated(action) => {
-                (Some(action.genesis.creator_account_id), None)
+                Some(action.genesis.creator_account_id)
             }
             DecodedRoomScopedControlAction::TargetInviteAccepted(action) => {
-                (Some(action.target_account_id), None)
+                Some(action.target_account_id)
             }
-            DecodedRoomScopedControlAction::Denial(action) => {
-                (None, Some(action.subject_account_id))
-            }
-            _ => return,
+            DecodedRoomScopedControlAction::Denial(action) => Some(action.subject_account_id),
+            _ => None,
         };
-        let chain = record.chain;
+        let (founder, denied) = if channel.is_none() {
+            match &record.action {
+                DecodedRoomScopedControlAction::SpaceCreated(action) => {
+                    (Some(action.genesis.creator_account_id), None)
+                }
+                DecodedRoomScopedControlAction::TargetInviteAccepted(action) => {
+                    (Some(action.target_account_id), None)
+                }
+                DecodedRoomScopedControlAction::Denial(action) => {
+                    (None, Some(action.subject_account_id))
+                }
+                _ => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+        if seq == 1 {
+            self.chains[chain].roots.insert(node);
+        }
+        if let Some(account) = incarnation {
+            self.incarnation_records
+                .entry(account)
+                .or_default()
+                .push(node);
+        }
         if let Some(account) = founder {
             self.member_chains.record_founder(account, chain);
         }
@@ -1389,8 +2117,116 @@ impl Graph {
 
     /// A present record's newest losses seen, from those of the records its
     /// past continues through and itself: of their union, every loss no
-    /// other one's frontier holds.
-    fn derive_newest_losses(&self, node: NodeId) -> Vec<NodeId> {
+    /// other one's frontier holds. Each parent's list is already such an
+    /// antichain, so only the cross-list pairs are compared: a record with
+    /// one parent copies its list instead of scanning every pair (A3).
+    fn derive_newest_losses(&self, node: NodeId) -> Arc<Vec<NodeId>> {
+        #[cfg(test)]
+        let _site = ancestry_site("newest losses");
+        let parents: Vec<NodeId> = self.walk_edges(node).collect();
+        // Merge the longest list first, breaking ties by record number, so
+        // the merge never depends on the order the records arrived in.
+        let mut sources: Vec<(usize, NodeId)> = parents
+            .iter()
+            .filter(|parent| !self.nodes[**parent].newest_losses.is_empty())
+            .map(|parent| (self.nodes[*parent].newest_losses.len(), *parent))
+            .collect();
+        sources.sort_unstable_by(|left, right| {
+            right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1))
+        });
+        sources.dedup_by_key(|(_, parent)| *parent);
+        // Every list is an antichain, so when the other parents add nothing
+        // the longest list is the answer: share it instead of copying it.
+        // This is what keeps a linear history's copies O(1) per record (A3).
+        if let Some((_, first)) = sources.first()
+            && self.stubs.is_empty()
+            && !self.is_frontier_loss(node)
+            && sources.iter().skip(1).all(|(_, parent)| {
+                self.nodes[*parent].newest_losses.iter().all(|candidate| {
+                    self.nodes[*first]
+                        .newest_losses
+                        .binary_search(candidate)
+                        .is_ok()
+                })
+            })
+        {
+            let shared = Arc::clone(&self.nodes[*first].newest_losses);
+            #[cfg(test)]
+            self.newest_loss_shares
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            #[cfg(test)]
+            if cross_check_newest_losses() {
+                assert_eq!(
+                    *shared,
+                    self.derive_newest_losses_walk(node),
+                    "the shared newest losses differ at {node}"
+                );
+            }
+            return shared;
+        }
+        let mut merged: Vec<NodeId> = Vec::new();
+        if let Some((_, first)) = sources.first() {
+            merged.extend(self.nodes[*first].newest_losses.iter().copied());
+        }
+        for (_, parent) in sources.iter().skip(1) {
+            for candidate in self.nodes[*parent].newest_losses.iter() {
+                self.merge_newest_loss(&mut merged, *candidate);
+            }
+        }
+        let stub_losses: Vec<NodeId> = self
+            .stub_edges(node)
+            .flat_map(|stub| stub.newest_losses.iter().filter_map(|loss| self.get(*loss)))
+            .collect();
+        for candidate in stub_losses {
+            self.merge_newest_loss(&mut merged, candidate);
+        }
+        if self.is_frontier_loss(node) {
+            merged.retain(|loss| !self.frontier_holds_loss(node, *loss));
+            merged.push(node);
+        }
+        merged.sort_unstable();
+        #[cfg(test)]
+        self.newest_loss_merges
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        if cross_check_newest_losses() {
+            assert_eq!(
+                merged,
+                self.derive_newest_losses_walk(node),
+                "the newest-loss merge differs at {node}"
+            );
+        }
+        Arc::new(merged)
+    }
+
+    /// Adds one loss to the newest-loss merge, kept sorted: skipped when the
+    /// merge already holds it or a kept loss's frontier holds it, and
+    /// dropping every kept loss its own frontier holds.
+    fn merge_newest_loss(&self, merged: &mut Vec<NodeId>, candidate: NodeId) {
+        if merged.binary_search(&candidate).is_ok()
+            || merged
+                .iter()
+                .any(|other| self.frontier_holds_loss(*other, candidate))
+        {
+            return;
+        }
+        merged.retain(|other| !self.frontier_holds_loss(candidate, *other));
+        let at = merged.partition_point(|other| *other < candidate);
+        merged.insert(at, candidate);
+    }
+
+    /// Whether `loss`'s frontier holds `other`.
+    fn frontier_holds_loss(&self, loss: NodeId, other: NodeId) -> bool {
+        self.nodes[loss]
+            .frontier
+            .as_ref()
+            .is_some_and(|frontier| self.contains(frontier, other))
+    }
+
+    /// The full pairwise scan the merge replaces: the stub fallback's old
+    /// computation and the test oracle.
+    #[cfg(test)]
+    fn derive_newest_losses_walk(&self, node: NodeId) -> Vec<NodeId> {
         let mut seen: BTreeSet<NodeId> = self
             .walk_edges(node)
             .flat_map(|parent| self.nodes[parent].newest_losses.iter().copied())
@@ -1509,8 +2345,14 @@ impl Graph {
     /// kick in a large Space keeps a handful of chains instead of one per
     /// member. The kept chains come from the past alone, so every device and
     /// every arrival order derives the same frontier.
-    fn derive_reduced_frontier(&self, node: NodeId, subject: Option<AccountId>) -> Derived {
-        let mut derived = self.derive_frontier(node);
+    fn reduce_frontier(
+        &self,
+        node: NodeId,
+        subject: Option<AccountId>,
+        mut derived: Derived,
+    ) -> Derived {
+        #[cfg(test)]
+        let _site = ancestry_site("reduced frontier");
         let Some(subject) = subject else {
             return derived;
         };
@@ -1518,7 +2360,92 @@ impl Graph {
         if WHOLE_LOSS_FRONTIERS.with(std::cell::Cell::get) {
             return derived;
         }
+        // A stub graph keeps the walk: a stub stands in for records the
+        // indexes no longer hold.
+        if !self.stubs.is_empty() {
+            return self.reduce_frontier_walk(node, subject, derived);
+        }
+        #[cfg(test)]
+        let oracle = cross_check_reduced_frontiers()
+            .then(|| self.reduce_frontier_walk(node, subject, derived.clone()));
+        let mut kept: BTreeSet<usize> = BTreeSet::new();
+        // The subject's own chains: the past is closed under `previous`, so
+        // its seq-1 record decides whether any record of the chain is in it.
+        for chain in self.chains_by_account.get(&subject).into_iter().flatten() {
+            if self.chains[*chain]
+                .roots
+                .iter()
+                .any(|root| self.contains(&derived, *root))
+            {
+                kept.insert(*chain);
+            }
+        }
+        // Records founding or denying one of the subject's incarnations.
+        for record in self.incarnation_records.get(&subject).into_iter().flatten() {
+            if self.nodes[*record].is_present() && self.contains(&derived, *record) {
+                kept.insert(self.nodes[*record].chain);
+            }
+        }
+        // A chain whose frontier maximum saw a loss keeps it too: the
+        // boolean is inherited from the previous operation at `make_present`.
+        for (chain, maxima) in &derived.maxima {
+            if maxima.iter().any(|maximum| self.nodes[*maximum].saw_loss) {
+                kept.insert(*chain);
+            }
+        }
+        derived.maxima.retain(|chain, _| kept.contains(chain));
+        let refs: BTreeSet<ChainRef> = derived
+            .maxima
+            .keys()
+            .chain(derived.stubbed.keys())
+            .map(|chain| self.chains[*chain].chain_ref)
+            .collect();
+        derived
+            .public
+            .maxima
+            .retain(|chain_ref, _| refs.contains(chain_ref));
+        #[cfg(test)]
+        if let Some(oracle) = oracle {
+            let kept_chains = |frontier: &Derived| -> BTreeSet<usize> {
+                frontier
+                    .maxima
+                    .keys()
+                    .chain(frontier.stubbed.keys())
+                    .copied()
+                    .collect()
+            };
+            assert_eq!(
+                kept_chains(&derived),
+                kept_chains(&oracle),
+                "the kept chains differ at {node}"
+            );
+            assert_eq!(
+                derived.maxima, oracle.maxima,
+                "the reduced maxima differ at {node}"
+            );
+            assert_eq!(
+                derived.stubbed, oracle.stubbed,
+                "the reduced stubs differ at {node}"
+            );
+            assert_eq!(
+                derived.public, oracle.public,
+                "the reduced public frontier differs at {node}"
+            );
+        }
+        derived
+    }
+
+    /// The walk [`Graph::reduce_frontier`]'s indexes replace: every record of
+    /// the past decides a chain. The stub fallback and the test oracle.
+    fn reduce_frontier_walk(
+        &self,
+        node: NodeId,
+        subject: AccountId,
+        mut derived: Derived,
+    ) -> Derived {
         use DecodedRoomScopedControlAction as Action;
+        #[cfg(test)]
+        let _site = ancestry_site("reduction walk");
         let mut kept: BTreeSet<usize> = BTreeSet::new();
         let mut visited = BTreeSet::new();
         let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
@@ -1621,6 +2548,8 @@ impl Graph {
     /// Walks a present record's causal past in its own scope once and keeps
     /// every chain's maximal operations there.
     pub(super) fn derive_frontier(&self, node: NodeId) -> Derived {
+        #[cfg(test)]
+        let _site = ancestry_site("frontier walk");
         let mut visited = BTreeSet::new();
         let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
         let mut past = Vec::new();
@@ -1678,10 +2607,292 @@ impl Graph {
         }
     }
 
+    /// A loss's past frontier: from the stored frontiers its causal past
+    /// reaches instead of walking it whole. Falls back to the full walk in a
+    /// stub graph, which stays the oracle for the test cross-check.
+    fn derive_past_frontier(&self, node: NodeId) -> Derived {
+        #[cfg(test)]
+        self.loss_frontier_builds
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(derived) = self.derive_frontier_from_bases(node) else {
+            #[cfg(test)]
+            self.loss_frontier_full_walks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return self.derive_frontier(node);
+        };
+        #[cfg(test)]
+        if super::checkpoint::cross_check_incremental_frontiers() {
+            let fresh = self.derive_frontier(node);
+            assert_eq!(
+                derived.public, fresh.public,
+                "a loss frontier differs from the full walk at {node}"
+            );
+            assert_eq!(
+                self.frontier_tops(&derived),
+                self.frontier_tops(&fresh),
+                "a loss frontier's tops differ from the full walk at {node}"
+            );
+        }
+        derived
+    }
+
+    /// The frontier of `node`'s causal past built from the stored frontiers
+    /// of the records it reaches, walking only what lies above them: `None`
+    /// when the graph holds a stub (the full walk handles its linear chains).
+    ///
+    /// A stored frontier is its own record's past, so its maxima are maxima
+    /// of `node`'s past too. The walk stops at such a record; the records it
+    /// visits are the delta. The deepest record is visited first, so every
+    /// base is found before any of the records it holds: a base is deeper
+    /// than all of them and is reached through deeper records. A delta record
+    /// another frontier holds is already in that base's past and drops out,
+    /// and a maximum a delta record names as its previous operation no longer
+    /// is one. A checkpoint's kept frontier is a whole base too.
+    fn derive_frontier_from_bases(&self, node: NodeId) -> Option<Derived> {
+        #[cfg(test)]
+        let _site = ancestry_site("frontier bases");
+        if !self.stubs.is_empty() {
+            return None;
+        }
+        let mut visited = BTreeSet::new();
+        let mut bases = Vec::new();
+        let mut heap: BinaryHeap<(u32, NodeId)> = BinaryHeap::new();
+        self.push_frontier_edges(&mut heap, node);
+        while let Some((_, current)) = heap.pop() {
+            // A base found already holds this record's whole past: what the
+            // walk would find below it is that base's maxima again.
+            if bases.iter().any(|base| self.frontier_holds(*base, current)) {
+                continue;
+            }
+            if !visited.insert(current) {
+                continue;
+            }
+            if self.whole_frontier(current).is_some() {
+                bases.push(current);
+            } else {
+                self.push_frontier_edges(&mut heap, current);
+            }
+        }
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            self.loss_frontier_visits
+                .fetch_add(visited.len() as u64, Relaxed);
+            self.loss_frontier_bases
+                .fetch_add(bases.len() as u64, Relaxed);
+        }
+        // A base inside another base's past adds nothing.
+        let bases: Vec<NodeId> = bases
+            .iter()
+            .copied()
+            .filter(|base| {
+                !bases
+                    .iter()
+                    .any(|other| other != base && self.frontier_holds(*other, *base))
+            })
+            .collect();
+        let delta: Vec<NodeId> = visited
+            .into_iter()
+            .filter(|member| !bases.iter().any(|base| self.frontier_holds(*base, *member)))
+            .collect();
+        let shadowed: BTreeSet<RoomOperationId> = delta
+            .iter()
+            .filter_map(|member| self.nodes[*member].body().previous_operation_id)
+            .collect();
+        let mut maxima: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
+        let mut kept = BTreeSet::new();
+        for base in &bases {
+            let Some(frontier) = self.whole_frontier(*base) else {
+                continue;
+            };
+            for member in frontier.maxima.values().flatten().copied() {
+                if !kept.insert(member) || shadowed.contains(&self.nodes[member].id()) {
+                    continue;
+                }
+                // A base that holds this maximum but does not keep it holds
+                // another of its past's records above it.
+                if bases.iter().any(|other| {
+                    self.frontier_holds(*other, member) && !self.frontier_maximal(*other, member)
+                }) {
+                    continue;
+                }
+                maxima
+                    .entry(self.nodes[member].chain)
+                    .or_default()
+                    .push(member);
+            }
+        }
+        for member in delta {
+            if shadowed.contains(&self.nodes[member].id()) {
+                continue;
+            }
+            maxima
+                .entry(self.nodes[member].chain)
+                .or_default()
+                .push(member);
+        }
+        let mut public: BTreeMap<ChainRef, Vec<RoomOperationId>> = BTreeMap::new();
+        for (chain, nodes) in &mut maxima {
+            nodes.sort_unstable_by_key(|member| self.nodes[*member].id());
+            public.insert(
+                self.chains[*chain].chain_ref,
+                nodes
+                    .iter()
+                    .map(|member| self.nodes[*member].id())
+                    .collect(),
+            );
+        }
+        Some(Derived {
+            public: Frontier::from_chains(public),
+            maxima,
+            stubbed: BTreeMap::new(),
+            partial_of: None,
+        })
+    }
+
+    /// Pushes `node`'s walk edges into the deepest-first heap.
+    fn push_frontier_edges(&self, heap: &mut BinaryHeap<(u32, NodeId)>, node: NodeId) {
+        for edge in self.walk_edges(node) {
+            heap.push((self.nodes[edge].depth, edge));
+        }
+    }
+
+    /// A record's whole stored frontier, a loss's or a checkpoint's: reduced
+    /// ones keep only the chains their rules read and cannot serve as a base.
+    fn whole_frontier(&self, node: NodeId) -> Option<&Derived> {
+        let record = &self.nodes[node];
+        let whole =
+            |frontier: &Derived| frontier.partial_of.is_none() && frontier.stubbed.is_empty();
+        record
+            .frontier
+            .as_ref()
+            .filter(|frontier| whole(frontier))
+            .or_else(|| {
+                record
+                    .whole_past_frontier
+                    .as_deref()
+                    .filter(|frontier| whole(frontier))
+            })
+            .or_else(|| {
+                record
+                    .checkpoint_frontier
+                    .get()
+                    .filter(|frontier| whole(frontier))
+            })
+    }
+
+    /// Whether the whole stored frontier of `base` holds `node`.
+    fn frontier_holds(&self, base: NodeId, node: NodeId) -> bool {
+        self.whole_frontier(base)
+            .is_some_and(|frontier| self.contains(frontier, node))
+    }
+
+    /// Whether `node` is one of the maxima of `base`'s whole stored frontier.
+    fn frontier_maximal(&self, base: NodeId, node: NodeId) -> bool {
+        self.whole_frontier(base).is_some_and(|frontier| {
+            frontier
+                .maxima
+                .get(&self.nodes[node].chain)
+                .is_some_and(|maxima| maxima.contains(&node))
+        })
+    }
+
     /// Every denial of `node`'s own author in its causal past, itself
-    /// included when it is one.
+    /// included when it is one. Reads the author's own index and keeps the
+    /// denials `node` reaches, instead of carrying every author's list (A3).
     fn derive_self_denials_seen(&self, node: NodeId) -> Vec<NodeId> {
+        #[cfg(test)]
+        let _site = ancestry_site("self denials");
+        #[cfg(test)]
+        if !self_denial_index() {
+            return self.derive_self_denials_seen_walk(node);
+        }
+        let record = &self.nodes[node];
+        let author = record.author();
+        let scope = record.body().scope;
+        let mut seen: Vec<NodeId> = self
+            .self_denials_by_author
+            .get(&author)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|denial| {
+                let earlier = &self.nodes[*denial];
+                earlier.is_present()
+                    && earlier.body().scope == scope
+                    && self.self_denial_in_past(node, *denial)
+            })
+            .collect();
+        seen.sort_unstable();
+        seen.dedup();
+        #[cfg(test)]
+        if cross_check_self_denials() && self.stubs.is_empty() {
+            // A stub's kept evidence is its newest losses, not its whole
+            // past, so the parent-union list cannot state this answer there;
+            // pruned peers are checked against the unpruned ones instead (see
+            // the pruned-rejoin test).
+            let mut oracle: Vec<NodeId> = self.nodes[node]
+                .self_denials_seen_all
+                .iter()
+                .copied()
+                .filter(|denial| self.nodes[*denial].author() == author)
+                .collect();
+            oracle.sort_unstable();
+            oracle.dedup();
+            assert_eq!(seen, oracle, "the self-denial index differs at {node}");
+        }
+        seen
+    }
+
+    /// Whether `denial` lies in `node`'s causal past, itself included. The
+    /// newest losses in that past already hold every older loss in their
+    /// frontiers, so a denial is one of them or lies in one's frontier: no
+    /// walk is needed. A stub graph falls back to the stub-aware `in_past`.
+    fn self_denial_in_past(&self, node: NodeId, denial: NodeId) -> bool {
+        if denial == node {
+            return true;
+        }
+        if self.stubs.is_empty() {
+            let newest = &self.nodes[node].newest_losses;
+            if newest.contains(&denial) {
+                return true;
+            }
+            return newest.iter().any(|loss| {
+                self.nodes[*loss]
+                    .frontier
+                    .as_ref()
+                    .is_some_and(|frontier| self.contains(frontier, denial))
+            });
+        }
+        self.nodes[denial].depth < self.nodes[node].depth && self.in_past(node, denial)
+    }
+
+    /// The test-only parent union the author index is checked against: every
+    /// author's denials in the node's causal past, itself included.
+    #[cfg(test)]
+    fn derive_self_denials_seen_all(&self, node: NodeId) -> Vec<NodeId> {
         let author = self.nodes[node].author();
+        let mut seen: Vec<NodeId> = self
+            .walk_edges(node)
+            .flat_map(|parent| self.nodes[parent].self_denials_seen_all.iter().copied())
+            .collect();
+        if matches!(
+            self.nodes[node].action,
+            DecodedRoomScopedControlAction::Denial(ref denial)
+                if denial.subject_account_id == author
+        ) {
+            seen.push(node);
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        seen
+    }
+
+    /// The parent-union derivation the index replaces, kept for the A3
+    /// measurement's before numbers. It misses a denial reachable only
+    /// through a stub, which the author index's stub-aware `in_past` finds.
+    #[cfg(test)]
+    fn derive_self_denials_seen_walk(&self, node: NodeId) -> Vec<NodeId> {
         let mut seen: Vec<NodeId> = self
             .walk_edges(node)
             .flat_map(|parent| self.nodes[parent].self_denials_seen.iter().copied())
@@ -1689,7 +2900,7 @@ impl Graph {
         if matches!(
             self.nodes[node].action,
             DecodedRoomScopedControlAction::Denial(ref denial)
-                if denial.subject_account_id == author
+                if denial.subject_account_id == self.nodes[node].author()
         ) {
             seen.push(node);
         }
@@ -1725,6 +2936,64 @@ impl Graph {
                 && (seq < maximal_record.held_from
                     || self.ancestor(*maximal, top - seq) == Some(node))
         })
+    }
+
+    /// Whether every present Space record lies in the causal past of the
+    /// Space anchors the same-scope `roots` name. Anchors only move forward
+    /// along a chain, so naming every present Space head covers every record
+    /// below it: each present record is an ancestor-or-self of one head. A
+    /// fork's other branch is a head of its own, so naming only the highest
+    /// sequence cannot hide it.
+    pub(super) fn space_anchor_covers_present(
+        &self,
+        roots: impl IntoIterator<Item = NodeId>,
+    ) -> bool {
+        #[cfg(test)]
+        if super::checkpoint::cross_check_live_digests() {
+            assert_eq!(
+                self.space_heads,
+                self.derive_space_heads(),
+                "the maintained Space heads differ from the present records"
+            );
+        }
+        let mut named = BTreeSet::new();
+        for root in roots {
+            for head in self.nodes[root].anchor_heads() {
+                let Some(node) = self.get(head) else {
+                    return false;
+                };
+                let record = &self.nodes[node];
+                if record.channel().is_some() {
+                    continue;
+                }
+                named.insert(node);
+            }
+        }
+        self.space_heads.is_subset(&named)
+    }
+
+    /// The present Space heads from every present record's parent and
+    /// previous edges, the oracle [`Graph::space_heads`] is checked against.
+    #[cfg(test)]
+    fn derive_space_heads(&self) -> BTreeSet<NodeId> {
+        let present: BTreeSet<NodeId> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| record.channel().is_none() && record.is_present())
+            .map(|(node, _)| node)
+            .collect();
+        let mut followed = BTreeSet::new();
+        for node in &present {
+            for parent in self.nodes[*node].parents() {
+                if let Some(parent) = self.get(parent)
+                    && present.contains(&parent)
+                {
+                    followed.insert(parent);
+                }
+            }
+        }
+        present.difference(&followed).copied().collect()
     }
 
     /// Each chain `frontier` holds to its top: its highest maximal operation,
@@ -1767,8 +3036,7 @@ impl Graph {
         let mut stack = vec![node];
         while let Some(current) = stack.pop() {
             #[cfg(test)]
-            self.ancestry_walk_visits
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.count_ancestry_visit();
             if current == other && current != node {
                 return true;
             }
@@ -1804,8 +3072,7 @@ impl Graph {
         let mut stack = vec![node];
         while let Some(current) = stack.pop() {
             #[cfg(test)]
-            self.ancestry_walk_visits
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.count_ancestry_visit();
             if current == other && current != node {
                 return true;
             }
@@ -1829,8 +3096,7 @@ impl Graph {
         let mut stack = vec![node];
         while let Some(current) = stack.pop() {
             #[cfg(test)]
-            self.ancestry_walk_visits
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.count_ancestry_visit();
             if current == other && current != node {
                 return true;
             }
@@ -1885,6 +3151,29 @@ fn chain_ref(body: &RoomScopedOperationIdBody) -> Option<ChainRef> {
 
 #[cfg(test)]
 impl Graph {
+    /// Counts one record examination in an ancestry walk, by call site.
+    fn count_ancestry_visit(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.ancestry_walk_visits.fetch_add(1, Relaxed);
+        let site = ANCESTRY_SITE.with(std::cell::Cell::get);
+        *self
+            .ancestry_visits_by_site
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .entry(site)
+            .or_default() += 1;
+    }
+
+    /// Adds one `make_present` step's elapsed time, by step.
+    fn add_make_present_step_nanos(&self, step: &'static str, elapsed: std::time::Duration) {
+        *self
+            .make_present_nanos_by_step
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .entry(step)
+            .or_default() += elapsed.as_nanos() as u64;
+    }
+
     /// Estimated bytes of this graph's own structures, excluding the signed
     /// operation bodies every record shares by `Arc`: what a kept digest
     /// evaluator costs on top of the live graph.
@@ -1898,18 +3187,23 @@ impl Graph {
                     .sum::<usize>()
         }
         let mut bytes = size_of::<Self>();
+        let mut newest_loss_arenas: BTreeSet<*const Vec<NodeId>> = BTreeSet::new();
         for record in &self.nodes {
             bytes += size_of::<Node>();
             bytes += record.up.capacity() * size_of::<NodeId>();
-            bytes += record.newest_losses.capacity() * size_of::<NodeId>();
+            if newest_loss_arenas.insert(Arc::as_ptr(&record.newest_losses)) {
+                bytes += record.newest_losses.capacity() * size_of::<NodeId>();
+            }
             bytes += record.self_leaves_seen.capacity() * size_of::<NodeId>();
             bytes += record.self_denials_seen.capacity() * size_of::<NodeId>();
             bytes += size_of_val(record.header.writes.as_slice());
             bytes += size_of_val(record.header.reads.as_slice());
             bytes += size_of_val(record.header.authority.as_slice());
-            for frontier in [record.frontier.as_ref(), record.checkpoint_frontier.get()]
-                .into_iter()
-                .flatten()
+            for frontier in record
+                .frontier
+                .iter()
+                .chain(record.whole_past_frontier.as_deref())
+                .chain(record.checkpoint_frontier.get())
             {
                 // The frontier's own struct sits inline in the node; only its
                 // maps are heap.
@@ -1936,6 +3230,7 @@ impl Graph {
             + index_bytes(&self.closes_by_offer)
             + index_bytes(&self.self_losses_by_key)
             + index_bytes(&self.foreign_denials)
+            + index_bytes(&self.self_denials_by_author)
             + index_bytes(&self.buckets);
         for stub in self.stubs.values() {
             bytes += size_of::<Stub>() + stub.newest_losses.capacity() * size_of::<NodeId>();

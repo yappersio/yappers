@@ -301,8 +301,9 @@ async fn turning_a_trigger_on_needs_the_password_and_a_recovery_proof() {
             .await,
         Err(DeadhandError::RecoveryProofRequired)
     ));
-    // A single device, whose root vault the password seals: neither proof
-    // holds.
+    // A single device: another device cannot prove the account outlives the
+    // wipe, and the words proof opens the password-sealed root with the same
+    // password and reads the wrong words.
     assert!(matches!(
         app.set_deadhand_inactivity(
             password("app password"),
@@ -322,7 +323,7 @@ async fn turning_a_trigger_on_needs_the_password_and_a_recovery_proof() {
             T0,
         )
         .await,
-        Err(DeadhandError::RecoveryWordsUnavailable)
+        Err(DeadhandError::RecoveryWordsWrong)
     ));
     assert!(matches!(
         app.set_deadhand_inactivity(
@@ -877,6 +878,44 @@ fn sealed_account(directory: &Path) -> HubApp {
             .unwrap();
     }
     HubApp::open(Some(directory)).unwrap()
+}
+
+/// Finding 6: a re-seal journal holds frozen records with their own keystore
+/// credentials; the wipe removes it and its unfinished temporary with the keys.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wipe_removes_a_re_seal_journal_and_its_temporary() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = sealed_account(directory.path());
+    let identity = app.store().local_identity().unwrap().unwrap();
+    crate::app_password::interrupt_app_password_reseal_at(
+        identity.account_id(),
+        crate::app_password::ResealStage::BetweenFiles,
+    );
+    assert!(
+        app.set_app_password(None, password("new password"), T0)
+            .await
+            .is_err()
+    );
+    let journal = app
+        .store()
+        .data_dir()
+        .join(crate::app_password::SWAP_JOURNAL_FILE);
+    let temporary = app
+        .store()
+        .data_dir()
+        .join(crate::app_password::SWAP_JOURNAL_TEMP);
+    assert!(journal.is_file(), "the crash point left the journal");
+    fs::write(&temporary, b"unfinished").unwrap();
+
+    app.begin_deadhand_wipe().await.unwrap();
+
+    assert!(!journal.exists(), "the wipe removes the re-seal journal");
+    assert!(
+        !temporary.exists(),
+        "the wipe removes the unfinished journal temporary"
+    );
+    assert!(!directory.path().join("vault").exists());
 }
 
 /// A store still open in this process owns its files and keys: the wipe refuses

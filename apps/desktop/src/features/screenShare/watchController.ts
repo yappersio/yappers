@@ -45,7 +45,8 @@ import {
   getScreenShareStreamers,
   reportMediaError,
   reportPageMediaError,
-  watchScreenShare,
+  DEFAULT_WATCH_WANT, subscribe as subscribeStream,
+  type MediaTrack,
   type ScreenShareCodec,
   type StreamInfo,
   type StreamPeer,
@@ -85,6 +86,8 @@ export function watchStageShown(state: Pick<WatchState,"phase"|"ended">): boolea
 
 export interface WatchState {
   phase: WatchPhase;
+  /** The publication this controller watches. */
+  track: MediaTrack;
   sharer: StreamPeer | null;
   /** The watch's number: a new one needs a new canvas element. */
   session: number;
@@ -131,6 +134,8 @@ export interface WatchController {
 
 /** What the controller needs of the webview and the bridge, so a test can stand in for them. */
 export interface WatchControllerDependencies {
+  /** The publication this controller watches. */
+  track: MediaTrack;
   /** The codecs this device decodes. */
   decoders(): Promise<readonly ScreenShareCodec[]>;
   /** Passed as it is: the bridge's handlers run only after the awaiting code had its turn. */
@@ -176,6 +181,7 @@ const UNREACHABLE = "screen_share_sharer_unreachable";
 
 const IDLE: WatchState = {
   phase: "idle",
+  track: "screen",
   sharer: null,
   session: 0,
   info: null,
@@ -267,7 +273,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       clearPauseTimer();
       if (!state.video) {
         update({ video: true });
-        void session.handle.setVideo(true).catch(() => undefined);
+        void session.handle.setWant(DEFAULT_WATCH_WANT).catch(() => undefined);
       }
       return;
     }
@@ -276,7 +282,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       pauseTimer = null;
       if (current !== session || session.over || (holds > 0 && windowVisible)) return;
       update({ video: false });
-      void session.handle?.setVideo(false).catch(() => undefined);
+      void session.handle?.setWant({ ...DEFAULT_WATCH_WANT, encoding: null }).catch(() => undefined);
     }, HIDDEN_PAUSE_MS);
   };
 
@@ -355,7 +361,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
 
   const hooksOf = (session: Session): StreamDecoderHooks => ({
     onKeyframeNeeded: () => void session.handle?.requestKeyframe().catch(() => undefined),
-    onQueue: (frames) => session.handle?.reportDecoderQueue(frames),
+    onQueue: (frames) => session.handle?.reportDecoder(frames),
     onOverload: () => { if (!session.over) update({ overloaded: true }); },
     onSize: (size) => {
       if (session.over) return;
@@ -437,6 +443,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
     current = session;
     update({
       phase: "starting",
+      track: dependencies.track,
       sharer,
       session: session.id,
       info: null,
@@ -519,7 +526,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
     cancelWaits();
     const attempt = attempts;
     const call=dependencies.callKey();
-    update({ ...IDLE, phase: "starting", sharer, notice: "reconnecting" });
+    update({ ...IDLE, track: dependencies.track, phase: "starting", sharer, notice: "reconnecting" });
     const wait = Math.floor(dependencies.random() * REWATCH_JITTER_MS);
     if (wait > 0) {
       await waitFor(wait);
@@ -620,10 +627,12 @@ function currentCallKey(): string | null {
 }
 
 /** The controller's view of the real webview and bridge. */
-function browserDependencies(camera = false): WatchControllerDependencies {
+function browserDependencies(track: MediaTrack): WatchControllerDependencies {
   return {
+    track,
     decoders: async () => (await screenShareCapabilities.load()).decoders,
-    watch: (peer, decoders, handlers) => watchScreenShare(peer, decoders, handlers, camera),
+    watch: (peer, decoders, handlers) =>
+      subscribeStream(peer, track, DEFAULT_WATCH_WANT, decoders, handlers),
     createDecoder: (hooks) => createStreamDecoder(hooks),
     createCanvas: () => document.createElement("canvas"),
     isSharerLive: isPeerLive,
@@ -648,9 +657,9 @@ function browserDependencies(camera = false): WatchControllerDependencies {
 }
 
 /** The app's one watch controller. */
-export const watchController: WatchController = createWatchController(browserDependencies());
+export const watchController: WatchController = createWatchController(browserDependencies("screen"));
 
 /** Uses the same decoder/retry lifecycle with an independent camera handle. */
 export function createCameraWatchController(): WatchController {
-  return createWatchController(browserDependencies(true));
+  return createWatchController(browserDependencies("camera"));
 }

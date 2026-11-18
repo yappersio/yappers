@@ -13,6 +13,7 @@ import { conversationKey, conversationStore } from "../messages/conversationStor
 import { dmDrafts } from "../messages/dmDrafts";
 import { dmSummaryStore } from "../messages/useDmSummaries";
 import { workspaceStore } from "../workspaces/state/workspaceStore";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 function peersOf(keys: ReadonlySet<ChatKey>): Set<string> {
   return new Set([...keys].filter((key) => key.startsWith("dm:")).map((key) => key.slice(3)));
@@ -73,14 +74,11 @@ export function purgeChatLockTraces(accountId: string, keys: ReadonlySet<ChatKey
 
   for (const peer of peers) dmDrafts.delete(conversationKey(accountId, peer));
 
-  const storage = globalThis.localStorage;
-  if (storage !== undefined) {
-    forgetCommandRecents(storage, accountId, (destination) => {
-      if (!destination.startsWith("message:")) return false;
-      const peer = destination.slice("message:".length);
-      return peers.has(peer);
-    });
-  }
+  forgetCommandRecents(accountStorage, accountId, (destination) => {
+    if (!destination.startsWith("message:")) return false;
+    const peer = destination.slice("message:".length);
+    return peers.has(peer);
+  });
 
   const prefs = readChatPreferences(accountId);
   if (prefs.lastChat !== null && keys.has(prefs.lastChat)) {

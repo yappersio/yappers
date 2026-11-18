@@ -138,7 +138,7 @@ describe("deviceRevokeRequest", () => {
 
     // Confirm: the host runs the action.
     await expect(request.action?.(signal)).resolves.toMatchObject({ ok: true });
-    expect(revokeDevice).toHaveBeenCalledExactlyOnceWith("device-a", 2);
+    expect(revokeDevice).toHaveBeenCalledExactlyOnceWith("device-a", 2, undefined);
   });
 
   it("goes stale when the device stops being an active one", () => {

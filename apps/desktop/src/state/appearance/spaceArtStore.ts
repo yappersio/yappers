@@ -1,7 +1,7 @@
-// Device-local place choices (design-system 11.2, owner decision D14): a map
+// Place choices on this device (design-system 11.2, owner decision D14): a map
 // of Space id to `PlaceRef` in `hub.space-art.v1`, with the reserved key
 // `home` for the Home place. At most 512 entries; invalid entries are
-// dropped on read. Nothing here is synced or stored per account.
+// dropped on read. Kept in the open account's storage; nothing here is synced.
 
 import { useMemo } from "react";
 import { useStore } from "zustand";
@@ -11,6 +11,7 @@ import { LOOKS, type LookId } from "../../shared/theme/experiences";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { getThemePack } from "../../shared/theme/packRegistry";
 import { LOOK_DEFAULT_IMAGE, isCatalogImageId, lookSet, seededCatalogImage, type CatalogImageId } from "../../shared/ui/art/catalogModel";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 /** A place is one built-in catalog image; the tag keeps the stored shape. */
 export type PlaceRef = { kind: "catalog"; id: CatalogImageId };
@@ -114,24 +115,22 @@ export function createSpaceArtStore(getStorage: () => Storage | null): StoreApi<
   }));
 }
 
-export const spaceArtStore = createSpaceArtStore(() =>
-  typeof window === "undefined" ? null : window.localStorage,
-);
+export const spaceArtStore = createSpaceArtStore(() => accountStorage);
 
-/** The Space's device-local place, or its default catalog image. */
+/** The Space's place on this device, or its default catalog image. */
 export function useSpaceArt(spaceId: string): PlaceRef {
   const override = useStore(spaceArtStore, (state) => state.entries[spaceId]);
   const look=useStore(appliedAppearanceStore,(state)=>state.effective.look);
   return useMemo(() => placeForLook(override??null,spaceId,look), [override, spaceId,look]);
 }
 
-/** Stores (or with `null` clears) the device-local place of a Space. */
+/** Stores (or with `null` clears) the place of a Space on this device. */
 export function setSpaceArt(spaceId: string, ref: PlaceRef | null): void {
   if (spaceId === HOME_PLACE_KEY) return;
   spaceArtStore.getState().set(spaceId, ref);
 }
 
-/** The Home place: the device-local choice or the look's default picture. */
+/** The Home place: this device's choice or the look's default picture. */
 export function useHomePlace(): PlaceRef {
   const override = useStore(spaceArtStore, (state) => state.entries[HOME_PLACE_KEY]);
   const look=useStore(appliedAppearanceStore,(state)=>state.effective.look);

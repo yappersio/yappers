@@ -4918,6 +4918,12 @@ async fn delivered_waits_for_the_receivers_flush_and_a_crash_before_it_resyncs()
     let owner = TestAccount::create("sp4-owner-1").await;
     let member = TestAccount::create("sp4-member-1").await;
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    // Delivery, not a join window (G4): hold the channel whole.
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(room_id, hub_store::RoomScopedHistoryChoice::All, 1_100)
+        .unwrap();
     let parked: hub_store::RelayedFlushWaker = Arc::new(|| {});
     member
         .app
@@ -5013,6 +5019,12 @@ async fn a_store_reopen_drops_the_evidence_for_what_it_lost_and_resyncs() {
     let owner = TestAccount::create("sw16-owner-1").await;
     let member = TestAccount::create("sw16-member-1").await;
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    // Delivery, not a join window (G4): hold the channel whole.
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(room_id, hub_store::RoomScopedHistoryChoice::All, 1_100)
+        .unwrap();
     let parked: hub_store::RelayedFlushWaker = Arc::new(|| {});
     member
         .app

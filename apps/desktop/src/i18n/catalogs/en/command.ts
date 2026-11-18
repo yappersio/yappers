@@ -37,6 +37,7 @@ export const commandMessages = {
   settings: {
     workspaces: ["Canvas shortcuts", "Arrange chats with your own keys", "canvas", "workspace", "shortcuts"] as const,
     profile: ["Profile", "Your name, about and status", "display name"] as const,
+    accounts: ["Accounts", "Switch, add or manage accounts on this device", "switch", "account"] as const,
     privacy: ["Privacy", "Identity and privacy", "identity"] as const,
     appearance: ["Appearance", "Experience, scheme and motion", "theme", "experience", "motion"] as const,
     language: ["Language", "The language Yappers speaks", "locale", "turkish", "english"] as const,

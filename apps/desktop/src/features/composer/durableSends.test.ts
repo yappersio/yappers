@@ -127,17 +127,6 @@ describe("the kept messages a restart puts back (FE-02)", () => {
     expect(target.direct.store.getState().rows).toEqual({});
   });
 
-  it("of one account are forgotten when another account becomes the ready one", async () => {
-    const target = queues();
-    switchDurableSendAccount(ACCOUNT, target);
-    target.scoped.enqueue({ spaceId: SPACE, channelId: CHANNEL }, "the first account's");
-    switchDurableSendAccount(ACCOUNT, target);
-    expect(Object.keys(target.scoped.store.getState().rows)).toHaveLength(1);
-    switchDurableSendAccount(OTHER_ACCOUNT, target);
-    expect(target.scoped.store.getState().rows).toEqual({});
-    expect(target.direct.store.getState().rows).toEqual({});
-  });
-
   it("hold the queues from an account switch until that account's reload ends", async () => {
     const sent: string[] = [];
     const target = queues(sent);

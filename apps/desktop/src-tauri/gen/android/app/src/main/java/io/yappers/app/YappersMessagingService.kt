@@ -15,7 +15,12 @@ class YappersMessagingService : FirebaseMessagingService() {
 /** Same entry used by the service and cold-process integration checks. */
 internal fun deliverPush(context: android.content.Context, data: Map<String, String>, hasNotification: Boolean): Boolean {
     if (!BuildConfig.HUB_FCM_CONFIGURED || !AndroidPushBridge.enabled(context)) return false
-    val wakeClass = PushPayload.wakeClass(data, hasNotification) ?: return false
-    if (AndroidPushBridge.wake(wakeClass)) return true
-    return ColdPushNotifications.show(context, wakeClass)
+    val wake = PushPayload.wake(data, hasNotification) ?: return false
+    val answer = AndroidPushBridge.wake(wake.kind, wake.tag ?: "")
+    if (answer == null) return true
+    // Rust prefixes a routed notice (including one from an unnamed slot) with \u0001;
+    // an empty answer is the ordinary cold notice.
+    val routed = answer.startsWith('\u0001')
+    val label = if (routed) answer.substring(1) else null
+    return ColdPushNotifications.show(context, wake.kind, label, routed)
 }

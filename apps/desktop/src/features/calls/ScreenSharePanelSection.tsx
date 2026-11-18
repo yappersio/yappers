@@ -1,8 +1,7 @@
 import { callMediaRuntime } from "./callMediaRuntime";
 import { toast } from "../../shared/ui/overlay/toast";
 import { callMessages } from "../../i18n/callMessages";
-import { isCameraShare } from "../screenShare/cameraActions";
-import { shareController } from "../screenShare/shareController";
+import { cameraOn } from "../screenShare/publishers";
 import { Eye, ScreenShare, ScreenShareOff } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useState, type ReactNode } from "react";
@@ -63,9 +62,9 @@ export function ScreenSharePanelSection({
   const mobile = isMobileRuntime();
   const canCapture = shareButton && !mobile && capabilities?.canCapture === true;
   // A DM call's camera is no screen share: the call view shows it, and the watch of it.
-  const camera = share.surface === "camera";
+  const camera = cameraOn();
   const watched =
-    watch.phase !== "idle" && watch.info?.source !== "camera" ? watch.sharer : null;
+    watch.phase !== "idle" && watch.track !== "camera" ? watch.sharer : null;
   return (
     <ScreenSharePanelView
       canCapture={canCapture}
@@ -211,7 +210,7 @@ export function ShareScreenIconButton({
   const capabilities: ScreenShareCapabilities | null = useScreenShareCapabilities();
   const share = useShareState();
   const goLive = useGoLive();
-  const camera = share.surface === "camera";
+  const camera = cameraOn();
   const sharing = !camera && (share.phase === "live" || share.phase === "stopping");
   const starting = !camera && (share.phase === "picking" || share.phase === "starting");
   const foldsCard = sharing && onSharingPress !== undefined;
@@ -258,7 +257,7 @@ export function ShareScreenIconButton({
 
 /** Consume camera consent before opening the native screen picker. */
 async function prepareScreenShare(): Promise<void> {
-  const camera = isCameraShare(shareController.getState());
+  const camera = cameraOn();
   await callMediaRuntime.cameraOff();
   if (camera) void toast.show({ tone: "info",
     title: callMessages().screenShare.cameraStoppedForScreen });

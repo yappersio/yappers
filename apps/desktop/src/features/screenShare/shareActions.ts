@@ -14,7 +14,8 @@ import type { MessageCatalog } from "../../i18n/types";
 import { toast } from "../../shared/ui/overlay/toast";
 import { callMessages } from "../../i18n/callMessages";
 
-import { shareController, type ShareController, type ShareResult } from "./shareController";
+import { screenPublisher } from "./publishers";
+import type { ShareController, ShareResult } from "./shareController";
 
 type Text = MessageCatalog["screenShare"];
 
@@ -32,7 +33,7 @@ export interface ShareActionDependencies {
 }
 
 const productionDependencies: ShareActionDependencies = {
-  share: shareController,
+  share: screenPublisher,
   text: () => callMessages().screenShare,
   notify: (notice) => void toast.show(notice),
   openCaptureSettings: () => void openScreenRecordingSettings().catch(() => undefined),

@@ -171,7 +171,6 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   cameraFailed: "Kamera açılamadı",
   cameraNotAllowed: "Burada kamera açamazsın",
   cameraBackground: "Arka planda kamera kapandı",
-  screenStoppedForCamera: "Ekran paylaşımı durdu: kamerayla birlikte çalışmaz",
   cameraStoppedForScreen: "Kamera kapandı: ekran paylaşımıyla birlikte çalışmaz",
 
   // Settings > Voice.

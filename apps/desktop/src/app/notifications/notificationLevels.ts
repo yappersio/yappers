@@ -1,7 +1,7 @@
 // What a Space notifies of on this device (P-PRESENCE-SCALE section 4): All messages, Only
 // mentions, or Nothing, as Discord's levels. "Nothing" is the Space's mute
-// (`notificationPreferences.ts`); the other two, once chosen, live in their own device-local
-// document, `hub.notification-levels.v1`, beside the preferences document, which stays as it is.
+// (`notificationPreferences.ts`); the other two, once chosen, live in their own
+// document of the open account's storage, `hub.notification-levels.v1`, beside the preferences document, which stays as it is.
 // A Space nobody chose a level for notifies of mentions only once it has
 // `LARGE_SPACE_MEMBERS` members or more, of every message below; its member count comes from the
 // member list's paging (`scopedMemberPaging.ts`) or, for a Space whose list never loaded, from one
@@ -18,6 +18,7 @@ import {
   type NotificationPreferences,
   type NotificationPreferencesStore,
 } from "./notificationPreferences";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 export type NotificationLevel = "all" | "mentions" | "nothing";
 
@@ -91,13 +92,7 @@ export function createNotificationLevelsStore(getStorage: () => Storage | null):
   return createStore<NotificationLevelsState>()(() => ({ levels: readLevels(getStorage()), totals: {} }));
 }
 
-export const notificationLevelsStore = createNotificationLevelsStore(() => {
-  try {
-    return typeof window === "undefined" ? null : window.localStorage;
-  } catch {
-    return null;
-  }
-});
+export const notificationLevelsStore = createNotificationLevelsStore(() => accountStorage);
 
 /** The Space's member count as this device knows it, `null` while unknown. */
 function memberTotal(state: NotificationLevelsState, spaceId: string): number | null {
@@ -123,7 +118,7 @@ export function setSpaceNotificationLevel(
   level: NotificationLevel,
   store: NotificationLevelsStore = notificationLevelsStore,
   preferences: NotificationPreferencesStore = notificationPreferencesStore,
-  getStorage: () => Storage | null = () => (typeof window === "undefined" ? null : window.localStorage),
+  getStorage: () => Storage | null = () => accountStorage,
 ): void {
   preferences.getState().setSpaceMuted(spaceId, level === "nothing");
   const current = store.getState().levels;

@@ -98,3 +98,10 @@
 :root[data-hub-motion="reduced"] .hub-scope-panic * {
   animation: none;
 }
+
+/* The panic shortcut's scope line (#156): it fires only while this account is in use. */
+.hub-scope-deadhand.hub-part-shortcut-scope {
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-caption);
+  margin-block-start: 0;
+}

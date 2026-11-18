@@ -1,0 +1,141 @@
+// The page's account boot (#156): the first call is `accounts_bind_ui`, the
+// slot mirror is corrected (with one reload) before any account UI reads it,
+// and data left by slots the device no longer lists is swept. Until this has
+// answered, `get_app_snapshot` and the lock status wait, so the page never
+// reads another account's shell.
+
+import {
+  accountsBindUi,
+  accountsList,
+  listenForAccountsPhase,
+  type AccountBinding,
+  type AccountSlotEntry,
+} from "../../bridge/accountsBridge";
+import {
+  ACTIVE_SLOT_KEY,
+  correctSlotMirror,
+  deviceSessionStorage,
+  deviceStorage,
+  MIRROR_RELOAD_KEY,
+  sweepForeignSlots,
+} from "../../shared/storage/scopedStorage";
+import { beginHostSwitching } from "../../features/accounts/switchingStore";
+
+export interface AccountBootResult {
+  /** `null` when the bind itself failed; the snapshot then reports the failure. */
+  binding: AccountBinding | null;
+  /** The mirror was corrected and the page is reloading. */
+  reloaded: boolean;
+}
+
+export interface AccountBootDependencies {
+  bind(): Promise<AccountBinding>;
+  list(): Promise<AccountSlotEntry[]>;
+  mirrorMatches(slot: string): boolean;
+  writeMirror(slot: string): void;
+  sweep(slots: readonly string[]): Promise<void>;
+  reload(): void;
+  reloadGuardUsed(): boolean;
+  useReloadGuard(): void;
+  clearReloadGuard(): void;
+}
+
+function guardUsed(): boolean {
+  try {
+    return deviceSessionStorage.getItem(MIRROR_RELOAD_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function useGuard(): void {
+  try {
+    deviceSessionStorage.setItem(MIRROR_RELOAD_KEY, "1");
+  } catch {
+    // Without a guard a broken mirror would reload forever; the host's own write is the cure.
+  }
+}
+
+function clearGuard(): void {
+  try {
+    deviceSessionStorage.removeItem(MIRROR_RELOAD_KEY);
+  } catch {
+    // The next boot clears it.
+  }
+}
+
+const realDependencies: AccountBootDependencies = {
+  bind: accountsBindUi,
+  list: accountsList,
+  mirrorMatches: (slot) => {
+    try {
+      return deviceStorage.getItem(ACTIVE_SLOT_KEY) === slot;
+    } catch {
+      return false;
+    }
+  },
+  writeMirror: (slot) => {
+    correctSlotMirror(slot);
+  },
+  sweep: sweepForeignSlots,
+  reload: () => window.location.reload(),
+  reloadGuardUsed: guardUsed,
+  useReloadGuard: useGuard,
+  clearReloadGuard: clearGuard,
+};
+
+/**
+ * Binds, then corrects the slot mirror once (one reload) and sweeps the
+ * slots `accounts_list` no longer names. A root-scope failure answers no slot
+ * and is left for the startup screen.
+ */
+export async function runAccountBoot(deps: AccountBootDependencies): Promise<AccountBootResult> {
+  const binding = await deps.bind();
+  if (binding.slot === "") {
+    deps.clearReloadGuard();
+    return { binding, reloaded: false };
+  }
+  if (!deps.mirrorMatches(binding.slot)) {
+    deps.writeMirror(binding.slot);
+    if (!deps.reloadGuardUsed()) {
+      deps.useReloadGuard();
+      deps.reload();
+      return { binding, reloaded: true };
+    }
+  } else if (deps.reloadGuardUsed()) {
+    deps.clearReloadGuard();
+  }
+  const entries = await deps.list();
+  await deps.sweep(entries.map((entry) => entry.slot));
+  return { binding, reloaded: false };
+}
+
+let boot: Promise<AccountBootResult> | null = null;
+let listening = false;
+
+/** Starts the account boot once; safe to call from mount and from the first gated command. */
+export function beginAccountBoot(): Promise<AccountBootResult> {
+  if (boot !== null) return boot;
+  boot = runAccountBoot(realDependencies).catch((): AccountBootResult => ({ binding: null, reloaded: false }));
+  void boot.then(() => {
+    if (listening) return;
+    listening = true;
+    // A bridge without an event backend registers nothing and answers no promise.
+    void Promise.resolve(
+      listenForAccountsPhase((phase) => {
+        if (phase === "switching") beginHostSwitching();
+      }),
+    ).catch(() => undefined);
+  });
+  return boot;
+}
+
+/** Resolves when the bind has answered (or failed); never rejects. */
+export async function whenAccountsBound(): Promise<void> {
+  await beginAccountBoot();
+}
+
+/** A command answered `account_switching`: the host is between accounts. */
+export function noticeAccountSwitching(code: string): void {
+  if (code === "account_switching") beginHostSwitching();
+}

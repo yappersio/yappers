@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
+import type { MediaTrack } from "../../bridge/screenShareBridge";
+
 import type {
   EncoderTargets,
   ShareHandle,
@@ -148,7 +150,7 @@ function fakeEncoder() {
 }
 
 function frame(sequence: number, keyframe = false): EncodedFrame {
-  return { message: new ArrayBuffer(sequence + 1), keyframe, sequence };
+  return { message: new ArrayBuffer(sequence + 1), keyframe, sequence, encoding: 0 };
 }
 
 /** A picker the test answers. */
@@ -173,7 +175,11 @@ function picker() {
   };
 }
 
-function harness(options: { caps?: ScreenShareCapabilities; encoderStartError?: Error } = {}) {
+function harness(options: {
+  caps?: ScreenShareCapabilities;
+  encoderStartError?: Error;
+  track?: MediaTrack;
+} = {}) {
   const pick = picker();
   const order: string[] = [];
   const encoders: Array<ReturnType<typeof fakeEncoder>> = [];
@@ -182,8 +188,9 @@ function harness(options: { caps?: ScreenShareCapabilities; encoderStartError?: 
   let now = 0;
   let handlers: SharerHandlers | null = null;
   const handle = {
+    track: "screen" as const,
     generation: "18446744073709551615",
-    pushFrame: vi.fn<ShareHandle["pushFrame"]>(async () => "accepted"),
+    push: vi.fn<ShareHandle["push"]>(async (messages) => messages.map(() => "accepted" as const)),
     update: vi.fn<ShareHandle["update"]>(async () => undefined),
     stop: vi.fn<ShareHandle["stop"]>(async () => undefined),
   } satisfies ShareHandle;
@@ -192,7 +199,7 @@ function harness(options: { caps?: ScreenShareCapabilities; encoderStartError?: 
     handlers = given;
     return handle;
   });
-  const controller = createShareController({
+  const controller = createShareController(options.track ?? "screen", {
     arm: vi.fn(async () => void order.push("arm")),
     disarm: vi.fn(async () => void order.push("disarm")),
     start: backendStart,
@@ -266,6 +273,7 @@ async function tick() {
 }
 
 const targetsOf = (overrides: Partial<EncoderTargets> = {}): EncoderTargets => ({
+  encoding: 0,
   bitrateBps: 2_500_000,
   fps: 30,
   resolution: "p1080",
@@ -340,7 +348,6 @@ describe("going live", () => {
           height: expected[1],
           fps: 30,
           audio: false,
-          source: "screen",
         },
       });
     }
@@ -432,7 +439,7 @@ describe("a picker or a start that does not end in a share", () => {
 
   it("does not open the picker when the host refuses to arm the capture", async () => {
     const h = harness();
-    const refused = createShareController({
+    const refused = createShareController("screen", {
       arm: async () => Promise.reject({ code: "app_locked" }),
       disarm: vi.fn(async () => undefined),
       start: h.backendStart,
@@ -551,7 +558,7 @@ describe("what the share tells its sharer", () => {
     h.handlers().onTargets(targetsOf({ bitrateBps: 1_000_000, fps: 15, resolution: "p720" }));
     expect(h.handle.update).toHaveBeenCalledExactlyOnceWith({
       quality: Q1080,
-      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 30, audio: false , source: "screen" },
+      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 30, audio: false  },
     });
     expect(track.constraints.at(-1)).toEqual({
       width: { max: 1_280 },
@@ -573,7 +580,7 @@ describe("what the share tells its sharer", () => {
   it("makes a keyframe when asked", async () => {
     const h = harness();
     await h.goLive();
-    h.handlers().onKeyframeWanted();
+    h.handlers().onKeyframeWanted(0);
     expect(h.encoder().named("requestKeyframe")).toHaveLength(1);
   });
 
@@ -622,39 +629,41 @@ describe("what the share tells its sharer", () => {
     handlers.onTargets(targetsOf({ resolution: "p720" }));
     handlers.onNotice("slow_upload");
     handlers.onViewers([{ accountId: "a".repeat(64), deviceId: "b".repeat(64) }]);
-    handlers.onKeyframeWanted();
+    handlers.onKeyframeWanted(0);
     expect(h.controller.getState()).toBe(before);
     expect(h.encoder().named("setTargets")).toHaveLength(0);
   });
 });
 
 describe("pushing frames", () => {
-  it("pushes the encoded frames in order, one at a time", async () => {
+  it("pushes everything that waits as one batch, in order", async () => {
     const h = harness();
     await h.goLive();
-    let release: (outcome: "accepted") => void = () => undefined;
-    h.handle.pushFrame.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+    let release: (outcomes: ("accepted" | "dropped" | "stale")[]) => void = () => undefined;
+    h.handle.push.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
     const [first, second, third] = [frame(1, true), frame(2), frame(3)];
     h.encoder().emit(first as EncodedFrame);
     h.encoder().emit(second as EncodedFrame);
     h.encoder().emit(third as EncodedFrame);
-    expect(h.handle.pushFrame).toHaveBeenCalledTimes(1);
-    expect(h.handle.pushFrame).toHaveBeenLastCalledWith(first?.message);
-    release("accepted");
+    expect(h.handle.push).toHaveBeenCalledTimes(1);
+    expect(h.handle.push).toHaveBeenLastCalledWith([first.message]);
+    release(["accepted"]);
     await tick();
-    const pushed = h.handle.pushFrame.mock.calls.map(([message]) => message.byteLength);
-    expect(pushed).toEqual([2, 3, 4]);
+    const pushed = h.handle.push.mock.calls.map(([messages]) =>
+      (messages as ArrayBuffer[]).map((message) => message.byteLength),
+    );
+    expect(pushed).toEqual([[2], [3, 4]]);
   });
 
   it("waits for the backend's own end when the frames come back stale", async () => {
     const h = harness();
     const { track } = await h.goLive();
-    h.handle.pushFrame.mockResolvedValueOnce("stale");
+    h.handle.push.mockResolvedValueOnce(["stale"]);
     h.encoder().emit(frame(1, true));
     await tick();
     h.encoder().emit(frame(2, true));
     await tick();
-    expect(h.handle.pushFrame).toHaveBeenCalledTimes(1);
+    expect(h.handle.push).toHaveBeenCalledTimes(1);
     expect(h.controller.getState().phase).toBe("live");
 
     h.handlers().onEnded("app_locked");
@@ -667,7 +676,7 @@ describe("pushing frames", () => {
   it("ends the share itself when no end comes after stale frames", async () => {
     const h = harness();
     await h.goLive();
-    h.handle.pushFrame.mockResolvedValueOnce("stale");
+    h.handle.push.mockResolvedValueOnce(["stale"]);
     h.encoder().emit(frame(1, true));
     await tick();
     h.advance(STALE_END_GRACE_MS - 1);
@@ -683,7 +692,7 @@ describe("pushing frames", () => {
   it("takes a push into a call that is over for a stale share", async () => {
     const h = harness();
     await h.goLive();
-    h.handle.pushFrame.mockRejectedValueOnce({ code: "screen_share_not_in_call" });
+    h.handle.push.mockRejectedValueOnce({ code: "screen_share_not_in_call" });
     h.encoder().emit(frame(1, true));
     await tick();
     h.advance(STALE_END_GRACE_MS);
@@ -694,7 +703,7 @@ describe("pushing frames", () => {
   it("gives up on an encoder whose frames the share keeps refusing", async () => {
     const h = harness();
     await h.goLive();
-    h.handle.pushFrame.mockRejectedValue({ code: "screen_share_invalid_frame" });
+    h.handle.push.mockRejectedValue({ code: "screen_share_invalid_frame" });
     for (let round = 1; round < MAX_REFUSED_FRAMES; round += 1) {
       h.encoder().emit(frame(round, true));
       await tick();
@@ -709,8 +718,8 @@ describe("pushing frames", () => {
     });
     expect(h.handle.stop).toHaveBeenCalledOnce();
   });
-
 });
+
 
 describe("ending a share", () => {
   it("cleans up capture and the backend when worker startup throws synchronously", async () => {
@@ -854,7 +863,7 @@ describe("changing the source", () => {
     });
     expect(h.handle.update).toHaveBeenCalledExactlyOnceWith({
       quality: Q1080,
-      stream: { codec: "h264_annexb", width: 1_280, height: 800, fps: 30, audio: false , source: "screen" },
+      stream: { codec: "h264_annexb", width: 1_280, height: 800, fps: 30, audio: false  },
     });
   });
 
@@ -941,7 +950,7 @@ describe("changing the quality", () => {
     });
     expect(h.handle.update).toHaveBeenCalledExactlyOnceWith({
       quality: Q720_15,
-      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 15, audio: false , source: "screen" },
+      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 15, audio: false  },
     });
     expect(h.controller.getState()).toMatchObject({
       phase: "live",
@@ -1149,7 +1158,7 @@ describe("the camera", () => {
   }
 
   async function cameraLive(native = { width: 360, height: 640 }) {
-    const h = harness({ caps: cameraCaps() });
+    const h = harness({ caps: cameraCaps(), track: "camera" });
     const track = new FakeTrack(native);
     const started = h.controller.start({ surface: "camera", quality: Q720_15, capabilities: h.caps });
     await tick();
@@ -1159,7 +1168,7 @@ describe("the camera", () => {
 
   it.each(["hang-up", "replacement voice call", "activation change"])(
     "drops a delayed camera after %s", async (change) => {
-      const h = harness({ caps: cameraCaps() });
+      const h = harness({ caps: cameraCaps(), track: "camera" });
       let callId: string | null = "video-A", activation = 1;
       const started = h.controller.start({ surface: "camera", quality: Q720_15,
         capabilities: h.caps, current: () => callId === "video-A" && activation === 1 });
@@ -1193,7 +1202,7 @@ describe("the camera", () => {
     // A phone held upright: the portrait picture keeps its size under the stood-up cap.
     expect(h.backendStart.mock.calls[0]?.[0]).toEqual({
       quality: Q720_15,
-      stream: { codec: "h264_annexb", width: 360, height: 640, fps: 15, audio: false, source: "camera" },
+      stream: { codec: "h264_annexb", width: 360, height: 640, fps: 15, audio: false },
     });
     expect(h.controller.getState()).toMatchObject({ phase: "live", surface: "camera", facing: "user" });
   });
@@ -1252,7 +1261,7 @@ describe("the camera", () => {
   });
 
   it("answers a refused camera as denied, and a device without a camera preset as unsupported", async () => {
-    const h = harness({ caps: cameraCaps() });
+    const h = harness({ caps: cameraCaps(), track: "camera" });
     const started = h.controller.start({ surface: "camera", quality: Q720_15, capabilities: h.caps });
     await tick();
     h.pick.answers.at(-1)?.reject(Object.assign(new Error("no"), { name: "NotAllowedError" }));

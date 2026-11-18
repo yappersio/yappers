@@ -8,27 +8,29 @@ import type { ShareNotice, StreamPeer } from "../../bridge/screenShareBridge";
 
 import { screenShareCapabilities, type ScreenShareCapabilities } from "./capabilityProbe";
 import { liveBadgeMode, type LiveBadgeMode } from "./liveBadgeModel";
-import { shareController, type ShareControllerState } from "./shareController";
+import { screenPublisher } from "./publishers";
+import type { ShareController, ShareControllerState } from "./shareController";
 import { SHARER_WEAK_MS, viewerCause, type StreamHealthCause } from "./streamHealth";
 import { watchController, type WatchController, type WatchState } from "./watchController";
 
 // The controllers live in the page, so what a server render (the markup tests) sees is the same
 // state the client reads: each hook passes its snapshot as its server snapshot too.
 
-export function useShareState(): ShareControllerState {
+export function useShareState(publisher: ShareController = screenPublisher): ShareControllerState {
   return useSyncExternalStore(
-    shareController.subscribe,
-    shareController.getState,
-    shareController.getState,
+    publisher.subscribe,
+    publisher.getState,
+    publisher.getState,
   );
 }
 
 /** One value of the share's state; keep it a primitive so an unrelated change does not render. */
 export function useShareSelector<Selected extends string | number | boolean | null>(
   select: (state: ShareControllerState) => Selected,
+  publisher: ShareController = screenPublisher,
 ): Selected {
-  const snapshot = () => select(shareController.getState());
-  return useSyncExternalStore(shareController.subscribe, snapshot, snapshot);
+  const snapshot = () => select(publisher.getState());
+  return useSyncExternalStore(publisher.subscribe, snapshot, snapshot);
 }
 
 export function useWatchState(controller: WatchController = watchController): WatchState {
@@ -59,9 +61,11 @@ export function useLiveBadgeMode(
  * quality, for `SHARER_WEAK_MS` (the backend never says it recovered). What was there when the
  * badge mounted is not news.
  */
-export function useShareHealthCause(): StreamHealthCause | null {
-  const seq = useShareSelector((state) => state.notice?.seq ?? 0);
-  const kind = useShareSelector((state) => state.notice?.kind ?? null);
+export function useShareHealthCause(
+  publisher: ShareController = screenPublisher,
+): StreamHealthCause | null {
+  const seq = useShareSelector((state) => state.notice?.seq ?? 0, publisher);
+  const kind = useShareSelector((state) => state.notice?.kind ?? null, publisher);
   const first = useRef(seq);
   const [lowered, setLowered] = useState<{ cause: ShareNotice } | null>(null);
   useEffect(() => {
@@ -82,18 +86,24 @@ export function useWatchHealthCause(): StreamHealthCause | null {
 }
 
 /** Whether this device's share is live or starting (a picker that is open is not one yet). */
-export function useSharing(): boolean {
-  return useShareSelector((state) => state.phase === "live" || state.phase === "starting");
+export function useSharing(publisher: ShareController = screenPublisher): boolean {
+  return useShareSelector(
+    (state) => state.phase === "live" || state.phase === "starting",
+    publisher,
+  );
 }
 
 /**
  * Whether the Share screen control shows: this device can capture, or it shares (a share that
  * started stays stoppable however the capability moved).
  */
-export function useShareScreenAvailable(): boolean {
+export function useShareScreenAvailable(
+  publisher: ShareController = screenPublisher,
+): boolean {
   const capabilities = useScreenShareCapabilities();
   const sharing = useShareSelector(
-    (state) => state.surface !== "camera" && (state.phase === "live" || state.phase === "stopping"),
+    (state) => state.phase === "live" || state.phase === "stopping",
+    publisher,
   );
   return capabilities?.canCapture === true || sharing;
 }

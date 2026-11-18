@@ -102,8 +102,8 @@ export async function joinScopedVoiceChannel(
   spaceId: string,
   channelId: string,
   arbiter: CallArbiter = callArbiter,
-  join: (video: boolean) => Promise<ScopedVoiceState> =
-    (joinVideo) => scopedVoiceJoin(spaceId, channelId, joinVideo),
+  join: () => Promise<ScopedVoiceState> =
+    () => scopedVoiceJoin(spaceId, channelId),
   video = false,
   permissions: CallPermissionProbe = requestCallPermissions,
 ): Promise<void> {
@@ -134,7 +134,7 @@ export async function joinScopedVoiceChannel(
             if (!permission.microphone) return null;
             joinedVideo = video && permission.camera;
           }
-          return current() ? join(joinedVideo) : null;
+          return current() ? join() : null;
         },
         current,
       );

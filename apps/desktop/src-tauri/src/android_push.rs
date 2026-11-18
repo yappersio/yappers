@@ -9,7 +9,10 @@ use std::{
 };
 use tauri::tao::platform::android::prelude::{
     JNIEnv, JObject,
-    jni::{objects::JString, sys::jint},
+    jni::{
+        objects::JString,
+        sys::{jint, jstring},
+    },
 };
 use tauri::{
     AppHandle, Manager, Wry,
@@ -19,6 +22,14 @@ use tauri::{
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static NATIVE: OnceLock<PluginHandle<Wry>> = OnceLock::new();
 static PENDING_ACCEPT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Forgets a cold-call accept that was waiting: it belongs to the account
+/// whose swap is ending.
+pub(crate) fn forget_process_state() {
+    *PENDING_ACCEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
 struct Provider(PluginHandle<Wry>);
 #[derive(Deserialize)]
 struct Answer {
@@ -68,6 +79,16 @@ pub(crate) fn init() -> TauriPlugin<Wry> {
         .build()
 }
 
+/// Drops every delivered notification before the page reloads under another account.
+pub(crate) fn clear_delivered() {
+    let Some(native) = NATIVE.get().cloned() else {
+        return;
+    };
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        native.run_mobile_plugin::<Answer>("clearDelivered", serde_json::json!({}))
+    });
+}
+
 /// M9: after a deadhand wipe's disable, drops the cold notices and the `hub-fcm` prefs, so
 /// nothing of the wiped account's push setup survives the restart.
 pub(crate) async fn forget_native() {
@@ -90,13 +111,11 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeEnabled(
     _env: JNIEnv<'_>,
     _this: JObject<'_>,
 ) -> tauri::tao::platform::android::prelude::jni::sys::jboolean {
+    // The native flag means "some slot has push on": an inactive account keeps
+    // the device registration until the last such slot turns it off.
     APP.get()
-        .and_then(|app| crate::account_host::current(app.app_handle()))
-        .is_some_and(|state| {
-            state
-                .push_registration()
-                .is_ok_and(|r| r.snapshot().enabled)
-        })
+        .and_then(|app| app.try_state::<crate::account_host::AccountHost>())
+        .is_some_and(|host| host.any_push_on())
         .into()
 }
 
@@ -121,39 +140,71 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeToken(
         return;
     };
     let token: String = token.into();
-    let _ = state.push_token_updated(2, 1, token.into_bytes(), None);
+    let route = app
+        .try_state::<crate::account_host::AccountHost>()
+        .and_then(|host| host.active_push_route());
+    let _ = state.push_token_updated(2, 1, token.into_bytes(), None, route);
 }
 
+/// A wake with its optional route tag. Answers null when the active account
+/// handled it, an empty string for the ordinary cold notice, and a label when
+/// an inactive account's tag arrived.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeWake(
-    _env: JNIEnv<'_>,
+    mut env: JNIEnv<'_>,
     _this: JObject<'_>,
     class: jint,
-) -> tauri::tao::platform::android::prelude::jni::sys::jboolean {
+    tag: JString<'_>,
+) -> jstring {
     let class = match class {
         1 => PushWakeClass::MESSAGE,
         2 => PushWakeClass::CALL,
-        _ => return 1,
+        _ => return std::ptr::null_mut(),
     };
-    let Some(app) = APP.get() else { return 0 };
+    let tag = env
+        .get_string(&tag)
+        .ok()
+        .map(|tag| tag.to_string_lossy().into_owned())
+        .filter(|tag| !tag.is_empty());
+    let Some(app) = APP.get() else {
+        return wake_answer(&mut env, Some(String::new()));
+    };
+    let route = app
+        .try_state::<crate::account_host::AccountHost>()
+        .map_or(crate::account_host::WakeRoute::ColdNotice, |host| {
+            host.route_wake(tag.as_deref())
+        });
+    if route != crate::account_host::WakeRoute::Handled {
+        return wake_answer(&mut env, route.native_answer());
+    }
     let Some(state) = crate::account_host::current(app.app_handle()) else {
-        return 0;
+        return wake_answer(&mut env, Some(String::new()));
     };
     if !state
         .push_registration()
         .is_ok_and(|r| r.snapshot().enabled)
     {
         tracing::info!("push: FCM wake ignored, push is off");
-        return 1;
+        return wake_answer(&mut env, Some(String::new()));
     }
     // The service callback owns this worker thread. Keep it alive until the bounded fetch ends;
     // a MESSAGE wake also waits for its Space catch-up, capped well under this budget.
     // Normal authenticated message/call observers own OS notifications and F1 receipts.
-    // M8: a wake that found the keys sealed or ran out of time answers false, so the cold
-    // notice stands in for the notification this process could not show.
-    tauri::async_runtime::block_on(state.handle_push_wake(class, Duration::from_secs(20)))
-        .handled()
-        .into()
+    // M8: a wake that found the keys sealed or ran out of time answers a cold notice, so the
+    // native notice stands in for the notification this process could not show.
+    let handled =
+        tauri::async_runtime::block_on(state.handle_push_wake(class, Duration::from_secs(20)))
+            .handled();
+    wake_answer(&mut env, if handled { None } else { Some(String::new()) })
+}
+
+fn wake_answer(env: &mut JNIEnv<'_>, answer: Option<String>) -> jstring {
+    let Some(answer) = answer else {
+        return std::ptr::null_mut();
+    };
+    env.new_string(answer)
+        .map(JString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
 }
 
 /// A user accepted a locally receipted cold ring and opened the app normally. This never unlocks it.
