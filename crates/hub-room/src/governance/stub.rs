@@ -127,6 +127,9 @@ impl Graph {
     /// reference does not derive is left out.
     pub(super) fn seed_stubs(&mut self, stubs: BTreeMap<RoomOperationId, GovernanceStub>) {
         if !stubs.is_empty() {
+            // A stub decides whether a version history is a chain, so every
+            // derived value of the earlier shape must drop.
+            self.shape = self.shape.wrapping_add(1);
             // A stub graph never measures coverage incrementally; drop any
             // covered set measured before the stubs arrived, and the live
             // state, which a fast-path digest must not read without the
@@ -266,7 +269,7 @@ impl Graph {
 
     /// The stub of the present record `node`, as the device pruning it
     /// stores it.
-    fn stub_of(&self, node: NodeId) -> GovernanceStub {
+    pub(super) fn stub_of(&self, node: NodeId) -> GovernanceStub {
         let record = &self.nodes[node];
         let chain = &self.chains[record.chain];
         GovernanceStub {
