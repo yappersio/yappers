@@ -969,6 +969,40 @@
   box-shadow: none;
 }
 
+/* The live share's Stats popover (M5): one block per encoding, numbers only. */
+.hub-scope-share-stats.hub-part-body {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+.hub-scope-share-stats.hub-part-encoding {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+.hub-scope-share-stats.hub-part-title {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-section-label);
+  font-stretch: var(--hub-type-section-label-stretch);
+  letter-spacing: var(--hub-type-section-label-tracking);
+  text-transform: var(--hub-type-section-label-case);
+}
+
+.hub-scope-share-stats.hub-part-row,
+.hub-scope-share-stats.hub-part-empty {
+  margin: 0;
+  color: var(--hub-text-body);
+  font: var(--hub-type-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.hub-scope-share-stats.hub-part-empty {
+  color: var(--hub-text-secondary);
+}
+
 /* Settings > Voice. */
 .hub-scope-help-relay.hub-part-root {
   display: grid;

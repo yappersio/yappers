@@ -41,9 +41,11 @@ import {
   armScreenCapture,
   disarmScreenCapture,
   reportMediaError,
+  reportMediaStats,
   reportPageMediaError,
   startPublication,
   type EncoderTargets,
+  type MediaStats,
   type PushOutcome,
   type ShareQuality,
   type ShareEndReason,
@@ -81,6 +83,13 @@ import {
   nativeShareDependencies,
 } from "./nativeShareController";
 import { createPushPipeline, type PushPipeline } from "./pushPipeline";
+import {
+  addPublishStats,
+  createPublishStatsWindow,
+  publishStatsOf,
+  type PublishStats,
+  type PublishStatsWindow,
+} from "./publishStats";
 import type { EncoderChoice, Size } from "./screenSharePresets";
 import { screenCapture } from "./screenCapture";
 
@@ -142,6 +151,8 @@ export interface ShareControllerState {
   facing: CameraFacing | null;
   /** The screen's "Best for" choice; `null` for a camera and for a native capture until asked. */
   bestFor?: BestFor | null;
+  /** The last 10 s window's numbers, one per encoding; empty until the first window closes. */
+  stats?: PublishStats[];
 }
 
 export interface StartRequest {
@@ -211,6 +222,12 @@ export interface ShareControllerDependencies {
   errorCode(error: unknown): string;
   setTimeout(callback: () => void, ms: number): number;
   clearTimeout(timer: number): void;
+  setInterval(callback: () => void, ms: number): number;
+  clearInterval(timer: number): void;
+  /** The page's clock, in milliseconds. */
+  now(): number;
+  /** Writes one 10 s lifecycle line; `reportMediaStats` in production. */
+  reportStats(stats: MediaStats): Promise<void>;
   /**
    * Whether the bridge and host take a camera's second encoding. The bridge's `StreamSettings`
    * has no `low` yet (join list), so production starts main only.
@@ -317,6 +334,9 @@ interface Session {
   /** The share is not there any more: the backend's own end is awaited until this timer. */
   staleTimer: number | null;
   removeTrackListener: (() => void) | null;
+  /** This window's 10 s numbers. */
+  statsWindow: PublishStatsWindow;
+  statsTimer: number | null;
 }
 
 function stopStream(stream: MediaStream): void {
@@ -430,6 +450,8 @@ export function createPublisher(
     candidate.over = true;
     if (candidate.staleTimer !== null) dependencies.clearTimeout(candidate.staleTimer);
     candidate.staleTimer = null;
+    if (candidate.statsTimer !== null) dependencies.clearInterval(candidate.statsTimer);
+    candidate.statsTimer = null;
     candidate.pipeline?.close();
     candidate.encoder?.stop();
     candidate.removeTrackListener?.();
@@ -566,6 +588,51 @@ export function createPublisher(
     onEnded: (reason) => void teardown(candidate, reason, false),
   });
 
+  /** The 10 s window: what the capture, the encoders and the share did. */
+  const collectStats = (candidate: Session) => {
+    if (!running(candidate)) return;
+    addPublishStats(
+      candidate.statsWindow,
+      [],
+      candidate.pipeline?.stats() ?? { droppedPipeline: 0, droppedHost: 0 },
+    );
+    const settings = candidate.track.getSettings();
+    const delivered =
+      settings.width === undefined || settings.height === undefined
+        ? null
+        : { width: settings.width, height: settings.height };
+    const { stats, next } = publishStatsOf(
+      candidate.statsWindow,
+      dependencies.now(),
+      track,
+      candidate.plans,
+      delivered,
+    );
+    candidate.statsWindow = next;
+    update({ stats });
+    for (const entry of stats) {
+      void dependencies
+        .reportStats({
+          track,
+          encoding: entry.encoding,
+          captureFps: entry.captureFps,
+          encodeFps: entry.encodeFps,
+          encodeMs: entry.encodeMs,
+          bitrateBps: entry.bitrateBps,
+          keyframes: entry.keyframes,
+          droppedFrames:
+            entry.droppedEncoderQueue + entry.droppedPipeline + entry.droppedHost,
+          receivedFps: 0,
+          decodedFps: 0,
+          delayMs: 0,
+          frozenMs: 0,
+          frozenCount: 0,
+          path: null,
+        })
+        .catch(() => undefined);
+    }
+  };
+
   /** Picks a source and sets up the share for it. */
   const launch = async (
     request: StartRequest,
@@ -649,6 +716,8 @@ export function createPublisher(
       pipeline: null,
       staleTimer: null,
       removeTrackListener: null,
+      statsWindow: createPublishStatsWindow(dependencies.now()),
+      statsTimer: null,
     };
     session = candidate;
     listenForEnd(candidate, candidate.track);
@@ -680,7 +749,13 @@ export function createPublisher(
     try {
       const encoder = dependencies.createEncoder({
         onBatch: (batch) => {
-          if (running(candidate)) candidate.pipeline?.accept(batch);
+          if (!running(candidate)) return;
+          addPublishStats(
+            candidate.statsWindow,
+            batch.stats,
+            candidate.pipeline?.stats() ?? { droppedPipeline: 0, droppedHost: 0 },
+          );
+          candidate.pipeline?.accept(batch);
         },
         onError: () => {
           void reportMediaError({ source: "encoder", name: "EncoderError" }).catch(() => undefined);
@@ -718,6 +793,7 @@ export function createPublisher(
       facing: candidate.facing,
       bestFor: camera ? null : candidate.bestFor,
     });
+    candidate.statsTimer = dependencies.setInterval(() => collectStats(candidate), 10_000);
     return { ok: true };
   };
 
@@ -1052,6 +1128,10 @@ function browserDependencies(track: MediaTrack): ShareControllerDependencies {
     errorCode: commandErrorCode,
     setTimeout: (callback, ms) => window.setTimeout(callback, ms),
     clearTimeout: (timer) => window.clearTimeout(timer),
+    setInterval: (callback, ms) => window.setInterval(callback, ms),
+    clearInterval: (timer) => window.clearInterval(timer),
+    now: () => Date.now(),
+    reportStats: reportMediaStats,
     // The bridge's `StreamSettings` carries no `low` yet (join list); until it does, a camera
     // publishes its main encoding only.
     publishesCameraLow: false,

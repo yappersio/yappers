@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { ChevronDown, ChevronUp, MonitorUp, SlidersHorizontal, Square, Volume2 } from "lucide-react";
+import { BarChart3, ChevronDown, ChevronUp, MonitorUp, SlidersHorizontal, Square, Volume2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import {
@@ -19,6 +19,7 @@ import { ShareViewers } from "./ShareViewers";
 import type { PresetCapability } from "./capabilityProbe";
 import { offeredPresets } from "./goLiveModel";
 import { useLiveCardCollapsed } from "./liveCardPreference";
+import type { PublishStats } from "./publishStats";
 import { changeShareBestFor, changeShareQuality, changeShareSound, changeShareSource, stopShare } from "./shareActions";
 import type { BestFor, ShareControllerState } from "./shareController";
 import { useScreenShareCapabilities, useShareHealthCause, useShareState } from "./useScreenShare";
@@ -140,6 +141,85 @@ function QualityPopoverBody({
 }
 
 /**
+ * The live share's numbers (M5; design 4.13): the last 10 s window of each encoding, as the
+ * publisher measured it. Pure text, refreshed by the publisher's timer.
+ */
+function StatsPopover({ stats }: { stats: readonly PublishStats[] }) {
+  const { messages } = useI18n();
+  const text = messages.screenShare;
+  const size = (value: { width: number; height: number } | null) =>
+    value === null ? text.statsUnknown : `${value.width}×${value.height}`;
+  return (
+    <HubPopover
+      label={text.stats}
+      title={text.stats}
+      closeLabel={text.statsClose}
+      size="md"
+      trigger={{
+        render: (props) => (
+          <button
+            {...anatomyProps("button", {
+              ...(props),
+              "type": "button",
+              "className": "hub-icon-button",
+              "data-scope": "icon-button",
+              "data-part": "root",
+              "data-size": "sm",
+              "data-tone": "neutral",
+              "data-share-part": "stats",
+              "aria-label": text.stats,
+            })}
+          >
+            <span data-scope="icon-button" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-icon-button hub-has-part hub-part-icon">
+              <BarChart3 size={16} />
+            </span>
+          </button>
+        ),
+      }}
+      renderContent={() => (
+        <div data-scope="share-stats" data-part="body" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-body">
+          {stats.length === 0 ? (
+            <p data-scope="share-stats" data-part="empty" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-empty">
+              {text.statsEmpty}
+            </p>
+          ) : (
+            stats.map((entry) => (
+              <section key={entry.encoding} data-scope="share-stats" data-part="encoding"
+                className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-encoding"
+              >
+                <p data-scope="share-stats" data-part="title" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-title">
+                  {text.statsEncoding(entry.encoding)}
+                </p>
+                <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
+                  {text.statsCapture(Math.round(entry.captureFps), size(entry.delivered), size(entry.asked))}
+                </p>
+                <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
+                  {text.statsEncode(Math.round(entry.encodeFps), entry.encodeMs.toFixed(1))}
+                </p>
+                <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
+                  {text.statsBitrate((entry.bitrateBps / 1_000_000).toFixed(1), entry.bitsPerPixel.toFixed(3))}
+                </p>
+                <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
+                  {text.statsKeyframes(entry.keyframes)}
+                </p>
+                <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
+                  {text.statsDropped(
+                    entry.droppedEncoderQueue + entry.droppedPipeline + entry.droppedHost,
+                    entry.droppedEncoderQueue,
+                    entry.droppedPipeline,
+                    entry.droppedHost,
+                  )}
+                </p>
+              </section>
+            ))
+          )}
+        </div>
+      )}
+    />
+  );
+}
+
+/**
  * The live section of the panel while this device shares (T13, SS6; `docs/design/screen-share.md`,
  * "What the user gets"), on one grid at one control height: the local preview with the LIVE badge
  * on its corner and, beside it, the quality and how many watch (opening who); Change source with
@@ -205,7 +285,7 @@ export function ShareLiveView({
     | "preview"
     | "sound"
     | "soundAvailable"
-  > & { bestFor?: BestFor | null };
+  > & { bestFor?: BestFor | null; stats?: PublishStats[] };
   nameOf(accountId: string): string;
   /** What is wrong with the stream, for the badge's dot (`null`: nothing). */
   healthCause?: StreamHealthCause | null;
@@ -313,6 +393,7 @@ export function ShareLiveView({
               {text.changeSource}
             </HubButton>
             <div data-scope="share-live" data-part="actions-end" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-actions-end">
+              <StatsPopover stats={share.stats ?? []} />
               <QualityPopover
                 quality={share.quality}
                 bestFor={share.bestFor ?? "motion"}

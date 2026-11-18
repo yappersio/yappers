@@ -14,6 +14,7 @@ import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProb
 import { cameraCapture } from "./cameraCapture";
 import type { EncodedBatch, EncodeClient, EncodeFrameInput, EncodeHandlers } from "./encodeClient";
 import type { EncodeStart } from "./encodeRuntime";
+import type { EncodeEncodingStats } from "./encodeRuntime";
 import type { EncoderChoice } from "./screenSharePresets";
 import { MAX_REFUSED_FRAMES } from "./pushPipeline";
 import { encodeFrameBatch, encodeFrameMessage } from "../../bridge/screenShareFrame";
@@ -154,7 +155,12 @@ function fakeEncoder(workerTrackProcessor = false) {
   };
 }
 
-function frame(sequence: number, keyframe = false, encoding = 0): EncodedBatch {
+function frame(
+  sequence: number,
+  keyframe = false,
+  encoding = 0,
+  stats: EncodeEncodingStats[] = [],
+): EncodedBatch {
   const message = encodeFrameMessage(
     {
       keyframe,
@@ -172,7 +178,7 @@ function frame(sequence: number, keyframe = false, encoding = 0): EncodedBatch {
   return {
     batch: encodeFrameBatch(0, [{ subscription: 0, message }]),
     frames: [{ encoding, keyframe, sequence, bytes: sequence + 1 }],
-    stats: [],
+    stats,
   };
 }
 
@@ -210,6 +216,8 @@ function harness(options: {
   const order: string[] = [];
   const encoders: Array<ReturnType<typeof fakeEncoder>> = [];
   const timers = new Map<number, { at: number; callback: () => void }>();
+  const intervals = new Map<number, { every: number; next: number; callback: () => void }>();
+  const reportStats = vi.fn(async () => undefined);
   let nextTimer = 1;
   let now = 0;
   let handlers: SharerHandlers | null = null;
@@ -267,6 +275,14 @@ function harness(options: {
       return id;
     },
     clearTimeout: (id) => void timers.delete(id),
+    setInterval: (callback, ms) => {
+      const id = nextTimer++;
+      intervals.set(id, { every: ms, next: now + ms, callback });
+      return id;
+    },
+    clearInterval: (id) => void intervals.delete(id),
+    now: () => now,
+    reportStats,
     publishesCameraLow: options.publishesCameraLow === true,
     dualEncoders: async () => options.dual !== false,
   });
@@ -281,12 +297,20 @@ function harness(options: {
     encoder: () => encoders.at(-1) as ReturnType<typeof fakeEncoder>,
     handlers: () => handlers as SharerHandlers,
     timers,
+    intervals,
+    reportStats,
     advance(ms: number) {
       now += ms;
-      for (const [id, timer] of [...timers]) {
-        if (timer.at <= now) {
-          timers.delete(id);
-          timer.callback();
+      for (let guard = 0; guard < 100; guard += 1) {
+        const timeout = [...timers].find(([, timer]) => timer.at <= now);
+        const interval = [...intervals].find(([, timer]) => timer.next <= now);
+        if (timeout === undefined && interval === undefined) break;
+        if (timeout !== undefined && (interval === undefined || timeout[1].at <= interval[1].next)) {
+          timers.delete(timeout[0]);
+          timeout[1].callback();
+        } else if (interval !== undefined) {
+          interval[1].next += interval[1].every;
+          interval[1].callback();
         }
       }
     },
@@ -502,6 +526,10 @@ describe("a picker or a start that does not end in a share", () => {
       errorCode: (error: unknown) => (error as { code: string }).code,
       setTimeout: () => 0,
       clearTimeout: () => undefined,
+      setInterval: () => 0,
+      clearInterval: () => undefined,
+      now: () => 0,
+      reportStats: async () => undefined,
     });
     const result = await refused.start({
       surface: "monitor",
@@ -788,6 +816,54 @@ describe("pushing frames", () => {
   });
 });
 
+
+describe("the 10 s stats", () => {
+  it("reports each encoding's window and shows it in the state", async () => {
+    const h = harness();
+    await h.goLive();
+    h.encoder().emit(frame(1, true, 0, [{
+      encoding: 0,
+      captured: 30,
+      encoded: 30,
+      droppedQueue: 1,
+      encodeMsTotal: 60,
+      keyframes: 1,
+      bytes: 300_000,
+    }]));
+    await tick();
+    h.advance(10_000);
+    expect(h.reportStats).toHaveBeenCalledOnce();
+    expect(h.reportStats).toHaveBeenCalledWith(expect.objectContaining({
+      track: "screen",
+      encoding: 0,
+      captureFps: 3,
+      encodeFps: 3,
+      encodeMs: 2,
+      bitrateBps: 240_000,
+      keyframes: 1,
+      droppedFrames: 1,
+    }));
+    expect(h.controller.getState().stats?.[0]).toMatchObject({
+      encoding: 0,
+      captureFps: 3,
+      encodeFps: 3,
+      bitrateBps: 240_000,
+      droppedEncoderQueue: 1,
+      asked: { width: 1_920, height: 1_080 },
+    });
+    h.advance(10_000);
+    expect(h.reportStats).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops reporting when the share ends", async () => {
+    const h = harness();
+    await h.goLive();
+    await h.controller.stop();
+    h.advance(20_000);
+    expect(h.reportStats).not.toHaveBeenCalled();
+    expect(h.intervals.size).toBe(0);
+  });
+});
 
 describe("ending a share", () => {
   it("cleans up capture and the backend when worker startup throws synchronously", async () => {
