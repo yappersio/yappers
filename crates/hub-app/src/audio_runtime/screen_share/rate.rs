@@ -131,17 +131,6 @@ pub enum ShareResolution {
 }
 
 impl ShareResolution {
-    /// The target bitrate at 30 fps.
-    #[must_use]
-    pub const fn target_bps_at_30_fps(self) -> u32 {
-        match self {
-            Self::P360 => 600_000,
-            Self::P720 => 2_500_000,
-            Self::P1080 => 4_500_000,
-            Self::P1440 | Self::Source => 7_000_000,
-        }
-    }
-
     /// The largest size the preset encodes at, keeping the aspect and never
     /// upscaling.
     #[must_use]
