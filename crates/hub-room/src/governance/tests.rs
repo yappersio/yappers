@@ -9210,13 +9210,13 @@ fn the_scale_fixtures_keep_their_verdicts() {
         (
             "12 checkpoints",
             &chain,
-            "4392ff7b17fd7c0bcd3ee30d84fc4eae2a8a78d1847e026b23a78d5e7abc6149",
+            "b11f35024f1648d7ae679b059d6e67dc9691e320d8abbaa7fa7c385f72fa44e7",
             "fd7ec1c1442cd4b1f5f1e4d498e615f884cf3219402b779b28d1168bd0d142e4",
         ),
         (
             "80 concurrent checkpoints",
             &concurrent_inputs,
-            "2aa44ae862615a84e14c7b475a5ab172b95cd7e4477d87d6c5cd5b652be58f6e",
+            "6525c82172995fb13c42c891c7fc83bb8471b76761c45733e3843ce8b91c4d81",
             "791d7366a1a9b72c8312c9799fc3cb9005849b988fdf86d8095b4771668512ab",
         ),
     ] {

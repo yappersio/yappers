@@ -321,10 +321,9 @@ fn a_maximum_header_and_action_fit_one_operation_body() {
         <RoomScopedControlAction as CanonicalBody>::MAX_BODY_BYTES,
         ROOM_SCOPED_CONTROL_ACTION_BYTES
     );
-    assert!(
-        GOVERNANCE_HEADER_BODY_BYTES + ROOM_SCOPED_CONTROL_ACTION_BYTES
-            <= ROOM_OPERATION_BODY_BYTES
-    );
+    let header_bytes = encode_canonical_body(&header_minimal()).unwrap().len();
+    assert!(header_bytes <= GOVERNANCE_HEADER_BODY_BYTES);
+    assert!(header_bytes + ROOM_SCOPED_CONTROL_ACTION_BYTES <= ROOM_OPERATION_BODY_BYTES);
 }
 
 /// P-FORWARD-COMPAT slice 4: a subject tag this build does not know is

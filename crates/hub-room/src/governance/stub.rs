@@ -26,9 +26,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
+    governance_checkpoint::CheckpointStubCommitment,
     ids::{AccountId, ChainRef, DeviceId, RoomOperationId},
     room_scope::RoomScopeIdBody,
     room_scoped_governance::SubjectKey,
+};
+#[cfg(test)]
+use hub_core::{
+    room_scoped_governance::{RoomScopedChainRefIdBody, derive_room_scoped_chain_ref},
+    wire::WireVersion,
 };
 
 use super::{
@@ -36,6 +42,36 @@ use super::{
     graph::{Graph, NodeId},
     subject::{DerivedClock, SubjectId},
 };
+
+/// The domain of a stub's write-clock digest, which its checkpoint entry
+/// commits.
+const WRITE_CLOCKS_CONTEXT: &str = "iroh-hub governance checkpoint stub write clocks v1";
+
+/// The canonical digest of a stub's per-subject write clocks: subjects in
+/// their canonical encoding's byte order, each behind its length, then its
+/// entry count and entries (chain ref and sequence). A checkpoint commits
+/// this so a joiner refuses clock data its signed stub entry did not name.
+#[must_use]
+pub(crate) fn write_clocks_digest(writes: &[(SubjectKey, DerivedClock)]) -> [u8; 32] {
+    let mut subjects: Vec<(Vec<u8>, &DerivedClock)> = writes
+        .iter()
+        .map(|(subject, clock)| (encode_canonical_body(subject).unwrap_or_default(), clock))
+        .collect();
+    subjects.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    let mut hasher = blake3::Hasher::new_derive_key(WRITE_CLOCKS_CONTEXT);
+    hasher.update(&(subjects.len() as u32).to_be_bytes());
+    for (subject, clock) in subjects {
+        hasher.update(&(subject.len() as u32).to_be_bytes());
+        hasher.update(&subject);
+        let entries: Vec<(ChainRef, u64)> = clock.entries().collect();
+        hasher.update(&(entries.len() as u32).to_be_bytes());
+        for (chain, seq) in entries {
+            hasher.update(chain.as_bytes());
+            hasher.update(&seq.to_be_bytes());
+        }
+    }
+    *hasher.finalize().as_bytes()
+}
 
 /// A pruned record's stub as a device stores it: the record's device chain
 /// (scope, account, device, generation), its sequence there, its depth among
@@ -58,7 +94,63 @@ pub struct GovernanceStub {
     /// Each subject the pruned record wrote, with the clock it derived there:
     /// a later head naming the stub joins these instead of walking the causal
     /// past for every dot the stub covered.
-    pub(super) writes: Vec<(SubjectKey, DerivedClock)>,
+    pub(crate) writes: Vec<(SubjectKey, DerivedClock)>,
+}
+
+/// Keeps each subject's write clock only on the stub that is still its head
+/// among `stubs`: the smaller of the two growth options (a content-hash copy
+/// per stub keeps one clock for every prefix of a chain). A later join names
+/// a head; a non-head stub costs only its fixed fields.
+#[cfg(test)]
+pub(crate) fn retain_head_clocks(stubs: &mut BTreeMap<RoomOperationId, GovernanceStub>) {
+    let chains: BTreeMap<RoomOperationId, ChainRef> = stubs
+        .iter()
+        .filter_map(|(id, stub)| {
+            let chain = derive_room_scoped_chain_ref(&RoomScopedChainRefIdBody {
+                version: WireVersion::new(),
+                scope: stub.scope,
+                account_id: stub.account,
+                device_id: stub.device,
+                device_generation: stub.generation,
+            })
+            .ok()?;
+            Some((*id, chain))
+        })
+        .collect();
+    let mut dominated: BTreeMap<(SubjectId, RoomOperationId), bool> = BTreeMap::new();
+    for (id, stub) in stubs.iter() {
+        let Some(own) = chains.get(id) else {
+            continue;
+        };
+        for (subject, clock) in &stub.writes {
+            let subject = SubjectId::of(subject);
+            for (other_id, other) in stubs.iter() {
+                if other_id == id {
+                    continue;
+                }
+                let Some(other_chain) = chains.get(other_id) else {
+                    continue;
+                };
+                let Some((_, other_clock)) = other
+                    .writes
+                    .iter()
+                    .find(|(key, _)| SubjectId::of(key) == subject)
+                else {
+                    continue;
+                };
+                let other_holds = other_clock.get(own).is_some_and(|at| at >= stub.seq);
+                let own_holds = clock.get(other_chain).is_some_and(|at| at >= other.seq);
+                if other_holds && !own_holds {
+                    dominated.insert((subject, *id), true);
+                    break;
+                }
+            }
+        }
+    }
+    for (id, stub) in stubs.iter_mut() {
+        stub.writes
+            .retain(|(subject, _)| !dominated.contains_key(&(SubjectId::of(subject), *id)));
+    }
 }
 
 impl GovernanceStub {
@@ -72,14 +164,63 @@ impl GovernanceStub {
             .unwrap_or(0)
     }
 
+    /// The canonical digest of this stub's per-subject write clocks.
+    #[must_use]
+    pub fn write_clocks_digest(&self) -> [u8; 32] {
+        write_clocks_digest(&self.writes)
+    }
+
+    /// Whether this stub's write clocks are the ones `commitment` signed.
+    #[must_use]
+    pub fn clocks_match(&self, commitment: &CheckpointStubCommitment) -> bool {
+        self.write_clocks_digest() == commitment.write_clocks
+    }
+
+    /// A stub built from a checkpoint's signed commitment and the record's
+    /// clock data: every identity field must agree with the commitment and
+    /// the write clocks must hash to its digest, else `None`.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn from_commitment(
+        scope: RoomScopeIdBody,
+        account: AccountId,
+        device: DeviceId,
+        generation: u32,
+        created_at_ms: u64,
+        commitment: &CheckpointStubCommitment,
+        writes: Vec<(SubjectKey, DerivedClock)>,
+    ) -> Option<Self> {
+        let chain = derive_room_scoped_chain_ref(&RoomScopedChainRefIdBody {
+            version: WireVersion::new(),
+            scope,
+            account_id: account,
+            device_id: device,
+            device_generation: generation,
+        })
+        .ok()?;
+        let stub = Self {
+            scope,
+            account,
+            device,
+            generation,
+            seq: commitment.seq,
+            depth: commitment.depth,
+            body_bytes: commitment.body_bytes,
+            created_at_ms,
+            newest_losses: commitment.newest_losses.clone(),
+            writes,
+        };
+        (*chain.as_bytes() == commitment.chain && stub.clocks_match(commitment)).then_some(stub)
+    }
+
     /// The stub's stored form: the scope's canonical encoding behind its
     /// length (2 bytes, big-endian), the account and device (32 each), the
     /// generation (4), the sequence (8), the depth (4), the original body
     /// length (4), the signed time (8), then the newest losses (32 each), then
-    /// each written subject's clock. Every count and subject length is a
-    /// four-byte big-endian number; a clock follows its subject's canonical
-    /// encoding, its `through_stub` byte, its entry count and its entries
-    /// (`ChainRef` 32 then sequence 8).
+    /// each written subject's clock, then the digest of those clocks. Every
+    /// count and subject length is a four-byte big-endian number; a clock
+    /// follows its subject's canonical encoding, its entry count and its
+    /// entries (`ChainRef` 32 then sequence 8).
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let scope = encode_canonical_body(&self.scope).unwrap_or_default();
@@ -103,7 +244,6 @@ impl GovernanceStub {
             let subject = encode_canonical_body(subject).unwrap_or_default();
             bytes.extend_from_slice(&(subject.len() as u32).to_be_bytes());
             bytes.extend_from_slice(&subject);
-            bytes.push(u8::from(clock.through_stub()));
             let entries: Vec<(ChainRef, u64)> = clock.entries().collect();
             bytes.extend_from_slice(&(entries.len() as u32).to_be_bytes());
             for (chain, seq) in entries {
@@ -111,6 +251,7 @@ impl GovernanceStub {
                 bytes.extend_from_slice(&seq.to_be_bytes());
             }
         }
+        bytes.extend_from_slice(&self.write_clocks_digest());
         bytes
     }
 
@@ -152,12 +293,6 @@ impl GovernanceStub {
             let subject_end = at.checked_add(subject_length)?;
             let subject = decode_canonical_body::<SubjectKey>(rest.get(at..subject_end)?).ok()?;
             at = subject_end;
-            let through_stub = match *rest.get(at)? {
-                0 => false,
-                1 => true,
-                _ => return None,
-            };
-            at += 1;
             let entry_count = read_count(&mut at)?;
             let entries_left = rest.len().saturating_sub(at) / (32 + 8);
             if entry_count > entries_left {
@@ -173,12 +308,14 @@ impl GovernanceStub {
                     return None;
                 }
             }
-            writes.push((subject, DerivedClock::from_entries(entries, through_stub)));
+            writes.push((subject, DerivedClock::from_entries(entries)));
         }
+        let digest: [u8; 32] = rest.get(at..at + 32)?.try_into().ok()?;
+        at += 32;
         if at != rest.len() {
             return None;
         }
-        Some(Self {
+        let stub = Self {
             scope,
             account: AccountId::from_bytes(id_at(0)?),
             device: DeviceId::from_bytes(id_at(32)?),
@@ -189,7 +326,8 @@ impl GovernanceStub {
             created_at_ms,
             newest_losses: loss_ids,
             writes,
-        })
+        };
+        (stub.write_clocks_digest() == digest).then_some(stub)
     }
 }
 

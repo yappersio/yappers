@@ -48,7 +48,7 @@ impl EntropySource for SequenceEntropy {
     }
 }
 
-fn owner_device(seed: u64) -> super::Author {
+pub(super) fn owner_device(seed: u64) -> super::Author {
     super::Author {
         key: DeviceKeyBundle::generate(1, &mut SequenceEntropy(seed)).unwrap(),
         account: OWNER,
@@ -56,7 +56,7 @@ fn owner_device(seed: u64) -> super::Author {
     }
 }
 
-fn space_name(text: &str) -> RoomScopedControlAction {
+pub(super) fn space_name(text: &str) -> RoomScopedControlAction {
     RoomScopedControlAction::space_updated(&RoomSpaceUpdatedAction {
         version: WireVersion::new(),
         name: Some(RoomName::new(text.to_string()).unwrap()),
@@ -66,7 +66,7 @@ fn space_name(text: &str) -> RoomScopedControlAction {
     .unwrap()
 }
 
-fn header(genesis: RoomOperationId) -> GovernanceHeader {
+pub(super) fn header(genesis: RoomOperationId) -> GovernanceHeader {
     GovernanceHeader {
         writes: BoundedVec::new(vec![]).unwrap(),
         reads: BoundedVec::new(vec![]).unwrap(),
@@ -75,7 +75,7 @@ fn header(genesis: RoomOperationId) -> GovernanceHeader {
     }
 }
 
-fn write(subject: SubjectKey, supersedes: Vec<RoomOperationId>) -> SubjectWrite {
+pub(super) fn write(subject: SubjectKey, supersedes: Vec<RoomOperationId>) -> SubjectWrite {
     SubjectWrite {
         subject,
         supersedes: BoundedVec::new(supersedes).unwrap(),
@@ -155,9 +155,9 @@ fn one_head_write_copies_at_most_one_shard() {
             (ChainRef::from_bytes(chain), u64::from(index))
         })
         .collect();
-    let base = DerivedClock::from_entries(entries, false);
+    let base = DerivedClock::from_entries(entries);
     let own = ChainRef::from_bytes([0xff; 32]);
-    let written = DerivedClock::join(&[&base], Some((own, 99)), false);
+    let written = DerivedClock::join(&[&base], Some((own, 99)));
     assert_eq!(written.get(&own), Some(99));
     assert!(
         base.differing_shards(&written) <= 1,
@@ -600,12 +600,9 @@ fn set_name_supersedes(input: &mut GovernanceInput, heads: Vec<RoomOperationId>)
 }
 
 /// W2b item 2: a stub that held `E:6` and a live head listing `E:2` answer
-/// `(E, 4)` as the unpruned peer does. A clock through a stub that lists a
-/// lower sequence falls back to the causal past instead of answering false.
+/// `(E, 4)` as the unpruned peer does.
 #[test]
 fn a_stub_and_a_live_head_answer_a_dot_as_the_unpruned_peer_does() {
-    use crate::governance::DerivedClock;
-
     let cast = super::cast();
     let mut story = Story::new(&cast, 109, member_bits());
     let genesis = story.genesis;
@@ -645,13 +642,6 @@ fn a_stub_and_a_live_head_answer_a_dot_as_the_unpruned_peer_does() {
             .expect("the story record");
         set_name_supersedes(input, heads);
     }
-    let e_chain = super::chain_ref_of(
-        &inputs
-            .iter()
-            .find(|input| input.operation.unsigned.operation_id == e[3])
-            .expect("E4")
-            .operation,
-    );
     let name = SubjectKey::SpaceField(SpaceField::Name);
 
     let full = super::evaluate(&inputs);
@@ -675,15 +665,6 @@ fn a_stub_and_a_live_head_answer_a_dot_as_the_unpruned_peer_does() {
             .subject_dominates(y, &name, e[3])
             .expect("both present"),
         "the pruned peer must answer the unpruned peer's true"
-    );
-
-    let through_stub =
-        DerivedClock::from_entries(std::collections::BTreeMap::from([(e_chain, 2)]), true);
-    assert_eq!(through_stub.holds(e_chain, 2), Some(true));
-    assert_eq!(
-        through_stub.holds(e_chain, 4),
-        None,
-        "a lower listed sequence must fall back through the stub, not answer false"
     );
 }
 
@@ -819,6 +800,143 @@ fn a_pruned_head_costs_later_writes_no_more_than_a_live_one() {
     assert_eq!(verdict(&full, last), verdict(&pruned, last));
 }
 
+/// W2 item 2: a joiner given a checkpoint's stub commitment and the stub's
+/// clock data rebuilds the pruning peer's stub, derives the same verdicts,
+/// and refuses clock data the committed digest does not name.
+#[test]
+fn a_joiner_rebuilds_a_stub_from_its_committed_clock_digest() {
+    const WRITERS: usize = 20;
+    let mut cast = vec![owner_device(1)];
+    for index in 0..WRITERS {
+        cast.push(owner_device(5_000 + index as u64));
+    }
+    let mut story = Story::new(&cast, 211, member_bits());
+    let genesis = story.genesis;
+    let genesis_header = {
+        let mut header = header(genesis);
+        header.writes = BoundedVec::new(vec![write(SubjectKey::Space, Vec::new())]).unwrap();
+        header
+    };
+    let mut inputs = vec![GovernanceInput {
+        operation: Arc::new(story.history().first().expect("genesis").clone()),
+        header: genesis_header,
+    }];
+    let mut previous = genesis;
+    for index in 0..WRITERS {
+        let id = story.space_record(
+            index + 1,
+            &space_name(&format!("Committed {index}")),
+            vec![previous],
+        );
+        let operation = story
+            .history()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == id)
+            .expect("the writer")
+            .clone();
+        let mut record = header(genesis);
+        record.writes = BoundedVec::new(vec![write(
+            SubjectKey::SpaceField(SpaceField::Name),
+            if index == 0 {
+                Vec::new()
+            } else {
+                vec![previous]
+            },
+        )])
+        .unwrap();
+        inputs.push(GovernanceInput {
+            operation: Arc::new(operation),
+            header: record,
+        });
+        previous = id;
+    }
+    let pruned_id = previous;
+    let later_id = story.space_record(0, &space_name("Committed later"), vec![previous]);
+    let later_operation = story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == later_id)
+        .expect("the later write")
+        .clone();
+    let mut later_header = header(genesis);
+    later_header.writes = BoundedVec::new(vec![write(
+        SubjectKey::SpaceField(SpaceField::Name),
+        vec![previous],
+    )])
+    .unwrap();
+    let later = GovernanceInput {
+        operation: Arc::new(later_operation),
+        header: later_header,
+    };
+
+    let mut full = super::evaluate(&inputs);
+    let stub = full.stub(pruned_id).expect("the last writer is present");
+    let chain = hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
+        &hub_core::room_scoped_governance::RoomScopedChainRefIdBody {
+            version: WireVersion::new(),
+            scope: stub.scope,
+            account_id: stub.account,
+            device_id: stub.device,
+            device_generation: stub.generation,
+        },
+    )
+    .unwrap();
+    let commitment = hub_core::governance_checkpoint::CheckpointStubCommitment {
+        operation: pruned_id,
+        chain: *chain.as_bytes(),
+        seq: stub.seq,
+        newest_losses: stub.newest_losses.clone(),
+        depth: stub.depth,
+        body_bytes: stub.body_bytes,
+        write_clocks: stub.write_clocks_digest(),
+    };
+    let joined = crate::GovernanceStub::from_commitment(
+        stub.scope,
+        stub.account,
+        stub.device,
+        stub.generation,
+        stub.created_at_ms,
+        &commitment,
+        stub.writes.clone(),
+    )
+    .expect("the committed clock data builds the stub");
+    assert_eq!(joined, stub);
+
+    full.insert(vec![later.clone()]);
+    let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+    pruned.seed_stubs(std::collections::BTreeMap::from([(pruned_id, joined)]));
+    pruned.insert(
+        inputs
+            .iter()
+            .filter(|input| input.operation.unsigned.operation_id != pruned_id)
+            .cloned()
+            .chain(std::iter::once(later))
+            .collect(),
+    );
+    assert_eq!(verdict(&full, later_id), verdict(&pruned, later_id));
+
+    let mut wrong = stub.writes.clone();
+    let fake = ChainRef::from_bytes([0xEE; 32]);
+    let subject = wrong[0].0;
+    wrong[0].1 = {
+        use crate::governance::DerivedClock;
+        DerivedClock::join(&[&wrong[0].1], Some((fake, 1)))
+    };
+    assert!(
+        crate::GovernanceStub::from_commitment(
+            stub.scope,
+            stub.account,
+            stub.device,
+            stub.generation,
+            stub.created_at_ms,
+            &commitment,
+            wrong,
+        )
+        .is_none(),
+        "{subject:?}'s altered clocks must not match the committed digest"
+    );
+}
+
 /// W2b item 6: joining two wide heads starts from the largest and copies only
 /// the shards whose entries differ.
 #[test]
@@ -846,10 +964,10 @@ fn joining_two_wide_heads_copies_only_the_differing_shards() {
     right_entries.insert(extra, 7);
     right_entries.insert(chain(201, 0), 8);
     right_entries.insert(chain(202, 0), 9);
-    let left = DerivedClock::from_entries(left_entries, false);
-    let right = DerivedClock::from_entries(right_entries, false);
+    let left = DerivedClock::from_entries(left_entries);
+    let right = DerivedClock::from_entries(right_entries);
 
-    let joined = DerivedClock::join(&[&left, &right], None, false);
+    let joined = DerivedClock::join(&[&left, &right], None);
     assert_eq!(joined.len(), 68);
     assert_eq!(joined.get(&changed), Some(1));
     assert_eq!(joined.get(&extra), Some(7));

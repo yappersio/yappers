@@ -628,6 +628,87 @@ fn the_trim_index_is_the_derived_set() {
     );
 }
 
+// W2 item 3: a stubbed chain of many writers must not store a wide clock on
+// every pruned record. Only the stubs that are still subject heads keep one.
+#[test]
+#[ignore = "opt-in W2 measurement: 500 pruned records over 2,000 writer chains"]
+fn measure_pruned_stub_clock_growth() {
+    const WRITERS: usize = 2_000;
+    const PRUNED: usize = 500;
+    let mut cast = vec![super::wire_tests::owner_device(1)];
+    for index in 0..WRITERS {
+        cast.push(super::wire_tests::owner_device(20_000 + index as u64));
+    }
+    let mut story = Story::new(&cast, 311, member_bits());
+    let genesis = story.genesis;
+    let genesis_header = {
+        let mut header = super::wire_tests::header(genesis);
+        header.writes = BoundedVec::new(vec![super::wire_tests::write(
+            SubjectKey::Space,
+            Vec::new(),
+        )])
+        .unwrap();
+        header
+    };
+    let mut inputs = vec![GovernanceInput {
+        operation: Arc::new(story.history().first().expect("genesis").clone()),
+        header: genesis_header,
+    }];
+    let mut previous = genesis;
+    let mut ids = Vec::with_capacity(WRITERS);
+    for index in 0..WRITERS {
+        let id = story.space_record(
+            index + 1,
+            &super::wire_tests::space_name(&format!("Filled {index}")),
+            vec![previous],
+        );
+        let operation = story
+            .history()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == id)
+            .expect("the writer")
+            .clone();
+        let mut record = super::wire_tests::header(genesis);
+        record.writes = BoundedVec::new(vec![super::wire_tests::write(
+            SubjectKey::SpaceField(SpaceField::Name),
+            if index == 0 {
+                Vec::new()
+            } else {
+                vec![previous]
+            },
+        )])
+        .unwrap();
+        inputs.push(GovernanceInput {
+            operation: Arc::new(operation),
+            header: record,
+        });
+        ids.push(id);
+        previous = id;
+    }
+    let full = super::evaluate(&inputs);
+    let mut stubs: BTreeMap<RoomOperationId, crate::GovernanceStub> = ids[..PRUNED]
+        .iter()
+        .filter_map(|id| Some((*id, full.stub(*id)?)))
+        .collect();
+    let before: usize = stubs.values().map(|stub| stub.to_bytes().len()).sum();
+    let clocks_before: usize = stubs.values().map(|stub| stub.writes.len()).sum();
+    crate::governance::retain_head_clocks(&mut stubs);
+    let after: usize = stubs.values().map(|stub| stub.to_bytes().len()).sum();
+    let clocks_after: usize = stubs.values().map(|stub| stub.writes.len()).sum();
+    assert_eq!(stubs.len(), PRUNED);
+    assert_eq!(clocks_after, 1, "only the top stub of the chain is a head");
+    assert!(
+        clocks_before > clocks_after * 100,
+        "the fixture must hold a wide clock on most pruned records"
+    );
+    eprintln!(
+        "W2 stub clocks: {PRUNED} pruned records over {WRITERS} writers: \
+         {clocks_before} clocks / {before} bytes before, \
+         {clocks_after} clocks / {after} bytes after ({:.2}%)",
+        after as f64 * 100.0 / before as f64
+    );
+}
+
 // W1b: the stub delta's growth on the readiness replaceable-history fixture.
 #[test]
 #[ignore = "opt-in W1b measurement: signs H/2H/4H replaceable histories and sums the stub delta"]

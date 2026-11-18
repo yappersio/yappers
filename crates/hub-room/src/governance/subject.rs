@@ -622,16 +622,13 @@ pub(crate) const DERIVED_CLOCK_INLINE: usize = 16;
 #[derive(Clone, Debug)]
 pub(crate) struct DerivedClock {
     entries: ClockEntries,
-    /// A named head was pruned to a stub: a dot the clock does not list is
-    /// answered by the causal past.
-    through_stub: bool,
 }
 
 /// Clocks compare by their contents, whichever of the two storage forms holds
 /// them: an inline and a wide clock with the same entries are one clock.
 impl PartialEq for DerivedClock {
     fn eq(&self, other: &Self) -> bool {
-        self.through_stub == other.through_stub && self.entries().eq(other.entries())
+        self.entries().eq(other.entries())
     }
 }
 
@@ -653,11 +650,10 @@ impl Default for ClockEntries {
 
 impl DerivedClock {
     /// A clock holding `entries`, ascending, inline when few enough.
-    pub(crate) fn from_entries(entries: BTreeMap<ChainRef, u64>, through_stub: bool) -> Self {
+    pub(crate) fn from_entries(entries: BTreeMap<ChainRef, u64>) -> Self {
         if entries.len() <= DERIVED_CLOCK_INLINE {
             Self {
                 entries: ClockEntries::Inline(Arc::from(entries.into_iter().collect::<Vec<_>>())),
-                through_stub,
             }
         } else {
             let mut wide = Sharded::default();
@@ -666,7 +662,6 @@ impl DerivedClock {
             }
             Self {
                 entries: ClockEntries::Wide(wide),
-                through_stub,
             }
         }
     }
@@ -676,20 +671,13 @@ impl DerivedClock {
     /// a write copies only the part its own dot falls in. Two or more heads
     /// start from the largest head's sharded parts and copy only the parts
     /// whose entries differ.
-    pub(crate) fn join(
-        heads: &[&DerivedClock],
-        own: Option<(ChainRef, u64)>,
-        through_stub: bool,
-    ) -> Self {
-        let through_stub = through_stub || heads.iter().any(|head| head.through_stub);
+    pub(crate) fn join(heads: &[&DerivedClock], own: Option<(ChainRef, u64)>) -> Self {
         match (heads, own) {
             ([], None) => Self {
                 entries: ClockEntries::default(),
-                through_stub,
             },
             ([head], None) => Self {
                 entries: head.entries.clone(),
-                through_stub,
             },
             ([head], Some((chain, seq))) => match &head.entries {
                 ClockEntries::Wide(entries) => {
@@ -697,13 +685,12 @@ impl DerivedClock {
                     entries.insert(chain, seq);
                     Self {
                         entries: ClockEntries::Wide(entries),
-                        through_stub,
                     }
                 }
                 ClockEntries::Inline(entries) => {
                     let mut merged: BTreeMap<ChainRef, u64> = entries.iter().copied().collect();
                     merged.insert(chain, seq);
-                    Self::from_entries(merged, through_stub)
+                    Self::from_entries(merged)
                 }
             },
             (heads, own) => {
@@ -733,7 +720,6 @@ impl DerivedClock {
                     }
                     return Self {
                         entries: ClockEntries::Wide(merged),
-                        through_stub,
                     };
                 }
                 let mut merged = BTreeMap::new();
@@ -746,7 +732,7 @@ impl DerivedClock {
                 if let Some((chain, seq)) = own {
                     merged.insert(chain, seq);
                 }
-                Self::from_entries(merged, through_stub)
+                Self::from_entries(merged)
             }
         }
     }
@@ -778,17 +764,6 @@ impl DerivedClock {
             ClockEntries::Inline(entries) => entries.len(),
             ClockEntries::Wide(entries) => entries.len(),
         }
-    }
-
-    /// Whether a head this clock joins was itself pruned to a stub.
-    pub(super) fn through_stub(&self) -> bool {
-        self.through_stub
-    }
-
-    /// Test-only: [`holds`] against this clock.
-    #[cfg(test)]
-    pub(crate) fn holds(&self, chain: ChainRef, seq: u64) -> Option<bool> {
-        holds(self, chain, seq)
     }
 
     /// Test-only: how many bytes this clock's own allocations hold, counting
@@ -842,8 +817,8 @@ impl Iterator for ClockEntriesIter<'_> {
 /// `supersedes` and `seen` must be held and must write the subject, else the
 /// record is `InvalidSupersedes`; a write whose join already holds its own
 /// chain at or past its sequence is `InvalidClock`. The checkpoint subject's
-/// clock is its own dot alone. A head pruned to a stub contributes nothing
-/// and marks the clock `through_stub` (P-SPACE-CHECKPOINTS SC4b).
+/// clock is its own dot alone. A head pruned to a stub contributes the write
+/// clock its committed stub entry binds (P-SPACE-CHECKPOINTS SC4b).
 pub(super) fn derive_clocks(
     graph: &Graph,
     node: NodeId,
@@ -883,7 +858,7 @@ fn derive_checkpoint(
     if joined.get(&own).is_some_and(|at| at >= seq) {
         return Err(GovernanceRejectReason::InvalidClock);
     }
-    Ok(DerivedClock::join(&[], Some((own, seq)), false))
+    Ok(DerivedClock::join(&[], Some((own, seq))))
 }
 
 /// A write's derived clock: the join of its superseded heads plus its own
@@ -899,7 +874,7 @@ fn derive_write(
     if joined.get(&own).is_some_and(|at| at >= seq) {
         return Err(GovernanceRejectReason::InvalidClock);
     }
-    Ok(DerivedClock::join(&[&joined], Some((own, seq)), false))
+    Ok(DerivedClock::join(&[&joined], Some((own, seq))))
 }
 
 /// A read's derived clock: the join of its seen heads.
@@ -945,7 +920,7 @@ fn derive_join(
             derived_clock(graph, node, subject).ok_or(GovernanceRejectReason::InvalidSupersedes)?;
         clocks.push(clock);
     }
-    Ok(DerivedClock::join(&clocks, None, false))
+    Ok(DerivedClock::join(&clocks, None))
 }
 
 /// A record's derived clock for a subject it writes or reads.
@@ -998,29 +973,7 @@ fn holds_dot(graph: &Graph, node: NodeId, subject: SubjectId, other: NodeId) -> 
     };
     let other_record = &graph.nodes[other];
     let chain = graph.chains[other_record.chain].chain_ref;
-    match holds(clock, chain, other_record.seq()) {
-        Some(held) => held,
-        None => {
-            #[cfg(test)]
-            graph
-                .causal_fallbacks
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            graph.in_past(node, other)
-        }
-    }
-}
-
-/// Whether `clock` holds the dot `(chain, seq)`: `Some(true)` at or above it.
-/// A lower listed sequence does not prove it absent when the clock is
-/// `through_stub`, since the stub may hold a later dot the clock does not
-/// list; and one the clock omits is likewise unknown. Both fall back to the
-/// causal past, never to `Some(false)`.
-pub(super) fn holds(clock: &DerivedClock, chain: ChainRef, seq: u64) -> Option<bool> {
-    match clock.get(&chain) {
-        Some(at) if at >= seq => Some(true),
-        _ if clock.through_stub => None,
-        _ => Some(false),
-    }
+    clock.get(&chain).is_some_and(|at| at >= other_record.seq())
 }
 
 /// A record's class in the conflict order (ADR 0055 design section 3.1.4): a
@@ -1095,24 +1048,18 @@ mod tests {
     #[test]
     fn inline_and_wide_clocks_with_the_same_entries_are_equal() {
         let entries = chains(32);
-        let wide = DerivedClock::from_entries(entries.clone(), false);
+        let wide = DerivedClock::from_entries(entries.clone());
         let inline = DerivedClock {
             entries: ClockEntries::Inline(Arc::from(entries.into_iter().collect::<Vec<_>>())),
-            through_stub: false,
         };
         assert_eq!(wide, inline);
         assert_eq!(inline, wide);
-        let flagged = DerivedClock {
-            entries: wide.entries.clone(),
-            through_stub: true,
-        };
-        assert_ne!(wide, flagged);
     }
 
     /// A wide clock's parts are counted once however many records share it.
     #[test]
     fn estimated_bytes_counts_a_shared_wide_clock_once() {
-        let clock = DerivedClock::from_entries(chains(64), false);
+        let clock = DerivedClock::from_entries(chains(64));
         let mut seen = std::collections::BTreeSet::new();
         let first = clock.estimated_bytes(&mut seen);
         let second = clock.estimated_bytes(&mut seen);
