@@ -56,7 +56,7 @@ export const MESSAGES_SCENARIOS = [
     id: "join-history-card-window",
     world: "message-body",
     steps: [
-      { kind: "scroll-target", selector: '[data-scope="message-group"]:has-text("Our other crew:")' },
+      { kind: "scroll-target", selector: '[data-scope="message-group"]:has-text("With a window:")' },
       { kind: "wait-for", selector: '[data-scope="messages-invite"][data-tone="open"]' },
       { kind: "wait", ms: 400 },
     ],
