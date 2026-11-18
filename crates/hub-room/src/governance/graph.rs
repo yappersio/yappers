@@ -2165,14 +2165,12 @@ impl Graph {
             return shared;
         }
         let mut merged: Vec<NodeId> = Vec::new();
-        let mut present: BTreeSet<NodeId> = BTreeSet::new();
         if let Some((_, first)) = sources.first() {
             merged.extend(self.nodes[*first].newest_losses.iter().copied());
-            present.extend(merged.iter().copied());
         }
         for (_, parent) in sources.iter().skip(1) {
             for candidate in self.nodes[*parent].newest_losses.iter() {
-                self.merge_newest_loss(&mut merged, &mut present, *candidate);
+                self.merge_newest_loss(&mut merged, *candidate);
             }
         }
         let stub_losses: Vec<NodeId> = self
@@ -2180,7 +2178,7 @@ impl Graph {
             .flat_map(|stub| stub.newest_losses.iter().filter_map(|loss| self.get(*loss)))
             .collect();
         for candidate in stub_losses {
-            self.merge_newest_loss(&mut merged, &mut present, candidate);
+            self.merge_newest_loss(&mut merged, candidate);
         }
         if self.is_frontier_loss(node) {
             merged.retain(|loss| !self.frontier_holds_loss(node, *loss));
@@ -2201,16 +2199,11 @@ impl Graph {
         Arc::new(merged)
     }
 
-    /// Adds one loss to the newest-loss merge: skipped when the merge already
-    /// holds it or a kept loss's frontier holds it, and dropping every kept
-    /// loss its own frontier holds.
-    fn merge_newest_loss(
-        &self,
-        merged: &mut Vec<NodeId>,
-        present: &mut BTreeSet<NodeId>,
-        candidate: NodeId,
-    ) {
-        if present.contains(&candidate)
+    /// Adds one loss to the newest-loss merge, kept sorted: skipped when the
+    /// merge already holds it or a kept loss's frontier holds it, and
+    /// dropping every kept loss its own frontier holds.
+    fn merge_newest_loss(&self, merged: &mut Vec<NodeId>, candidate: NodeId) {
+        if merged.binary_search(&candidate).is_ok()
             || merged
                 .iter()
                 .any(|other| self.frontier_holds_loss(*other, candidate))
@@ -2218,10 +2211,8 @@ impl Graph {
             return;
         }
         merged.retain(|other| !self.frontier_holds_loss(candidate, *other));
-        present.clear();
-        present.extend(merged.iter().copied());
-        present.insert(candidate);
-        merged.push(candidate);
+        let at = merged.partition_point(|other| *other < candidate);
+        merged.insert(at, candidate);
     }
 
     /// Whether `loss`'s frontier holds `other`.
