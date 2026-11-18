@@ -29,4 +29,49 @@ export const ACCOUNTS_SCENARIOS = [
     steps: [{ kind: "click", role: "button", nameKey: "accounts.remove.ok" }],
   },
   { id: "accounts-switching", world: "accounts-switching", route: "/home" },
+  {
+    id: "accounts-lock-two",
+    world: "accounts-two",
+    route: "/home",
+    params: { lock: "locked" },
+    steps: [
+      { kind: "wait-for", selector: "[data-account-switch]" },
+      { kind: "click-target", selector: "[data-account-switch]" },
+    ],
+  },
+  {
+    id: "accounts-startup-duplicate",
+    world: "accounts-duplicate",
+    params: { startupError: "account_duplicate_on_device" },
+  },
+  {
+    id: "accounts-startup-other",
+    world: "accounts-two",
+    params: { startupError: "store_corrupt" },
+  },
+  {
+    id: "accounts-startup-drain",
+    world: "accounts-drain-timeout",
+    params: { startupError: "account_switch_drain_timeout" },
+  },
+  { id: "accounts-onboarding-back", world: "accounts-onboarding-added" },
+  {
+    id: "accounts-mobile-sheet",
+    world: "accounts-two",
+    route: "/home",
+    steps: [
+      { kind: "navigate", route: "/home" },
+      { kind: "wait-for", selector: "[data-mobile-account-trigger]" },
+      { kind: "click-target", selector: "[data-mobile-account-trigger]" },
+    ],
+  },
+  {
+    id: "accounts-mobile-banner",
+    world: "accounts-mobile-banner",
+    route: "/home",
+    steps: [
+      { kind: "navigate", route: "/home" },
+      { kind: "wait-for", selector: "[data-routed-push-banner]" },
+    ],
+  },
 ];

@@ -83,6 +83,10 @@ export const PREVIEW_SCENARIOS = {
   "accounts-two": "Two accounts: the open one and Work",
   "accounts-five": "Five accounts: a push-waiting row, an attention row and a setup row",
   "accounts-switching": "Two accounts with the switch status to Work showing",
+  "accounts-duplicate": "Two accounts, the open one failed with account_duplicate_on_device",
+  "accounts-drain-timeout": "Two accounts, the open one failed with account_switch_drain_timeout",
+  "accounts-onboarding-added": "An empty account added from Deniz: Back to Deniz on the first step",
+  "accounts-mobile-banner": "Five accounts, with Mert's routed wake waiting: the phone banner",
   loading: "Like default, but every read answers after a long delay",
   error: "Like default, but scoped reads fail with typed error codes",
   onboarding: "No account yet: the onboarding flow",
@@ -340,7 +344,7 @@ export function buildPreviewWorld(scenario, options = {}) {
   const offline = scenario === "offline";
   const networkColdStart = scenario === "network-cold-start";
   const networkStarting = scenario === "network-starting" || networkColdStart;
-  const onboarding = scenario === "onboarding";
+  const onboarding = scenario === "onboarding" || scenario === "accounts-onboarding-added";
   const mockup = mockupExperienceFor(scenario);
   const baseSpecs =
     mockup !== null ? mockup.spaces : empty ? [] : scenario === "new-space" ? [SUNDAY_HIKES] : DEFAULT_SPACES;
