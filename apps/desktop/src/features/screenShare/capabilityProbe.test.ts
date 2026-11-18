@@ -9,6 +9,7 @@ import type {
 import {
   browserProbeEnvironment,
   createCapabilityLoader,
+  H264_DECODER_LEVELS,
   presetOf,
   probeScreenShareCapabilities,
   type ProbeEnvironment,
@@ -293,6 +294,14 @@ describe("the decoders", () => {
     const neither = await probeScreenShareCapabilities(presets(), "webview", none.env);
     expect(neither.decoders).toEqual([]);
     expect(neither.h264Level).toBe(0);
+  });
+
+  it("probes exactly the three decoder levels of design 4.6", () => {
+    expect(H264_DECODER_LEVELS).toEqual([
+      { level: 40, codecString: "avc1.640028" },
+      { level: 42, codecString: "avc1.64002a" },
+      { level: 51, codecString: "avc1.640033" },
+    ]);
   });
 
   it("finds them even where the device cannot share", async () => {

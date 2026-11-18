@@ -11,12 +11,16 @@
 //     Baseline, at the level the preset needs; then VP8. A preset no encoder takes is not
 //     offered. (Windows N editions lack the H.264 encoder without the Media Feature Pack: the
 //     probe finds that and falls back to VP8.)
-//   - The camera (a DM call's, `cameraPreset`): where the host allows it and the webview has
-//     `getUserMedia`, a frame source (track processor or video callbacks), WebCodecs and workers, the
-//     camera preset (720p at 30 fps) is probed like any other, H.264 only: a software VP8 encoder
-//     runs a phone hot.
-//   - The codecs this device decodes -- H.264 at 1080p30's level, and VP8 -- are what a watch tells
-//     the sharer, which refuses a viewer that decodes the codec it sends.
+//   - The camera (a DM call's, `cameraMain` / `cameraLow`): where the host allows it and the
+//     webview has `getUserMedia`, a frame source (track processor or video callbacks), WebCodecs
+//     and workers, the host's main shape is probed at 720p and at 640x360 (a phone outside a
+//     one-to-one call), and its low shape at 320x180 with `prefer-software` (MD-10). H.264 only:
+//     a software VP8 encoder runs a phone hot. `cameraPreset` stays the "this device can send a
+//     camera" answer.
+//   - The codecs this device decodes -- H.264 at levels 4.0, 4.2 and 5.1, and VP8 -- are what a
+//     watch tells the sharer, which refuses a viewer that decodes the codec it sends. The highest
+//     H.264 level travels in `h264Level` (40, 42 or 51; 0 without H.264).
+//   - `L1T2` stays off (MD-15, M3's decision): no encoder config asks for temporal layers.
 
 import {
   getScreenShareSettings,
