@@ -18,7 +18,7 @@ use super::scoped_spaces::{
     map_scoped_projection_error, map_scoped_room_error, parse_scoped_room_id, scoped_invalid_input,
     scoped_stale_binding,
 };
-use super::settings_file::write_settings_file;
+use super::settings_file::{read_settings_file_with_limit, write_settings_file};
 use super::{DesktopState, DesktopStateError, LocalDeviceBinding, ScopedErrorKind, encode_id};
 use crate::account_host::Active;
 use crate::commands::CommandError;
@@ -27,7 +27,6 @@ use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Read,
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -65,30 +64,9 @@ impl Default for MirrorPreference {
 fn valid_limit(limit: Option<u64>) -> bool {
     limit.is_none_or(|limit| limit >= MIN_MIRROR_LIMIT_BYTES)
 }
-/// The JSON in `path`, at most `bound` bytes; `None` when there is no file.
-fn read_bounded<T: serde::de::DeserializeOwned>(
-    path: &Path,
-    bound: u64,
-) -> Result<Option<T>, String> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
-    };
-    let mut bytes = Vec::new();
-    file.take(bound + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > bound {
-        return Err("mirror preferences exceed the optional file bound".to_owned());
-    }
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|error| error.to_string())
-}
 /// The Spaces of a saved list of ids; an unreadable file or entry is no free.
 fn read_frees(path: &Path) -> BTreeSet<RoomId> {
-    match read_bounded::<Vec<String>>(path, MAX_FREES_FILE_BYTES) {
+    match read_settings_file_with_limit::<Vec<String>>(path, MAX_FREES_FILE_BYTES) {
         Ok(ids) => ids
             .unwrap_or_default()
             .iter()
@@ -115,7 +93,10 @@ pub(super) struct DesktopMirrorSpaces {
 impl DesktopMirrorSpaces {
     pub(super) fn open(data_dir: &Path) -> Self {
         let path = data_dir.join("mirror-spaces.json");
-        let read = read_bounded::<BTreeMap<String, serde_json::Value>>(&path, MAX_FILE_BYTES);
+        let read = read_settings_file_with_limit::<BTreeMap<String, serde_json::Value>>(
+            &path,
+            MAX_FILE_BYTES,
+        );
         let saved = read.is_ok();
         let rooms = match read {
             Ok(map) => map

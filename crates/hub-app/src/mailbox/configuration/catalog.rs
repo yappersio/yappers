@@ -16,7 +16,10 @@ use hub_net::{
     mailbox_probe::StorePin,
 };
 use serde::{Deserialize, Serialize};
-use std::{fmt, io::Read, path::Path};
+use std::{fmt, path::Path};
+
+/// The envelope version this build writes for the trusted catalog file.
+pub const CATALOG_FILE_VERSION: u32 = 1;
 
 /// Maximum complete JSON configuration; individual sources also retain their protocol bounds.
 pub const MAX_CATALOG_FILE_BYTES: usize = 1024 * 1024;
@@ -56,6 +59,10 @@ pub enum CatalogFileError {
     /// JSON shape, source count or bounded byte collection is invalid.
     #[error("mailbox catalog configuration is invalid")]
     Json(#[from] serde_json::Error),
+    /// A newer app wrote the file in a version this build does not read. The data is good;
+    /// updating the app reads it, and this build never overwrites it.
+    #[error("mailbox catalog was written by a newer app; update the app")]
+    NeedsNewerApp,
 }
 
 /// Parses bounded configuration without granting rights to any source.
@@ -67,17 +74,35 @@ pub fn decode(bytes: &[u8]) -> Result<CatalogSources, CatalogFileError> {
     Ok(serde_json::from_slice(bytes)?)
 }
 
-/// Reads at most the fixed file bound plus one byte; absence is distinct from invalid input.
+/// Reads at most the fixed file bound; absence is distinct from invalid input. A version 1
+/// envelope is read; a newer version is [`CatalogFileError::NeedsNewerApp`].
 pub fn read(path: &Path) -> Result<Option<CatalogSources>, CatalogFileError> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    let mut bytes = Vec::new();
-    file.take((MAX_CATALOG_FILE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    decode(&bytes).map(Some)
+    if bytes.len() > MAX_CATALOG_FILE_BYTES {
+        return Err(CatalogFileError::Limit);
+    }
+    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let Some(version) = value
+        .as_object()
+        .and_then(|object| object.get("version"))
+        .and_then(serde_json::Value::as_u64)
+    else {
+        // The one-time pre-version shape.
+        return serde_json::from_value(value).map(Some).map_err(Into::into);
+    };
+    if version > u64::from(CATALOG_FILE_VERSION) {
+        return Err(CatalogFileError::NeedsNewerApp);
+    }
+    let Some(inner) = value.as_object().and_then(|object| object.get("value")) else {
+        return serde_json::from_value(value).map(Some).map_err(Into::into);
+    };
+    serde_json::from_value(inner.clone())
+        .map(Some)
+        .map_err(Into::into)
 }
 
 /// Applies the existing signature, duplicate-source and relay policy against each explicit pin.

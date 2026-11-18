@@ -200,7 +200,7 @@ fn help_relay_is_on_by_default_and_kept_per_device() {
     assert!(DesktopScreenShare::open(directory.path()).help_relay());
     assert_eq!(
         std::fs::read_to_string(directory.path().join(SCREEN_SHARE_SETTINGS_FILE)).unwrap(),
-        r#"{"helpRelay":true,"streamVolume":{"gainPercent":100,"muted":false}}"#
+        r#"{"value":{"helpRelay":true,"streamVolume":{"gainPercent":100,"muted":false}},"version":1}"#
     );
 }
 

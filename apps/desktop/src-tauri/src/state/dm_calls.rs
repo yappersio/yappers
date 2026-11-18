@@ -1606,13 +1606,14 @@ mod tests {
         state.dm_calls.log.append_current(&state.app, wrong);
         assert!(events.try_recv().is_err());
         assert!(!state.dm_call_notice_is_current(&ended_dto(wrong).owner));
-        let file: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(state.dm_calls.log.path()).unwrap()).unwrap();
-        assert_eq!(file["entries"].as_array().unwrap().len(), 1);
-        let entry = &file["entries"][0];
+        let file = read_settings_file::<CallLogFile>(state.dm_calls.log.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(file.entries.len(), 1);
+        let entry = serde_json::to_value(&file.entries[0]).unwrap();
         assert!(entry.get("owner").is_none());
         assert!(entry.get("reason").is_none());
-        assert_eq!(serde_json::to_value(notice).unwrap()["entry"], *entry);
+        assert_eq!(serde_json::to_value(notice).unwrap()["entry"], entry);
         endpoint.close().await;
     }
 

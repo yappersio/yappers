@@ -274,8 +274,9 @@ fn is_moved_aside_sibling(data_dir: &Path, candidate: &Path) -> bool {
 }
 
 fn read_source_request(data_dir: &Path) -> Option<PathBuf> {
-    let bytes = fs::read(data_dir.join(SOURCE_FILE)).ok()?;
-    let request: SourceRequest = serde_json::from_slice(&bytes).ok()?;
+    let request: SourceRequest = read_settings_file(&data_dir.join(SOURCE_FILE))
+        .ok()
+        .flatten()?;
     let source = PathBuf::from(request.source);
     (source.is_dir() && is_moved_aside_sibling(data_dir, &source)).then_some(source)
 }
@@ -330,8 +331,7 @@ fn journal_path(data_dir: &Path) -> PathBuf {
 }
 
 fn load_journal(data_dir: &Path) -> Option<SalvageJournal> {
-    let bytes = fs::read(journal_path(data_dir)).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    read_settings_file(&journal_path(data_dir)).ok().flatten()
 }
 
 fn save_journal(data_dir: &Path, journal: &SalvageJournal) -> std::io::Result<()> {

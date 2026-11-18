@@ -170,6 +170,10 @@ pub enum RegistryError {
 pub enum AccountSlotsError {
     #[error("the data directory holds a pre-multi-account store")]
     LegacyLayout,
+    /// A newer app wrote the registry in a version this build does not read. The slot
+    /// directories still hold every account; updating the app reads the registry.
+    #[error("accounts.json was written by a newer app; update the app")]
+    NeedsNewerApp,
     #[error("account slot is unknown")]
     UnknownSlot,
     #[error("account slot is active")]
@@ -219,6 +223,9 @@ impl AccountSlots {
                 }
             },
             Ok(None) => None,
+            Err(crate::state::settings_file::SettingsFileError::NeedsNewerApp { .. }) => {
+                return Err(AccountSlotsError::NeedsNewerApp);
+            }
             Err(error) => {
                 tracing::warn!(%error, "accounts registry is unreadable; rebuilding it");
                 None
@@ -1140,8 +1147,9 @@ mod tests {
         assert_eq!(slots.accounts().len(), 1);
         assert_eq!(slots.active().slot, slots.accounts()[0].slot);
         assert!(slots.slot_dir(&slot(&slots.active().slot)).is_dir());
-        let stored: AccountRegistry =
-            serde_json::from_slice(&fs::read(root.path().join(ACCOUNTS_FILE)).unwrap()).unwrap();
+        let stored: AccountRegistry = read_settings_file(&root.path().join(ACCOUNTS_FILE))
+            .unwrap()
+            .unwrap();
         assert_eq!(stored, *slots.registry());
         assert!(!root.path().join(PUSH_ROUTES_FILE).exists());
 
@@ -1336,9 +1344,9 @@ mod tests {
                     .collect::<Vec<_>>(),
                 ["0001020304050607", "1011121314151617"]
             );
-            let stored: AccountRegistry =
-                serde_json::from_slice(&fs::read(root.path().join(ACCOUNTS_FILE)).unwrap())
-                    .unwrap();
+            let stored: AccountRegistry = read_settings_file(&root.path().join(ACCOUNTS_FILE))
+                .unwrap()
+                .unwrap();
             assert_eq!(stored, *slots.registry());
         }
     }
@@ -1402,8 +1410,9 @@ mod tests {
         slots.set_push_enabled(&slot(&second), false).unwrap();
         slots.write_push_routes().unwrap();
 
-        let routes: Vec<PushRouteEntry> =
-            serde_json::from_slice(&fs::read(root.path().join(PUSH_ROUTES_FILE)).unwrap()).unwrap();
+        let routes: Vec<PushRouteEntry> = read_settings_file(&root.path().join(PUSH_ROUTES_FILE))
+            .unwrap()
+            .unwrap();
         assert_eq!(routes.len(), 2);
         assert_eq!(
             routes[0],

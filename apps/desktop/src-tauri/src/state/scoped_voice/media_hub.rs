@@ -309,9 +309,12 @@ mod tests {
         assert_eq!(
             stored,
             serde_json::json!({
-                "volumes": {
-                    encode_id(account(1).as_bytes()): { "gainPercent": 100, "muted": true },
-                    encode_id(account(2).as_bytes()): { "gainPercent": 170, "muted": false },
+                "version": 1,
+                "value": {
+                    "volumes": {
+                        encode_id(account(1).as_bytes()): { "gainPercent": 100, "muted": true },
+                        encode_id(account(2).as_bytes()): { "gainPercent": 170, "muted": false },
+                    }
                 }
             })
         );
