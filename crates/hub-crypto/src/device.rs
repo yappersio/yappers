@@ -483,6 +483,51 @@ impl DeviceKeyBundle {
         sign(&self.signing_key.0, unsigned)
     }
 
+    /// Polls: signs a poll definition as its author's device; the state must
+    /// be well formed and name this device and generation.
+    pub fn sign_room_scoped_poll_definition_state(
+        &self,
+        unsigned: hub_core::room_scoped_poll::RoomScopedPollDefinitionStateUnsigned,
+    ) -> Result<hub_core::room_scoped_poll::RoomScopedPollDefinitionState, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign(&self.signing_key.0, unsigned)
+    }
+
+    /// Polls: signs a poll vote as its voter's device; the state must be well
+    /// formed and name this device and generation.
+    pub fn sign_room_scoped_poll_vote_state(
+        &self,
+        unsigned: hub_core::room_scoped_poll::RoomScopedPollVoteStateUnsigned,
+    ) -> Result<hub_core::room_scoped_poll::RoomScopedPollVoteState, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign(&self.signing_key.0, unsigned)
+    }
+
+    /// Polls: signs a poll end as its author's device; the state must be well
+    /// formed and name this device and generation.
+    pub fn sign_room_scoped_poll_end_state(
+        &self,
+        unsigned: hub_core::room_scoped_poll::RoomScopedPollEndStateUnsigned,
+    ) -> Result<hub_core::room_scoped_poll::RoomScopedPollEndState, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign(&self.signing_key.0, unsigned)
+    }
+
     /// Signs a typing signal as its author device (plan slice S44a); the
     /// signal must be well formed and name this device and generation.
     pub fn sign_typing_signal(
