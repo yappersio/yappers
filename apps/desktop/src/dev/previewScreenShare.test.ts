@@ -28,9 +28,11 @@ import {
   getScreenShareStreamers,
   parseScreenShareState,
   setScreenShareHelpRelay,
+  closeScreenShareFrames,
+  DEFAULT_WATCH_WANT,
   startNativeScreenShare,
-  startScreenShare,
-  watchScreenShare,
+  startPublication,
+  subscribe,
   type EncoderTargets,
   type ShareEndReason,
   type ShareNotice,
@@ -75,6 +77,7 @@ interface Emitted {
 
 /** Puts the scenario's scoped backend behind `invoke`; `runScheduled` lands its later effects. */
 function installScenario(scenario: PreviewScenarioName) {
+  closeScreenShareFrames();
   const emitted: Emitted[] = [];
   const scheduled: (() => void)[] = [];
   const host: PreviewHost = {
@@ -119,13 +122,13 @@ async function watch(sharer: StreamPeer, decoders: Array<"vp8" | "h264_annexb"> 
     onNotice: (notice) => seen.notices.push(notice),
     onEnded: (reason) => seen.ended.push(reason),
   };
-  const handle = await watchScreenShare(sharer, decoders, handlers);
+  const handle = await subscribe(sharer, "screen", DEFAULT_WATCH_WANT, decoders, handlers);
   return { handle, seen };
 }
 
 const SHARE: ShareSettings = {
   quality: { resolution: "p1080", frameRate: 30 },
-  stream: { codec: "vp8", width: 1_920, height: 1_080, fps: 30, audio: false, source: "screen" },
+  stream: { codec: "vp8", width: 1_920, height: 1_080, fps: 30, audio: false },
 };
 
 async function share(settings: ShareSettings = SHARE) {
@@ -142,7 +145,7 @@ async function share(settings: ShareSettings = SHARE) {
     onViewers: (viewers) => seen.viewers.push(viewers),
     onEnded: (reason) => seen.ended.push(reason),
   };
-  const handle = await startScreenShare(settings, handlers,
+  const handle = await startPublication("screen", settings, handlers,
     { codecString: "avc1.640028", hardware: true, temporalLayers: false });
   return { handle, seen };
 }
@@ -260,8 +263,8 @@ describe("who is live", () => {
   it("announces the streams of the call this device is in", async () => {
     installScenario("screen-share-voice");
     const state = await getScreenShareState();
-    expect(state.live).toBeNull();
-    expect(state.watching).toBeNull();
+    expect(state.live).toHaveLength(0);
+    expect(state.watching).toEqual([]);
     expect(state.streams.map((stream) => stream.sharer.accountId)).toEqual([AIKO]);
   });
 });
@@ -273,7 +276,7 @@ describe("watching", () => {
     const { seen } = await watch(sharer);
     await settle(400);
     expect(seen.infos).toHaveLength(1);
-    expect(seen.infos[0]).toMatchObject({ codec: "vp8", width: 1_280, height: 720, fps: 15 });
+    expect(seen.infos[0]?.encodings[0]).toMatchObject({ codec: "vp8", width: 1_280, height: 720, fps: 15 });
     expect(seen.frames.length).toBeGreaterThanOrEqual(3);
     expect(seen.frames[0]?.keyframe).toBe(true);
     expect(seen.frames[1]?.keyframe).toBe(false);
@@ -349,11 +352,11 @@ describe("watching", () => {
     installScenario("screen-share-voice");
     const { handle, seen } = await watch(await aiko());
     await settle(300);
-    await handle.setVideo(false);
+    await handle.setWant({ ...DEFAULT_WATCH_WANT, encoding: null });
     const paused = seen.frames.length;
     await settle(600);
     expect(seen.frames.length).toBe(paused);
-    await handle.setVideo(true);
+    await handle.setWant(DEFAULT_WATCH_WANT);
     await settle(200);
     expect(seen.frames.length).toBeGreaterThan(paused);
     expect(seen.frames[paused]?.keyframe).toBe(true);
@@ -374,9 +377,9 @@ describe("watching", () => {
   it("stops the watch and says nobody watches", async () => {
     installScenario("screen-share-voice");
     const { handle } = await watch(await aiko());
-    expect((await getScreenShareState()).watching).not.toBeNull();
+    expect((await getScreenShareState()).watching).toHaveLength(1);
     await handle.stop();
-    expect((await getScreenShareState()).watching).toBeNull();
+    expect((await getScreenShareState()).watching).toHaveLength(0);
   });
 });
 
@@ -386,14 +389,14 @@ describe("sharing", () => {
     const { handle, seen } = await share();
     expect(handle.generation).toMatch(/^[0-9]+$/u);
     await settle(0);
-    expect(seen.targets).toEqual([{ bitrateBps: 2_500_000, fps: 30, resolution: "p1080" }]);
+    expect(seen.targets).toEqual([{ encoding: 0, bitrateBps: 2_500_000, fps: 30, resolution: "p1080" }]);
     await settle(1_000);
     expect(seen.viewers.at(-1)?.map((peer) => peer.accountId)).toEqual([AIKO]);
     await settle(1_500);
     expect(seen.viewers.at(-1)).toHaveLength(2);
     const state = await getScreenShareState();
-    expect(state.live?.viewers).toHaveLength(2);
-    expect(state.live?.quality).toEqual({ resolution: "p1080", frameRate: 30 });
+    expect(state.live[0]?.viewers).toHaveLength(2);
+    expect(state.live[0]?.quality).toEqual({ resolution: "p1080", frameRate: 30 });
   });
 
   it("shows this device among the streamers of its channel while it shares", async () => {
@@ -417,11 +420,11 @@ describe("sharing", () => {
     await settle(0);
     await handle.update({
       quality: { resolution: "p720", frameRate: 15 },
-      stream: { codec: "vp8", width: 1_280, height: 720, fps: 15, audio: false, source: "screen" },
+      stream: { codec: "vp8", width: 1_280, height: 720, fps: 15, audio: false },
     });
     await settle(0);
-    expect(seen.targets.at(-1)).toEqual({ bitrateBps: 900_000, fps: 15, resolution: "p720" });
-    expect((await getScreenShareState()).live?.quality).toEqual({
+    expect(seen.targets.at(-1)).toEqual({ encoding: 0, bitrateBps: 900_000, fps: 15, resolution: "p720" });
+    expect((await getScreenShareState()).live[0]?.quality).toEqual({
       resolution: "p720",
       frameRate: 15,
     });
@@ -444,7 +447,7 @@ describe("sharing", () => {
     await handle.stop();
     await settle(0);
     expect(seen.ended).toEqual([]);
-    expect((await getScreenShareState()).live).toBeNull();
+    expect((await getScreenShareState()).live).toHaveLength(0);
     expect(await getScreenShareStreamers(TOKYO, LOUNGE)).toHaveLength(1);
     await settle(3_000);
     expect(seen.viewers).toEqual([]);
@@ -458,7 +461,7 @@ describe("sharing", () => {
     backend.tick();
     await settle(0);
     expect(seen.ended).toEqual(["call_left"]);
-    expect((await getScreenShareState()).live).toBeNull();
+    expect((await getScreenShareState()).live).toHaveLength(0);
   });
 });
 
@@ -486,20 +489,19 @@ describe("sharing from a Mac", () => {
   it("goes live, changes the source and the quality, and stops", async () => {
     installScenario("screen-share-native");
     const handle = await startNativeScreenShare(request, handlers());
-    const live = (await getScreenShareState()).live;
+    const live = (await getScreenShareState()).live[0];
     expect(live?.stream).toEqual({
       codec: "h264_annexb",
       width: 1_280,
       height: 720,
       fps: 15,
       audio: true,
-      source: "screen",
     });
     await handle.changeSource();
     await handle.update({ quality: { resolution: "p1080", frameRate: 30 }, sound: false });
-    expect((await getScreenShareState()).live?.stream.audio).toBe(false);
+    expect((await getScreenShareState()).live[0]?.stream.audio).toBe(false);
     await handle.stop();
-    expect((await getScreenShareState()).live).toBeNull();
+    expect((await getScreenShareState()).live).toHaveLength(0);
   });
 
   it("refuses the capture where Screen Recording is not allowed, and on a webview device", async () => {
@@ -526,9 +528,13 @@ describe("the frames the preview sends", () => {
     expect(frame?.header).toEqual({
       keyframe: true,
       codec: "vp8",
+      track: "screen",
+      encoding: 0,
+      temporal: 0,
       generation: 7_777_777_777_777n,
       sequence: 5,
       timestampUs: 333_000,
+      captureUnixUs: 0,
     });
     expect([...new Uint8Array(message, frame?.payloadOffset)]).toEqual([9, 8, 7]);
   });

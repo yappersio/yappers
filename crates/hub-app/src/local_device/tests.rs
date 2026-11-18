@@ -101,6 +101,45 @@ fn local_restart_port_uses_unique_canonical_loopback_route() {
     );
 }
 
+/// Finding 3: an Enable admin root takes the device's protector, so a
+/// password-sealed device never puts the words back in the OS keystore.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_enable_admin_root_for_a_password_device_is_password_sealed() {
+    let chosen = VaultPassword::new("admin password");
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let imported = seal_imported_root(&mnemonic, Some(&chosen)).await.unwrap();
+    assert_eq!(
+        imported.record().protector_kind(),
+        VaultProtectorKind::PasswordArgon2id
+    );
+    assert!(matches!(
+        imported.record().unlock_root_windows(),
+        Err(hub_crypto::VaultError::ProtectorMismatch)
+    ));
+    imported.commit();
+
+    let platform = seal_imported_root(&mnemonic, None).await.unwrap();
+    assert_eq!(
+        platform.record().protector_kind(),
+        VaultProtectorKind::WindowsUserDpapi
+    );
+    platform.commit();
+
+    assert!(matches!(
+        imported_root_password(true, Some(&chosen)),
+        Ok(Some(_))
+    ));
+    assert!(matches!(
+        imported_root_password(true, None),
+        Err(LocalRootImportError::AppPasswordRequired)
+    ));
+    assert!(matches!(
+        imported_root_password(false, Some(&chosen)),
+        Ok(None)
+    ));
+}
+
 #[tokio::test]
 async fn local_endpoint_rebind_retries_past_a_lingering_endpoint_clone() {
     let secret = IrohSecretKey::from_bytes(&[0x9a; 32]);

@@ -225,7 +225,12 @@ impl RoomScopedObjectPush {
     pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
         self.commitment
             .validate_shape()
-            .map_err(|_| RoomScopedSessionShapeError::InvalidObject)?;
+            .map_err(|error| match error {
+                crate::channel_object::ChannelObjectShapeError::Unknown(code) => {
+                    RoomScopedSessionShapeError::UnknownObject(UnknownPart::Kind(code))
+                }
+                _ => RoomScopedSessionShapeError::InvalidObject,
+            })?;
         if self.ciphertext.len() as u64 != self.commitment.binding.ciphertext_bytes {
             return Err(RoomScopedSessionShapeError::ObjectCiphertextLengthMismatch);
         }
@@ -359,11 +364,9 @@ impl RoomScopedHello {
             return Err(RoomScopedSessionShapeError::ZeroSigningKey);
         }
         if self.requested_scopes.is_empty()
-            || self
-                .requested_scopes
-                .as_slice()
-                .iter()
-                .any(|scope| scope.validate_shape().is_err() || scope.room_id != self.room_id)
+            || self.requested_scopes.as_slice().iter().any(|scope| {
+                scope.validate_session_shape().is_err() || scope.room_id != self.room_id
+            })
         {
             return Err(RoomScopedSessionShapeError::InvalidRequestedScopes);
         }

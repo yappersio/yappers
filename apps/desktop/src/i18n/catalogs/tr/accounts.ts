@@ -1,0 +1,80 @@
+// Hesaplar (#156): kimlik şeridindeki hesap değiştirici, geçiş durumu,
+// Ayarlar › Hesaplar, yeniden adlandırma ve kaldırma metinleri, sonraki
+// ekranların kullandığı yönlendirilmiş bildirim ve başlangıç sözleri.
+
+export const accountsMessages = {
+  menu: {
+    switch: "Hesap değiştir",
+    add: "Hesap ekle",
+    manage: "Hesapları yönet",
+  },
+  status: {
+    switching: (label: string): string => `${label} hesabına geçiliyor…`,
+    preparing: "Hesap hazırlanıyor…",
+    busy: "O hesap hâlâ kapanıyor. Birazdan yeniden dene.",
+  },
+  tip: {
+    oneOnline:
+      "Aynı anda tek hesap çevrimiçi olur. Diğerleri mesajları biriktirir, geri döndüğünde yetişir.",
+    wait: "Kullanmadığın hesabın mesajları en çok 30 gün bekler.",
+  },
+  confirm: {
+    call: {
+      title: "Geçiş yapınca arama kapanır. Devam edilsin mi?",
+      body: "Araman, ses kanalın ya da ekran paylaşımın önce biter.",
+      ok: "Geç",
+      cancel: "Kal",
+    },
+    setup: {
+      title: "Kurulum sürerken geçiş yapılsın mı?",
+      body: "Kurulum durur, bu hesaba döndüğünde devam eder.",
+    },
+  },
+  rename: {
+    label: "Bu cihazdaki adı",
+    tip: "Bu adı yalnızca sen görürsün.",
+    toast: "Ad kaydedildi",
+  },
+  row: {
+    lastUsed: (time: string): string => `Son kullanım ${time}`,
+    attention: "İlgilenmen gerekiyor",
+    setup: "Henüz kurulmadı",
+    unnamed: "Adsız hesap",
+    pushWaiting: "Yeni hareket",
+  },
+  remove: {
+    title: (label: string): string => `${label} bu cihazdan kaldırılsın mı?`,
+    body:
+      "Bu cihazdaki mesajları ve anahtarları silinir. Geri dönmek için kurtarma sözcüklerin ya da başka bir cihazın gerekir.",
+    ok: "Kaldır",
+    inactive: "Kaldırmak için önce bu hesaba geç.",
+    offline: "Bildirimleri kapatılamadı. Yine de kaldırılsın mı?",
+    toast: "Hesap kaldırıldı",
+  },
+  section: "Hesaplar",
+  startup: {
+    other: "Başka hesaba geç",
+    remove: "Bu hesabı bu cihazdan kaldır",
+  },
+  onboarding: {
+    back: (label: string): string => `${label} hesabına dön`,
+  },
+  picker: {
+    title: "Bir hesap seç",
+    lead: "Bir hesapla başla. Diğerleri çevrimdışı kalır, geri döndüğünde yetişir.",
+    add: "Hesap ekle",
+    start: "Başlat",
+    autoOpen: "Bu hesapla başla",
+    autoOpenHint: "Yappers açıldığında bu hesap açılır.",
+    empty: "Bu cihazda henüz hesap yok.",
+    unread: (count: number): string => `${count} okunmamış`,
+    open: (label: string): string => `${label} hesabını başlat`,
+  },
+  duplicate: "Bu hesap bu cihazda zaten var.",
+  notice: {
+    activity: (label: string): string => `Yeni hareket · ${label}`,
+    call: (label: string): string => `${label} hesabında arama`,
+    other: "Başka bir hesabında yeni mesaj olabilir",
+  },
+  deadhandShortcut: "Bu hesap kullanımdayken çalışır.",
+};

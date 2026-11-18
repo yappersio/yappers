@@ -1,6 +1,8 @@
 //! Deep audit 2026-11-12 (H1, H2, M3, L3) and the adversarial review of the
 //! lagging-denial fix (G1, G3, G5): one incarnation model, judged by causal
 //! facts. Linked as a child of governance/tests.rs.
+use hub_core::room_scoped_control::RoomSpaceUpdatedAction;
+
 use super::*;
 
 /// MEMBER accepts two invites from two devices, neither acceptance having
@@ -718,4 +720,229 @@ fn unrelated_losses_are_not_checked_against_each_other() {
         large <= 5 * small.max(1),
         "cut checks grew from {small} to {large}"
     );
+}
+
+/// A3 must-fix: a rejoin reaches its author's leave only through another
+/// author's record, which a peer pruned to a stub. The rejoin's Member clock
+/// is truncated and names neither Member chain, so only the causal past
+/// decides it saw the leave. A peer that pruned the record must judge the
+/// rejoin as one that kept the leave, and carry the same list.
+#[test]
+fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 9621, member_bits());
+    let first = story.join(2);
+    // MEMBER leaves on its first device.
+    let scope = story.story.space();
+    let (_, previous) = story.story.next(2, &scope);
+    let mut roots = vec![first];
+    roots.extend(previous);
+    let cutoffs = story.story.exact_cutoffs(scope, &roots, MEMBER, None);
+    story.parents = Some(vec![first]);
+    let leave = story.control(
+        2,
+        None,
+        RoomScopedControlAction::denial(&RoomScopedDenialAction {
+            version: WireVersion::new(),
+            kind: RoomScopedDenialKind::MEMBER_LEFT,
+            subject_account_id: MEMBER,
+            grant_operation_id: Some(first),
+            cutoffs: BoundedVec::new(cutoffs).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    // Another author's replaceable record after the leave, and one that
+    // dominates it so it may be pruned to a stub.
+    story.parents = Some(vec![leave]);
+    let stale = story.control(
+        0,
+        None,
+        RoomScopedControlAction::space_updated(&RoomSpaceUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomName::new("stale name".to_string()).unwrap()),
+            description: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    story.control(
+        0,
+        None,
+        RoomScopedControlAction::space_updated(&RoomSpaceUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomName::new("fresh name".to_string()).unwrap()),
+            description: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    // The owner's invite is signed after the leave through the pruned record,
+    // but its Member read is truncated and names no member chain: only the
+    // invite's causal past decides it saw the leave.
+    let invite_action = RoomScopedControlAction::target_invite_created(&RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: MEMBER,
+        invite_nonce: story.story.builder.nonce(),
+        expires_at_ms: default_room_target_invite_expiry(story.story.builder.clock()).unwrap(),
+        ext: Default::default(),
+    })
+    .unwrap();
+    let invite_decoded = invite_action.decode().unwrap();
+    let invite_place = story.story.next(1, &scope);
+    let mut invite_header = story
+        .evaluator
+        .draft_header(&crate::GovernanceDraft {
+            scope,
+            author_account_id: cast[1].account,
+            author_device_id: cast[1].key.device_id(),
+            author_device_generation: cast[1].key.generation(),
+            author_seq: invite_place.0,
+            action: &invite_decoded,
+        })
+        .unwrap();
+    let mut reads = invite_header.reads.into_inner();
+    for read in &mut reads {
+        if read.subject == SubjectKey::Member(MEMBER) {
+            read.seen = BoundedVec::new(Vec::new()).unwrap();
+            read.clock = SubjectClock {
+                entries: BoundedVec::new(Vec::new()).unwrap(),
+                truncated: true,
+            };
+        }
+    }
+    invite_header.reads = BoundedVec::new(reads).unwrap();
+    let mut invite_draft = story.story.builder.space_draft(&invite_action);
+    invite_draft.payload =
+        encode_canonical_body(&hub_core::room_scoped_governance::GovernanceRecord {
+            header: invite_header,
+            action: invite_action,
+        })
+        .unwrap();
+    let invite = story
+        .story
+        .sign(1, invite_draft, vec![stale], Some(invite_place));
+    let invite_operation = story.story.history().last().unwrap().clone();
+    story.evaluator.insert(vec![
+        GovernanceInput::from_operation(Arc::new(invite_operation)).unwrap(),
+    ]);
+    // MEMBER's other device rejoins through the invite alone; its Member
+    // clock is truncated, so only the causal past decides it saw the leave.
+    let key = &cast[3];
+    let request = key
+        .key
+        .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            room_id: story.story.room(),
+            invite_operation_id: invite,
+            requester_account_id: key.account,
+            requester_device_id: key.key.device_id(),
+            requester_device_generation: key.key.generation(),
+            requester_manifest_id: key.manifest,
+            request_nonce: story.story.builder.nonce(),
+            requested_at_ms: story.story.builder.clock(),
+        })
+        .unwrap();
+    let action =
+        RoomScopedControlAction::target_invite_accepted(&RoomTargetInviteAcceptanceAction {
+            version: WireVersion::new(),
+            invite_operation_id: invite,
+            target_account_id: MEMBER,
+            request,
+            ext: Default::default(),
+        })
+        .unwrap();
+    let decoded = action.decode().unwrap();
+    let mut header = story
+        .evaluator
+        .draft_header(&crate::GovernanceDraft {
+            scope,
+            author_account_id: key.account,
+            author_device_id: key.key.device_id(),
+            author_device_generation: key.key.generation(),
+            author_seq: 1,
+            action: &decoded,
+        })
+        .unwrap();
+    let own_chain = derive_room_scoped_chain_ref(&RoomScopedChainRefIdBody {
+        version: WireVersion::new(),
+        scope,
+        account_id: key.account,
+        device_id: key.key.device_id(),
+        device_generation: key.key.generation(),
+    })
+    .unwrap();
+    let mut writes = header.writes.into_inner();
+    for write in &mut writes {
+        if write.subject == SubjectKey::Member(MEMBER) {
+            write.clock = SubjectClock {
+                entries: BoundedVec::new(vec![(own_chain, 1)]).unwrap(),
+                truncated: true,
+            };
+        }
+    }
+    header.writes = BoundedVec::new(writes).unwrap();
+    let mut draft = story.story.builder.space_draft(&action);
+    draft.payload = encode_canonical_body(&hub_core::room_scoped_governance::GovernanceRecord {
+        header,
+        action,
+    })
+    .unwrap();
+    let rejoin = story.story.sign(3, draft, vec![invite], Some((1, None)));
+    let operation = story.story.history().last().unwrap().clone();
+    story.evaluator.insert(vec![
+        GovernanceInput::from_operation(Arc::new(operation)).unwrap(),
+    ]);
+    let inputs = story.inputs();
+    let full = evaluate(&inputs);
+    assert_eq!(
+        verdict(&full, rejoin),
+        GovernanceVerdict::Effective,
+        "the leave allows the rejoin"
+    );
+    let (_, denials) = full.self_denials_of(rejoin).expect("the rejoin");
+    assert!(
+        denials.contains(&leave),
+        "the full graph misses the author's own leave"
+    );
+    let stub = full
+        .stub(stale)
+        .expect("the stale name update is replaceable");
+    let kept: Vec<GovernanceInput> = inputs
+        .iter()
+        .filter(|input| input.operation.unsigned.operation_id != stale)
+        .cloned()
+        .collect();
+    // The parent-union derivation the index replaces misses the leave here.
+    {
+        let _old = crate::governance::without_self_denial_index();
+        let mut old = GovernanceEvaluator::new(story.story.room(), NOW_MS);
+        old.seed_stubs(BTreeMap::from([(stale, stub.clone())]));
+        old.insert(kept.clone());
+        assert_eq!(
+            verdict(&old, rejoin),
+            no_effect(ScopedRejectReason::TargetAlreadyMember),
+            "the old walk found the leave it cannot reach"
+        );
+    }
+    for reverse in [false, true] {
+        let mut pruned = GovernanceEvaluator::new(story.story.room(), NOW_MS);
+        pruned.seed_stubs(BTreeMap::from([(stale, stub.clone())]));
+        let mut arrival = kept.clone();
+        if reverse {
+            arrival.reverse();
+        }
+        pruned.insert(arrival);
+        assert_eq!(
+            verdict(&pruned, rejoin),
+            GovernanceVerdict::Effective,
+            "the pruned peer judges the rejoin differently, reverse={reverse}"
+        );
+        let (_, denials) = pruned.self_denials_of(rejoin).expect("the pruned rejoin");
+        assert!(
+            denials.contains(&leave),
+            "the pruned peer misses the author's own leave, reverse={reverse}"
+        );
+    }
 }

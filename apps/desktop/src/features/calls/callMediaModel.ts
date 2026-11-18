@@ -36,7 +36,7 @@ export function cameraPage(
   const candidates = new Map<string, CameraCandidate>();
   for (const peer of hints) {
     const key = mediaPeerKey(peer);
-    const screen = streams.some(s => mediaPeerKey(s.sharer) === key && s.info.source === "screen");
+    const screen = streams.some(s => mediaPeerKey(s.sharer) === key && s.track === "screen");
     if (allowed.has(key) && !screen) {
       const sharer = { accountId: peer.accountId, deviceId: peer.deviceId };
       candidates.set(key, { sharer, generation: null });
@@ -44,7 +44,7 @@ export function cameraPage(
   }
   for (const stream of streams) {
     const key = mediaPeerKey(stream.sharer);
-    if (stream.info.source === "camera" && allowed.has(key)) {
+    if (stream.track === "camera" && allowed.has(key)) {
       candidates.set(key, { sharer: stream.sharer, generation: stream.info.generation });
     }
   }
@@ -77,7 +77,6 @@ export interface CallMediaSession {
   self?: StreamPeer;
   participants: readonly StreamPeer[];
   cap: 1 | 2 | 4;
-  synchronizeCamera?(on: boolean): Promise<void>;
   current(): boolean;
 }
 export interface CameraWatch {

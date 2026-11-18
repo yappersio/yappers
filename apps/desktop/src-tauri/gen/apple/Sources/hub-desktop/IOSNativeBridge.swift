@@ -41,6 +41,8 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
   // Persisted: a tap after iOS ended the process still finds its conversation.
   private var receipts: [[String: Any]] = IOSNativeBridge.storedReceipts()
   private var pendingClicks: [[String: Any]] = []
+  /** A routed notice's slot, kept until the page can switch to it (a cold start). */
+  private var pendingRoutedSlot: String?
 
   static func install(on view: WKWebView, cachePath: String) {
     view.scrollView.contentInsetAdjustmentBehavior = .never
@@ -180,7 +182,11 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
 
   func acceptOpenURL(_ raw: String) {
     guard raw.utf8.count <= 9_000, let url = URL(string: raw),
-      let scheme = url.scheme?.lowercased(), scheme == "yappers" || scheme == "yapjoin1" else { return }
+      let scheme = url.scheme?.lowercased() else { return }
+    // An iOS Universal Link arrives as the page's https URL; the web layer reads
+    // its fragment and turns it into the same open intent as yappers://.
+    let webLink = scheme == "https" && url.host?.lowercased() == "yapp.contact"
+    guard scheme == "yappers" || scheme == "yapjoin1" || webLink else { return }
     let queryValue = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
     let normalized = scheme == "yapjoin1"
       ? "yappers://spaces/join?link=" + (raw.addingPercentEncoding(withAllowedCharacters: queryValue) ?? "")
@@ -219,6 +225,10 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
       } : []
       if unlocked { pendingClicks.removeAll() }
       reply(Self.ok(clicks))
+    case "notifications.takeRoutedSlot":
+      let slot = pendingRoutedSlot ?? ""
+      pendingRoutedSlot = nil
+      reply(Self.ok(["slot": slot]))
     case "notifications.settings": Self.openSettings(); reply(Self.ok([String: Any]()))
     case "notifications.clear": clearNotifications(); reply(Self.ok([String: Any]()))
     default: reply(Self.failure("ios_native_unavailable"))
@@ -304,6 +314,16 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     DispatchQueue.main.async {
       defer { completionHandler() }
       let userInfo = response.notification.request.content.userInfo
+      // A routed notice for an inactive slot: its tap switches to exactly that slot.
+      if let slot = userInfo["routedSlot"] as? String,
+        slot.count == 16, slot.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) {
+        // The page takes the slot on mount, so a cold tap is not lost; a mounted page
+        // hears the event and takes it from the same place.
+        self.pendingRoutedSlot = slot
+        self.webView?.evaluateJavaScript(
+          "window.dispatchEvent(new CustomEvent('hub:notification-click',{detail:{slot:'\(slot)'}}))")
+        return
+      }
       if userInfo["hubReceipt"] == nil && userInfo["w"] != nil {
         self.pendingClicks.append(["newest": true, "expires": Date().timeIntervalSince1970 + 600])
         self.pendingClicks = Array(self.pendingClicks.suffix(8))

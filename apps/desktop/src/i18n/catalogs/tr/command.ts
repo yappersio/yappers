@@ -38,6 +38,7 @@ export const commandMessages: MessageCatalog["command"] = {
   settings: {
     workspaces: ["Kanvas kısayolları", "Sohbetleri kendi tuşlarınla düzenle", "kanvas", "canvas", "shortcuts"] as const,
     profile: ["Profil", "Adın, hakkında ve durumun", "görünen ad"],
+    accounts: ["Hesaplar", "Bu cihazdaki hesapları değiştir, ekle ya da yönet", "hesap değiştir", "hesap"],
     privacy: ["Gizlilik", "Kimlik ve gizlilik", "kimlik"],
     appearance: ["Görünüm", "Tema, açık/koyu ve hareket", "tema", "görünüm", "hareket"],
     language: ["Dil", "Yappers'ın konuştuğu dil", "yerel ayar", "türkçe", "ingilizce"],

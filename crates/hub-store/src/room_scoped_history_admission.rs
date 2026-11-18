@@ -27,6 +27,9 @@ pub struct RoomScopedHistoryAdmissionContext {
     pub expected_cursor: Option<RoomScopedBackfillCursor>,
     pub next: RoomScopedBackfillCursor,
     pub expected_room_revision: u64,
+    /// A chain pull lands beside the channel's window pass and leaves its
+    /// cursor exactly as it was.
+    pub keep_cursor: bool,
     pub required_operations: Vec<RoomOperationId>,
     pub required_scopes: BTreeMap<RoomOperationId, RoomScopeId>,
     /// The page's seeds: each the lowest required operation of a chain this
@@ -62,8 +65,8 @@ impl Store {
     ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
         if context.room != batch.room_id
             || context.required_operations.len() > 64
-            || context.seeds.len() > 8
-            || seed_tokens.len() > 8
+            || context.seeds.len() > hub_core::limits::ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS
+            || seed_tokens.len() > hub_core::limits::ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS
         {
             return Err(RoomScopedAdmissionError::InvalidHistoryContext);
         }
@@ -92,14 +95,16 @@ impl Store {
         if revision != context.expected_room_revision {
             return Err(RoomScopedAdmissionError::StaleHistoryContext);
         }
-        if !crate::room_scoped_history_window::compare_cursor_in_write(
-            &write,
-            context.room,
-            context.channel,
-            context.window,
-            context.expected_cursor,
-            context.next,
-        )? {
+        if !context.keep_cursor
+            && !crate::room_scoped_history_window::compare_cursor_in_write(
+                &write,
+                context.room,
+                context.channel,
+                context.window,
+                context.expected_cursor,
+                context.next,
+            )?
+        {
             return Err(RoomScopedAdmissionError::StaleHistoryContext);
         }
         let mut minimum: BTreeMap<ChainKey, &VerifiedRoomScopedOperation> = BTreeMap::new();
@@ -128,8 +133,9 @@ impl Store {
                 *entry = token;
             }
         }
-        // A page continues at most one chain and seeds at most eight more.
-        if minimum.len() > 9 {
+        // A page continues at most one chain and seeds at most
+        // `ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS` more (W5).
+        if minimum.len() > hub_core::limits::ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS + 1 {
             return Err(RoomScopedAdmissionError::InvalidHistoryContext);
         }
         // Each seed's signed operation, matched to its claim.

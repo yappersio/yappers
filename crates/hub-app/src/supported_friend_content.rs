@@ -370,6 +370,131 @@ mod tests {
         }
     }
 
+    /// Every parked DM decoder and the format level it first shipped at. A new decoder needs an
+    /// entry at a level above every earlier one, and [`hub_core::FORMAT_LEVEL`] must rise to it.
+    const PARKED_CONTENT_DECODERS: &[(&str, u32)] = &[
+        (DIRECT_MESSAGE_CONTENT_TYPE, 1),
+        (DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, 1),
+        (DIRECT_MESSAGE_EDIT_CONTENT_TYPE, 1),
+        (DIRECT_MESSAGE_DELETE_CONTENT_TYPE, 1),
+        (DIRECT_MESSAGE_REACTION_CONTENT_TYPE, 1),
+        (DIRECT_MESSAGE_PIN_CONTENT_TYPE, 1),
+    ];
+
+    /// The decoders that existed at the generation-1 freeze, level 1. A new decoder must not be
+    /// added here: it ships at a later level and raises [`hub_core::FORMAT_LEVEL`].
+    const FROZEN_PARKED_CONTENT_DECODERS: &[&str] = &[
+        DIRECT_MESSAGE_CONTENT_TYPE,
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+        DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+        DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        DIRECT_MESSAGE_PIN_CONTENT_TYPE,
+    ];
+
+    /// Every variant, so a new one cannot slip past the registry check.
+    fn every_content() -> [SupportedFriendPacketContent; 18] {
+        use SupportedFriendPacketContent as Content;
+        let all = [
+            Content::DirectMessage,
+            Content::DirectMessageAttachments,
+            Content::DirectMessageEdit,
+            Content::DirectMessageDelete,
+            Content::DirectMessageReaction,
+            Content::DirectMessagePin,
+            Content::ProfileCard,
+            Content::ProfileCardRequest,
+            Content::RestoreRendezvousGrant,
+            Content::RelationshipFreezeEvidence,
+            Content::DmHistoryShareRequest,
+            Content::DmHistoryShareGrant,
+            Content::AudioOffer,
+            Content::AudioAccept,
+            Content::AudioReject,
+            Content::AudioStop,
+            Content::Opaque,
+            Content::Unknown,
+        ];
+        for content in all {
+            match content {
+                Content::DirectMessage
+                | Content::DirectMessageAttachments
+                | Content::DirectMessageEdit
+                | Content::DirectMessageDelete
+                | Content::DirectMessageReaction
+                | Content::DirectMessagePin
+                | Content::ProfileCard
+                | Content::ProfileCardRequest
+                | Content::RestoreRendezvousGrant
+                | Content::RelationshipFreezeEvidence
+                | Content::DmHistoryShareRequest
+                | Content::DmHistoryShareGrant
+                | Content::AudioOffer
+                | Content::AudioAccept
+                | Content::AudioReject
+                | Content::AudioStop
+                | Content::Opaque
+                | Content::Unknown => {}
+            }
+        }
+        all
+    }
+
+    /// Whether parked replay applies this content to the archive. This is deliberately narrow:
+    /// the other known types are removed without effect, never decoded as a parked message.
+    fn applied_by_parked_replay(content: SupportedFriendPacketContent) -> bool {
+        matches!(
+            content,
+            SupportedFriendPacketContent::DirectMessage
+                | SupportedFriendPacketContent::DirectMessageAttachments
+                | SupportedFriendPacketContent::DirectMessageEdit
+                | SupportedFriendPacketContent::DirectMessageDelete
+                | SupportedFriendPacketContent::DirectMessageReaction
+                | SupportedFriendPacketContent::DirectMessagePin
+        )
+    }
+
+    /// FC-08 / test 12: adding a parked-content decoder without raising `FORMAT_LEVEL` fails.
+    #[test]
+    fn every_parked_decoder_is_part_of_the_current_format_level() {
+        let applied: Vec<_> = every_content()
+            .into_iter()
+            .filter(|content| applied_by_parked_replay(*content))
+            .collect();
+        for content in &applied {
+            assert!(
+                PARKED_CONTENT_DECODERS.iter().any(|(label, _)| {
+                    SupportedFriendPacketContent::from_content_type(label) == Some(*content)
+                }),
+                "a new parked-content decoder needs a PARKED_CONTENT_DECODERS entry"
+            );
+        }
+        for (label, _) in PARKED_CONTENT_DECODERS {
+            let content = SupportedFriendPacketContent::from_content_type(label)
+                .expect("a parked decoder is a known type");
+            assert!(applied.contains(&content));
+        }
+        let level = PARKED_CONTENT_DECODERS
+            .iter()
+            .map(|(_, level)| *level)
+            .max()
+            .unwrap_or(0);
+        assert_eq!(
+            level,
+            hub_core::FORMAT_LEVEL,
+            "raise FORMAT_LEVEL when a parked-content decoder is added"
+        );
+        let level_one: Vec<_> = PARKED_CONTENT_DECODERS
+            .iter()
+            .filter(|(_, level)| *level == 1)
+            .map(|(label, _)| *label)
+            .collect();
+        assert_eq!(
+            level_one, FROZEN_PARKED_CONTENT_DECODERS,
+            "a decoder added after the freeze ships above level 1"
+        );
+    }
+
     /// #142: the pin type is hyphenated, not under the direct-message type
     /// prefix, so a reader without it parks it and shows no placeholder row.
     #[test]

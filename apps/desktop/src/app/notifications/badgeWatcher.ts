@@ -36,7 +36,11 @@ export function createBadgeWatcher(context: WatcherContext): Watcher {
 
   return {
     start() {
-      const update = () => deps.badge.update(count());
+      const update = () => {
+        const value = count();
+        deps.badge.update(value);
+        deps.unread?.(value);
+      };
       update();
       const stops = [
         deps.queryStore.subscribe(update),

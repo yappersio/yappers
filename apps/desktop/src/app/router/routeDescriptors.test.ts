@@ -21,6 +21,7 @@ describe("settings sections", () => {
   it("lists every section the navigator shows, in its order (design-system 10.12.1)", () => {
     expect(productSettingsSections).toEqual([
       "profile",
+      "accounts",
       "privacy",
       "appearance",
       "language",

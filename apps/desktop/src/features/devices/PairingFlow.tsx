@@ -15,6 +15,7 @@ import {
 import { ComparisonWords } from "../../shared/ui/pairing/ComparisonWords";
 import { PairingCodeDisplay } from "../../shared/ui/pairing/PairingCodeDisplay";
 import { canScanQr } from "../../shared/platform/canScanQr";
+import { useRootPassword } from "../lock/useRootPassword";
 import { useI18n } from "../../i18n/I18nProvider";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -261,15 +262,18 @@ export function PairDeviceModal({
   const [showingCode, setShowingCode] = useState(false);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const formId = useId();
+  const password = useRootPassword(accountId);
   const invitationActive = pairingInvitation !== null || showingCode;
 
   async function showCode() {
     if (busy) return;
+    const secret = await password.request();
+    if (secret === null) return;
     setBusy(true);
     setErrorCode(null);
     setShowingCode(true);
     try {
-      const snapshot = await showPairingCode();
+      const snapshot = await showPairingCode(secret === "" ? undefined : secret);
       onSnapshot(snapshot);
     } catch (error) {
       setShowingCode(false);
@@ -322,6 +326,8 @@ export function PairDeviceModal({
       setInvalidCode(true);
       return;
     }
+    const secret = await password.request();
+    if (secret === null) return;
     const operation = beginModalAsyncOperation(sessionId);
     if (operation === null) return;
     // The scanner answers once; a failed approval returns to the form with its error and must
@@ -331,7 +337,10 @@ export function PairDeviceModal({
     setErrorCode(null);
     setInvalidCode(false);
     try {
-      const response = await approvePairing(pairingCode);
+      const response = await approvePairing(
+        pairingCode,
+        secret === "" ? undefined : secret,
+      );
       if (
         response.snapshot.account.state !== "ready" ||
         response.snapshot.account.accountId !== accountId
@@ -439,6 +448,7 @@ export function PairDeviceModal({
   }
 
   return (
+    <>
     <HubDialog
       open
       portal={portal}
@@ -496,5 +506,7 @@ export function PairDeviceModal({
         </HubDisclosure> : codeField}
       </form>
     </HubDialog>
+    {password.prompt}
+    </>
   );
 }

@@ -67,7 +67,7 @@ function fixture() {
     capability(value: boolean | null) { available = value; binding.update(); },
     source(source: "camera" | "screen", generation = "1") {
       streams = [{ sharer: { accountId: "d", deviceId: "device" },
-        info: { source, generation } }] as AnnouncedStream[];
+        track: source, info: { generation, sound: false, encodings: [] } }] as AnnouncedStream[];
       binding.update(); return streams[0]!.sharer;
     },
     dispose() { binding.stop(); },

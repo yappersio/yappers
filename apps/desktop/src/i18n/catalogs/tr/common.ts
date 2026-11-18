@@ -93,6 +93,10 @@ export const commonMessages: MessageCatalog["common"] = {
       label: "Hesap kimliği nedir?",
       text: "Hesabının kalıcı kimliği. Arkadaş eklerken, kendi sunucunu kurarken ya da destek isterken paylaşabilirsin. Hiç değişmez.",
     },
+    theme: {
+      label: "Tema nedir?",
+      text: "Tema dosyası yerleşik bir düzenin renklerini değiştirir. Renkleri ve birkaç yapı seçimini değiştirebilir; düzeni, davranışı ya da uygulamanın güvenlik yüzeylerini değiştiremez.",
+    },
   },
   units: {
     byte: "B",

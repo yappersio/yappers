@@ -27,7 +27,9 @@ import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubSecretField } from "../../shared/ui/primitive/HubSecretField";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { loadAccounts, useAccounts } from "../accounts/accountsStore";
 import { OnboardingCard } from "../onboarding/OnboardingCard";
+import { LockAccountSwitch } from "./LockAccountSwitch";
 import { useAppLockStore } from "./appLockStore";
 import { LockCalls } from "./LockCalls";
 import { LockClock } from "./LockClock";
@@ -75,6 +77,8 @@ export interface LockPromptViewProps {
   alternative?: ReactNode;
   /** Why that second way just ended (the lock covers the toasts, so it is said here). */
   alternativeNote?: string | null;
+  /** The quiet way to another account; nothing until a second account exists. */
+  switchAccount?: ReactNode;
 }
 
 export function LockPromptView({
@@ -94,6 +98,7 @@ export function LockPromptView({
   above,
   alternative,
   alternativeNote = null,
+  switchAccount,
 }: LockPromptViewProps) {
   const { messages } = useI18n();
   const text = messages.lock;
@@ -187,6 +192,7 @@ export function LockPromptView({
       >
         <span key={announcement.id}>{announcement.text}</span>
       </HubVisuallyHidden>
+      {switchAccount}
     </>
   );
 }
@@ -207,8 +213,13 @@ function useLockedAccount(): LockAccount | null {
 
 /** The prompt on the real lock: the backend's status and refusals drive what it says. */
 export function LockPrompt({ kind }: { kind: "sealed" | "locked" }) {
-  const { messages } = useI18n();
+  const { locale, messages } = useI18n();
   const text = messages.lock;
+  const accountText = messages.accounts;
+  const accounts = useAccounts();
+  useEffect(() => {
+    void loadAccounts();
+  }, []);
   const unlock = useSyncExternalStore(
     unlockController.subscribe,
     unlockController.getState,
@@ -314,6 +325,9 @@ export function LockPrompt({ kind }: { kind: "sealed" | "locked" }) {
         </HubButton>
       ) : null}
       alternativeNote={biometricNote}
+      switchAccount={
+        <LockAccountSwitch entries={accounts.entries ?? []} text={accountText} locale={locale} />
+      }
     />
   );
 }

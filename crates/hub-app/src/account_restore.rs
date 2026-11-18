@@ -155,11 +155,17 @@ impl crate::HubApp {
         password: &VaultPassword,
     ) -> Result<(), crate::AppPasswordError> {
         let owner = self.account_restore.owner.load(Ordering::Acquire);
-        let root = pending
-            .root_vault()
-            .unlock_root_platform_user()
-            .await
-            .map_err(crate::AppPasswordError::Vault)?;
+        let root = if pending.root_vault().protector_kind() == VaultProtectorKind::PasswordArgon2id
+        {
+            pending.root_vault().unlock_root_password(
+                password,
+                &mut hub_crypto::UnlockThrottle::default(),
+                0,
+            )
+        } else {
+            pending.root_vault().unlock_root_platform_user().await
+        }
+        .map_err(crate::AppPasswordError::Vault)?;
         let device = pending
             .device_vault()
             .unlock_device_password(password, &mut hub_crypto::UnlockThrottle::default(), 0)

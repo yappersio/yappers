@@ -67,6 +67,7 @@ impl PasswordKdfParams {
     }
 }
 
+#[derive(Clone)]
 pub struct VaultPassword(pub(super) SecretString);
 
 impl VaultPassword {
@@ -346,6 +347,9 @@ impl fmt::Debug for RootVaultSession {
 pub struct DeviceVaultSession {
     pub(super) device: DeviceKeyBundle,
     pub(super) iroh_endpoint_secret: IrohEndpointSecret,
+    /// The root-derived recovery material this device holds, when it holds
+    /// the account root (SEC-2).
+    pub(super) recovery: Option<crate::DeviceRecoveryMaterial>,
     pub(super) opened_binding: Option<OpenedDeviceVaultBinding>,
 }
 
@@ -428,6 +432,20 @@ impl DeviceVaultSession {
         &self.iroh_endpoint_secret
     }
 
+    /// The root-derived material sealed into this device vault, if the device
+    /// holds the account root.
+    #[must_use]
+    pub fn recovery_material(&self) -> Option<&crate::DeviceRecoveryMaterial> {
+        self.recovery.as_ref()
+    }
+
+    /// Attaches the root-derived material a re-seal is about to store.
+    #[must_use]
+    pub fn with_recovery(mut self, recovery: crate::DeviceRecoveryMaterial) -> Self {
+        self.recovery = Some(recovery);
+        self
+    }
+
     #[must_use]
     pub fn into_parts(self) -> (DeviceKeyBundle, IrohEndpointSecret) {
         (self.device, self.iroh_endpoint_secret)
@@ -447,6 +465,7 @@ impl DeviceVaultSession {
         .map_err(|_| VaultError::InvalidPayload)?;
         Ok(Self {
             device,
+            recovery: self.recovery.clone(),
             opened_binding: self.opened_binding.clone(),
             iroh_endpoint_secret: IrohEndpointSecret::from_bytes(
                 *self.iroh_endpoint_secret.to_bytes(),

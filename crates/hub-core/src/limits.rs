@@ -5,8 +5,10 @@ use crate::message::MessageType;
 pub const HEADER_BYTES: usize = 16;
 pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
 /// P-FORWARD-COMPAT D9: the format this build reads. It rises when a build learns a kind or a
-/// field an older one parked as unknown, so the parked rows run again once at startup.
-pub const FORMAT_LEVEL: u32 = 3;
+/// field an older one parked as unknown, so the parked rows run again once at startup. ADR 0064
+/// resets it to 1 for the generation-1 tag: no parked row of an earlier level survives a fresh
+/// start, and every decoder this build ships is part of level 1.
+pub const FORMAT_LEVEL: u32 = 1;
 /// The most fields one extension region holds, known and unknown together.
 pub const MAX_EXTENSION_ENTRIES: usize = 32;
 /// The extension region cap of a governance action, an account operation, a writer action and a
@@ -285,6 +287,11 @@ pub const ROOM_SCOPED_ANCHOR_BYTES: usize = 2 * (1 + ROOM_SCOPED_ANCHOR_HEADS * 
 /// with room for the small fields a later build adds.
 pub const ROOM_SCOPED_CONTROL_EXTENSION_BYTES: usize =
     ROOM_SCOPED_ANCHOR_BYTES + SMALL_EXTENSION_BYTES;
+/// The most a canonical `RoomScopedControlAction` encodes to: its own body, the one-byte tag
+/// prefix the wrapper adds and its extension region. A governance record is its header plus this
+/// action, so the two bounds must leave room for each other inside one operation body (FC-23).
+pub const ROOM_SCOPED_CONTROL_ACTION_BYTES: usize =
+    ROOM_SCOPED_CONTROL_BODY_BYTES + 8 + ROOM_SCOPED_CONTROL_EXTENSION_BYTES;
 /// Exact maximum canonical `ANCHORED` writer-lane action (P-SPACE-AUTHZ): V1
 /// byte + one-byte Postcard varint action kind + a maximal anchor = 1 + 1 +
 /// 258 = 260.
@@ -684,19 +691,23 @@ pub const SUBJECT_READ_BYTES: usize = SUBJECT_WRITE_BYTES;
 /// `SUBJECT_CLOCK_ENTRIES` (1,024) live entries. One such clock alone
 /// already costs about 43 KB (`SUBJECT_WRITE_BYTES`), so a header naming
 /// several subjects cannot fill every one of their clocks this far within
-/// 60 KB: most combinations the bounds above permit do not fit here, by
-/// design. A writer that would otherwise overflow this ceiling omits a
+/// this ceiling: most combinations the bounds above permit do not fit here,
+/// by design. A writer that would otherwise overflow this ceiling omits a
 /// clock's entries and sets that clock's `truncated` flag; the decoder
 /// accepts a clock with fewer entries than `SUBJECT_CLOCK_ENTRIES` either
 /// way.
-pub const GOVERNANCE_HEADER_BODY_BYTES: usize = 60 * 1_024;
+///
+/// FC-23: the ceiling leaves room for the largest action, so a governance
+/// record's header plus a maximum action always fits `ROOM_OPERATION_BODY_BYTES`.
+pub const GOVERNANCE_HEADER_BODY_BYTES: usize =
+    ROOM_OPERATION_BODY_BYTES - ROOM_SCOPED_CONTROL_ACTION_BYTES;
 const _: () = assert!(
     SUBJECT_WRITE_BYTES < GOVERNANCE_HEADER_BODY_BYTES,
     "one fully populated subject clock must still fit a governance header on its own"
 );
 const _: () = assert!(
-    GOVERNANCE_HEADER_BODY_BYTES < ROOM_OPERATION_BODY_BYTES,
-    "a governance header must leave room inside the operation body for its action"
+    GOVERNANCE_HEADER_BODY_BYTES + ROOM_SCOPED_CONTROL_ACTION_BYTES <= ROOM_OPERATION_BODY_BYTES,
+    "a governance header and a maximum action must fit one operation body together"
 );
 /// Exact maximum canonical `RoomScopedChainRefIdBody`: V1 byte + the scope
 /// body (`ROOM_SCOPE_BODY_BYTES`) + a 32-byte account + a 32-byte device +
@@ -933,16 +944,25 @@ const _: () = assert!(
     ROOM_SCOPED_SESSION_OPS_PUSH_EXTENSION_BYTES <= ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES,
     "an OpsPush's region must fit a frame's region cap"
 );
+/// P-RANGED-HISTORY D3 (2026-11-16, W5): a `HistoryPage` names at most this
+/// many seeds (its `floors`), one per run. A page of short segments covers a
+/// 30-day window of a busy Space in about half the round trips eight seeds
+/// did; a `BoundedVec` bound cannot grow after the freeze.
+pub const ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS: usize = 32;
+/// One such floor as the page bound counts it: chain ref (32), position
+/// (10, the sequence and operation with framing slack, as the bound always
+/// counted it) and operation id (32): 74 bytes, W5's +24 x 74.
+pub const ROOM_SCOPED_SESSION_HISTORY_FLOOR_BYTES: usize = 32 + 10 + 32;
 /// `RoomScopedFrameKind` ceiling: `OpsPush` dominates every other variant
 /// (`Heads`, `WantOps`, `Objects`, `JoinRequest`, `JoinAccepted`, `Close`,
 /// `AuthorityPage`, whose own ceilings are all far smaller), plus slack for
 /// the manual tag/padding framing shared by every variant.
 /// RH1's final page includes full operation/object bounds, its own
-/// region, and eight (chain,seq,operation) floors. No payload cap is guessed.
+/// region, and the page's seeds (W5: 32). No payload cap is guessed.
 pub const ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES
     + ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES
     + ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES
-    + ROOM_SCOPED_SESSION_NOT_HELD_CHAINS * (32 + 10 + 32)
+    + ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS * ROOM_SCOPED_SESSION_HISTORY_FLOOR_BYTES
     + 128;
 pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize =
     (if ROOM_SCOPED_SESSION_OPS_PUSH_BYTES > ROOM_SCOPED_SESSION_HISTORY_PAGE_BYTES {

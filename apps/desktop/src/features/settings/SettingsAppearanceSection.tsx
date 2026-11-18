@@ -3,7 +3,8 @@ import { Suspense, useEffect, useRef, useState, useSyncExternalStore, type CSSPr
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { ExperiencePicker, type ExperiencePickerHandle } from "../../shared/theme/ExperiencePicker";
-import { useAppearance } from "../../shared/theme/useAppearance";
+import { commitSwitch, rollbackInstantly } from "../../shared/theme/experienceSwitch";
+import { lookLabel, useAppearance } from "../../shared/theme/useAppearance";
 import {
   appearancePreviewsPending,
   appearanceSettingsFor,
@@ -16,6 +17,7 @@ import {
 import { BackdropPicker } from "../../shared/ui/art/BackdropPicker";
 import { isCatalogImageId } from "../../shared/ui/art/catalogModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
 import {
@@ -31,7 +33,14 @@ import type {
   AppearancePortals,
 } from "../../state/appearance/appearanceSchema";
 import { setHomePlace, useHomePlace } from "../../state/appearance/spaceArtStore";
+import {
+  themeActions,
+  themeChoice,
+  themeLook,
+  useThemeState,
+} from "../../state/appearance/themeStore";
 import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
+import { SettingsThemeGroup } from "./SettingsThemeGroup";
 
 
 /**
@@ -86,6 +95,8 @@ function PortalPlayPreview({ portals, label }: { portals: AppearancePortals; lab
 export function SettingsAppearanceSection({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
   const text = messages.settings;
+  const appearanceText = messages.appearance;
+  const themeText = appearanceText.theme;
   const confirm = useConfirm();
   const pickerRef = useRef<ExperiencePickerHandle>(null);
   const titleId = "settings-appearance-title";
@@ -93,7 +104,9 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
   const documentPreview = useAppearanceStore((state) => state.preview !== null);
   // A pack's own Appearance setting previews through the same bar.
   const packPreview = useSyncExternalStore(subscribeAppearancePreviews, appearancePreviewsPending);
-  const previewActive = documentPreview || packPreview;
+  // The device theme previews through it too.
+  const themePreview = useThemeState((state) => state.preview);
+  const previewActive = documentPreview || packPreview || themePreview !== null;
   const saveFailed = useAppearanceStore((state) => state.saveFailed);
   const homePlace = useHomePlace();
   const {effective:{look}}=useAppearance();
@@ -111,10 +124,35 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
   // and pack-owned settings share the same preview bar.
   useEffect(() => () => {
     rollbackAppearancePreviews();
+    themeActions.rollbackPreview();
     appearanceStore.getState().rollbackPreview();
   }, []);
 
   async function keepChanges() {
+    const pendingTheme = themePreview;
+    if (pendingTheme !== null) {
+      const answer = await confirm({
+        title: themeText.installTitle,
+        description: themeText.installBody(
+          pendingTheme.name,
+          pendingTheme.author,
+          lookLabel(appearanceText, themeLook(pendingTheme)),
+        ),
+        confirmLabel: themeText.installAction,
+      });
+      if (answer.status !== "confirmed") return;
+      try {
+        await commitSwitch(themeChoice(pendingTheme));
+      } catch {
+        return;
+      }
+      if (!themeActions.commitPreview()) {
+        toast.show({ tone: "warning", title: themeText.saveFailed, owner: "settings-theme" });
+      }
+      persistHomeIntent();
+      commitAppearancePreviews();
+      return;
+    }
     try {
       await pickerRef.current?.commit();
     } catch {
@@ -133,8 +171,10 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
       tone: "danger",
     });
     if (result.status === "confirmed") {
+      rollbackInstantly();
       appearanceStore.getState().reset();
       resetAppearancePreviews();
+      themeActions.reset();
     }
   }
 
@@ -152,6 +192,8 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
       <SettingsGroup>
         <ExperiencePicker variant="settings" labelledBy={titleId} ref={pickerRef} />
       </SettingsGroup>
+
+      <SettingsThemeGroup beforePreview={async () => { await pickerRef.current?.commit(); }} />
 
       {LookSettings && lookSettingsPlacement === "group" && (
         <SettingsGroup><Suspense fallback={null}><LookSettings /></Suspense></SettingsGroup>
@@ -269,6 +311,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
           >
             <HubButton type="button" variant="quiet" onClick={() => {
               rollbackAppearancePreviews();
+              themeActions.rollbackPreview();
               appearanceStore.getState().rollbackPreview();
             }}>
               {text.cancelPreview}

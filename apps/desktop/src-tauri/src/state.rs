@@ -404,11 +404,14 @@ pub use scoped_word_filter::{
     ScopedWordFilterPresetInput, ScopedWordFilterResponse,
 };
 use screen_share::DesktopScreenShare;
-pub(crate) use screen_share::{CaptureGate, SharerSink, ViewerMessage, ViewerSink};
+pub(crate) use screen_share::FRAME_BATCH_MAX_BYTES;
+pub(crate) use screen_share::{CaptureGate, SharerSink};
 pub use screen_share::{
-    CodecDto, EncoderReportInput, MediaErrorInput, PushOutcomeDto, ScreenShareSettingsResponse,
-    ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
-    ShareSettingsInput, SharerEventDto, StreamPeerDto,
+    CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
+    PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
+    ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
+    ShareSettingsInput, SharerEventDto, StreamPeerDto, SubscriptionStatusDto, TrackDto,
+    WatchWantInput,
 };
 #[cfg(target_os = "macos")]
 pub use screen_share::{NativeShareInput, NativeUpdateInput};
@@ -1453,6 +1456,12 @@ pub(crate) enum DesktopStartupFailure {
     StoreVersionUnreadable,
     /// A device pairing left a journal this start cannot finish.
     PairingJournal,
+    /// This slot opened with an account id another slot on the device already
+    /// holds; the two copies may not run together.
+    AccountDuplicateOnDevice,
+    /// A swap could not drain the old account within its bound; Retry runs the
+    /// drain again and then opens the slot.
+    AccountSwitchDrainTimeout,
     /// Anything else that stopped the open.
     StoreOpen,
 }
@@ -1508,6 +1517,8 @@ impl DesktopStartupFailure {
             Self::KeystoreUnavailablePersistent => "keystore_unavailable_persistent",
             Self::StoreVersionUnreadable => "store_version_unreadable",
             Self::PairingJournal => "pairing_journal_failed",
+            Self::AccountDuplicateOnDevice => "account_duplicate_on_device",
+            Self::AccountSwitchDrainTimeout => "account_switch_drain_timeout",
             Self::StoreOpen => "store_open_failed",
         }
     }
@@ -3472,9 +3483,42 @@ impl DesktopState {
         DesktopStateError::PairingUnavailable
     }
 
+    /// Releases the root [`Self::open_root_for_action`] opened. Another
+    /// action, such as a shown pairing code, may still hold it.
+    pub(crate) fn close_root_action(&self) {
+        self.app.close_root_action();
+    }
+
+    /// Opens the root for a person's action with the app password the UI
+    /// collected. Returns whether this action opened it (and must close it
+    /// again when it ends). Without a password the action opens it as before.
+    pub(crate) async fn open_root_for_action(
+        &self,
+        root_password: Option<String>,
+    ) -> Result<bool, DesktopStateError> {
+        if !self
+            .app
+            .app_password_status()
+            .map_err(app_lock::map_app_password_error)?
+            .password_set()
+        {
+            return Ok(false);
+        }
+        let password = root_password.ok_or(DesktopStateError::AppLock(
+            AppLockErrorKind::CurrentRequired,
+        ))?;
+        let password = app_lock::app_password_input(password)?;
+        self.app
+            .open_local_root_with_password(password, now_ms()?)
+            .await
+            .map_err(device::map_root_unlock_error)?;
+        Ok(true)
+    }
+
     pub async fn approve_pairing(
         &self,
         pairing_code: String,
+        root_password: Option<String>,
     ) -> Result<ApprovedPairingResponse, DesktopStateError> {
         let pairing_code = Zeroizing::new(pairing_code);
         if pairing_code.len() > MAX_PAIRING_CODE_INPUT_BYTES {
@@ -3495,6 +3539,10 @@ impl DesktopState {
                 return Err(DesktopStateError::PairingCodeForNewDevice);
             }
         };
+        // A password-sealed root is opened for the approval through the UI's
+        // existing app-password prompt; the guard drops it when approval ends.
+        let root_opened = self.open_root_for_action(root_password).await?;
+        let _root_guard = root_opened.then(|| CloseRootOnDrop(&self.app));
         // Feeding a code to this device ends the code it was showing.
         self.cancel_open_pairing_invitation();
         self.approve_pairing_payload(&qr, hub_app::PairingOrigin::ScannedOffer)
@@ -3719,11 +3767,50 @@ impl DesktopState {
             .await
     }
 
-    fn clear_approver_comparison(&self) {
+    pub(crate) fn clear_approver_comparison(&self) {
         *self
             .approver_comparison
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Cancels a shown pairing code and clears the approver comparison: a swap
+    /// ends both before the old account's network goes.
+    pub(crate) fn cancel_shown_pairing_code(&self) {
+        if let Some(snapshot) = self.pairing_invitation_snapshot()
+            && let Ok(session_id) = parse_pairing_session_id(&snapshot.session_id)
+        {
+            let _ = self.cancel_pairing_invitation(session_id);
+        }
+        self.cancel_pairing_invitation_task();
+        self.clear_approver_comparison();
+    }
+
+    /// Whether a pairing, a restore or a salvage holds this account's data:
+    /// a swap asks first, because each of them writes into the account it
+    /// started on.
+    pub(crate) fn account_setup_running(&self) -> bool {
+        let restore = self
+            .restore_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        let invitation = self
+            .pairing_invitation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        let joining = self
+            .joiner_pairing_task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        let approval = self
+            .approver_comparison
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        restore || invitation || joining || approval || crate::state::salvage::salvage_running()
     }
 
     /// Publishes a finished approval attempt once, under `operations`, and never a stale one.
@@ -4532,6 +4619,16 @@ pub(super) const fn map_platform_vault_error(error: VaultError) -> Option<Deskto
             Some(DesktopStateError::PlatformVaultAccessFailed)
         }
         _ => None,
+    }
+}
+
+/// Drops the root one action opened with the app password when the action
+/// ends, on success, error or cancellation.
+struct CloseRootOnDrop<'a>(&'a hub_app::HubApp);
+
+impl Drop for CloseRootOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.close_root_action();
     }
 }
 

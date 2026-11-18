@@ -48,6 +48,33 @@ pub async fn push_native_disable(app: &AppHandle) -> Result<(), PushUnsupported>
     }
     app.state::<NativePushAdapter>().0.disable().await
 }
+
+/// Turns the device registration off only when no slot still has push on:
+/// an inactive account keeps the shared token and the native "on" flag.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) async fn disable_native_push(app: &AppHandle) {
+    const NATIVE_PUSH_WIPE: Duration = Duration::from_secs(5);
+    if let Some(adapter) = app.try_state::<NativePushAdapter>() {
+        let provider = Arc::clone(&adapter.0);
+        if !matches!(
+            tokio::time::timeout(NATIVE_PUSH_WIPE, provider.disable()).await,
+            Ok(Ok(()))
+        ) {
+            tracing::warn!("push: the native registration could not be turned off");
+        }
+    }
+    #[cfg(target_os = "android")]
+    crate::android_push::forget_native().await;
+}
+/// Drops the delivered OS notifications of the account that is being left.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn clear_delivered_notifications() {
+    #[cfg(target_os = "android")]
+    crate::android_push::clear_delivered();
+    #[cfg(target_os = "ios")]
+    crate::ios_push::clear_delivered();
+}
+
 struct Host {
     app: AppHandle,
     state: Arc<crate::state::DesktopState>,
@@ -57,7 +84,16 @@ impl PushHost for Host {
         Box::pin(push_native_enable(&self.app))
     }
     fn native_disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
-        Box::pin(push_native_disable(&self.app))
+        Box::pin(async move {
+            if let Some(host) = self.app.try_state::<crate::account_host::AccountHost>()
+                && let Some(runtime) = host.current_runtime()
+                && host.another_slot_has_push(runtime.slot())
+            {
+                // Another slot still needs the shared device token.
+                return Ok(());
+            }
+            push_native_disable(&self.app).await
+        })
     }
     fn register(
         &self,
@@ -190,14 +226,22 @@ pub(crate) async fn push_settings_get(state: Active) -> Result<PushSettingsRespo
 #[tauri::command]
 pub(crate) async fn push_settings_set(
     enabled: bool,
+    app: tauri::AppHandle,
     state: Active,
 ) -> Result<PushSettingsResponse, CommandError> {
     let result = state
         .push_settings_set(enabled)
         .map_err(CommandError::from)?;
+    let host = app.state::<crate::account_host::AccountHost>();
+    let slot = state.runtime().slot().clone();
+    host.set_push_enabled(&slot, result.enabled())?;
     #[cfg(target_os = "android")]
     if !enabled {
         crate::android_push::suspend_delivery().await;
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if !host.any_push_on() {
+        disable_native_push(&app).await;
     }
     Ok(result)
 }
@@ -213,17 +257,44 @@ pub(crate) async fn push_token_updated(
     if !native_available(&app) {
         return state.push_settings_get().map_err(Into::into);
     }
+    // Only the host knows which slot is open now, so its route is the one a wake can carry.
+    let route = app
+        .try_state::<crate::account_host::AccountHost>()
+        .and_then(|host| host.active_push_route());
     state
-        .push_token_updated(platform, environment, token, voip_token)
+        .push_token_updated(platform, environment, token, voip_token, route)
         .map_err(Into::into)
 }
 #[tauri::command]
-pub(crate) async fn push_wake(class: u8, state: Active) -> Result<PushWakeResponse, CommandError> {
+pub(crate) async fn push_wake(
+    class: u8,
+    tag: Option<String>,
+    app: AppHandle,
+    state: Active,
+) -> Result<PushWakeResponse, CommandError> {
     let class = match class {
         1 => PushWakeClass::MESSAGE,
         2 => PushWakeClass::CALL,
         _ => return Err(DesktopStateError::InvalidPushToken.into()),
     };
+    let route = app
+        .state::<crate::account_host::AccountHost>()
+        .route_wake(tag.as_deref());
+    crate::account_host::announce_push_wake(&app, &route);
+    match route {
+        crate::account_host::WakeRoute::Handled => {}
+        crate::account_host::WakeRoute::Dropped => {
+            return Ok(hub_app::push_registration::PushWakeOutcome::default().into());
+        }
+        crate::account_host::WakeRoute::ColdNotice
+        | crate::account_host::WakeRoute::Routed { .. } => {
+            return Ok(hub_app::push_registration::PushWakeOutcome {
+                timed_out: true,
+                ..Default::default()
+            }
+            .into());
+        }
+    }
     let budget = if cfg!(target_os = "ios") && class == PushWakeClass::CALL {
         25
     } else if cfg!(target_os = "ios") {

@@ -3,6 +3,7 @@ import { reportingMessages } from "./reporting";
 import { connectionPrivacyMessages } from "./connectionPrivacy";
 import { backdropMessages } from "./backdrops";
 import { activityMessages } from "./activity";
+import { accountsMessages } from "./accounts";
 import { appMessages } from "./app";
 import { appearanceMessages } from "./appearance";
 import { callsMessages } from "./calls";
@@ -57,6 +58,7 @@ import { wordFilterMessages } from "./wordFilter";
 import type { MessageCatalog } from "../../types";
 
 export const trCatalog: MessageCatalog = {
+  accounts: accountsMessages,
   inbox: inboxMessages,
   backupBuddy: backupBuddyMessages,
   backdrops: backdropMessages,

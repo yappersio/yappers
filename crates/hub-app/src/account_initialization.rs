@@ -6,8 +6,8 @@ use hub_core::{
 };
 use hub_crypto::PendingPlatformVaultRecord;
 use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret, OsEntropy,
-    VaultError, VaultPassword, VaultRecord,
+    AccountMnemonic, DeviceKeyBundle, DeviceRecoveryMaterial, EntropyError, EntropySource,
+    IrohEndpointSecret, OsEntropy, VaultError, VaultPassword, VaultRecord,
 };
 use hub_store::{InitialIdentity, LocalIdentity, StoreError};
 use zeroize::Zeroizing;
@@ -205,20 +205,30 @@ impl HubApp {
             return Err(StoreError::IdentityInitConflict.into());
         }
         let material = prepare_restore_material(&mnemonic, entropy)?;
-        let root = VaultRecord::seal_root_platform_user(&mnemonic, entropy).await?;
+        let recovery = DeviceRecoveryMaterial::derive_from_mnemonic(&mnemonic)?;
+        let root = match device_password {
+            // A restore chosen with an app password seals both vaults with it.
+            Some(password) => VaultRecord::seal_root_password(&mnemonic, password, entropy)
+                .map(InitialRootVault::Password)?,
+            None => VaultRecord::seal_root_platform_user(&mnemonic, entropy)
+                .await
+                .map(InitialRootVault::Platform)?,
+        };
         let device = match device_password {
-            Some(password) => VaultRecord::seal_device_password(
+            Some(password) => VaultRecord::seal_device_password_with_recovery(
                 material.account_id,
                 &material.device,
                 &material.endpoint_secret,
+                Some(&recovery),
                 password,
                 entropy,
             )
             .map(InitialDeviceVault::Password),
-            None => VaultRecord::seal_device_platform_user(
+            None => VaultRecord::seal_device_platform_user_with_recovery(
                 material.account_id,
                 &material.device,
                 &material.endpoint_secret,
+                &recovery,
                 entropy,
             )
             .await
@@ -227,7 +237,7 @@ impl HubApp {
         let device = match device {
             Ok(device) => device,
             Err(error) => {
-                let _ = root.discard().await;
+                root.discard().await;
                 return Err(error.into());
             }
         };
@@ -277,7 +287,7 @@ impl HubApp {
             })
             .unwrap_or(true);
         if owned {
-            let _ = root.commit();
+            root.commit();
             device.commit();
         } else {
             discard_pending_vaults(root, device).await;
@@ -446,20 +456,30 @@ impl HubApp {
             return Err(StoreError::IdentityInitConflict.into());
         }
         let material = prepare_account_material(&mnemonic, entropy)?;
-        let root_vault = VaultRecord::seal_root_platform_user(&mnemonic, entropy).await?;
+        let recovery = DeviceRecoveryMaterial::derive_from_mnemonic(&mnemonic)?;
+        let root_vault = match device_password {
+            // An account created with an app password seals both vaults with it.
+            Some(password) => VaultRecord::seal_root_password(&mnemonic, password, entropy)
+                .map(InitialRootVault::Password)?,
+            None => VaultRecord::seal_root_platform_user(&mnemonic, entropy)
+                .await
+                .map(InitialRootVault::Platform)?,
+        };
         let sealed_device = match device_password {
-            Some(password) => VaultRecord::seal_device_password(
+            Some(password) => VaultRecord::seal_device_password_with_recovery(
                 material.account_id,
                 &material.device,
                 &material.endpoint_secret,
+                Some(&recovery),
                 password,
                 entropy,
             )
             .map(InitialDeviceVault::Password),
-            None => VaultRecord::seal_device_platform_user(
+            None => VaultRecord::seal_device_platform_user_with_recovery(
                 material.account_id,
                 &material.device,
                 &material.endpoint_secret,
+                &recovery,
                 entropy,
             )
             .await
@@ -515,14 +535,14 @@ impl HubApp {
                 .owns_initial_identity_vaults(&identity)
                 .unwrap_or(true)
             {
-                let _committed_root = root_vault.commit();
+                root_vault.commit();
                 device_vault.commit();
             } else {
                 discard_pending_vaults(root_vault, device_vault).await;
             }
             return Err(error);
         }
-        let _committed_root = root_vault.commit();
+        root_vault.commit();
         let device_record = device_vault.record().clone();
         device_vault.commit();
         let outcome = self.finish_account_activation(&material, backup_words)?;
@@ -788,6 +808,32 @@ fn prepare_account_material(
 
 /// The device vault of an account created or imported for the platform user:
 /// sealed by the OS keystore, or (test round 1, T30) by the app password.
+enum InitialRootVault {
+    Platform(PendingPlatformVaultRecord),
+    Password(VaultRecord),
+}
+
+impl InitialRootVault {
+    fn record(&self) -> &VaultRecord {
+        match self {
+            Self::Platform(pending) => pending.record(),
+            Self::Password(record) => record,
+        }
+    }
+
+    fn commit(self) {
+        if let Self::Platform(pending) = self {
+            let _record = pending.commit();
+        }
+    }
+
+    async fn discard(self) {
+        if let Self::Platform(pending) = self {
+            let _ = pending.discard().await;
+        }
+    }
+}
+
 enum InitialDeviceVault {
     Platform(PendingPlatformVaultRecord),
     Password(VaultRecord),
@@ -814,8 +860,8 @@ impl InitialDeviceVault {
     }
 }
 
-async fn discard_pending_vaults(root: PendingPlatformVaultRecord, device: InitialDeviceVault) {
-    let _ = root.discard().await;
+async fn discard_pending_vaults(root: InitialRootVault, device: InitialDeviceVault) {
+    root.discard().await;
     device.discard().await;
 }
 
@@ -885,18 +931,27 @@ fn seal_vaults(
     endpoint_secret: &IrohEndpointSecret,
     protector: InitialVaultProtector<'_>,
     entropy: &mut impl EntropySource,
-) -> Result<(VaultRecord, VaultRecord), VaultError> {
+) -> Result<(VaultRecord, VaultRecord), AccountInitializationError> {
+    let recovery = DeviceRecoveryMaterial::derive_from_mnemonic(mnemonic)?;
     match protector {
         InitialVaultProtector::WindowsUser => Ok((
             VaultRecord::seal_root_windows(mnemonic, entropy)?,
-            VaultRecord::seal_device_windows(account_id, device, endpoint_secret, entropy)?,
-        )),
-        InitialVaultProtector::Password(password) => Ok((
-            VaultRecord::seal_root_password(mnemonic, password, entropy)?,
-            VaultRecord::seal_device_password(
+            VaultRecord::seal_device_windows_with_recovery(
                 account_id,
                 device,
                 endpoint_secret,
+                Some(&recovery),
+                entropy,
+            )?,
+        )),
+        // The app password protects both vaults, not only the device's.
+        InitialVaultProtector::Password(password) => Ok((
+            VaultRecord::seal_root_password(mnemonic, password, entropy)?,
+            VaultRecord::seal_device_password_with_recovery(
+                account_id,
+                device,
+                endpoint_secret,
+                Some(&recovery),
                 password,
                 entropy,
             )?,

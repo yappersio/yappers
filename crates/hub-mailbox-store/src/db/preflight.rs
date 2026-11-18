@@ -26,7 +26,7 @@ pub(super) fn validate_paths(message: &Path, ledger: &Path, config: &StoreConfig
                 // A newly created redb image can have headers and allocator state
                 // but no application tables if initialization was interrupted.
                 if database.begin_read()?.list_tables()?.next().is_some() {
-                    validate_image(&database, config, definitions)?;
+                    validate_existing(&database, config, definitions)?;
                 }
             }
             // A real crash can leave no usable quick-repair allocator snapshot.

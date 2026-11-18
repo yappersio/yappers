@@ -237,44 +237,154 @@ fn current_carriage_proof_signature_preimage_is_exact() {
     );
 }
 
+/// Every variant of a domain registry: the `match` stops compiling when a variant is
+/// missing from the list.
+macro_rules! every_domain {
+    ($enum:ident: $($variant:path),+ $(,)?) => {{
+        fn exhaustive(domain: $enum) {
+            match domain {
+                $($variant)|+ => {}
+            }
+        }
+        let _ = exhaustive;
+        [$($variant),+]
+    }};
+}
+
 #[test]
 fn signature_domain_registry_is_exact() {
-    assert_eq!(
-        SignatureDomain::MediaAdmissionLease.as_bytes(),
-        b"hub.media-admission-lease-signature.v1"
+    let every = every_domain!(SignatureDomain:
+        SignatureDomain::AccountBackup,
+        SignatureDomain::FriendRecoveryRead,
+        SignatureDomain::DmHistoryShareGrant,
+        SignatureDomain::BackupTrust,
+        SignatureDomain::BackupRetrieve,
+        SignatureDomain::RestoreRendezvousGrant,
+        SignatureDomain::ChannelObjectKeyGrant,
+        SignatureDomain::MediaAdmissionLease,
+        SignatureDomain::MediaKeyGrant,
+        SignatureDomain::FriendRequest,
+        SignatureDomain::FriendRejection,
+        SignatureDomain::FriendCancellation,
+        SignatureDomain::RootGovernance,
+        SignatureDomain::DeviceActivation,
+        SignatureDomain::DeviceOperation,
+        SignatureDomain::DeviceRoute,
+        SignatureDomain::DeviceManifest,
+        SignatureDomain::HubCard,
+        SignatureDomain::ProfileCard,
+        SignatureDomain::RoomMemberProfileCard,
+        SignatureDomain::RoomScopedReactionState,
+        SignatureDomain::SpaceTitleRecord,
+        SignatureDomain::Packet,
+        SignatureDomain::Receipt,
+        SignatureDomain::PairingControl,
+        SignatureDomain::PairingRecoveryRequest,
+        SignatureDomain::PairingRecoveryBootstrap,
+        SignatureDomain::PairingRecoveryInstalled,
+        SignatureDomain::RelationshipEvent,
+        SignatureDomain::RoomScopedOperation,
+        SignatureDomain::RoomTargetJoinRequest,
+        SignatureDomain::RoomScopedSessionInitiatorProof,
+        SignatureDomain::RoomScopedSessionResponderProof,
+        SignatureDomain::DeviceCatalogRequest,
+        SignatureDomain::DeviceCatalogPage,
+        SignatureDomain::PeerGovernanceRequest,
+        SignatureDomain::PeerGovernancePage,
+        SignatureDomain::AccountGovernanceRequest,
+        SignatureDomain::AccountGovernancePage,
+        SignatureDomain::ManifestRefreshRequest,
+        SignatureDomain::ManifestRefreshPage,
+        SignatureDomain::HubCardGovernanceBootstrapAnchor,
+        SignatureDomain::HubCardGovernanceBootstrapPage,
+        SignatureDomain::AudioSessionProof,
+        SignatureDomain::ManifestAuthorityBinding,
+        SignatureDomain::CurrentCarriageProof,
+        SignatureDomain::VoiceState,
+        SignatureDomain::VoiceLinkInitiatorProof,
+        SignatureDomain::VoiceLinkResponderProof,
+        SignatureDomain::PresenceState,
+        SignatureDomain::TypingSignal,
+        SignatureDomain::CheckpointAttestation,
+        SignatureDomain::VideoFrame,
+        SignatureDomain::VoiceFrame,
+        SignatureDomain::RoomJoinLinkPossession,
+        SignatureDomain::RoomJoinLinkRequest,
+        SignatureDomain::PushWakeBatch,
+        SignatureDomain::ScopedLinkDisplayHint,
+        SignatureDomain::SpaceWakeRegistration,
+        SignatureDomain::SpaceReport,
+        SignatureDomain::SpaceReportStatus,
     );
-    assert_eq!(
-        SignatureDomain::MediaAdmissionLease.message_type(),
-        MessageType::LiveAudio
-    );
-    assert_eq!(
-        SignatureDomain::FriendRequest.as_bytes(),
-        b"hub.friend-request-signature.v1"
-    );
-    assert_eq!(
-        SignatureDomain::FriendRequest.message_type(),
-        MessageType::FriendRequest
-    );
-    assert_eq!(
-        SignatureDomain::FriendRejection.as_bytes(),
-        b"hub.friend-rejection-signature.v1"
-    );
-    assert_eq!(
-        SignatureDomain::FriendRejection.message_type(),
-        MessageType::FriendDecision
-    );
-    assert_eq!(
-        SignatureDomain::FriendCancellation.as_bytes(),
-        b"hub.friend-cancellation-signature.v1"
-    );
-    assert_eq!(
-        SignatureDomain::FriendCancellation.message_type(),
-        MessageType::FriendDecision
-    );
-    let registry = [
+    let table = [
+        (
+            SignatureDomain::AccountBackup,
+            b"hub.account-backup-signature.v1".as_slice(),
+            MessageType::BackupFileChunk,
+        ),
+        (
+            SignatureDomain::FriendRecoveryRead,
+            b"hub.friend-recovery-read-signature.v1".as_slice(),
+            MessageType::FriendRecoveryFrame,
+        ),
+        (
+            SignatureDomain::DmHistoryShareGrant,
+            b"hub.dm-history-share-grant.v1".as_slice(),
+            MessageType::DmHistoryShare,
+        ),
+        (
+            SignatureDomain::BackupTrust,
+            b"hub.account-backup-trust-signature.v1".as_slice(),
+            MessageType::BackupBuddyRequest,
+        ),
+        (
+            SignatureDomain::BackupRetrieve,
+            b"hub.account-backup-retrieve-signature.v1".as_slice(),
+            MessageType::BackupBuddyRequest,
+        ),
+        (
+            SignatureDomain::RestoreRendezvousGrant,
+            b"hub.restore-rendezvous-grant-signature.v1".as_slice(),
+            MessageType::Packet,
+        ),
+        (
+            SignatureDomain::ChannelObjectKeyGrant,
+            b"hub.channel-object-key-grant-signature.v1".as_slice(),
+            MessageType::RoomSync,
+        ),
+        (
+            SignatureDomain::MediaAdmissionLease,
+            b"hub.media-admission-lease-signature.v1".as_slice(),
+            MessageType::LiveAudio,
+        ),
+        (
+            SignatureDomain::MediaKeyGrant,
+            b"hub.media-key-grant-signature.v1".as_slice(),
+            MessageType::LiveAudio,
+        ),
+        (
+            SignatureDomain::FriendRequest,
+            b"hub.friend-request-signature.v1".as_slice(),
+            MessageType::FriendRequest,
+        ),
+        (
+            SignatureDomain::FriendRejection,
+            b"hub.friend-rejection-signature.v1".as_slice(),
+            MessageType::FriendDecision,
+        ),
+        (
+            SignatureDomain::FriendCancellation,
+            b"hub.friend-cancellation-signature.v1".as_slice(),
+            MessageType::FriendDecision,
+        ),
         (
             SignatureDomain::RootGovernance,
             b"hub.root-governance.v1".as_slice(),
+            MessageType::RootGovernance,
+        ),
+        (
+            SignatureDomain::DeviceActivation,
+            b"hub.device-activation.v1".as_slice(),
             MessageType::RootGovernance,
         ),
         (
@@ -296,6 +406,11 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::HubCard,
             b"hub.hub-card.v1".as_slice(),
             MessageType::HubCard,
+        ),
+        (
+            SignatureDomain::ProfileCard,
+            b"hub.profile-card.v1".as_slice(),
+            MessageType::DeviceOperation,
         ),
         (
             SignatureDomain::RoomMemberProfileCard,
@@ -328,6 +443,21 @@ fn signature_domain_registry_is_exact() {
             MessageType::Pairing,
         ),
         (
+            SignatureDomain::PairingRecoveryRequest,
+            b"hub.pairing-recovery-request-signature.v1".as_slice(),
+            MessageType::Pairing,
+        ),
+        (
+            SignatureDomain::PairingRecoveryBootstrap,
+            b"hub.pairing-recovery-bootstrap-signature.v1".as_slice(),
+            MessageType::Pairing,
+        ),
+        (
+            SignatureDomain::PairingRecoveryInstalled,
+            b"hub.pairing-recovery-installed-signature.v1".as_slice(),
+            MessageType::Pairing,
+        ),
+        (
             SignatureDomain::RelationshipEvent,
             b"hub.relationship-event-signature.v1".as_slice(),
             MessageType::DeviceOperation,
@@ -343,9 +473,44 @@ fn signature_domain_registry_is_exact() {
             MessageType::RoomJoin,
         ),
         (
-            SignatureDomain::AudioSessionProof,
-            b"hub.live-audio-session-proof.v1".as_slice(),
-            MessageType::LiveAudio,
+            SignatureDomain::RoomScopedSessionInitiatorProof,
+            b"hub.room-scoped-session-initiator-proof-signature.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
+        (
+            SignatureDomain::RoomScopedSessionResponderProof,
+            b"hub.room-scoped-session-responder-proof-signature.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
+        (
+            SignatureDomain::DeviceCatalogRequest,
+            b"hub.device-catalog-request.v1".as_slice(),
+            MessageType::DeviceCatalog,
+        ),
+        (
+            SignatureDomain::DeviceCatalogPage,
+            b"hub.device-catalog-page.v1".as_slice(),
+            MessageType::DeviceCatalog,
+        ),
+        (
+            SignatureDomain::PeerGovernanceRequest,
+            b"hub.peer-governance-request.v1".as_slice(),
+            MessageType::PeerGovernance,
+        ),
+        (
+            SignatureDomain::PeerGovernancePage,
+            b"hub.peer-governance-page.v1".as_slice(),
+            MessageType::PeerGovernance,
+        ),
+        (
+            SignatureDomain::AccountGovernanceRequest,
+            b"hub.account-governance-request.v1".as_slice(),
+            MessageType::Pairing,
+        ),
+        (
+            SignatureDomain::AccountGovernancePage,
+            b"hub.account-governance-page.v1".as_slice(),
+            MessageType::Pairing,
         ),
         (
             SignatureDomain::ManifestRefreshRequest,
@@ -368,6 +533,11 @@ fn signature_domain_registry_is_exact() {
             MessageType::ManifestRefresh,
         ),
         (
+            SignatureDomain::AudioSessionProof,
+            b"hub.live-audio-session-proof.v1".as_slice(),
+            MessageType::LiveAudio,
+        ),
+        (
             SignatureDomain::ManifestAuthorityBinding,
             b"hub.manifest-authority-binding.v1".as_slice(),
             MessageType::ManifestAuthority,
@@ -376,16 +546,6 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::CurrentCarriageProof,
             b"hub.current-carriage-proof.v1".as_slice(),
             MessageType::ArtifactAuthority,
-        ),
-        (
-            SignatureDomain::ChannelObjectKeyGrant,
-            b"hub.channel-object-key-grant-signature.v1".as_slice(),
-            MessageType::RoomSync,
-        ),
-        (
-            SignatureDomain::MediaKeyGrant,
-            b"hub.media-key-grant-signature.v1".as_slice(),
-            MessageType::LiveAudio,
         ),
         (
             SignatureDomain::VoiceState,
@@ -448,6 +608,11 @@ fn signature_domain_registry_is_exact() {
             MessageType::RoomScoped,
         ),
         (
+            SignatureDomain::SpaceWakeRegistration,
+            b"hub.space-wake-registration-signature.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
+        (
             SignatureDomain::SpaceReport,
             b"hub.space-report-signature.v1".as_slice(),
             MessageType::RoomScoped,
@@ -458,16 +623,90 @@ fn signature_domain_registry_is_exact() {
             MessageType::RoomScoped,
         ),
     ];
-
-    for (domain, expected_bytes, expected_type) in registry {
-        assert_eq!(domain.as_bytes(), expected_bytes);
-        assert_eq!(domain.message_type(), expected_type);
-    }
-    assert_eq!(AadDomain::PacketPayload.as_bytes(), b"hub.packet-aad.v1");
     assert_eq!(
-        AadDomain::HpkeKeySlot.as_bytes(),
-        b"hub.hpke-key-slot-aad.v1"
+        table.len(),
+        every.len(),
+        "the exact table covers every variant once"
     );
+    for domain in every {
+        let Some((_, bytes, message_type)) =
+            table.iter().find(|(variant, _, _)| *variant == domain)
+        else {
+            panic!("signature domain {domain:?} has no exact table entry");
+        };
+        assert_eq!(domain.as_bytes(), *bytes);
+        assert_eq!(domain.message_type(), *message_type);
+    }
+}
+
+#[test]
+fn aad_domain_registry_is_exact() {
+    let every = every_domain!(AadDomain:
+        AadDomain::ChannelObjectKeyGrant,
+        AadDomain::PacketPayload,
+        AadDomain::HpkeKeySlot,
+        AadDomain::ContentManifest,
+        AadDomain::ContentChunk,
+        AadDomain::MediaKeyGrant,
+        AadDomain::MediaFrame,
+        AadDomain::ChannelKeyGrantV2,
+    );
+    let table = [
+        (
+            AadDomain::ChannelObjectKeyGrant,
+            b"hub.channel-object-key-grant-aad.v1".as_slice(),
+            MessageType::RoomSync,
+        ),
+        (
+            AadDomain::PacketPayload,
+            b"hub.packet-aad.v1".as_slice(),
+            MessageType::Packet,
+        ),
+        (
+            AadDomain::HpkeKeySlot,
+            b"hub.hpke-key-slot-aad.v1".as_slice(),
+            MessageType::Packet,
+        ),
+        (
+            AadDomain::ContentManifest,
+            b"hub.content-manifest-aad.v1".as_slice(),
+            MessageType::Content,
+        ),
+        (
+            AadDomain::ContentChunk,
+            b"hub.content-chunk-aad.v1".as_slice(),
+            MessageType::Content,
+        ),
+        (
+            AadDomain::MediaKeyGrant,
+            b"hub.media-key-grant-aad.v1".as_slice(),
+            MessageType::LiveAudio,
+        ),
+        (
+            AadDomain::MediaFrame,
+            b"hub.media-frame-aad.v1".as_slice(),
+            MessageType::LiveAudio,
+        ),
+        (
+            AadDomain::ChannelKeyGrantV2,
+            b"hub.channel-key-grant-v2-aad.v1".as_slice(),
+            MessageType::RoomSync,
+        ),
+    ];
+    assert_eq!(
+        table.len(),
+        every.len(),
+        "the exact table covers every variant once"
+    );
+    for domain in every {
+        let Some((_, bytes, message_type)) =
+            table.iter().find(|(variant, _, _)| *variant == domain)
+        else {
+            panic!("AAD domain {domain:?} has no exact table entry");
+        };
+        assert_eq!(domain.as_bytes(), *bytes);
+        assert_eq!(domain.message_type(), *message_type);
+    }
 }
 
 #[test]
@@ -555,7 +794,52 @@ fn aad_domains_are_closed_transcripts() {
 
 #[test]
 fn identifier_domain_registry_is_exact() {
-    let registry = [
+    let every = every_domain!(IdentifierDomain:
+        IdentifierDomain::RoomScopedWriterSegment,
+        IdentifierDomain::RoomScopedMessage,
+        IdentifierDomain::ChannelObject,
+        IdentifierDomain::ChannelObjectCommitment,
+        IdentifierDomain::ChannelKeyEpochId,
+        IdentifierDomain::SpaceKeyLine,
+        IdentifierDomain::KeyBundle,
+        IdentifierDomain::KeyBundleChunk,
+        IdentifierDomain::FriendRequestAttempt,
+        IdentifierDomain::Manifest,
+        IdentifierDomain::EncryptionKey,
+        IdentifierDomain::Scope,
+        IdentifierDomain::Document,
+        IdentifierDomain::RelationshipDocument,
+        IdentifierDomain::Operation,
+        IdentifierDomain::GovernanceOperation,
+        IdentifierDomain::AccountView,
+        IdentifierDomain::AccountViewCheckpoint,
+        IdentifierDomain::Packet,
+        IdentifierDomain::Capability,
+        IdentifierDomain::AudioAdmissionCapability,
+        IdentifierDomain::AudioSessionTranscript,
+        IdentifierDomain::RelationshipEvent,
+        IdentifierDomain::RelationshipMailboxRequest,
+        IdentifierDomain::RelationshipFreezeEvidence,
+        IdentifierDomain::RelationshipLaneMapKey,
+        IdentifierDomain::RelationshipLaneMapValue,
+        IdentifierDomain::RoomTargetJoinRequest,
+        IdentifierDomain::RoomChannel,
+        IdentifierDomain::RoomCategory,
+        IdentifierDomain::SpaceBlobGetIntent,
+        IdentifierDomain::RoomAuthorityScope,
+        IdentifierDomain::RoomScopeGeneration,
+        IdentifierDomain::RoomScopedWriterLane,
+        IdentifierDomain::RoomScopedChainRef,
+        IdentifierDomain::RoomScopedOperation,
+        IdentifierDomain::SpaceTitleRecordBody,
+        IdentifierDomain::RoomScopedRoomId,
+        IdentifierDomain::RoomScopedContentFingerprint,
+        IdentifierDomain::RoomScopeFrontierPage,
+        IdentifierDomain::RoomScopeFrontier,
+        IdentifierDomain::SpaceReport,
+        IdentifierDomain::SpaceReportStatus,
+    );
+    let table = [
         (
             IdentifierDomain::RoomScopedWriterSegment,
             "hub.room-scoped-writer-segment-id.v1",
@@ -573,6 +857,13 @@ fn identifier_domain_registry_is_exact() {
             IdentifierDomain::ChannelKeyEpochId,
             "hub.channel-key-epoch-id.v1",
         ),
+        (IdentifierDomain::SpaceKeyLine, "hub.space-key-line.v1"),
+        (IdentifierDomain::KeyBundle, "hub.key-bundle.v1"),
+        (IdentifierDomain::KeyBundleChunk, "hub.key-bundle-chunk.v1"),
+        (
+            IdentifierDomain::FriendRequestAttempt,
+            "hub.friend-request-attempt-id.v1",
+        ),
         (IdentifierDomain::Manifest, "hub.manifest-id.v1"),
         (IdentifierDomain::EncryptionKey, "hub.encryption-key-id.v1"),
         (IdentifierDomain::Scope, "hub.scope-id.v1"),
@@ -587,8 +878,20 @@ fn identifier_domain_registry_is_exact() {
             "hub.governance-operation-id.v1",
         ),
         (IdentifierDomain::AccountView, "hub.account-view-id.v1"),
+        (
+            IdentifierDomain::AccountViewCheckpoint,
+            "hub.account-view-checkpoint-id.v1",
+        ),
         (IdentifierDomain::Packet, "hub.packet-id.v1"),
         (IdentifierDomain::Capability, "hub.capability-id.v1"),
+        (
+            IdentifierDomain::AudioAdmissionCapability,
+            "hub.audio-admission-capability-id.v1",
+        ),
+        (
+            IdentifierDomain::AudioSessionTranscript,
+            "hub.live-audio-session-transcript-id.v1",
+        ),
         (
             IdentifierDomain::RelationshipEvent,
             "hub.relationship-event-id.v1",
@@ -598,12 +901,26 @@ fn identifier_domain_registry_is_exact() {
             "hub.relationship-mailbox-request-id.v1",
         ),
         (
+            IdentifierDomain::RelationshipFreezeEvidence,
+            "hub.relationship-freeze-evidence-id.v1",
+        ),
+        (
             IdentifierDomain::RelationshipLaneMapKey,
             "hub.relationship-lane-map-key.v1",
         ),
         (
             IdentifierDomain::RelationshipLaneMapValue,
             "hub.relationship-lane-map-value.v1",
+        ),
+        (
+            IdentifierDomain::RoomTargetJoinRequest,
+            "hub.room-target-join-request.v1",
+        ),
+        (IdentifierDomain::RoomChannel, "hub.room-channel-id.v1"),
+        (IdentifierDomain::RoomCategory, "hub.room-category-id.v1"),
+        (
+            IdentifierDomain::SpaceBlobGetIntent,
+            "hub.space-blob-get-intent.v1",
         ),
         (
             IdentifierDomain::RoomAuthorityScope,
@@ -622,6 +939,22 @@ fn identifier_domain_registry_is_exact() {
             "hub.room-scoped-chain-ref.v1",
         ),
         (
+            IdentifierDomain::RoomScopedOperation,
+            "hub.room-scoped-operation-id.v1",
+        ),
+        (
+            IdentifierDomain::SpaceTitleRecordBody,
+            "hub.space-title-record-body.v1",
+        ),
+        (
+            IdentifierDomain::RoomScopedRoomId,
+            "hub.room-scoped-room-id.v1",
+        ),
+        (
+            IdentifierDomain::RoomScopedContentFingerprint,
+            "hub.room-scoped-content-fingerprint.v1",
+        ),
+        (
             IdentifierDomain::RoomScopeFrontierPage,
             "hub.room-scope-frontier-page.v1",
         ),
@@ -629,29 +962,22 @@ fn identifier_domain_registry_is_exact() {
             IdentifierDomain::RoomScopeFrontier,
             "hub.room-scope-frontier.v1",
         ),
+        (IdentifierDomain::SpaceReport, "hub.space-report-id.v1"),
         (
-            IdentifierDomain::RoomScopedOperation,
-            "hub.room-scoped-operation-id.v1",
+            IdentifierDomain::SpaceReportStatus,
+            "hub.space-report-status-id.v1",
         ),
-        (
-            IdentifierDomain::RoomScopedContentFingerprint,
-            "hub.room-scoped-content-fingerprint.v1",
-        ),
-        (
-            IdentifierDomain::RoomTargetJoinRequest,
-            "hub.room-target-join-request.v1",
-        ),
-        (
-            IdentifierDomain::FriendRequestAttempt,
-            "hub.friend-request-attempt-id.v1",
-        ),
-        (IdentifierDomain::SpaceKeyLine, "hub.space-key-line.v1"),
-        (IdentifierDomain::KeyBundle, "hub.key-bundle.v1"),
-        (IdentifierDomain::KeyBundleChunk, "hub.key-bundle-chunk.v1"),
     ];
-
-    for (domain, expected) in registry {
-        assert_eq!(domain.as_str(), expected);
+    assert_eq!(
+        table.len(),
+        every.len(),
+        "the exact table covers every variant once"
+    );
+    for domain in every {
+        let Some((_, expected)) = table.iter().find(|(variant, _)| *variant == domain) else {
+            panic!("identifier domain {domain:?} has no exact table entry");
+        };
+        assert_eq!(domain.as_str(), *expected);
     }
 }
 
@@ -723,7 +1049,12 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::SUBJECT_CLOCK_BYTES, 43_011);
     assert_eq!(limits::SUBJECT_WRITE_BYTES, 43_366);
     assert_eq!(limits::SUBJECT_READ_BYTES, 43_366);
-    assert_eq!(limits::GOVERNANCE_HEADER_BODY_BYTES, 61_440);
+    assert_eq!(limits::ROOM_SCOPED_CONTROL_ACTION_BYTES, 8_714);
+    assert_eq!(limits::GOVERNANCE_HEADER_BODY_BYTES, 56_822);
+    assert_eq!(
+        limits::GOVERNANCE_HEADER_BODY_BYTES + limits::ROOM_SCOPED_CONTROL_ACTION_BYTES,
+        limits::ROOM_OPERATION_BODY_BYTES
+    );
     assert_eq!(limits::ROOM_SCOPED_CHAIN_REF_ID_BODY_BYTES, 230);
     assert_eq!(
         hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,
@@ -743,20 +1074,6 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::max_body_bytes(MessageType::FriendDecision), 524_288);
     assert_eq!(limits::max_body_bytes(MessageType::Packet), 1_048_576);
     assert_eq!(limits::max_body_bytes(MessageType::Receipt), 131_072);
-}
-
-/// Every variant of a domain registry: the `match` stops compiling when a variant is missing from
-/// the list.
-macro_rules! every_domain {
-    ($enum:ident: $($variant:path),+ $(,)?) => {{
-        fn exhaustive(domain: $enum) {
-            match domain {
-                $($variant)|+ => {}
-            }
-        }
-        let _ = exhaustive;
-        [$($variant),+]
-    }};
 }
 
 /// The retired protocols' domain-separation strings are reserved: no current signature, AAD or

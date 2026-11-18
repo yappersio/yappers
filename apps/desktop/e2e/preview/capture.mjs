@@ -16,6 +16,7 @@
 //     [--browser edge|chromium|webkit] [--settle ms]
 //     [--delay ms] (existing preview read-latency control)
 //     [--keyboard] [--forced-colors] [--reduced-motion] [--material solid]
+//     [--theme-file file.json] [--scroll-to selector]
 //     [--zoom 2] [--browser-keys] [--layout-shift] [--mobile] [--chat-mode lite|spaces]
 //     [--overflow-report] [--wrap-report] [--placeholder-report] [--clip-report] [--flex-wrap-report]
 //     [--target-report]
@@ -46,6 +47,7 @@
 // `--no-screenshots` measures without shooting.
 
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -218,6 +220,8 @@ function parseArgs(argv) {
     screenshots: true,
     chatMode: null,
     material: null,
+    themeFile: null,
+    scrollTo: null,
     zoom: null,
     browserKeys: false,
     layoutShift: false,
@@ -299,6 +303,20 @@ function parseArgs(argv) {
       case "--material":
         options.material = value;
         break;
+      case "--theme-file": {
+        const file = path.resolve(process.cwd(), value);
+        const theme = JSON.parse(readFileSync(file, "utf8"));
+        if (theme === null || typeof theme !== "object" || theme.format !== 1 ||
+            typeof theme.base !== "string" || typeof theme.scheme !== "string" ||
+            !LOOK_IDS.includes(`${theme.base}-${theme.scheme}`)) {
+          throw new Error(`--theme-file ${value} is not a theme for an available look`);
+        }
+        options.themeFile = theme;
+        break;
+      }
+      case "--scroll-to":
+        options.scrollTo = value;
+        break;
       case "--zoom":
         options.zoom = Number(value);
         break;
@@ -312,6 +330,9 @@ function parseArgs(argv) {
   }
   for (const look of options.looks) {
     if (look !== null && !LOOK_IDS.includes(look)) throw new Error(`unknown look ${look}; use an exact preset ID or all`);
+  }
+  if (options.themeFile !== null && options.looks.length === 1 && options.looks[0] === null) {
+    options.looks = [`${options.themeFile.base}-${options.themeFile.scheme}`];
   }
   return options;
 }
@@ -774,6 +795,10 @@ async function capture(browser, group, options, defects, notes) {
     ...(options.mobile ? { userAgent: options.ios ? IOS_USER_AGENT : MOBILE_USER_AGENT, isMobile: true, hasTouch: true } : {}),
   });
   const page = await context.newPage();
+  // The installed theme is read by the pre-paint script and by the app's own theme store.
+  if (options.themeFile) await page.addInitScript((theme) => {
+    try { localStorage.setItem("hub.theme.v1", JSON.stringify(theme)); } catch {}
+  }, options.themeFile);
   if (options.safeArea) await page.addInitScript(([top, bottom]) => {
     const apply = () => {
       document.documentElement?.style.setProperty("--hub-mobile-safe-top", `${top}px`);
@@ -984,6 +1009,10 @@ async function capture(browser, group, options, defects, notes) {
         .first();
       if (await nightList.isVisible()) {
         await auditNightLines(page).catch((error) => errors.push(`Night lines: ${error.message}`));
+      }
+      if (options.scrollTo !== null) {
+        await page.locator(options.scrollTo).first().scrollIntoViewIfNeeded();
+        await page.waitForTimeout(200);
       }
       if (options.screenshots) {
         const regions = await page.evaluate(() => {

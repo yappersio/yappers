@@ -12,9 +12,9 @@
 import { normalizeHex } from "../../shared/format/color";
 import { SCOPED_ROLE_COLOR_MAX } from "../../bridge/scopedRolesBridge";
 import { contrastRatio, parseColor, type Rgba } from "../../shared/theme/contrastPairs";
-import { LOOKS, type LookId } from "../../shared/theme/experiences";
-import { getThemePack } from "../../shared/theme/packRegistry";
-import type { TerminalColors } from "../../state/appearance/terminalColors";
+import type { LookId } from "../../shared/theme/experiences";
+import type { ThemeFile } from "../../shared/theme/themeData";
+import { isThemeOnLook } from "../../shared/theme/themePaints";
 
 /** One colour of the role form's palette. `id` names it in the catalog (`roleLooks.colorName`). */
 export interface RoleColorSwatch {
@@ -90,23 +90,53 @@ export function readRoleColorDraft(text: string): RoleColorDraft {
 export const ROLE_TEXT_CONTRAST = 4.7;
 
 /**
- * The opaque surfaces a name is drawn on in each look, from its token file
- * (`styles/tokens/looks/<look>.css`): the reading, aside, nav and overlay
- * surfaces' `-solid` values. `roleColor.test.ts` keeps this table and the
- * files in step.
+ * The four opaque surfaces a name is drawn on, in the order reading, aside,
+ * nav and overlay, from each look's token file. A theme's own `-solid`
+ * overrides replace the entries it sets (`roleSurfacesForTheme`).
+ * `roleColor.test.ts` keeps this table and the files in step.
  */
 export const ROLE_TEXT_SURFACES: Readonly<Record<LookId, readonly string[]>> = {
-  "sky-light": ["#f0f3ef", "#e8eeeb"],
-  "sky-dark": ["#1b293c", "#213044", "#243449"],
-  "night-dark": ["#070b16", "#080c19", "#111a2e"],
-  "lens-light": ["#ffffff", "#efeeea"],
-  "lens-dark": ["#1a1b1e", "#121315", "#222327"],
-  "horizon-dark": ["#0d1830", "#101c36", "#16223c"],
-  "pixel-light": ["#fffdf8", "#edf4fa", "#ffffff"],
-  "pixel-dark": ["#0e1d2b", "#0f2233", "#15293b"],
-  "relay-dark": ["#0c0d0b", "#111310", "#181b16"],
-  "terminal-dark": ["#000"] /* Default pair only; live colours come from roleSurfaces. */,
+  "sky-light": ["#f0f3ef", "#e8eeeb", "#e8eeeb", "#f0f3ef"],
+  "sky-dark": ["#1b293c", "#213044", "#213044", "#243449"],
+  "night-dark": ["#070b16", "#080c19", "#080c19", "#111a2e"],
+  "lens-light": ["#ffffff", "#ffffff", "#efeeea", "#ffffff"],
+  "lens-dark": ["#1a1b1e", "#1a1b1e", "#121315", "#222327"],
+  "horizon-dark": ["#0d1830", "#101c36", "#101c36", "#16223c"],
+  "pixel-light": ["#fffdf8", "#edf4fa", "#edf4fa", "#ffffff"],
+  "pixel-dark": ["#0e1d2b", "#0f2233", "#0f2233", "#15293b"],
+  "relay-dark": ["#0c0d0b", "#111310", "#111310", "#181b16"],
+  "terminal-dark": ["#000000", "#000000", "#000000", "#000000"],
 };
+
+const ROLE_TEXT_SURFACE_TOKENS = [
+  "--hub-surface-reading-solid",
+  "--hub-surface-aside-solid",
+  "--hub-surface-nav-solid",
+  "--hub-surface-overlay-solid",
+] as const;
+
+/**
+ * The surfaces a name is drawn on with `theme` on `look`, or undefined when
+ * the theme is not on this look (the base table then applies). A theme value
+ * that is a `var()` is left to the base table: role colours only need an
+ * opaque colour here.
+ */
+export function roleSurfacesForTheme(
+  look: LookId,
+  theme: Pick<ThemeFile, "base" | "scheme" | "colours">,
+): readonly string[] | undefined {
+  if (!isThemeOnLook(theme, look)) return undefined;
+  return ROLE_TEXT_SURFACE_TOKENS.map((token, index) => {
+    const value = theme.colours[token];
+    const fallback = ROLE_TEXT_SURFACES[look][index];
+    if (value === undefined || value.includes("var(")) return fallback;
+    try {
+      return parseColor(value) === null ? fallback : value;
+    } catch {
+      return fallback;
+    }
+  });
+}
 
 interface Rgb {
   r: number;
@@ -231,13 +261,4 @@ export function readableRoleColor(
   if (readable.size >= READABLE_CACHE_MAX) readable.clear();
   readable.set(key, css);
   return css;
-}
-
-let pairKey = "", cachedSurfaces: readonly string[] | undefined;
-export function roleSurfaces(look: LookId, colors: TerminalColors): readonly string[] | undefined {
-  const key = `${look}:${colors.ink}:${colors.paper}`;
-  if (pairKey !== key) {
-    pairKey = key; cachedSurfaces = getThemePack(LOOKS[look].experience).roleSurfaces?.(colors);
-  }
-  return cachedSurfaces;
 }

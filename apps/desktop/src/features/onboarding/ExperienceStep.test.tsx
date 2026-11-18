@@ -6,10 +6,10 @@ import { ExperienceStep } from "./ExperienceStep";
 import { stepperSteps } from "./OnboardingCard";
 import { onboardingMessages } from "../../i18n/catalogs/en/onboarding";
 
-function render(): string {
+function render(back?: { label: string; onBack(): void }): string {
   return renderToStaticMarkup(
     <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-      <ExperienceStep onContinue={() => {}} />
+      <ExperienceStep onContinue={() => {}} back={back} />
     </I18nProvider>,
   );
 }
@@ -32,6 +32,13 @@ describe("pick your experience", () => {
     expect(html).toContain(">Continue<");
     // The picker in onboarding has no day-and-night switch.
     expect(html).not.toContain('data-part="day-night"');
+  });
+
+  it("offers Back to {label} only when another account exists", () => {
+    expect(render()).not.toContain("Back to Deniz");
+    expect(render({ label: "Back to Deniz", onBack: () => undefined })).toContain(
+      'aria-label="Back to Deniz"',
+    );
   });
 
   it("marks Experience as the current step of the create path", () => {

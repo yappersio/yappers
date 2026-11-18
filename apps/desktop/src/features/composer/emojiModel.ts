@@ -6,6 +6,7 @@ import { fold } from "../../app/notifications/mentions";
 
 import { EMOJI, type EmojiEntry, type EmojiTone } from "./emojiData";
 import { getLoadedEmojiCatalog, normalizedEmojiHex, type EmojiCatalog } from "./emojiCatalog";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 /** Emoji per row of the grid. */
 export const EMOJI_COLUMNS = 8;
@@ -105,7 +106,7 @@ export const EMOJI_RECENT_KEY = "hub.emoji.recent.v1";
 export type RecentStorage = Pick<Storage, "getItem" | "setItem">;
 
 /** The recents kept on this device; none where the storage is missing, blocked or holds anything else. */
-export function readRecentEmoji(storage: RecentStorage | null = deviceStorage()): string[] {
+export function readRecentEmoji(storage: RecentStorage | null = accountStorage): string[] {
   try {
     const raw = storage?.getItem(EMOJI_RECENT_KEY) ?? null;
     if (raw === null) return [];
@@ -121,18 +122,10 @@ export function readRecentEmoji(storage: RecentStorage | null = deviceStorage())
 }
 
 /** Keeps the recents on this device; a storage that refuses is no error (the recents just are not kept). */
-export function writeRecentEmoji(recents: readonly string[], storage: RecentStorage | null = deviceStorage()): void {
+export function writeRecentEmoji(recents: readonly string[], storage: RecentStorage | null = accountStorage): void {
   try {
     storage?.setItem(EMOJI_RECENT_KEY, JSON.stringify(recents.slice(0, EMOJI_RECENT_MAX)));
   } catch {
     // Private windows and blocked site data: the picker works without its memory.
-  }
-}
-
-function deviceStorage(): RecentStorage | null {
-  try {
-    return typeof localStorage === "undefined" ? null : localStorage;
-  } catch {
-    return null;
   }
 }

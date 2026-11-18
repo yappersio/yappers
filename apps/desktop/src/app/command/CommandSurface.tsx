@@ -84,6 +84,7 @@ import type {
   CommandResult,
   CommandSpaceChannels,
 } from "./types";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 /** Rows that act in place: the palette returns focus to its opener after them. */
 const IN_PLACE: ReadonlySet<CommandIntent["kind"]> = new Set(["leave-voice", "toggle-mute", "switch-experience"]);
@@ -247,7 +248,7 @@ export function CommandSurface() {
   if (open) lastQuery.current = command.query;
   const query = lastQuery.current;
   const recents = useMemo(
-    () => (account === null ? [] : readCommandRecents(window.localStorage, account.accountId)),
+    () => (account === null ? [] : readCommandRecents(accountStorage, account.accountId)),
     // Re-read after Clear recents and at every opening.
     [account, recentsRevision, open],
   );
@@ -357,7 +358,7 @@ export function CommandSurface() {
       close();
       return;
     }
-    if (result.safeRecentDestination) recordCommandRecent(window.localStorage, account.accountId, result.id);
+    if (result.safeRecentDestination) recordCommandRecent(accountStorage, account.accountId, result.id);
     movedFocus.current = !IN_PLACE.has(result.intent.kind);
     closeCommand(command.sessionId);
     executeCommandIntent(result.intent, account.accountId, navigate, openInspector, openModal, actions);
@@ -441,7 +442,7 @@ export function CommandSurface() {
               confirmLabel: text.clearRecents,
               tone: "danger",
               action: async () => {
-                clearCommandRecents(window.localStorage, accountId);
+                clearCommandRecents(accountStorage, accountId);
                 setRecentsRevision((revision) => revision + 1);
                 inputRef.current?.focus({ preventScroll: true });
                 return { ok: true };

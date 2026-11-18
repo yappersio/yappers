@@ -97,16 +97,17 @@ use crate::{
         ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES,
         ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS, ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND,
         ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_HELLO_BYTES,
-        ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES, ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS,
-        ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES, ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED,
-        ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS, ROOM_SCOPED_SESSION_NOT_HELD_CHAINS,
-        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS,
-        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
-        ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS, ROOM_SCOPED_SESSION_PRESENCE_STATES,
-        ROOM_SCOPED_SESSION_PROOF_BYTES, ROOM_SCOPED_SESSION_REQUESTED_SCOPES,
-        ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS, ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW,
-        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_VIEWERS,
-        ROOM_SCOPED_SESSION_VOICE_STATES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS, ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES,
+        ROOM_SCOPED_SESSION_KEY_BUNDLE_FETCH_PARTS, ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES,
+        ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS,
+        ROOM_SCOPED_SESSION_NOT_HELD_CHAINS, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
+        ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS,
+        ROOM_SCOPED_SESSION_PRESENCE_STATES, ROOM_SCOPED_SESSION_PROOF_BYTES,
+        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS,
+        ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW, ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES,
+        ROOM_SCOPED_SESSION_VIEWERS, ROOM_SCOPED_SESSION_VOICE_STATES,
+        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
@@ -561,7 +562,9 @@ impl CanonicalBody for RoomScopedFrame {
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         RoomScopedFrame::validate_shape(self).map_err(|error| match error {
             RoomScopedSessionShapeError::UnknownFrameKind(tag) => CanonicalShapeError::unknown(tag),
-            RoomScopedSessionShapeError::UnknownOperation(part) => {
+            RoomScopedSessionShapeError::UnknownScope(code) => CanonicalShapeError::unknown(code),
+            RoomScopedSessionShapeError::UnknownObject(part)
+            | RoomScopedSessionShapeError::UnknownOperation(part) => {
                 CanonicalShapeError::from_unknown(part)
             }
             _ => CanonicalShapeError::new("invalid room scoped frame"),
@@ -623,6 +626,8 @@ pub enum RoomScopedSessionShapeError {
     ZeroExporterBinding,
     #[error("room scoped session proof signature must not be zero")]
     ZeroSignature,
+    #[error("room scoped heads scope kind {0} is unknown to this build")]
+    UnknownScope(u16),
     #[error("room scoped heads scope or generation is invalid or does not match")]
     InvalidScope,
     #[error("room scoped heads must be nonzero, strictly sorted and bounded")]
@@ -631,6 +636,9 @@ pub enum RoomScopedSessionShapeError {
     InvalidOperation,
     #[error("room scoped object push entry is invalid")]
     InvalidObject,
+    /// P-FORWARD-COMPAT: an object whose identity kind this build does not know is skipped alone.
+    #[error("room scoped object push entry names an unknown kind: {0:?}")]
+    UnknownObject(UnknownPart),
     #[error("room scoped object push ciphertext length does not match its commitment")]
     ObjectCiphertextLengthMismatch,
     #[error("room scoped id selector must not be empty")]
@@ -758,8 +766,50 @@ mod history_carrier_tests {
     fn bound() -> RoomScopedHistoryExt {
         RoomScopedHistoryExt {
             request_nonce: Some([0x71; 16]),
+            order: Some(1),
             ..Default::default()
         }
+    }
+    /// Prints the two history vectors after a wire change (W1-W3): run with
+    /// `--ignored`.
+    #[test]
+    #[ignore = "manual golden fixture regeneration"]
+    fn print_history_vectors() {
+        let hex = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        let pull = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::HistoryPull(RoomScopedHistoryPull {
+                topic: RoomScopeId::from_bytes([0x66; 32]),
+                since_ms: 30,
+                before: None,
+                max_ops: 8,
+                ext: bound(),
+            }),
+        };
+        println!(
+            "space-history-pull-bound.hex={}",
+            hex(&encode_canonical_body(&pull).unwrap())
+        );
+        let page = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::HistoryPage(RoomScopedHistoryPage {
+                topic: RoomScopeId::from_bytes([0x66; 32]),
+                operations: RoomScopedOpsList::new(vec![]).unwrap(),
+                objects: RoomScopedObjectBatch::new(vec![]).unwrap(),
+                next: None,
+                floors: BoundedVec::new(vec![]).unwrap(),
+                ext: bound(),
+            }),
+        };
+        println!(
+            "space-history-page-empty-bound.hex={}",
+            hex(&encode_canonical_body(&page).unwrap())
+        );
     }
     #[test]
     fn history_pull_and_final_empty_page_goldens_are_canonical() {
@@ -1154,6 +1204,38 @@ mod tolerant_frame_tests {
             decode_room_scoped_frame(&bytes),
             Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(9)))
         ));
+    }
+
+    /// Property-style: random unknown scope and grant codes enter the operation receive path; no
+    /// code panics, the known operation beside each one is kept, and the unknown one is named.
+    #[test]
+    fn random_unknown_operation_kinds_never_panic_and_keep_the_known_operation() {
+        let mut state = 0x9e37_79b9_u32;
+        for step in 0..256 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let code = u16::try_from(state % 4_096).unwrap();
+            if RoomScopeKind::from_code(code).is_some_and(|kind| kind.is_known())
+                || RoomScopedGrantKind::from_code(code).is_some_and(|kind| kind.is_known())
+            {
+                continue;
+            }
+            let unknown = if step % 2 == 0 {
+                changed(|body| body.scope.kind = RoomScopeKind::from_code(code).unwrap())
+            } else {
+                changed(|body| {
+                    body.authority.authorizing_grant.kind =
+                        RoomScopedGrantKind::from_code(code).unwrap()
+                })
+            };
+            let part = unknown
+                .unknown_part()
+                .expect("an unknown kind is not malformed");
+            assert_eq!(part, Some(UnknownPart::Kind(code)));
+            let bytes = frame(ops_push(vec![known(), unknown]));
+            let read = decode_room_scoped_frame(&bytes).expect("no panic and no malformed");
+            assert_eq!(read.frame.unwrap().kind, ops_push(vec![known()]));
+            assert_eq!(read.not_understood.len(), 1);
+        }
     }
 
     #[test]

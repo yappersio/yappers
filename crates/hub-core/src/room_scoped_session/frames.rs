@@ -512,8 +512,28 @@ crate::codec::extensions! {
     /// RH3b request correlation only, required: a page echoes its pull's
     /// nonce. A nonce proves no permission, Original, floor or object
     /// entitlement.
+    ///
+    /// P-RANGED-HISTORY (2026-11-16): the fields that select the serving
+    /// order (W1), continue inside a segment (W2) and ask for one chain
+    /// (W3). All are odd, critical: a responder that does not know one
+    /// must refuse the frame rather than serve the wrong order or the
+    /// wrong chain.
     pub struct RoomScopedHistoryExt {
         2 => request_nonce: [u8;16],
+        /// W1: `1` serves segments newest first (a `before`/`next` anchor
+        /// time and operation); `2` serves chain tails in the fixed chain
+        /// order (a `before`/`next` chain position). Required on a pull and
+        /// nonzero; a responder refuses an order it does not serve rather
+        /// than reading the cursor under the wrong one.
+        1 => order: u8,
+        /// W2: a chain position `(seq, operation)` a run goes on upward
+        /// from. On a pull, and echoed by a page whose last run stopped
+        /// inside a segment.
+        3 => within: (u64, RoomOperationId),
+        /// W3: the writer-lane chain `(scope, device, generation)` a pull
+        /// asks for alone: its tail segment, the segment below `before`, or,
+        /// with `within`, the rest of a segment.
+        5 => chain: (RoomScopeId, DeviceId, u32),
     }
 }
 
@@ -526,6 +546,8 @@ pub struct RoomScopedHistoryPull {
     pub ext: RoomScopedHistoryExt,
 }
 
+/// One [`RoomScopedHistoryPage`] floor: its chain (a `ChainRef`), the
+/// writer-lane position and the operation there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedHistoryFloor {
     pub chain: crate::ids::ChainRef,
@@ -533,13 +555,17 @@ pub struct RoomScopedHistoryFloor {
     pub operation_id: RoomOperationId,
 }
 
+/// The most seeds one `HistoryPage` names: W5 (P-RANGED-HISTORY,
+/// 2026-11-16). A page of short segments covers a 30-day window in about
+/// half the round trips eight seeds did. The bound lives in
+/// `ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedHistoryPage {
     pub topic: RoomScopeId,
     pub operations: RoomScopedOpsList,
     pub objects: RoomScopedObjectBatch,
     pub next: Option<(u64, RoomOperationId)>,
-    pub floors: BoundedVec<RoomScopedHistoryFloor, ROOM_SCOPED_SESSION_NOT_HELD_CHAINS>,
+    pub floors: BoundedVec<RoomScopedHistoryFloor, ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS>,
     pub ext: RoomScopedHistoryExt,
 }
 
@@ -549,9 +575,17 @@ impl RoomScopedFrameKind {
             Self::HistoryPull(pull) => {
                 validate_gossip_topic(&pull.topic)?;
                 if pull.ext.request_nonce.is_none_or(|nonce| nonce == [0; 16])
+                    || !matches!(pull.ext.order, Some(order) if order != 0)
                     || pull.max_ops == 0
                     || usize::from(pull.max_ops) > ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS
                     || pull.before.is_some_and(|(_, id)| all_zero(id.as_bytes()))
+                    || pull
+                        .ext
+                        .within
+                        .is_some_and(|(_, id)| all_zero(id.as_bytes()))
+                    || pull.ext.chain.is_some_and(|(scope, device, _)| {
+                        all_zero(scope.as_bytes()) || all_zero(device.as_bytes())
+                    })
                 {
                     return Err(RoomScopedSessionShapeError::InvalidSelector);
                 }
@@ -570,6 +604,10 @@ impl RoomScopedFrameKind {
                     )?;
                 }
                 if page.ext.request_nonce.is_none_or(|nonce| nonce == [0; 16])
+                    || page
+                        .ext
+                        .within
+                        .is_some_and(|(_, id)| all_zero(id.as_bytes()))
                     || page.next.is_some_and(|(_, id)| all_zero(id.as_bytes()))
                     || page.operations.as_slice().iter().any(|operation| {
                         let scope = &operation.unsigned.id_body.scope;
@@ -599,6 +637,12 @@ impl RoomScopedFrameKind {
                 heads,
                 page: _,
             } => {
+                scope
+                    .validate_structural_shape()
+                    .map_err(|_| RoomScopedSessionShapeError::InvalidScope)?;
+                if !scope.kind.is_known() {
+                    return Err(RoomScopedSessionShapeError::UnknownScope(scope.kind.code()));
+                }
                 scope
                     .validate_shape()
                     .map_err(|_| RoomScopedSessionShapeError::InvalidScope)?;
@@ -842,6 +886,12 @@ impl RoomScopedFrameKind {
                 scope,
                 operation_ids,
             } => {
+                scope
+                    .validate_structural_shape()
+                    .map_err(|_| RoomScopedSessionShapeError::InvalidOpsAdmittedScope)?;
+                if !scope.kind.is_known() {
+                    return Err(RoomScopedSessionShapeError::UnknownScope(scope.kind.code()));
+                }
                 if scope.validate_shape().is_err() || scope.kind != RoomScopeKind::WRITER_LANE {
                     return Err(RoomScopedSessionShapeError::InvalidOpsAdmittedScope);
                 }

@@ -143,11 +143,11 @@ use hub_room::{
 };
 use hub_store::{
     LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, RoomScopedReadMarkerPosition,
-    Store, chain_positions_key, chain_touches_key, content_key, epoch_content_key, fallout_key,
-    fingerprints_key, held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key,
-    late_unread_key, late_unread_range, loss_snapshots_key, mentions_key, message_ids_key,
-    messages_key, refusals_key, seal_holders_key, seal_recipients_key, timeline_key, touches_key,
-    unread_counters_key,
+    Store, anchor_times_key, anchor_times_value, chain_positions_key, chain_touches_key,
+    content_key, epoch_content_key, fallout_key, fingerprints_key, held_chains_key, index_meta_key,
+    key_grants_key, lane_chain_key, lanes_key, late_unread_key, late_unread_range,
+    loss_snapshots_key, mentions_key, message_ids_key, messages_key, refusals_key,
+    seal_holders_key, seal_recipients_key, timeline_key, touches_key, unread_counters_key,
 };
 
 use super::{
@@ -243,6 +243,40 @@ pub(super) fn channel_topic(
     Ok(derive_room_scope_id(&authoring::channel_scope(
         room_id, channel_id,
     ))?)
+}
+
+/// The newest local TIMELINE position of `channel_id`, if it has one: a
+/// cheap unread and activity read for the history priority (G2).
+pub(super) fn newest_timeline_position(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<Option<(u64, RoomOperationId)>, ScopedRoomError> {
+    let topic = channel_topic(room_id, channel_id)?;
+    let mut start = topic.as_bytes().to_vec();
+    start.extend_from_slice(&[0; 8]);
+    start.extend_from_slice(&ZERO_ID);
+    let mut end = topic.as_bytes().to_vec();
+    end.extend_from_slice(&[0xFF; 8]);
+    end.extend_from_slice(&MAX_ID);
+    let Some((key, _)) = store
+        .room_scoped_index_range_reverse(Table::Timeline, &start, &end, 1)?
+        .into_iter()
+        .next()
+    else {
+        return Ok(None);
+    };
+    let created_at_ms = u64::from_be_bytes(
+        key.get(32..40)
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(corrupt)?,
+    );
+    let operation_id = RoomOperationId::from_bytes(
+        key.get(40..72)
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(corrupt)?,
+    );
+    Ok(Some((created_at_ms, operation_id)))
 }
 
 // ---------------------------------------------------------------------------
@@ -2381,12 +2415,34 @@ impl<'a> IndexBatch<'a> {
         let desired = accepted
             .then(|| encode_canonical_body(&anchor))
             .transpose()?;
-        if self.rows.get(Table::LaneAnchors, &key)? == desired {
+        let topic = channel_topic(self.room_id, chain.lane.channel_id)?;
+        let time_key = anchor_times_key(
+            topic,
+            operation.unsigned.id_body.created_at_ms,
+            operation.unsigned.operation_id,
+        );
+        let time_value = anchor_times_value(
+            chain.lane_scope,
+            chain.lane.device_id,
+            chain.lane.device_generation,
+            seq,
+        );
+        let anchor_row = self.rows.get(Table::LaneAnchors, &key)?;
+        let time_row = self.rows.get(Table::AnchorTimes, &time_key)?;
+        let time_desired = desired.as_ref().map(|_| time_value.as_slice());
+        if anchor_row.as_deref() == desired.as_deref() && time_row.as_deref() == time_desired {
             return Ok(false);
         }
         match desired {
-            Some(value) => self.rows.put(Table::LaneAnchors, &key, value),
-            None => self.rows.delete(Table::LaneAnchors, &key),
+            Some(value) => {
+                self.rows.put(Table::LaneAnchors, &key, value);
+                self.rows
+                    .put(Table::AnchorTimes, &time_key, time_value.to_vec());
+            }
+            None => {
+                self.rows.delete(Table::LaneAnchors, &key);
+                self.rows.delete(Table::AnchorTimes, &time_key);
+            }
         }
         Ok(true)
     }
@@ -2446,6 +2502,11 @@ impl<'a> IndexBatch<'a> {
             return Ok(false);
         }
         self.rows.delete(Table::LaneAnchors, &key);
+        let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
+        self.rows.delete(
+            Table::AnchorTimes,
+            &anchor_times_key(topic, row.created_at_ms, operation_id),
+        );
         Ok(true)
     }
 
@@ -7737,14 +7798,15 @@ pub(super) fn require_content(
 
 /// Whether `lane`'s chain holds an `OPENED` (design section 3.6): one point read.
 /// The anchor `lane`'s operations are written under from its last recorded
-/// `ANCHORED` on (P-SPACE-AUTHZ), with when that operation was created;
-/// `None` before its first. One read of the chain's last anchor row.
+/// `ANCHORED` on (P-SPACE-AUTHZ), with its position, and when that operation
+/// was created; `None` before its first. One read of the chain's last anchor
+/// row.
 pub(super) fn lane_anchor_at(
     store: &Store,
     room_id: RoomId,
     lane: LaneChainId,
     seq: u64,
-) -> Result<Option<(RoomScopedAnchor, u64)>, ScopedRoomError> {
+) -> Result<Option<(u64, RoomScopedAnchor, u64)>, ScopedRoomError> {
     let chain = IndexChain::of(room_id, lane)?;
     let (start, end) = chain.positions(0, seq);
     let Some((key, value)) = store
@@ -7753,9 +7815,10 @@ pub(super) fn lane_anchor_at(
     else {
         return Ok(None);
     };
-    let (_, operation_id) = position_of(&key)?;
+    let (anchor_seq, operation_id) = position_of(&key)?;
     let created_at_ms = history_position_time(store, operation_id)?.ok_or_else(corrupt)?;
     Ok(Some((
+        anchor_seq,
         decode_canonical_body::<RoomScopedAnchor>(&value)?,
         created_at_ms,
     )))
@@ -7829,7 +7892,8 @@ pub(super) fn revision_anchor(
     let row = IndexBatch::new(app, room)
         .content(revision)?
         .ok_or(ScopedRoomError::Pending { missing: 1 })?;
-    lane_anchor_at(app.store(), room, row.chain.lane, row.seq)
+    Ok(lane_anchor_at(app.store(), room, row.chain.lane, row.seq)?
+        .map(|(_, anchor, created_at_ms)| (anchor, created_at_ms)))
 }
 
 pub(super) fn lane_open(
@@ -8159,6 +8223,35 @@ impl HistoryChain {
         }
     }
 
+    /// The chain's position identity, which is all a segment walk needs.
+    pub(super) fn reference(&self) -> HistoryChainRef {
+        HistoryChainRef {
+            lane_scope: self.lane_scope,
+            device_id: self.device_id,
+            device_generation: self.device_generation,
+        }
+    }
+}
+
+/// One writer-lane chain by lane scope, device and generation: the key every
+/// history walk reads positions under (P-RANGED-HISTORY, 2026-11-16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct HistoryChainRef {
+    pub(super) lane_scope: RoomScopeId,
+    pub(super) device_id: DeviceId,
+    pub(super) device_generation: u32,
+}
+
+impl HistoryChainRef {
+    /// The chain the stored writer-lane operation at `place` lies in.
+    pub(super) fn of(place: &ContentPlace) -> Self {
+        Self {
+            lane_scope: place.lane_scope,
+            device_id: place.device_id,
+            device_generation: place.device_generation,
+        }
+    }
+
     fn position_key(&self, seq: u64, operation_id: RoomOperationId) -> [u8; 108] {
         chain_positions_key(
             self.lane_scope,
@@ -8262,33 +8355,39 @@ pub(super) fn history_next_chain(
     }
 }
 
-/// Where ranged history serves `chain` from for a window starting at
-/// `since_ms` (P-RANGED-HISTORY, the join history window): its highest
-/// recorded anchor created at or before `since_ms`, else its lowest held
-/// position -- its start, or its floor when that is anchored. An anchored
-/// position carries the governance every later one is judged under until
-/// the next anchor, so a device holding the chain from there judges each of
-/// those positions as a device holding the whole chain does. `None` for a
-/// chain held from a floor whose anchor this device no longer records --
-/// its operation lost its effect, and no anchor covers the positions above
-/// it here -- which seeds no other device. A
-/// chain's lower segment below its floor is never served: its anchors are
-/// passed over, and the floor's own position is the lowest one served.
-pub(super) fn history_seed(
+/// Order 2's seed (P-RANGED-HISTORY, 2026-11-16): `chain`'s highest recorded
+/// anchor created at or before `since_ms`, and nothing when the chain holds
+/// no anchor that old -- its whole history lies in the walk's segments,
+/// which order 1 already serves.
+pub(super) fn history_seed_below(
     store: &Store,
-    chain: &HistoryChain,
+    chain: &HistoryChainRef,
     since_ms: u64,
     work: &mut usize,
 ) -> Result<Option<(u64, RoomOperationId)>, ScopedRoomError> {
     spend(work)?;
+    history_anchor_below_time(store, chain, since_ms, work)
+}
+
+/// M9: the highest recorded anchor of `chain` created at or before `at`,
+/// sought by halving the chain's positions so a chain anchoring at every
+/// operation costs a bounded number of reads rather than one per anchor
+/// above the window. A writer's anchors are made in order; where their
+/// times are not, an anchor found is still at or below `at`, a lower seed
+/// than the highest at worst.
+fn history_anchor_below_time(
+    store: &Store,
+    chain: &HistoryChainRef,
+    at: u64,
+    work: &mut usize,
+) -> Result<Option<(u64, RoomOperationId)>, ScopedRoomError> {
     let floor =
         store.room_scoped_lane_floor(chain.lane_scope, chain.device_id, chain.device_generation)?;
     let floor_seq = floor.map_or(0, |floor| floor.seq);
     let start = chain.position_key(floor_seq, RoomOperationId::from_bytes(ZERO_ID));
-    // M9: the highest recorded anchor at or below `at`, with when it was made.
-    let mut anchor_at = |at: u64| -> Result<Option<(u64, RoomOperationId, u64)>, ScopedRoomError> {
+    let mut anchor_at = |seq: u64| -> Result<Option<(u64, RoomOperationId, u64)>, ScopedRoomError> {
         spend(work)?;
-        let ceiling = match at.checked_add(1) {
+        let ceiling = match seq.checked_add(1) {
             Some(next) => chain.position_key(next, RoomOperationId::from_bytes(ZERO_ID)),
             None => chain.position_key(u64::MAX, RoomOperationId::from_bytes(MAX_ID)),
         };
@@ -8298,55 +8397,154 @@ pub(super) fn history_seed(
         else {
             return Ok(None);
         };
-        let (seq, operation_id) = position_of(&key)?;
+        let (anchor_seq, operation_id) = position_of(&key)?;
         let created = history_position_time(store, operation_id)?.ok_or_else(corrupt)?;
-        Ok(Some((seq, operation_id, created)))
+        Ok(Some((anchor_seq, operation_id, created)))
     };
-    // M9: the anchor is sought by time, halving the chain's positions, so a
-    // chain anchoring at every operation costs a bounded number of reads
-    // rather than one per anchor above the window. A writer's anchors are
-    // made in order; where their times are not, an anchor found is still at
-    // or below the window's start, a lower seed than the highest at worst.
+    let Some((seq, operation_id, created)) = anchor_at(u64::MAX)? else {
+        return Ok(None);
+    };
+    if created <= at {
+        return Ok(Some((seq, operation_id)));
+    }
     let mut found = None;
-    if let Some((seq, operation_id, created)) = anchor_at(u64::MAX)? {
-        if created <= since_ms {
-            return Ok(Some((seq, operation_id)));
-        }
-        let (mut low, mut high) = (floor_seq, seq);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            match anchor_at(middle)? {
-                Some((seq, operation_id, created)) if created <= since_ms => {
-                    found = Some((seq, operation_id));
-                    low = middle + 1;
-                }
-                Some((seq, _, _)) => high = seq,
-                None => low = middle + 1,
+    let (mut low, mut high) = (floor_seq, seq);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        match anchor_at(middle)? {
+            Some((seq, operation_id, created)) if created <= at => {
+                found = Some((seq, operation_id));
+                low = middle + 1;
             }
+            Some((seq, _, _)) => high = seq,
+            None => low = middle + 1,
         }
     }
-    if found.is_some() {
-        return Ok(found);
+    Ok(found)
+}
+
+/// One recorded anchor as the newest-first walk reads it from
+/// [`Table::AnchorTimes`]: its chain, position, operation and the time it
+/// was created.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct HistoryAnchorTime {
+    pub(super) chain: HistoryChainRef,
+    pub(super) seq: u64,
+    pub(super) operation_id: RoomOperationId,
+    pub(super) created_at_ms: u64,
+}
+
+/// Order 1's walk (P-RANGED-HISTORY, 2026-11-16): up to `limit` anchors of
+/// `topic` created strictly after `since_ms`, newest first, strictly below
+/// `below` when it names an already read anchor. One range read per call;
+/// the caller keeps the cursor. Reads at most `work` index rows.
+pub(super) fn history_anchor_times(
+    store: &Store,
+    topic: RoomScopeId,
+    since_ms: u64,
+    below: Option<(u64, RoomOperationId)>,
+    limit: usize,
+    work: &mut usize,
+) -> Result<Vec<HistoryAnchorTime>, ScopedRoomError> {
+    if limit == 0 {
+        return Ok(Vec::new());
     }
-    match floor {
-        Some(floor) => {
-            let anchored = store
-                .room_scoped_index_get(
-                    Table::LaneAnchors,
-                    &chain.position_key(floor.seq, floor.operation_id),
-                )?
-                .is_some();
-            Ok(anchored.then_some((floor.seq, floor.operation_id)))
+    let Some(after_ms) = since_ms.checked_add(1) else {
+        return Ok(Vec::new());
+    };
+    let start = anchor_times_key(topic, after_ms, RoomOperationId::from_bytes(ZERO_ID));
+    let end = below.map_or_else(
+        || anchor_times_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID)),
+        |(time, operation_id)| anchor_times_key(topic, time, operation_id),
+    );
+    if start > end {
+        return Ok(Vec::new());
+    }
+    spend(work)?;
+    let rows = store.room_scoped_index_range_reverse(
+        Table::AnchorTimes,
+        &start,
+        &end,
+        limit + usize::from(below.is_some()),
+    )?;
+    let mut anchors = Vec::with_capacity(rows.len().min(limit));
+    for (key, value) in rows {
+        if key.len() != hub_store::ANCHOR_TIMES_KEY_BYTES
+            || value.len() != hub_store::ANCHOR_TIMES_VALUE_BYTES
+        {
+            return Err(corrupt());
         }
-        None => {
-            let end = chain.position_key(1, RoomOperationId::from_bytes(MAX_ID));
-            store
-                .room_scoped_index_range(Table::ChainPositions, &start, &end, 1)?
-                .first()
-                .map(|(key, _)| position_of(key))
-                .transpose()
+        let created_at_ms = u64::from_be_bytes(key[32..40].try_into().map_err(|_| corrupt())?);
+        let operation_id =
+            RoomOperationId::from_bytes(key[40..72].try_into().map_err(|_| corrupt())?);
+        // `below` is inclusive in the store's range; the pass goes on
+        // strictly below it.
+        if below == Some((created_at_ms, operation_id)) {
+            continue;
+        }
+        if created_at_ms <= since_ms {
+            continue;
+        }
+        let chain = HistoryChainRef {
+            lane_scope: RoomScopeId::from_bytes(value[..32].try_into().map_err(|_| corrupt())?),
+            device_id: DeviceId::from_bytes(value[32..64].try_into().map_err(|_| corrupt())?),
+            device_generation: u32::from_be_bytes(value[64..68].try_into().map_err(|_| corrupt())?),
+        };
+        let seq = u64::from_be_bytes(value[68..76].try_into().map_err(|_| corrupt())?);
+        anchors.push(HistoryAnchorTime {
+            chain,
+            seq,
+            operation_id,
+            created_at_ms,
+        });
+        if anchors.len() == limit {
+            break;
         }
     }
+    Ok(anchors)
+}
+
+/// The last recorded anchor of `chain` at or below `seq`, with its position,
+/// operation and creation time; `None` below its first.
+pub(super) fn history_anchor_at_or_below(
+    store: &Store,
+    chain: &HistoryChainRef,
+    seq: u64,
+    work: &mut usize,
+) -> Result<Option<(u64, RoomOperationId, u64)>, ScopedRoomError> {
+    spend(work)?;
+    let start = chain.position_key(0, RoomOperationId::from_bytes(ZERO_ID));
+    let end = chain.position_key(seq, RoomOperationId::from_bytes(MAX_ID));
+    let Some((key, _)) = store
+        .room_scoped_index_range_reverse(Table::LaneAnchors, &start, &end, 1)?
+        .pop()
+    else {
+        return Ok(None);
+    };
+    let (anchor_seq, operation_id) = position_of(&key)?;
+    let created_at_ms = history_position_time(store, operation_id)?.ok_or_else(corrupt)?;
+    Ok(Some((anchor_seq, operation_id, created_at_ms)))
+}
+
+/// The first recorded anchor position of `chain` strictly after `seq`:
+/// where the segment starting at or below `seq` ends.
+pub(super) fn history_next_anchor_after(
+    store: &Store,
+    chain: &HistoryChainRef,
+    seq: u64,
+    work: &mut usize,
+) -> Result<Option<u64>, ScopedRoomError> {
+    let Some(next) = seq.checked_add(1) else {
+        return Ok(None);
+    };
+    spend(work)?;
+    let start = chain.position_key(next, RoomOperationId::from_bytes(ZERO_ID));
+    let end = chain.position_key(u64::MAX, RoomOperationId::from_bytes(MAX_ID));
+    store
+        .room_scoped_index_range(Table::LaneAnchors, &start, &end, 1)?
+        .first()
+        .map(|(key, _)| position_of(key).map(|(seq, _)| seq))
+        .transpose()
 }
 
 /// C3-02: the positions at or above `from` of the recorded anchors of the
@@ -8442,7 +8640,7 @@ pub(super) fn channel_floored(
 /// the operation there naming it as previous; `None` at the chain's tip.
 pub(super) fn history_successor(
     store: &Store,
-    chain: &HistoryChain,
+    chain: &HistoryChainRef,
     seq: u64,
     operation_id: RoomOperationId,
     work: &mut usize,
@@ -10569,9 +10767,10 @@ pub(super) fn force_stale_for_test(store: &Store, room_id: RoomId) -> Result<(),
 /// content table, not the fallout queue, the index meta or this device's
 /// own snapshots and refusals.
 #[cfg(test)]
-pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 17] = [
+pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 18] = [
     Table::ChainPositions,
     Table::LaneAnchors,
+    Table::AnchorTimes,
     Table::Content,
     Table::Chains,
     Table::HeldChains,

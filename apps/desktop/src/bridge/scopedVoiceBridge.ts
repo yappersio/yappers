@@ -592,20 +592,11 @@ export async function scopedVoiceSelectDevices(
 export async function scopedVoiceJoin(
   spaceId: string,
   channelId: string,
-  video = false,
 ): Promise<ScopedVoiceState> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
-  return invoke<unknown>("scoped_voice_join", { spaceId, channelId, video })
+  return invoke<unknown>("scoped_voice_join", { spaceId, channelId })
     .then(parseScopedVoiceState);
-}
-
-export async function scopedVoiceSetVideo(
-  joinId: string, video: boolean,
-): Promise<ScopedVoiceState> {
-  assertVoiceJoinId(joinId);
-  assertBoolean(video, "voice video");
-  return invoke<unknown>("scoped_voice_set_video", { joinId, video }).then(parseScopedVoiceState);
 }
 
 export async function scopedVoiceLeave(): Promise<ScopedVoiceState> {

@@ -123,7 +123,7 @@ export function createInboxContentSources(
     if (allowed("screenShare") && diff.changedSource(changed, shares)) {
       const peers = shares
         .filter(
-          (stream) => stream.info.source === "screen" && stream.sharer.accountId !== accountId,
+          (stream) => stream.track === "screen" && stream.sharer.accountId !== accountId,
         )
         .map((stream) => ({
           id: `${stream.sharer.accountId}:${stream.info.generation}`,

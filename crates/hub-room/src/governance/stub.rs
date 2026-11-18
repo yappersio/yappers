@@ -128,8 +128,11 @@ impl Graph {
     pub(super) fn seed_stubs(&mut self, stubs: BTreeMap<RoomOperationId, GovernanceStub>) {
         if !stubs.is_empty() {
             // A stub graph never measures coverage incrementally; drop any
-            // covered set measured before the stubs arrived.
+            // covered set measured before the stubs arrived, and the live
+            // state, which a fast-path digest must not read without the
+            // pruned records.
             self.release_kept_coverage();
+            self.live_state_ready = false;
         }
         for (operation_id, stub) in stubs {
             if self.get(operation_id).is_some() {

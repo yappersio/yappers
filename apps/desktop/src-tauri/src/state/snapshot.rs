@@ -19,6 +19,21 @@ impl AppSnapshot {
     }
 }
 
+impl DesktopState {
+    /// The identity cache the account registry keeps for this slot: its account
+    /// id and profile display name, when the account is ready.
+    pub(crate) fn registry_identity(
+        &self,
+    ) -> Result<(Option<String>, Option<String>), DesktopStateError> {
+        let snapshot = self.snapshot()?;
+        let AccountSnapshot::Ready(ready) = snapshot.account else {
+            return Ok((None, None));
+        };
+        let display_name = ready.profile.map(|profile| profile.display_name);
+        Ok((Some(ready.account_id), display_name))
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BackendSnapshot {

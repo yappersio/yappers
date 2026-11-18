@@ -145,6 +145,11 @@ impl CommandError {
             retry_at_ms: None,
         }
     }
+
+    /// The refusal's code.
+    pub(crate) const fn code(&self) -> &'static str {
+        self.code
+    }
 }
 
 impl From<DesktopStateError> for CommandError {
@@ -390,6 +395,18 @@ pub async fn get_app_snapshot(app: AppHandle) -> Result<AppSnapshot, CommandErro
     opened_state(&app).await?.snapshot().map_err(Into::into)
 }
 
+/// Records the open account's unread badge in the registry, so the picker can show it without
+/// opening this account's store. Only a page bound to the open session reaches this command.
+#[tauri::command]
+pub async fn accounts_report_unread(
+    count: u32,
+    active: crate::account_host::Active,
+    app: AppHandle,
+) -> Result<(), CommandError> {
+    app.state::<crate::account_host::AccountHost>()
+        .record_unread(active.runtime().slot(), count)
+}
+
 /// The two initial reads (snapshot and lock status) must not race the background open.
 pub(crate) async fn opened_state(app: &AppHandle) -> Result<Active, CommandError> {
     if let Some(startup) = app.try_state::<crate::startup_recovery::DesktopStartup>() {
@@ -397,11 +414,7 @@ pub(crate) async fn opened_state(app: &AppHandle) -> Result<Active, CommandError
     }
     app.state::<crate::account_host::AccountHost>()
         .active()
-        .ok_or_else(|| {
-            CommandError::from_code(crate::account_host::failure_code(
-                app.try_state::<crate::startup_recovery::DesktopStartup>(),
-            ))
-        })
+        .map_err(CommandError::from_code)
 }
 
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
@@ -1018,11 +1031,12 @@ pub async fn start_account_restore_empty(
 #[tauri::command]
 pub async fn enable_device_admin(
     words: String,
+    root_password: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let snapshot = state
-        .enable_device_admin(words)
+        .enable_device_admin(words, root_password)
         .await
         .map_err(CommandError::from)?;
     emit_revision(&app, &state, snapshot.revision());
@@ -1295,10 +1309,11 @@ pub async fn profile_avatar(
 #[tauri::command]
 pub async fn approve_pairing(
     pairing_code: String,
+    root_password: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<ApprovedPairingResponse, CommandError> {
-    let result = state.approve_pairing(pairing_code).await;
+    let result = state.approve_pairing(pairing_code, root_password).await;
     // `approve_pairing` ends any shown code first; its capture exclusion is gone either way.
     restore_pairing_code_capture(&app, &state);
     match result {
@@ -1348,9 +1363,13 @@ pub(crate) fn restore_pairing_code_capture(app: &AppHandle, state: &DesktopState
     let _ = (app, state);
 }
 #[tauri::command]
-pub async fn show_pairing_code(app: AppHandle, state: Active) -> Result<AppSnapshot, CommandError> {
-    let (snapshot, handle, session_id) = state
-        .begin_pairing_invitation()
+pub async fn show_pairing_code(
+    root_password: Option<String>,
+    app: AppHandle,
+    state: Active,
+) -> Result<AppSnapshot, CommandError> {
+    let (snapshot, handle, session_id, root_opened) = state
+        .begin_pairing_invitation_with_password(root_password)
         .await
         .map_err(CommandError::from)?;
     set_pairing_code_capture(&app, true);
@@ -1367,6 +1386,9 @@ pub async fn show_pairing_code(app: AppHandle, state: Active) -> Result<AppSnaps
             }) => Some(result),
             _ = stopped => None,
         };
+        if root_opened {
+            invitation_state.close_root_action();
+        }
         if result.is_some() {
             restore_pairing_code_capture(&task_app, &invitation_state);
         }
@@ -1923,10 +1945,13 @@ pub async fn update_content_resource_settings(
 pub async fn revoke_device(
     device_id: String,
     device_generation: u32,
+    root_password: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<DeviceRevokeResponse, CommandError> {
-    let result = state.revoke_device(device_id, device_generation).await;
+    let result = state
+        .revoke_device(device_id, device_generation, root_password)
+        .await;
     match result {
         Ok(response) => {
             emit_revision(&app, &state, response.revision());
@@ -1982,6 +2007,7 @@ pub struct DeviceTargetInput {
 #[tauri::command]
 pub async fn remove_devices(
     devices: Vec<DeviceTargetInput>,
+    root_password: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<crate::state::DevicesRemoveResponse, CommandError> {
@@ -1989,7 +2015,7 @@ pub async fn remove_devices(
         .into_iter()
         .map(|device| (device.device_id, device.device_generation))
         .collect();
-    let result = state.remove_devices(targets).await;
+    let result = state.remove_devices(targets, root_password).await;
     match result {
         Ok((response, follow_up)) => {
             emit_revision(&app, &state, response.revision());
@@ -2043,10 +2069,11 @@ pub async fn restore_backup_search(
 #[tauri::command]
 pub async fn confirm_restore_backup(
     install: bool,
+    root_password: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<crate::state::RestoreBackupSearchResponse, CommandError> {
-    let result = state.confirm_restore_backup(install).await;
+    let result = state.confirm_restore_backup(install, root_password).await;
     emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
@@ -2056,10 +2083,13 @@ pub async fn confirm_restore_backup(
 pub async fn ask_friend_for_restore_backup(
     code: Option<String>,
     account_id: Option<String>,
+    root_password: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<crate::state::RestoreBackupAskResponse, CommandError> {
-    let result = state.ask_friend_for_restore_backup(code, account_id).await;
+    let result = state
+        .ask_friend_for_restore_backup(code, account_id, root_password)
+        .await;
     emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }

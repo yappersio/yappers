@@ -125,8 +125,6 @@ export interface SendQueue<Target> {
   submit(target: Target, text: string): Promise<string>;
   /** Puts kept messages back after a restart, before the rows this session wrote, skipping any already here. */
   hydrate(sends: readonly HydratedSend<Target>[]): void;
-  /** Forgets every row (another account became the active one). */
-  reset(): void;
   /** Sends nothing more until `release`; a send already on its way finishes. Rows still queue. */
   hold(): void;
   /** Sends again, every target's rows in their order. */
@@ -359,9 +357,6 @@ export function createSendQueue<Target, Result>(
       for (const key of keys) rows[key] = [...(kept[key] ?? NO_ROWS), ...(rows[key] ?? NO_ROWS)];
       store.setState({ rows, status });
       for (const key of keys) void drain(key);
-    },
-    reset() {
-      store.setState(emptySendQueueState<Target>());
     },
     hold() {
       held = true;

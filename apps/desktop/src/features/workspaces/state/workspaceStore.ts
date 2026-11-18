@@ -2,13 +2,14 @@ import { useSyncExternalStore } from "react";
 import { dockWindow, insertWindow, removeWindow } from "../model/tree";
 import { MAX_WORKSPACES, MAX_WORKSPACE_TEMPLATES, sourceKey, type AddWindowOptions, type Workspace, type WorkspaceDocument, type WorkspaceSource } from "../model/types";
 import { createWorkspace, createWorkspaceDocument, parseWorkspace, parseWorkspaceDocument, validWorkspaceName, WORKSPACE_MAX_BYTES, workspaceStorageKey } from "./persistence";
+import { accountStorage } from "../../../shared/storage/scopedStorage";
 
 export interface WorkspaceState { accountId: string | null; document: WorkspaceDocument; hydrated: boolean; error: "read" | "write" | "invalid" | null }
 export interface WorkspaceStorage { getItem(key: string): string | null; setItem(key: string, value: string): void }
 let sequence = 0;
 const uniqueId = (prefix: string) => `${prefix}-${typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now().toString(36)}-${++sequence}`}`;
 
-export function createWorkspaceStore(getStorage: () => WorkspaceStorage = () => window.localStorage) {
+export function createWorkspaceStore(getStorage: () => WorkspaceStorage = () => accountStorage) {
   let state: WorkspaceState = { accountId: null, document: createWorkspaceDocument(), hydrated: false, error: null };
   const listeners = new Set<() => void>();
   function publish(next: WorkspaceState) { if (next === state) return; state = next; listeners.forEach(listener => listener()); }
@@ -17,7 +18,7 @@ export function createWorkspaceStore(getStorage: () => WorkspaceStorage = () => 
     let error: WorkspaceState["error"] = null;
     try { const raw = JSON.stringify(document); if (new TextEncoder().encode(raw).length > WORKSPACE_MAX_BYTES) throw new Error("workspace_too_large"); getStorage().setItem(workspaceStorageKey(state.accountId), raw); }
     catch { error = "write"; }
-    // Preserve a working in-memory layout if device storage fails; retryWrite is explicit.
+    // Preserve a working in-memory layout if the account's storage fails; retryWrite is explicit.
     publish({ ...state, document, error }); return true;
   }
   const store = {
@@ -30,7 +31,6 @@ export function createWorkspaceStore(getStorage: () => WorkspaceStorage = () => 
       catch { error = "read"; }
       publish({ accountId, document, hydrated: true, error });
     },
-    resetAccount() { publish({ accountId: null, document: createWorkspaceDocument(), hydrated: false, error: null }); },
     active(): Workspace { return state.document.workspaces[state.document.activeWorkspaceId]; },
     selectWorkspace(id: string) { if (state.document.workspaces[id] && id !== state.document.activeWorkspaceId) commit({ ...state.document, activeWorkspaceId: id }); },
     updateWorkspace(id: string, update: (workspace: Workspace) => Workspace): boolean {

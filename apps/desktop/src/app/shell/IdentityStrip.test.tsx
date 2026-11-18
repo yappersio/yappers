@@ -3,8 +3,9 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { currentFriendCodes } from "../../features/people/currentFriendCodeStore";
+import { accountsStore } from "../../features/accounts/accountsStore";
 import { NO_SCREEN_SHARE, screenShareStore } from "../../features/screenShare/screenShareStore";
-import { shareController } from "../../features/screenShare/shareController";
+import { screenPublisher } from "../../features/screenShare/publishers";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, parseMarkup, type MarkupNode } from "../../test/markup";
 import { IdentityFriendCodeControl, IdentityStrip } from "./IdentityStrip";
@@ -31,6 +32,7 @@ const strip = () => <IdentityStrip accountId={ACCOUNT} online
 
 beforeEach(() => {
   currentFriendCodes.store.setState({ entry: { accountId: ACCOUNT, phase: "ready", code: CODE } });
+  accountsStore.setState({ entries: null, loading: false, error: null });
   screenShareStore.getState().reset();
   // SSR normally reads each store's construction snapshot; this specimen supplies its current fixture.
   vi.spyOn(currentFriendCodes.store, "getInitialState").mockImplementation(currentFriendCodes.store.getState);
@@ -51,7 +53,7 @@ describe("the identity strip friend code", () => {
     const findNestedButton = (node: MarkupNode, inButton = false): boolean =>
       (node.tag === "button" && inButton) || node.children.some((child) => findNestedButton(child, inButton || node.tag === "button"));
     expect(findNestedButton(parseMarkup(html))).toBe(false);
-    expect(byRole(html, "button", "Deniz. Edit profile")).not.toBeNull();
+    expect(byRole(html, "button", "Switch account")).not.toBeNull();
   });
 
   it("offers explicit Get when the local account has no code", () => {
@@ -63,10 +65,10 @@ describe("the identity strip friend code", () => {
   });
 
   it("masks every trace of the code while this device is live", () => {
-    screenShareStore.getState().applyEvent({ ...NO_SCREEN_SHARE, live: {
-      generation: "1", quality: { resolution: "p720", frameRate: 30 },
-      stream: { codec: "vp8", width: 1280, height: 720, fps: 30, audio: false, source: "screen" }, viewers: [],
-    } });
+    screenShareStore.getState().applyEvent({ ...NO_SCREEN_SHARE, live: [{
+      track: "screen", generation: "1", quality: { resolution: "p720", frameRate: 30 },
+      stream: { codec: "vp8", width: 1280, height: 720, fps: 30, audio: false }, viewers: [],
+    }] });
     const html = draw(strip());
     expect(html).not.toContain(CODE);
     // No caption says why: the line is simply empty, with a hint for screen readers only.
@@ -80,18 +82,19 @@ describe("the identity strip friend code", () => {
 
   it("masks from the local start of a share, before the backend's live arrives (R3-06)", () => {
     for (const phase of ["picking", "starting", "live", "stopping"] as const) {
-      vi.spyOn(shareController, "getState").mockReturnValue({ ...shareController.getState(), phase });
+      vi.spyOn(screenPublisher, "getState").mockReturnValue({ ...screenPublisher.getState(), phase });
       const html = draw(strip());
       expect(html, phase).not.toContain(CODE);
       expect(html, phase).toContain('<span class="hub-visually-hidden">Friend code hidden while sharing</span>');
-      vi.mocked(shareController.getState).mockRestore();
+      vi.mocked(screenPublisher.getState).mockRestore();
     }
   });
 
   it("keeps the code visible when another device of the same account is sharing", () => {
     screenShareStore.getState().applyEvent({ ...NO_SCREEN_SHARE, streams: [{
-      sharer: { accountId: ACCOUNT, deviceId: "b".repeat(64) },
-      info: { generation: "1", codec: "vp8", width: 1280, height: 720, fps: 30, audio: false, source: "screen" },
+      sharer: { accountId: ACCOUNT, deviceId: "b".repeat(64) }, track: "screen",
+      info: { generation: "1", sound: false, encodings: [{ id: 0, codec: "vp8",
+        width: 1280, height: 720, fps: 30, bitrateKbps: 2500, temporalLayers: 0 }] },
     }] });
     const html = draw(strip());
     expect(html).toContain(CODE);

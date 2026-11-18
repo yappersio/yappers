@@ -1,10 +1,9 @@
 import type { CallMediaSession } from "./callMediaModel";
 import type { ScreenShareNotice } from "../screenShare/screenShareNotices";
 import type { MessageCatalog } from "../../i18n/types";
-import { commandErrorCode } from "../../bridge/commandErrors";
 
 interface CaptureDependencies {
-  start(current: () => boolean): Promise<boolean>;
+  start(current: () => boolean, call: { oneToOne: boolean }): Promise<boolean>;
   stop(): Promise<void>;
   text(): MessageCatalog["screenShare"];
   notify(notice: ScreenShareNotice): void;
@@ -13,7 +12,8 @@ interface CaptureDependencies {
 /** Cancel permission observers immediately; a late capture must pass the same lifetime guard. */
 export function startCallCameraCapture(
   subscribe: (changed: () => void) => () => void, current: () => boolean,
-  start: CaptureDependencies["start"], stop: CaptureDependencies["stop"],
+  start: (current: () => boolean, call: { oneToOne: boolean }) => Promise<boolean>,
+  stop: () => Promise<void>, call: { oneToOne: boolean },
 ): () => void {
   let active = true;
   const valid = () => active && current();
@@ -24,7 +24,7 @@ export function startCallCameraCapture(
     if (cancel) void stop();
   };
   const unsubscribe = subscribe(() => { if (!valid()) release(true); });
-  void start(valid).finally(() => release()).catch(() => undefined);
+  void start(valid, call).finally(() => release()).catch(() => undefined);
   return () => release(true);
 }
 
@@ -37,40 +37,14 @@ export function createCallCameraCapture(deps: CaptureDependencies,
     active: () => stopCapture !== null,
     drained: () => cleanup,
     start(owner: CallMediaSession, valid: () => boolean) {
+      const call = { oneToOne: owner.autoWatchScreen === true };
       let stopping: Promise<void> | null = null;
-      const stop = () => stopping ??= Promise.all([
-        deps.stop(), owner.synchronizeCamera?.(false),
-      ]).then(() => undefined).catch(() => undefined);
+      const stop = () => stopping ??= deps.stop().then(() => undefined).catch(() => undefined);
       stopCapture = stop;
-      release = startCallCameraCapture(subscribe, valid, async current => {
-        await cleanup;
-        if (current() && owner.synchronizeCamera) {
-          try { await owner.synchronizeCamera(true); }
-          catch (error) {
-            const denied = commandErrorCode(error) === "scoped_no_stream_access";
-            if (current()) deps.notify({ tone: "warning", key: "camera-start-failed",
-              title: denied ? deps.text().cameraNotAllowed : deps.text().cameraFailed });
-            if (stopCapture === stop) {
-              stopCapture = null;
-              await owner.synchronizeCamera(false).catch(() => undefined);
-            }
-            return false;
-          }
-        }
-        const started = current() ? await deps.start(current) : false;
-        if (!started && stopCapture === stop) {
-          stopCapture = null;
-          await owner.synchronizeCamera?.(false).catch(() => undefined);
-        }
-        return started;
-      }, stop);
+      release = startCallCameraCapture(subscribe, valid, deps.start, stop, call);
     },
-    stop(owner: CallMediaSession | null) {
+    stop() {
       release?.(); release = null;
-      if (!stopCapture && owner) {
-        cleanup = Promise.all([cleanup, owner.synchronizeCamera?.(false)])
-          .then(() => undefined).catch(() => undefined);
-      }
       if (stopCapture) cleanup = Promise.all([cleanup, stopCapture()]).then(() => undefined);
       stopCapture = null;
     },

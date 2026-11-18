@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { TERMINAL_PRESETS, terminalPaints } from "../../state/appearance/terminalColors";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
+import { BUILT_IN_THEMES } from "../../shared/theme/builtInThemes";
 import { contrastRatio, parseColor, parseLookTokens } from "../../shared/theme/contrastPairs";
 import { LOOK_IDS, LOOKS, type LookId } from "../../shared/theme/experiences";
 
@@ -15,6 +15,7 @@ import {
   readableRoleColor,
   roleColorCss,
   roleColorText,
+  roleSurfacesForTheme,
 } from "./roleColor";
 
 /** Node's file reader, typed locally (the desktop app has no Node type definitions). */
@@ -129,9 +130,9 @@ describe("the surfaces a name is drawn on", () => {
         fromFile.push(`${color.r},${color.g},${color.b}`);
       }
       expect([...new Set(fromFile)].sort()).toEqual(
-        [...ROLE_TEXT_SURFACES[look]].map(value => {
+        [...new Set(ROLE_TEXT_SURFACES[look].map(value => {
           const color = parseColor(value)!; return `${color.r},${color.g},${color.b}`;
-        }).sort(),
+        }))].sort(),
       );
     });
   }
@@ -148,18 +149,27 @@ describe("the surfaces a name is drawn on", () => {
 });
 
 describe("readableRoleColor", () => {
-  it("reads custom and inverted pairs without changing an already readable role colour", () => {
-    for (const pair of Object.values(TERMINAL_PRESETS)) {
-      const { ink, line } = terminalPaints(pair);
+  it("reads custom and inverted built-in themes without changing an already readable role colour", () => {
+    for (const { theme } of BUILT_IN_THEMES) {
+      const backgrounds = roleSurfacesForTheme("terminal-dark", theme)!;
       for (const color of [0x3498db, 0x000000, 0xffffff, ...colors(30)]) {
-        const css = readableRoleColor(color, "terminal-dark", [ink, line]);
-        for (const background of [ink, line]) {
+        const css = readableRoleColor(color, "terminal-dark", backgrounds);
+        for (const background of backgrounds) {
           expect(contrastRatio(rgba(css), rgba(background))).toBeGreaterThanOrEqual(4.5);
         }
       }
     }
     expect(readableRoleColor(0x3498db, "terminal-dark", ["#000000"]))
       .toBe("#3498db");
+  });
+
+  it("falls back to the base surfaces when a theme's surface is a var", () => {
+    const base = BUILT_IN_THEMES[0].theme;
+    const surfaces = roleSurfacesForTheme("terminal-dark", {
+      ...base,
+      colours: { ...base.colours, "--hub-surface-reading-solid": "var(--hub-bg-window)" },
+    });
+    expect(surfaces?.[0]).toBe("#000000");
   });
   it("makes every palette colour readable in every look", () => {
     for (const look of LOOK_IDS) {

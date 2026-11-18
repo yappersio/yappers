@@ -215,7 +215,10 @@ async fn shown_code_ends_when_the_app_locks() {
         .app_password_set(None, "pairing-code-lock".to_owned())
         .await
         .unwrap();
-    let (_snapshot, handle, _session_id) = approver.begin_pairing_invitation().await.unwrap();
+    let (_snapshot, handle, _session_id, _root_opened) = approver
+        .begin_pairing_invitation_with_password(Some("pairing-code-lock".to_owned()))
+        .await
+        .unwrap();
     assert!(approver.pairing_invitation_snapshot().is_some());
     approver.app_lock().unwrap();
     assert_eq!(

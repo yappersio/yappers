@@ -971,9 +971,9 @@ fn session_error_for(
         | DeviceSyncNetworkError::UnsupportedAutomergeFormat => {
             (Code::PROTOCOL, Detail::InvalidOpen)
         }
-        // An unknown critical extension field in the remote open is a newer sync format, not a
-        // malformed frame: the user is told to update.
-        DeviceSyncNetworkError::Wire(error) if is_unknown_critical_field(error) => {
+        // An unknown critical extension field or an unknown record/document kind in the remote
+        // open is a newer sync format, not a malformed frame: the user is told to update.
+        DeviceSyncNetworkError::Wire(error) if is_newer_sync_format(error) => {
             (Code::PROTOCOL, Detail::UnsupportedSyncFormat)
         }
         DeviceSyncNetworkError::Wire(_) | DeviceSyncNetworkError::UnexpectedRecordKind(_) => {
@@ -995,13 +995,13 @@ fn session_error_for(
     })
 }
 
-/// Whether a device-sync decode error is an unknown critical extension field, which announces a
-/// newer format rather than corruption.
-fn is_unknown_critical_field(error: &DeviceSyncError) -> bool {
+/// Whether a device-sync decode error announces a newer format rather than corruption: an unknown
+/// critical extension field, or an unknown record/document kind this build has no decoder for.
+fn is_newer_sync_format(error: &DeviceSyncError) -> bool {
     matches!(
         error,
         DeviceSyncError::Canonical(hub_core::codec::CanonicalWireError::Unknown(
-            hub_core::codec::UnknownPart::CriticalField(_)
+            hub_core::codec::UnknownPart::CriticalField(_) | hub_core::codec::UnknownPart::Kind(_)
         ))
     )
 }
@@ -1156,7 +1156,7 @@ fn sync_diagnostic_outcome(error: &DeviceSyncNetworkError) -> LocalDiagnosticOut
         | DeviceSyncNetworkError::Stream(HubStreamError::Resource(
             ProtocolResourceError::ConnectionLimit | ProtocolResourceError::StreamLimit,
         )) => LocalDiagnosticOutcome::RateLimited,
-        DeviceSyncNetworkError::Wire(error) if is_unknown_critical_field(error) => {
+        DeviceSyncNetworkError::Wire(error) if is_newer_sync_format(error) => {
             LocalDiagnosticOutcome::Rejected
         }
         DeviceSyncNetworkError::Frame(
@@ -2306,6 +2306,25 @@ mod tests {
 
         pair.endpoint_a.close().await;
         router.shutdown().await.unwrap();
+    }
+
+    /// FC-15: a record kind a newer sibling syncs is a newer format, not a protocol error.
+    #[test]
+    fn an_unknown_record_kind_is_a_newer_sync_format_not_protocol() {
+        let error = DeviceSyncNetworkError::Wire(DeviceSyncError::Canonical(
+            hub_core::codec::CanonicalWireError::Unknown(hub_core::codec::UnknownPart::Kind(7)),
+        ));
+        assert_eq!(
+            session_error_for(&error),
+            Some((
+                DeviceSyncErrorCode::PROTOCOL,
+                DeviceSyncErrorDetail::UnsupportedSyncFormat
+            ))
+        );
+        assert_eq!(
+            sync_diagnostic_outcome(&error),
+            LocalDiagnosticOutcome::Rejected
+        );
     }
 
     #[test]

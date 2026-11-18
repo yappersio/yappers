@@ -2,7 +2,7 @@
 // reader's explicit choice behind it. Private mode answers `allowed: false`, so every link fetch
 // refuses with `link_previews_off`; the UI shows previews as unavailable where the setting lives
 // instead of reporting a failure per link. The host is the only owner: no preview choice is kept
-// in this device's localStorage.
+// in this device's browser storage.
 
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";

@@ -16,6 +16,11 @@ import {
   observeStartupPhase,
   recoverDataAndRestart,
 } from "../bridge/backend";
+import type { AccountSlotEntry } from "../bridge/accountsBridge";
+import { AccountChoiceMenu } from "../features/accounts/AccountChoiceMenu";
+import { AccountPicker } from "../features/accounts/AccountPicker";
+import { removeAccount, switchToAccount } from "../features/accounts/accountActions";
+import { loadAccounts, useAccounts } from "../features/accounts/accountsStore";
 import { safeDiagnosticCode } from "../features/feedback/feedbackModel";
 import type { OnboardingStage } from "../features/onboarding/model/deriveStage";
 import { OnboardingCard } from "../features/onboarding/OnboardingCard";
@@ -48,17 +53,22 @@ export function AppContent({
   onboardingStage,
   onRetry,
   onRefresh,
+  accounts,
 }: {
   state: LoadState;
   onboardingStage: OnboardingStage;
   onRetry(): void;
   onRefresh(): Promise<void>;
+  /** The registry rows, when the caller already holds them (the markup tests); else read here. */
+  accounts?: readonly AccountSlotEntry[] | null;
 }) {
   if (state.kind === "loading") {
     return <LoadingState />;
   }
   if (state.kind === "error") {
-    return <ErrorState key={state.code} code={state.code} onRetry={onRetry} />;
+    // A start with no single account to open shows the picker, not a failure screen.
+    if (state.code === "account_no_open") return <AccountPicker accounts={accounts} />;
+    return <ErrorState key={state.code} code={state.code} onRetry={onRetry} accounts={accounts} />;
   }
   if (onboardingStage.kind !== "account_recovery") return null;
   return (
@@ -111,9 +121,13 @@ function LoadingState() {
   );
 }
 
-function startupCopy(code: string, messages: MessageCatalog): { title: string; detail: string } {
+function startupCopy(code: string, messages: MessageCatalog): { title: string; detail: string | null } {
   const text = messages.recovery;
   switch (code) {
+    case "account_duplicate_on_device":
+      return { title: messages.accounts.duplicate, detail: null };
+    case "account_switch_drain_timeout":
+      return { title: messages.accounts.status.busy, detail: null };
     case "store_schema_reset_required":
       return { title: text.startupSchemaTitle, detail: messages.app.schemaResetRequired };
     case "store_unavailable":
@@ -175,7 +189,11 @@ const SECOND_CONFIRMATION_CODES: ReadonlySet<string> = new Set([
   "keystore_unavailable_persistent",
 ]);
 
-export function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
+export function ErrorState({ code, onRetry, accounts: given }: {
+  code: string;
+  onRetry(): void;
+  accounts?: readonly AccountSlotEntry[] | null;
+}) {
   const { messages, locale } = useI18n();
   const confirm = useConfirm();
   const [retrying, setRetrying] = useState(false);
@@ -187,6 +205,16 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
     setRetrying(false);
     setRecovering(false);
   }, [load]);
+  const stored = useAccounts();
+  const entries = given ?? stored.entries;
+  const accountText = messages.accounts;
+  useEffect(() => {
+    if (given === undefined) void loadAccounts();
+  }, [given]);
+  const activeAccount = (entries ?? []).find((entry) => entry.active) ?? null;
+  const otherAccounts = (entries ?? []).filter((entry) => !entry.active);
+  const duplicate = code === "account_duplicate_on_device";
+  const drainTimeout = code === "account_switch_drain_timeout";
   const diagnosticCode = safeDiagnosticCode(code);
   const schema = code === "store_schema_reset_required";
   const known = [
@@ -206,6 +234,8 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
     "deadhand_wipe_unfinished",
     "startup_fresh_start_unavailable",
     "startup_fresh_start_failed",
+    "account_duplicate_on_device",
+    "account_switch_drain_timeout",
   ].includes(code);
   const { title, detail } = known
     ? startupCopy(code, messages)
@@ -299,7 +329,7 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
       title={title}
       lead={
         <>
-          <p>{detail}</p>
+          {detail !== null ? <p>{detail}</p> : null}
           {canMoveAside ? <p>{text.recoverDataDetail}</p> : null}
         </>
       }
@@ -327,9 +357,9 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
               {text.recoverData}
             </HubButton>
           ) : null}
-          {!schema && (
+          {!schema && !duplicate && (
             <HubButton
-              variant={canMoveAside ? "secondary" : "primary"}
+              variant={canMoveAside || drainTimeout ? "secondary" : "primary"}
               size="lg"
               busy={retrying}
               onClick={() => {
@@ -339,6 +369,15 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
             >
               {messages.common.retry}
             </HubButton>
+          )}
+          {otherAccounts.length > 0 && (
+            <AccountChoiceMenu
+              label={accountText.startup.other}
+              entries={otherAccounts}
+              text={accountText}
+              variant="secondary"
+              onSelect={(entry) => void switchToAccount(entry, confirm, accountText, locale)}
+            />
           )}
           <HubButton
             variant="secondary"
@@ -351,6 +390,16 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
           {canMoveAside && (
             <HubButton variant="danger" size="lg" disabled={recovering} onClick={startFresh}>
               {messages.recovery.freshStart}
+            </HubButton>
+          )}
+          {activeAccount !== null && (
+            <HubButton
+              variant="danger"
+              size="lg"
+              data-account-remove=""
+              onClick={() => void removeAccount(activeAccount, confirm, accountText, locale)}
+            >
+              {accountText.startup.remove}
             </HubButton>
           )}
         </>

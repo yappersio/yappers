@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 250] = [
+const EXPECTED_TABLES: [&str; 251] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -85,6 +85,7 @@ const EXPECTED_TABLES: [&str; 250] = [
     "pending_account_restore",
     "room_scoped_durable_operations",
     "room_scoped_admission_scopes",
+    "room_scoped_anchor_times",
     "room_scoped_admission_objects",
     "room_scoped_read_markers",
     "room_scoped_delivery_watermarks",
@@ -331,7 +332,7 @@ fn table_names(path: std::path::PathBuf) -> BTreeSet<String> {
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 139);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 140);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);

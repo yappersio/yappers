@@ -131,6 +131,13 @@ pub struct PushSettingsResponse {
     attempts: Option<u8>,
     revision: u64,
 }
+impl PushSettingsResponse {
+    /// Whether this account's push is on after the change.
+    pub(crate) const fn enabled(&self) -> bool {
+        self.enabled
+    }
+}
+
 impl From<PushSnapshot> for PushSettingsResponse {
     fn from(value: PushSnapshot) -> Self {
         let (state, reason, attempts) = match value.state {
@@ -230,6 +237,7 @@ impl DesktopState {
         environment: u8,
         token: Vec<u8>,
         voip_token: Option<Vec<u8>>,
+        route: Option<[u8; 8]>,
     ) -> Result<PushSettingsResponse, DesktopStateError> {
         let platform = match platform {
             1 => PushPlatform::APNS,
@@ -251,7 +259,10 @@ impl DesktopState {
                 .transpose()
                 .map_err(|_| DesktopStateError::InvalidPushToken)?,
             created_at_ms: now_ms()?,
-            ext: PushRegistrationPlainExt::default(),
+            ext: PushRegistrationPlainExt {
+                route,
+                ..Default::default()
+            },
         };
         tokens
             .validate_shape()
