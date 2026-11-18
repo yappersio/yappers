@@ -76,13 +76,44 @@ const FIVE = [
   }),
 ];
 
+const FAILED = (failure) => row({
+  slot: PREVIEW_SLOT,
+  label: "Deniz",
+  displayName: "Deniz",
+  accountId: LOCAL_ACCOUNT_ID,
+  active: true,
+  state: "attention",
+  lastFailure: failure,
+});
+
+const ADDED_FROM = row({
+  slot: WORK,
+  label: "Deniz",
+  displayName: "Deniz",
+  accountId: accountId("work"),
+  lastActiveAtMs: minutesAgo(30),
+});
+
+const ADDED_EMPTY = row({
+  slot: PREVIEW_SLOT,
+  label: "",
+  displayName: null,
+  accountId: null,
+  active: true,
+  state: "setup",
+  lastActiveAtMs: null,
+});
+
 /** The account rows for a scenario's world; every other world holds the open one. */
 export function accountsFor(scenario) {
   if (scenario === "accounts-one") return [ACTIVE];
   if (scenario === "accounts-two" || scenario === "accounts-switching") {
     return [ACTIVE, WORK_ROW];
   }
-  if (scenario === "accounts-five") return FIVE;
+  if (scenario === "accounts-five" || scenario === "accounts-mobile-banner") return FIVE;
+  if (scenario === "accounts-duplicate") return [FAILED("account_duplicate_on_device"), WORK_ROW];
+  if (scenario === "accounts-drain-timeout") return [FAILED("account_switch_drain_timeout"), WORK_ROW];
+  if (scenario === "accounts-onboarding-added") return [ADDED_FROM, ADDED_EMPTY];
   return [ACTIVE];
 }
 

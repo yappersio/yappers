@@ -3,13 +3,10 @@
 // ready: the native store keeps them sealed on this device for the ready
 // account (`bridge/pendingSendsBridge.ts`), and they return in the order they
 // were written: queued records resume, while failed records and cancellation markers
-// remain blocked for explicit Retry or Retry discard. When
-// another account becomes the ready one, the queues forget the previous
-// account's rows first, so nothing of one account is shown or sent under
-// another. The queues send nothing until that reload ends -- they start held,
-// and an account switch holds them again -- so a kept row always goes out
-// before a row written meanwhile; the reload's end releases the queues, and so does
-// its failure, so this session's rows still go.
+// remain blocked for explicit Retry or Retry discard. The queues send little
+// until the kept messages are back -- they start held -- so a kept row always
+// goes out before a row written meanwhile; the read's end releases the queues,
+// and so does its failure, so this session's rows still go.
 
 import { useEffect } from "react";
 
@@ -86,17 +83,14 @@ async function reloadDurableSends(
 let queuedAccount: string | null = null;
 
 /**
- * Forgets the queues' rows and holds them when `accountId` is not the account
- * they hold (pure over `queues`); the reload for `accountId` releases them.
+ * Holds the queues when `accountId` is not the account they hold (pure over
+ * `queues`); the hydration for `accountId` releases them. A swap never gets
+ * here with another account's rows: the page reload starts them empty.
  */
 export function switchDurableSendAccount(accountId: string, queues: DurableSendQueues): void {
   if (queuedAccount === accountId) return;
   queues.direct.hold();
   queues.scoped.hold();
-  if (queuedAccount !== null) {
-    queues.direct.reset();
-    queues.scoped.reset();
-  }
   queuedAccount = accountId;
 }
 

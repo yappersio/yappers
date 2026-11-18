@@ -13,7 +13,7 @@ import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { AccountAvatar } from "../../features/accounts/AccountAvatar";
+import { AccountAvatar } from "../../shared/ui/account/AccountAvatar";
 import {
   accountLabel,
   removeAccount,
