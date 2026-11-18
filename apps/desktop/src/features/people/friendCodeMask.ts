@@ -9,18 +9,18 @@ import { useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 
 import { screenShareStore } from "../screenShare/screenShareStore";
-import { shareController } from "../screenShare/shareController";
+import { publishing, subscribePublishers } from "../screenShare/publishers";
 
-const localShareRuns = () => shareController.getState().phase !== "idle";
+const localShareRuns = () => publishing();
 
 /** The mask now, for a check outside render (before and after a copy). */
 export function friendCodeMasked(): boolean {
-  return localShareRuns() || screenShareStore.getState().state.live !== null;
+  return localShareRuns() || screenShareStore.getState().state.live.length > 0;
 }
 
 /** The mask, re-rendering as either source changes. */
 export function useFriendCodeMasked(): boolean {
-  const local = useSyncExternalStore(shareController.subscribe, localShareRuns, localShareRuns);
-  const live = useStore(screenShareStore, (state) => state.state.live !== null);
+  const local = useSyncExternalStore(subscribePublishers, localShareRuns, localShareRuns);
+  const live = useStore(screenShareStore, (state) => state.state.live.length > 0);
   return local || live;
 }

@@ -165,7 +165,18 @@ impl MailboxRepository<'_> {
                 }
             };
             let horizon = horizon(&row);
-            if now_ms >= horizon {
+            // MBX-3: the active intent of a pending message keeps its compact row past the copy
+            // horizon so the existing maintenance pass can renew the copy. A superseded revision
+            // still retires normally; the outbox keeps its envelope for late receipts.
+            let pending = row.kind == InnerKind::PACKET
+                && match crate::outbox::pending_revision_in_write(&tx, row.logical_id) {
+                    Ok(active) => active == Some(row.revision),
+                    Err(_) => {
+                        page.issues += 1;
+                        true
+                    }
+                };
+            if now_ms >= horizon && !pending {
                 remove_in_write(&tx, &row)?;
                 page.removed += 1;
             } else if !terminal(&row) && now_ms >= send_deadline(&row) {

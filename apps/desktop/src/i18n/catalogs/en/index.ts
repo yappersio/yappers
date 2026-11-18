@@ -3,6 +3,7 @@ import { reportingMessages } from "./reporting";
 import { connectionPrivacyMessages } from "./connectionPrivacy";
 import { backdropMessages } from "./backdrops";
 import { activityMessages } from "./activity";
+import { accountsMessages } from "./accounts";
 import { appMessages } from "./app";
 import { appearanceMessages } from "./appearance";
 import { callsMessages } from "./calls";
@@ -56,6 +57,7 @@ import { voiceMessages } from "./voice";
 import { wordFilterMessages } from "./wordFilter";
 
 export const enCatalog = {
+  accounts: accountsMessages,
   inbox: inboxMessages,
   backupBuddy: backupBuddyMessages,
   backdrops: backdropMessages,

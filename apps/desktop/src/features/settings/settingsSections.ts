@@ -17,6 +17,7 @@ import {
   Network,
   Palette,
   ShieldCheck,
+  Users,
   type LucideIcon,
 } from "lucide-react";
 
@@ -25,6 +26,7 @@ export type SettingsGroupId = (typeof settingsGroupIds)[number];
 
 export const settingsSectionIds = [
   "profile",
+  "accounts",
   "privacy",
   "appearance",
   "language",
@@ -50,6 +52,7 @@ export interface SettingsSectionDescriptor {
 /** Every section, in navigator order within its group (design-system 10.12.1). */
 export const SETTINGS_SECTIONS: readonly SettingsSectionDescriptor[] = [
   { id: "profile", group: "account", icon: CircleUserRound },
+  { id: "accounts", group: "account", icon: Users },
   { id: "privacy", group: "account", icon: ShieldCheck },
   { id: "appearance", group: "experience", icon: Palette },
   { id: "language", group: "experience", icon: Languages },

@@ -11,7 +11,9 @@
 
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
-use hub_core::ids::{AccountId, ChannelKeyEpochId, RoomCategoryId, RoomChannelId, RoomOperationId};
+use hub_core::ids::{
+    AccountId, ChainRef, ChannelKeyEpochId, RoomCategoryId, RoomChannelId, RoomOperationId,
+};
 
 /// How many parts a [`Sharded`] map holds.
 pub(super) const SHARDS: usize = 64;
@@ -36,6 +38,7 @@ macro_rules! id_shard_key {
 
 id_shard_key!(
     AccountId,
+    ChainRef,
     ChannelKeyEpochId,
     RoomCategoryId,
     RoomChannelId,
@@ -131,6 +134,36 @@ impl<K, V> Sharded<K, V> {
 
     pub(super) fn keys(&self) -> impl Iterator<Item = &K> + '_ {
         self.iter().map(|(key, _)| key)
+    }
+
+    /// Test-only: how many of the fixed parts this map does not share with
+    /// `other`.
+    #[cfg(test)]
+    pub(super) fn differing_shards(&self, other: &Self) -> usize {
+        self.shards
+            .iter()
+            .zip(&other.shards)
+            .filter(|(left, right)| match (left, right) {
+                (None, None) => false,
+                (Some(left), Some(right)) => !Arc::ptr_eq(left, right),
+                _ => true,
+            })
+            .count()
+    }
+
+    /// Test-only: the bytes this map's own allocations hold, counting each
+    /// shared part once however many maps share it.
+    #[cfg(test)]
+    pub(super) fn estimated_bytes(&self, seen: &mut std::collections::BTreeSet<usize>) -> usize {
+        let mut bytes = self.shards.capacity() * std::mem::size_of::<Option<Arc<BTreeMap<K, V>>>>();
+        for shard in self.shards.iter().flatten() {
+            let pointer = Arc::as_ptr(shard) as *const () as usize;
+            if seen.insert(pointer) {
+                bytes += std::mem::size_of::<BTreeMap<K, V>>()
+                    + shard.len() * (std::mem::size_of::<(K, V)>() + 24);
+            }
+        }
+        bytes
     }
 
     pub(super) fn values(&self) -> impl Iterator<Item = &V> + '_ {

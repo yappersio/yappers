@@ -6,8 +6,8 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { useAppLockCovers } from "../lock/appLockStore";
 
 import { createNoticeDesk, type NoticeDesk, type ScreenShareNotice } from "./screenShareNotices";
-import { shareController } from "./shareController";
-import { watchController } from "./watchController";
+import { screenPublisher } from "./publishers";
+import { mediaRegistry } from "./watchController";
 
 function showNotice(notice: ScreenShareNotice): void {
   const label = notice.openSettings;
@@ -47,12 +47,13 @@ export function ScreenShareNoticeHost(): null {
       text: () => textRef.current,
       show: showNotice,
       locked: () => lockedRef.current,
-      stageShown: () => watchController.stageShown(),
+      stageShown: () => mediaRegistry.states().some(state =>
+        state.phase !== "idle" || (state.ended !== null && state.ended.showStage !== false)),
     });
     deskRef.current = desk;
-    const observe = () => desk.observe(shareController.getState(), watchController.getState());
+    const observe = () => desk.observe(screenPublisher.getState(), mediaRegistry.states());
     observe();
-    const stops = [shareController.subscribe(observe), watchController.subscribe(observe)];
+    const stops = [screenPublisher.subscribe(observe), mediaRegistry.subscribe(observe)];
     return () => {
       for (const stop of stops) stop();
       deskRef.current = null;

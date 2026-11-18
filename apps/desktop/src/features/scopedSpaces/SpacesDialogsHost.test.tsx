@@ -27,7 +27,12 @@ vi.mock("./ScopedJoinWithLinkDialog", async () => {
 
 /** The dialogs' markers, by dialog. */
 function render(dialogs: Pick<SpacesDialogs, "open" | "prefill">): Record<"create" | "join", MarkupNode> {
-  const host = { ...dialogs, show: () => undefined, close: () => undefined };
+  const host = {
+    ...dialogs,
+    prefillHistory: null,
+    show: () => undefined,
+    close: () => undefined,
+  };
   const html = renderToStaticMarkup(<SpacesDialogsHost accountId="account-a" dialogs={host} />);
   const root = parseMarkup(html);
   const marker = (dialog: string) => {

@@ -21,7 +21,7 @@
 //! ever enforces what it *can* verify on its own -- the request's shape and
 //! the two bounded quotas below.
 //!
-//! TH-36: a request row, version 3, is the request as its requester's device
+//! TH-36: a request row, version 1, is the request as its requester's device
 //! signed it ([`SignedRoomJoinLinkRequest`], canonical), which a relay carries
 //! verbatim. A row of any other version is corrupt.
 //!
@@ -54,7 +54,7 @@ use crate::{Store, StoreError, schema};
 
 const KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN;
 /// TH-36: a row holding the request as its requester signed it.
-const VALUE_VERSION_SIGNED: u16 = 3;
+const VALUE_VERSION_SIGNED: u16 = 1;
 /// A denial's key: room(32) ++ requester(32) ++ link(32, zero for none).
 const DENIAL_KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN + RoomOperationId::BYTE_LEN;
 
@@ -680,7 +680,7 @@ fn decode_denial(
     ))
 }
 
-/// A version 3 row: its version, then `request` in its canonical form.
+/// A version 1 row: its version, then `request` in its canonical form.
 fn encode_signed_value(
     room_id: RoomId,
     request: &SignedRoomJoinLinkRequest,
@@ -696,7 +696,7 @@ fn encode_signed_value(
     Ok(value)
 }
 
-/// A version 3 row's request, which must be `requester_account_id`'s.
+/// A version 1 row's request, which must be `requester_account_id`'s.
 fn decode_signed_value(
     requester_account_id: AccountId,
     body: &[u8],
@@ -720,7 +720,7 @@ fn decode_signed_value(
     })
 }
 
-/// A request row: version 3, the request as its requester signed it.
+/// A request row: version 1, the request as its requester signed it.
 fn decode_value(
     requester_account_id: AccountId,
     value: &[u8],

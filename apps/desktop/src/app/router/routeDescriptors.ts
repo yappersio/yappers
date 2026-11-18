@@ -20,6 +20,7 @@ export type BackedProductRoute = { kind: BackedRouteKind };
 /** The settings sections, in the navigator's order (design-system 10.12.1). */
 export const productSettingsSections = [
   "profile",
+  "accounts",
   "privacy",
   "appearance",
   "language",

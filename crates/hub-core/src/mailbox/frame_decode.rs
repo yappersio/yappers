@@ -171,6 +171,17 @@ mod tests {
         assert_eq!(decoded.frame.request_id, [9; 16]);
     }
     #[test]
+    fn an_unknown_even_extension_field_is_ignored_and_the_payload_stays_known() {
+        let mut input = frame(FrameKind::PENDING, vec![0, 1]);
+        input.ext.unknown.push(2, vec![7]);
+        let decoded =
+            MailboxFrame::decode_with_payload_status(&encode_canonical_body(&input).unwrap())
+                .unwrap();
+        assert!(matches!(decoded.payload, PayloadStatus::Known));
+        assert_eq!(decoded.frame.request_id, input.request_id);
+    }
+
+    #[test]
     fn unknown_outer_extension_retains_a_routable_envelope() {
         let mut input = frame(FrameKind::PENDING, vec![0, 1]);
         input.ext.unknown.push(3, vec![7]);

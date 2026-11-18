@@ -16,7 +16,7 @@ use hub_core::{
 use super::{
     GovernanceEvaluator, GovernanceInput,
     author::subject_heads,
-    subject::{SubjectId, action_references, written_clock},
+    subject::{SubjectId, action_references, derived_clock},
 };
 
 /// How a stored governance record names another (the design's
@@ -126,8 +126,8 @@ impl GovernanceEvaluator {
     }
 
     /// `subject`'s heads in `scope` among the records stored here, admitted
-    /// or held, and their joined clock: what the governance subjects table
-    /// would hold of it.
+    /// or held, and their joined derived clock: what the governance subjects
+    /// table would hold of it.
     #[must_use]
     pub fn subject_heads(&self, subject: &SubjectKey, scope: &RoomScopeIdBody) -> SubjectHeads {
         let ctx = self.quiet();
@@ -135,10 +135,10 @@ impl GovernanceEvaluator {
         let heads = subject_heads(&ctx, id, scope, usize::MAX);
         let mut clock = BTreeMap::new();
         for head in &heads {
-            if let Some(stated) = written_clock(ctx.graph(), *head, id) {
-                for (chain, seq) in stated.entries.as_slice() {
-                    let entry = clock.entry(*chain).or_insert(0);
-                    *entry = (*entry).max(*seq);
+            if let Some(derived) = derived_clock(ctx.graph(), *head, id) {
+                for (chain, seq) in derived.entries() {
+                    let entry = clock.entry(chain).or_insert(0);
+                    *entry = (*entry).max(seq);
                 }
             }
         }
@@ -173,7 +173,7 @@ impl GovernanceEvaluator {
         let frontier = match self.frontier(operation_id) {
             Some(frontier) => frontier,
             None => {
-                // The frontier trim drops all but the deepest few derived
+                // The frontier trim drops all but a few recently read derived
                 // checkpoint frontiers after a batch. A stored boundary must
                 // still be written for every checkpoint whose digest was
                 // computed here, so derive a dropped one again.

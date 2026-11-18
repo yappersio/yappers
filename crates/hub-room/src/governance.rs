@@ -24,11 +24,12 @@
 //!   operation at `author_seq - 1`; a gap is `Reject(ChainGap)`;
 //! - its header writes exactly the subjects its action implies and reads
 //!   only subjects its kind may consult (see `subject`);
-//! - each written clock is the exact join of its superseded records' clocks
-//!   plus its own dot, and each read clock the join of the heads it names;
-//!   a truncated clock (erratum E10) must state every entry it keeps
-//!   exactly, and domination for an omitted chain falls back to the
-//!   causal past.
+//! - each subject's clock is derived from the heads its write supersedes or
+//!   its read names as seen: their pointwise maximum, plus a write's own dot.
+//!   A named head must write the subject, and a write whose join already
+//!   holds its own chain at or past its dot is refused. A head pruned to a
+//!   stub contributes nothing, and a chain the clock then omits falls back to
+//!   the causal past.
 //!
 //! `Reject` is only ever self-contained invalidity -- shape, clocks, chain
 //! continuity, a record the action names being of the wrong kind or for
@@ -275,11 +276,29 @@ mod graph;
 #[cfg(test)]
 pub(crate) use checkpoint::{
     without_coverage_cross_check, without_digest_cross_check, without_frontier_cross_check,
-    without_stub_cross_check,
+    without_live_digest_cross_check, without_live_digest_fast_path, without_stub_cross_check,
+    without_stub_delta_cross_check,
 };
 
+/// Test-only: whether an acceptance binds to an invite through the decoded
+/// records alone.
+#[cfg(test)]
+impl GovernanceEvaluator {
+    pub(crate) fn acceptance_context_for_test(
+        &self,
+        acceptance: RoomOperationId,
+        invite: RoomOperationId,
+    ) -> bool {
+        let (Some(acceptance), Some(invite)) = (self.graph.get(acceptance), self.graph.get(invite))
+        else {
+            return false;
+        };
+        rules::Ctx::new(&self.graph, &self.cuts, self.now_ms).acceptance_context(acceptance, invite)
+    }
+}
+
 /// Test-only: runs `run` with every loss keeping its whole frontier (see
-/// `graph::Graph::derive_reduced_frontier`).
+/// `graph::Graph::reduce_frontier`).
 #[cfg(test)]
 pub(crate) fn with_whole_loss_frontiers<T>(run: impl FnOnce() -> T) -> T {
     graph::WHOLE_LOSS_FRONTIERS.with(|whole| whole.set(true));
@@ -287,6 +306,12 @@ pub(crate) fn with_whole_loss_frontiers<T>(run: impl FnOnce() -> T) -> T {
     graph::WHOLE_LOSS_FRONTIERS.with(|whole| whole.set(false));
     result
 }
+#[cfg(test)]
+pub(crate) use graph::{
+    without_frontier_index, without_frontier_index_cross_check, without_newest_loss_cross_check,
+    without_reduced_frontier_cross_check, without_self_denial_cross_check,
+    without_self_denial_index,
+};
 mod input;
 mod member_chains;
 mod rules;
@@ -297,9 +322,7 @@ mod stub;
 mod subject;
 mod view;
 
-pub use author::{
-    GovernanceDraft, GovernanceDraftError, HEADER_CLOCK_ENTRY_BUDGET, acceptance_header,
-};
+pub use author::{GovernanceDraft, GovernanceDraftError, acceptance_header};
 pub use checkpoint::CheckpointDigest;
 pub use graph::Frontier;
 pub use input::governance_chain_ref;
@@ -310,6 +333,10 @@ pub use state::{
 };
 pub use store::{GovernanceReference, SubjectHeads};
 pub use stub::GovernanceStub;
+#[cfg(test)]
+pub(crate) use stub::retain_head_clocks;
+#[cfg(test)]
+pub(crate) use subject::DerivedClock;
 /// Whether a record of this action gets a frontier when it becomes present:
 /// a loss, or a channel's record of one.
 pub use subject::is_loss as has_frontier;
@@ -497,8 +524,6 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) causal_fallbacks: u64,
     pub(crate) ancestry_walk_visits: u64,
     pub(crate) checkpoint_subject_scans: u64,
-    pub(crate) truncated_clocks: u64,
-    pub(crate) max_clock_entries: u64,
     pub(crate) coverage_walks: u64,
     pub(crate) coverage_walk_visits: u64,
     pub(crate) coverage_nanos: u64,
@@ -516,7 +541,19 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) invite_judgment_nanos: u64,
     pub(crate) cut_refresh_nanos: u64,
     pub(crate) settle_nanos: u64,
+    pub(crate) settle_check_nanos: u64,
+    pub(crate) settle_present_nanos: u64,
+    pub(crate) settle_frontier_nanos: u64,
+    pub(crate) settle_checks: u64,
+    pub(crate) self_denial_nanos: u64,
+    pub(crate) newest_loss_shares: u64,
+    pub(crate) newest_loss_merges: u64,
+    pub(crate) loss_frontier_builds: u64,
+    pub(crate) loss_frontier_visits: u64,
+    pub(crate) loss_frontier_bases: u64,
+    pub(crate) loss_frontier_full_walks: u64,
     pub(crate) trim_nanos: u64,
+    pub(crate) trim_visited: u64,
     pub(crate) checkpoint_reaches_visits: u64,
     pub(crate) digest_replays: u64,
     pub(crate) digest_replay_nanos: u64,
@@ -530,6 +567,8 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) digest_stubs_nanos: u64,
     pub(crate) digest_stub_commit_nanos: u64,
     pub(crate) digest_fresh_builds: u64,
+    pub(crate) live_digest_uses: u64,
+    pub(crate) authoring_fresh_builds: u64,
     pub(crate) digest_extensions: u64,
     pub(crate) digest_extended_records: u64,
 }
@@ -589,6 +628,69 @@ pub struct GovernanceEvaluator {
     pub(crate) tracker: Option<StateTracker>,
 }
 
+#[cfg(test)]
+/// The action kind a judgment is tallied under in the A3 measurement: the
+/// variant name, without the payload's `Debug` formatting.
+fn action_kind(
+    action: &hub_core::room_scoped_control::DecodedRoomScopedControlAction,
+) -> &'static str {
+    use hub_core::room_scoped_control::DecodedRoomScopedControlAction as Action;
+    match action {
+        Action::Denial(_) => "Denial",
+        Action::ObservedUnban(_) => "ObservedUnban",
+        Action::RevocationCutoff(_) => "RevocationCutoff",
+        Action::ChannelAccessGranted(_) => "ChannelAccessGranted",
+        Action::TargetInviteCreated(_) => "TargetInviteCreated",
+        Action::TargetInviteAccepted(_) => "TargetInviteAccepted",
+        Action::TargetInviteCancelled(_) => "TargetInviteCancelled",
+        Action::SpaceCreated(_) => "SpaceCreated",
+        Action::ChannelCreated(_) => "ChannelCreated",
+        Action::ChannelAppSet(_) => "ChannelAppSet",
+        Action::ChannelKeyEpoch(_) => "ChannelKeyEpoch",
+        Action::CategoryCreated(_) => "CategoryCreated",
+        Action::CategoryUpdated(_) => "CategoryUpdated",
+        Action::CategoryArchived(_) => "CategoryArchived",
+        Action::ChannelPlacementSet(_) => "ChannelPlacementSet",
+        Action::SpaceAvatarSet(_) => "SpaceAvatarSet",
+        Action::SpaceJoinPolicySet(_) => "SpaceJoinPolicySet",
+        Action::SpaceInfrastructureSet(_) => "SpaceInfrastructureSet",
+        Action::RoleDefined(_) => "RoleDefined",
+        Action::RoleUpdated(_) => "RoleUpdated",
+        Action::RoleDeleted(_) => "RoleDeleted",
+        Action::RoleAssigned(_) => "RoleAssigned",
+        Action::RoleUnassigned(_) => "RoleUnassigned",
+        Action::AdminAppointed(_) => "AdminAppointed",
+        Action::AdminRemoved(_) => "AdminRemoved",
+        Action::ChannelAccessRevoked(_) => "ChannelAccessRevoked",
+        Action::SpaceHistoryPolicySet(_) => "SpaceHistoryPolicySet",
+        Action::ChannelUpdated(_) => "ChannelUpdated",
+        Action::ChannelArchived(_) => "ChannelArchived",
+        Action::SpaceUpdated(_) => "SpaceUpdated",
+        Action::SpaceArchived(_) => "SpaceArchived",
+        Action::MessagePinned(_) => "MessagePinned",
+        Action::MessageUnpinned(_) => "MessageUnpinned",
+        Action::OwnershipOffered(_) => "OwnershipOffered",
+        Action::OwnershipAccepted(_) => "OwnershipAccepted",
+        Action::OwnershipOfferClosed(_) => "OwnershipOfferClosed",
+        Action::WordFilterSet(_) => "WordFilterSet",
+        Action::WordFilterEntriesSet(_) => "WordFilterEntriesSet",
+        Action::MessageApproved(_) => "MessageApproved",
+        Action::GovernanceCheckpoint(_) => "GovernanceCheckpoint",
+        Action::SpaceEveryonePermissionsSet(_) => "SpaceEveryonePermissionsSet",
+        Action::ChannelPermissionOverrideSet(_) => "ChannelPermissionOverrideSet",
+        Action::CategoryPermissionOverrideSet(_) => "CategoryPermissionOverrideSet",
+        Action::ChannelPermissionSyncSet(_) => "ChannelPermissionSyncSet",
+        Action::MemberPurged(_) => "MemberPurged",
+        Action::DevicePastFixed(_) => "DevicePastFixed",
+        Action::ContentPruned(_) => "ContentPruned",
+        Action::ChannelSlowModeSet(_) => "ChannelSlowModeSet",
+        Action::NewMemberWaitSet(_) => "NewMemberWaitSet",
+        Action::JoinLinkCreated(_) => "JoinLinkCreated",
+        Action::JoinLinkRevoked(_) => "JoinLinkRevoked",
+        Action::Unknown(_) => "Unknown",
+    }
+}
+
 impl GovernanceEvaluator {
     /// An evaluator of `room_id` holding no record, judging future dates
     /// against `now_ms`.
@@ -621,11 +723,46 @@ impl GovernanceEvaluator {
 
     #[cfg(test)]
     #[doc(hidden)]
+    /// Every ancestry visit by the make-present step or frontier, self-denial,
+    /// incarnation or coverage walk that made it, for the A3 measurement.
+    pub(crate) fn ancestry_visits_by_site(&self) -> BTreeMap<&'static str, u64> {
+        self.graph
+            .ancestry_visits_by_site
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
+    /// The nanoseconds of each `make_present` step, for the A3 measurement.
+    pub(crate) fn make_present_nanos_by_step(&self) -> BTreeMap<&'static str, u64> {
+        self.graph
+            .make_present_nanos_by_step
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
     /// Every judgment of a record since this evaluator was built.
     pub fn judgments(&self) -> u64 {
         self.graph
             .judgments
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
+    /// Every judgment by its action kind, with its count and nanoseconds,
+    /// for the A3 measurement's per-kind table.
+    pub(crate) fn judgment_kinds(&self) -> BTreeMap<&'static str, (u64, u64)> {
+        self.graph
+            .judgments_by_kind
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
     }
 
     #[cfg(test)]
@@ -665,8 +802,6 @@ impl GovernanceEvaluator {
             causal_fallbacks: self.graph.causal_fallbacks.load(Relaxed),
             ancestry_walk_visits: self.graph.ancestry_walk_visits.load(Relaxed),
             checkpoint_subject_scans: self.graph.checkpoint_subject_scans.load(Relaxed),
-            truncated_clocks: self.graph.truncated_clocks.load(Relaxed),
-            max_clock_entries: self.graph.max_clock_entries.load(Relaxed),
             coverage_walks: self.graph.coverage_walks.load(Relaxed),
             coverage_walk_visits: self.graph.coverage_walk_visits.load(Relaxed),
             coverage_nanos: self.graph.coverage_nanos.load(Relaxed),
@@ -687,7 +822,19 @@ impl GovernanceEvaluator {
             invite_judgment_nanos: self.graph.invite_judgment_nanos.load(Relaxed),
             cut_refresh_nanos: self.graph.cut_refresh_nanos.load(Relaxed),
             settle_nanos: self.graph.settle_nanos.load(Relaxed),
+            settle_check_nanos: self.graph.settle_check_nanos.load(Relaxed),
+            settle_present_nanos: self.graph.settle_present_nanos.load(Relaxed),
+            settle_frontier_nanos: self.graph.settle_frontier_nanos.load(Relaxed),
+            settle_checks: self.graph.settle_checks.load(Relaxed),
+            self_denial_nanos: self.graph.self_denial_nanos.load(Relaxed),
+            newest_loss_shares: self.graph.newest_loss_shares.load(Relaxed),
+            newest_loss_merges: self.graph.newest_loss_merges.load(Relaxed),
+            loss_frontier_builds: self.graph.loss_frontier_builds.load(Relaxed),
+            loss_frontier_visits: self.graph.loss_frontier_visits.load(Relaxed),
+            loss_frontier_bases: self.graph.loss_frontier_bases.load(Relaxed),
+            loss_frontier_full_walks: self.graph.loss_frontier_full_walks.load(Relaxed),
             trim_nanos: self.graph.trim_nanos.load(Relaxed),
+            trim_visited: self.graph.trim_visited.load(Relaxed),
             checkpoint_reaches_visits: self.graph.checkpoint_reaches_visits.load(Relaxed),
             digest_replays: self.graph.digest_replays.load(Relaxed),
             digest_replay_nanos: self.graph.digest_replay_nanos.load(Relaxed),
@@ -701,9 +848,27 @@ impl GovernanceEvaluator {
             digest_stubs_nanos: self.graph.digest_stubs_nanos.load(Relaxed),
             digest_stub_commit_nanos: self.graph.digest_stub_commit_nanos.load(Relaxed),
             digest_fresh_builds: self.graph.digest_fresh_builds.load(Relaxed),
+            live_digest_uses: self.graph.live_digest_uses.load(Relaxed),
+            authoring_fresh_builds: self.graph.authoring_fresh_builds.load(Relaxed),
             digest_extensions: self.graph.digest_extensions.load(Relaxed),
             digest_extended_records: self.graph.digest_extended_records.load(Relaxed),
         }
+    }
+
+    /// The two records' causal answers to each other, for the base fixture's
+    /// concurrency assertion.
+    #[cfg(test)]
+    pub(crate) fn reaches_each_other(
+        &self,
+        left: RoomOperationId,
+        right: RoomOperationId,
+    ) -> Option<(bool, bool)> {
+        let left = self.graph.get(left)?;
+        let right = self.graph.get(right)?;
+        Some((
+            self.graph.reaches(left, right),
+            self.graph.reaches(right, left),
+        ))
     }
 
     /// The graph numbers of the present records, for the past-walk test.
@@ -715,6 +880,39 @@ impl GovernanceEvaluator {
             .copied()
             .filter(|node| self.graph.nodes[*node].is_present())
             .collect()
+    }
+
+    /// Test-only: how many derived values the rules memo holds.
+    #[cfg(test)]
+    pub(crate) fn rule_memo_entries(&self) -> usize {
+        self.cuts.memo.entries(&self.graph)
+    }
+
+    /// Test-only: one role's effective versions as the incremental maxima and
+    /// the pairwise oracle, for the order test.
+    #[cfg(test)]
+    pub(crate) fn role_maxima_for_test(
+        &self,
+        role: RoomOperationId,
+    ) -> (Vec<RoomOperationId>, Vec<RoomOperationId>) {
+        let subject = subject::SubjectId::Role(role);
+        let versions: Vec<graph::NodeId> = self
+            .graph
+            .bucket(graph::Watch::Subject(subject))
+            .iter()
+            .copied()
+            .filter(|node| self.graph.nodes[*node].verdict.is_effective())
+            .collect();
+        let ids = |nodes: Vec<graph::NodeId>| {
+            nodes
+                .into_iter()
+                .map(|node| self.graph.nodes[node].id())
+                .collect()
+        };
+        (
+            ids(rules::maxima_for_test(&self.graph, subject, &versions)),
+            ids(rules::maxima_pairwise(&self.graph, subject, &versions)),
+        )
     }
 
     /// Whether the bounded past walk answers as the full walk for `node` and
@@ -740,6 +938,50 @@ impl GovernanceEvaluator {
             self.graph.in_past(node, other),
             self.graph.in_past_oracle(node, other),
         ))
+    }
+
+    /// Test-only: whether `node`'s derived clock for `subject` dominates
+    /// `other`'s dot.
+    #[cfg(test)]
+    pub(crate) fn subject_dominates(
+        &self,
+        node: RoomOperationId,
+        subject: &hub_core::room_scoped_governance::SubjectKey,
+        other: RoomOperationId,
+    ) -> Option<bool> {
+        let node = self.graph.get(node)?;
+        let other = self.graph.get(other)?;
+        Some(subject::dominates(
+            &self.graph,
+            node,
+            subject::SubjectId::of(subject),
+            other,
+        ))
+    }
+
+    /// Test-only: a record's derived clock entries for `subject`, ascending.
+    #[cfg(test)]
+    pub(crate) fn subject_clock_entries(
+        &self,
+        operation_id: RoomOperationId,
+        subject: &hub_core::room_scoped_governance::SubjectKey,
+    ) -> Option<Vec<(hub_core::ids::ChainRef, u64)>> {
+        let node = self.graph.get(operation_id)?;
+        self.graph.nodes[node]
+            .clocks
+            .get(&subject::SubjectId::of(subject))
+            .map(|clock| clock.entries().collect())
+    }
+
+    /// Test-only: a record's device chain and sequence.
+    #[cfg(test)]
+    pub(crate) fn chain_and_seq(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<(hub_core::ids::ChainRef, u64)> {
+        let node = self.graph.get(operation_id)?;
+        let record = &self.graph.nodes[node];
+        Some((self.graph.chains[record.chain].chain_ref, record.seq()))
     }
 
     /// Whether a checkpoint's kept coverage holds the list of checkpoints in
@@ -782,6 +1024,16 @@ impl GovernanceEvaluator {
             .count()
     }
 
+    /// How many derived frontiers the trim's index holds, for A4.
+    #[cfg(test)]
+    pub(crate) fn checkpoint_frontier_index_len(&self) -> usize {
+        self.graph
+            .checkpoint_frontier_index
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len()
+    }
+
     /// Whether a record's kept checkpoint frontier was restored from the
     /// store rather than derived.
     #[cfg(test)]
@@ -791,6 +1043,15 @@ impl GovernanceEvaluator {
     ) -> Option<bool> {
         let node = self.graph.get(operation_id)?;
         Some(self.graph.nodes[node].restored_checkpoint_frontier)
+    }
+
+    /// Whether a record holds its derived past frontier right now, for the
+    /// trim tests.
+    #[cfg(test)]
+    pub(crate) fn checkpoint_frontier_held(&self, operation_id: RoomOperationId) -> bool {
+        self.graph
+            .get(operation_id)
+            .is_some_and(|node| self.graph.nodes[node].checkpoint_frontier.get().is_some())
     }
 
     /// How many non-restored checkpoint frontiers the trim keeps.
@@ -844,6 +1105,9 @@ impl GovernanceEvaluator {
     /// documentation).
     pub fn insert(&mut self, records: Vec<GovernanceInput>) -> InsertReport {
         let mut report = InsertReport::default();
+        // Any stored record can change the state; only a snapshot taken after
+        // the batch is current again.
+        self.graph.live_state_ready = false;
         let mut added = Vec::new();
         for record in records {
             let operation_id = record.operation.unsigned.operation_id;
@@ -854,6 +1118,20 @@ impl GovernanceEvaluator {
         }
         if added.is_empty() {
             return report;
+        }
+        let checkpoint_added = added.iter().any(|node| {
+            matches!(
+                self.graph.nodes[*node].action,
+                hub_core::room_scoped_control::DecodedRoomScopedControlAction::GovernanceCheckpoint(
+                    _
+                )
+            )
+        });
+        // Take the live state while the new records still wait: a checkpoint
+        // covering the graph before this batch has it for free (B7). The
+        // state is refreshed again once the batch has judged.
+        if checkpoint_added && self.tracker.is_some() {
+            let _ = self.current_state();
         }
         self.reads.resize(self.graph.nodes.len(), Vec::new());
         #[cfg(test)]
@@ -887,6 +1165,9 @@ impl GovernanceEvaluator {
             started.elapsed().as_nanos() as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
+        if checkpoint_added && self.tracker.is_some() {
+            let _ = self.current_state();
+        }
         self.graph.release_stale_digest_scratch(self.now_ms);
         report
     }
@@ -896,6 +1177,9 @@ impl GovernanceEvaluator {
     /// that read them (see the module documentation). For records a device
     /// does not store; an id not stored here is ignored.
     pub fn remove(&mut self, records: &[RoomOperationId]) -> RemoveReport {
+        // A removal changes the state; a checkpoint re-judged here falls back
+        // to the replay until a later read rebuilds the live state.
+        self.graph.live_state_ready = false;
         let roots: Vec<NodeId> = records
             .iter()
             .filter_map(|operation_id| self.graph.get(*operation_id))
@@ -948,10 +1232,18 @@ impl GovernanceEvaluator {
         report
     }
 
+    /// Test-only: runs the compaction [`Self::remove`] triggers when dead
+    /// slots outnumber half the stored records.
+    #[cfg(test)]
+    pub(crate) fn compact_for_test(&mut self) {
+        self.compact();
+    }
+
     /// Drops the slots of removed records, once they outnumber half the
     /// stored ones, and numbers every index by record again: amortized over
     /// the removals that left them, O(1) each.
     fn compact(&mut self) {
+        self.graph.live_state_ready = false;
         let map = self.graph.compact();
         let new = |node: &NodeId| map.get(*node).copied().flatten();
         let reads = std::mem::take(&mut self.reads);
@@ -976,6 +1268,7 @@ impl GovernanceEvaluator {
     /// changed.
     pub fn set_now(&mut self, now_ms: u64) -> BTreeSet<RoomOperationId> {
         self.now_ms = now_ms;
+        self.graph.live_state_ready = false;
         let mut dirty = BTreeSet::new();
         for node in &self.future_dated {
             self.mark(&mut dirty, *node);
@@ -1149,7 +1442,15 @@ impl GovernanceEvaluator {
             .tracker
             .get_or_insert_with(|| StateTracker::new(self.room_id, &self.graph));
         tracker.apply(&self.graph, &self.cuts, self.now_ms);
-        tracker.state()
+        let state = tracker.state();
+        // A checkpoint covering every present record of its scope may take
+        // its digest from this state instead of replaying history (B6/B7).
+        // The nested evaluator judges with `now = u64::MAX`, so a future-dated
+        // or deferred record makes the live state a different judgement.
+        self.graph.live_state_ready = self.deferred.is_empty() && self.future_dated.is_empty();
+        self.graph.live_state_revision = self.graph.present_revision;
+        self.graph.live_state = Some(Arc::clone(&state));
+        state
     }
 
     /// A judging context whose reads nobody keeps.
@@ -1304,6 +1605,15 @@ impl GovernanceEvaluator {
                         use std::sync::atomic::Ordering::Relaxed;
                         let nanos = started.elapsed().as_nanos() as u64;
                         self.graph.judgment_nanos.fetch_add(nanos, Relaxed);
+                        let kind = action_kind(&self.graph.nodes[node].action);
+                        let mut tallies = self
+                            .graph
+                            .judgments_by_kind
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        let tally = tallies.entry(kind).or_insert((0, 0));
+                        tally.0 += 1;
+                        tally.1 += nanos;
                         use hub_core::room_scoped_control::DecodedRoomScopedControlAction;
                         match &self.graph.nodes[node].action {
                             DecodedRoomScopedControlAction::GovernanceCheckpoint(_) => {

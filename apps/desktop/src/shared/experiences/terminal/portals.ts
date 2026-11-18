@@ -1,5 +1,4 @@
 import { DEFAULT_PORTAL_KIT, type PortalDirector, type PortalKit } from "../../theme/themePack";
-import { appliedAppearanceStore } from "../../theme/applyAppearance";
 import { CARD_ACCENT_MS } from "../../theme/experiencePickerModel";
 import { tokenTime } from "../../ui/overlay/useHubFloating";
 import { activePageEffects } from "../../ui/effects/ShaderLayer";
@@ -33,7 +32,11 @@ export const portals: PortalKit = { ...DEFAULT_PORTAL_KIT, spacePortal: sweep, q
   handoff: sweep, peerPortal: sweep, fallbackPortal: director(true), switchAccent: async ctx => {
     const element = ctx.root.ownerDocument.createElement("div");
     element.className = "terminal-switch-accent";
-    element.style.color = appliedAppearanceStore.getState().effective.terminalColors.paper;
+    // The applied look's paper colour, including a theme override on <html>
+    // (a card's own look class would otherwise win over inheritance).
+    element.style.color =
+      ctx.root.ownerDocument.defaultView?.getComputedStyle(ctx.root.ownerDocument.documentElement)
+        .getPropertyValue("--hub-text-primary").trim() || "currentColor";
     const band = element.appendChild(ctx.root.ownerDocument.createElement("span"));
     let animation: Animation | undefined;
     return { element, play: () => {

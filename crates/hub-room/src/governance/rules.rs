@@ -7,11 +7,12 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
+    sync::Arc,
 };
 
 use hub_core::{
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
-    ids::{AccountId, ChannelKeyEpochId, RoomCategoryId, RoomChannelId, RoomOperationId},
+    ids::{AccountId, ChainRef, ChannelKeyEpochId, RoomCategoryId, RoomChannelId, RoomOperationId},
     room_category::derive_room_category_id,
     room_permissions::RoomPermissions,
     room_scope::{RoomScopeKind, derive_room_scope_id},
@@ -25,10 +26,12 @@ use hub_core::{
         validate_ownership_offer_closed_context, validate_ownership_offer_context,
         validate_revocation_cutoff_context, validate_role_reference_context,
         validate_role_unassignment_context, validate_scoped_denial_context,
-        validate_space_created_context, validate_target_invite_acceptance_context,
-        validate_target_invite_cancellation_context,
+        validate_space_created_context, validate_target_invite_cancellation_context,
     },
 };
+
+#[cfg(test)]
+use hub_core::room_scoped_control::validate_target_invite_acceptance_context;
 
 use super::{
     FUTURE_DATED_MS, GovernanceRejectReason, GovernanceVerdict, GovernanceWait, checkpoint,
@@ -40,6 +43,50 @@ use crate::{AccessLevel, ScopedRejectReason};
 
 /// A judgment, or the verdict that ends it early.
 type Judged<T> = Result<T, GovernanceVerdict>;
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: every derived rules value is also computed the old
+    /// pairwise way and compared. On by default; the growth measurement
+    /// turns it off.
+    static RULE_MEMO_CROSS_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Test-only: how many as-of-layer reads took the one-chain path.
+    static AS_OF_LAYER_CHAIN_HITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Test-only: counts one as-of-layer read taking the one-chain path.
+#[cfg(test)]
+fn note_as_of_layer_chain_hit() {
+    AS_OF_LAYER_CHAIN_HITS.with(|hits| hits.set(hits.get() + 1));
+}
+
+/// Test-only: how many as-of-layer reads took the one-chain path.
+#[cfg(test)]
+pub(super) fn as_of_layer_chain_hits() -> u64 {
+    AS_OF_LAYER_CHAIN_HITS.with(std::cell::Cell::get)
+}
+
+/// Test-only guard that restores the rules memo cross-check on drop.
+#[cfg(test)]
+pub(super) struct RuleMemoCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for RuleMemoCrossCheckGuard {
+    fn drop(&mut self) {
+        RULE_MEMO_CROSS_CHECK.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the rules memo cross-check off while the guard lives.
+#[cfg(test)]
+pub(super) fn without_rule_memo_cross_check() -> RuleMemoCrossCheckGuard {
+    RULE_MEMO_CROSS_CHECK.with(|flag| RuleMemoCrossCheckGuard(flag.replace(false)))
+}
+
+#[cfg(test)]
+pub(super) fn rule_memo_cross_check() -> bool {
+    RULE_MEMO_CROSS_CHECK.with(std::cell::Cell::get)
+}
 
 /// Every bit stored channel content or a channel-scope record is judged by
 /// (P-SPACE-AUTHZ slice AZ1): reading and writing a channel, reacting,
@@ -348,6 +395,272 @@ struct NamedGrant {
     versions: Vec<NodeId>,
 }
 
+/// The derived values of one subject's versions, kept between judgments so
+/// `V` versions cost one fold per write, not one per reader (rules lane R1).
+#[derive(Debug, Default)]
+pub(super) struct RuleMemo {
+    inner: RefCell<MemoInner>,
+}
+
+#[derive(Debug, Default)]
+struct MemoInner {
+    /// The graph shape the entries were derived from: a removal or a
+    /// renumbering drops them all, an addition does not -- a judgment that
+    /// changes verdicts invalidates the entries that read its subject.
+    epoch: Option<u64>,
+    entries: BTreeMap<MemoKey, MemoEntry>,
+    /// Each watch an entry read, to the entries that read it.
+    deps: BTreeMap<Watch, BTreeSet<MemoKey>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MemoKey {
+    Everyone,
+    Role(RoomOperationId),
+    Override(SubjectId),
+}
+
+#[derive(Clone, Debug)]
+struct MemoEntry {
+    deps: Vec<Watch>,
+    value: MemoValue,
+}
+
+#[derive(Clone, Debug)]
+enum MemoValue {
+    Everyone(Arc<EveryoneSnapshot>),
+    Role(Arc<RoleSnapshot>),
+    Override(Arc<OverrideSnapshot>),
+}
+
+impl RuleMemo {
+    fn inner(&self, graph: &Graph) -> std::cell::RefMut<'_, MemoInner> {
+        let mut inner = self.inner.borrow_mut();
+        let epoch = graph.shape;
+        if inner.epoch != Some(epoch) {
+            inner.epoch = Some(epoch);
+            inner.entries.clear();
+            inner.deps.clear();
+        }
+        inner
+    }
+
+    /// Test-only: how many derived values the memo holds for `graph`'s shape.
+    #[cfg(test)]
+    pub(super) fn entries(&self, graph: &Graph) -> usize {
+        self.inner(graph).entries.len()
+    }
+
+    /// The entry `key` read, once it is known to be current.
+    fn get(&self, graph: &Graph, key: &MemoKey) -> Option<MemoValue> {
+        self.inner(graph)
+            .entries
+            .get(key)
+            .map(|entry| entry.value.clone())
+    }
+
+    fn put(&self, graph: &Graph, key: MemoKey, deps: Vec<Watch>, value: MemoValue) {
+        let mut inner = self.inner(graph);
+        if let Some(old) = inner.entries.remove(&key) {
+            for dep in old.deps {
+                if let Some(keys) = inner.deps.get_mut(&dep) {
+                    keys.remove(&key);
+                    if keys.is_empty() {
+                        inner.deps.remove(&dep);
+                    }
+                }
+            }
+        }
+        for dep in &deps {
+            inner.deps.entry(*dep).or_default().insert(key.clone());
+        }
+        inner.entries.insert(key, MemoEntry { deps, value });
+    }
+
+    fn invalidate(&self, graph: &Graph, watch: &Watch) {
+        let mut inner = self.inner(graph);
+        let Some(keys) = inner.deps.remove(watch) else {
+            return;
+        };
+        for key in keys {
+            if let Some(entry) = inner.entries.remove(&key) {
+                for dep in entry.deps {
+                    if let Some(keys) = inner.deps.get_mut(&dep) {
+                        keys.remove(&key);
+                        if keys.is_empty() {
+                            inner.deps.remove(&dep);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One effective subject's versions as a chain when every version superseded
+/// only the one before it: the sequential authoring every honest writer does,
+/// where the unseen losses after a cut are a suffix.
+fn chain_positions(
+    graph: &Graph,
+    subject: SubjectId,
+    versions: &[NodeId],
+) -> Option<BTreeMap<NodeId, usize>> {
+    let mut positions = BTreeMap::new();
+    for (index, version) in versions.iter().enumerate() {
+        positions.insert(*version, index);
+    }
+    for (index, version) in versions.iter().enumerate() {
+        let supersedes = &graph.nodes[*version]
+            .header
+            .writes
+            .as_slice()
+            .iter()
+            .find(|write| SubjectId::of(&write.subject) == subject)?
+            .supersedes;
+        let superseded: Vec<NodeId> = supersedes
+            .as_slice()
+            .iter()
+            .filter_map(|id| graph.get(*id))
+            .filter(|node| positions.contains_key(node))
+            .collect();
+        let expected: Vec<NodeId> = index
+            .checked_sub(1)
+            .and_then(|previous| versions.get(previous))
+            .copied()
+            .into_iter()
+            .collect();
+        if superseded != expected {
+            return None;
+        }
+    }
+    Some(positions)
+}
+
+/// The first index of a single supersedes chain after every version `seen`
+/// had seen: the suffix a chain fast path may take as unseen. `None` when any
+/// seen version is not one of the chain's versions -- an absent, replaced or
+/// pruned version may have superseded losses this chain never lists.
+fn chain_suffix_start(positions: &BTreeMap<NodeId, usize>, seen: &[NodeId]) -> Option<usize> {
+    let mut cut = None;
+    for version in seen {
+        let at = *positions.get(version)?;
+        cut = Some(cut.map_or(at, |current: usize| current.max(at)));
+    }
+    Some(cut.map_or(0, |cut| cut + 1))
+}
+
+/// The maximum versions of `versions` under `subject`: each one no other
+/// version dominates (rules lane R1, C2). A version inserted into the kept
+/// maxima set can only change it by dominating or being dominated, and
+/// dominance is transitive along one chain, so one pass over the versions
+/// keeps most of the maximum set without comparing every pair. Two forks of
+/// one chain break transitivity: a version the pass kept may still be
+/// dominated by one that came after it, so every survivor is checked against
+/// the whole set.
+fn maxima_of(graph: &Graph, subject: SubjectId, versions: &[NodeId]) -> Vec<NodeId> {
+    let mut maxima: Vec<NodeId> = Vec::new();
+    for version in versions {
+        let mut dominated = false;
+        maxima.retain(|kept| {
+            if subject::dominates(graph, *version, subject, *kept) {
+                return false;
+            }
+            if subject::dominates(graph, *kept, subject, *version) {
+                dominated = true;
+            }
+            true
+        });
+        if !dominated {
+            maxima.push(*version);
+        }
+    }
+    maxima.retain(|kept| {
+        !versions
+            .iter()
+            .any(|version| subject::dominates(graph, *version, subject, *kept))
+    });
+    maxima
+}
+
+/// Test-only: the pre-R1 pairwise maxima, for the order test.
+#[cfg(test)]
+pub(super) fn maxima_pairwise(
+    graph: &Graph,
+    subject: SubjectId,
+    versions: &[NodeId],
+) -> Vec<NodeId> {
+    versions
+        .iter()
+        .copied()
+        .filter(|node| {
+            !versions
+                .iter()
+                .any(|other| other != node && subject::dominates(graph, *other, subject, *node))
+        })
+        .collect()
+}
+
+/// Test-only: the incremental maxima, for the order test.
+#[cfg(test)]
+pub(super) fn maxima_for_test(
+    graph: &Graph,
+    subject: SubjectId,
+    versions: &[NodeId],
+) -> Vec<NodeId> {
+    maxima_of(graph, subject, versions)
+}
+
+/// The Everyone subject's effective versions and what a reader derives from
+/// them: the mask now, every bit ever given, each update's dropped bits and
+/// the losses they make, in bucket order.
+#[derive(Debug)]
+struct EveryoneSnapshot {
+    versions: Vec<NodeId>,
+    mask: RoomPermissions,
+    had: RoomPermissions,
+    dropped: BTreeMap<NodeId, RoomPermissions>,
+    losses: Vec<crate::GrantLoss>,
+    chain: Option<BTreeMap<NodeId, usize>>,
+}
+
+/// One role's effective versions and their derived values.
+#[derive(Debug)]
+struct RoleSnapshot {
+    /// The versions and dropped bits feed the test-only pairwise oracle.
+    #[cfg(test)]
+    versions: Vec<NodeId>,
+    writes: Vec<NodeId>,
+    deletions: Vec<NodeId>,
+    maxima: Vec<NodeId>,
+    mask: RoomPermissions,
+    had: RoomPermissions,
+    #[cfg(test)]
+    dropped: BTreeMap<NodeId, RoomPermissions>,
+    reductions: Vec<(NodeId, RoomPermissions)>,
+    chain: Option<BTreeMap<NodeId, usize>>,
+}
+
+/// One override subject's effective versions and their derived values.
+#[derive(Debug)]
+struct OverrideSnapshot {
+    versions: Vec<NodeId>,
+    allow: RoomPermissions,
+    deny: RoomPermissions,
+    had_allow: RoomPermissions,
+    dropped: BTreeMap<NodeId, (RoomPermissions, RoomPermissions)>,
+    losses: Vec<crate::PermissionOverrideLoss>,
+    chain: Option<BTreeMap<NodeId, usize>>,
+    /// The one device chain every version was written on, when they share
+    /// one: a version's own later sequence number then proves it had seen
+    /// every earlier version.
+    single_chain: Option<ChainRef>,
+    /// The union of the dropped allow bits from `index` on, and the union of
+    /// the added deny bits from `index` on. A chain version's later versions
+    /// are losses it keeps.
+    suffix_dropped_allow: Vec<RoomPermissions>,
+    suffix_added_deny: Vec<RoomPermissions>,
+}
+
 /// One judgment's view of the store: every read of another record, by id or
 /// through a bucket, is logged, so a change to it re-judges the record.
 pub(super) struct Ctx<'a> {
@@ -483,7 +796,149 @@ impl<'a> Ctx<'a> {
         self.everyone_mask()
     }
 
+    /// The Everyone subject's effective versions, in bucket order.
     pub(super) fn everyone_versions(&self) -> Vec<NodeId> {
+        self.everyone_snapshot().versions.clone()
+    }
+
+    fn everyone_mask_of(&self, node: NodeId) -> RoomPermissions {
+        match &self.record(node).action {
+            Action::SpaceEveryonePermissionsSet(action) => action.permissions,
+            _ => RoomPermissions::NONE,
+        }
+    }
+
+    /// The Everyone subject's derived values, folded once per write and kept
+    /// until a record of it changes (rules lane R1, C1a/C2).
+    fn everyone_snapshot(&self) -> Arc<EveryoneSnapshot> {
+        self.read(Watch::Subject(SubjectId::Everyone));
+        self.read(Watch::Subject(SubjectId::Space));
+        if let Some(MemoValue::Everyone(snapshot)) =
+            self.cuts.memo.get(self.graph, &MemoKey::Everyone)
+        {
+            #[cfg(test)]
+            if rule_memo_cross_check() {
+                self.cross_check_everyone(&snapshot);
+            }
+            return snapshot;
+        }
+        let versions: Vec<NodeId> = self
+            .effective_of(SubjectId::Everyone)
+            .filter(|node| {
+                matches!(
+                    self.record(*node).action,
+                    Action::SpaceEveryonePermissionsSet(_)
+                )
+            })
+            .collect();
+        let genesis = self
+            .space()
+            .map_or(RoomPermissions::NONE, |(_, _, mask)| mask);
+        let maxima = maxima_of(self.graph, SubjectId::Everyone, &versions);
+        let mask = maxima
+            .iter()
+            .map(|node| self.everyone_mask_of(*node))
+            .reduce(RoomPermissions::intersection)
+            .unwrap_or(genesis);
+        let had = versions.iter().fold(genesis, |mask, node| {
+            mask.union(self.everyone_mask_of(*node))
+        });
+        let chain = chain_positions(self.graph, SubjectId::Everyone, &versions);
+        let mut dropped = BTreeMap::new();
+        if chain.is_some() {
+            let mut suffix = vec![RoomPermissions::NONE; versions.len() + 1];
+            for (index, node) in versions.iter().enumerate().rev() {
+                suffix[index] = suffix[index + 1].union(self.everyone_mask_of(*node));
+            }
+            for (index, node) in versions.iter().enumerate() {
+                let given_again = suffix[index + 1];
+                let bits = self.everyone_removed_bits(*node).difference(given_again);
+                if bits != RoomPermissions::NONE {
+                    dropped.insert(*node, bits);
+                }
+            }
+        } else {
+            for node in &versions {
+                let given_again = versions.iter().fold(RoomPermissions::NONE, |mask, other| {
+                    if other != node && self.dominates(*other, SubjectId::Everyone, *node) {
+                        mask.union(self.everyone_mask_of(*other))
+                    } else {
+                        mask
+                    }
+                });
+                let bits = self.everyone_removed_bits(*node).difference(given_again);
+                if bits != RoomPermissions::NONE {
+                    dropped.insert(*node, bits);
+                }
+            }
+        }
+        let losses = versions
+            .iter()
+            .filter_map(|node| {
+                dropped.get(node).map(|bits| crate::GrantLoss {
+                    revocation_id: self.record(*node).id(),
+                    bits: *bits,
+                    reduction: true,
+                })
+            })
+            .collect::<Vec<_>>();
+        let snapshot = Arc::new(EveryoneSnapshot {
+            versions,
+            mask,
+            had,
+            dropped,
+            losses,
+            chain,
+        });
+        #[cfg(test)]
+        if rule_memo_cross_check() {
+            self.cross_check_everyone(&snapshot);
+        }
+        self.cuts.memo.put(
+            self.graph,
+            MemoKey::Everyone,
+            vec![
+                Watch::Subject(SubjectId::Everyone),
+                Watch::Subject(SubjectId::Space),
+            ],
+            MemoValue::Everyone(Arc::clone(&snapshot)),
+        );
+        snapshot
+    }
+
+    /// Test-only: the pre-R1 folds, for the equality check.
+    #[cfg(test)]
+    fn cross_check_everyone(&self, snapshot: &EveryoneSnapshot) {
+        let versions = self.everyone_versions_raw();
+        assert_eq!(snapshot.versions, versions, "Everyone versions");
+        let genesis = self
+            .space()
+            .map_or(RoomPermissions::NONE, |(_, _, mask)| mask);
+        assert_eq!(
+            snapshot.mask,
+            self.everyone_mask_pairwise(&versions, genesis),
+            "Everyone mask"
+        );
+        assert_eq!(
+            snapshot.had,
+            self.everyone_had_pairwise(&versions, genesis),
+            "Everyone had"
+        );
+        for node in &versions {
+            assert_eq!(
+                snapshot
+                    .dropped
+                    .get(node)
+                    .copied()
+                    .unwrap_or(RoomPermissions::NONE),
+                self.everyone_dropped_pairwise(*node, &versions),
+                "Everyone dropped bits at {node:?}"
+            );
+        }
+    }
+
+    #[cfg(test)]
+    fn everyone_versions_raw(&self) -> Vec<NodeId> {
         self.effective_of(SubjectId::Everyone)
             .filter(|node| {
                 matches!(
@@ -494,8 +949,12 @@ impl<'a> Ctx<'a> {
             .collect()
     }
 
-    pub(super) fn everyone_mask(&self) -> RoomPermissions {
-        let versions = self.everyone_versions();
+    #[cfg(test)]
+    fn everyone_mask_pairwise(
+        &self,
+        versions: &[NodeId],
+        genesis: RoomPermissions,
+    ) -> RoomPermissions {
         versions
             .iter()
             .filter(|node| {
@@ -508,21 +967,44 @@ impl<'a> Ctx<'a> {
                 _ => RoomPermissions::NONE,
             })
             .reduce(RoomPermissions::intersection)
-            .unwrap_or_else(|| {
-                self.space()
-                    .map_or(RoomPermissions::NONE, |(_, _, mask)| mask)
+            .unwrap_or(genesis)
+    }
+
+    #[cfg(test)]
+    fn everyone_had_pairwise(
+        &self,
+        versions: &[NodeId],
+        genesis: RoomPermissions,
+    ) -> RoomPermissions {
+        versions
+            .iter()
+            .fold(genesis, |mask, node| match &self.record(*node).action {
+                Action::SpaceEveryonePermissionsSet(action) => mask.union(action.permissions),
+                _ => mask,
             })
     }
 
+    #[cfg(test)]
+    fn everyone_dropped_pairwise(&self, update: NodeId, versions: &[NodeId]) -> RoomPermissions {
+        let given_again = versions.iter().fold(RoomPermissions::NONE, |mask, node| {
+            if *node != update && self.dominates(*node, SubjectId::Everyone, update) {
+                match &self.record(*node).action {
+                    Action::SpaceEveryonePermissionsSet(action) => mask.union(action.permissions),
+                    _ => mask,
+                }
+            } else {
+                mask
+            }
+        });
+        self.everyone_removed_bits(update).difference(given_again)
+    }
+
+    pub(super) fn everyone_mask(&self) -> RoomPermissions {
+        self.everyone_snapshot().mask
+    }
+
     pub(super) fn everyone_had(&self) -> RoomPermissions {
-        self.everyone_versions().into_iter().fold(
-            self.space()
-                .map_or(RoomPermissions::NONE, |(_, _, mask)| mask),
-            |mask, node| match &self.record(node).action {
-                Action::SpaceEveryonePermissionsSet(action) => mask.union(action.permissions),
-                _ => mask,
-            },
-        )
+        self.everyone_snapshot().had
     }
 
     fn everyone_removed_bits(&self, update: NodeId) -> RoomPermissions {
@@ -551,40 +1033,225 @@ impl<'a> Ctx<'a> {
         seen.difference(action.permissions)
     }
 
-    pub(super) fn everyone_dropped_bits(&self, update: NodeId) -> RoomPermissions {
-        let given_again = self
-            .everyone_versions()
-            .into_iter()
-            .filter(|node| *node != update && self.dominates(*node, SubjectId::Everyone, update))
-            .fold(RoomPermissions::NONE, |mask, node| {
-                match &self.record(node).action {
-                    Action::SpaceEveryonePermissionsSet(action) => mask.union(action.permissions),
-                    _ => mask,
-                }
-            });
-        self.everyone_removed_bits(update).difference(given_again)
-    }
-
     pub(super) fn everyone_losses(&self) -> Vec<crate::GrantLoss> {
-        self.everyone_versions()
-            .into_iter()
-            .filter_map(|node| {
-                let bits = self.everyone_dropped_bits(node);
-                (bits != RoomPermissions::NONE).then_some(crate::GrantLoss {
-                    revocation_id: self.record(node).id(),
-                    bits,
-                    reduction: true,
-                })
-            })
-            .collect()
+        self.everyone_snapshot().losses.clone()
     }
 
     /// ADR 0061: the effective override records of one override subject, a
     /// channel's or a category's.
     pub(super) fn override_versions_of(&self, subject: SubjectId) -> Vec<NodeId> {
+        self.override_snapshot(subject).versions.clone()
+    }
+
+    /// One override subject's derived values, folded once per write and kept
+    /// until a record of it changes (rules lane R1, the per-channel variant).
+    fn override_snapshot(&self, subject: SubjectId) -> Arc<OverrideSnapshot> {
+        self.read(Watch::Subject(subject));
+        if let Some(MemoValue::Override(snapshot)) =
+            self.cuts.memo.get(self.graph, &MemoKey::Override(subject))
+        {
+            #[cfg(test)]
+            if rule_memo_cross_check() {
+                self.cross_check_override(subject, &snapshot);
+            }
+            return snapshot;
+        }
+        let versions: Vec<NodeId> = self
+            .effective_of(subject)
+            .filter(|node| override_pair(&self.record(*node).action).is_some())
+            .collect();
+        let maxima = maxima_of(self.graph, subject, &versions);
+        let mut allow = None;
+        let mut deny = RoomPermissions::NONE;
+        let mut had_allow = RoomPermissions::NONE;
+        for node in &versions {
+            if let Some((_, version_allow, version_deny)) =
+                override_pair(&self.record(*node).action)
+            {
+                had_allow = had_allow.union(version_allow);
+                if maxima.contains(node) {
+                    allow = Some(allow.map_or(version_allow, |mask: RoomPermissions| {
+                        mask.intersection(version_allow)
+                    }));
+                    deny = deny.union(version_deny);
+                }
+            }
+        }
+        let removed: Vec<(NodeId, RoomPermissions, RoomPermissions)> = versions
+            .iter()
+            .map(|node| {
+                let (lost_allow, added_deny) = self.override_removed(*node);
+                (*node, lost_allow, added_deny)
+            })
+            .collect();
+        let chain = chain_positions(self.graph, subject, &versions);
+        let mut dropped = BTreeMap::new();
+        if chain.is_some() {
+            let mut suffix_allow = vec![RoomPermissions::NONE; versions.len() + 1];
+            let mut suffix_deny = vec![RoomPermissions::ALL_ASSIGNABLE; versions.len() + 1];
+            for (index, node) in versions.iter().enumerate().rev() {
+                if let Some((_, version_allow, version_deny)) =
+                    override_pair(&self.record(*node).action)
+                {
+                    suffix_allow[index] = suffix_allow[index + 1].union(version_allow);
+                    suffix_deny[index] = suffix_deny[index + 1].intersection(version_deny);
+                } else {
+                    suffix_allow[index] = suffix_allow[index + 1];
+                    suffix_deny[index] = suffix_deny[index + 1];
+                }
+            }
+            for (index, (node, removed_allow, removed_deny)) in removed.iter().enumerate() {
+                let lost_allow = removed_allow.difference(suffix_allow[index + 1]);
+                let added_deny = removed_deny.intersection(suffix_deny[index + 1]);
+                if lost_allow != RoomPermissions::NONE || added_deny != RoomPermissions::NONE {
+                    dropped.insert(*node, (lost_allow, added_deny));
+                }
+            }
+        } else {
+            for (node, removed_allow, removed_deny) in &removed {
+                let (mut lost_allow, mut added_deny) = (*removed_allow, *removed_deny);
+                for later in &versions {
+                    if later != node
+                        && self.dominates(*later, subject, *node)
+                        && let Some((_, later_allow, later_deny)) =
+                            override_pair(&self.record(*later).action)
+                    {
+                        lost_allow = lost_allow.difference(later_allow);
+                        added_deny = added_deny.intersection(later_deny);
+                    }
+                }
+                if lost_allow != RoomPermissions::NONE || added_deny != RoomPermissions::NONE {
+                    dropped.insert(*node, (lost_allow, added_deny));
+                }
+            }
+        }
+        let losses = versions
+            .iter()
+            .filter_map(|node| {
+                dropped.get(node).map(
+                    |(dropped_allow, added_deny)| crate::PermissionOverrideLoss {
+                        revocation_id: self.record(*node).id(),
+                        dropped_allow: *dropped_allow,
+                        added_deny: *added_deny,
+                    },
+                )
+            })
+            .collect();
+        let chain_ref = |node: NodeId| self.graph.chains[self.graph.nodes[node].chain].chain_ref;
+        let single_chain = versions
+            .first()
+            .map(|first| chain_ref(*first))
+            .filter(|chain| versions.iter().all(|node| chain_ref(*node) == *chain));
+        let mut suffix_dropped_allow = vec![RoomPermissions::NONE; versions.len() + 1];
+        let mut suffix_added_deny = vec![RoomPermissions::NONE; versions.len() + 1];
+        for (index, node) in versions.iter().enumerate().rev() {
+            let (dropped_allow, added_deny) = dropped
+                .get(node)
+                .copied()
+                .unwrap_or((RoomPermissions::NONE, RoomPermissions::NONE));
+            suffix_dropped_allow[index] = suffix_dropped_allow[index + 1].union(dropped_allow);
+            suffix_added_deny[index] = suffix_added_deny[index + 1].union(added_deny);
+        }
+        let snapshot = Arc::new(OverrideSnapshot {
+            versions,
+            allow: allow.unwrap_or(RoomPermissions::NONE),
+            deny,
+            had_allow,
+            dropped,
+            losses,
+            chain,
+            single_chain,
+            suffix_dropped_allow,
+            suffix_added_deny,
+        });
+        #[cfg(test)]
+        if rule_memo_cross_check() {
+            self.cross_check_override(subject, &snapshot);
+        }
+        self.cuts.memo.put(
+            self.graph,
+            MemoKey::Override(subject),
+            vec![Watch::Subject(subject)],
+            MemoValue::Override(Arc::clone(&snapshot)),
+        );
+        snapshot
+    }
+
+    /// Test-only: the pre-R1 folds, for the equality check.
+    #[cfg(test)]
+    fn cross_check_override(&self, subject: SubjectId, snapshot: &OverrideSnapshot) {
+        let versions = self.override_versions_raw(subject);
+        assert_eq!(snapshot.versions, versions, "override versions");
+        let latest: Vec<NodeId> = versions
+            .iter()
+            .copied()
+            .filter(|node| {
+                !versions
+                    .iter()
+                    .any(|other| other != node && self.dominates(*other, subject, *node))
+            })
+            .collect();
+        let mut allow = None;
+        let mut deny = RoomPermissions::NONE;
+        let mut had_allow = RoomPermissions::NONE;
+        for node in &versions {
+            if let Some((_, version_allow, version_deny)) =
+                override_pair(&self.record(*node).action)
+            {
+                had_allow = had_allow.union(version_allow);
+                if latest.contains(node) {
+                    allow = Some(allow.map_or(version_allow, |mask: RoomPermissions| {
+                        mask.intersection(version_allow)
+                    }));
+                    deny = deny.union(version_deny);
+                }
+            }
+        }
+        assert_eq!(
+            snapshot.allow,
+            allow.unwrap_or(RoomPermissions::NONE),
+            "override allow"
+        );
+        assert_eq!(snapshot.deny, deny, "override deny");
+        assert_eq!(snapshot.had_allow, had_allow, "override had");
+        for node in &versions {
+            assert_eq!(
+                snapshot
+                    .dropped
+                    .get(node)
+                    .copied()
+                    .unwrap_or((RoomPermissions::NONE, RoomPermissions::NONE)),
+                self.override_loss_pairwise(subject, *node, &versions),
+                "override loss at {node:?}"
+            );
+        }
+    }
+
+    #[cfg(test)]
+    fn override_versions_raw(&self, subject: SubjectId) -> Vec<NodeId> {
         self.effective_of(subject)
             .filter(|node| override_pair(&self.record(*node).action).is_some())
             .collect()
+    }
+
+    #[cfg(test)]
+    fn override_loss_pairwise(
+        &self,
+        subject: SubjectId,
+        update: NodeId,
+        versions: &[NodeId],
+    ) -> (RoomPermissions, RoomPermissions) {
+        let (mut lost_allow, mut added_deny) = self.override_removed(update);
+        for later in versions {
+            if *later != update
+                && self.dominates(*later, subject, update)
+                && let Some((_, allow, deny)) = override_pair(&self.record(*later).action)
+            {
+                lost_allow = lost_allow.difference(allow);
+                added_deny = added_deny.intersection(deny);
+            }
+        }
+        (lost_allow, added_deny)
     }
 
     /// The override subject a channel's or a category's override record
@@ -630,22 +1297,6 @@ impl<'a> Ctx<'a> {
             .fold(RoomPermissions::NONE, |mask, pair| mask.union(pair.1));
         (seen_allow.difference(allow), deny.difference(seen_deny))
     }
-    pub(super) fn override_loss(&self, update: NodeId) -> (RoomPermissions, RoomPermissions) {
-        let Some(subject) = self.override_subject(update) else {
-            return (RoomPermissions::NONE, RoomPermissions::NONE);
-        };
-        let (mut lost_allow, mut added_deny) = self.override_removed(update);
-        for later in self.override_versions_of(subject) {
-            if later != update
-                && self.dominates(later, subject, update)
-                && let Some((_, allow, deny)) = override_pair(&self.record(later).action)
-            {
-                lost_allow = lost_allow.difference(allow);
-                added_deny = added_deny.intersection(deny);
-            }
-        }
-        (lost_allow, added_deny)
-    }
     pub(super) fn override_layer(
         &self,
         channel: RoomChannelId,
@@ -664,48 +1315,16 @@ impl<'a> Ctx<'a> {
             RoomPermissionOverrideTarget::Everyone => true,
             RoomPermissionOverrideTarget::Unknown { .. } => false,
         };
-        let versions = self.override_versions_of(subject);
-        if versions.is_empty() {
+        let snapshot = self.override_snapshot(subject);
+        if snapshot.versions.is_empty() {
             return None;
-        }
-        let latest = versions.iter().filter(|node| {
-            !versions
-                .iter()
-                .any(|other| other != *node && self.dominates(*other, subject, **node))
-        });
-        let mut allow = None;
-        let mut deny = RoomPermissions::NONE;
-        for node in latest {
-            if let Some((_, version_allow, version_deny)) =
-                override_pair(&self.record(*node).action)
-            {
-                allow = Some(allow.map_or(version_allow, |mask: RoomPermissions| {
-                    mask.intersection(version_allow)
-                }));
-                deny = deny.union(version_deny);
-            }
-        }
-        let mut had_allow = RoomPermissions::NONE;
-        let mut losses = Vec::new();
-        for node in versions {
-            if let Some((_, version_allow, _)) = override_pair(&self.record(node).action) {
-                had_allow = had_allow.union(version_allow);
-            }
-            let (dropped_allow, added_deny) = self.override_loss(node);
-            if dropped_allow != RoomPermissions::NONE || added_deny != RoomPermissions::NONE {
-                losses.push(crate::PermissionOverrideLoss {
-                    revocation_id: self.record(node).id(),
-                    dropped_allow,
-                    added_deny,
-                });
-            }
         }
         Some(crate::PermissionOverrideLayer {
             active,
-            allow: allow.unwrap_or(RoomPermissions::NONE),
-            deny,
-            had_allow,
-            losses,
+            allow: snapshot.allow,
+            deny: snapshot.deny,
+            had_allow: snapshot.had_allow,
+            losses: snapshot.losses.clone(),
         })
     }
     /// A channel's own overrides, whatever its sync with its category.
@@ -795,15 +1414,66 @@ impl<'a> Ctx<'a> {
         if !self.target_active(target) {
             return (RoomPermissions::NONE, RoomPermissions::NONE);
         }
-        let versions: Vec<NodeId> = self
-            .subject(subject)
+        let snapshot = self.override_snapshot(subject);
+        if matches!(subject, SubjectId::Override(..))
+            && let Some(positions) = &snapshot.chain
+            && let Some(chain) = snapshot.single_chain
+            && let Some(&position) = positions.get(&node)
+            && self.graph.chains[self.graph.nodes[node].chain].chain_ref == chain
+        {
+            #[cfg(test)]
+            note_as_of_layer_chain_hit();
+            let layer = self.as_of_layer_chain(&snapshot, position);
+            #[cfg(test)]
+            if rule_memo_cross_check() {
+                assert_eq!(
+                    layer,
+                    self.as_of_layer_pairwise(node, channel, subject, &snapshot),
+                    "as_of_layer chain at {node:?}"
+                );
+            }
+            return layer;
+        }
+        self.as_of_layer_pairwise(node, channel, subject, &snapshot)
+    }
+
+    /// ADR 0061: one version on a single device chain reads the version before
+    /// it and keeps every later version's dropped bits: it saw every earlier
+    /// version, so the latest seen is the only maximum and every later version
+    /// is a loss it keeps.
+    fn as_of_layer_chain(
+        &self,
+        snapshot: &OverrideSnapshot,
+        position: usize,
+    ) -> (RoomPermissions, RoomPermissions) {
+        let (allow, deny) = position
+            .checked_sub(1)
+            .and_then(|index| snapshot.versions.get(index))
+            .and_then(|version| override_pair(&self.record(*version).action))
+            .map_or(
+                (RoomPermissions::NONE, RoomPermissions::NONE),
+                |(_, allow, deny)| (allow, deny),
+            );
+        (
+            allow.union(snapshot.suffix_dropped_allow[position + 1]),
+            deny.difference(snapshot.suffix_added_deny[position + 1]),
+        )
+    }
+
+    /// ADR 0061 (review G1/G2): the pairwise answer of [`Self::as_of_layer`],
+    /// for a forked or multi-writer history.
+    fn as_of_layer_pairwise(
+        &self,
+        node: NodeId,
+        channel: RoomChannelId,
+        subject: SubjectId,
+        snapshot: &OverrideSnapshot,
+    ) -> (RoomPermissions, RoomPermissions) {
+        let versions: Vec<NodeId> = snapshot
+            .versions
             .iter()
             .copied()
-            .filter(|version| {
-                *version != node
-                    && override_pair(&self.record(*version).action).is_some()
-                    && self.verdict(*version).is_effective()
-            })
+            .filter(|version| *version != node)
             .collect();
         let seen: Vec<NodeId> = versions
             .iter()
@@ -818,6 +1488,7 @@ impl<'a> Ctx<'a> {
         let mut allow = None;
         let mut deny = RoomPermissions::NONE;
         let mut had_allow = RoomPermissions::NONE;
+        let latest = maxima_of(self.graph, subject, &seen);
         for version in &seen {
             let Some((_, version_allow, version_deny)) =
                 override_pair(&self.record(*version).action)
@@ -825,10 +1496,7 @@ impl<'a> Ctx<'a> {
                 continue;
             };
             had_allow = had_allow.union(version_allow);
-            if seen
-                .iter()
-                .any(|other| other != version && self.dominates(*other, subject, *version))
-            {
+            if !latest.contains(version) {
                 continue;
             }
             allow = Some(allow.map_or(version_allow, |mask: RoomPermissions| {
@@ -841,13 +1509,16 @@ impl<'a> Ctx<'a> {
             .copied()
             .filter(|version| !seen.contains(version))
             .filter_map(|version| {
-                let (dropped_allow, added_deny) = self.override_loss(version);
-                (dropped_allow != RoomPermissions::NONE || added_deny != RoomPermissions::NONE)
-                    .then_some(crate::PermissionOverrideLoss {
-                        revocation_id: self.record(version).id(),
-                        dropped_allow,
-                        added_deny,
-                    })
+                snapshot
+                    .dropped
+                    .get(&version)
+                    .map(
+                        |(dropped_allow, added_deny)| crate::PermissionOverrideLoss {
+                            revocation_id: self.record(version).id(),
+                            dropped_allow: *dropped_allow,
+                            added_deny: *added_deny,
+                        },
+                    )
             })
             .collect();
         let layer = crate::PermissionOverrideLayer {
@@ -1652,8 +2323,180 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn role_writes(&self, role: RoomOperationId) -> Vec<NodeId> {
-        self.effective_of(SubjectId::Role(role))
+    /// One role's derived values, folded once per write and kept until a
+    /// record of it changes (rules lane R1, C1a/C2).
+    fn role_snapshot(&self, role: RoomOperationId) -> Arc<RoleSnapshot> {
+        self.read(Watch::Subject(SubjectId::Role(role)));
+        if let Some(MemoValue::Role(snapshot)) =
+            self.cuts.memo.get(self.graph, &MemoKey::Role(role))
+        {
+            #[cfg(test)]
+            if rule_memo_cross_check() {
+                self.cross_check_role(role, &snapshot);
+            }
+            return snapshot;
+        }
+        let subject = SubjectId::Role(role);
+        let versions: Vec<NodeId> = self.effective_of(subject).collect();
+        let writes: Vec<NodeId> = versions
+            .iter()
+            .copied()
+            .filter(|node| {
+                matches!(
+                    self.record(*node).action,
+                    Action::RoleDefined(_) | Action::RoleUpdated(_)
+                )
+            })
+            .collect();
+        let deletions: Vec<NodeId> = versions
+            .iter()
+            .copied()
+            .filter(|node| matches!(self.record(*node).action, Action::RoleDeleted(_)))
+            .collect();
+        let maxima = maxima_of(self.graph, subject, &writes);
+        let mask = maxima
+            .iter()
+            .map(|node| self.mask_of(*node))
+            .reduce(RoomPermissions::intersection)
+            .unwrap_or(RoomPermissions::NONE);
+        let had = writes.iter().fold(RoomPermissions::NONE, |mask, node| {
+            mask.union(self.mask_of(*node))
+        });
+        let chain = chain_positions(self.graph, subject, &versions);
+        let mut dropped = BTreeMap::new();
+        if chain.is_some() {
+            let mut suffix = vec![RoomPermissions::NONE; versions.len() + 1];
+            for (index, node) in versions.iter().enumerate().rev() {
+                if matches!(
+                    self.record(*node).action,
+                    Action::RoleDefined(_) | Action::RoleUpdated(_)
+                ) {
+                    suffix[index] = suffix[index + 1].union(self.mask_of(*node));
+                } else {
+                    suffix[index] = suffix[index + 1];
+                }
+            }
+            for (index, node) in versions.iter().enumerate() {
+                if !matches!(self.record(*node).action, Action::RoleUpdated(_)) {
+                    continue;
+                }
+                let given_again = suffix[index + 1];
+                let bits = self.removed_bits(*node).difference(given_again);
+                if bits != RoomPermissions::NONE {
+                    dropped.insert(*node, bits);
+                }
+            }
+        } else {
+            for node in &writes {
+                let given_again = writes.iter().fold(RoomPermissions::NONE, |mask, other| {
+                    if other != node && self.dominates(*other, subject, *node) {
+                        mask.union(self.mask_of(*other))
+                    } else {
+                        mask
+                    }
+                });
+                let bits = self.removed_bits(*node).difference(given_again);
+                if bits != RoomPermissions::NONE {
+                    dropped.insert(*node, bits);
+                }
+            }
+        }
+        let reductions = writes
+            .iter()
+            .filter(|node| matches!(self.record(**node).action, Action::RoleUpdated(_)))
+            .filter_map(|node| dropped.get(node).map(|bits| (*node, *bits)))
+            .collect();
+        let snapshot = Arc::new(RoleSnapshot {
+            #[cfg(test)]
+            versions,
+            writes,
+            deletions,
+            maxima,
+            mask,
+            had,
+            #[cfg(test)]
+            dropped,
+            reductions,
+            chain,
+        });
+        #[cfg(test)]
+        if rule_memo_cross_check() {
+            self.cross_check_role(role, &snapshot);
+        }
+        self.cuts.memo.put(
+            self.graph,
+            MemoKey::Role(role),
+            vec![Watch::Subject(subject)],
+            MemoValue::Role(Arc::clone(&snapshot)),
+        );
+        snapshot
+    }
+
+    pub(super) fn deletions(&self, role: RoomOperationId) -> Vec<NodeId> {
+        self.role_snapshot(role).deletions.clone()
+    }
+
+    /// The role's effective writes no other one had seen, in bucket order.
+    pub(super) fn role_maxima(&self, role: RoomOperationId) -> Vec<NodeId> {
+        self.role_snapshot(role).maxima.clone()
+    }
+
+    /// Whether an effective deletion of `role` stands.
+    pub(super) fn role_deleted(&self, role: RoomOperationId) -> bool {
+        !self.role_snapshot(role).deletions.is_empty()
+    }
+
+    /// The role's mask now: its effective writes no other one had seen,
+    /// intersected.
+    pub(super) fn role_mask(&self, role: RoomOperationId) -> RoomPermissions {
+        self.role_snapshot(role).mask
+    }
+
+    /// Test-only: the pre-R1 folds, for the equality check.
+    #[cfg(test)]
+    fn cross_check_role(&self, role: RoomOperationId, snapshot: &RoleSnapshot) {
+        let versions = self.role_versions_raw(role);
+        assert_eq!(snapshot.versions, versions, "role versions");
+        let writes = self.role_writes_raw(role);
+        assert_eq!(snapshot.writes, writes, "role writes");
+        let deletions = self.deletions_raw(role);
+        assert_eq!(snapshot.deletions, deletions, "role deletions");
+        assert_eq!(
+            snapshot.mask,
+            self.role_mask_pairwise(role, &writes),
+            "role mask"
+        );
+        assert_eq!(
+            snapshot.had,
+            writes.iter().fold(RoomPermissions::NONE, |mask, write| {
+                mask.union(self.mask_of(*write))
+            }),
+            "role had"
+        );
+        for write in &writes {
+            assert_eq!(
+                snapshot
+                    .dropped
+                    .get(write)
+                    .copied()
+                    .unwrap_or(RoomPermissions::NONE),
+                self.dropped_bits_pairwise(*write, role, &writes),
+                "role dropped bits at {write:?}"
+            );
+        }
+        let reductions = self.reductions_pairwise(&writes, role);
+        assert_eq!(snapshot.reductions, reductions, "role reductions");
+    }
+
+    #[cfg(test)]
+    fn role_versions_raw(&self, role: RoomOperationId) -> Vec<NodeId> {
+        self.effective_of(SubjectId::Role(role)).collect()
+    }
+
+    #[cfg(test)]
+    fn role_writes_raw(&self, role: RoomOperationId) -> Vec<NodeId> {
+        self.role_versions_raw(role)
+            .into_iter()
             .filter(|node| {
                 matches!(
                     self.record(*node).action,
@@ -1663,16 +2506,16 @@ impl<'a> Ctx<'a> {
             .collect()
     }
 
-    fn deletions(&self, role: RoomOperationId) -> Vec<NodeId> {
-        self.effective_of(SubjectId::Role(role))
+    #[cfg(test)]
+    fn deletions_raw(&self, role: RoomOperationId) -> Vec<NodeId> {
+        self.role_versions_raw(role)
+            .into_iter()
             .filter(|node| matches!(self.record(*node).action, Action::RoleDeleted(_)))
             .collect()
     }
 
-    /// The role's mask now: its effective writes no other one had seen,
-    /// intersected.
-    pub(super) fn role_mask(&self, role: RoomOperationId) -> RoomPermissions {
-        let writes = self.role_writes(role);
+    #[cfg(test)]
+    fn role_mask_pairwise(&self, role: RoomOperationId, writes: &[NodeId]) -> RoomPermissions {
         writes
             .iter()
             .filter(|write| {
@@ -1683,6 +2526,39 @@ impl<'a> Ctx<'a> {
             .map(|write| self.mask_of(*write))
             .reduce(RoomPermissions::intersection)
             .unwrap_or(RoomPermissions::NONE)
+    }
+
+    #[cfg(test)]
+    fn dropped_bits_pairwise(
+        &self,
+        update: NodeId,
+        role: RoomOperationId,
+        writes: &[NodeId],
+    ) -> RoomPermissions {
+        let given_again = writes
+            .iter()
+            .filter(|write| {
+                **write != update && self.dominates(**write, SubjectId::Role(role), update)
+            })
+            .fold(RoomPermissions::NONE, |mask, write| {
+                mask.union(self.mask_of(*write))
+            });
+        self.removed_bits(update).difference(given_again)
+    }
+
+    #[cfg(test)]
+    fn reductions_pairwise(
+        &self,
+        writes: &[NodeId],
+        role: RoomOperationId,
+    ) -> Vec<(NodeId, RoomPermissions)> {
+        writes
+            .iter()
+            .copied()
+            .filter(|write| matches!(self.record(*write).action, Action::RoleUpdated(_)))
+            .map(|write| (write, self.dropped_bits_pairwise(write, role, writes)))
+            .filter(|(_, bits)| *bits != RoomPermissions::NONE)
+            .collect()
     }
 
     /// Whether a role or Admin loss taking `bits` from a grant of `role` --
@@ -1710,11 +2586,7 @@ impl<'a> Ctx<'a> {
 
     /// Every bit the role's effective writes ever gave.
     pub(super) fn role_had(&self, role: RoomOperationId) -> RoomPermissions {
-        self.role_writes(role)
-            .into_iter()
-            .fold(RoomPermissions::NONE, |mask, write| {
-                mask.union(self.mask_of(write))
-            })
+        self.role_snapshot(role).had
     }
 
     /// The bits an update drops from the mask it had seen: its superseded
@@ -1744,29 +2616,9 @@ impl<'a> Ctx<'a> {
         seen.difference(action.permissions)
     }
 
-    /// What an update takes from every holder: the bits it drops that no
-    /// later write of the role gives again.
-    pub(super) fn dropped_bits(&self, update: NodeId, role: RoomOperationId) -> RoomPermissions {
-        let given_again = self
-            .role_writes(role)
-            .into_iter()
-            .filter(|write| {
-                *write != update && self.dominates(*write, SubjectId::Role(role), update)
-            })
-            .fold(RoomPermissions::NONE, |mask, write| {
-                mask.union(self.mask_of(write))
-            });
-        self.removed_bits(update).difference(given_again)
-    }
-
     /// Every reduction of `role` with bits to take, as (update, bits).
     pub(super) fn reductions(&self, role: RoomOperationId) -> Vec<(NodeId, RoomPermissions)> {
-        self.role_writes(role)
-            .into_iter()
-            .filter(|write| matches!(self.record(*write).action, Action::RoleUpdated(_)))
-            .map(|write| (write, self.dropped_bits(write, role)))
-            .filter(|(_, bits)| *bits != RoomPermissions::NONE)
-            .collect()
+        self.role_snapshot(role).reductions.clone()
     }
 
     /// The named versions' masks: intersected, and united.
@@ -1793,14 +2645,65 @@ impl<'a> Ctx<'a> {
         role: RoomOperationId,
         versions: &[NodeId],
     ) -> Vec<(NodeId, RoomPermissions)> {
-        self.reductions(role)
-            .into_iter()
-            .filter(|(update, _)| {
-                !versions.iter().any(|version| {
-                    version == update || self.dominates(*version, SubjectId::Role(role), *update)
-                })
+        let snapshot = self.role_snapshot(role);
+        let unseen: Vec<(NodeId, RoomPermissions)> = snapshot
+            .chain
+            .as_ref()
+            .and_then(|positions| {
+                let start = chain_suffix_start(positions, versions)?;
+                Some(
+                    snapshot
+                        .reductions
+                        .iter()
+                        .filter(|(update, _)| positions.get(update).is_some_and(|at| *at >= start))
+                        .copied()
+                        .collect::<Vec<_>>(),
+                )
             })
-            .collect()
+            .unwrap_or_else(|| {
+                snapshot
+                    .reductions
+                    .iter()
+                    .filter(|(update, _)| {
+                        !versions.iter().any(|version| {
+                            version == update
+                                || self.dominates(*version, SubjectId::Role(role), *update)
+                        })
+                    })
+                    .copied()
+                    .collect()
+            });
+        #[cfg(test)]
+        if rule_memo_cross_check() {
+            let oracle: Vec<(NodeId, RoomPermissions)> = snapshot
+                .reductions
+                .iter()
+                .filter(|(update, _)| {
+                    !versions.iter().any(|version| {
+                        version == update
+                            || self.dominates(*version, SubjectId::Role(role), *update)
+                    })
+                })
+                .copied()
+                .collect();
+            assert_eq!(unseen, oracle, "role unseen reductions");
+        }
+        unseen
+    }
+
+    /// The bits of the reductions of `role` none of `versions` had seen that
+    /// take what `node` relies on at `at`.
+    fn unseen_reduction_bits(
+        &self,
+        node: NodeId,
+        at: NodeId,
+        role: RoomOperationId,
+        versions: &[NodeId],
+    ) -> RoomPermissions {
+        self.unseen_reductions(role, versions)
+            .into_iter()
+            .filter(|(update, _)| self.takes_at(node, at, *update))
+            .fold(RoomPermissions::NONE, |bits, (_, taken)| bits.union(taken))
     }
 
     /// The subject a role assignment or Admin appointment writes.
@@ -1831,7 +2734,12 @@ impl<'a> Ctx<'a> {
 
     /// Whether `grant` had seen the role loss `loss`: through the subject
     /// they share, or its read of the role.
-    fn grant_saw(&self, grant: NodeId, loss: NodeId, role: Option<RoomOperationId>) -> bool {
+    pub(super) fn grant_saw(
+        &self,
+        grant: NodeId,
+        loss: NodeId,
+        role: Option<RoomOperationId>,
+    ) -> bool {
         let shared = self
             .grant_subject(grant)
             .is_some_and(|subject| self.dominates(grant, subject, loss));
@@ -1840,7 +2748,7 @@ impl<'a> Ctx<'a> {
 
     /// Whether the loss `loss` had seen a denial taking `incarnation` of
     /// `account`, which ended the grants it would take.
-    fn saw_ending(&self, loss: NodeId, account: AccountId, incarnation: NodeId) -> bool {
+    pub(super) fn saw_ending(&self, loss: NodeId, account: AccountId, incarnation: NodeId) -> bool {
         self.takers(account, incarnation)
             .into_iter()
             .any(|denial| self.frontier_contains(loss, denial))
@@ -2004,20 +2912,71 @@ impl<'a> Ctx<'a> {
             .reduce(RoomPermissions::intersection)
             .unwrap_or(genesis);
         let had = masks.iter().fold(genesis, |mask, next| mask.union(*next));
-        let losses = self
-            .everyone_versions()
+        (mask, had, self.everyone_unseen(named))
+    }
+
+    /// The Everyone losses `named` had not seen, with their bits, in bucket
+    /// order. A chain's unseen versions are its suffix after the newest named
+    /// one, so a reader past that cut costs one lookup (rules lane R1).
+    fn everyone_unseen(&self, named: &Named) -> Vec<(NodeId, RoomPermissions)> {
+        let snapshot = self.everyone_snapshot();
+        let unseen: Vec<NodeId> = snapshot
+            .chain
+            .as_ref()
+            .and_then(|positions| {
+                let start = chain_suffix_start(positions, &named.everyone)?;
+                Some(
+                    snapshot
+                        .versions
+                        .iter()
+                        .copied()
+                        .filter(|version| positions.get(version).is_some_and(|at| *at >= start))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap_or_else(|| {
+                snapshot
+                    .versions
+                    .iter()
+                    .copied()
+                    .filter(|loss| {
+                        !named.everyone.iter().any(|version| {
+                            version == loss || self.dominates(*version, SubjectId::Everyone, *loss)
+                        })
+                    })
+                    .collect()
+            });
+        let losses: Vec<(NodeId, RoomPermissions)> = unseen
             .into_iter()
-            .filter(|loss| {
-                !named.everyone.iter().any(|version| {
-                    version == loss || self.dominates(*version, SubjectId::Everyone, *loss)
-                })
-            })
-            .filter_map(|loss| {
-                let dropped = self.everyone_dropped_bits(loss);
-                (dropped != RoomPermissions::NONE).then_some((loss, dropped))
-            })
+            .filter_map(|loss| snapshot.dropped.get(&loss).map(|dropped| (loss, *dropped)))
             .collect();
-        (mask, had, losses)
+        #[cfg(test)]
+        if rule_memo_cross_check() {
+            let oracle: Vec<(NodeId, RoomPermissions)> = snapshot
+                .versions
+                .iter()
+                .copied()
+                .filter(|loss| {
+                    !named.everyone.iter().any(|version| {
+                        version == loss || self.dominates(*version, SubjectId::Everyone, *loss)
+                    })
+                })
+                .filter_map(|loss| snapshot.dropped.get(&loss).map(|dropped| (loss, *dropped)))
+                .collect();
+            assert_eq!(losses, oracle, "Everyone unseen losses");
+        }
+        losses
+    }
+
+    /// The bits of the Everyone losses `named` had not seen that take what
+    /// `node` relies on at `at`.
+    fn everyone_taken_bits(&self, node: NodeId, at: NodeId, named: &Named) -> RoomPermissions {
+        self.everyone_unseen(named)
+            .into_iter()
+            .filter(|(loss, _)| self.takes_at(node, at, *loss))
+            .fold(RoomPermissions::NONE, |bits, (_, dropped)| {
+                bits.union(dropped)
+            })
     }
 
     /// `source` is the category the channel followed as of the record
@@ -2052,22 +3011,46 @@ impl<'a> Ctx<'a> {
                 deny = deny.union(version_deny);
             }
         }
-        let losses = self
-            .override_versions_of(subject)
-            .into_iter()
-            .filter(|loss| {
-                !versions
-                    .iter()
-                    .any(|version| version == loss || self.dominates(*version, subject, *loss))
+        let snapshot = self.override_snapshot(subject);
+        let unseen: Vec<NodeId> = snapshot
+            .chain
+            .as_ref()
+            .and_then(|positions| {
+                let start = chain_suffix_start(positions, &versions)?;
+                Some(
+                    snapshot
+                        .versions
+                        .iter()
+                        .copied()
+                        .filter(|version| positions.get(version).is_some_and(|at| *at >= start))
+                        .collect::<Vec<_>>(),
+                )
             })
-            .filter_map(|loss| {
-                let (dropped_allow, added_deny) = self.override_loss(loss);
-                (dropped_allow != RoomPermissions::NONE || added_deny != RoomPermissions::NONE)
-                    .then_some(crate::PermissionOverrideLoss {
-                        revocation_id: self.record(loss).id(),
-                        dropped_allow,
-                        added_deny,
+            .unwrap_or_else(|| {
+                snapshot
+                    .versions
+                    .iter()
+                    .copied()
+                    .filter(|loss| {
+                        !versions.iter().any(|version| {
+                            version == loss || self.dominates(*version, subject, *loss)
+                        })
                     })
+                    .collect()
+            });
+        let losses = unseen
+            .into_iter()
+            .filter_map(|loss| {
+                snapshot
+                    .dropped
+                    .get(&loss)
+                    .map(
+                        |(dropped_allow, added_deny)| crate::PermissionOverrideLoss {
+                            revocation_id: self.record(loss).id(),
+                            dropped_allow: *dropped_allow,
+                            added_deny: *added_deny,
+                        },
+                    )
             })
             .collect();
         crate::PermissionOverrideLayer {
@@ -2206,14 +3189,9 @@ impl<'a> Ctx<'a> {
                 .into_iter()
                 .any(|denial| self.takes_at(node, at, denial))
         };
-        let (default, everyone_had, losses) = self.named_everyone(named, default);
-        let mut kept = default;
+        let (default, everyone_had, _) = self.named_everyone(named, default);
+        let mut kept = default.difference(self.everyone_taken_bits(node, at, named));
         let mut had = everyone_had;
-        for (loss, bits) in losses {
-            if self.takes_at(node, at, loss) {
-                kept = kept.difference(bits);
-            }
-        }
         let mut admin = false;
         for grant in &named.grants {
             if !self.verdict(grant.node).is_effective() {
@@ -2240,11 +3218,7 @@ impl<'a> Ctx<'a> {
             if removed || deleted {
                 continue;
             }
-            let reduced = self
-                .unseen_reductions(role, &grant.versions)
-                .into_iter()
-                .filter(|(update, _)| self.takes_at(node, at, *update))
-                .fold(RoomPermissions::NONE, |bits, (_, taken)| bits.union(taken));
+            let reduced = self.unseen_reduction_bits(node, at, role, &grant.versions);
             kept = kept.union(mask.difference(reduced));
         }
         if lost {
@@ -2765,6 +3739,19 @@ impl<'a> Ctx<'a> {
 
     /// A stored record's verdict (see the parent module's documentation).
     pub(super) fn judge(&self, node: NodeId) -> GovernanceVerdict {
+        let before = self.graph.nodes[node].verdict.clone();
+        let verdict = self.judge_rule(node);
+        // The caller writes this verdict next only when it differs: every
+        // memo that read a subject this record writes may then be stale.
+        if verdict != before {
+            for watch in self.graph.touched(node) {
+                self.cuts.memo.invalidate(self.graph, &watch);
+            }
+        }
+        verdict
+    }
+
+    fn judge_rule(&self, node: NodeId) -> GovernanceVerdict {
         if let Some(verdict) = self.gate(node) {
             return verdict;
         }
@@ -3404,6 +4391,33 @@ impl<'a> Ctx<'a> {
         )
     }
 
+    /// The shape checks of
+    /// [`hub_core::room_scoped_control::validate_target_invite_acceptance_context`]
+    /// read from the decoded records already in the graph, rather than decoding
+    /// both bodies on every re-judgment (the A3 measurement's
+    /// `TargetInviteAccepted` cost).
+    pub(super) fn acceptance_context(&self, node: NodeId, invite: NodeId) -> bool {
+        let acceptance = self.record(node);
+        let Action::TargetInviteAccepted(accepted) = &acceptance.action else {
+            return false;
+        };
+        let invitation = self.record(invite);
+        let Action::TargetInviteCreated(created) = &invitation.action else {
+            return false;
+        };
+        let request = &accepted.request.unsigned;
+        let accepted_body = &acceptance.operation.unsigned.id_body;
+        let invitation_body = &invitation.operation.unsigned.id_body;
+        invitation_body.scope.room_id == request.room_id
+            && accepted_body.scope.room_id == request.room_id
+            && invitation.id() == request.invite_operation_id
+            && accepted.invite_operation_id == invitation.id()
+            && accepted.target_account_id == created.target_account_id
+            && accepted.target_account_id == request.requester_account_id
+            && accepted_body.created_at_ms >= invitation_body.created_at_ms
+            && accepted_body.created_at_ms < created.expires_at_ms
+    }
+
     /// An acceptance on its own (today's `authorize_target_invite_accepted`
     /// and `join_standing`), weighing no other record of its invite: its
     /// author is the invite's target, the invite has effect, the join
@@ -3421,10 +4435,16 @@ impl<'a> Ctx<'a> {
         if record.author() != action.target_account_id {
             return Ok(reject(Reason::InvalidTargetInviteContext));
         }
-        let context = validate_target_invite_acceptance_context(
-            &self.record(invite).operation,
-            &record.operation,
-        );
+        let context = self.acceptance_context(node, invite);
+        #[cfg(test)]
+        if rule_memo_cross_check() {
+            let oracle = validate_target_invite_acceptance_context(
+                &self.record(invite).operation,
+                &record.operation,
+            )
+            .is_ok();
+            assert_eq!(context, oracle, "acceptance context reading");
+        }
         match self.verdict(invite) {
             GovernanceVerdict::Effective => {}
             // An invite a loss of its issuer took is judged at the acceptance
@@ -3432,8 +4452,8 @@ impl<'a> Ctx<'a> {
             // past: a lagging loss voids the invite and no join past it (ADR
             // 0055 decision 92 as amended 2026-11-12, adversarial review G2).
             GovernanceVerdict::NoEffect(Reason::AfterDenialCutoff | Reason::PermissionRevoked)
-                if context.is_ok() => {}
-            GovernanceVerdict::NoEffect(_) if context.is_ok() => {
+                if context => {}
+            GovernanceVerdict::NoEffect(_) if context => {
                 return Ok(no_effect(Reason::IneffectiveReference));
             }
             GovernanceVerdict::NoEffect(_) => {
@@ -3441,7 +4461,7 @@ impl<'a> Ctx<'a> {
             }
             _ => return Err(dependency()),
         }
-        if context.is_err() {
+        if !context {
             return Ok(reject(Reason::InvalidTargetInviteContext));
         }
         self.join_standing(node, action.target_account_id, invite)?;
@@ -3629,6 +4649,11 @@ impl<'a> Ctx<'a> {
     /// counts leaves at worst a second live incarnation, which the next kick
     /// or leave ends with the first (see [`Ctx::ends`]).
     fn live_incarnation_in_past(&self, node: NodeId, account: AccountId) -> bool {
+        assert_eq!(
+            self.record(node).author(),
+            account,
+            "a record's self-denials are its own author's"
+        );
         let subject = SubjectId::Member(account);
         self.read(Watch::ForeignDenial(account));
         let mut denials: Vec<(NodeId, Option<RoomOperationId>)> = self
@@ -5168,21 +6193,18 @@ impl<'a> Ctx<'a> {
     fn mask_at(&self, node: NodeId, role: RoomOperationId) -> RoomPermissions {
         let subject = SubjectId::Role(role);
         let unseen: Vec<NodeId> = self
-            .role_writes(role)
-            .into_iter()
+            .role_snapshot(role)
+            .writes
+            .iter()
+            .copied()
             .filter(|write| {
                 *write != node
                     && !self.dominates(*write, subject, node)
                     && !self.frontier_contains(*write, node)
             })
             .collect();
-        unseen
+        maxima_of(self.graph, subject, &unseen)
             .iter()
-            .filter(|write| {
-                !unseen
-                    .iter()
-                    .any(|other| self.dominates(*other, subject, **write))
-            })
             .map(|write| self.mask_of(*write))
             .reduce(RoomPermissions::intersection)
             .unwrap_or(RoomPermissions::NONE)
@@ -5670,6 +6692,27 @@ impl super::GovernanceEvaluator {
             ctx.checkpoints_seen(node, checkpoint.previous, previous)
         };
         Some((seen.not_latest, seen.own_base, seen.effective_base))
+    }
+
+    /// Test-only: the layer a rule reads for `operation_id` and the channel
+    /// override `target`, for the chain-path test.
+    pub(crate) fn as_of_layer_for_test(
+        &self,
+        operation_id: RoomOperationId,
+        channel: RoomChannelId,
+        target: hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+    ) -> (RoomPermissions, RoomPermissions) {
+        let node = self.graph.get(operation_id).expect("the record is stored");
+        Ctx::new(&self.graph, &self.cuts, self.now_ms).as_of_layer(
+            node,
+            channel,
+            SubjectId::Override(channel, target),
+        )
+    }
+
+    /// Test-only: how many as-of-layer reads took the one-chain path.
+    pub(crate) fn as_of_layer_chain_hits_for_test(&self) -> u64 {
+        as_of_layer_chain_hits()
     }
 }
 

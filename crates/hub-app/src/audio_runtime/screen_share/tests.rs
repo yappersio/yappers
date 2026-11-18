@@ -56,9 +56,10 @@ use tokio::{
 
 use super::{
     EncodedVideoFrame, EncoderTargets, LiveViewer, PushOutcome, RelaySettings, ScreenShareError,
-    ScreenShareRuntime, ScreenShareState, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution,
-    ShareScope, ShareScopeKey, ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame,
-    StreamSettings, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchParent, WatchSession,
+    ScreenShareRuntime, ScreenShareState, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality,
+    ShareResolution, ShareScope, ShareScopeKey, ShareSettings, SharerEvent, SharerNotice,
+    StreamAudioFrame, StreamSettings, ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk, WatchEnd,
+    WatchParent, WatchSession,
     carrier::{CarrierError, CarrierFuture, CarrierPeer, FrameLane, StreamCarrier, StreamInbox},
     frame::ShareFrame,
     keys::{LinkKeys, VideoSealer},
@@ -130,6 +131,7 @@ fn settings(codec: AudioCodecProfile) -> ShareSettings {
         quality: ShareQuality {
             resolution: ShareResolution::P1080,
             frame_rate: ShareFrameRate::Fps30,
+            best_for: ShareBestFor::Motion,
         },
         stream: StreamSettings {
             codec,
@@ -146,6 +148,7 @@ fn settings(codec: AudioCodecProfile) -> ShareSettings {
 /// A camera share whose encoder makes the low encoding or only the main one.
 fn camera_settings(low: bool) -> ShareSettings {
     let mut settings = settings(AudioCodecProfile::H264_ANNEXB);
+    settings.quality.resolution = ShareResolution::P720;
     settings.stream.source = hub_core::video_media::TrackKind::CAMERA;
     settings.stream.low = low;
     settings
@@ -564,7 +567,19 @@ impl Node {
 
     async fn watch_track(&self, sharer: &Node, track: TrackKind) -> WatchSession {
         self.runtime
-            .watch(sharer.peer, track, both())
+            .watch(sharer.peer, track, both(), WatchAsk::MAIN)
+            .await
+            .expect("the watch starts")
+    }
+
+    async fn watch_track_asking(
+        &self,
+        sharer: &Node,
+        track: TrackKind,
+        ask: WatchAsk,
+    ) -> WatchSession {
+        self.runtime
+            .watch(sharer.peer, track, both(), ask)
             .await
             .expect("the watch starts")
     }
@@ -709,7 +724,7 @@ impl Encoder {
                         let ended = {
                             let mut log = lock(&written);
                             match event {
-                                SharerEvent::KeyframeWanted => {
+                                SharerEvent::KeyframeWanted { .. } => {
                                     log.keyframes_wanted += 1;
                                     keyframe = true;
                                 }
@@ -772,6 +787,13 @@ impl Encoder {
             .targets
             .last()
             .map(|targets| targets.bitrate_bps)
+    }
+
+    fn resolution(&self) -> Option<ShareResolution> {
+        lock(&self.log)
+            .targets
+            .last()
+            .map(|targets| targets.resolution)
     }
 }
 
@@ -839,7 +861,7 @@ async fn next_frame(watch: &mut WatchSession) -> ViewerFrame {
         match next_event(watch).await {
             ViewerEvent::Frame(frame) => return frame,
             ViewerEvent::Ended(end) => panic!("the watch ended: {end:?}"),
-            ViewerEvent::Info(_) | ViewerEvent::Notice(_) => {}
+            ViewerEvent::Info(_) | ViewerEvent::Notice(_) | ViewerEvent::Serving(_) => {}
         }
     }
 }
@@ -1031,6 +1053,70 @@ async fn a_camera_share_is_announced_and_watched_as_a_camera() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_camera_main_follows_the_tallest_tile() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let small = Node::new(1, relay(WIDE_UPLOAD));
+    let tall = Node::new(2, relay(WIDE_UPLOAD));
+    connect(&sharer, &small);
+    connect(&sharer, &tall);
+    let share = sharer
+        .runtime
+        .start(camera_settings(true))
+        .await
+        .expect("the camera starts");
+    let encoder = Encoder::start(&sharer, share.events, 15, 1_000);
+    until_encoder(&encoder, |encoder| {
+        encoder.resolution() == Some(ShareResolution::P720)
+    })
+    .await;
+
+    // A small tile lowers the main encoding to 640 x 360 at half its 600 kbit/s
+    // target.
+    let mut small_watch = small
+        .watch_track_asking(
+            &sharer,
+            TrackKind::CAMERA,
+            WatchAsk {
+                max_height: 360,
+                ..WatchAsk::MAIN
+            },
+        )
+        .await;
+    assert!(matches!(
+        next_event(&mut small_watch).await,
+        ViewerEvent::Info(_)
+    ));
+    until_encoder(&encoder, |encoder| {
+        encoder.resolution() == Some(ShareResolution::P360)
+    })
+    .await;
+    assert_eq!(encoder.bitrate(), Some(300_000));
+
+    // A tall tile asks for 720p again; the change waits for the ten-second
+    // size-change limit.
+    let mut tall_watch = tall
+        .watch_track_asking(
+            &sharer,
+            TrackKind::CAMERA,
+            WatchAsk {
+                max_height: 720,
+                ..WatchAsk::MAIN
+            },
+        )
+        .await;
+    assert!(matches!(
+        next_event(&mut tall_watch).await,
+        ViewerEvent::Info(_)
+    ));
+    sleep(Duration::from_secs(10)).await;
+    until_encoder(&encoder, |encoder| {
+        encoder.resolution() == Some(ShareResolution::P720)
+    })
+    .await;
+    assert_eq!(encoder.bitrate(), Some(1_250_000));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_camera_without_low_serves_main_until_full_and_never_names_encoding_one() {
     let sharer = Node::new(0, relay(3_000_000));
     let viewers: Vec<Node> = (1..=2)
@@ -1217,7 +1303,7 @@ async fn an_encoding_switch_resets_the_viewers_origin_window_and_reorder_state()
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_low_camera_viewer_moves_to_main_when_the_publisher_withdraws_low() {
+async fn a_low_encoding_cannot_be_withdrawn_within_a_generation() {
     let publisher = Node::new(0, relay(WIDE_UPLOAD));
     let viewer = Node::new(1, relay(WIDE_UPLOAD));
     connect(&publisher, &viewer);
@@ -1243,44 +1329,31 @@ async fn a_low_camera_viewer_moves_to_main_when_the_publisher_withdraws_low() {
     push_camera_frames(&publisher, 1, 0, 1, 0x22, |_| true).await;
     assert_eq!(next_frame(&mut watch).await.payload, vec![0x22; 1_000]);
 
-    // The publisher withdraws the low encoding within the same generation.
-    publisher
-        .runtime
-        .update_share(TrackKind::CAMERA, share.generation, camera_settings(false))
-        .await
-        .expect("the camera keeps sharing");
-    until_state(&viewer, |state| {
-        state
-            .streams
-            .get(&(publisher.peer, TrackKind::CAMERA))
-            .is_some_and(|info| {
-                info.encodings
-                    .as_slice()
-                    .iter()
-                    .all(|encoding| encoding.id == 0)
-            })
-    })
-    .await;
-    assert!(
-        viewer
-            .end_to(&publisher)
-            .sent_controls()
-            .iter()
-            .any(|control| matches!(
-                control,
-                StreamControl::Subscribe { request, .. }
-                    if request.encoding == Some(0)
-            )),
-        "the viewer asks for main again instead of ending its watch"
+    // The publisher cannot withdraw the low encoding within the same
+    // generation: that would leave every low viewer and its lane where they
+    // were.
+    assert_eq!(
+        publisher
+            .runtime
+            .update_share(TrackKind::CAMERA, share.generation, camera_settings(false))
+            .await,
+        Err(ScreenShareError::InvalidSettings)
+    );
+    assert_eq!(
+        publisher
+            .state()
+            .live
+            .get(&TrackKind::CAMERA)
+            .map(|live| live.settings.stream.low),
+        Some(true),
+        "the publication keeps both encodings"
     );
 
-    // Main frames reach the viewer, whose watch never ended.
+    // The viewer's low watch never ended: low frames still reach it.
     tokio::join!(
-        push_camera_frames(&publisher, 0, 100, 60, 0x11, |sequence| {
-            sequence.is_multiple_of(15)
-        }),
+        push_camera_frames(&publisher, 1, 1, 1, 0x22, |_| true),
         async {
-            assert_eq!(next_frame(&mut watch).await.payload, vec![0x11; 1_000]);
+            assert_eq!(next_frame(&mut watch).await.payload, vec![0x22; 1_000]);
         }
     );
 }
@@ -1409,13 +1482,16 @@ fn no_relay() -> RelaySettings {
 
 /// How a watch begins, read as its events come: when its first frame or
 /// its end came, and which.
-fn first_outcome(mut watch: WatchSession) -> JoinHandle<(Instant, Result<u64, WatchEnd>)> {
+fn first_outcome(watch: WatchSession) -> JoinHandle<(Instant, Result<u64, WatchEnd>)> {
     tokio::spawn(async move {
+        let mut watch = watch;
         loop {
             match timeout(BOUND, watch.events.recv()).await {
                 Ok(Some(ViewerEvent::Frame(frame))) => return (Instant::now(), Ok(frame.sequence)),
                 Ok(Some(ViewerEvent::Ended(end))) => return (Instant::now(), Err(end)),
-                Ok(Some(ViewerEvent::Info(_) | ViewerEvent::Notice(_))) => {}
+                Ok(Some(
+                    ViewerEvent::Info(_) | ViewerEvent::Notice(_) | ViewerEvent::Serving(_),
+                )) => {}
                 Ok(None) => panic!("the watch went away without an end"),
                 Err(_) => panic!("neither a frame nor an end in time"),
             }
@@ -1843,7 +1919,7 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
     let to_stranger = connect_raw(&viewer, &stranger);
     let mut watch = viewer
         .runtime
-        .watch(sharer.peer, TrackKind::SCREEN, both())
+        .watch(sharer.peer, TrackKind::SCREEN, both(), WatchAsk::MAIN)
         .await
         .unwrap();
     assert!(matches!(
@@ -2095,7 +2171,7 @@ async fn a_changed_frame_is_dropped_and_its_relay_left() {
 
     let mut watch = viewer
         .runtime
-        .watch(sharer.peer, TrackKind::SCREEN, both())
+        .watch(sharer.peer, TrackKind::SCREEN, both(), WatchAsk::MAIN)
         .await
         .expect("the watch starts");
     assert!(matches!(
@@ -2205,7 +2281,7 @@ async fn a_frame_whose_aad_names_an_unknown_codec_is_dropped_and_the_watch_goes_
 
     let mut watch = viewer
         .runtime
-        .watch(sharer.peer, TrackKind::SCREEN, both())
+        .watch(sharer.peer, TrackKind::SCREEN, both(), WatchAsk::MAIN)
         .await
         .expect("the watch starts");
     assert!(matches!(
@@ -2457,7 +2533,7 @@ async fn a_blocked_account_is_refused_as_unavailable() {
     assert_eq!(
         viewer
             .runtime
-            .watch(sharer.peer, TrackKind::SCREEN, both())
+            .watch(sharer.peer, TrackKind::SCREEN, both(), WatchAsk::MAIN)
             .await
             .err(),
         Some(ScreenShareError::Blocked)
@@ -2588,7 +2664,12 @@ async fn a_viewer_that_cannot_decode_the_stream_is_refused() {
     let (generation, _encoder) = go_live(&sharer, 1_000).await;
     let mut vp8_only = viewer
         .runtime
-        .watch(sharer.peer, TrackKind::SCREEN, VideoDecoders::VP8)
+        .watch(
+            sharer.peer,
+            TrackKind::SCREEN,
+            VideoDecoders::VP8,
+            WatchAsk::MAIN,
+        )
         .await
         .expect("the watch starts");
     assert_eq!(ended(&mut vp8_only).await, WatchEnd::UnsupportedCodec);
@@ -2596,7 +2677,12 @@ async fn a_viewer_that_cannot_decode_the_stream_is_refused() {
     // A codec change mid-watch the viewer cannot decode ends it too.
     let mut h264_only = viewer
         .runtime
-        .watch(sharer.peer, TrackKind::SCREEN, VideoDecoders::H264_ANNEXB)
+        .watch(
+            sharer.peer,
+            TrackKind::SCREEN,
+            VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
+        )
         .await
         .expect("the watch starts");
     next_frame(&mut h264_only).await;
@@ -2631,7 +2717,7 @@ async fn a_second_start_or_watch_is_the_same_action_and_nonsense_is_refused() {
     assert_eq!(
         viewer
             .runtime
-            .watch(sharer.peer, TrackKind::SCREEN, both())
+            .watch(sharer.peer, TrackKind::SCREEN, both(), WatchAsk::MAIN)
             .await
             .err(),
         Some(ScreenShareError::AlreadyWatching)
@@ -2640,7 +2726,7 @@ async fn a_second_start_or_watch_is_the_same_action_and_nonsense_is_refused() {
     assert_eq!(
         sharer
             .runtime
-            .watch(sharer.peer, TrackKind::SCREEN, both())
+            .watch(sharer.peer, TrackKind::SCREEN, both(), WatchAsk::MAIN)
             .await
             .err(),
         Some(ScreenShareError::OwnStream)
@@ -2648,7 +2734,7 @@ async fn a_second_start_or_watch_is_the_same_action_and_nonsense_is_refused() {
     assert_eq!(
         viewer
             .runtime
-            .watch(stranger.peer, TrackKind::SCREEN, both())
+            .watch(stranger.peer, TrackKind::SCREEN, both(), WatchAsk::MAIN)
             .await
             .err(),
         Some(ScreenShareError::SharerUnreachable)
@@ -2711,7 +2797,13 @@ async fn a_hidden_stage_pauses_the_video_until_it_shows_again_from_a_keyframe() 
 
     viewer
         .runtime
-        .set_watch_video(watch.id, false)
+        .set_watch_ask(
+            watch.id,
+            WatchAsk {
+                encoding: None,
+                ..WatchAsk::MAIN
+            },
+        )
         .await
         .expect("the video pauses");
     sleep(Duration::from_millis(500)).await;
@@ -2725,7 +2817,7 @@ async fn a_hidden_stage_pauses_the_video_until_it_shows_again_from_a_keyframe() 
     }
     viewer
         .runtime
-        .set_watch_video(watch.id, true)
+        .set_watch_ask(watch.id, WatchAsk::MAIN)
         .await
         .expect("the video resumes");
     let resumed = next_frame(&mut watch).await;
@@ -3001,7 +3093,13 @@ async fn a_shares_sound_plays_in_the_viewers_mix_while_its_stage_is_hidden() {
     // A hidden stage pauses the video, never the sound.
     viewer
         .runtime
-        .set_watch_video(watch.id, false)
+        .set_watch_ask(
+            watch.id,
+            WatchAsk {
+                encoding: None,
+                ..WatchAsk::MAIN
+            },
+        )
         .await
         .expect("the video pauses");
     sleep(Duration::from_secs(1)).await;
@@ -3208,7 +3306,7 @@ async fn a_sound_frame_its_sharer_did_not_sign_is_never_played() {
     let _watch = keeping_up(
         viewer
             .runtime
-            .watch(sharer.peer, TrackKind::SCREEN, both())
+            .watch(sharer.peer, TrackKind::SCREEN, both(), WatchAsk::MAIN)
             .await
             .expect("the watch starts"),
     );

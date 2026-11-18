@@ -87,11 +87,11 @@ fn the_settings_file_round_trips_and_refuses_torn_or_foreign_bytes() {
     let mut trailing = encoded.clone();
     trailing.push(0);
     let mut unknown_flag = encoded.clone();
-    unknown_flag[SETTINGS_MAGIC.len()] |= 8;
+    unknown_flag[SETTINGS_MAGIC.len() + 2] |= 8;
     let mut unoffered_period = encoded.clone();
-    unoffered_period[SETTINGS_MAGIC.len() + 2] = 5;
+    unoffered_period[SETTINGS_MAGIC.len() + 3] = 5;
     let mut flag_without_shortcut = off.encode().unwrap();
-    flag_without_shortcut[SETTINGS_MAGIC.len()] = FLAG_PANIC;
+    flag_without_shortcut[SETTINGS_MAGIC.len() + 2] = FLAG_PANIC;
     for torn in [
         foreign,
         trailing,
@@ -106,6 +106,55 @@ fn the_settings_file_round_trips_and_refuses_torn_or_foreign_bytes() {
             Err(DeadhandError::Corrupt)
         ));
     }
+}
+
+/// FC-12: a newer settings or activity layout is good data from a newer app. It must never read
+/// as "all triggers off" and must never silently disarm the inactivity wipe.
+#[tokio::test]
+async fn a_future_deadhand_version_never_disarms() {
+    let directory = tempfile::tempdir().unwrap();
+    let stored = StoredDeadhand {
+        panic_shortcut: None,
+        duress: None,
+        inactivity_days: Some(3),
+        last_unlocked_ms: T0,
+    };
+    let mut future = stored.encode().unwrap();
+    future[SETTINGS_MAGIC.len()..SETTINGS_MAGIC.len() + 2]
+        .copy_from_slice(&(SETTINGS_VERSION + 1).to_be_bytes());
+    fs::write(directory.path().join(SETTINGS_FILE), &future).unwrap();
+
+    assert!(matches!(
+        load_settings_file(directory.path()),
+        Err(DeadhandError::NeedsNewerApp(_))
+    ));
+    assert!(
+        matches!(
+            settings_for_edit(directory.path()),
+            Err(DeadhandError::NeedsNewerApp(_))
+        ),
+        "the settings screen must not show every trigger off"
+    );
+    let start = deadhand_start(directory.path(), T0, &[], None).await;
+    assert!(
+        matches!(start, Err(DeadhandError::NeedsNewerApp(_))),
+        "startup must ask for an update instead of continuing disarmed"
+    );
+    assert_eq!(
+        fs::read(directory.path().join(SETTINGS_FILE)).unwrap(),
+        future,
+        "a newer file is never rewritten"
+    );
+
+    let mut activity = [0_u8; 18];
+    activity[..8].copy_from_slice(ACTIVITY_MAGIC);
+    activity[8..10].copy_from_slice(&(ACTIVITY_VERSION + 1).to_be_bytes());
+    activity[10..].copy_from_slice(&T0.to_be_bytes());
+    fs::write(directory.path().join(ACTIVITY_FILE), activity).unwrap();
+    assert!(matches!(
+        load_activity(directory.path()),
+        Err(DeadhandError::NeedsNewerApp(_))
+    ));
 }
 
 #[tokio::test]
@@ -301,8 +350,9 @@ async fn turning_a_trigger_on_needs_the_password_and_a_recovery_proof() {
             .await,
         Err(DeadhandError::RecoveryProofRequired)
     ));
-    // A single device, whose root vault the password seals: neither proof
-    // holds.
+    // A single device: another device cannot prove the account outlives the
+    // wipe, and the words proof opens the password-sealed root with the same
+    // password and reads the wrong words.
     assert!(matches!(
         app.set_deadhand_inactivity(
             password("app password"),
@@ -322,7 +372,7 @@ async fn turning_a_trigger_on_needs_the_password_and_a_recovery_proof() {
             T0,
         )
         .await,
-        Err(DeadhandError::RecoveryWordsUnavailable)
+        Err(DeadhandError::RecoveryWordsWrong)
     ));
     assert!(matches!(
         app.set_deadhand_inactivity(
@@ -877,6 +927,44 @@ fn sealed_account(directory: &Path) -> HubApp {
             .unwrap();
     }
     HubApp::open(Some(directory)).unwrap()
+}
+
+/// Finding 6: a re-seal journal holds frozen records with their own keystore
+/// credentials; the wipe removes it and its unfinished temporary with the keys.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wipe_removes_a_re_seal_journal_and_its_temporary() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = sealed_account(directory.path());
+    let identity = app.store().local_identity().unwrap().unwrap();
+    crate::app_password::interrupt_app_password_reseal_at(
+        identity.account_id(),
+        crate::app_password::ResealStage::BetweenFiles,
+    );
+    assert!(
+        app.set_app_password(None, password("new password"), T0)
+            .await
+            .is_err()
+    );
+    let journal = app
+        .store()
+        .data_dir()
+        .join(crate::app_password::SWAP_JOURNAL_FILE);
+    let temporary = app
+        .store()
+        .data_dir()
+        .join(crate::app_password::SWAP_JOURNAL_TEMP);
+    assert!(journal.is_file(), "the crash point left the journal");
+    fs::write(&temporary, b"unfinished").unwrap();
+
+    app.begin_deadhand_wipe().await.unwrap();
+
+    assert!(!journal.exists(), "the wipe removes the re-seal journal");
+    assert!(
+        !temporary.exists(),
+        "the wipe removes the unfinished journal temporary"
+    );
+    assert!(!directory.path().join("vault").exists());
 }
 
 /// A store still open in this process owns its files and keys: the wipe refuses

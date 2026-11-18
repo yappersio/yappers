@@ -1,43 +1,38 @@
-// The watch controller (T13, SS5; `docs/design/screen-share.md`, "Watching", "Decoding and
-// display" and "Notices"): the viewer's side of a screen share in the webview, for the stream
-// stage, the Watch buttons and the notices to drive and to show.
+// The subscription registry (M6; design 4.1, 4.7, 4.11): the viewer's side of every remote media
+// track in the webview. It replaces the one screen watch controller and the camera controller
+// factories: an entry per `(peer, track)` has its own phase, stream info, ask, decoder and kept
+// canvas, and starting, stopping or failing one entry touches no other entry.
 //
-//   await watchController.watch(sharer);            // one click; a result, never a throw
-//   watchController.subscribe(listener); watchController.getState()  // `useSyncExternalStore`
-//   const release = watchController.holdStage();    // the stage shows; release when it goes
-//   watchController.attachCanvas(canvas, state.session);
-//   await watchController.stop();
+//   mediaRegistry.want(mediaKey(peer, "screen"), { encoding: 0, maxTemporal: 1, maxHeight: 0 });
+//   mediaRegistry.getState(key)  /  mediaRegistry.subscribe(listener)  // useSyncExternalStore
+//   mediaRegistry.holdStage(key)                                      // a tile shows
+//   const canvas = mediaRegistry.canvasOf(key);                       // the kept picture
+//   await mediaRegistry.want(key, null);                              // unsubscribes
+//   await mediaRegistry.stopAll();
 //
-// `watch` asks the sharer to send (`watchScreenShare`), and runs the chain: the stream's info
-// configures the decode worker (`streamDecoder.ts`), each frame goes to it, and what the share
-// tells its viewer is shown -- "Reconnecting" and "Catching up", and every reason a watch ended.
+// `want` asks the sharer to send (`subscribe` in `screenShareBridge.ts`) and runs the chain: the
+// stream's info configures the decode worker (`streamDecoder.ts`), each frame goes to it, and what
+// the share tells its viewer is shown -- "Reconnecting", "Catching up", and every reason a watch
+// ended.
 //
-//   - Last click wins. A `watch` for another sharer stops the one before it, and one that is under
-//     way answers `cancelled`; a `watch` for the sharer already watched (or being reached) is
-//     nothing. `stop` cancels an attempt that is under way too.
-//   - A sharer this device has no link to yet (a join a moment ago) refuses with
-//     `screen_share_sharer_unreachable`; the attempt asks again for a few seconds before it gives
-//     that answer.
-//   - Every watch has a `session`: its decode worker draws to the canvas of that session, and a
-//     canvas element can be handed to a worker once, so the stage brings a new canvas element for
-//     each session and attaches it (`attachCanvas`). The controller gives the worker a canvas of
-//     its own first, so a frame that arrives before the stage mounts is not lost; the worker keeps
-//     that picture on the stage's canvas.
-//   - The video runs only while a stage shows and the window is visible. Ten seconds without,
-//     and the sharer is asked to stop sending video (`setVideo(false)`); it resumes at once, with
-//     a keyframe, when a stage shows again.
-//   - A watch that ends with `link_lost` while the sharer is still live is made again, once on
-//     its own (owner decision): the person sees "Reconnecting" meanwhile. A second loss before a
-//     picture was drawn again is not chased.
-//   - A stream that ends (`stream_ended`, `not_live`) ends the watch; the call's media
-//     (`callMediaRuntime`) watches the sharer's next screen within a minute on its own, so a
-//     share that restarts keeps its viewers. A refusal as full waits for a click; a call's
-//     cameras ask again on their own.
-//   - A watch made again on its own first waits a random moment of up to 1.5 s, so the viewers
-//     that lost a stream together do not all ask the sharer in the same instant.
-//   - `state.ended` says why the last watch ended, until it is dismissed, the next watch starts or
-//     a few seconds pass; a stop by the person and a call that ended are no news and leave it
-//     `null`. `seq` grows with each, so a toast fires once.
+//   - Last ask wins, per entry. A new encoding or limit is `setWant` on the same subscription; a
+//     stop (`null`) ends it. A watch for another peer never touches this one.
+//   - The canvas of an entry is kept by key (`keptElement`), so a layout change, a page turn or a
+//     move between hosts never detaches a picture (#189). A new watch gets a new element.
+//   - A sharer this device has no link to yet refuses `screen_share_sharer_unreachable`; the entry
+//     asks again for a few seconds before it gives up.
+//   - The video runs only while a stage holds the entry and the window is visible. Ten seconds
+//     without, and the sharer is asked to stop sending video (`setWant(encoding: null)`); it
+//     resumes at once, with a keyframe, when a stage holds it again.
+//   - A watch that ends with `link_lost` while the sharer is still live is made again once on its
+//     own after a random moment of up to 1.5 s; a second loss before a picture was drawn again is
+//     not chased. A `full` refusal asks again after 15 s, doubling to a minute while the ask stands.
+//   - A screen that ended (`stream_ended`, `not_live`) and starts again within `RESTART_WAIT_MS` is
+//     watched again on its own, after that random moment.
+//   - A notice ("Reconnecting" / "Catching up") stays at least `NOTICE_MIN_MS` and goes at the
+//     next keyframe after that, or at `NOTICE_MAX_MS`. Why a watch ended stays `ENDED_LINGER_MS`;
+//     a stop by the person and a call that ended are no news and leave it `null`.
+//   - Every subscribe sends this device's decoders and its highest H.264 level.
 
 import { commandErrorCode } from "../../bridge/backend";
 import {
@@ -45,7 +40,10 @@ import {
   getScreenShareStreamers,
   reportMediaError,
   reportPageMediaError,
-  watchScreenShare,
+  reportMediaStats,
+  DEFAULT_WATCH_WANT, subscribe as subscribeStream,
+  type MediaStats,
+  type MediaTrack,
   type ScreenShareCodec,
   type StreamInfo,
   type StreamPeer,
@@ -61,88 +59,121 @@ import { dmCallStore } from "../messages/calls/dmCallStore";
 import { scopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 
 import { screenShareCapabilities } from "./capabilityProbe";
+import { fullRetryDelay } from "../calls/callMediaModel";
 import type { DecodeFailure } from "./decodeRuntime";
-import { createStreamDecoder, type StreamDecoder, type StreamDecoderHooks } from "./streamDecoder";
+import {
+  createDecodeHost,
+  type DecodeHost,
+  type StreamDecoder,
+  type StreamDecoderHooks,
+} from "./streamDecoder";
 import { loadedStreamerChannels } from "./streamersStore";
 
-export type WatchPhase = "idle" | "starting" | "watching";
+export type MediaPhase = "idle" | "starting" | "watching";
+
+/** What a subscription asks for. `encoding` `0` is main, `1` a camera's low picture. */
+export interface MediaAsk {
+  encoding: 0 | 1;
+  maxTemporal: number;
+  maxHeight: number;
+}
 
 /** Why a watch ended that the person is told; a stop by the person or a call that ended is not. */
-export type WatchEndedReason = Exclude<WatchEndReason, "stopped" | "call_left"> | "decode_failed";
+export type MediaEndedReason = Exclude<WatchEndReason, "stopped" | "call_left"> | "decode_failed";
 
-export interface WatchEnded {
-  sharer: StreamPeer;
-  reason: WatchEndedReason;
+export interface MediaEnded {
+  peer: StreamPeer;
+  track: MediaTrack;
+  reason: MediaEndedReason;
   /** Grows with each ending, so a notice for it shows once. */
   seq: number;
   /** View-only: a normal ending closes its stage while its existing notice can linger. */
   showStage?: boolean;
 }
 
-export function watchStageShown(state: Pick<WatchState,"phase"|"ended">): boolean {
-  return state.phase !== "idle" || (state.ended !== null && state.ended.showStage !== false);
-}
-
-export interface WatchState {
-  phase: WatchPhase;
-  sharer: StreamPeer | null;
+/** One subscription's state, as `useSyncExternalStore` reads it. */
+export interface MediaEntryState {
+  key: string;
+  peer: StreamPeer | null;
+  track: MediaTrack;
+  phase: MediaPhase;
   /** The watch's number: a new one needs a new canvas element. */
   session: number;
+  /** Grows when a restarted worker swaps the canvas element. */
+  canvasVersion: number;
   info: StreamInfo | null;
-  /** A picture was drawn since this watch began: until then the stage shows a spinner. */
+  /** A picture was drawn since this watch began: until then the tile shows a spinner. */
   playing: boolean;
   /** The picture's size, once one is drawn. */
   size: { width: number; height: number } | null;
-  /** A notice the stage tells: the link is being made again. */
+  /** A notice the tile tells: the link is being made again, the picture is catching up. */
   notice: ViewerNotice | null;
-  /** The picture is catching up: the stage says nothing, the LIVE badge's dot is weak. */
   catchingUp: boolean;
   /** Whether the sharer sends video to this device now. */
   video: boolean;
+  /** The encoding the publisher says it serves now, when it differs from the ask. */
+  serving: number | null;
   overloaded?: true;
-  ended: WatchEnded | null;
+  ended: MediaEnded | null;
+  /** The last 10 s of this subscription; `null` until the first window closes. */
+  stats: ViewerStats | null;
+}
+
+/** The viewer's numbers for one 10 s window (M6; design 4.13, MD-14). */
+export interface ViewerStats {
+  receivedFps: number;
+  decodedFps: number;
+  /** Approximate end-to-end delay in milliseconds, `null` when no frame could be timed. */
+  delayMs: number | null;
+  frozenMs: number;
+  frozenCount: number;
+  path: "direct" | "relay" | "unknown" | null;
+  /** The publisher hop's round trip, when the host measured one. */
+  rttMs: number | null;
 }
 
 /** Why a watch did not start. */
-export type WatchFailure =
-  /** Another watch or a stop took the place of this one, or this one was stopped. */
-  | { reason: "cancelled" }
-  | { reason: "backend"; code: string };
+export type MediaWantResult =
+  | { ok: true }
+  | { ok: false; reason: "cancelled" }
+  | { ok: false; reason: "backend"; code: string };
 
-export type WatchResult = { ok: true } | ({ ok: false } & WatchFailure);
-
-export interface WatchController {
-  getState(): WatchState;
+export interface MediaRegistry {
+  /** Asks one entry for an encoding, or stops it with `null`. */
+  want(key: string, ask: MediaAsk | null, options?: { generation?: string | null }): Promise<MediaWantResult>;
+  /** A peer's and track's key: `peerKey` plus the track. */
+  getState(key: string): MediaEntryState;
+  /** Every entry's state, for the badges and the notice desk. */
+  states(): readonly MediaEntryState[];
+  /** Grows with every change: `useSyncExternalStore`'s snapshot. */
+  version(): number;
   subscribe(listener: () => void): () => void;
-  watch(sharer: StreamPeer): Promise<WatchResult>;
-  /** Stops watching, or takes back a watch that is under way. */
-  stop(): Promise<void>;
-  /** Waits for cancelled bridge opens to release their late handles. */
-  drained(): Promise<void>;
-  /** A stage shows: the video runs until the returned release runs and no other stage shows. */
-  holdStage(): () => void;
-  /** Whether a stage shows now, which tells a watch's ending itself. */
-  stageShown(): boolean;
-  /** Hands the worker of `session` the canvas the stage draws; an old session's is not used. */
-  attachCanvas(canvas: HTMLCanvasElement, session: number): void;
-  /** Forgets why the last watch ended. */
-  dismissEnded(): void;
+  /** The kept canvas of an entry, made with the watch; `null` when it has none. */
+  canvasOf(key: string): HTMLCanvasElement | null;
+  /** A stage shows an entry: its video runs until the returned release runs and no other does. */
+  holdStage(key: string): () => void;
+  /** Whether any stage holds `key` now. */
+  stageShown(key: string): boolean;
+  /** Ends every subscription; a stop by the person is no news. */
+  stopAll(): Promise<void>;
 }
 
-/** What the controller needs of the webview and the bridge, so a test can stand in for them. */
-export interface WatchControllerDependencies {
-  /** The codecs this device decodes. */
+/** What the registry needs of the webview and the bridge, so a test can stand in for them. */
+export interface MediaRegistryDependencies {
   decoders(): Promise<readonly ScreenShareCodec[]>;
-  /** Passed as it is: the bridge's handlers run only after the awaiting code had its turn. */
-  watch(
-    sharer: StreamPeer,
+  h264Level(): Promise<number>;
+  subscribe(
+    peer: StreamPeer,
+    track: MediaTrack,
+    ask: MediaAsk,
     decoders: readonly ScreenShareCodec[],
+    h264Level: number,
     handlers: WatchHandlers,
   ): Promise<WatchHandle>;
-  createDecoder(hooks: StreamDecoderHooks): StreamDecoder;
+  createDecoderHost(name?: string): DecodeHost;
   createCanvas(): HTMLCanvasElement;
-  /** Whether `sharer` is live in the call now, asked after a lost link. */
-  isSharerLive(sharer: StreamPeer): Promise<boolean>;
+  /** Whether `peer` is live in the call now, asked after a lost link. */
+  isSharerLive(peer: StreamPeer): Promise<boolean>;
   onCallChange(listener: () => void): () => void;
   /** The call this device is in now, `null` in none; another value is another call. */
   callKey(): string | null;
@@ -150,7 +181,6 @@ export interface WatchControllerDependencies {
   onWindowVisibility(listener: () => void): () => void;
   errorCode(error: unknown): string;
   now(): number;
-  /** A random number in [0, 1). */
   random(): number;
   setTimeout(callback: () => void, ms: number): number;
   clearTimeout(timer: number): void;
@@ -171,128 +201,264 @@ export const UNREACHABLE_RETRY_MS = 750;
 export const UNREACHABLE_GIVE_UP_MS = 12_000;
 /** A watch made again on its own first waits a random moment below this. */
 export const REWATCH_JITTER_MS = 1_500;
+/** How long after a screen ended its next share is watched again on its own. */
+export const RESTART_WAIT_MS = 60_000;
+/** Every this long, one subscription's numbers are sent and put in its state. */
+export const STATS_INTERVAL_MS = 10_000;
+/** A picture that stops arriving for this long counts as frozen. */
+export const FROZEN_AFTER_MS = 1_000;
+/** A frame's capture time further than this from now is a clock mismatch, not a delay. */
+export const MAX_DELAY_US = 5_000_000;
 
 const UNREACHABLE = "screen_share_sharer_unreachable";
 
-const IDLE: WatchState = {
+/** A peer's and track's key: `peerKey` plus the track. */
+export function mediaKey(peer: StreamPeer, track: MediaTrack): string {
+  return `${peer.accountId}:${peer.deviceId}:${track}`;
+}
+
+/** The peer and track of a media key, `null` when it names none. */
+export function parseMediaKey(key: string): { peer: StreamPeer; track: MediaTrack } | null {
+  const parts = key.split(":");
+  const track = parts.pop();
+  if (track !== "camera" && track !== "screen") return null;
+  const deviceId = parts.pop();
+  const accountId = parts.join(":");
+  if (deviceId === undefined || accountId === "") return null;
+  return { peer: { accountId, deviceId }, track };
+}
+
+const NO_STATE: MediaEntryState = {
+  key: "",
+  peer: null,
+  track: "screen",
   phase: "idle",
-  sharer: null,
   session: 0,
+  canvasVersion: 0,
   info: null,
   playing: false,
   size: null,
   notice: null,
   catchingUp: false,
   video: true,
+  serving: null,
   overloaded: undefined,
   ended: null,
+  stats: null,
 };
 
-const CANCELLED: WatchResult = { ok: false, reason: "cancelled" };
-
-/** Whether two peers are the same device. */
-export function samePeer(left: StreamPeer, right: StreamPeer): boolean {
-  return left.accountId === right.accountId && left.deviceId === right.deviceId;
+interface StatsWindow {
+  startedAt: number;
+  received: number;
+  decoded: number;
+  /** Pictures drawn so far, as the worker counts them. */
+  lastDrawn: number;
+  delayUs: number;
+  delays: number;
+  lastDrawnAt: number | null;
+  frozenStartedAt: number | null;
+  frozenMs: number;
+  frozenCount: number;
 }
 
-/** Everything one watch holds while it runs. */
-interface Session {
-  id: number;
-  sharer: StreamPeer;
-  /** Made again on its own after a lost link. */
-  auto: boolean;
-  /** A picture was drawn. */
-  healthy: boolean;
-  /** The share the stream's info named, once it came. */
-  generation: string | null;
-  /** The watch is over: nothing of it is used any more. */
-  over: boolean;
-  decoder: StreamDecoder | null;
+interface Entry {
+  state: MediaEntryState;
+  ask: MediaAsk | null;
+  wanted: boolean;
   handle: WatchHandle | null;
-  canvases: Set<WeakRef<HTMLCanvasElement>>;
+  decoder: StreamDecoder | null;
+  host: DecodeHost | null;
+  /** The encoding the current decoder plays (the publisher may serve another than the ask). */
+  decoderEncoding: number;
+  canvas: HTMLCanvasElement | null;
+  /** The session `canvas` belongs to; a new watch is a new element. */
+  canvasSession: number;
+  /** A fallback canvas waiting for the first frame of a moved picture. */
+  pendingCanvas: HTMLCanvasElement | null;
+  holds: number;
+  attempt: number;
+  hiddenTimer: number | null;
+  endedTimer: number | null;
+  stageTimer: number | null;
+  retryTimer: number | null;
+  noticeAt: number;
+  fullDelay: number | null;
+  auto: boolean;
+  healthy: boolean;
   call: string | null;
+  generation: string | null;
+  /** A screen that ended may start again within the minute. */
+  restart: { until: number; at: number | null; timer: number | null } | null;
+  stats: StatsWindow;
+  statsTimer: number | null;
+  statsBusy: boolean;
 }
 
 type Opened = "cancelled" | { ok: true } | { ok: false; code: string };
 
-export function createWatchController(dependencies: WatchControllerDependencies): WatchController {
-  let state: WatchState = IDLE;
-  const listeners = new Set<() => void>();
-  let current: Session | null = null;
-  /** Grows with every `watch`, `stop` and automatic watch: an older attempt gives up at it. */
-  let attempts = 0;
-  const opens = new Set<Promise<Opened>>();
-  const waits = new Map<number, () => void>();
-  const waitFor = (ms: number) => new Promise<void>(resolve => {
-    const timer = dependencies.setTimeout(() => { waits.delete(timer); resolve(); }, ms);
-    waits.set(timer, resolve);
-  });
-  const cancelWaits = () => {
-    for (const [timer, resolve] of waits) { dependencies.clearTimeout(timer); resolve(); }
-    waits.clear();
+function newStats(now: number): StatsWindow {
+  return {
+    startedAt: now,
+    received: 0,
+    decoded: 0,
+    lastDrawn: 0,
+    delayUs: 0,
+    delays: 0,
+    lastDrawnAt: null,
+    frozenStartedAt: null,
+    frozenMs: 0,
+    frozenCount: 0,
   };
-  let sessions = 0;
+}
+
+export function createMediaRegistry(
+  dependencies: MediaRegistryDependencies,
+): MediaRegistry {
+  const entries = new Map<string, Entry>();
+  /** Stable idle states for keys nobody subscribed to: `useSyncExternalStore` needs one object. */
+  const idles = new Map<string, MediaEntryState>();
+  const listeners = new Set<() => void>();
   let endedSeq = 0;
-  let holds = 0;
+  let version = 0;
   let windowVisible = true;
   let unwatchWindow: (() => void) | null = null;
-  let pauseTimer: number | null = null;
-  let endedTimer: number | null = null;
-  let stageEndedTimer: number | null = null;
   let unwatchCall: (() => void) | null = null;
-  let noticeAt = 0;
+  /** One worker for every `low` camera picture (MD-05); it ends with its last decoder. */
+  let lowHost: DecodeHost | null = null;
+  let lowDecoders = 0;
 
-  const update = (change: Partial<WatchState>) => {
-    state = { ...state, ...change };
+  const notify = () => {
+    version += 1;
     for (const listener of [...listeners]) listener();
   };
 
-  const clearPauseTimer = () => {
-    if (pauseTimer !== null) dependencies.clearTimeout(pauseTimer);
-    pauseTimer = null;
+  const update = (entry: Entry, change: Partial<MediaEntryState>) => {
+    entry.state = { ...entry.state, ...change };
+    notify();
   };
 
-  const clearEndedTimer = () => {
-    if (endedTimer !== null) dependencies.clearTimeout(endedTimer);
-    endedTimer = null;
-    if (stageEndedTimer !== null) dependencies.clearTimeout(stageEndedTimer);
-    stageEndedTimer = null;
+  const idle = (key: string, peer: StreamPeer | null, track: MediaTrack): MediaEntryState => ({
+    ...NO_STATE, key, peer, track,
+  });
+
+  const clearTimer = (timer: number | null): null => {
+    if (timer !== null) dependencies.clearTimeout(timer);
+    return null;
   };
 
-  /** Video runs while a stage shows in a visible window; a hidden one pauses it after a while. */
-  const syncVideo = () => {
-    const session = current;
-    if (session === null || session.over || session.handle === null) return;
-    if (holds > 0 && windowVisible) {
-      clearPauseTimer();
-      if (!state.video) {
-        update({ video: true });
-        void session.handle.setVideo(true).catch(() => undefined);
+  const stopStats = (entry: Entry) => {
+    entry.statsTimer = clearTimer(entry.statsTimer);
+  };
+
+  const clearHidden = (entry: Entry) => {
+    entry.hiddenTimer = clearTimer(entry.hiddenTimer);
+  };
+
+  const clearRetry = (entry: Entry) => {
+    entry.retryTimer = clearTimer(entry.retryTimer);
+  };
+
+  const clearEnded = (entry: Entry) => {
+    entry.endedTimer = clearTimer(entry.endedTimer);
+    entry.stageTimer = clearTimer(entry.stageTimer);
+  };
+
+  const clearRestart = (entry: Entry) => {
+    if (entry.restart?.timer != null) dependencies.clearTimeout(entry.restart.timer);
+    entry.restart = null;
+  };
+
+  /** The canvas of this watch, kept by key; a new watch is a new element. */
+  const canvasFor = (entry: Entry): HTMLCanvasElement => {
+    if (entry.canvas !== null && entry.canvasSession === entry.state.session) return entry.canvas;
+    releaseCanvas(entry);
+    const canvas = dependencies.createCanvas();
+    entry.canvas = canvas;
+    entry.canvasSession = entry.state.session;
+    return canvas;
+  };
+
+  const closeDecoder = (entry: Entry) => {
+    entry.decoder?.close();
+    entry.decoder = null;
+    const host = entry.host;
+    entry.host = null;
+    if (host === null) return;
+    if (host === lowHost) {
+      lowDecoders = Math.max(0, lowDecoders - 1);
+      if (lowDecoders === 0) {
+        lowHost.close();
+        lowHost = null;
       }
       return;
     }
-    if (!state.video || pauseTimer !== null) return;
-    pauseTimer = dependencies.setTimeout(() => {
-      pauseTimer = null;
-      if (current !== session || session.over || (holds > 0 && windowVisible)) return;
-      update({ video: false });
-      void session.handle?.setVideo(false).catch(() => undefined);
+    host.close();
+  };
+
+  const releaseCanvas = (entry: Entry) => {
+    entry.canvas?.remove();
+    entry.canvas = null;
+    entry.pendingCanvas?.remove();
+    entry.pendingCanvas = null;
+  };
+
+  const closeSession = (entry: Entry) => {
+    clearHidden(entry);
+    stopStats(entry);
+    closeDecoder(entry);
+    const handle = entry.handle;
+    entry.handle = null;
+    if (handle !== null) void handle.stop().catch(() => undefined);
+  };
+
+  const syncVideo = (entry: Entry) => {
+    if (entry.ask === null || entry.state.phase === "idle") return;
+    const handle = entry.handle;
+    if (handle === null) return;
+    const shown = entry.holds > 0 && windowVisible;
+    if (shown) {
+      clearHidden(entry);
+      if (!entry.state.video) {
+        update(entry, { video: true });
+        void handle.setWant(entry.ask).catch(() => undefined);
+      }
+      return;
+    }
+    if (!entry.state.video || entry.hiddenTimer !== null) return;
+    entry.hiddenTimer = dependencies.setTimeout(() => {
+      entry.hiddenTimer = null;
+      if (entry.holds > 0 && windowVisible) return;
+      if (entry.state.phase === "idle") return;
+      update(entry, { video: false });
+      void entry.handle?.setWant({ ...(entry.ask ?? DEFAULT_WATCH_WANT), encoding: null })
+        .catch(() => undefined);
     }, HIDDEN_PAUSE_MS);
+  };
+
+  const syncAllVideo = () => {
+    for (const entry of entries.values()) syncVideo(entry);
   };
 
   const watchWindow = () => {
     if (unwatchWindow !== null) return;
     unwatchWindow = dependencies.onWindowVisibility(() => {
       windowVisible = dependencies.windowVisible();
-      syncVideo();
+      syncAllVideo();
     });
     unwatchCall = dependencies.onCallChange(() => {
-      if (current === null || dependencies.callKey() === current.call) return;
-      const session = current;
-      attempts += 1;
-      cancelWaits();
-      void endCurrent();
-      finish(session.sharer, "call_left");
+      const call = dependencies.callKey();
+      for (const entry of entries.values()) {
+        if (entry.call === call || entry.call === null) continue;
+        entry.attempt += 1;
+        closeSession(entry);
+        releaseCanvas(entry);
+        clearEnded(entry);
+        clearRetry(entry);
+        clearRestart(entry);
+        entry.ask = null;
+        entry.wanted = false;
+        update(entry, idle(entry.state.key, entry.state.peer, entry.state.track));
+      }
     });
     windowVisible = dependencies.windowVisible();
   };
@@ -300,297 +466,566 @@ export function createWatchController(dependencies: WatchControllerDependencies)
   const unwatchWindowNow = () => {
     unwatchWindow?.();
     unwatchWindow = null;
-    unwatchCall?.(); unwatchCall = null;
+    unwatchCall?.();
+    unwatchCall = null;
   };
 
-  /** The session is done with: its worker, its timers and its window watch go. */
-  const closeSession = (session: Session) => {
-    session.over = true;
-    // Stage canvases are imperative DOM children; never resize a transferred backing on main.
-    for (const reference of session.canvases) reference.deref()?.remove();
-    session.canvases.clear();
-    session.decoder?.close();
-    if (current === session) {
-      current = null;
-      clearPauseTimer();
-      unwatchWindowNow();
-    }
-  };
-
-  /** Ends the running watch on this side, and tells the share so if asked. */
-  const endCurrent = async (): Promise<void> => {
-    const session = current;
-    if (session === null) return;
-    closeSession(session);
-    await session.handle?.stop().catch(() => undefined);
-  };
-
-  /** The watch ended; the person is told unless they ended it or the call went. */
-  const finish = (sharer: StreamPeer, reason: WatchEndReason | "decode_failed") => {
-    clearEndedTimer();
-    if (reason === "stopped" || reason === "call_left") {
-      update(IDLE);
-      return;
-    }
-    endedSeq += 1;
-    if (reason === "stream_ended" || reason === "not_live") {
-      const seq = endedSeq;
-      stageEndedTimer = dependencies.setTimeout(() => {
-        stageEndedTimer = null;
-        if (state.phase === "idle" && state.ended?.seq === seq) update({ended:{...state.ended,showStage:false}});
-      }, ENDED_STAGE_LINGER_MS);
-    }
-    endedTimer = dependencies.setTimeout(() => {
-      endedTimer = null;
-      update({ ended: null });
-    }, ENDED_LINGER_MS);
-    update({ ...IDLE, ended: { sharer, reason, seq: endedSeq } });
-  };
-
-  const frameClearsNotice = (frame: ViewerFrame): boolean => {
-    if (state.notice === null && !state.catchingUp) return false;
-    const shown = dependencies.now() - noticeAt;
+  const frameClearsNotice = (entry: Entry, frame: ViewerFrame): boolean => {
+    if (entry.state.notice === null && !entry.state.catchingUp) return false;
+    const shown = dependencies.now() - entry.noticeAt;
     return (frame.keyframe && shown >= NOTICE_MIN_MS) || shown >= NOTICE_MAX_MS;
   };
 
-  const hooksOf = (session: Session): StreamDecoderHooks => ({
-    onKeyframeNeeded: () => void session.handle?.requestKeyframe().catch(() => undefined),
-    onQueue: (frames) => session.handle?.reportDecoderQueue(frames),
-    onOverload: () => { if (!session.over) update({ overloaded: true }); },
+  const addFrameStats = (entry: Entry, frame: ViewerFrame) => {
+    const stats = entry.stats;
+    stats.received += 1;
+    if (frame.captureUnixUs > 0) {
+      const delay = Date.now() * 1_000 - frame.captureUnixUs;
+      if (delay >= 0 && delay <= MAX_DELAY_US) {
+        stats.delayUs += delay;
+        stats.delays += 1;
+      }
+    }
+    const drawn = stats.lastDrawnAt;
+    if (drawn !== null) {
+      const now = dependencies.now();
+      if (stats.frozenStartedAt === null && now - drawn >= FROZEN_AFTER_MS) {
+        stats.frozenStartedAt = drawn + FROZEN_AFTER_MS;
+      }
+    }
+  };
+
+  const finishStats = (entry: Entry, path: ViewerStats["path"], rttMs: number | null) => {
+    const stats = entry.stats;
+    const now = dependencies.now();
+    const seconds = Math.max(0.001, (now - stats.startedAt) / 1_000);
+    if (stats.frozenStartedAt !== null) {
+      stats.frozenMs += Math.max(0, now - stats.frozenStartedAt);
+      stats.frozenCount += 1;
+      stats.frozenStartedAt = null;
+    }
+    const viewer: ViewerStats = {
+      receivedFps: stats.received / seconds,
+      decodedFps: stats.decoded / seconds,
+      delayMs: stats.delays === 0 ? null : Math.round(stats.delayUs / stats.delays / 1_000),
+      frozenMs: Math.round(stats.frozenMs),
+      frozenCount: stats.frozenCount,
+      path,
+      rttMs,
+    };
+    entry.stats = newStats(now);
+    return viewer;
+  };
+
+  const reportStats = async (entry: Entry, attempt: number) => {
+    const handle = entry.handle;
+    if (handle === null || entry.statsBusy) return;
+    entry.statsBusy = true;
+    let path: ViewerStats["path"] = null;
+    let rttMs: number | null = null;
+    try {
+      const status = await handle.status().catch(() => null);
+      if (status !== null) {
+        path = status.path;
+        rttMs = status.parentRttMs;
+      }
+    } finally {
+      entry.statsBusy = false;
+    }
+    if (attempt !== entry.attempt || entry.handle !== handle) return;
+    const viewer = finishStats(entry, path, rttMs);
+    update(entry, { stats: viewer });
+    const encoding = entry.ask?.encoding ?? null;
+    const stats: MediaStats = {
+      track: entry.state.track,
+      encoding,
+      captureFps: 0,
+      encodeFps: 0,
+      encodeMs: 0,
+      bitrateBps: 0,
+      keyframes: 0,
+      droppedFrames: 0,
+      deliveredWidth: entry.state.size?.width ?? null,
+      deliveredHeight: entry.state.size?.height ?? null,
+      askedWidth: entry.state.info?.encodings.find(each => each.id === encoding)?.width ?? 0,
+      askedHeight: entry.state.info?.encodings.find(each => each.id === encoding)?.height ?? 0,
+      droppedEncoderQueue: 0,
+      droppedPipeline: 0,
+      droppedHost: 0,
+      bitsPerPixel: 0,
+      receivedFps: Math.round(viewer.receivedFps * 10) / 10,
+      decodedFps: Math.round(viewer.decodedFps * 10) / 10,
+      delayMs: viewer.delayMs ?? 0,
+      frozenMs: viewer.frozenMs,
+      frozenCount: viewer.frozenCount,
+      path,
+    };
+    void reportMediaStats(stats).catch(() => undefined);
+  };
+
+  const startStats = (entry: Entry, attempt: number) => {
+    stopStats(entry);
+    entry.stats = newStats(dependencies.now());
+    entry.statsTimer = dependencies.setTimeout(function tick() {
+      entry.statsTimer = null;
+      if (attempt !== entry.attempt || entry.state.phase === "idle") return;
+      void reportStats(entry, attempt);
+      entry.statsTimer = dependencies.setTimeout(tick, STATS_INTERVAL_MS);
+    }, STATS_INTERVAL_MS);
+  };
+
+  const hooksOf = (entry: Entry, attempt: number): StreamDecoderHooks => ({
+    onKeyframeNeeded: () => {
+      if (attempt === entry.attempt) void entry.handle?.requestKeyframe().catch(() => undefined);
+    },
+    onQueue: (frames, drawn, lastDrawnAt) => {
+      if (attempt !== entry.attempt) return;
+      const delta = Math.max(0, drawn - entry.stats.lastDrawn);
+      entry.stats.lastDrawn = drawn;
+      entry.stats.decoded += delta;
+      if (delta > 0 || lastDrawnAt !== null) entry.stats.lastDrawnAt = dependencies.now();
+      void entry.handle?.reportDecoder(frames, drawn);
+    },
     onSize: (size) => {
-      if (session.over) return;
-      session.healthy = true;
-      // The picture is back: the notice of a watch made again on its own has nothing to say.
-      update({ playing: true, size, ...(session.auto ? { notice: null, catchingUp: false } : {}) });
+      if (attempt !== entry.attempt) return;
+      entry.healthy = true;
+      if (entry.fullDelay !== null) entry.fullDelay = null;
+      // A fallback canvas takes the old picture's place at its first drawn frame.
+      if (entry.pendingCanvas !== null) {
+        entry.canvas = entry.pendingCanvas;
+        entry.pendingCanvas = null;
+      }
+      update(entry, { playing: true, size, canvasVersion: entry.state.canvasVersion + 1,
+        ...(entry.auto ? { notice: null, catchingUp: false } : {}) });
     },
     onFailed: (failure: DecodeFailure) => {
-      if (session.over) return;
+      if (attempt !== entry.attempt) return;
       void reportMediaError({ source: "decoder", name: failure }).catch(() => undefined);
-      const handle = session.handle;
-      closeSession(session);
-      void handle?.stop().catch(() => undefined);
-      finish(session.sharer, failure === "unsupported" ? "unsupported_codec" : "decode_failed");
+      endEntry(entry, failure === "unsupported" ? "unsupported_codec" : "decode_failed");
+    },
+    onOverload: () => {
+      if (attempt === entry.attempt) update(entry, { overloaded: true });
+    },
+    onCanvasReplaced: (canvas) => {
+      if (attempt !== entry.attempt) return;
+      entry.canvas = canvas;
+      update(entry, { canvasVersion: entry.state.canvasVersion + 1 });
     },
   });
 
-  const handlersOf = (session: Session): WatchHandlers => ({
+  const decoderOptionsOf = (entry: Entry, encoding: number) => ({
+    encoding: encoding as 0 | 1,
+    software: entry.state.track === "camera" && encoding === 1,
+    freshCanvas: () => {
+      const fresh = dependencies.createCanvas();
+      entry.canvas = fresh;
+      return fresh;
+    },
+  });
+
+  /**
+   * Opens a decoder for `encoding`: every `low` camera picture shares one worker, a `main` camera
+   * and a screen each get their own.
+   */
+  const openDecoder = (entry: Entry, encoding: number, canvas: HTMLCanvasElement | OffscreenCanvas,
+    attempt: number) => {
+    const software = entry.state.track === "camera" && encoding === 1;
+    const host = software
+      ? (lowHost ??= dependencies.createDecoderHost("hub-screen-decode-low"))
+      : dependencies.createDecoderHost(`hub-screen-decode-${entry.state.track}`);
+    if (software) lowDecoders += 1;
+    const options = decoderOptionsOf(entry, encoding);
+    const decoder = host.create(hooksOf(entry, attempt), { ...options, canvas });
+    entry.host = host;
+    entry.decoder = decoder;
+    entry.decoderEncoding = encoding;
+    if (entry.state.info !== null) decoder.configure(entry.state.info);
+  };
+
+  /** Moves one picture to the encoding the publisher serves now, handing the canvas across. */
+  const switchDecoder = async (entry: Entry, encoding: number) => {
+    const attempt = entry.attempt;
+    const old = entry.decoder;
+    let offscreen: OffscreenCanvas | null = null;
+    if (old !== null) {
+      try { offscreen = await old.detach(); } catch { offscreen = null; }
+    }
+    if (attempt !== entry.attempt) return;
+    closeDecoder(entry);
+    // A platform that refuses the hand-back gets a fresh kept canvas, swapped in at its first
+    // drawn frame so the old picture stays until the new encoding has one.
+    if (offscreen === null) {
+      entry.pendingCanvas = dependencies.createCanvas();
+      openDecoder(entry, encoding, entry.pendingCanvas, attempt);
+      return;
+    }
+    openDecoder(entry, encoding, offscreen, attempt);
+  };
+
+  const handlersOf = (entry: Entry, attempt: number): WatchHandlers => ({
     onInfo: (info) => {
-      if (session.over) return;
-      if (dependencies.callKey() !== session.call) { void session.handle?.stop().catch(()=>undefined);closeSession(session);finish(session.sharer,"call_left");return; }
-      if (session.generation !== null && session.generation !== info.generation) return;
-      session.generation = info.generation;
-      session.decoder?.configure(info);
-      update({ phase: "watching", sharer: session.sharer, session: session.id, info, ended: null });
-    },
-    onFrame: (frame) => {
-      if (session.over) return;
-      if (session.generation !== null && frame.generation.toString() !== session.generation) return;
-      if (frameClearsNotice(frame)) update({ notice: null, catchingUp: false });
-      session.decoder?.decode(frame);
-    },
-    onNotice: (notice) => {
-      if (session.over) return;
-      noticeAt = dependencies.now();
-      update(notice === "catching_up" ? { catchingUp: true } : { notice });
-    },
-    onEnded: (reason) => {
-      if (session.over) return;
-      closeSession(session);
-      // A lost link may only be a passing one: made again once, unless the last try never drew.
-      const chased = !session.auto || session.healthy;
-      if (reason === "link_lost" && chased) {
-        void rewatch(session.sharer);
+      if (attempt !== entry.attempt) return;
+      entry.generation = info.generation;
+      clearRestart(entry);
+      try {
+        entry.decoder?.configure(info);
+      } catch (error) {
+        reportPageMediaError("decoder", error);
+        endEntry(entry, "decode_failed");
         return;
       }
-      finish(session.sharer, reason);
+      update(entry, { phase: "watching", info, ended: null });
+    },
+    onFrame: (frame) => {
+      if (attempt !== entry.attempt) return;
+      if (entry.generation !== null && frame.generation.toString() !== entry.generation) return;
+      if (frameClearsNotice(entry, frame)) update(entry, { notice: null, catchingUp: false });
+      addFrameStats(entry, frame);
+      entry.decoder?.decode(frame);
+    },
+    onNotice: (notice) => {
+      if (attempt !== entry.attempt) return;
+      entry.noticeAt = dependencies.now();
+      update(entry, notice === "catching_up" ? { catchingUp: true } : { notice });
+    },
+    onServing: (serving) => {
+      if (attempt !== entry.attempt) return;
+      update(entry, { serving: serving.encoding });
+      if (serving.encoding === null) {
+        update(entry, { video: false });
+        return;
+      }
+      if (entry.decoder !== null && serving.encoding !== entry.decoderEncoding) {
+        void switchDecoder(entry, serving.encoding);
+      }
+    },
+    onEnded: (reason) => {
+      if (attempt !== entry.attempt) return;
+      endEntry(entry, reason);
     },
   });
 
-  /** Asks the sharer to send once; a session comes of it or a refusal. */
-  const openOnce = async (sharer: StreamPeer, attempt: number, auto: boolean,
-    call: string | null): Promise<Opened> => {
+  function finish(entry: Entry, reason: MediaEndedReason) {
+    const peer = entry.state.peer;
+    if (peer === null) {
+      update(entry, idle(entry.state.key, null, entry.state.track));
+      return;
+    }
+    clearEnded(entry);
+    endedSeq += 1;
+    if (reason === "stream_ended" || reason === "not_live") {
+      const seq = endedSeq;
+      entry.stageTimer = dependencies.setTimeout(() => {
+        entry.stageTimer = null;
+        const ended = entry.state.ended;
+        if (entry.state.phase === "idle" && ended?.seq === seq) {
+          update(entry, { ended: { ...ended, showStage: false } });
+        }
+      }, ENDED_STAGE_LINGER_MS);
+    }
+    entry.endedTimer = dependencies.setTimeout(() => {
+      entry.endedTimer = null;
+      if (entry.state.ended?.seq === endedSeq) update(entry, { ended: null });
+    }, ENDED_LINGER_MS);
+    update(entry, {
+      ...idle(entry.state.key, peer, entry.state.track),
+      ended: {
+        peer,
+        track: entry.state.track,
+        reason,
+        seq: endedSeq,
+      },
+    });
+  }
+
+  function endEntry(entry: Entry, reason: WatchEndReason | "decode_failed") {
+    const wasAuto = entry.auto;
+    const healthy = entry.healthy;
+    closeSession(entry);
+    if (reason === "stopped" || reason === "call_left") {
+      update(entry, idle(entry.state.key, entry.state.peer, entry.state.track));
+      return;
+    }
+    if (reason === "link_lost" && (!wasAuto || healthy)) {
+      void rewatch(entry);
+      return;
+    }
+    if (reason === "full" && entry.wanted && entry.ask !== null) {
+      entry.fullDelay = fullRetryDelay(entry.fullDelay);
+      clearRetry(entry);
+      entry.retryTimer = dependencies.setTimeout(() => {
+        entry.retryTimer = null;
+        if (!entry.wanted || entry.ask === null) return;
+        update(entry, { ended: null });
+        void run(entry, false);
+      }, entry.fullDelay);
+    }
+    if (reason === "stream_ended" || reason === "not_live") {
+      entry.restart = {
+        until: Date.now() + RESTART_WAIT_MS,
+        at: null,
+        timer: null,
+      };
+    }
+    finish(entry, reason);
+  }
+
+  const wait = (entry: Entry, ms: number) => new Promise<void>((resolve) => {
+    clearRetry(entry);
+    entry.retryTimer = dependencies.setTimeout(() => {
+      entry.retryTimer = null;
+      resolve();
+    }, ms);
+  });
+
+  const openOnce = async (entry: Entry, attempt: number): Promise<Opened> => {
+    const peer = entry.state.peer!;
     let decoders: readonly ScreenShareCodec[];
+    let h264Level: number;
     try {
-      decoders = await dependencies.decoders();
+      [decoders, h264Level] = await Promise.all([
+        dependencies.decoders(),
+        dependencies.h264Level(),
+      ]);
     } catch (error) {
       return { ok: false, code: dependencies.errorCode(error) };
     }
-    if (attempt !== attempts) return "cancelled";
-    if (dependencies.callKey() !== call) {
-      clearEndedTimer();
-      update(IDLE);
-      return "cancelled";
-    }
-    sessions += 1;
-    const session: Session = {
-      id: sessions,
-      sharer,
-      auto,
-      healthy: false,
-      generation: null,
-      over: false,
-      decoder: null,
-      handle: null,
-      canvases: new Set(),
-      call,
-    };
-    current = session;
-    update({
+    if (attempt !== entry.attempt || entry.ask === null) return "cancelled";
+    const call = dependencies.callKey();
+    entry.call = call;
+    update(entry, {
       phase: "starting",
-      sharer,
-      session: session.id,
+      session: entry.state.session + 1,
       info: null,
       playing: false,
       size: null,
-      notice: auto ? "reconnecting" : null,
+      notice: entry.auto ? "reconnecting" : null,
       catchingUp: false,
       video: true,
+      serving: null,
       ended: null,
+      stats: null,
     });
-    noticeAt = dependencies.now();
+    entry.noticeAt = dependencies.now();
     let handle: WatchHandle;
     try {
-      handle = await dependencies.watch(sharer, decoders, handlersOf(session));
+      handle = await dependencies.subscribe(
+        peer,
+        entry.state.track,
+        entry.ask,
+        decoders,
+        h264Level,
+        handlersOf(entry, attempt),
+      );
     } catch (error) {
-      if (current === session) current = null;
-      session.over = true;
-      if (attempt !== attempts) return "cancelled";
+      if (attempt !== entry.attempt) return "cancelled";
       return { ok: false, code: dependencies.errorCode(error) };
     }
-    if (attempt !== attempts || session.over || dependencies.callKey() !== session.call) {
-      const callChanged=dependencies.callKey()!==session.call;
-      closeSession(session);
+    if (attempt !== entry.attempt || entry.ask === null ||
+      dependencies.callKey() !== entry.call) {
       await handle.stop().catch(() => undefined);
-      if(callChanged && attempt===attempts)finish(sharer,"call_left");
       return "cancelled";
     }
-    // Same turn as the promise: the bridge's first handler call comes after it.
-    session.handle = handle;
+    entry.handle = handle;
     try {
-      session.decoder = dependencies.createDecoder(hooksOf(session));
-      session.decoder.attachCanvas(dependencies.createCanvas());
+      openDecoder(entry, entry.ask.encoding, canvasFor(entry), attempt);
       watchWindow();
-      update({ phase: "watching" });
-      syncVideo();
+      update(entry, { phase: "watching" });
+      startStats(entry, attempt);
+      syncVideo(entry);
       return { ok: true };
     } catch (error) {
       reportPageMediaError("decoder", error);
-      closeSession(session);
-      await handle.stop().catch(() => undefined);
+      closeSession(entry);
       return { ok: false, code: "screen_share_decode_failed" };
     }
   };
 
-  const open = (...args: Parameters<typeof openOnce>): Promise<Opened> => {
-    const pending = openOnce(...args);
-    opens.add(pending);
-    void pending.finally(() => opens.delete(pending)).catch(() => undefined);
-    return pending;
-  };
-
-  /** `open`, asking again while the sharer has no link to this device yet. */
-  const run = async (sharer: StreamPeer, attempt: number, auto: boolean): Promise<WatchResult> => {
+  const run = async (entry: Entry, auto: boolean): Promise<MediaWantResult> => {
+    const attempt = entry.attempt;
     const startedAt = dependencies.now();
-    const call = dependencies.callKey();
+    entry.auto = auto;
     for (;;) {
-      if (attempt !== attempts) return CANCELLED;
-      if (dependencies.callKey() !== call) {
-        clearEndedTimer();
-        update(IDLE);
-        return CANCELLED;
-      }
-      const opened = await open(sharer, attempt, auto, call);
-      if (opened === "cancelled" || attempt !== attempts) return CANCELLED;
+      if (attempt !== entry.attempt || entry.ask === null) return { ok: false, reason: "cancelled" };
+      const opened = await openOnce(entry, attempt);
+      if (opened === "cancelled" || attempt !== entry.attempt) return { ok: false, reason: "cancelled" };
       if (opened.ok) return { ok: true };
       if (opened.code === UNREACHABLE && dependencies.now() - startedAt < UNREACHABLE_GIVE_UP_MS) {
-        await waitFor(UNREACHABLE_RETRY_MS);
-        if (attempt !== attempts) return CANCELLED;
+        await wait(entry, UNREACHABLE_RETRY_MS);
         continue;
       }
-      if (auto) finish(sharer, "link_lost");
-      else update(IDLE);
+      if (auto) finish(entry, "link_lost");
+      else update(entry, idle(entry.state.key, entry.state.peer, entry.state.track));
       return { ok: false, reason: "backend", code: opened.code };
     }
   };
 
   /** The link to the sharer was lost: watch again once, after a random moment, if still live. */
-  const rewatch = async (sharer: StreamPeer): Promise<void> => {
-    attempts += 1;
-    cancelWaits();
-    const attempt = attempts;
-    const call=dependencies.callKey();
-    update({ ...IDLE, phase: "starting", sharer, notice: "reconnecting" });
-    const wait = Math.floor(dependencies.random() * REWATCH_JITTER_MS);
-    if (wait > 0) {
-      await waitFor(wait);
-      if (attempt !== attempts) return;
-      if (dependencies.callKey()!==call){finish(sharer,"call_left");return;}
+  const rewatch = async (entry: Entry) => {
+    entry.attempt += 1;
+    const attempt = entry.attempt;
+    clearRetry(entry);
+    const call = dependencies.callKey();
+    update(entry, {
+      ...idle(entry.state.key, entry.state.peer, entry.state.track),
+      phase: "starting",
+      notice: "reconnecting",
+    });
+    const waitMs = Math.floor(dependencies.random() * REWATCH_JITTER_MS);
+    if (waitMs > 0) {
+      await wait(entry, waitMs);
+      if (attempt !== entry.attempt) return;
     }
-    const live = await dependencies.isSharerLive(sharer).catch(() => false);
-    if (attempt !== attempts) return;
-    if (dependencies.callKey()!==call){finish(sharer,"call_left");return;}
-    if (!live) {
-      finish(sharer, "link_lost");
-      return;
-    }
-    await run(sharer, attempt, true);
+    if (dependencies.callKey() !== call) { finish(entry, "link_lost"); return; }
+    const live = await dependencies.isSharerLive(entry.state.peer!).catch(() => false);
+    if (attempt !== entry.attempt) return;
+    if (dependencies.callKey() !== call) { finish(entry, "link_lost"); return; }
+    if (!live) { finish(entry, "link_lost"); return; }
+    entry.auto = true;
+    await run(entry, true);
+  };
+
+  const entryFor = (key: string): Entry => {
+    const existing = entries.get(key);
+    if (existing !== undefined) return existing;
+    const parts = key.split(":");
+    const track: MediaTrack = parts.pop() === "camera" ? "camera" : "screen";
+    const deviceId = parts.pop() ?? "";
+    const accountId = parts.join(":");
+    const peer = accountId === "" ? null : { accountId, deviceId };
+    const entry: Entry = {
+      state: idle(key, peer, track),
+      ask: null,
+      wanted: false,
+      handle: null,
+      decoder: null,
+      host: null,
+      decoderEncoding: 0,
+      canvas: null,
+      canvasSession: 0,
+      pendingCanvas: null,
+      holds: 0,
+      attempt: 0,
+      hiddenTimer: null,
+      endedTimer: null,
+      stageTimer: null,
+      retryTimer: null,
+      noticeAt: 0,
+      fullDelay: null,
+      auto: false,
+      healthy: false,
+      call: null,
+      generation: null,
+      restart: null,
+      stats: newStats(dependencies.now()),
+      statsTimer: null,
+      statsBusy: false,
+    };
+    entries.set(key, entry);
+    return entry;
+  };
+
+  const stopEntry = async (entry: Entry) => {
+    entry.attempt += 1;
+    entry.wanted = false;
+    entry.ask = null;
+    clearHidden(entry);
+    clearRetry(entry);
+    clearEnded(entry);
+    clearRestart(entry);
+    closeSession(entry);
+    releaseCanvas(entry);
+    update(entry, idle(entry.state.key, entry.state.peer, entry.state.track));
   };
 
   return {
-    getState: () => state,
+    getState(key) {
+      const entry = entries.get(key);
+      if (entry !== undefined) return entry.state;
+      let idle = idles.get(key);
+      if (idle === undefined) {
+        idle = { ...NO_STATE, key };
+        idles.set(key, idle);
+      }
+      return idle;
+    },
+    states() {
+      return [...entries.values()].map(entry => entry.state);
+    },
+    version: () => version,
     subscribe(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    async watch(sharer) {
-      if (state.sharer !== null && samePeer(state.sharer, sharer) && state.phase !== "idle") {
+    async want(key, ask, options) {
+      void options;
+      const entry = entryFor(key);
+      if (ask === null) {
+        await stopEntry(entry);
         return { ok: true };
       }
-      attempts += 1;
-      cancelWaits();
-      const attempt = attempts;
-      const call = dependencies.callKey();
-      clearEndedTimer();
-      update({ ...IDLE, phase: "starting", sharer });
-      await endCurrent();
-      if (attempt !== attempts) return CANCELLED;
-      if (dependencies.callKey() !== call) {
-        update(IDLE);
-        return CANCELLED;
+      const same = entry.wanted && entry.ask !== null &&
+        entry.ask.encoding === ask.encoding &&
+        entry.ask.maxTemporal === ask.maxTemporal &&
+        entry.ask.maxHeight === ask.maxHeight;
+      const encodingChanged = entry.ask !== null && entry.ask.encoding !== ask.encoding;
+      if (!same) entry.ask = { ...ask };
+      entry.wanted = true;
+      if (entry.state.phase !== "idle") {
+        if (!same) {
+          entry.state = { ...entry.state, ended: null };
+          await entry.handle?.setWant(ask).catch(() => undefined);
+          // The viewer picked another encoding: move the picture to that decoder's class.
+          if (encodingChanged && entry.decoder !== null) await switchDecoder(entry, ask.encoding);
+          syncVideo(entry);
+        }
+        return { ok: true };
       }
-      return run(sharer, attempt, false);
+      clearEnded(entry);
+      // A screen that ended and comes back within the minute is watched again, spread out.
+      if (entry.restart !== null) {
+        if (Date.now() > entry.restart.until) {
+          clearRestart(entry);
+        } else {
+          const at = entry.restart.at ?? dependencies.now() +
+            Math.floor(dependencies.random() * REWATCH_JITTER_MS);
+          entry.restart.at = at;
+          const delay = Math.max(0, at - dependencies.now());
+          const attempt = ++entry.attempt;
+          entry.retryTimer = dependencies.setTimeout(() => {
+            entry.retryTimer = null;
+            if (attempt !== entry.attempt || !entry.wanted) return;
+            clearRestart(entry);
+            void run(entry, false);
+          }, delay);
+          return { ok: true };
+        }
+      }
+      clearRestart(entry);
+      return run(entry, false);
     },
-    async drained() { await Promise.all([...opens]); },
-    async stop() {
-      attempts += 1;
-      cancelWaits();
-      const attempt = attempts;
-      clearEndedTimer();
-      await endCurrent();
-      if (attempt === attempts) update(IDLE);
+    canvasOf(key) {
+      return entries.get(key)?.canvas ?? null;
     },
-    holdStage() {
-      holds += 1;
-      syncVideo();
+    holdStage(key) {
+      const entry = entryFor(key);
+      entry.holds += 1;
+      syncVideo(entry);
       let released = false;
       return () => {
         if (released) return;
         released = true;
-        holds -= 1;
-        syncVideo();
+        entry.holds = Math.max(0, entry.holds - 1);
+        syncVideo(entry);
       };
     },
-    stageShown: () => holds > 0,
-    attachCanvas(canvas, session) {
-      const running = current;
-      if (running === null || running.over || running.id !== session) return;
-      for (const reference of running.canvases) if (!reference.deref()?.isConnected) running.canvases.delete(reference);
-      running.canvases.add(new WeakRef(canvas));
-      running.decoder?.attachCanvas(canvas);
+    stageShown(key) {
+      return (entries.get(key)?.holds ?? 0) > 0;
     },
-    dismissEnded() {
-      clearEndedTimer();
-      update({ ended: null });
+    async stopAll() {
+      await Promise.all([...entries.values()].map(stopEntry));
+      unwatchWindowNow();
+      notify();
     },
   };
 }
@@ -612,6 +1047,11 @@ export async function isPeerLive(sharer: StreamPeer): Promise<boolean> {
   return false;
 }
 
+/** Whether two peers are the same device. */
+export function samePeer(left: StreamPeer, right: StreamPeer): boolean {
+  return left.accountId === right.accountId && left.deviceId === right.deviceId;
+}
+
 /** The call this device is in: a Space's voice channel or a DM call, `null` in none. */
 function currentCallKey(): string | null {
   const owner = activeCallOwner(scopedVoiceStore.getState(), dmCallStore.getState());
@@ -619,19 +1059,38 @@ function currentCallKey(): string | null {
     : owner ? `dm:${owner.call.callId}` : null;
 }
 
-/** The controller's view of the real webview and bridge. */
-function browserDependencies(camera = false): WatchControllerDependencies {
+/** The registry's view of the real webview and bridge. */
+function browserDependencies(): MediaRegistryDependencies {
   return {
     decoders: async () => (await screenShareCapabilities.load()).decoders,
-    watch: (peer, decoders, handlers) => watchScreenShare(peer, decoders, handlers, camera),
-    createDecoder: (hooks) => createStreamDecoder(hooks),
-    createCanvas: () => document.createElement("canvas"),
+    h264Level: async () => (await screenShareCapabilities.load()).h264Level,
+    subscribe: (peer, track, ask, decoders, h264Level, handlers) =>
+      subscribeStream(peer, track, ask, decoders, h264Level, handlers),
+    createDecoderHost: (name) => createDecodeHost(
+      name === undefined ? undefined : () => {
+        const worker = new Worker(new URL("./decode.worker.ts", import.meta.url), {
+          type: "module",
+          name,
+        });
+        return worker;
+      },
+    ),
+    createCanvas: () => {
+      const canvas = document.createElement("canvas");
+      canvas.setAttribute("data-scope", "stream-stage");
+      canvas.setAttribute("data-part", "canvas");
+      return canvas;
+    },
     isSharerLive: isPeerLive,
     onCallChange(listener) {
-      let before=currentCallKey();
-      const changed=()=>{const next=currentCallKey();if(next!==before){before=next;listener();}};
-      const stopVoice=scopedVoiceStore.subscribe(changed),stopDm=dmCallStore.subscribe(changed);
-      return ()=>{stopVoice();stopDm();};
+      let before = currentCallKey();
+      const changed = () => {
+        const next = currentCallKey();
+        if (next !== before) { before = next; listener(); }
+      };
+      const stopVoice = scopedVoiceStore.subscribe(changed);
+      const stopDm = dmCallStore.subscribe(changed);
+      return () => { stopVoice(); stopDm(); };
     },
     callKey: currentCallKey,
     windowVisible: () => document.visibilityState !== "hidden",
@@ -647,10 +1106,5 @@ function browserDependencies(camera = false): WatchControllerDependencies {
   };
 }
 
-/** The app's one watch controller. */
-export const watchController: WatchController = createWatchController(browserDependencies());
-
-/** Uses the same decoder/retry lifecycle with an independent camera handle. */
-export function createCameraWatchController(): WatchController {
-  return createWatchController(browserDependencies(true));
-}
+/** The app's one subscription registry. */
+export const mediaRegistry: MediaRegistry = createMediaRegistry(browserDependencies());

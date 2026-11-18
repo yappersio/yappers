@@ -64,7 +64,7 @@ async fn joiner_pairing_refresh_after_failed_approval_gets_a_new_code_and_pairs(
         register_started(&fixture.state, old);
         owner.shutting_down.store(true, Ordering::Release);
         assert!(matches!(
-            owner.approve_pairing(old_code.clone()).await,
+            owner.approve_pairing(old_code.clone(), None).await,
             Err(DesktopStateError::PairingUnavailable)
         ));
         owner.shutting_down.store(false, Ordering::Release);
@@ -128,7 +128,7 @@ async fn joiner_pairing_refresh_after_failed_approval_gets_a_new_code_and_pairs(
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         });
-        owner.approve_pairing(code).await.unwrap();
+        owner.approve_pairing(code, None).await.unwrap();
         watcher.abort();
         assert!(completed.await.unwrap());
         assert!(matches!(

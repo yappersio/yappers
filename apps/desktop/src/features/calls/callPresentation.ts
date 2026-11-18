@@ -1,6 +1,20 @@
 import { useSyncExternalStore } from "react";
 
-let state = { key: "", expanded: true, chatKey: "", chatOpen: true };
+import { accountStorage } from "../../shared/storage/scopedStorage";
+
+/** The account's call-chat choice: one value for every call, absent or invalid means open. */
+export const CALL_CHAT_OPEN_KEY = "hub.calls.chatOpen.v1";
+
+/** The stored choice; storage that cannot be read answers the default, open. */
+export function readCallChatOpen(): boolean {
+  try {
+    return accountStorage.getItem(CALL_CHAT_OPEN_KEY) !== "closed";
+  } catch {
+    return true;
+  }
+}
+
+let state = { key: "", expanded: true, chatOpen: readCallChatOpen() };
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
   listeners.add(listener); return () => { listeners.delete(listener); };
@@ -15,13 +29,22 @@ export function useCallExpanded(key: string): boolean {
   return value.key !== key || value.expanded;
 }
 
-/** The call's chat beside the stage; a call the reader has not folded keeps it open. */
-export function setCallChatOpen(key: string, open: boolean) {
-  publish({ chatKey: key, chatOpen: open });
+/**
+ * The call's chat beside the stage. The reader's choice is one value for every call, kept under
+ * the account's storage: a call they never touched opens it, and a fold by the layout (see
+ * `callChatModel.ts`) does not write here.
+ */
+export function setCallChatOpen(open: boolean) {
+  publish({ chatOpen: open });
+  try {
+    accountStorage.setItem(CALL_CHAT_OPEN_KEY, open ? "open" : "closed");
+  } catch {
+    // The choice holds for this session; the next start reads the last stored value.
+  }
 }
-export function useCallChatOpen(key: string): boolean {
+export function useCallChatOpen(): boolean {
   const value = useSyncExternalStore(subscribe, snapshot, snapshot);
-  return value.chatKey !== key || value.chatOpen;
+  return value.chatOpen;
 }
 
 // The open Canvas owns one floating call panel. The call strip and the nav footer's voice panel

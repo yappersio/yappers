@@ -1,11 +1,35 @@
 use hub_core::ids::{AccountId, DeviceId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+#[cfg(feature = "internal-test-hooks")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+#[cfg(feature = "internal-test-hooks")]
+static ROOT_OPENS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "internal-test-hooks")]
+static DEVICE_OPENS: AtomicUsize = AtomicUsize::new(0);
+
+/// Test hook: how many root and device payloads decoded since the last reset.
+#[cfg(feature = "internal-test-hooks")]
+#[must_use]
+pub fn vault_open_counts_for_test() -> (usize, usize) {
+    (
+        ROOT_OPENS.load(Ordering::Acquire),
+        DEVICE_OPENS.load(Ordering::Acquire),
+    )
+}
+
+#[cfg(feature = "internal-test-hooks")]
+pub fn reset_vault_open_counts_for_test() {
+    ROOT_OPENS.store(0, Ordering::Release);
+    DEVICE_OPENS.store(0, Ordering::Release);
+}
 
 use crate::{AccountMnemonic, DeviceKeyBundle, IrohEndpointSecret};
 
 use super::{
     record::{VaultProtectorKind, VaultRecord, VaultRecordKind},
+    recovery::DeviceRecoveryMaterial,
     types::{DeviceVaultSession, PasswordKdfParams, RootVaultSession, VaultError},
 };
 
@@ -27,6 +51,9 @@ struct DevicePayload {
     signing_seed: [u8; 32],
     encryption_secret: [u8; 32],
     iroh_endpoint_secret: [u8; 32],
+    /// The root-derived material the device vault keeps (SEC-2). `None` on a
+    /// device that holds no account root.
+    recovery: Option<DeviceRecoveryMaterial>,
 }
 
 #[derive(Serialize)]
@@ -37,6 +64,7 @@ struct DevicePayloadRef<'a> {
     signing_seed: &'a [u8; 32],
     encryption_secret: &'a [u8; 32],
     iroh_endpoint_secret: &'a [u8; 32],
+    recovery: Option<&'a DeviceRecoveryMaterial>,
 }
 
 #[derive(Serialize)]
@@ -82,16 +110,20 @@ pub(super) fn encode_root_payload(
 pub(super) fn encode_device_payload(
     device: &DeviceKeyBundle,
     iroh_endpoint_secret: &IrohEndpointSecret,
+    recovery: Option<&DeviceRecoveryMaterial>,
 ) -> Result<EncodedVaultPayload, VaultError> {
     let (signing_seed, encryption_secret) = device.secret_parts();
     let endpoint_secret = iroh_endpoint_secret.to_bytes();
     encode_secret(&DevicePayloadRef {
+        // Version 2 adds the device-held recovery material. An older payload
+        // is invalid, as the local layout has no migration.
         version: 1,
         device_id: device.device_id().into_bytes(),
         device_generation: device.generation(),
         signing_seed: &signing_seed,
         encryption_secret: &encryption_secret,
         iroh_endpoint_secret: &endpoint_secret,
+        recovery,
     })
 }
 
@@ -106,7 +138,12 @@ pub(super) fn decode_root_session(
     account_id: AccountId,
     plaintext: &[u8],
 ) -> Result<RootVaultSession, VaultError> {
+    #[cfg(feature = "internal-test-hooks")]
+    ROOT_OPENS.fetch_add(1, Ordering::AcqRel);
     let payload = decode_secret::<RootPayload>(plaintext)?;
+    if payload.version > 1 {
+        return Err(VaultError::NeedsNewerApp("a root vault payload"));
+    }
     if payload.version != 1 {
         return Err(VaultError::InvalidPayload);
     }
@@ -125,9 +162,22 @@ pub(super) fn decode_root_session(
     })
 }
 
-pub(super) fn decode_device_session(plaintext: &[u8]) -> Result<DeviceVaultSession, VaultError> {
+pub(super) fn decode_device_session(
+    account_id: AccountId,
+    plaintext: &[u8],
+) -> Result<DeviceVaultSession, VaultError> {
+    #[cfg(feature = "internal-test-hooks")]
+    DEVICE_OPENS.fetch_add(1, Ordering::AcqRel);
     let mut payload = decode_secret::<DevicePayload>(plaintext)?;
-    if payload.version != 1 {
+    if payload.version > 1 {
+        return Err(VaultError::NeedsNewerApp("a device vault payload"));
+    }
+    if payload.version != 1
+        || payload
+            .recovery
+            .as_ref()
+            .is_some_and(|recovery| recovery.account_id() != account_id)
+    {
         return Err(VaultError::InvalidPayload);
     }
     let device = DeviceKeyBundle::from_secret_parts(
@@ -141,6 +191,7 @@ pub(super) fn decode_device_session(plaintext: &[u8]) -> Result<DeviceVaultSessi
         IrohEndpointSecret::from_bytes(std::mem::take(&mut payload.iroh_endpoint_secret));
     Ok(DeviceVaultSession {
         device,
+        recovery: payload.recovery.take(),
         opened_binding: None,
         iroh_endpoint_secret,
     })
@@ -153,7 +204,7 @@ pub(super) fn validate_plaintext(
 ) -> Result<(), VaultError> {
     match kind {
         VaultRecordKind::Root => decode_root_session(account_id, plaintext).map(|_| ()),
-        VaultRecordKind::Device => decode_device_session(plaintext).map(|_| ()),
+        VaultRecordKind::Device => decode_device_session(account_id, plaintext).map(|_| ()),
     }
 }
 

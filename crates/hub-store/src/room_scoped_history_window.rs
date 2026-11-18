@@ -10,7 +10,13 @@ pub enum RoomScopedHistoryChoice {
     Last30Days,
     /// #182: the newest 90 days, beside the join dialog's two shorter windows.
     Last90Days,
+    /// Everything, for a member who already holds it: ordinary sync serves
+    /// it and a pass only fills below a window's floors.
     All,
+    /// Everything, chosen at a join (S8): `since = 0` through the windowed
+    /// newest-first pass, so the first screen arrives as a window's does.
+    /// A local choice; nothing on the wire names it.
+    AllNewestFirst,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +41,7 @@ impl RoomScopedHistoryWindow {
             RoomScopedHistoryChoice::Last7Days => 7,
             RoomScopedHistoryChoice::Last30Days => 30,
             RoomScopedHistoryChoice::Last90Days => 90,
-            RoomScopedHistoryChoice::All => 0,
+            RoomScopedHistoryChoice::All | RoomScopedHistoryChoice::AllNewestFirst => 0,
         };
         let since_ms = if days == 0 {
             0
@@ -48,9 +54,10 @@ impl RoomScopedHistoryWindow {
             chosen_at_ms: now_ms,
         }
     }
-    /// Whether this device holds the Space's channels from a window rather
-    /// than from their start: every choice but `All`, which ordinary sync
-    /// serves.
+    /// Whether this device holds the Space's channels through the windowed
+    /// pass rather than ordinary sync: every choice but `All`. A join's
+    /// `AllNewestFirst` counts as windowed although it starts at the epoch,
+    /// which is what gives a joiner the newest-first first screen.
     #[must_use]
     pub fn windowed(self) -> bool {
         self.choice != RoomScopedHistoryChoice::All
@@ -63,6 +70,7 @@ impl RoomScopedHistoryWindow {
             RoomScopedHistoryChoice::Last30Days => 2,
             RoomScopedHistoryChoice::Last90Days => 4,
             RoomScopedHistoryChoice::All => 3,
+            RoomScopedHistoryChoice::AllNewestFirst => 5,
         };
         bytes[2..10].copy_from_slice(&self.since_ms.to_be_bytes());
         bytes[10..18].copy_from_slice(&self.chosen_at_ms.to_be_bytes());
@@ -77,6 +85,7 @@ impl RoomScopedHistoryWindow {
             2 => RoomScopedHistoryChoice::Last30Days,
             3 => RoomScopedHistoryChoice::All,
             4 => RoomScopedHistoryChoice::Last90Days,
+            5 => RoomScopedHistoryChoice::AllNewestFirst,
             _ => return None,
         };
         let since_ms = u64::from_be_bytes(bytes[2..10].try_into().ok()?);
@@ -90,9 +99,27 @@ impl RoomScopedHistoryWindow {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The phase of a channel's windowed pass (P-RANGED-HISTORY, 2026-11-16):
+/// `Walk` fetches every anchor's segment newest first (`order = 1`), then
+/// `Tails` fetches the one segment per chain that crosses the window's start
+/// (`order = 2`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RoomScopedBackfillPhase {
+    #[default]
+    Walk,
+    Tails,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RoomScopedBackfillCursor {
+    /// Under `Walk`, the anchor `(created_at_ms, operation)` the pass goes on
+    /// strictly below; under `Tails`, the chain position `(seq, operation)`
+    /// it goes on after.
     pub before: Option<(u64, RoomOperationId)>,
+    /// `Walk`: the chain position inside a segment a page stopped in, which
+    /// the next page goes on upward from.
+    pub within: Option<(u64, RoomOperationId)>,
+    pub phase: RoomScopedBackfillPhase,
     pub done: bool,
     /// Written by a mirror's pass to each chain's start, whatever the
     /// window, rather than by the window's own pass.
@@ -101,7 +128,15 @@ pub struct RoomScopedBackfillCursor {
 impl RoomScopedBackfillCursor {
     fn encode(self) -> Option<Vec<u8>> {
         let flags = u8::from(self.done) | (u8::from(self.full) << 1);
-        let mut bytes = vec![1, flags, u8::from(self.before.is_some())];
+        let mut bytes = vec![
+            2,
+            flags,
+            match self.phase {
+                RoomScopedBackfillPhase::Walk => 1,
+                RoomScopedBackfillPhase::Tails => 2,
+            },
+            u8::from(self.before.is_some()),
+        ];
         if let Some((time, id)) = self.before {
             if id.as_bytes() == &[0; 32] {
                 return None;
@@ -109,27 +144,67 @@ impl RoomScopedBackfillCursor {
             bytes.extend_from_slice(&time.to_be_bytes());
             bytes.extend_from_slice(id.as_bytes());
         }
+        bytes.push(u8::from(self.within.is_some()));
+        if let Some((seq, id)) = self.within {
+            if id.as_bytes() == &[0; 32] {
+                return None;
+            }
+            bytes.extend_from_slice(&seq.to_be_bytes());
+            bytes.extend_from_slice(id.as_bytes());
+        }
         Some(bytes)
     }
     fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.first() != Some(&1) || bytes.get(1).is_none_or(|flags| *flags > 3) {
+        if bytes.first() != Some(&2) || bytes.get(1).is_none_or(|flags| *flags > 3) {
             return None;
         }
         let done = bytes[1] & 1 == 1;
         let full = bytes[1] & 2 == 2;
-        let before = match (bytes.get(2), bytes.len()) {
-            (Some(0), 3) => None,
-            (Some(1), 43) => {
-                let time = u64::from_be_bytes(bytes[3..11].try_into().ok()?);
-                let id = RoomOperationId::from_bytes(bytes[11..43].try_into().ok()?);
+        let phase = match bytes.get(2)? {
+            1 => RoomScopedBackfillPhase::Walk,
+            2 => RoomScopedBackfillPhase::Tails,
+            _ => return None,
+        };
+        let mut at = 3;
+        let before = match bytes.get(at)? {
+            0 => {
+                at += 1;
+                None
+            }
+            1 => {
+                let time = u64::from_be_bytes(bytes.get(at + 1..at + 9)?.try_into().ok()?);
+                let id = RoomOperationId::from_bytes(bytes.get(at + 9..at + 41)?.try_into().ok()?);
                 if id.as_bytes() == &[0; 32] {
                     return None;
                 }
+                at += 41;
                 Some((time, id))
             }
             _ => return None,
         };
-        Some(Self { before, done, full })
+        let within = match bytes.get(at)? {
+            0 => {
+                at += 1;
+                None
+            }
+            1 => {
+                let seq = u64::from_be_bytes(bytes.get(at + 1..at + 9)?.try_into().ok()?);
+                let id = RoomOperationId::from_bytes(bytes.get(at + 9..at + 41)?.try_into().ok()?);
+                if id.as_bytes() == &[0; 32] {
+                    return None;
+                }
+                at += 41;
+                Some((seq, id))
+            }
+            _ => return None,
+        };
+        (bytes.len() == at).then_some(Self {
+            before,
+            within,
+            phase,
+            done,
+            full,
+        })
     }
 }
 
@@ -142,12 +217,21 @@ fn cursor_key(room: RoomId, channel: RoomChannelId) -> [u8; 64] {
 
 impl Store {
     pub fn room_scoped_history_window(&self, room: RoomId) -> StoreResult<RoomScopedHistoryWindow> {
+        Ok(self
+            .room_scoped_history_window_row(room)?
+            .unwrap_or_default())
+    }
+    /// The window row `room` holds, `None` when it never chose one: what a
+    /// join path asks before storing its default (G4).
+    pub fn room_scoped_history_window_row(
+        &self,
+        room: RoomId,
+    ) -> StoreResult<Option<RoomScopedHistoryWindow>> {
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::ROOM_SCOPED_HISTORY_WINDOW)?;
         Ok(table
             .get(room.as_bytes().as_slice())?
-            .and_then(|row| RoomScopedHistoryWindow::decode(row.value()))
-            .unwrap_or_default())
+            .and_then(|row| RoomScopedHistoryWindow::decode(row.value())))
     }
     /// Explicit local selection. Restart stale cursors in the same write
     /// ([`restarted`]), never dropping the mark that a channel was passed
@@ -280,6 +364,8 @@ fn restarted(
     if window.windowed() {
         return Some(RoomScopedBackfillCursor {
             before: None,
+            within: None,
+            phase: RoomScopedBackfillPhase::Walk,
             done: false,
             full: false,
         });
@@ -289,6 +375,8 @@ fn restarted(
         Some(cursor) if cursor.full => Some(cursor),
         _ => Some(RoomScopedBackfillCursor {
             before: None,
+            within: None,
+            phase: RoomScopedBackfillPhase::Walk,
             done: false,
             full: true,
         }),
@@ -348,6 +436,21 @@ mod tests {
         );
     }
 
+    /// S8: everything chosen at a join starts at the epoch and still counts
+    /// as windowed, so the newest-first pass serves it.
+    #[test]
+    fn an_all_join_window_starts_at_the_epoch_and_counts_as_windowed() {
+        let now = 100 * 86_400_000;
+        let window = RoomScopedHistoryWindow::at(RoomScopedHistoryChoice::AllNewestFirst, now);
+        assert_eq!(window.since_ms, 0);
+        assert!(window.windowed());
+        assert_eq!(
+            RoomScopedHistoryWindow::decode(&window.encode()),
+            Some(window)
+        );
+        assert!(!RoomScopedHistoryWindow::at(RoomScopedHistoryChoice::All, now).windowed());
+    }
+
     #[test]
     fn an_all_window_stored_before_the_ninety_day_choice_still_reads_as_all() {
         let chosen_at_ms = 100_u64 * 86_400_000;
@@ -379,6 +482,8 @@ mod tests {
                 before: Some((1, RoomOperationId::from_bytes([0; 32]))),
                 done: true,
                 full: false,
+                within: None,
+                phase: hub_store::RoomScopedBackfillPhase::Walk,
             }
             .encode()
             .is_none()
@@ -391,6 +496,8 @@ mod tests {
                 before: Some((7, RoomOperationId::from_bytes([0x44; 32]))),
                 done,
                 full,
+                within: None,
+                phase: hub_store::RoomScopedBackfillPhase::Walk,
             };
             assert_eq!(
                 RoomScopedBackfillCursor::decode(&cursor.encode().unwrap()),
@@ -415,6 +522,8 @@ mod tests {
             before: Some((3_999_999_000, RoomOperationId::from_bytes([0x43; 32]))),
             done: false,
             full: false,
+            within: None,
+            phase: hub_store::RoomScopedBackfillPhase::Walk,
         };
         assert!(
             store
@@ -425,6 +534,8 @@ mod tests {
             before: cursor.before,
             done: true,
             full: false,
+            within: None,
+            phase: hub_store::RoomScopedBackfillPhase::Walk,
         };
         assert!(
             !store
@@ -439,6 +550,8 @@ mod tests {
                 before: None,
                 done: false,
                 full: false,
+                within: None,
+                phase: hub_store::RoomScopedBackfillPhase::Walk,
             }),
             "the widened window's pass starts over, its channel still marked"
         );
@@ -475,11 +588,15 @@ mod tests {
             before: None,
             done: true,
             full: false,
+            within: None,
+            phase: hub_store::RoomScopedBackfillPhase::Walk,
         };
         let mirror = RoomScopedBackfillCursor {
             before: Some((9, RoomOperationId::from_bytes([0x63; 32]))),
             done: false,
             full: true,
+            within: None,
+            phase: hub_store::RoomScopedBackfillPhase::Walk,
         };
         let mut channels = Vec::new();
         for index in 1..=300u16 {
@@ -512,6 +629,8 @@ mod tests {
             before: None,
             done: false,
             full: true,
+            within: None,
+            phase: hub_store::RoomScopedBackfillPhase::Walk,
         };
         for (index, channel) in (1..).zip(&channels) {
             assert_eq!(
@@ -541,6 +660,8 @@ mod tests {
                             before: None,
                             done: true,
                             full: true,
+                            within: None,
+                            phase: hub_store::RoomScopedBackfillPhase::Walk,
                         },
                     )
                     .unwrap()
@@ -567,6 +688,8 @@ mod tests {
             before: Some((1, RoomOperationId::from_bytes([0x53; 32]))),
             done: false,
             full: false,
+            within: None,
+            phase: hub_store::RoomScopedBackfillPhase::Walk,
         };
         let mut channels = Vec::new();
         for index in 1..=300u16 {
@@ -604,6 +727,8 @@ mod tests {
                     before: None,
                     done: false,
                     full: false,
+                    within: None,
+                    phase: hub_store::RoomScopedBackfillPhase::Walk,
                 })
             );
         }

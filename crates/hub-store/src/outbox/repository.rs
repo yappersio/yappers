@@ -766,7 +766,7 @@ impl<'store> OutboxRepository<'store> {
         E: EntropySource,
         F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
-        self.refresh_revision_inner(delivery_id, None, entropy, |allocation, entropy| {
+        self.refresh_revision_inner(delivery_id, None, None, entropy, |allocation, entropy| {
             build(allocation, entropy)
                 .map(|envelope| (envelope, None))
                 .map_err(Into::into)
@@ -787,6 +787,7 @@ impl<'store> OutboxRepository<'store> {
         self.refresh_revision_inner(
             delivery_id,
             Some(expected_frontier),
+            None,
             entropy,
             |allocation, entropy| {
                 build(allocation, entropy)
@@ -810,9 +811,37 @@ impl<'store> OutboxRepository<'store> {
         self.refresh_revision_inner(
             delivery_id,
             Some(expected_frontier),
+            None,
             entropy,
             |allocation, entropy| {
                 build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
+            },
+        )
+    }
+
+    /// Authors a renewal after the previous mailbox copy deadline. The previous compact
+    /// intent retires as an elapsed copy, not as a still-uncertain live one.
+    pub fn renew_revision_at_governance_frontier<E, F>(
+        &self,
+        delivery_id: DeliveryId,
+        expected_frontier: &[GovernanceOpId],
+        now_ms: u64,
+        entropy: &mut E,
+        build: F,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
+    {
+        self.refresh_revision_inner(
+            delivery_id,
+            Some(expected_frontier),
+            Some(now_ms),
+            entropy,
+            |allocation, entropy| {
+                build(allocation, entropy)
+                    .map(|envelope| (envelope, None))
+                    .map_err(Into::into)
             },
         )
     }
@@ -821,6 +850,7 @@ impl<'store> OutboxRepository<'store> {
         &self,
         delivery_id: DeliveryId,
         expected_frontier: Option<&[GovernanceOpId]>,
+        cancel_at_ms: Option<u64>,
         entropy: &mut E,
         build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
@@ -1005,7 +1035,7 @@ impl<'store> OutboxRepository<'store> {
             replaced.from_account,
             delivery_id,
             replaced.delivery_revision,
-            delivery.envelope.created_at_ms,
+            cancel_at_ms.unwrap_or(delivery.envelope.created_at_ms),
         )?;
         crate::mailbox::send_intent::refresh_revision_in_write(
             &write,

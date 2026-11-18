@@ -25,9 +25,9 @@ import {
 } from "../../bridge/screenShareBridge";
 
 import { screenShareStore, type ScreenShareStore } from "./screenShareStore";
-import { shareController } from "./shareController";
+import { cameraPublisher, screenPublisher } from "./publishers";
 import { streamers } from "./streamersStore";
-import { watchController } from "./watchController";
+import { mediaRegistry } from "./watchController";
 
 export interface ScreenShareOwnerDependencies {
   store: ScreenShareStore;
@@ -103,8 +103,9 @@ const productionDependencies: ScreenShareOwnerDependencies = {
     orphansHandled = true;
   },
   endAll() {
-    void watchController.stop();
-    void shareController.stop();
+    void mediaRegistry.stopAll();
+    void screenPublisher.stop();
+    void cameraPublisher.stop();
     streamers.reset();
   },
 };

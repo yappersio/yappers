@@ -9,11 +9,13 @@ const AIKO = { accountId: "account-aiko", deviceId: "device-aiko" };
 
 function announced(...sharers: (typeof AIKO)[]): ScreenShareState {
   return {
-    live: null,
-    watching: null,
+    live: [],
+    watching: [],
     streams: sharers.map((sharer) => ({
-      sharer,
-      info: { generation: "9", codec: "vp8", width: 1_280, height: 720, fps: 30, audio: false, source: "screen" },
+      sharer, track: "screen",
+      info: { generation: "9", sound: false,
+        encodings: [{ id: 0, codec: "vp8", width: 1_280, height: 720, fps: 30,
+          bitrateKbps: 2500, temporalLayers: 0 }] },
     })),
   };
 }

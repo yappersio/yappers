@@ -30,7 +30,7 @@ use super::{
     hub::ShareHub,
     rate::{
         CAMERA_LOW_BITRATE_BPS, KeyframeLimiter, LinkReading, LinkSample, RateChange, RateControl,
-        camera_low_encoding,
+        ShareResolution, camera_low_encoding,
     },
     sender::{LaneKey, Pushed},
     tree::{Capacity, Placement, RelayTree},
@@ -48,13 +48,26 @@ const ADMISSION_WAIT: Duration = Duration::from_secs(10);
 /// The most temporal layers a viewer may ask for. The design's encoders make
 /// two; a later viewer naming more is held to the publisher's product limit.
 pub(super) const MAX_TEMPORAL: u8 = 2;
+/// A camera's main tile above this pixel height wants the large shape; at or
+/// below it, 640 x 360 (design 4.6).
+const CAMERA_TALL_TILE_HEIGHT: u16 = 400;
+/// The least time between two audience-driven camera main size changes.
+const CAMERA_MAIN_SIZE_INTERVAL: Duration = Duration::from_secs(10);
+
+/// What a viewer asks of an encoding beyond which one it gets: its decoders,
+/// temporal limit and tile height.
+#[derive(Clone, Copy)]
+struct WatchLimits {
+    decoders: VideoDecoders,
+    max_temporal: u8,
+    max_height: u16,
+}
 
 /// A viewer in the admission queue: no node had a place for it yet.
 struct Queued {
     viewer: StreamPeer,
-    decoders: VideoDecoders,
+    limits: WatchLimits,
     encoding: u8,
-    max_temporal: u8,
     paused: bool,
     since: Instant,
 }
@@ -82,8 +95,16 @@ pub(super) struct Sharer {
     decoders: BTreeMap<StreamPeer, VideoDecoders>,
     /// The encoding each viewer gets now.
     encoding: BTreeMap<StreamPeer, u8>,
+    /// The encoding each viewer asks for, kept apart from what it gets: a
+    /// lowered viewer that asks main again can be raised when a place frees.
+    wish: BTreeMap<StreamPeer, u8>,
     /// The most temporal layers each viewer decodes.
     max_temporal: BTreeMap<StreamPeer, u8>,
+    /// The pixel height each viewer's tile asks for, a hint for a camera's
+    /// main size.
+    max_height: BTreeMap<StreamPeer, u16>,
+    /// When the camera's main size last followed its audience.
+    last_main_size_change: Option<Instant>,
     /// The viewers whose stage is hidden.
     paused: BTreeSet<StreamPeer>,
     /// The publisher's children that reported skipped frames since the last
@@ -227,13 +248,42 @@ impl Sharer {
 
     /// How many viewers this publication serves its main encoding.
     fn main_viewers(&self) -> usize {
+        self.main_viewers_excluding(None)
+    }
+
+    /// How many viewers other than `except` this publication serves its main
+    /// encoding: the asking viewer does not compete with itself.
+    fn main_viewers_excluding(&self, except: Option<StreamPeer>) -> usize {
         if !self.is_camera() {
             return 0;
         }
         self.encoding
             .iter()
-            .filter(|(viewer, encoding)| **encoding == 0 && self.tree.contains(**viewer))
+            .filter(|(viewer, encoding)| {
+                **encoding == 0 && self.tree.contains(**viewer) && Some(**viewer) != except
+            })
             .count()
+    }
+
+    /// The camera main size its audience asks for: 720p when any main viewer
+    /// has a tile above [`CAMERA_TALL_TILE_HEIGHT`], else 640 x 360. With no
+    /// main viewer the current size stays.
+    fn audience_main_resolution(&self) -> ShareResolution {
+        let mut watching = false;
+        for (viewer, encoding) in &self.encoding {
+            if *encoding != 0 || !self.tree.contains(*viewer) {
+                continue;
+            }
+            watching = true;
+            if self.max_height.get(viewer).copied().unwrap_or(0) > CAMERA_TALL_TILE_HEIGHT {
+                return self.settings.quality.resolution;
+            }
+        }
+        if watching {
+            ShareResolution::P360
+        } else {
+            self.rate.resolution()
+        }
     }
 }
 
@@ -383,7 +433,10 @@ impl ShareHub {
             viewers_shown: Vec::new(),
             decoders: BTreeMap::new(),
             encoding: BTreeMap::new(),
+            wish: BTreeMap::new(),
             max_temporal: BTreeMap::new(),
+            max_height: BTreeMap::new(),
+            last_main_size_change: None,
             paused: BTreeSet::new(),
             lagging: BTreeSet::new(),
             links: BTreeMap::new(),
@@ -425,6 +478,16 @@ impl ShareHub {
             .is_none_or(|sharer| sharer.generation != generation)
         {
             return Err(ScreenShareError::NotLive);
+        }
+        // `low` is a property of the publication: a camera names it at the
+        // start, and withdrawing it within a generation would leave every
+        // low viewer and its lanes where they were.
+        if self
+            .published
+            .get(&track)
+            .is_some_and(|sharer| sharer.settings.stream.low != settings.stream.low)
+        {
+            return Err(ScreenShareError::InvalidSettings);
         }
         let Some((quality_changed, unsupported, info)) =
             self.with_publication(track, |_, sharer| {
@@ -670,7 +733,7 @@ impl ShareHub {
                 Duration::from_secs(2)
             });
             if limiter.request(now) {
-                sharer.emit(SharerEvent::KeyframeWanted);
+                sharer.emit(SharerEvent::KeyframeWanted { encoding });
             }
         });
     }
@@ -681,12 +744,14 @@ impl ShareHub {
         for track in tracks {
             let _ = self.with_publication(track, |_, sharer| {
                 let now = Instant::now();
-                let mut wanted = false;
-                for limiter in sharer.keyframes.values_mut() {
-                    wanted |= limiter.fire(now);
+                let mut wanted = Vec::new();
+                for (encoding, limiter) in &mut sharer.keyframes {
+                    if limiter.fire(now) {
+                        wanted.push(*encoding);
+                    }
                 }
-                if wanted {
-                    sharer.emit(SharerEvent::KeyframeWanted);
+                for encoding in wanted {
+                    sharer.emit(SharerEvent::KeyframeWanted { encoding });
                 }
             });
         }
@@ -710,6 +775,36 @@ impl ShareHub {
             sharer.tree.set_root(capacity);
             sharer.emit(SharerEvent::Targets(sharer.targets()));
         });
+    }
+
+    /// A camera's main size follows its audience (design 4.6): 720p for a tall
+    /// tile, 640 x 360 for small ones, at most one change every
+    /// [`CAMERA_MAIN_SIZE_INTERVAL`]. A screen's size comes from the modal.
+    fn reconcile_camera_main_size(&mut self, track: TrackKind) {
+        if !track.is_camera() {
+            return;
+        }
+        let now = Instant::now();
+        let changed = self
+            .with_publication(track, |_, sharer| {
+                let wanted = sharer.audience_main_resolution();
+                if sharer.rate.resolution() == wanted {
+                    return false;
+                }
+                if sharer
+                    .last_main_size_change
+                    .is_some_and(|last| now.duration_since(last) < CAMERA_MAIN_SIZE_INTERVAL)
+                {
+                    return false;
+                }
+                sharer.rate.set_resolution(wanted);
+                sharer.last_main_size_change = Some(now);
+                true
+            })
+            .unwrap_or(false);
+        if changed {
+            self.apply_bitrate(track);
+        }
     }
 
     /// How many `main` camera viewers the upload carries now.
@@ -764,14 +859,22 @@ impl ShareHub {
             );
             return;
         }
-        let requested = watch.encoding.unwrap_or(0);
+        // The wish outlives what the publisher serves: a paused or lowered
+        // viewer that asks again keeps the encoding it wants.
+        let requested = watch
+            .encoding
+            .or_else(|| sharer.wish.get(&from).copied())
+            .unwrap_or(0);
+        let switch = self.camera_main_capacity(track);
         let mut selected = requested;
         // MD-02: a camera lowers one viewer to `low` when the upload cannot
-        // carry another `main`; the screen lowers per encoding.
+        // carry another `main`; the screen lowers per encoding. The asking
+        // viewer is not counted among the main viewers it would compete
+        // with.
         if selected == 0
             && track.is_camera()
             && sharer.settings.stream.low
-            && sharer.main_viewers() >= self.camera_main_capacity(track)
+            && sharer.main_viewers_excluding(Some(from)) >= switch
         {
             selected = 1;
         }
@@ -801,13 +904,22 @@ impl ShareHub {
             return;
         }
         let paused = watch.encoding.is_none();
-        let max_temporal = watch.max_temporal.min(MAX_TEMPORAL);
+        let limits = WatchLimits {
+            decoders: watch.decoders,
+            max_temporal: watch.max_temporal.min(MAX_TEMPORAL),
+            max_height: watch.max_height,
+        };
+        let _ = self.with_publication(track, |_, sharer| {
+            sharer.wish.insert(from, requested);
+            sharer.max_height.insert(from, limits.max_height);
+        });
         let already = self
             .published
             .get(&track)
             .is_some_and(|sharer| sharer.tree.contains(from));
         if already {
-            self.update_subscription(track, from, selected, max_temporal, paused);
+            self.update_subscription(track, from, selected, limits.max_temporal, paused);
+            self.reconcile_camera_main_size(track);
             return;
         }
         let Some((is_camera, queue_len, queued)) = self.published.get(&track).map(|sharer| {
@@ -822,17 +934,17 @@ impl ShareHub {
         if queued {
             let _ = self.with_publication(track, |_, sharer| {
                 if let Some(queued) = sharer.queue.iter_mut().find(|queued| queued.viewer == from) {
-                    queued.decoders = watch.decoders;
+                    queued.limits = limits;
                     queued.encoding = selected;
-                    queued.max_temporal = max_temporal;
                     queued.paused = paused;
                 }
             });
             return;
         }
-        let admitted = self.admit(track, from, watch.decoders, selected, max_temporal, paused);
+        let admitted = self.admit(track, from, selected, limits, paused);
         if admitted {
             self.viewers_changed(track);
+            self.reconcile_camera_main_size(track);
         } else if queue_len >= ADMISSION_QUEUE {
             super::log::refused(label, &peer, "full");
             self.send_to(
@@ -847,9 +959,8 @@ impl ShareHub {
             let _ = self.with_publication(track, |_, sharer| {
                 sharer.queue.push_back(Queued {
                     viewer: from,
-                    decoders: watch.decoders,
+                    limits,
                     encoding: selected,
-                    max_temporal,
                     paused,
                     since: Instant::now(),
                 });
@@ -864,9 +975,8 @@ impl ShareHub {
         &mut self,
         track: TrackKind,
         viewer: StreamPeer,
-        decoders: VideoDecoders,
         encoding: u8,
-        max_temporal: u8,
+        limits: WatchLimits,
         paused: bool,
     ) -> bool {
         let (relayed, rtt) = self.path_of(viewer);
@@ -882,9 +992,10 @@ impl ShareHub {
             .map(|sharer| sharer.rate.bitrate_bps());
         let placed = self.with_publication(track, |_, sharer| {
             sharer.tree.add(viewer, relayed, rtt);
-            sharer.decoders.insert(viewer, decoders);
+            sharer.decoders.insert(viewer, limits.decoders);
             sharer.encoding.insert(viewer, encoding);
-            sharer.max_temporal.insert(viewer, max_temporal);
+            sharer.max_temporal.insert(viewer, limits.max_temporal);
+            sharer.max_height.insert(viewer, limits.max_height);
             if paused {
                 sharer.paused.insert(viewer);
                 sharer.tree.set_paused(viewer, true);
@@ -907,7 +1018,9 @@ impl ShareHub {
                 sharer.tree.orphan(viewer);
                 sharer.decoders.remove(&viewer);
                 sharer.encoding.remove(&viewer);
+                sharer.wish.remove(&viewer);
                 sharer.max_temporal.remove(&viewer);
+                sharer.max_height.remove(&viewer);
                 sharer.paused.remove(&viewer);
             });
             return false;
@@ -964,9 +1077,8 @@ impl ShareHub {
             } else if !self.admit(
                 track,
                 queued.viewer,
-                queued.decoders,
                 queued.encoding,
-                queued.max_temporal,
+                queued.limits,
                 queued.paused,
             ) {
                 let _ = self.with_publication(track, |_, sharer| {
@@ -975,6 +1087,7 @@ impl ShareHub {
             }
         }
         self.viewers_changed(track);
+        self.reconcile_camera_main_size(track);
     }
 
     /// Tells `viewer` and its new parent where it was placed, and asks for
@@ -1181,6 +1294,8 @@ impl ShareHub {
             .with_publication(track, |_, sharer| {
                 sharer.queue.retain(|queued| queued.viewer != viewer);
                 if !sharer.tree.contains(viewer) {
+                    sharer.wish.remove(&viewer);
+                    sharer.max_height.remove(&viewer);
                     return None;
                 }
                 let parent = sharer
@@ -1191,7 +1306,9 @@ impl ShareHub {
                 let orphans = sharer.tree.remove(viewer);
                 sharer.decoders.remove(&viewer);
                 sharer.encoding.remove(&viewer);
+                sharer.wish.remove(&viewer);
                 sharer.max_temporal.remove(&viewer);
+                sharer.max_height.remove(&viewer);
                 sharer.paused.remove(&viewer);
                 sharer.lagging.remove(&viewer);
                 Some((sharer.generation, parent, orphans, (encoding, parent)))
@@ -1217,6 +1334,7 @@ impl ShareHub {
         self.place_again(track, orphans);
         self.admit_queued(track);
         self.viewers_changed(track);
+        self.reconcile_camera_main_size(track);
     }
 
     /// Places each of `waiting` again, with its subtree; one no node has a
@@ -1245,27 +1363,32 @@ impl ShareHub {
                 self.assign(track, viewer, placement);
                 continue;
             }
-            let Some((orphans, decoders, encoding, max_temporal, paused)) =
+            let Some((orphans, limits, encoding, paused)) =
                 self.with_publication(track, |_, sharer| {
                     let orphans = sharer.tree.orphan(viewer);
                     let decoders = sharer.decoders.remove(&viewer);
                     let encoding = sharer.encoding.remove(&viewer);
                     let max_temporal = sharer.max_temporal.remove(&viewer);
+                    let max_height = sharer.max_height.remove(&viewer);
                     let paused = sharer.paused.remove(&viewer);
-                    (orphans, decoders, encoding, max_temporal, paused)
+                    let limits = decoders.map(|decoders| WatchLimits {
+                        decoders,
+                        max_temporal: max_temporal.unwrap_or(0),
+                        max_height: max_height.unwrap_or(0),
+                    });
+                    (orphans, limits, encoding, paused)
                 })
             else {
                 break;
             };
             waiting.extend(orphans);
-            match decoders {
-                Some(decoders) => {
+            match limits {
+                Some(limits) => {
                     let _ = self.with_publication(track, |_, sharer| {
                         sharer.queue.push_back(Queued {
                             viewer,
-                            decoders,
+                            limits,
                             encoding: encoding.unwrap_or(0),
-                            max_temporal: max_temporal.unwrap_or(0),
                             paused,
                             since: Instant::now(),
                         });
@@ -1629,6 +1752,7 @@ impl ShareHub {
             sharer.emit(SharerEvent::Notice(SharerNotice::RelayBudget));
         }
         self.admit_queued(track);
+        self.reconcile_camera_main_size(track);
 
         let Some(children) = self
             .published

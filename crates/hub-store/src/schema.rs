@@ -112,6 +112,10 @@ pub(crate) const ROOM_SCOPED_REFUSALS: TableDefinition<&[u8], &[u8]> =
 // P-SPACE-AUTHZ (schema 84): each writer lane chain's anchors.
 pub(crate) const ROOM_SCOPED_LANE_ANCHORS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::LANE_ANCHORS;
+// P-RANGED-HISTORY (2026-11-16): every recorded anchor by channel topic and
+// creation time, the newest-first history walk's derived index.
+pub(crate) const ROOM_SCOPED_ANCHOR_TIMES: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::ANCHOR_TIMES;
 // ADR 0055 plan slice S46e (schema 72, design section 3.7, M8): this device's
 // own late-unread record, by account, room and channel.
 pub(crate) const ROOM_SCOPED_LATE_UNREAD: TableDefinition<&[u8], &[u8]> =
@@ -582,6 +586,11 @@ pub(crate) const ROOM_SCOPED_PENDING_LEAVES: TableDefinition<&[u8], &[u8]> =
 // only those (`room_scoped_deletion_rooms`).
 pub(crate) const ROOM_SCOPED_DELETION_ROOMS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_deletion_rooms");
+
+/// Note 33 S2: one sealed storage row per mini app instance, account || instance -> version ||
+/// sealed bytes (`webxdc_storage`). Device-local and never synced.
+pub(crate) const WEBXDC_STORAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_storage");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.

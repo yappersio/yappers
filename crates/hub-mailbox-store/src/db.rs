@@ -1,7 +1,9 @@
-//! Current-format opening and serialized Immediate commit boundaries.
+//! Release-format opening and serialized Immediate commit boundaries.
 //!
-//! The separate admission ledger survives a missing message image. Neither
-//! corruption nor an unknown format causes files to be moved aside or erased.
+//! An older image is migrated in one Immediate transaction and stamped current.
+//! A newer image is refused before any write. The separate admission ledger
+//! survives a missing message image. Neither corruption nor an unknown format
+//! causes files to be moved aside or erased.
 
 mod operations;
 mod preflight;
@@ -23,12 +25,35 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-const FORMAT: u32 = 134;
+/// First release format. Pre-release development images are not part of the ladder.
+pub(crate) const CURRENT_FORMAT: u32 = 1;
 const MARKER: &[u8] = b"format";
 const STORE_ID: &[u8] = b"store_id";
 const SERVICE_KEY: &[u8] = b"service_key";
 const IMAGE: &[u8] = b"incarnation";
 const FLOOR: &[u8] = b"clock_floor";
+
+/// Which image a ladder step is running on.
+#[derive(Clone, Copy)]
+enum FormatImage {
+    Message,
+    Ledger,
+}
+
+/// One in-order format step. Table additions need no closure: every step starts
+/// by opening the current table set, which creates any missing table.
+struct FormatStep {
+    from: u32,
+    to: u32,
+    rows: Option<fn(&WriteTransaction, FormatImage) -> Result<()>>,
+}
+
+/// The ordered ladder from the pre-ladder baseline to [`CURRENT_FORMAT`].
+const FORMAT_STEPS: &[FormatStep] = &[FormatStep {
+    from: 0,
+    to: 1,
+    rows: None,
+}];
 
 /// Fully validated message changes, still invisible until the final Immediate commit.
 pub(crate) struct PreparedMessage<T> {
@@ -55,11 +80,13 @@ pub struct Store {
 }
 
 impl Store {
-    /// Opens only the current format, initializing genuinely empty files.
+    /// Opens the current format, upgrading a known older image and initializing
+    /// genuinely empty files.
     ///
     /// Supply a fresh random nonzero incarnation for a new/lost message image;
     /// it is ignored on an ordinary restart. A missing ledger beside populated
-    /// message data is refused. Budgeted cache is shared between both databases.
+    /// message data is refused. A newer format is refused without a write.
+    /// Budgeted cache is shared between both databases.
     pub fn open(
         message_path: impl AsRef<Path>,
         ledger_path: impl AsRef<Path>,
@@ -125,7 +152,7 @@ impl Store {
                 sample.wall_ms,
             )?;
         } else {
-            validate_image(&ledger, &config, schema::LEDGER_TABLES)?;
+            open_existing(&ledger, &config, schema::LEDGER_TABLES, FormatImage::Ledger)?;
         }
         if message_empty {
             initialize(
@@ -136,7 +163,7 @@ impl Store {
                 sample.wall_ms,
             )?;
         } else {
-            validate_image(&db, &config, schema::MESSAGE_TABLES)?;
+            open_existing(&db, &config, schema::MESSAGE_TABLES, FormatImage::Message)?;
         }
         let read = db.begin_read()?;
         let bytes = tables::raw_get(&read, schema::META, IMAGE)?.ok_or(StoreError::Integrity)?;
@@ -317,7 +344,7 @@ fn initialize(
         tx.open_table(*definition)?;
     }
     let tx = WriteTransaction::new(tx)?;
-    tables::raw_put(&tx, schema::META, MARKER, &FORMAT.to_be_bytes())?;
+    tables::raw_put(&tx, schema::META, MARKER, &CURRENT_FORMAT.to_be_bytes())?;
     tables::raw_put(&tx, schema::META, STORE_ID, config.store_id.as_bytes())?;
     tables::raw_put(
         &tx,
@@ -333,12 +360,121 @@ fn initialize(
     tx.commit()?;
     Ok(())
 }
+/// Refuses a newer image and accepts a known older one without requiring its
+/// not-yet-created tables. Used by the read-only startup preflight.
+fn validate_existing(
+    db: &impl ReadableDatabase,
+    config: &StoreConfig,
+    definitions: &[schema::BytesTable],
+) -> Result<()> {
+    let read = db.begin_read()?;
+    match marker(&read)? {
+        Some(found) if found == CURRENT_FORMAT => validate_current(&read, config, definitions),
+        Some(found) if found < CURRENT_FORMAT => {
+            check_ladder(found)?;
+            validate_identity(&read, config)
+        }
+        Some(found) => Err(StoreError::NewerFormat {
+            found,
+            current: CURRENT_FORMAT,
+        }),
+        None => Err(StoreError::Format),
+    }
+}
+
+/// Opens an existing image at the current format or migrates a known older one.
+fn open_existing(
+    db: &Database,
+    config: &StoreConfig,
+    definitions: &[schema::BytesTable],
+    image: FormatImage,
+) -> Result<()> {
+    let read = db.begin_read()?;
+    let found = marker(&read)?;
+    drop(read);
+    match found {
+        Some(found) if found == CURRENT_FORMAT => validate_image(db, config, definitions),
+        Some(found) if found < CURRENT_FORMAT => {
+            migrate_image(db, config, definitions, found, image)
+        }
+        Some(found) => Err(StoreError::NewerFormat {
+            found,
+            current: CURRENT_FORMAT,
+        }),
+        None => Err(StoreError::Format),
+    }
+}
+
+/// Creates every current table and runs the ladder from `from` to current in one
+/// Immediate transaction, then stamps the current marker.
+fn migrate_image(
+    db: &Database,
+    config: &StoreConfig,
+    definitions: &[schema::BytesTable],
+    from: u32,
+    image: FormatImage,
+) -> Result<()> {
+    validate_identity_on_open(db, config)?;
+    check_ladder(from)?;
+    let mut tx = db.begin_write()?;
+    tx.set_durability(Durability::Immediate)?;
+    for definition in definitions {
+        tx.open_table(*definition)?;
+    }
+    let tx = WriteTransaction::new(tx)?;
+    let mut format = from;
+    while format != CURRENT_FORMAT {
+        let step = FORMAT_STEPS.iter().find(|step| step.from == format).ok_or(
+            StoreError::UnsupportedFormat {
+                found: from,
+                current: CURRENT_FORMAT,
+            },
+        )?;
+        if let Some(rows) = step.rows {
+            rows(&tx, image)?;
+        }
+        format = step.to;
+    }
+    tables::raw_put(&tx, schema::META, MARKER, &CURRENT_FORMAT.to_be_bytes())?;
+    tx.commit()?;
+    validate_image(db, config, definitions)
+}
+
+/// Rejects a ladder with a missing or non-progressing step before any write.
+fn check_ladder(from: u32) -> Result<()> {
+    let mut format = from;
+    while format != CURRENT_FORMAT {
+        let step = FORMAT_STEPS.iter().find(|step| step.from == format).ok_or(
+            StoreError::UnsupportedFormat {
+                found: from,
+                current: CURRENT_FORMAT,
+            },
+        )?;
+        if step.to <= format || step.to > CURRENT_FORMAT {
+            return Err(StoreError::UnsupportedFormat {
+                found: from,
+                current: CURRENT_FORMAT,
+            });
+        }
+        format = step.to;
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_image(
     db: &impl ReadableDatabase,
     config: &StoreConfig,
     definitions: &[schema::BytesTable],
 ) -> Result<()> {
     let read = db.begin_read()?;
+    validate_current(&read, config, definitions)
+}
+
+fn validate_current(
+    read: &redb::ReadTransaction,
+    config: &StoreConfig,
+    definitions: &[schema::BytesTable],
+) -> Result<()> {
     let found = read
         .list_tables()?
         .map(|table| table.name().to_owned())
@@ -346,19 +482,43 @@ pub(crate) fn validate_image(
     if !definitions.iter().all(|table| found.contains(table.name())) {
         return Err(StoreError::Format);
     }
-    if tables::raw_get(&read, schema::META, MARKER)?.as_deref()
-        != Some(FORMAT.to_be_bytes().as_slice())
-    {
+    if marker(read)? != Some(CURRENT_FORMAT) {
         return Err(StoreError::Format);
     }
-    if tables::raw_get(&read, schema::META, STORE_ID)?.as_deref()
+    validate_identity(read, config)
+}
+
+fn validate_identity_on_open(db: &impl ReadableDatabase, config: &StoreConfig) -> Result<()> {
+    let read = db.begin_read()?;
+    validate_identity(&read, config)
+}
+
+fn validate_identity(read: &redb::ReadTransaction, config: &StoreConfig) -> Result<()> {
+    if tables::raw_get(read, schema::META, STORE_ID)?.as_deref()
         != Some(config.store_id.as_bytes().as_slice())
-        || tables::raw_get(&read, schema::META, SERVICE_KEY)?.as_deref()
+        || tables::raw_get(read, schema::META, SERVICE_KEY)?.as_deref()
             != Some(config.service_key.as_bytes().as_slice())
     {
         return Err(StoreError::Identity);
     }
     Ok(())
+}
+
+fn marker(read: &redb::ReadTransaction) -> Result<Option<u32>> {
+    let bytes = match tables::raw_get(read, schema::META, MARKER) {
+        Ok(bytes) => bytes,
+        Err(StoreError::Table(redb::TableError::TableDoesNotExist(_))) => {
+            return Err(StoreError::Format);
+        }
+        Err(error) => return Err(error),
+    };
+    bytes
+        .map(|bytes| {
+            <[u8; 4]>::try_from(bytes.as_slice())
+                .map(u32::from_be_bytes)
+                .map_err(|_| StoreError::Format)
+        })
+        .transpose()
 }
 
 #[cfg(test)]

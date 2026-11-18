@@ -1,27 +1,23 @@
 import { useEffect } from "react";
-import { scopedVoiceSetVideo } from "../../bridge/scopedVoiceBridge";
 import { callMediaRuntime, type CallMediaRuntime } from "../calls/callMediaRuntime";
 import { bindCallMedia, callMediaVisible, useCallMediaBinding } from "../calls/useCallMedia";
 import { streamers } from "../screenShare/streamersStore";
 import { screenShareStore } from "../screenShare/screenShareStore";
 import { activeCallOwner, callRequestKey } from "../calls/activeCallOwner";
 import { dmCallStore } from "../messages/calls/dmCallStore";
-import { scopedVoiceStore, useScopedVoiceStore, nextScopedVoiceGeneration,
-  type ScopedVoiceStore } from "./scopedVoiceStore";
+import { scopedVoiceStore, useScopedVoiceStore, type ScopedVoiceStore } from "./scopedVoiceStore";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { scopedChannelPermissionsKey, scopedVoiceParticipantsKey } from "./scopedSpaceQueryRuntime";
 import { refreshScopedVoiceState } from "./scopedVoiceActions";
 import { fetchScopedChannelPermissions } from "./scopedChannelPermissionsQuery";
 import { fetchScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { groupDataSnapshot } from "../groups/groupData";
 import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge";
+import type { CallKind } from "../calls/callMediaModel";
 
 export function bindScopedCallMedia(store: ScopedVoiceStore, runtime: CallMediaRuntime,
   facts: () => { available: boolean | null; visible: boolean; participants: readonly StreamPeer[];
-    streams: readonly AnnouncedStream[]; cameraHints?: readonly StreamPeer[]; self?: StreamPeer;
-    cap: 2 | 4 },
-  publish: typeof scopedVoiceSetVideo = scopedVoiceSetVideo) {
-  let queued = Promise.resolve(), observedJoin: string | null = null;
+    streams: readonly AnnouncedStream[]; kind: CallKind; self?: StreamPeer }) {
   return bindCallMedia(runtime, () => {
     const state = store.getState(), channel = state.voice?.channel, now = facts();
     if (!channel || activeCallOwner(state, dmCallStore.getState())?.kind !== "scoped") {
@@ -30,33 +26,13 @@ export function bindScopedCallMedia(store: ScopedVoiceStore, runtime: CallMediaR
     const current = () => store.getState().activation === state.activation &&
       store.getState().voice?.channel?.joinId === channel.joinId &&
         store.getState().pending !== "leave";
-    const synchronizeCamera = (on: boolean) => {
-      const sent = queued.then(async () => {
-        if (on && !current()) return;
-        const generation = nextScopedVoiceGeneration();
-        const response = await publish(channel.joinId, on);
-        if (store.getState().activation === state.activation &&
-          store.getState().voice?.channel?.joinId === channel.joinId) {
-          store.getState().applyVoice(generation, response);
-        }
-      });
-      queued = sent.catch(() => undefined);
-      return sent;
-    };
-    if (observedJoin !== channel.joinId) {
-      observedJoin = channel.joinId;
-      // A restored native hint is not a new local camera grant.
-      if (channel.video && state.cameraJoinId !== channel.joinId && state.pending !== "join") {
-        void synchronizeCamera(false).catch(() => undefined);
-      }
-    }
     return { visible: now.visible, session: {
       key: `${state.accountId}:${state.activation}:${channel.joinId}`,
       requestKey: callRequestKey(state.accountId, channel),
       ready: state.voice?.mediaActive === true, cancelled: state.pending === "leave",
       requested: channel.video, granted: channel.video && state.cameraJoinId === channel.joinId,
-      mayShare: channel.canShare, ...now, current,
-      synchronizeCamera,
+      mayShare: channel.canShare, available: now.available, streams: now.streams,
+      kind: now.kind, participants: now.participants, self: now.self, current,
     } };
   }, [update => store.subscribe((next, before) => {
     if (next.voice !== before.voice || next.activation !== before.activation ||
@@ -83,16 +59,19 @@ function bindScopedMedia(available: () => boolean | null) {
     const channel = scopedVoiceStore.getState().voice?.channel;
     const entry = channel ? scopedSpaceQueryStore.getState().entries[
       scopedVoiceParticipantsKey(channel.spaceId, channel.channelId)] : null;
+    const people = entry?.kind === "voiceParticipants"
+      ? entry.participants.filter(person => !person.blocked) : [];
+    const self = people.find(person => person.isLocal);
+    const group = channel != null && groupDataSnapshot().groups.some(
+      candidate => candidate.groupId === channel.spaceId);
     return { available: available(),
       visible: callMediaVisible(scopedVoiceStore.getState().accountId),
-      participants: entry?.kind === "voiceParticipants" ? entry.participants
-        .filter(person => !person.isLocal && !person.blocked) : [],
+      participants: people.map(person => ({ accountId: person.accountId,
+        deviceId: person.deviceId })),
       streams: screenShareStore.getState().state.streams,
-      cameraHints: entry?.kind === "voiceParticipants" ? entry.participants
-        .filter(person => person.video && !person.isLocal && !person.blocked) : [],
-      self: entry?.kind === "voiceParticipants"
-        ? entry.participants.find(person => person.isLocal) : undefined,
-      cap: isMobileRuntime() ? 2 : 4 };
+      kind: group ? "group" : "space",
+      self: self === undefined ? undefined
+        : { accountId: self.accountId, deviceId: self.deviceId } };
   });
   const stopQueries = scopedSpaceQueryStore.subscribe((next, previous) => {
     const channel = scopedVoiceStore.getState().voice?.channel;

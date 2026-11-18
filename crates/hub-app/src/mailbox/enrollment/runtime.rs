@@ -75,15 +75,21 @@ pub(crate) async fn resume_foreground(
     }
     let root = match app.app_password_open_root(account) {
         Ok(Some(root)) => root,
-        Ok(None) => match app
-            .store()
-            .vault()
-            .unlock_root_platform_user(VaultKey::new(account, VaultRecordKind::Root))
-            .await
-        {
-            Ok(root) => root,
-            Err(_) => return Ok(()),
-        },
+        Ok(None) => {
+            // A password-sealed root that nobody opened waits for a root
+            // operation; this foreground mailbox pass never prompts.
+            let key = VaultKey::new(account, VaultRecordKind::Root);
+            let password_sealed = app.store().vault().load(key).is_ok_and(|sealed| {
+                sealed.protector_kind() == hub_crypto::VaultProtectorKind::PasswordArgon2id
+            });
+            if password_sealed {
+                return Ok(());
+            }
+            match app.store().vault().unlock_root_platform_user(key).await {
+                Ok(root) => root,
+                Err(_) => return Ok(()),
+            }
+        }
         Err(_) => return Ok(()),
     };
     if initial {

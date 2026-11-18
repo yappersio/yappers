@@ -24,6 +24,7 @@
 
 import { userTextLocale } from "../../theme/userTextLang";
 import { fnv1a32, mulberry32 } from "./seed";
+import { accountStorage } from "../../storage/scopedStorage";
 
 export const SPACE_CODE_LENGTH = 3;
 
@@ -202,7 +203,7 @@ function parseMemory(serialized: string | null): StoredCodes {
   return out;
 }
 
-/** A memory over a `Storage` (the device's `localStorage`), read once and cached. */
+/** A memory over a `Storage` (the open account's storage), read once and cached. */
 export function createSpaceCodeMemory(getStorage: () => Storage | null): SpaceCodeMemory {
   let cache: StoredCodes | null = null;
   const load = (): StoredCodes => {
@@ -232,9 +233,7 @@ export function createSpaceCodeMemory(getStorage: () => Storage | null): SpaceCo
   };
 }
 
-export const deviceSpaceCodeMemory: SpaceCodeMemory = createSpaceCodeMemory(() =>
-  typeof window === "undefined" ? null : window.localStorage,
-);
+export const accountSpaceCodeMemory: SpaceCodeMemory = createSpaceCodeMemory(() => accountStorage);
 
 export interface SpaceCodesOptions {
   length?: SpaceCodeLength;
@@ -252,7 +251,7 @@ export function spaceCodes(
   options: SpaceCodesOptions = {},
 ): Map<string, string> {
   const length = options.length ?? SPACE_CODE_LENGTH;
-  const memory = options.memory === undefined ? deviceSpaceCodeMemory : options.memory;
+  const memory = options.memory === undefined ? accountSpaceCodeMemory : options.memory;
   const remembered = memory?.read(length) ?? new Map<string, RememberedCode>();
   const codes = new Map<string, string>();
   const taken = new Set<string>();

@@ -395,6 +395,17 @@ pub struct GovernanceState {
     /// Each account to the effective invites to it, neither accepted nor
     /// cancelled, a join through which stands against its denials.
     open_invites: Sharded<AccountId, BTreeSet<RoomOperationId>>,
+    /// Each effective channel access revocation, to the channel and grantee
+    /// of the grant it revoked: one descriptor per revocation, never one
+    /// take per member it reaches (rules lane R2, D1).
+    access_revocations: Sharded<RoomOperationId, (RoomChannelId, RoomChannelAccessGrantee)>,
+    /// Each effective role reduction or deletion that reaches a channel, to
+    /// its role: one descriptor per loss, never one take per holder (rules
+    /// lane R2, D2).
+    role_losses: Sharded<RoomOperationId, RoomOperationId>,
+    /// Each role one of whose losses reaches a channel: what a role removal
+    /// takes from every holder there.
+    role_channels: Sharded<RoomOperationId, ()>,
     /// What every effective loss takes, from the accounts' parts and the
     /// chain of ownership.
     takes: Sharded<RoomOperationId, Takes>,
@@ -463,9 +474,30 @@ impl GovernanceState {
             report_moderators: 0,
             bans: Sharded::default(),
             open_invites: Sharded::default(),
+            access_revocations: Sharded::default(),
+            role_losses: Sharded::default(),
+            role_channels: Sharded::default(),
             takes: Sharded::default(),
             permission_losses: Sharded::default(),
         }
+    }
+
+    /// Test-only: turns the rules memo cross-check off while the returned
+    /// guard lives, for the growth measurements.
+    #[cfg(test)]
+    pub fn without_rule_memo_cross_check_for_test() -> impl Drop {
+        super::rules::without_rule_memo_cross_check()
+    }
+
+    /// Test-only: the shared access-revocation and role-loss descriptors, and
+    /// the per-member takes they replaced.
+    #[cfg(test)]
+    pub fn shared_loss_counts(&self) -> (usize, usize, usize) {
+        (
+            self.access_revocations.iter().count(),
+            self.role_losses.iter().count(),
+            self.takes.iter().count(),
+        )
     }
 
     #[cfg(test)]
@@ -549,6 +581,9 @@ impl GovernanceState {
             report_moderators,
             bans,
             open_invites,
+            access_revocations,
+            role_losses,
+            role_channels,
             takes,
             permission_losses,
         );
@@ -1355,18 +1390,38 @@ impl GovernanceState {
         accounts: impl IntoIterator<Item = AccountId>,
     ) -> Self {
         let mut state = self.clone();
-        let mut takes = state.takes.get(&loss).expect("effective loss").clone();
         let member = state.members.get(&template).expect("role holder").clone();
-        let taken = takes
-            .accounts
+        let grants = state
+            .view
+            .grants
             .get(&template)
-            .expect("loss takes the holder")
-            .clone();
+            .cloned()
+            .unwrap_or_default();
+        if let Some(mut takes) = state.takes.get(&loss).cloned() {
+            let taken = takes
+                .accounts
+                .get(&template)
+                .expect("loss takes the holder")
+                .clone();
+            for account in accounts {
+                state.replace_member(account, Some(member.clone()));
+                takes.accounts.insert(account, taken.clone());
+            }
+            state.takes.insert(loss, takes);
+            return state;
+        }
+        // A shared role loss keeps no take per holder: shape its descriptors
+        // instead, so the index price test still sees every holder.
+        assert!(
+            self.role_losses.contains_key(&loss),
+            "an effective loss the state expands"
+        );
         for account in accounts {
             state.replace_member(account, Some(member.clone()));
-            takes.accounts.insert(account, taken.clone());
+            Arc::make_mut(&mut state.view)
+                .grants
+                .set(account, Some(grants.clone()));
         }
-        state.takes.insert(loss, takes);
         state
     }
 
@@ -1647,11 +1702,51 @@ impl GovernanceState {
             candidates.extend(accounts.keys().copied());
         }
         for account in candidates {
+            let granted = self
+                .member_grants
+                .get(&channel_id)
+                .and_then(|accounts| accounts.get(&account));
+            let authors = self
+                .channel_authors
+                .get(&channel_id)
+                .is_some_and(|authors| authors.contains_key(&account));
+            let cuts_lane = |incarnation: RoomOperationId| {
+                granted.is_some_and(|granted| granted.contains_key(&incarnation))
+                    || content_lanes.contains(&(account, incarnation))
+            };
             for loss in self.permission_losses_for(account, channel_id) {
                 if !self.view.statement_free(loss)
                     && !self.records.contains_key(&(loss, channel_id, account))
                 {
                     unrecorded.insert((loss, account));
+                }
+            }
+            for (loss, (channel, _)) in self.access_revocations.iter() {
+                let incarnations = self.access_loss_incarnations(*loss, account);
+                if *channel == channel_id
+                    && !self.view.statement_free(*loss)
+                    && !self.records.contains_key(&(*loss, channel_id, account))
+                    && !incarnations.is_empty()
+                    && (authors
+                        || incarnations
+                            .iter()
+                            .any(|incarnation| cuts_lane(*incarnation)))
+                {
+                    unrecorded.insert((*loss, account));
+                }
+            }
+            for grant in self.view.grants.get(&account).into_iter().flatten() {
+                if !authors && !cuts_lane(grant.membership_operation_id) {
+                    continue;
+                }
+                for taken in &grant.losses {
+                    let loss = taken.revocation_id;
+                    if self.role_losses.contains_key(&loss)
+                        && !self.view.statement_free(loss)
+                        && !self.records.contains_key(&(loss, channel_id, account))
+                    {
+                        unrecorded.insert((loss, account));
+                    }
                 }
             }
         }
@@ -1755,6 +1850,175 @@ impl GovernanceState {
         }
     }
 
+    /// The incarnations an access revocation takes from `account`: the
+    /// grant's own incarnation for a member grant, else the account's current
+    /// one while it holds a role grant or the grant was to everyone.
+    fn access_loss_incarnations(
+        &self,
+        loss: RoomOperationId,
+        account: AccountId,
+    ) -> BTreeSet<RoomOperationId> {
+        let Some((_, grantee)) = self.access_revocations.get(&loss) else {
+            return BTreeSet::new();
+        };
+        if self.owner == Some(account) {
+            return BTreeSet::new();
+        }
+        let Some(member) = self.members.get(&account) else {
+            return BTreeSet::new();
+        };
+        match grantee {
+            RoomChannelAccessGrantee::Member {
+                account_id,
+                membership_operation_id,
+            } if *account_id == account => BTreeSet::from([*membership_operation_id]),
+            RoomChannelAccessGrantee::Role { role_id } if member.roles.contains_key(role_id) => {
+                BTreeSet::from([member.membership])
+            }
+            RoomChannelAccessGrantee::Everyone => BTreeSet::from([member.membership]),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// The incarnations a shared role reduction or deletion takes from
+    /// `account`: each of its grants whose loss list holds it.
+    fn role_loss_incarnations(
+        &self,
+        loss: RoomOperationId,
+        account: AccountId,
+    ) -> BTreeSet<RoomOperationId> {
+        if !self.role_losses.contains_key(&loss) {
+            return BTreeSet::new();
+        }
+        self.view
+            .grants
+            .get(&account)
+            .into_iter()
+            .flatten()
+            .filter(|grant| grant.losses.iter().any(|taken| taken.revocation_id == loss))
+            .map(|grant| grant.membership_operation_id)
+            .collect()
+    }
+
+    /// Every shared role loss taking one of `account`'s incarnations, to the
+    /// incarnations it takes: one walk of the account's own grants, where a
+    /// walk of every role loss would scan that grant list once per loss.
+    fn role_loss_takes_of(
+        &self,
+        account: AccountId,
+    ) -> BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>> {
+        let mut takes: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>> = BTreeMap::new();
+        for grant in self.view.grants.get(&account).into_iter().flatten() {
+            for loss in &grant.losses {
+                if self.role_losses.contains_key(&loss.revocation_id) {
+                    takes
+                        .entry(loss.revocation_id)
+                        .or_default()
+                        .insert(grant.membership_operation_id);
+                }
+            }
+        }
+        takes
+    }
+
+    /// Every account an access revocation reaches now.
+    fn access_loss_subjects(&self, loss: RoomOperationId) -> BTreeSet<AccountId> {
+        let Some((_, grantee)) = self.access_revocations.get(&loss) else {
+            return BTreeSet::new();
+        };
+        match grantee {
+            RoomChannelAccessGrantee::Member { account_id, .. } => self
+                .members
+                .contains_key(account_id)
+                .then_some(*account_id)
+                .into_iter()
+                .collect(),
+            RoomChannelAccessGrantee::Role { role_id } => self
+                .members
+                .iter()
+                .filter(|(account, member)| {
+                    self.owner != Some(**account) && member.roles.contains_key(role_id)
+                })
+                .map(|(account, _)| *account)
+                .collect(),
+            RoomChannelAccessGrantee::Everyone => self
+                .members
+                .iter()
+                .filter(|(account, _)| self.owner != Some(**account))
+                .map(|(account, _)| *account)
+                .collect(),
+        }
+    }
+
+    /// Every account a shared role loss takes something from now.
+    fn role_loss_subjects(&self, loss: RoomOperationId) -> BTreeSet<AccountId> {
+        if !self.role_losses.contains_key(&loss) {
+            return BTreeSet::new();
+        }
+        self.view
+            .grants
+            .iter()
+            .filter(|(_, grants)| {
+                grants
+                    .iter()
+                    .any(|grant| grant.losses.iter().any(|taken| taken.revocation_id == loss))
+            })
+            .map(|(account, _)| *account)
+            .collect()
+    }
+
+    /// Whether an access revocation after the announcement takes an
+    /// incarnation inside it, lazily: a bundle's exposed query stops at the
+    /// first hit instead of expanding every member.
+    pub(super) fn access_loss_exposes(
+        &self,
+        line: RoomChannelId,
+        before: impl Fn(RoomOperationId) -> bool,
+    ) -> bool {
+        self.access_revocations
+            .iter()
+            .any(|(loss, (channel, grantee))| {
+                *channel == line
+                    && !before(*loss)
+                    && match grantee {
+                        RoomChannelAccessGrantee::Member {
+                            account_id,
+                            membership_operation_id,
+                        } => {
+                            self.owner != Some(*account_id)
+                                && self.members.contains_key(account_id)
+                                && before(*membership_operation_id)
+                        }
+                        RoomChannelAccessGrantee::Role { role_id } => {
+                            self.members.iter().any(|(account, member)| {
+                                self.owner != Some(*account)
+                                    && member.roles.contains_key(role_id)
+                                    && before(member.membership)
+                            })
+                        }
+                        RoomChannelAccessGrantee::Everyone => {
+                            self.members.iter().any(|(account, member)| {
+                                self.owner != Some(*account) && before(member.membership)
+                            })
+                        }
+                    }
+            })
+    }
+
+    /// Whether a shared role loss after the announcement takes an incarnation
+    /// inside it, lazily over the accounts' grants.
+    pub(super) fn role_loss_exposes(&self, before: impl Fn(RoomOperationId) -> bool) -> bool {
+        self.view.grants.iter().any(|(_, grants)| {
+            grants.iter().any(|grant| {
+                before(grant.membership_operation_id)
+                    && grant.losses.iter().any(|loss| {
+                        self.role_losses.contains_key(&loss.revocation_id)
+                            && !before(loss.revocation_id)
+                    })
+            })
+        })
+    }
+
     /// Every account the effective loss `revocation_id` takes something
     /// from.
     #[must_use]
@@ -1774,6 +2038,8 @@ impl GovernanceState {
                 .shared_loss_incarnations(revocation_id, *account)
                 .is_empty()
         }));
+        subjects.extend(self.access_loss_subjects(revocation_id));
+        subjects.extend(self.role_loss_subjects(revocation_id));
         subjects
     }
 
@@ -1792,6 +2058,8 @@ impl GovernanceState {
             .map(|taken| taken.keys().copied().collect())
             .unwrap_or_default();
         incarnations.extend(self.shared_loss_incarnations(revocation_id, subject_account_id));
+        incarnations.extend(self.access_loss_incarnations(revocation_id, subject_account_id));
+        incarnations.extend(self.role_loss_incarnations(revocation_id, subject_account_id));
         incarnations
     }
 
@@ -1812,6 +2080,15 @@ impl GovernanceState {
             })
             .map(|(loss_id, _)| *loss_id)
             .collect();
+        losses.extend(self.access_revocations.keys().copied().filter(|loss| {
+            self.view.statement_free(*loss)
+                && !self.access_loss_incarnations(*loss, account_id).is_empty()
+        }));
+        losses.extend(
+            self.role_loss_takes_of(account_id)
+                .into_keys()
+                .filter(|loss| self.view.statement_free(*loss)),
+        );
         if self.incarnations.contains_key(&account_id) {
             losses.extend(
                 self.view
@@ -1850,6 +2127,16 @@ impl GovernanceState {
                 })
                 .map(|(loss_id, _)| *loss_id),
         );
+        losses.extend(
+            self.access_revocations
+                .iter()
+                .filter_map(|(loss, (channel, _))| {
+                    (*channel == channel_id
+                        && !self.access_loss_incarnations(*loss, account_id).is_empty())
+                    .then_some(*loss)
+                }),
+        );
+        losses.extend(self.role_loss_takes_of(account_id).into_keys());
         losses.into_iter()
     }
 

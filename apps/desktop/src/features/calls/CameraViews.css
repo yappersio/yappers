@@ -49,10 +49,6 @@
     block-size: 100%;
     object-fit: cover;
   }
-  .call-focus-card .hub-camera-self,
-  .call-focus-card .hub-scope-voice-tile.hub-part-video .hub-scope-stream-stage.hub-part-canvas {
-    object-fit: contain;
-  }
   /* The decoded picture is laid over its frame, so a portrait one never sizes the frame itself. */
   .hub-camera-self,
   .hub-scope-voice-tile.hub-part-video .hub-scope-stream-stage.hub-part-canvas {
@@ -60,23 +56,9 @@
     inset: 0;
   }
   .hub-camera-self[data-mirrored] { transform: scaleX(-1); }
-  .hub-camera-peer,
   .hub-camera-self-host {
     position: absolute;
     inset: 0;
-  }
-  .hub-camera-peer:not([data-playing]) .hub-scope-stream-stage.hub-part-canvas-host {
-    opacity: 0;
-  }
-  .hub-camera-wait {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
-  }
-  .hub-camera-status {
-    padding: var(--hub-space-2);
-    text-align: center;
   }
 
   /* A device that also shares its screen: its LIVE badge in the picture's top-left corner. */
@@ -135,7 +117,7 @@
     opacity: 0;
     transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
   }
-  :is([data-video], .call-focus-card):is(:hover, :focus-within) > .hub-part-video-controls,
+  [data-video]:is(:hover, :focus-within) > .hub-part-video-controls,
   .call-surface[data-mobile] .hub-part-video-controls {
     opacity: 1;
   }
@@ -149,19 +131,5 @@
   }
   .call-surface[data-mobile] [data-video]:has(> .hub-part-video-controls) > .hub-part-video-label {
     inset-block-end: calc(var(--hub-space-2) * 2 + var(--hub-control-md));
-  }
-
-  /* The enlarged card: the whole picture, the stage's height above the strip. */
-  .call-focus-card {
-    position: relative;
-    inline-size: 100%;
-    block-size: 100%;
-    overflow: hidden;
-    border-radius: var(--hub-radius-lg);
-  }
-  /* Full screen (the stream stage's layer): the picture alone on black, edge to edge. */
-  .call-focus-card[data-fullscreen] {
-    border-radius: 0;
-    background: var(--hub-paint-features-screen-share-16);
   }
 }

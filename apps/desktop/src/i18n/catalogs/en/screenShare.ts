@@ -6,7 +6,7 @@ import { commandErrorMessage } from "../../commandErrors";
 // (`calls.askStopStreamAndMove`): they belong to the one-call rules.
 
 import type { ShareEndedReason } from "../../../features/screenShare/shareController";
-import type { WatchEndedReason } from "../../../features/screenShare/watchController";
+import type { MediaEndedReason } from "../../../features/screenShare/watchController";
 import type { ShareNotice, ViewerNotice } from "../../../bridge/screenShareBridge";
 
 export const screenShareMessages = {
@@ -36,6 +36,18 @@ export const screenShareMessages = {
   viewersEmpty: "Nobody yet. Others in the call can tap Watch.",
   viewersClose: "Close the list of viewers",
   watchingInCall: "Watching in the call",
+  stats: "Stats",
+  statsClose: "Close the stats",
+  statsEmpty: "No numbers yet; they arrive every 10 seconds.",
+  statsUnknown: "—",
+  statsEncoding: (encoding: number) => (encoding === 0 ? "Main" : "Low"),
+  statsCapture: (fps: number, delivered: string, asked: string) =>
+    `Capture ${fps} fps · ${delivered} (asked ${asked})`,
+  statsEncode: (fps: number, ms: string) => `Encode ${fps} fps · ${ms} ms`,
+  statsBitrate: (mbit: string, bpp: string) => `Bitrate ${mbit} Mbit/s · ${bpp} bpp`,
+  statsKeyframes: (count: number) => `Keyframes ${count}`,
+  statsDropped: (total: number, encoder: number, pipeline: number, host: number) =>
+    `Dropped ${total} (encoder ${encoder}, pipeline ${pipeline}, host ${host})`,
 
   // The Go Live modal.
   goLiveTitle: "Go live",
@@ -48,8 +60,10 @@ export const screenShareMessages = {
   window: "Window",
   windowDescription: "Just one app's window",
   resolution: "Resolution",
-  resolutionName: (resolution: "p720" | "p1080" | "p1440" | "source") => {
+  resolutionName: (resolution: "p360" | "p720" | "p1080" | "p1440" | "source") => {
     switch (resolution) {
+      case "p360":
+        return "360p";
       case "p720":
         return "720p";
       case "p1080":
@@ -62,6 +76,9 @@ export const screenShareMessages = {
   },
   frameRate: "Frame rate",
   frameRateName: (frameRate: number) => `${frameRate} fps`,
+  bestFor: "Best for",
+  smoothMotion: "Smooth motion",
+  sharpText: "Sharp text",
   directViewers: (count: number) =>
     count === 1
       ? "Your connection feeds 1 viewer directly at this quality."
@@ -126,7 +143,6 @@ export const screenShareMessages = {
   openStage: "Open the stream",
 
   // The stream stage.
-  stageLabel: (name: string) => `${name}'s screen`,
   stageMeta: (width: number, height: number, frameRate: number) =>
     `${width} × ${height} · ${frameRate} fps`,
   viewportLabel: (name: string) => `The shared screen of ${name}`,
@@ -147,7 +163,7 @@ export const screenShareMessages = {
         return "Poor connection: catching up";
     }
   },
-  watchEnded: (reason: WatchEndedReason): string => commandErrorMessage("en", "screen_watch_" + reason, "screenShare.watchEnded"),
+  watchEnded: (reason: MediaEndedReason): string => commandErrorMessage("en", "screen_watch_" + reason, "screenShare.watchEnded"),
   watchFailure: (code: string): string => commandErrorMessage("en", code, "screenShare.watchFailure"),
   streamEndedBeforeWatch: "The stream ended before you could watch",
 
@@ -157,15 +173,10 @@ export const screenShareMessages = {
   cameraOff: "Turn camera off",
   flipCamera: "Flip camera",
   selfCameraLabel: "Your camera",
-  peerCameraLabel: (name: string) => `${name}'s camera`,
-  cameraFull: "Camera full",
-  cameraUnavailable: "Camera unavailable",
   cameraDenied: "Camera access denied",
   cameraFailed: "The camera couldn't start",
   cameraNotAllowed: "You can't turn on a camera here",
   cameraBackground: "Camera turned off in the background",
-  screenStoppedForCamera: "Screen share stopped: it can't run with the camera",
-  cameraStoppedForScreen: "Camera turned off: it can't run with screen share",
 
   // Settings > Voice.
   helpRelay: "Help relay calls and streams",

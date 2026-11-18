@@ -355,6 +355,8 @@ mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;
 pub(crate) mod settings_file;
+#[cfg(windows)]
+pub(crate) mod webxdc;
 use push_settings::DesktopPushSettings;
 pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;
@@ -404,11 +406,14 @@ pub use scoped_word_filter::{
     ScopedWordFilterPresetInput, ScopedWordFilterResponse,
 };
 use screen_share::DesktopScreenShare;
-pub(crate) use screen_share::{CaptureGate, SharerSink, ViewerMessage, ViewerSink};
+pub(crate) use screen_share::FRAME_BATCH_MAX_BYTES;
+pub(crate) use screen_share::{CaptureGate, SharerSink};
 pub use screen_share::{
-    CodecDto, EncoderReportInput, MediaErrorInput, PushOutcomeDto, ScreenShareSettingsResponse,
-    ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
-    ShareSettingsInput, SharerEventDto, StreamPeerDto,
+    CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
+    PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
+    ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
+    ShareSettingsInput, SharerEventDto, StreamPeerDto, SubscriptionStatusDto, TrackDto,
+    WatchWantInput,
 };
 #[cfg(target_os = "macos")]
 pub use screen_share::{NativeShareInput, NativeUpdateInput};
@@ -1345,6 +1350,9 @@ fn device_vault_failure(error: &hub_app::LocalDeviceUnlockError) -> Option<Deskt
         Unlock::Vault(Access::Vault(VaultError::UnlockFailed)) => {
             Some(DesktopStartupFailure::StoreCorrupt)
         }
+        Unlock::Vault(Access::Vault(VaultError::NeedsNewerApp(_))) => {
+            Some(DesktopStartupFailure::NewerAppRequired)
+        }
         Unlock::Vault(Access::Vault(
             VaultError::InvalidPayload
             | VaultError::InvalidRecord
@@ -1355,9 +1363,9 @@ fn device_vault_failure(error: &hub_app::LocalDeviceUnlockError) -> Option<Deskt
             | VaultError::ProtectorMismatch,
         )) => Some(DesktopStartupFailure::StoreCorrupt),
         Unlock::Store(error) | Unlock::Vault(Access::Store(error))
-            if error.failure_kind() == StoreFailureKind::VersionUnreadable =>
+            if error.failure_kind() == StoreFailureKind::NeedsNewerApp =>
         {
-            Some(DesktopStartupFailure::StoreVersionUnreadable)
+            Some(DesktopStartupFailure::NewerAppRequired)
         }
         Unlock::Store(error) | Unlock::Vault(Access::Store(error))
             if error.failure_kind() == StoreFailureKind::Corrupt =>
@@ -1448,11 +1456,14 @@ pub(crate) enum DesktopStartupFailure {
     /// too, so waiting for it to come back is no longer the only way forward: Start fresh is
     /// offered with stronger copy.
     KeystoreUnavailablePersistent,
-    /// A stored format-version field names a level this build does not read. That is a newer
-    /// app or a damaged field; Start fresh is offered behind a second confirmation (D9a).
-    StoreVersionUnreadable,
     /// A device pairing left a journal this start cannot finish.
     PairingJournal,
+    /// This slot opened with an account id another slot on the device already
+    /// holds; the two copies may not run together.
+    AccountDuplicateOnDevice,
+    /// A swap could not drain the old account within its bound; Retry runs the
+    /// drain again and then opens the slot.
+    AccountSwitchDrainTimeout,
     /// Anything else that stopped the open.
     StoreOpen,
 }
@@ -1471,6 +1482,9 @@ impl DesktopStartupFailure {
                 }
             }
             DesktopOpenError::PairingRecovery(_) => Self::PairingJournal,
+            DesktopOpenError::Deadhand(hub_app::DeadhandError::NeedsNewerApp(_)) => {
+                Self::NewerAppRequired
+            }
             DesktopOpenError::Deadhand(_) => Self::WipeUnfinished,
             DesktopOpenError::AccountActivation(LocalAccountActivationError::Store(error)) => {
                 Self::from_store_error(error)
@@ -1486,7 +1500,6 @@ impl DesktopStartupFailure {
         match error.failure_kind() {
             StoreFailureKind::Schema => Self::SchemaResetRequired,
             StoreFailureKind::NeedsNewerApp => Self::NewerAppRequired,
-            StoreFailureKind::VersionUnreadable => Self::StoreVersionUnreadable,
             StoreFailureKind::Io => Self::StoreIo,
             StoreFailureKind::Busy => Self::StoreBusy,
             StoreFailureKind::DiskFull => Self::StoreDiskFull,
@@ -1506,8 +1519,9 @@ impl DesktopStartupFailure {
             Self::StoreCorrupt => "store_corrupt",
             Self::KeystoreUnavailable => "keystore_unavailable",
             Self::KeystoreUnavailablePersistent => "keystore_unavailable_persistent",
-            Self::StoreVersionUnreadable => "store_version_unreadable",
             Self::PairingJournal => "pairing_journal_failed",
+            Self::AccountDuplicateOnDevice => "account_duplicate_on_device",
+            Self::AccountSwitchDrainTimeout => "account_switch_drain_timeout",
             Self::StoreOpen => "store_open_failed",
         }
     }
@@ -1515,18 +1529,16 @@ impl DesktopStartupFailure {
     /// Whether startup may offer to keep the data folder aside and recreate the store files.
     /// A stuck pairing journal belongs to a device that is still joining an account and holds no
     /// account of its own yet, so moving its folder aside loses nothing and is its only way out.
-    /// Data a newer app wrote is never moved aside: updating the app opens it. A version field
-    /// past this build's level is either such data or damage, so Start fresh is offered there
-    /// behind the UI's second confirmation (D9a). A keystore that refused is retried first (T1);
-    /// one that refused on several earlier starts offers Start fresh too (S1). A store file
-    /// another program holds and a full disk are Retry-only: their data is good.
+    /// Data a newer app wrote is never moved aside: updating the app opens it, including every
+    /// file version field. A keystore that refused is retried first (T1); one that refused on
+    /// several earlier starts offers Start fresh too (S1). A store file another program holds
+    /// and a full disk are Retry-only: their data is good.
     pub(crate) const fn allows_fresh_start(self) -> bool {
         matches!(
             self,
             Self::SchemaResetRequired
                 | Self::StoreIo
                 | Self::StoreCorrupt
-                | Self::StoreVersionUnreadable
                 | Self::PairingJournal
                 | Self::StoreOpen
                 | Self::KeystoreUnavailablePersistent
@@ -1535,12 +1547,12 @@ impl DesktopStartupFailure {
 
     /// S3/S1: whether the fresh start may wait for the next process (a marker and a restart)
     /// rather than moving the folder now. Only a failure found after the store opened while the
-    /// state is managed needs that wait: a damaged vault, an unreadable version field and a
-    /// keystore that stayed away all hold store handles.
+    /// state is managed needs that wait: a damaged vault and a keystore that stayed away both
+    /// hold store handles.
     pub(crate) const fn allows_managed_restart(self) -> bool {
         matches!(
             self,
-            Self::StoreCorrupt | Self::StoreVersionUnreadable | Self::KeystoreUnavailablePersistent
+            Self::StoreCorrupt | Self::KeystoreUnavailablePersistent
         )
     }
 }
@@ -3472,9 +3484,42 @@ impl DesktopState {
         DesktopStateError::PairingUnavailable
     }
 
+    /// Releases the root [`Self::open_root_for_action`] opened. Another
+    /// action, such as a shown pairing code, may still hold it.
+    pub(crate) fn close_root_action(&self) {
+        self.app.close_root_action();
+    }
+
+    /// Opens the root for a person's action with the app password the UI
+    /// collected. Returns whether this action opened it (and must close it
+    /// again when it ends). Without a password the action opens it as before.
+    pub(crate) async fn open_root_for_action(
+        &self,
+        root_password: Option<String>,
+    ) -> Result<bool, DesktopStateError> {
+        if !self
+            .app
+            .app_password_status()
+            .map_err(app_lock::map_app_password_error)?
+            .password_set()
+        {
+            return Ok(false);
+        }
+        let password = root_password.ok_or(DesktopStateError::AppLock(
+            AppLockErrorKind::CurrentRequired,
+        ))?;
+        let password = app_lock::app_password_input(password)?;
+        self.app
+            .open_local_root_with_password(password, now_ms()?)
+            .await
+            .map_err(device::map_root_unlock_error)?;
+        Ok(true)
+    }
+
     pub async fn approve_pairing(
         &self,
         pairing_code: String,
+        root_password: Option<String>,
     ) -> Result<ApprovedPairingResponse, DesktopStateError> {
         let pairing_code = Zeroizing::new(pairing_code);
         if pairing_code.len() > MAX_PAIRING_CODE_INPUT_BYTES {
@@ -3495,6 +3540,10 @@ impl DesktopState {
                 return Err(DesktopStateError::PairingCodeForNewDevice);
             }
         };
+        // A password-sealed root is opened for the approval through the UI's
+        // existing app-password prompt; the guard drops it when approval ends.
+        let root_opened = self.open_root_for_action(root_password).await?;
+        let _root_guard = root_opened.then(|| CloseRootOnDrop(&self.app));
         // Feeding a code to this device ends the code it was showing.
         self.cancel_open_pairing_invitation();
         self.approve_pairing_payload(&qr, hub_app::PairingOrigin::ScannedOffer)
@@ -3719,11 +3768,50 @@ impl DesktopState {
             .await
     }
 
-    fn clear_approver_comparison(&self) {
+    pub(crate) fn clear_approver_comparison(&self) {
         *self
             .approver_comparison
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Cancels a shown pairing code and clears the approver comparison: a swap
+    /// ends both before the old account's network goes.
+    pub(crate) fn cancel_shown_pairing_code(&self) {
+        if let Some(snapshot) = self.pairing_invitation_snapshot()
+            && let Ok(session_id) = parse_pairing_session_id(&snapshot.session_id)
+        {
+            let _ = self.cancel_pairing_invitation(session_id);
+        }
+        self.cancel_pairing_invitation_task();
+        self.clear_approver_comparison();
+    }
+
+    /// Whether a pairing, a restore or a salvage holds this account's data:
+    /// a swap asks first, because each of them writes into the account it
+    /// started on.
+    pub(crate) fn account_setup_running(&self) -> bool {
+        let restore = self
+            .restore_owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        let invitation = self
+            .pairing_invitation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        let joining = self
+            .joiner_pairing_task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        let approval = self
+            .approver_comparison
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        restore || invitation || joining || approval || crate::state::salvage::salvage_running()
     }
 
     /// Publishes a finished approval attempt once, under `operations`, and never a stale one.
@@ -4532,6 +4620,16 @@ pub(super) const fn map_platform_vault_error(error: VaultError) -> Option<Deskto
             Some(DesktopStateError::PlatformVaultAccessFailed)
         }
         _ => None,
+    }
+}
+
+/// Drops the root one action opened with the app password when the action
+/// ends, on success, error or cancellation.
+struct CloseRootOnDrop<'a>(&'a hub_app::HubApp);
+
+impl Drop for CloseRootOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.close_root_action();
     }
 }
 

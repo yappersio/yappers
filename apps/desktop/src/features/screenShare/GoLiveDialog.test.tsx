@@ -24,10 +24,10 @@ const H264: EncoderChoice = {
 };
 
 const SIZES = {
-  p720: [1_280, 720, 1_500_000],
-  p1080: [1_920, 1_080, 2_500_000],
-  p1440: [2_560, 1_440, 4_000_000],
-  source: [2_560, 1_440, 4_000_000],
+  p720: [1_280, 720, 1_500_000, 900_000],
+  p1080: [1_920, 1_080, 2_500_000, 1_500_000],
+  p1440: [2_560, 1_440, 4_000_000, 2_400_000],
+  source: [2_560, 1_440, 4_000_000, 2_400_000],
 } as const;
 
 /** Every preset the host lists; `directViewers` is what the host estimated for each. */
@@ -37,25 +37,27 @@ function capabilities(
 ): ScreenShareCapabilities {
   const presets = (Object.keys(SIZES) as Array<keyof typeof SIZES>).flatMap((resolution) =>
     ([15, 30, 60] as const).map((frameRate) => {
-      const [maxWidth, maxHeight, targetBps] = SIZES[resolution];
+      const [maxWidth, maxHeight, targetBps, sharpTextBps] = SIZES[resolution];
       const preset: PresetCapability = {
         resolution,
         frameRate,
         maxWidth,
         maxHeight,
         targetBps,
+        sharpTextBps,
         directViewers,
         encoder: null,
       };
       return { ...preset, encoder: encoderOf(preset) };
     }),
   );
-  return { canCapture: true, native: false, presets, decoders: ["h264_annexb", "vp8"], cameraPreset: null };
+  return { canCapture: true, native: false, presets, decoders: ["h264_annexb", "vp8"], h264Level: 51, cameraPreset: null };
 }
 
 const CHOICE: GoLiveChoiceState = {
   surface: "monitor",
-  quality: { resolution: "p1080", frameRate: 30 },
+  quality: { resolution: "p1080", frameRate: 30, bestFor: "motion" },
+  bestFor: "motion",
   sound: true,
 };
 
@@ -239,10 +241,22 @@ describe("GoLiveDialogView", () => {
     expect("disabled" in (byRole(render(), "radio", "720p")?.attrs ?? {})).toBe(false);
   });
 
+  it("offers Best for as one row, Smooth motion and Sharp text, in both languages", () => {
+    const english = render();
+    expect(byRole(english, "radio", "Smooth motion")).not.toBeNull();
+    expect(byRole(english, "radio", "Sharp text")).not.toBeNull();
+    expect(words(english)).toContain("Best for");
+
+    const turkish = render({ locale: "tr" });
+    expect(byRole(turkish, "radio", "Akıcı hareket")).not.toBeNull();
+    expect(byRole(turkish, "radio", "Net yazı")).not.toBeNull();
+    expect(words(turkish)).toContain("Şunun için");
+  });
+
   it("in privacy mode offers 720p and 1080p at 30 fps at most, and says fewer viewers are fed directly", () => {
     const html = render({
       privacyMode: true,
-      choice: { surface: "monitor", quality: { resolution: "p720", frameRate: 30 }, sound: true },
+      choice: { surface: "monitor", quality: { resolution: "p720", frameRate: 30, bestFor: "motion" }, bestFor: "motion", sound: true },
     });
     expect(byRole(html, "radio", "720p")).not.toBeNull();
     expect(byRole(html, "radio", "1080p")).not.toBeNull();

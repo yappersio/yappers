@@ -10,7 +10,7 @@ import { requestConfirm } from "../../shared/ui/overlay/useConfirm";
 import { peerNameOf } from "../messages/calls/dmCallPeer";
 import { dmCallStore, nextDmCallGeneration } from "../messages/calls/dmCallStore";
 import { resolveDmCallOwner } from "../messages/calls/dmCallBinding";
-import { shareController } from "../screenShare/shareController";
+import { cameraPublisher, publishing, screenPublisher, subscribePublishers } from "../screenShare/publishers";
 import { scopedChannelsKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
 
@@ -38,12 +38,15 @@ const dmSide: DmSide = {
 /** This device's screen share as the arbiter reaches it. */
 export const shareSide: ShareSide = {
   sharing: () => {
-    const { phase } = shareController.getState();
-    return phase === "starting" || phase === "live";
+    const phase = screenPublisher.getState().phase;
+    return phase === "starting" || phase === "live" ? true : publishing();
   },
-  picking: () => shareController.getState().phase === "picking",
-  subscribe: (listener) => shareController.subscribe(listener),
-  stop: () => shareController.stop(),
+  picking: () => screenPublisher.getState().phase === "picking",
+  subscribe: subscribePublishers,
+  stop: async () => {
+    await screenPublisher.stop();
+    await cameraPublisher.stop();
+  },
 };
 
 /** A voice channel's name from the Space's cached channel list, `null` while it is not cached. */

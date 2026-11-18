@@ -173,8 +173,16 @@ pub(crate) fn read_sidecar(data_dir: &Path) -> Option<Sidecar> {
 }
 
 pub(crate) fn write_sidecar(data_dir: &Path, sidecar: &Sidecar) -> std::io::Result<()> {
-    let bytes = postcard::to_allocvec(sidecar).map_err(std::io::Error::other)?;
     let path = sidecar_path(data_dir);
+    if let Some(existing) = read_sidecar(data_dir)
+        && existing.version > SIDECAR_VERSION
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "biometric settings were written by a newer app",
+        ));
+    }
+    let bytes = postcard::to_allocvec(sidecar).map_err(std::io::Error::other)?;
     let staged = path.with_extension("tmp");
     std::fs::write(&staged, bytes)?;
     std::fs::rename(&staged, &path)
@@ -319,7 +327,9 @@ impl HubApp {
         let device = local_device::validate_unlocked(identity, vault)?;
         self.record_deadhand_unlock(now_ms)?;
         self.replace_app_password_open(Some(device));
-        self.replace_app_password_open_root(None);
+        if let Some(previous) = self.replace_app_password_open_root(None) {
+            previous.lock();
+        }
         Ok(())
     }
 

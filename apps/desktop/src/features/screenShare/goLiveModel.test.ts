@@ -5,6 +5,7 @@ import {
   DEFAULT_QUALITY,
   GO_LIVE_STORAGE_KEY,
   PRIVACY_DEFAULT_QUALITY,
+  bestForForFrameRate,
   initialChoice,
   nearestQuality,
   offeredFrameRates,
@@ -26,10 +27,10 @@ const H264: EncoderChoice = {
 };
 
 const SIZES = {
-  p720: [1_280, 720, 1_500_000],
-  p1080: [1_920, 1_080, 2_500_000],
-  p1440: [2_560, 1_440, 4_000_000],
-  source: [2_560, 1_440, 4_000_000],
+  p720: [1_280, 720, 1_500_000, 900_000],
+  p1080: [1_920, 1_080, 2_500_000, 1_500_000],
+  p1440: [2_560, 1_440, 4_000_000, 2_400_000],
+  source: [2_560, 1_440, 4_000_000, 2_400_000],
 } as const;
 
 /** Every preset the host lists; `encoderOf` says which of them this device can encode. */
@@ -38,20 +39,21 @@ function capabilities(
 ): ScreenShareCapabilities {
   const presets = (Object.keys(SIZES) as Array<keyof typeof SIZES>).flatMap((resolution) =>
     ([15, 30, 60] as const).map((frameRate) => {
-      const [maxWidth, maxHeight, targetBps] = SIZES[resolution];
+      const [maxWidth, maxHeight, targetBps, sharpTextBps] = SIZES[resolution];
       const preset: PresetCapability = {
         resolution,
         frameRate,
         maxWidth,
         maxHeight,
         targetBps,
+        sharpTextBps,
         directViewers: 3,
         encoder: null,
       };
       return { ...preset, encoder: encoderOf(preset) };
     }),
   );
-  return { canCapture: true, native: false, presets, decoders: ["h264_annexb", "vp8"], cameraPreset: null };
+  return { canCapture: true, native: false, presets, decoders: ["h264_annexb", "vp8"], h264Level: 51, cameraPreset: null };
 }
 
 function memoryStorage(initial: Record<string, string> = {}): ChoiceStorage & {
@@ -72,8 +74,8 @@ describe("what the Go Live modal offers", () => {
     );
     const offered = offeredPresets(only1440At30OrLess, false);
     expect(offered).toHaveLength(11);
-    expect(presetFor(offered, { resolution: "p1440", frameRate: 60 })).toBeUndefined();
-    expect(presetFor(offered, { resolution: "p1440", frameRate: 30 })).toBeDefined();
+    expect(presetFor(offered, { resolution: "p1440", frameRate: 60, bestFor: "motion" })).toBeUndefined();
+    expect(presetFor(offered, { resolution: "p1440", frameRate: 30, bestFor: "motion" })).toBeDefined();
     expect(offeredFrameRates(offered, "p1440")).toEqual([15, 30]);
     expect(offeredFrameRates(offered, "p720")).toEqual([15, 30, 60]);
   });
@@ -110,13 +112,14 @@ describe("the host's estimate", () => {
           maxWidth: 1_920,
           maxHeight: 1_080,
           targetBps: 2_500_000,
+          sharpTextBps: 1_500_000,
           directViewers: 1,
         },
       ],
     });
     expect(presetFor(merged.presets, DEFAULT_QUALITY)?.directViewers).toBe(1);
     // A preset the host does not list keeps what the probe found.
-    expect(presetFor(merged.presets, { resolution: "p720", frameRate: 15 })?.directViewers).toBe(3);
+    expect(presetFor(merged.presets, { resolution: "p720", frameRate: 15, bestFor: "motion" })?.directViewers).toBe(3);
     expect(merged.presets).toHaveLength(12);
   });
 });
@@ -125,9 +128,10 @@ describe("the nearest quality", () => {
   const all = offeredPresets(capabilities(), false);
 
   it("is the quality itself where it is offered", () => {
-    expect(nearestQuality(all, { resolution: "p1440", frameRate: 60 })).toEqual({
+    expect(nearestQuality(all, { resolution: "p1440", frameRate: 60, bestFor: "motion" })).toEqual({
       resolution: "p1440",
       frameRate: 60,
+      bestFor: "motion",
     });
   });
 
@@ -136,9 +140,10 @@ describe("the nearest quality", () => {
       capabilities((preset) => (preset.frameRate === 60 ? null : H264)),
       false,
     );
-    expect(nearestQuality(noSixty, { resolution: "p1440", frameRate: 60 })).toEqual({
+    expect(nearestQuality(noSixty, { resolution: "p1440", frameRate: 60, bestFor: "motion" })).toEqual({
       resolution: "p1440",
       frameRate: 30,
+      bestFor: "motion",
     });
   });
 
@@ -148,10 +153,11 @@ describe("the nearest quality", () => {
       false,
     );
     // 1080p sits between 720p and 1440p: the smaller wins the tie.
-    expect(nearestQuality(noP1080, DEFAULT_QUALITY)).toEqual({ resolution: "p720", frameRate: 30 });
-    expect(nearestQuality(all, { resolution: "source", frameRate: 15 })).toEqual({
+    expect(nearestQuality(noP1080, DEFAULT_QUALITY)).toEqual({ resolution: "p720", frameRate: 30, bestFor: "motion" });
+    expect(nearestQuality(all, { resolution: "source", frameRate: 15, bestFor: "motion" })).toEqual({
       resolution: "source",
       frameRate: 15,
+      bestFor: "motion",
     });
   });
 
@@ -166,18 +172,21 @@ describe("the nearest quality", () => {
       ),
       false,
     );
-    expect(withResolution(offered, { resolution: "p720", frameRate: 60 }, "p1440")).toEqual({
+    expect(withResolution(offered, { resolution: "p720", frameRate: 60, bestFor: "motion" }, "p1440")).toEqual({
       resolution: "p1440",
       frameRate: 30,
+      bestFor: "motion",
     });
-    expect(withResolution(offered, { resolution: "p720", frameRate: 15 }, "p1080")).toEqual({
+    expect(withResolution(offered, { resolution: "p720", frameRate: 15, bestFor: "motion" }, "p1080")).toEqual({
       resolution: "p1080",
       frameRate: 15,
+      bestFor: "motion",
     });
     // A resolution nothing offers changes nothing.
-    expect(withResolution([], { resolution: "p720", frameRate: 15 }, "p1080")).toEqual({
+    expect(withResolution([], { resolution: "p720", frameRate: 15, bestFor: "motion" }, "p1080")).toEqual({
       resolution: "p720",
       frameRate: 15,
+      bestFor: "motion",
     });
   });
 });
@@ -188,6 +197,7 @@ describe("what the modal starts with", () => {
     expect(initialChoice(null, offered, false)).toEqual({
       surface: "monitor",
       quality: DEFAULT_QUALITY,
+      bestFor: "motion",
       sound: true,
     });
   });
@@ -201,7 +211,8 @@ describe("what the modal starts with", () => {
     const offered = offeredPresets(capabilities(), false);
     const saved = {
       surface: "window" as const,
-      quality: { resolution: "p1440", frameRate: 60 } as const,
+      quality: { resolution: "p1440", frameRate: 60, bestFor: "motion" } as const,
+      bestFor: "motion" as const,
       sound: false,
     };
     expect(initialChoice(saved, offered, false)).toEqual(saved);
@@ -211,20 +222,36 @@ describe("what the modal starts with", () => {
     const privacy = offeredPresets(capabilities(), true);
     const saved = {
       surface: "window" as const,
-      quality: { resolution: "p1440", frameRate: 60 } as const,
+      quality: { resolution: "p1440", frameRate: 60, bestFor: "motion" } as const,
+      bestFor: "motion" as const,
       sound: true,
     };
     // 1440p60 is not offered in privacy mode: 1080p30 is the nearest that is.
     expect(initialChoice(saved, privacy, true)).toEqual({
       surface: "window",
-      quality: { resolution: "p1080", frameRate: 30 },
+      quality: { resolution: "p1080", frameRate: 30, bestFor: "motion" },
+      bestFor: "motion",
       sound: true,
     });
     expect(initialChoice(saved, [], false)).toEqual({
       surface: "window",
       quality: null,
+      bestFor: "motion",
       sound: true,
     });
+  });
+});
+
+describe("Best for", () => {
+  it("defaults to Smooth motion at 60 fps and Sharp text at 15", () => {
+    expect(bestForForFrameRate(60, null)).toBe("motion");
+    expect(bestForForFrameRate(15, null)).toBe("text");
+  });
+
+  it("keeps the last choice at 30 fps, Smooth motion the first time", () => {
+    expect(bestForForFrameRate(30, null)).toBe("motion");
+    expect(bestForForFrameRate(30, "text")).toBe("text");
+    expect(bestForForFrameRate(30, "motion")).toBe("motion");
   });
 });
 
@@ -233,26 +260,40 @@ describe("the last choice, kept per device", () => {
     const storage = memoryStorage();
     writeGoLiveChoice(storage, {
       surface: "window",
-      quality: { resolution: "p720", frameRate: 15 },
+      quality: { resolution: "p720", frameRate: 15, bestFor: "text" },
+      bestFor: "text",
       sound: false,
     });
     expect(JSON.parse(storage.values.get(GO_LIVE_STORAGE_KEY) ?? "null")).toEqual({
       surface: "window",
       resolution: "p720",
       frameRate: 15,
+      bestFor: "text",
       sound: false,
     });
     expect(readGoLiveChoice(storage)).toEqual({
       surface: "window",
-      quality: { resolution: "p720", frameRate: 15 },
+      quality: { resolution: "p720", frameRate: 15, bestFor: "text" },
+      bestFor: "text",
       sound: false,
     });
   });
 
   it("keeps sound on for a choice kept without a word on it", () => {
-    const kept = JSON.stringify({ surface: "monitor", resolution: "p720", frameRate: 30 });
+    const kept = JSON.stringify({
+      surface: "monitor",
+      resolution: "p720",
+      frameRate: 30,
+      bestFor: "motion",
+    });
     expect(readGoLiveChoice(memoryStorage({ [GO_LIVE_STORAGE_KEY]: kept }))?.sound).toBe(true);
-    const odd = JSON.stringify({ surface: "monitor", resolution: "p720", frameRate: 30, sound: 1 });
+    const odd = JSON.stringify({
+      surface: "monitor",
+      resolution: "p720",
+      frameRate: 30,
+      bestFor: "motion",
+      sound: 1,
+    });
     expect(readGoLiveChoice(memoryStorage({ [GO_LIVE_STORAGE_KEY]: odd }))?.sound).toBe(true);
   });
 
@@ -268,6 +309,20 @@ describe("the last choice, kept per device", () => {
     const oddRate = JSON.stringify({ surface: "window", resolution: "p720", frameRate: 24 });
     expect(bad(oddRate)).toBeNull();
     expect(bad(JSON.stringify({ surface: "window", resolution: "p720" }))).toBeNull();
+    // A stored choice without a valid bestFor is invalid: no reading of the old shape.
+    expect(
+      bad(JSON.stringify({ surface: "window", resolution: "p720", frameRate: 15 })),
+    ).toBeNull();
+    expect(
+      bad(
+        JSON.stringify({
+          surface: "window",
+          resolution: "p720",
+          frameRate: 15,
+          bestFor: "sharp",
+        }),
+      ),
+    ).toBeNull();
   });
 
   it("does not mind a storage that refuses", () => {
@@ -281,10 +336,20 @@ describe("the last choice, kept per device", () => {
     };
     expect(readGoLiveChoice(refusing)).toBeNull();
     expect(() =>
-      writeGoLiveChoice(refusing, { surface: "monitor", quality: DEFAULT_QUALITY, sound: true }),
+      writeGoLiveChoice(refusing, {
+        surface: "monitor",
+        quality: DEFAULT_QUALITY,
+        bestFor: "motion",
+        sound: true,
+      }),
     ).not.toThrow();
     expect(() =>
-      writeGoLiveChoice(null, { surface: "monitor", quality: DEFAULT_QUALITY, sound: true }),
+      writeGoLiveChoice(null, {
+        surface: "monitor",
+        quality: DEFAULT_QUALITY,
+        bestFor: "motion",
+        sound: true,
+      }),
     ).not.toThrow();
   });
 });

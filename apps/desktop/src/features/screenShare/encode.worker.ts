@@ -1,10 +1,16 @@
 // The screen share encode worker (T13, SS4), bundled by Vite as a separate ES module
 // (`worker: { format: "es" }`). It hands every message to the encode runtime
-// (`encodeRuntime.ts`), which holds all the logic; this entry only names the worker's own scope.
+// (`encodeRuntime.ts`), which holds all the logic; this entry only names the worker's own scope
+// and, for a camera track sent to it (M5, MD-13), reads the frames here with the worker's own
+// `MediaStreamTrackProcessor`.
 
 import { createEncodeRuntime, type EncodeResponse } from "./encodeRuntime";
 import type { EncodeWorkerRequest } from "./encodeClient";
 import { receiveFrameSource } from "./frameChannel";
+
+interface TrackProcessor {
+  readable: ReadableStream<VideoFrame>;
+}
 
 interface EncodeWorkerScope {
   postMessage(message: EncodeResponse, transfer: Transferable[]): void;
@@ -15,6 +21,7 @@ interface EncodeWorkerScope {
   VideoEncoder: typeof VideoEncoder;
   VideoFrame: typeof VideoFrame;
   OffscreenCanvas?: typeof OffscreenCanvas;
+  MediaStreamTrackProcessor?: new (init: { track: MediaStreamTrack }) => TrackProcessor;
 }
 
 const scope = self as unknown as EncodeWorkerScope;
@@ -27,14 +34,32 @@ const runtime = createEncodeRuntime({
   setTimeout: (callback, ms) => scope.setTimeout(callback, ms),
   clearTimeout: (timer) => scope.clearTimeout(timer),
   now: () => scope.performance.now(),
+  log: (message) => console.info(message),
 });
 
 scope.addEventListener("message", ({ data }) => {
+  if (data.type === "probe") {
+    scope.postMessage({ type: "probe", trackProcessor: scope.MediaStreamTrackProcessor !== undefined }, []);
+    return;
+  }
   if (data.type === "start" || data.type === "source") {
-    if ("readable" in data) runtime.handle(data);
-    else {
-      const { port, ...request } = data;
-      runtime.handle({ ...request, readable: receiveFrameSource(port) });
+    if ("cameraTrack" in data) {
+      const { cameraTrack, ...request } = data;
+      if (scope.MediaStreamTrackProcessor === undefined) {
+        scope.postMessage({ type: "error", message: "the encode worker cannot read a camera track" }, []);
+        return;
+      }
+      const readable = new scope.MediaStreamTrackProcessor({ track: cameraTrack }).readable;
+      runtime.handle({ ...request, readable });
+      return;
     }
-  } else runtime.handle(data);
+    if ("readable" in data) {
+      runtime.handle(data);
+      return;
+    }
+    const { port, ...request } = data;
+    runtime.handle({ ...request, readable: receiveFrameSource(port) });
+    return;
+  }
+  runtime.handle(data);
 });

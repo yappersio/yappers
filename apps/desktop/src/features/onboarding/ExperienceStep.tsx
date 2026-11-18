@@ -18,7 +18,11 @@ import { OnboardingCard } from "./OnboardingCard";
 /** A picker card's own radio, where Enter continues (the picker keeps arrows, Space and clicks). */
 const CARD_INPUT = '[data-scope="choice-cards"][data-part="item-input"]';
 
-export function ExperienceStep({ onContinue }: { onContinue(): void }) {
+export function ExperienceStep({ onContinue, back }: {
+  onContinue(): void;
+  /** `Back to {label}` when this empty account was added from another one. */
+  back?: { label: string; onBack(): void };
+}) {
   const { messages } = useI18n();
   const copy = messages.onboarding;
   const picker = useRef<ExperiencePickerHandle>(null);
@@ -47,6 +51,7 @@ export function ExperienceStep({ onContinue }: { onContinue(): void }) {
       titleId={titleId}
       titleRole="display"
       lead={<p>{copy.experienceSubtitle}</p>}
+      back={back === undefined ? undefined : { label: back.label, onBack: back.onBack }}
       onKeyDown={onKeyDown}
       feedbackLines={0}
       actions={

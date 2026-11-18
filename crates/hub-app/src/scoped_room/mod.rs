@@ -513,6 +513,8 @@ pub use session_runtime::{
     ScopedInviteRedemptionError, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
 };
 pub(crate) use sync::ScopedMemberInviteError;
+#[cfg(feature = "scale-lab")]
+pub(crate) use sync::lab_history_page;
 pub use sync::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
     SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentPermitGrant,
@@ -614,6 +616,11 @@ enum OwedSealOutcome {
 /// day, so a chain is held from at most about a day before a joiner's
 /// history window starts.
 const ANCHOR_REFRESH_MS: u64 = 86_400_000;
+/// A1 (2026-11-16): a lane also anchors again once its last anchor lies this
+/// many operations below its tip, so a segment (the run from its anchor to
+/// the position below the next anchor) fits one history page and the newest
+/// message of any author is one round trip away.
+const ANCHOR_EVERY_OPERATIONS: u64 = 24;
 
 /// SW-4b: the devices of a content's author a fetch dials one by one
 /// ([`ScopedRoomUseCases::content_author_devices`]).
@@ -3153,6 +3160,22 @@ impl ScopedRoomUseCases {
         let local_authority = self.local_account_authority(ticket.room_id)?;
         let account_id = local_authority.account_id();
         self.require_new_member_capacity(&state, account_id)?;
+        // G4: every join path stores the 30-day default before it starts,
+        // unless the device already chose a window (the link dialog does).
+        if self
+            .app
+            .store()
+            .room_scoped_history_window_row(ticket.room_id)?
+            .is_none()
+        {
+            self.app.store().put_room_scoped_history_window(
+                ticket.room_id,
+                hub_store::RoomScopedHistoryWindow::at(
+                    hub_store::RoomScopedHistoryChoice::Last30Days,
+                    now_ms,
+                ),
+            )?;
+        }
         let manifest_id = local_authority.current_manifest().manifest_id;
 
         let mut entropy = OsEntropy;
@@ -3328,12 +3351,7 @@ impl ScopedRoomUseCases {
             author_seq,
             action: &decoded,
         };
-        let header = hub_room::acceptance_header(
-            invite_operation_id,
-            &invite.operation.unsigned.id_body,
-            &invite.header,
-            &draft,
-        )?;
+        let header = hub_room::acceptance_header(invite_operation_id, &invite.header, &draft)?;
         let record = GovernanceRecord {
             header,
             action: control,
@@ -3494,7 +3512,7 @@ impl ScopedRoomUseCases {
     ) -> Result<(), ScopedRoomError> {
         let room_id = author.room_id();
         let store = self.app.store();
-        if let Some((current, anchored_at_ms)) =
+        if let Some((anchor_seq, current, anchored_at_ms)) =
             index::lane_anchor_at(store, room_id, lane, u64::MAX)?
         {
             let heads = index::anchor_heads(&current);
@@ -3502,6 +3520,24 @@ impl ScopedRoomUseCases {
             // least daily, which bounds how far below a joiner's history
             // window its chain is served from (`index::history_seed`).
             let mut stale = anchored_at_ms.saturating_add(ANCHOR_REFRESH_MS) <= now_ms;
+            // A1: and at most every 24 operations, so a segment fits a page.
+            if !stale {
+                let lane_scope =
+                    hub_core::room_scope::derive_room_scope_id(&authoring::writer_scope(
+                        room_id,
+                        lane.channel_id,
+                        lane.account_id,
+                        lane.membership,
+                    ))?;
+                if let Some((tip_seq, _)) = index::lane_chain_tip(
+                    store,
+                    lane_scope,
+                    lane.device_id,
+                    lane.device_generation,
+                )? {
+                    stale = tip_seq.saturating_sub(anchor_seq) >= ANCHOR_EVERY_OPERATIONS;
+                }
+            }
             // P-MODERATION-SCALE: a lane anchored before a purge of its own
             // account is written under it again, so what it writes next is
             // not covered by it; and before a grant of it, so what it writes

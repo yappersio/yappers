@@ -34,6 +34,42 @@ pub(crate) const ADVISORY_UPLOAD_ESTIMATE_BPS: u64 = 6_000_000;
 /// The camera's low encoding target: 320x180 at 15 fps, for small tiles and
 /// relayed viewers.
 pub(crate) const CAMERA_LOW_BITRATE_BPS: u32 = 150_000;
+/// One camera encoding's fixed shape, for the Go Live settings: the main
+/// encoding's 720p30 preset, and the low encoding beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraEncoding {
+    pub id: u8,
+    pub width: u16,
+    pub height: u16,
+    pub fps: u8,
+    pub bitrate_bps: u32,
+    /// The bitrate the encoding never drops below: half its target.
+    pub floor_bps: u32,
+}
+
+/// The camera's two encodings, main first.
+#[must_use]
+pub const fn camera_encodings() -> [CameraEncoding; 2] {
+    [
+        CameraEncoding {
+            id: 0,
+            width: 1_280,
+            height: 720,
+            fps: 30,
+            bitrate_bps: 2_500_000,
+            floor_bps: 1_250_000,
+        },
+        CameraEncoding {
+            id: 1,
+            width: CAMERA_LOW_WIDTH,
+            height: CAMERA_LOW_HEIGHT,
+            fps: CAMERA_LOW_FPS,
+            bitrate_bps: CAMERA_LOW_BITRATE_BPS,
+            floor_bps: CAMERA_LOW_BITRATE_BPS / 2,
+        },
+    ]
+}
+
 /// The camera's low encoding size and frame rate.
 pub(crate) const CAMERA_LOW_WIDTH: u16 = 320;
 pub(crate) const CAMERA_LOW_HEIGHT: u16 = 180;
@@ -85,6 +121,8 @@ const WINDOW_ROOM_PERCENT: u64 = 125;
 /// The size a share is encoded at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ShareResolution {
+    /// A camera's main encoding at 640 x 360, for small tiles.
+    P360,
     P720,
     P1080,
     P1440,
@@ -93,31 +131,23 @@ pub enum ShareResolution {
 }
 
 impl ShareResolution {
-    /// The target bitrate at 30 fps.
-    #[must_use]
-    pub const fn target_bps_at_30_fps(self) -> u32 {
-        match self {
-            Self::P720 => 2_500_000,
-            Self::P1080 => 4_500_000,
-            Self::P1440 | Self::Source => 7_000_000,
-        }
-    }
-
     /// The largest size the preset encodes at, keeping the aspect and never
     /// upscaling.
     #[must_use]
     pub const fn size_cap(self) -> (u16, u16) {
         match self {
+            Self::P360 => (640, 360),
             Self::P720 => (1_280, 720),
             Self::P1080 => (1_920, 1_080),
             Self::P1440 | Self::Source => (2_560, 1_440),
         }
     }
 
-    /// One preset smaller, if there is one.
+    /// One preset smaller, if there is one. `P360` is the camera's small
+    /// main shape, chosen by the audience, never a step down from `P720`.
     const fn smaller(self) -> Option<Self> {
         match self {
-            Self::P720 => None,
+            Self::P360 | Self::P720 => None,
             Self::P1080 => Some(Self::P720),
             Self::P1440 | Self::Source => Some(Self::P1080),
         }
@@ -143,19 +173,37 @@ impl ShareFrameRate {
     }
 }
 
-/// The Go Live modal's quality: a resolution and a frame rate, chosen apart.
+/// The screen's "Best for" choice: Smooth motion for games and video, Sharp
+/// text for documents and code. It picks the bitrate column of the preset
+/// table (design 4.6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShareBestFor {
+    #[default]
+    Motion,
+    Text,
+}
+
+/// The Go Live modal's quality: a resolution, a frame rate and the bitrate
+/// column, chosen apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShareQuality {
     pub resolution: ShareResolution,
     pub frame_rate: ShareFrameRate,
+    pub best_for: ShareBestFor,
 }
 
 impl ShareQuality {
-    /// The target bitrate: the resolution's 30 fps target times the frame
-    /// rate's factor.
+    /// The target bitrate: the resolution's 30 fps target in the chosen column
+    /// times the frame rate's factor.
     #[must_use]
     pub const fn target_bps(self) -> u32 {
-        target_bps(self.resolution, self.frame_rate)
+        target_bps(self.resolution, self.frame_rate, self.best_for)
+    }
+
+    /// The target bitrate of the other column at the same size and rate.
+    #[must_use]
+    pub const fn sharp_text_bps(self) -> u32 {
+        target_bps(self.resolution, self.frame_rate, ShareBestFor::Text)
     }
 
     /// The ceiling: 1.5 times the target.
@@ -172,17 +220,44 @@ impl ShareQuality {
     }
 }
 
-const fn target_bps(resolution: ShareResolution, frame_rate: ShareFrameRate) -> u32 {
-    match (resolution, frame_rate) {
-        (ShareResolution::P720, ShareFrameRate::Fps15) => 1_500_000,
-        (ShareResolution::P720, ShareFrameRate::Fps30) => 2_500_000,
-        (ShareResolution::P720, ShareFrameRate::Fps60) => 4_000_000,
-        (ShareResolution::P1080, ShareFrameRate::Fps15) => 2_700_000,
-        (ShareResolution::P1080, ShareFrameRate::Fps30) => 4_500_000,
-        (ShareResolution::P1080, ShareFrameRate::Fps60) => 7_000_000,
-        (_, ShareFrameRate::Fps15) => 4_200_000,
-        (_, ShareFrameRate::Fps30) => 7_000_000,
-        (_, ShareFrameRate::Fps60) => 10_000_000,
+const fn target_bps(
+    resolution: ShareResolution,
+    frame_rate: ShareFrameRate,
+    best_for: ShareBestFor,
+) -> u32 {
+    match best_for {
+        ShareBestFor::Motion => match (resolution, frame_rate) {
+            (ShareResolution::P360, ShareFrameRate::Fps15) => 360_000,
+            (ShareResolution::P360, ShareFrameRate::Fps30) => 600_000,
+            (ShareResolution::P360, ShareFrameRate::Fps60) => 900_000,
+            (ShareResolution::P720, ShareFrameRate::Fps15) => 1_500_000,
+            (ShareResolution::P720, ShareFrameRate::Fps30) => 2_500_000,
+            (ShareResolution::P720, ShareFrameRate::Fps60) => 4_000_000,
+            (ShareResolution::P1080, ShareFrameRate::Fps15) => 2_700_000,
+            (ShareResolution::P1080, ShareFrameRate::Fps30) => 4_500_000,
+            (ShareResolution::P1080, ShareFrameRate::Fps60) => 7_000_000,
+            (_, ShareFrameRate::Fps15) => 4_200_000,
+            (_, ShareFrameRate::Fps30) => 7_000_000,
+            (_, ShareFrameRate::Fps60) => 10_000_000,
+        },
+        // Sharp text: the design's text column, 15 fps at 0.6 times its 30 fps
+        // figure.
+        ShareBestFor::Text => match (resolution, frame_rate) {
+            (_, ShareFrameRate::Fps15) => match resolution {
+                ShareResolution::P360 => 360_000,
+                ShareResolution::P720 => 900_000,
+                ShareResolution::P1080 => 1_500_000,
+                _ => 2_400_000,
+            },
+            (ShareResolution::P360, ShareFrameRate::Fps30) => 600_000,
+            (ShareResolution::P360, ShareFrameRate::Fps60) => 900_000,
+            (ShareResolution::P720, ShareFrameRate::Fps30) => 1_500_000,
+            (ShareResolution::P720, ShareFrameRate::Fps60) => 2_500_000,
+            (ShareResolution::P1080, ShareFrameRate::Fps30) => 2_500_000,
+            (ShareResolution::P1080, ShareFrameRate::Fps60) => 4_000_000,
+            (_, ShareFrameRate::Fps30) => 4_000_000,
+            (_, ShareFrameRate::Fps60) => 6_000_000,
+        },
     }
 }
 
@@ -234,6 +309,26 @@ impl RateControl {
         *self = Self::new(quality);
     }
 
+    /// The size the encoding aims at now, after any size drops.
+    pub(super) fn resolution(&self) -> ShareResolution {
+        self.targets().resolution
+    }
+
+    /// A camera's main size follows its audience (design 4.6): the count of
+    /// size drops is taken back and the encoding starts again at half the new
+    /// target. A screen's quality comes from the modal, never from here.
+    pub(super) fn set_resolution(&mut self, resolution: ShareResolution) {
+        if self.quality.resolution == resolution {
+            return;
+        }
+        self.quality.resolution = resolution;
+        self.bitrate_bps =
+            target_bps(resolution, self.quality.frame_rate, self.quality.best_for) / 2;
+        self.size_drops = 0;
+        self.last_size_change = None;
+        self.healthy_since = None;
+    }
+
     pub(super) fn bitrate_bps(&self) -> u32 {
         self.bitrate_bps
     }
@@ -257,6 +352,7 @@ impl RateControl {
             resolution = resolution.smaller().unwrap_or(resolution);
         }
         EncoderTargets {
+            encoding: 0,
             bitrate_bps: self.bitrate_bps,
             fps: if self.fps_halved {
                 (full_fps / 2).max(1)
@@ -491,13 +587,14 @@ mod tests {
     use tokio::time::Instant;
 
     use super::{
-        KeyframeLimiter, LinkReading, LinkSample, RateChange, RateControl, ShareFrameRate,
-        ShareQuality, ShareResolution, children_for,
+        EncoderTargets, KeyframeLimiter, LinkReading, LinkSample, RateChange, RateControl,
+        ShareBestFor, ShareFrameRate, ShareQuality, ShareResolution, children_for,
     };
 
     const P1080_30: ShareQuality = ShareQuality {
         resolution: ShareResolution::P1080,
         frame_rate: ShareFrameRate::Fps30,
+        best_for: ShareBestFor::Motion,
     };
 
     #[test]
@@ -505,6 +602,7 @@ mod tests {
         let quality = |resolution, frame_rate| ShareQuality {
             resolution,
             frame_rate,
+            best_for: ShareBestFor::Motion,
         };
         assert_eq!(
             quality(ShareResolution::P720, ShareFrameRate::Fps30).target_bps(),
@@ -539,6 +637,80 @@ mod tests {
             "never past eight"
         );
         assert_eq!(children_for(1_000_000, 2_500_000), 0);
+    }
+
+    #[test]
+    fn the_sharp_text_column_follows_the_design_and_keeps_the_same_ceiling_and_floor() {
+        let quality = |resolution, frame_rate, best_for| ShareQuality {
+            resolution,
+            frame_rate,
+            best_for,
+        };
+        let text = ShareBestFor::Text;
+        let motion = ShareBestFor::Motion;
+        assert_eq!(
+            quality(ShareResolution::P720, ShareFrameRate::Fps30, text).target_bps(),
+            1_500_000
+        );
+        assert_eq!(
+            quality(ShareResolution::P720, ShareFrameRate::Fps60, text).target_bps(),
+            2_500_000
+        );
+        assert_eq!(
+            quality(ShareResolution::P1080, ShareFrameRate::Fps30, text).target_bps(),
+            2_500_000
+        );
+        assert_eq!(
+            quality(ShareResolution::P1080, ShareFrameRate::Fps60, text).target_bps(),
+            4_000_000
+        );
+        assert_eq!(
+            quality(ShareResolution::P1440, ShareFrameRate::Fps30, text).target_bps(),
+            4_000_000
+        );
+        assert_eq!(
+            quality(ShareResolution::P1440, ShareFrameRate::Fps60, text).target_bps(),
+            6_000_000
+        );
+        // 15 fps is 0.6 times the 30 fps text figure.
+        assert_eq!(
+            quality(ShareResolution::P1080, ShareFrameRate::Fps15, text).target_bps(),
+            1_500_000
+        );
+        // The same preset in Smooth motion: 4.5 Mbit/s, not 2.5.
+        assert_eq!(
+            quality(ShareResolution::P1080, ShareFrameRate::Fps30, motion).target_bps(),
+            4_500_000
+        );
+        // Ceiling 1.5 times the chosen target, floor half of it.
+        let sharp = quality(ShareResolution::P1080, ShareFrameRate::Fps30, text);
+        assert_eq!(sharp.ceiling_bps(), 3_750_000);
+        assert_eq!(sharp.target_bps() / 2, 1_250_000);
+        // The camera's 640x360 main shape.
+        assert_eq!(ShareResolution::P360.size_cap(), (640, 360));
+        assert_eq!(
+            quality(ShareResolution::P360, ShareFrameRate::Fps30, motion).target_bps(),
+            600_000
+        );
+    }
+
+    #[test]
+    fn a_cameras_main_size_starts_again_at_half_the_new_target() {
+        let mut rate = RateControl::new(P720_30);
+        assert_eq!(rate.resolution(), ShareResolution::P720);
+        rate.set_resolution(ShareResolution::P360);
+        assert_eq!(rate.resolution(), ShareResolution::P360);
+        assert_eq!(
+            rate.targets(),
+            EncoderTargets {
+                encoding: 0,
+                bitrate_bps: 300_000,
+                fps: 30,
+                resolution: ShareResolution::P360,
+            }
+        );
+        rate.set_resolution(ShareResolution::P720);
+        assert_eq!(rate.bitrate_bps(), 1_250_000);
     }
 
     #[test]
@@ -582,6 +754,7 @@ mod tests {
     const P720_30: ShareQuality = ShareQuality {
         resolution: ShareResolution::P720,
         frame_rate: ShareFrameRate::Fps30,
+        best_for: ShareBestFor::Motion,
     };
 
     #[test]
@@ -607,6 +780,7 @@ mod tests {
         let mut slow = RateControl::new(ShareQuality {
             resolution: ShareResolution::P720,
             frame_rate: ShareFrameRate::Fps15,
+            best_for: ShareBestFor::Motion,
         });
         assert_eq!(
             slow.tick(true, true, at(0), Some(1_000_000)),

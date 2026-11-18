@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use hub_app::{ShareFrameRate, ShareResolution};
+use hub_app::{ShareBestFor, ShareFrameRate, ShareResolution};
 use serde_json::json;
 use tokio::{sync::oneshot, time::timeout};
 
@@ -210,6 +210,7 @@ fn quality(resolution: ShareResolution, frame_rate: ShareFrameRate) -> ShareQual
     ShareQuality {
         resolution,
         frame_rate,
+        best_for: ShareBestFor::Motion,
     }
 }
 
@@ -629,7 +630,7 @@ fn with_platform(state: &DesktopState) -> Arc<FakePlatform> {
 fn start_input(surface: &str, sound: bool) -> NativeShareInput {
     serde_json::from_value(json!({
         "surface": surface,
-        "quality": { "resolution": "p1080", "frameRate": 30 },
+        "quality": { "resolution": "p1080", "frameRate": 30, "bestFor": "motion" },
         "sound": sound,
     }))
     .unwrap()
@@ -637,7 +638,7 @@ fn start_input(surface: &str, sound: bool) -> NativeShareInput {
 
 fn update_input() -> NativeUpdateInput {
     serde_json::from_value(json!({
-        "quality": { "resolution": "p720", "frameRate": 15 },
+        "quality": { "resolution": "p720", "frameRate": 15, "bestFor": "text" },
         "sound": false,
     }))
     .unwrap()
@@ -701,7 +702,7 @@ async fn a_cancelled_or_denied_pick_starts_nothing_and_holds_nothing() {
         ScreenShareErrorKind::CaptureDenied
     );
     assert_eq!(entries(&platform.log), ["pick Window", "pick Monitor"]);
-    assert!(lock(&state.screen_share.share).is_none());
+    assert!(lock(&state.screen_share.publish).is_empty());
 }
 
 #[tokio::test]
@@ -718,7 +719,7 @@ async fn a_capture_refused_by_the_system_is_denied_and_holds_nothing() {
         ),
         ScreenShareErrorKind::CaptureDenied
     );
-    assert!(lock(&state.screen_share.share).is_none());
+    assert!(lock(&state.screen_share.publish).is_empty());
 }
 
 #[tokio::test]
@@ -742,7 +743,7 @@ async fn without_a_call_the_capture_that_started_stops_again() {
             "stop 1",
         ]
     );
-    assert!(lock(&state.screen_share.share).is_none());
+    assert!(lock(&state.screen_share.publish).is_empty());
 }
 
 #[tokio::test]
@@ -766,7 +767,7 @@ async fn sound_that_cannot_be_captured_stops_the_capture_that_started() {
             "stop 1",
         ]
     );
-    assert!(lock(&state.screen_share.share).is_none());
+    assert!(lock(&state.screen_share.publish).is_empty());
 }
 
 /// R03: the webview's Stop while the picker is open closes the picker, and
@@ -791,7 +792,7 @@ async fn the_webviews_stop_closes_an_open_picker_and_cancels_the_start() {
     );
     assert_eq!(kind_of(started), ScreenShareErrorKind::CaptureCancelled);
     assert_eq!(entries(&platform.log), ["pick Window", "cancel"]);
-    assert!(lock(&state.screen_share.share).is_none());
+    assert!(lock(&state.screen_share.publish).is_empty());
 }
 
 /// R03: a picker that never answers is closed after `PICK_TIMEOUT`, so it
@@ -811,11 +812,7 @@ async fn a_picker_that_never_answers_is_closed_as_cancelled() {
 async fn while_live_another_start_is_refused_before_any_picker() {
     let (_directory, state) = open_state();
     let platform = with_platform(&state);
-    *lock(&state.screen_share.share) = Some(ShareSlot {
-        gate: PushGate::new(7),
-        sound: None,
-        native: None,
-    });
+    lock(&state.screen_share.publish).insert(hub_app::TrackKind::SCREEN, PublishSlot::new(7));
     assert_eq!(
         kind_of(
             state
@@ -872,7 +869,7 @@ async fn a_lock_while_the_capture_starts_stops_it_before_going_live() {
             "stop 1",
         ]
     );
-    assert!(lock(&state.screen_share.share).is_none());
+    assert!(lock(&state.screen_share.publish).is_empty());
 }
 
 /// A live native share in `state`'s slot, numbered `generation`, fed by the
@@ -899,14 +896,12 @@ async fn hold_native_share(
     )
     .await
     .unwrap();
-    *lock(&state.screen_share.share) = Some(ShareSlot {
-        gate: PushGate::new(generation),
-        sound: None,
-        native: Some(NativeSlot {
-            id: 9,
-            share: Arc::clone(&share),
-        }),
+    let mut slot = PublishSlot::new(generation);
+    slot.native = Some(NativeSlot {
+        id: 9,
+        share: Arc::clone(&share),
     });
+    lock(&state.screen_share.publish).insert(hub_app::TrackKind::SCREEN, slot);
     share
 }
 
@@ -983,8 +978,8 @@ async fn native_frames_go_through_the_slots_push_gate() {
     assert_eq!(sink.video(frame(false)), FrameVerdict::KeyframeNext);
     assert_eq!(sink.video(frame(true)), FrameVerdict::KeyframeNext);
     // A frame of another native share in the slot is turned back.
-    lock(&state.screen_share.share)
-        .as_mut()
+    lock(&state.screen_share.publish)
+        .get_mut(&hub_app::TrackKind::SCREEN)
         .unwrap()
         .native
         .as_mut()
@@ -998,7 +993,11 @@ async fn emptying_the_slot_stops_the_native_capture() {
     let (_directory, state) = open_state();
     let platform = with_platform(&state);
     let share = hold_native_share(&state, &platform, 7).await;
-    assert!(state.screen_share.finish_share(7));
+    assert!(
+        state
+            .screen_share
+            .finish_publication(hub_app::TrackKind::SCREEN, 7)
+    );
     assert!(share.is_closed());
     assert_eq!(entries(&platform.log)[1..], ["stop 1"]);
 }
@@ -1012,8 +1011,8 @@ async fn the_lock_stops_the_native_capture_at_once_and_closes_an_open_picker() {
     assert!(share.is_closed());
     assert_eq!(entries(&platform.log)[1..], ["cancel", "stop 1"]);
     assert!(
-        lock(&state.screen_share.share)
-            .as_ref()
+        lock(&state.screen_share.publish)
+            .get(&hub_app::TrackKind::SCREEN)
             .is_none_or(|slot| slot.native.is_none()),
         "no capture is held"
     );
@@ -1051,7 +1050,7 @@ async fn a_lock_while_the_picker_is_open_refuses_the_start() {
         other => panic!("expected the app lock to refuse, got {other:?}"),
     }
     assert_eq!(entries(&platform.log), ["pick Monitor", "cancel"]);
-    assert!(lock(&state.screen_share.share).is_none());
+    assert!(lock(&state.screen_share.publish).is_empty());
 
     // A locked app opens no picker at all.
     assert!(matches!(

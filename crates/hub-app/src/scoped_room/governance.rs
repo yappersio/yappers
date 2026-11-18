@@ -1661,7 +1661,7 @@ fn signing_manifest(
 /// operation, its causal parents and the records its header names, as every
 /// device recomputes it.
 fn committed_checkpoint(
-    governance: &RoomGovernance,
+    governance: &mut RoomGovernance,
     scope: RoomScopeIdBody,
     placeholder: &RoomGovernanceCheckpointAction,
     header: &GovernanceHeader,
@@ -1688,9 +1688,12 @@ fn committed_checkpoint(
     {
         return Err(ScopedRoomError::Pending { missing: 0 });
     }
+    // Bring the kept state up to the records this writer already inserted, so
+    // the digest can come from it when the roots cover the live graph (B6).
+    let _ = governance.state();
     let digest = governance
         .evaluator
-        .checkpoint_digest_at(scope, &roots)
+        .checkpoint_digest_at_naming(scope, &roots, placeholder.previous)
         .ok_or(ScopedRoomError::Pending { missing: 0 })?;
     Ok(RoomScopedControlAction::governance_checkpoint(
         &RoomGovernanceCheckpointAction {
@@ -2512,6 +2515,59 @@ pub(super) fn stored_order(operations: &[SignedRoomScopedOperation]) -> Vec<Room
 #[cfg(test)]
 mod stub_scope_ownership_tests {
     use super::*;
+
+    /// A stub row written before the clock-carrying format is not a stub this
+    /// build can use: loading leaves it out and starts fresh, rather than
+    /// failing the room's load.
+    #[test]
+    fn an_old_format_stub_row_loads_as_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new("old-stub-format");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        let created = app
+            .scoped_rooms()
+            .create_space(unlocked.signing_device(), "Old stub", 1_000)
+            .unwrap();
+        let scope = super::super::authoring::space_scope(created.room_id);
+        let scope_id = derive_room_scope_id(&scope).unwrap();
+        let before = load(&app, created.room_id).unwrap();
+        let stub = before
+            .evaluator
+            .stub(created.genesis_operation_id)
+            .expect("the genesis is present");
+        let mut old = Vec::new();
+        let encoded_scope = encode_canonical_body(&stub.scope).unwrap();
+        old.extend_from_slice(&(encoded_scope.len() as u16).to_be_bytes());
+        old.extend_from_slice(&encoded_scope);
+        old.extend_from_slice(stub.account.as_bytes());
+        old.extend_from_slice(stub.device.as_bytes());
+        old.extend_from_slice(&stub.generation.to_be_bytes());
+        old.extend_from_slice(&stub.seq.to_be_bytes());
+        old.extend_from_slice(&stub.depth.to_be_bytes());
+        old.extend_from_slice(&stub.body_bytes.to_be_bytes());
+        old.extend_from_slice(&stub.created_at_ms.to_be_bytes());
+        for loss in &stub.newest_losses {
+            old.extend_from_slice(loss.as_bytes());
+        }
+        assert!(
+            hub_room::GovernanceStub::from_bytes(&old).is_none(),
+            "the old row must not read as a current stub"
+        );
+        let key = gov_stubs_key(scope_id, created.genesis_operation_id);
+        let mut delta = RoomScopedIndexDelta::for_room(created.room_id);
+        delta.put(Table::GovStubs, &key, &old);
+        app.store().commit_room_scoped_index(&delta).unwrap();
+        let after = load(&app, created.room_id).expect("an old stub row must not fail the load");
+        assert_eq!(
+            after.evaluator.verdict(created.genesis_operation_id),
+            Some(&GovernanceVerdict::Effective)
+        );
+        assert!(after.mirror_stamp.is_none(), "the mirror starts fresh");
+        unlocked.lock();
+    }
 
     #[test]
     fn wrong_scope_stub_does_not_hide_signed_genesis_or_bless_cold_mirror_state() {

@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { ShortcutKeys } from "../../../app/shell/shortcuts";
 import { bindingConflict, DEFAULT_WORKSPACE_BINDINGS, parseBinding, WORKSPACE_COMMANDS, type VoiceBinding, type WorkspaceBindings, type WorkspaceCommand } from "./commands";
+import { accountStorage } from "../../../shared/storage/scopedStorage";
 
 export interface WorkspaceShortcutState { accountId: string | null; bindings: WorkspaceBindings; hydrated: boolean; error: boolean }
 export const shortcutStorageKey = (accountId: string) => `hub.workspace-shortcuts.v1.${encodeURIComponent(accountId)}`;
@@ -15,7 +16,7 @@ export function parseBindings(raw: string): WorkspaceBindings | null {
   for (const command of WORKSPACE_COMMANDS) if (bindings[command] && bindingConflict(command, bindings[command]!, bindings)) return null;
   return bindings;
 }
-export function createWorkspaceShortcutStore(getStorage: () => Pick<Storage, "getItem" | "setItem"> = () => window.localStorage) {
+export function createWorkspaceShortcutStore(getStorage: () => Pick<Storage, "getItem" | "setItem"> = () => accountStorage) {
   let state: WorkspaceShortcutState = { accountId: null, bindings: { ...DEFAULT_WORKSPACE_BINDINGS }, hydrated: false, error: false };
   const listeners = new Set<() => void>();
   const publish = (next: WorkspaceShortcutState) => { state = next; listeners.forEach(listener => listener()); };

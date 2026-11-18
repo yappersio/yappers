@@ -18,7 +18,7 @@
 
 use hub_core::sync::LockExt;
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -26,6 +26,8 @@ use std::{
 };
 
 use serde::Serialize;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::ffi::OsStr;
 use std::sync::{
     OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -104,6 +106,25 @@ impl DesktopStartup {
     pub(crate) async fn wait_for_open(&self) {
         let mut done = self.initial_open_done.subscribe();
         let _ = done.wait_for(|done| *done).await;
+    }
+
+    /// The directory the next open, Retry or Start fresh acts on: the root before
+    /// the account layout is known, then the active slot.
+    pub(crate) fn set_data_dir(&self, data_dir: Option<PathBuf>) {
+        *self.data_dir.lock_unpoisoned() = data_dir;
+    }
+
+    /// Starts an open of `data_dir`: the failure of the previous open no longer describes
+    /// this one, whether the open runs at startup, on Retry or after a swap.
+    pub(crate) fn begin_open(&self, data_dir: Option<PathBuf>) {
+        self.set_data_dir(data_dir);
+        self.set_failure(None);
+        *self.vault_failure.lock_unpoisoned() = None;
+    }
+
+    #[must_use]
+    pub(crate) fn data_dir(&self) -> Option<PathBuf> {
+        self.data_dir.lock_unpoisoned().clone()
     }
 
     /// The open failure, or a managed vault proven unreadable by an authenticated unlock.
@@ -223,29 +244,56 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
     let startup = managed_startup(&app)?;
     startup.wait_for_open().await;
     let _busy = startup.busy.lock().await;
-    if let Some(state) = crate::account_host::current(&app) {
+    let host = app.state::<crate::account_host::AccountHost>();
+    let _swap = host.swap.lock().await;
+    if let Some(runtime) = host.current_runtime() {
+        let state = runtime.state();
         // T2: the vault check ran after the state was managed; Retry runs it again.
-        if let Some(failure) = startup.check_device_vault(&state).await {
+        if let Some(failure) = startup.check_device_vault(state).await {
             return Err(StartupCommandError::new(failure.code()));
         }
         startup.start_app_services_once(&app);
-        if let Some(runtime) = crate::account_host::current_runtime(&app) {
-            runtime.start_services_once(&app);
-        }
+        runtime.start_services_once(&app);
         return Ok(());
     }
+    if host.failure() == Some(DesktopStartupFailure::AccountSwitchDrainTimeout) {
+        host.retry_drain(&app)
+            .await
+            .map_err(|error| StartupCommandError::new(error.code()))?;
+        if let Some(failure) = host.failure() {
+            return Err(StartupCommandError::new(failure.code()));
+        }
+        tracing::info!("the swap drain finished on retry");
+        return Ok(());
+    }
+    let slot = match host.current_slot() {
+        Some(slot) => slot,
+        None => match host
+            .prepare_startup(hub_core::time::unix_now_ms_saturating())
+            .await
+            .map_err(|failure| StartupCommandError::new(failure.code()))?
+        {
+            Some(slot) => slot,
+            // Still no single choice: the page stays on the picker.
+            None => {
+                startup.set_failure(None);
+                return Ok(());
+            }
+        },
+    };
+    startup.begin_open(host.slot_dir(&slot));
     let state = match startup.open().await {
         Ok(state) => state,
         Err(failure) => {
-            app.state::<crate::account_host::AccountHost>().fail();
+            host.fail(Some(slot.clone()), failure);
+            host.record_failure(&slot, failure);
             return Err(StartupCommandError::new(failure.code()));
         }
     };
-    let runtime = app
-        .state::<crate::account_host::AccountHost>()
-        .install(state);
-    startup.start_app_services_once(&app);
-    runtime.start_services_once(&app);
+    host.finish_startup_open(&startup, &slot, state, &app).await;
+    if let Some(failure) = host.failure() {
+        return Err(StartupCommandError::new(failure.code()));
+    }
     tracing::info!("desktop state opened on retry");
     Ok(())
 }
@@ -268,15 +316,25 @@ async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCo
     let startup = managed_startup(&app)?;
     let _busy = startup.busy.lock().await;
     let managed = crate::account_host::current(&app).is_some();
-    let allowed = if recover {
-        recover_data_allowed(managed, startup.failure())
-    } else {
-        fresh_start_allowed(managed, startup.failure())
-    };
+    let root_retry_only = app
+        .try_state::<crate::account_host::AccountHost>()
+        .is_some_and(|host| {
+            host.root_failed()
+                && matches!(
+                    startup.failure(),
+                    Some(DesktopStartupFailure::StoreIo | DesktopStartupFailure::StoreDiskFull)
+                )
+        });
+    let allowed = !root_retry_only
+        && if recover {
+            recover_data_allowed(managed, startup.failure())
+        } else {
+            fresh_start_allowed(managed, startup.failure())
+        };
     if !allowed {
         return Err(StartupCommandError::new("startup_fresh_start_unavailable"));
     }
-    let data_dir = startup.data_dir.lock_unpoisoned().clone();
+    let data_dir = current_account_dir(&app, &startup);
     if managed {
         return confirm_managed_fresh_start(&app, data_dir).await;
     }
@@ -311,8 +369,16 @@ pub async fn reset_revoked_device(app: AppHandle) -> Result<(), StartupCommandEr
                 _ => "device_reset_unavailable",
             })
         })?;
-    let data_dir = startup.data_dir.lock_unpoisoned().clone();
+    let data_dir = current_account_dir(&app, &startup);
     confirm_managed_fresh_start(&app, data_dir).await
+}
+
+/// The directory a managed Start fresh or revoked reset moves: the slot that is open now.
+/// The startup record is only the fallback for a root-scope failure, before any slot exists.
+fn current_account_dir(app: &AppHandle, startup: &DesktopStartup) -> Option<PathBuf> {
+    app.try_state::<crate::account_host::AccountHost>()
+        .and_then(|host| host.current_slot().and_then(|slot| host.slot_dir(&slot)))
+        .or_else(|| startup.data_dir())
 }
 
 /// The managed Start fresh: the marker it leaves moves the folder at the next start, after the
@@ -435,6 +501,7 @@ pub(crate) fn startup_now_ms() -> Option<u64> {
     (now != 0).then_some(now)
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn record_startup_now_ms(now: u64) {
     if now != 0 {
         STARTUP_NOW_MS.store(now, Ordering::Release);
@@ -447,6 +514,7 @@ pub(crate) fn record_startup_now_ms(now: u64) {
 /// take the profile left the profile-only marker; it is retried here alone and never
 /// touches the store. A profile that cannot move is logged: the owning start fails or
 /// retries rather than opening the old storage.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn prepare_webview_before_windows(data_dir: &Path, profile: Option<&Path>) {
     let Some(profile) = profile else {
         return;
@@ -455,12 +523,35 @@ pub(crate) fn prepare_webview_before_windows(data_dir: &Path, profile: Option<&P
         tracing::warn!(%error, "a Start fresh WebView profile move did not finish");
     }
     let now = startup_now_ms().unwrap_or_else(hub_core::time::unix_now_ms_saturating);
-    let pending = data_dir.join(FRESH_START_MARKER).is_file()
-        || data_dir.join(RECOVER_DATA_MARKER).is_file()
-        || hub_app::deadhand_wipe_pending(data_dir, now);
-    if pending {
-        if let Err(error) = hub_app::stage_webview_profile(data_dir, profile) {
-            tracing::warn!(%error, "the WebView profile could not be staged before the window opened");
+    let root_wipe =
+        fs::symlink_metadata(data_dir.join(crate::account_host::WHOLE_DEVICE_WIPE_FILE)).is_ok();
+    let pending_slot = slot_with_pending_wipe(data_dir, now);
+    let wipe_pending =
+        hub_app::deadhand_wipe_pending(data_dir, now) || root_wipe || pending_slot.is_some();
+    let fresh_pending =
+        data_dir.join(FRESH_START_MARKER).is_file() || data_dir.join(RECOVER_DATA_MARKER).is_file();
+    if wipe_pending || fresh_pending {
+        // A profile an earlier wipe could not take is deleted now, never moved into a slot
+        // another account will open from.
+        if wipe_pending
+            && let Err(error) = hub_app::retry_pending_webview_profile(data_dir, profile)
+        {
+            tracing::warn!(%error, "the WebView profile a wipe left could not be taken before the window opened");
+        }
+        // A whole-device wipe takes every slot, so the shared profile is staged into one
+        // that goes with it. With no slot to hold it, the root's own whole-device wipe
+        // deletes the staged profile folder there.
+        let target = pending_slot
+            .or_else(|| root_wipe.then(|| any_slot_directory(data_dir)).flatten())
+            .unwrap_or_else(|| data_dir.to_path_buf());
+        match hub_app::stage_webview_profile(&target, profile) {
+            Ok(_) => clear_webview_profile_pending(data_dir),
+            Err(error) => {
+                tracing::warn!(%error, "the WebView profile could not be staged before the window opened");
+                if wipe_pending {
+                    record_webview_profile_pending(data_dir);
+                }
+            }
         }
         return;
     }
@@ -469,9 +560,74 @@ pub(crate) fn prepare_webview_before_windows(data_dir: &Path, profile: Option<&P
     }
 }
 
+/// Records a profile the pre-window step could not stage, so the next start retries it and a
+/// whole-device wipe keeps its root marker until then.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn record_webview_profile_pending(data_dir: &Path) {
+    let path = data_dir.join(hub_app::WEBVIEW_PROFILE_PENDING_FILE);
+    let written = fs::File::create(&path).and_then(|file| file.sync_all());
+    if let Err(error) = written {
+        tracing::warn!(%error, path = %path.display(), "the WebView profile pending marker could not be written");
+    }
+}
+
+/// Clears the profile-only marker once the profile it named is gone.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn clear_webview_profile_pending(data_dir: &Path) {
+    let path = data_dir.join(hub_app::WEBVIEW_PROFILE_PENDING_FILE);
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "the WebView profile pending marker could not be removed")
+        }
+    }
+}
+
+/// The real slot directories under `data_dir/accounts`, in name order: the ones a start
+/// sweep can wipe.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn account_slot_dirs(data_dir: &Path) -> Vec<PathBuf> {
+    let accounts = data_dir.join(crate::account_slots::ACCOUNTS_DIRECTORY);
+    let Ok(entries) = fs::read_dir(&accounts) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !crate::account_slots::is_slot_id(&name) {
+            continue;
+        }
+        let path = entry.path();
+        if is_real_directory(&path) {
+            dirs.push(path);
+        }
+    }
+    dirs.sort();
+    dirs
+}
+
+/// The first slot a start sweep wipes: a pending wipe marker, or an inactivity wipe that
+/// is due, exactly what `prepare_startup`'s sweep treats as pending.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn slot_with_pending_wipe(data_dir: &Path, now: u64) -> Option<PathBuf> {
+    account_slot_dirs(data_dir)
+        .into_iter()
+        .find(|directory| hub_app::deadhand_wipe_pending(directory, now))
+}
+
+/// A slot directory a whole-device wipe takes, so a staged profile leaves with it.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn any_slot_directory(data_dir: &Path) -> Option<PathBuf> {
+    account_slot_dirs(data_dir).into_iter().next()
+}
+
 /// Moves the WebView profile into the folder a Start fresh moved aside for it: the
 /// marker beside the data folder names that folder, and only a real sibling directory
 /// with the moved-aside name is accepted.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn finish_webview_pending_move(data_dir: &Path, profile: &Path) -> io::Result<()> {
     let Some(marker) = webview_pending_path(data_dir) else {
         return Ok(());
@@ -542,6 +698,7 @@ fn remove_webview_pending(data_dir: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn is_real_directory(path: &Path) -> bool {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return false;
@@ -1016,6 +1173,50 @@ mod tests {
         let staged = staged_profiles(&moved);
         assert_eq!(staged.len(), 1);
         assert!(staged[0].join("IndexedDB").is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_profile_a_wipe_cannot_take_is_recorded_and_retried_before_the_next_window() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("store");
+        let slot = data_dir.join("accounts").join("0001020304050607");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("deadhand.wipe"), b"HUBWIPE1").unwrap();
+        let profile = root.path().join("webview-profile-live");
+        fs::create_dir_all(&profile).unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open({
+                let file = profile.join("IndexedDB");
+                fs::write(&file, b"who").unwrap();
+                file
+            })
+            .unwrap();
+
+        prepare_webview_before_windows(&data_dir, Some(&profile));
+
+        assert!(profile.exists(), "the held profile could not move");
+        assert!(
+            data_dir
+                .join(hub_app::WEBVIEW_PROFILE_PENDING_FILE)
+                .is_file()
+        );
+        drop(held);
+        prepare_webview_before_windows(&data_dir, Some(&profile));
+        assert!(!profile.exists());
+        assert!(
+            !data_dir
+                .join(hub_app::WEBVIEW_PROFILE_PENDING_FILE)
+                .exists()
+        );
     }
 
     #[test]

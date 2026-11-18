@@ -124,6 +124,94 @@ async fn a_start_with_the_password_set_stays_offline_until_unlocked() {
     state.shutdown_network().await;
 }
 
+/// Finding 4: an unlock with a password opens the root for the mailbox pass
+/// and closes it again; the network that starts after a first unlock runs the
+/// pass, a later unlock runs it while the network already runs.
+#[tokio::test]
+async fn a_password_unlock_runs_the_mailbox_resume_and_closes_the_root() {
+    let directory = tempfile::tempdir().unwrap();
+    {
+        let config = Some(DesktopNetworkConfig::local());
+        let state = DesktopState::open_with_network(Some(directory.path()), config).unwrap();
+        state
+            .create_account_with_password(Some("unlock password".to_owned()))
+            .await
+            .unwrap();
+    }
+    let config = Some(DesktopNetworkConfig::local());
+    let state = DesktopState::open_with_network(Some(directory.path()), config).unwrap();
+    state.start_network().await;
+    let identity = state.app.store().local_identity().unwrap().unwrap();
+
+    let AppUnlock::Unlocked { keys_opened, .. } = state
+        .app_unlock("unlock password".to_owned())
+        .await
+        .unwrap()
+    else {
+        panic!("the app password must unlock");
+    };
+    assert!(keys_opened);
+    state.start_network().await;
+    assert_eq!(
+        state.network.lock().await.mailbox_resume_runs(),
+        1,
+        "the start runs the mailbox resume the unlock's root made possible"
+    );
+    assert!(
+        !state.app.app_password_root_is_open(identity.account_id()),
+        "the unlock's root closes when the resume ends"
+    );
+
+    state.app_lock().unwrap();
+    let AppUnlock::Unlocked { keys_opened, .. } = state
+        .app_unlock("unlock password".to_owned())
+        .await
+        .unwrap()
+    else {
+        panic!("the app password must unlock");
+    };
+    assert!(!keys_opened);
+    assert_eq!(
+        state.network.lock().await.mailbox_resume_runs(),
+        2,
+        "a later unlock runs the resume while the network is already up"
+    );
+    assert!(!state.app.app_password_root_is_open(identity.account_id()));
+    state.shutdown_network().await;
+}
+
+/// Finding 8: a restore or approval ending releases only its own hold; the
+/// root a shown pairing code opened stays for the later claim.
+#[tokio::test]
+async fn a_restore_close_keeps_the_root_a_shown_pairing_code_holds() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state
+        .create_account_with_password(Some("root password".to_owned()))
+        .await
+        .unwrap();
+    let identity = state.app.store().local_identity().unwrap().unwrap();
+    let shown_code = state
+        .open_root_for_action(Some("root password".to_owned()))
+        .await
+        .unwrap();
+    let restore = state
+        .open_root_for_action(Some("root password".to_owned()))
+        .await
+        .unwrap();
+    assert!(shown_code && restore);
+    state.close_root_action();
+    assert!(
+        state.app.app_password_root_is_open(identity.account_id()),
+        "the restore's close keeps the shown code's root"
+    );
+    state.close_root_action();
+    assert!(
+        !state.app.app_password_root_is_open(identity.account_id()),
+        "the last holder closes it"
+    );
+}
+
 #[tokio::test]
 async fn a_lock_keeps_the_keys_open_and_the_password_changes_wait_for_the_unlock() {
     let directory = tempfile::tempdir().unwrap();
@@ -288,8 +376,8 @@ async fn a_password_account_opens_its_root_for_backups_with_the_app_password() {
         .await
         .unwrap();
     let identity = state.app.store().local_identity().unwrap().unwrap();
-    // Onboarding seals only the device vault with the password; the root stays with the OS
-    // keystore, so a backup's root opens after the app password checks out.
+    // Onboarding seals both vaults with the password, so a backup's root opens
+    // after the app password checks out.
     let root = state
         .unlock_backup_root(
             identity,

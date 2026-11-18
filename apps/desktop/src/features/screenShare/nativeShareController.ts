@@ -33,6 +33,7 @@ import {
 
 import { presetOf } from "./capabilityProbe";
 import type {
+  BestFor,
   ShareController,
   ShareControllerState,
   ShareEndedReason,
@@ -63,6 +64,7 @@ const IDLE: ShareControllerState = {
   sound: false,
   soundAvailable: false,
   facing: null,
+  bestFor: null,
 };
 
 /** Everything one native share holds while it runs. */
@@ -166,10 +168,15 @@ export function createNativeShareController(
 
   const start = async (request: StartRequest): Promise<ShareResult> => {
     if (attempt !== null || session !== null) return { ok: false, reason: "busy" };
-    const { surface, quality, capabilities } = request;
+    const surface = request.surface ?? "monitor";
+    const quality = request.quality ?? {
+      resolution: "p1080",
+      frameRate: 30,
+      bestFor: "motion",
+    };
+    const capabilities = request.capabilities;
     const preset = presetOf(capabilities, quality.resolution, quality.frameRate);
-    // The camera is never native.
-    if (surface === "camera" || !capabilities.native || preset === undefined || preset.encoder === null) {
+    if (!capabilities.native || preset === undefined || preset.encoder === null) {
       return { ok: false, reason: "unsupported" };
     }
     const current = { cancelRequested: false };
@@ -183,7 +190,7 @@ export function createNativeShareController(
       over: false,
       busy: false,
     };
-    update({ ...IDLE, phase: "picking", surface, quality });
+    update({ ...IDLE, phase: "picking", surface, quality, bestFor: quality.bestFor });
     try {
       let handle: NativeShareHandle;
       try {
@@ -254,6 +261,7 @@ export function createNativeShareController(
       if (
         candidate.quality.resolution === next.resolution &&
         candidate.quality.frameRate === next.frameRate &&
+        candidate.quality.bestFor === next.bestFor &&
         running(candidate)
       ) {
         return Promise.resolve({ ok: true });
@@ -267,7 +275,27 @@ export function createNativeShareController(
       }
       if (!running(current)) return { ok: false, reason: "cancelled" };
       current.quality = next;
-      update({ quality: next });
+      update({ quality: next, bestFor: next.bestFor });
+      return { ok: true };
+    });
+  };
+
+  const setBestFor = (bestFor: BestFor): Promise<ShareResult> => {
+    const candidate = session;
+    if (candidate === null || !running(candidate) || state.phase !== "live" || candidate.busy) {
+      return Promise.resolve({ ok: false, reason: "busy" });
+    }
+    if (candidate.quality.bestFor === bestFor) return Promise.resolve({ ok: true });
+    return change(async (current, handle) => {
+      const quality = { ...current.quality, bestFor };
+      try {
+        await handle.update({ quality, sound: current.sound });
+      } catch (error) {
+        return failed(error);
+      }
+      if (!running(current)) return { ok: false, reason: "cancelled" };
+      current.quality = quality;
+      update({ quality, bestFor });
       return { ok: true };
     });
   };
@@ -301,6 +329,7 @@ export function createNativeShareController(
     start,
     changeSource,
     setQuality,
+    setBestFor,
     setSound,
     async stop() {
       if (attempt !== null) {
@@ -350,8 +379,7 @@ export function createRoutedShareController(
       return () => void listeners.delete(listener);
     },
     async start(request) {
-      // The camera is the webview's everywhere it is offered.
-      const chosen = request.capabilities.native && request.surface !== "camera" ? native : webview;
+      const chosen = request.capabilities.native ? native : webview;
       if (chosen !== active) {
         if (active.getState().phase !== "idle") return { ok: false, reason: "busy" };
         active = chosen;
@@ -361,6 +389,7 @@ export function createRoutedShareController(
     },
     changeSource: () => active.changeSource(),
     setQuality: (quality) => active.setQuality(quality),
+    setBestFor: (bestFor) => active.setBestFor(bestFor),
     setSound: (on) => active.setSound(on),
     stop: () => active.stop(),
     dismissEnded: () => active.dismissEnded(),

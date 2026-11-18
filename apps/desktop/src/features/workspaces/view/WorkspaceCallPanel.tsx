@@ -53,7 +53,7 @@ function clampRect(rect: WorkspaceRect, bounds: WorkspaceRect): WorkspaceRect {
 
 function defaultRect(bounds: WorkspaceRect): WorkspaceRect {
   const width = Math.max(Math.min(MIN_WIDTH, bounds.width), Math.min(520, Math.round(bounds.width * .38)));
-  const height = Math.max(Math.min(MIN_HEIGHT, bounds.height), Math.min(440, Math.round(bounds.height * .55)));
+  const height = Math.max(Math.min(MIN_HEIGHT, bounds.height), Math.min(560, Math.round(bounds.height * .62)));
   return clampedFloatingRect({
     x: bounds.x + bounds.width - width - Math.min(20, bounds.width / 8),
     // Below a top row's 38 px window header, so the panel never covers the chat's own call keys.
@@ -275,8 +275,8 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, raised, aboveLay
         </div>
       </header>
       <div ref={body} className="workspace-window-body" data-workspace-body="true">
-        <CallSurface forceExpanded showPlaceBar={false} showChatToggle={false} compact={compact}
-          escapeDisabled={hidden || compact} />
+        <CallSurface forceExpanded host="canvas" showPlaceBar={false} showChatToggle={false}
+          compact={compact} escapeDisabled={hidden || compact} />
       </div>
     </section>
     {!hidden && (["nw", "ne", "sw", "se"] as const).map(corner => <button key={corner} type="button"

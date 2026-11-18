@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { enCatalog } from "../../i18n/catalogs/en";
 
 import {
+  changeShareBestFor,
   changeShareQuality,
   changeShareSound,
   changeShareSource,
@@ -18,6 +19,7 @@ function setup(answers: { share?: ShareResult } = {}) {
   const share = {
     changeSource: vi.fn(async () => answers.share ?? { ok: true }),
     setQuality: vi.fn(async () => answers.share ?? { ok: true }),
+    setBestFor: vi.fn(async () => answers.share ?? { ok: true }),
     setSound: vi.fn(async () => answers.share ?? { ok: true }),
     stop: vi.fn(async () => undefined),
   } as unknown as ShareController;
@@ -77,6 +79,25 @@ describe("changing the source of a share", () => {
   });
 });
 
+describe("changing Best for on a live share", () => {
+  it("hands the choice to the controller without a restart", async () => {
+    const { dependencies, notices, share } = setup();
+    expect(await changeShareBestFor("text", dependencies)).toEqual({ ok: true });
+    expect(share.setBestFor).toHaveBeenCalledWith("text");
+    expect(notices).toEqual([]);
+  });
+
+  it("tells a refusal in the quality words", async () => {
+    const { dependencies, notices } = setup({
+      share: { ok: false, reason: "unsupported" },
+    });
+    await changeShareBestFor("motion", dependencies);
+    expect(notices).toEqual([
+      { tone: "warning", title: enCatalog.screenShare.qualityFailed },
+    ]);
+  });
+});
+
 describe("turning the sound of a share on or off", () => {
   it("hands the choice to the controller and says nothing of a success or a second click", async () => {
     for (const answer of [{ ok: true }, { ok: false, reason: "busy" }] as ShareResult[]) {
@@ -100,7 +121,7 @@ describe("turning the sound of a share on or off", () => {
 });
 
 describe("changing the quality of a share", () => {
-  const quality = { resolution: "p720", frameRate: 15 } as const;
+  const quality = { resolution: "p720", frameRate: 15, bestFor: "motion" } as const;
 
   it("hands the quality to the controller and says nothing of a success", async () => {
     const { dependencies, notices, share } = setup();

@@ -56,6 +56,10 @@ export interface HubDialogProps {
   footer?: ReactNode;
   /** The reserved status and error slot; pass `null` to reserve it empty. */
   feedback?: ReactNode;
+  /** Show the header's close button (default true); a status with nothing to cancel turns it off. */
+  closeButton?: boolean;
+  /** Let a long title wrap instead of cutting it at a narrow width. */
+  titleWrap?: boolean;
   /** Grow out of an on-screen object (an avatar into a profile), M2. */
   morphFrom?: HTMLElement | DOMRect | null;
   /** The close button's accessible name ("Close", common catalog). */
@@ -221,6 +225,8 @@ function DialogSurface({
   titleId,
   busy = false,
   headerActions,
+  closeButton = true,
+  titleWrap = false,
   draggable = false,
   contentProps,
   children,
@@ -329,7 +335,7 @@ function DialogSurface({
 })}
         >
           <div data-scope="dialog" data-part="heading" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-heading">
-            <h2 id={headingId} data-scope="dialog" data-part="title" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-title">
+            <h2 id={headingId} data-scope="dialog" data-part="title" data-wrap={titleWrap ? "" : undefined} className="hub-has-scope hub-scope-dialog hub-has-part hub-part-title">
               {title}
             </h2>
             {description !== undefined && (
@@ -343,6 +349,7 @@ function DialogSurface({
               {headerActions}
             </div>
           )}
+          {closeButton && (
           <button
             type="button"
             aria-label={closeLabel}
@@ -356,6 +363,7 @@ function DialogSurface({
           >
             {isMobileRuntime() && mobilePresentation === "page" ? <ArrowLeft aria-hidden="true" size={18} /> : <CloseIcon aria-hidden="true" size={18} />}
           </button>
+          )}
         </header>
         <div data-scope="dialog" data-part="body" className="hub-has-scope hub-scope-dialog hub-has-part hub-part-body">
           {children}

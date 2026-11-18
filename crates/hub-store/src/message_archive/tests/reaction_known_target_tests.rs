@@ -2508,7 +2508,7 @@ fn parked_reaction_real_group_cas_reprepares_after_one_race_and_preserves_exact_
                 parked_at_ms: 10_000,
                 item: *packet.packet_id.as_bytes(),
             },
-            format_level: 1,
+            format_level: hub_core::FORMAT_LEVEL.saturating_sub(1),
             bytes: hub_core::codec::encode_canonical_body(&packet).unwrap(),
         };
         let write = store.database().begin_write().unwrap();

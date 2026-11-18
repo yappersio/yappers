@@ -10,6 +10,7 @@ import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
 
 import type { PresetCapability } from "./capabilityProbe";
 import { offeredFrameRates, offeredResolutions, withResolution } from "./goLiveModel";
+import type { BestFor } from "./shareController";
 
 /**
  * The resolution and the frame rate of a stream (T13, SS6; `docs/design/screen-share.md`,
@@ -22,18 +23,23 @@ import { offeredFrameRates, offeredResolutions, withResolution } from "./goLiveM
 export function QualityFields({
   offered,
   quality,
+  bestFor,
   disabled = false,
   onChange,
+  onBestForChange,
 }: {
   offered: readonly PresetCapability[];
   quality: ShareQuality;
+  bestFor: BestFor;
   disabled?: boolean;
   onChange(quality: ShareQuality): void;
+  onBestForChange(bestFor: BestFor): void;
 }) {
   const { messages } = useI18n();
   const text = messages.screenShare;
   const resolutionId = useId();
   const frameRateId = useId();
+  const bestForId = useId();
   const resolutions = offeredResolutions(offered);
   const frameRates = offeredFrameRates(offered, quality.resolution);
   if (resolutions.length === 0) return null;
@@ -79,8 +85,31 @@ export function QualityFields({
           }))}
           value={String(quality.frameRate)}
           onValueChange={(value) =>
-            onChange({ resolution: quality.resolution, frameRate: Number(value) as ShareFrameRate })
+            onChange({
+              resolution: quality.resolution,
+              frameRate: Number(value) as ShareFrameRate,
+              bestFor: quality.bestFor,
+            })
           }
+        />
+      </div>
+      <div data-scope="quality-fields" data-part="field"
+        className="hub-has-scope hub-scope-quality-fields hub-has-part hub-part-field"
+      >
+        <span id={bestForId} data-scope="quality-fields" data-part="label"
+          className="hub-has-scope hub-scope-quality-fields hub-has-part hub-part-label"
+        >
+          {text.bestFor}
+        </span>
+        <HubSegmented
+          aria-labelledby={bestForId}
+          disabled={disabled}
+          options={[
+            { value: "motion", label: text.smoothMotion },
+            { value: "text", label: text.sharpText },
+          ]}
+          value={bestFor}
+          onValueChange={(value) => onBestForChange(value as BestFor)}
         />
       </div>
     </div>

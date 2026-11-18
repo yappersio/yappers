@@ -35,6 +35,12 @@ macro_rules! store_error_from_redb {
     };
 }
 
+/// Makes a just-renamed or removed entry in `path` durable. A no-op on
+/// Windows, whose file replacement already writes through.
+pub fn sync_directory(path: &std::path::Path) -> std::io::Result<()> {
+    durable_fs::sync_parent(path)
+}
+
 mod accepted_contact_manifest_adoption;
 mod accepted_contact_route;
 mod account_backup;
@@ -134,11 +140,12 @@ mod room_scoped_held_from;
 mod room_scoped_index;
 mod scoped_attachment_reference_page;
 pub use room_scoped_index::{
-    ATTACHMENT_REFS_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES, LANE_CHAIN_KEY_BYTES,
-    OBJECTLESS_KEY_BYTES, REACTION_CHIPS_KEY_BYTES, REACTION_STATES_KEY_BYTES,
-    RoomScopedIndexDelta, RoomScopedIndexTable, attachment_refs_key, chain_positions_key,
-    chain_touches_key, content_key, decrypt_queue_key, epoch_content_key, fallout_key,
-    fingerprints_key, gov_attestations_key, gov_checkpoints_key, gov_frontiers_key,
+    ANCHOR_TIMES_KEY_BYTES, ANCHOR_TIMES_VALUE_BYTES, ATTACHMENT_REFS_KEY_BYTES,
+    DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES, LANE_CHAIN_KEY_BYTES, OBJECTLESS_KEY_BYTES,
+    REACTION_CHIPS_KEY_BYTES, REACTION_STATES_KEY_BYTES, RoomScopedIndexDelta,
+    RoomScopedIndexTable, anchor_times_key, anchor_times_value, attachment_refs_key,
+    chain_positions_key, chain_touches_key, content_key, decrypt_queue_key, epoch_content_key,
+    fallout_key, fingerprints_key, gov_attestations_key, gov_checkpoints_key, gov_frontiers_key,
     gov_positions_key, gov_records_key, gov_stubs_key, held_chains_key, index_meta_key,
     key_grants_key, lane_chain_key, lanes_key, late_unread_key, late_unread_range,
     loss_snapshots_key, mentions_key, message_ids_key, message_payload_refs_key, messages_key,
@@ -189,7 +196,8 @@ mod room_scoped_history_admission;
 pub use room_scoped_history_admission::RoomScopedHistoryAdmissionContext;
 mod room_scoped_history_window;
 pub use room_scoped_history_window::{
-    RoomScopedBackfillCursor, RoomScopedHistoryChoice, RoomScopedHistoryWindow,
+    RoomScopedBackfillCursor, RoomScopedBackfillPhase, RoomScopedHistoryChoice,
+    RoomScopedHistoryWindow,
 };
 mod room_scoped_lane_floor;
 pub use room_scoped_lane_floor::{RoomScopedLaneFloor, RoomScopedLowerSegment};
@@ -226,6 +234,7 @@ mod store_health;
 #[cfg(feature = "swarm-hooks")]
 pub mod swarm_hooks;
 mod vault;
+mod webxdc_storage;
 
 pub use accepted_contact_manifest_adoption::{
     AcceptedContactExactRouteAdoption, AcceptedContactExactRouteOutcome,
@@ -416,7 +425,12 @@ pub use relationship::{
 };
 pub use restore_rendezvous_grants::MAX_RESTORE_RENDEZVOUS_GRANTS;
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
-pub use schema_init::{CURRENT_SCHEMA_VERSION, MIN_READER_SCHEMA_VERSION};
+#[cfg(any(test, feature = "test-support"))]
+pub use schema_init::initialize_with_migrations_for_test;
+pub use schema_init::{
+    CURRENT_SCHEMA_VERSION, FIRST_SCHEMA_VERSION, MIN_READER_SCHEMA_VERSION, MigrationStep,
+    SHIPPED_SCHEMA_VERSIONS,
+};
 pub use scoped_attachment_reference_page::{
     MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE, ScopedAttachmentReferenceCandidate,
     ScopedAttachmentReferenceCursor, ScopedAttachmentReferencePage,
@@ -437,6 +451,10 @@ pub use store_health::{
 pub use vault::{
     VaultAccessError, VaultKey, VaultRepository, VaultSnapshot, read_vault_records,
     remove_vault_directory,
+};
+pub use webxdc_storage::{
+    MAX_WEBXDC_INSTANCE_BYTES, MAX_WEBXDC_STORAGE_ROW_BYTES, WebxdcStorageRepository,
+    WebxdcStorageStoreError,
 };
 
 pub use account_restore::{

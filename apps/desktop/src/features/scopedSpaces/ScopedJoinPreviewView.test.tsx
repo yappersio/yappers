@@ -17,6 +17,20 @@ function render(preview: JoinPreviewState, locale: "en" | "tr" = "en") {
     <ScopedJoinPreviewView preview={preview} onRetry={() => {}} />
   </I18nProvider>);
 }
+describe("the join preview's history line (S7)", () => {
+  it.each(["en", "tr"] as const)("shows the 30-day default only when the link can join, in %s", (locale) => {
+    const catalog = locale === "en" ? enCatalog : trCatalog;
+    const withHistory = renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+      <ScopedJoinPreviewView preview={{ input: "code", phase: "ready", answer }}
+        onRetry={() => {}} showHistory history="last_30_days" />
+    </I18nProvider>);
+    expect(withHistory).toContain(catalog.scopedSpaces.joinHistoryLabel);
+    expect(withHistory).toContain(catalog.scopedSpaces.joinHistoryLast30Days);
+    const without = render({ input: "code", phase: "ready", answer }, locale);
+    expect(without).not.toContain(catalog.scopedSpaces.joinHistoryLabel);
+  });
+});
+
 describe("join preview facts", () => {
   it.each(["en", "tr"] as const)("renders name, known counts, inviter and approval in %s without a photo fetch", (locale) => {
     const html = render({ input: "code", phase: "ready", answer }, locale);

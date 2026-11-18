@@ -36,6 +36,7 @@ pub mod hub_card;
 pub mod hub_card_governance_bootstrap;
 pub mod local_history;
 pub mod local_message;
+pub mod local_webxdc;
 pub mod mailbox;
 pub mod outbox_payload;
 pub mod pairing;
@@ -121,6 +122,10 @@ pub use local_message::{
     LocalMessageBinding, LocalMessageDirection, LocalMessageError, MAX_LOCAL_MESSAGE_BYTES,
     MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage, open_local_message,
     open_local_message_body, seal_local_message, seal_local_message_body,
+};
+pub use local_webxdc::{
+    MAX_SEALED_WEBXDC_STORAGE_BYTES, MAX_WEBXDC_INSTANCE_BYTES, MAX_WEBXDC_STORAGE_PLAINTEXT_BYTES,
+    WebxdcAddressKey, WebxdcStorageError, WebxdcStorageKey,
 };
 pub use outbox_payload::{
     MAX_SEALED_OUTBOX_PAYLOAD_BYTES, OutboxPayloadError, SealedOutboxPayload, open_outbox_payload,
@@ -210,10 +215,16 @@ pub use space_avatar::{
     encrypt_space_avatar, open_space_avatar,
 };
 pub use vault::{
-    DeviceVaultSession, MAX_PASSWORD_VERIFIER_BYTES, OpenedDeviceVaultBinding, PasswordKdfParams,
-    PasswordVerifier, PendingPlatformVaultRecord, PreparedPlatformVaultRecord, RootVaultSession,
-    UnlockThrottle, VaultCapabilities, VaultError, VaultPassword, VaultProtectorKind, VaultRecord,
-    VaultRecordKind, purge_system_dek_cache, vault_capabilities,
+    DeviceRecoveryMaterial, DeviceVaultSession, MAX_PASSWORD_VERIFIER_BYTES,
+    OpenedDeviceVaultBinding, PasswordKdfParams, PasswordVerifier, PendingPlatformVaultRecord,
+    PreparedPlatformVaultRecord, RootVaultSession, UnlockThrottle, VaultCapabilities, VaultError,
+    VaultPassword, VaultProtectorKind, VaultRecord, VaultRecordKind, purge_system_dek_cache,
+    vault_capabilities,
+};
+#[cfg(feature = "internal-test-hooks")]
+pub use vault::{
+    platform_discard_calls_for_test, reset_platform_discard_calls_for_test,
+    reset_vault_open_counts_for_test, vault_open_counts_for_test,
 };
 pub use voice_link::{
     VOICE_LINK_EXPORTER_LABEL, VoiceLinkExporterSecret, sign_voice_link_proof,

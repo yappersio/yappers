@@ -1,15 +1,15 @@
 import { isAndroidRuntime } from "../shared/platform/mobileRuntime";
 import { requestAndroidNative } from "../shared/platform/androidNative";
+import { deviceStorage, MOBILE_HAPTICS_KEY } from "../shared/storage/scopedStorage";
 
-const KEY = "hub.mobile.haptics.v1";
 function readPreference(fallback: boolean): boolean {
-  try { return localStorage.getItem(KEY) !== "false"; } catch { return fallback; }
+  try { return deviceStorage.getItem(MOBILE_HAPTICS_KEY) !== "false"; } catch { return fallback; }
 }
 let enabled = readPreference(true);
 const listeners = new Set<() => void>();
 function notify(): void { for (const listener of listeners) listener(); }
 function onStorage(event: StorageEvent): void {
-  if (event.key !== null && event.key !== KEY) return;
+  if (event.key !== null && event.key !== MOBILE_HAPTICS_KEY) return;
   const next = readPreference(enabled);
   if (next !== enabled) { enabled = next; notify(); }
 }
@@ -17,7 +17,7 @@ function onStorage(event: StorageEvent): void {
 export function mobileHapticsEnabled(): boolean { return enabled; }
 export function setMobileHapticsEnabled(next: boolean): void {
   enabled = next;
-  try { localStorage.setItem(KEY, String(next)); } catch { /* Keep this session's explicit choice. */ }
+  try { deviceStorage.setItem(MOBILE_HAPTICS_KEY, String(next)); } catch { /* Keep this session's explicit choice. */ }
   notify();
 }
 export function subscribeMobileHaptics(listener: () => void): () => void {

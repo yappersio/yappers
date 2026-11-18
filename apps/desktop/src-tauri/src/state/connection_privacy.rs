@@ -215,7 +215,7 @@ mod tests {
         setting.save(ConnectionPrivacy::Standard).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "{\"connection_privacy\":\"standard\"}"
+            "{\"value\":{\"connection_privacy\":\"standard\"},\"version\":1}"
         );
         assert!(!path.with_extension("json.tmp").exists());
         std::fs::remove_file(&path).unwrap();

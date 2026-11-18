@@ -100,7 +100,11 @@ pub(crate) use carrier::{
     CarrierPeer, DirectCarrier, StreamCarrier, StreamInbox, VoiceLinkCarrier,
 };
 use hub::{HubCommand, HubHandle, HubInput};
-pub use rate::{ShareFrameRate, ShareQuality, ShareResolution};
+pub use rate::{
+    CameraEncoding, ShareBestFor, ShareFrameRate, ShareQuality, ShareResolution, camera_encodings,
+};
+#[cfg(test)]
+pub(crate) use viewer::LINK_WAIT;
 
 use crate::HubApp;
 
@@ -182,6 +186,8 @@ pub enum PushOutcome {
 /// What the encoder aims for (see the module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncoderTargets {
+    /// The encoding these targets are for: `0` main, `1` a camera's low one.
+    pub encoding: u8,
     pub bitrate_bps: u32,
     pub fps: u8,
     /// The size preset to encode at, the quality's own or one below it.
@@ -215,8 +221,10 @@ pub enum ShareEnd {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SharerEvent {
     Targets(EncoderTargets),
-    /// Encode the next frame as a keyframe.
-    KeyframeWanted,
+    /// Encode the next frame of `encoding` as a keyframe.
+    KeyframeWanted {
+        encoding: u8,
+    },
     Notice(SharerNotice),
     /// Everyone who watches now, relayed viewers included.
     Viewers(Vec<StreamPeer>),
@@ -228,7 +236,16 @@ pub enum SharerEvent {
 pub struct ViewerFrame {
     pub sequence: u64,
     pub keyframe: bool,
+    /// The publication's track.
+    pub track: TrackKind,
+    /// The encoding this frame belongs to: `0` main, `1` a camera's low one.
+    pub encoding: u8,
+    /// This frame's temporal layer inside its encoding.
+    pub temporal: u8,
     pub capture_timestamp_us: u64,
+    /// The publisher's stamp on its own clock, in Unix microseconds; `0`
+    /// when the publisher had no clock reading.
+    pub capture_unix_us: u64,
     pub codec: AudioCodecProfile,
     pub payload: Vec<u8>,
 }
@@ -273,6 +290,8 @@ pub enum ViewerEvent {
     Info(StreamInfo),
     Frame(ViewerFrame),
     Notice(ViewerNotice),
+    /// The publisher lowered this subscription from what it asked.
+    Serving(hub_core::video_media::StreamServing),
     Ended(WatchEnd),
 }
 
@@ -281,6 +300,31 @@ pub enum ViewerEvent {
 pub struct ShareSession {
     pub generation: u64,
     pub events: mpsc::Receiver<SharerEvent>,
+}
+
+/// What a viewer asks of one subscription: at the start and when its stage
+/// changes. The wish is kept apart from what the publisher serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WatchAsk {
+    /// `Some(0)` main, `Some(1)` a camera's low encoding; `None` keeps the
+    /// place and sends no video.
+    pub encoding: Option<u8>,
+    /// How many temporal layers the viewer decodes.
+    pub max_temporal: u8,
+    /// The pixel height of the viewer's tile, a hint for the publisher.
+    pub max_height: u16,
+    /// The highest H.264 `level_idc` the viewer decodes; 0 means no limit.
+    pub h264_level: u8,
+}
+
+impl WatchAsk {
+    /// The main encoding, no temporal limit, no size or level hint.
+    pub const MAIN: Self = Self {
+        encoding: Some(0),
+        max_temporal: 0,
+        max_height: 0,
+        h264_level: 0,
+    };
 }
 
 /// A stream this device watches.
@@ -366,6 +410,22 @@ pub struct LiveViewer {
     pub parent: Option<StreamPeer>,
     /// Hops from this device.
     pub depth: u8,
+}
+
+/// What a call's hub asks of this device's voice links now
+/// (P-VOICE-FORWARDERS section 3.12).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LinkWants {
+    /// Every peer a share or a watch needs a link to, beyond the ones the
+    /// call links anyway: a watch's publisher and its relay parent and
+    /// children.
+    pub peers: BTreeSet<StreamPeer>,
+    /// The peers that feed this device: a watch's publisher while it has no
+    /// relaying parent, and its relay parents. This device dials them.
+    pub upstream: BTreeSet<StreamPeer>,
+    /// The peers this device feeds: the children it relays a watched stream
+    /// to. They dial this device.
+    pub downstream: BTreeSet<StreamPeer>,
 }
 
 /// Screen sharing in this device's call now.
@@ -530,10 +590,10 @@ pub(crate) struct ScreenShareRuntime {
     current: Mutex<Option<HubHandle>>,
     relay: Arc<Mutex<upload_estimate::RelayMemory>>,
     state: watch::Sender<ScreenShareState>,
-    /// The peers the served call's hub needs a link to for the stream it
-    /// watches: in a large voice call, its relay parent and children
-    /// (P-VOICE-FORWARDERS section 3.12).
-    link_wants: watch::Sender<BTreeSet<StreamPeer>>,
+    /// What the served call's hub needs of the voice links now: the peers a
+    /// share or watch needs, and which side dials each (P-VOICE-FORWARDERS
+    /// section 3.12).
+    link_wants: watch::Sender<LinkWants>,
     /// What voice forwarding takes of the upload, ahead of any share.
     voice: Arc<upload_estimate::VoiceReserve>,
     /// The number of the hub that publishes `state`, 0 for none.
@@ -550,7 +610,7 @@ impl Default for ScreenShareRuntime {
             current: Mutex::new(None),
             relay: Arc::new(Mutex::new(upload_estimate::RelayMemory::default())),
             state: watch::Sender::new(ScreenShareState::default()),
-            link_wants: watch::Sender::new(BTreeSet::new()),
+            link_wants: watch::Sender::new(LinkWants::default()),
             voice: Arc::new(upload_estimate::VoiceReserve::default()),
             publishing: Arc::new(AtomicU64::new(0)),
             next_link: Mutex::new(0),
@@ -604,18 +664,18 @@ impl ScreenShareRuntime {
                 self.publishing.store(0, Ordering::Release);
             }
             self.state.send_replace(ScreenShareState::default());
-            self.link_wants.send_replace(BTreeSet::new());
+            self.link_wants.send_replace(LinkWants::default());
         }
     }
 
-    /// The peers the served call's hub needs a link to now (see
+    /// What the served call's hub needs of the voice links now (see
     /// `link_wants`).
-    pub(crate) fn link_wants(&self) -> BTreeSet<StreamPeer> {
+    pub(crate) fn link_wants(&self) -> LinkWants {
         self.link_wants.borrow().clone()
     }
 
     /// Follows [`Self::link_wants`].
-    pub(crate) fn subscribe_link_wants(&self) -> watch::Receiver<BTreeSet<StreamPeer>> {
+    pub(crate) fn subscribe_link_wants(&self) -> watch::Receiver<LinkWants> {
         self.link_wants.subscribe()
     }
 
@@ -759,6 +819,7 @@ impl ScreenShareRuntime {
         sharer: StreamPeer,
         track: TrackKind,
         decoders: VideoDecoders,
+        ask: WatchAsk,
     ) -> Result<WatchSession, ScreenShareError> {
         static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
@@ -768,6 +829,7 @@ impl ScreenShareRuntime {
             sharer,
             track,
             decoders,
+            ask,
             events,
             reply,
         })
@@ -779,8 +841,8 @@ impl ScreenShareRuntime {
         })
     }
 
-    async fn set_watch_video(&self, id: u64, video: bool) -> Result<(), ScreenShareError> {
-        self.ask(|reply| HubCommand::WatchVideo { id, video, reply })
+    async fn set_watch_ask(&self, id: u64, ask: WatchAsk) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::WatchAsk { id, ask, reply })
             .await
     }
 
@@ -789,10 +851,14 @@ impl ScreenShareRuntime {
             .await
     }
 
-    fn report_decoder_queue(&self, id: u64, frames: u16) {
+    fn report_decoder_queue(&self, id: u64, queued: u16, decoded: u16) {
         let current = lock(&self.current);
         if let Some(hub) = current.as_ref() {
-            hub.input(HubInput::DecoderQueue(id, frames));
+            hub.input(HubInput::DecoderQueue {
+                id,
+                queued,
+                decoded,
+            });
         }
     }
 
@@ -894,23 +960,24 @@ impl ScreenShareUseCases {
         self.runtime().stop(track, ShareEnd::Stopped).await
     }
 
-    /// Watches `sharer`'s `track`, each publication on its own.
-    /// Refused without a link to it, for this device's own stream, or for an
-    /// account this device blocked.
+    /// Watches `sharer`'s `track`, each publication on its own. In a large
+    /// call the link is made on demand: the watch waits up to a few seconds
+    /// for it, then [`ScreenShareError::SharerUnreachable`]. Refused for this
+    /// device's own stream or for an account this device blocked.
     pub async fn watch(
         &self,
         sharer: StreamPeer,
         track: TrackKind,
         decoders: VideoDecoders,
+        ask: WatchAsk,
     ) -> Result<WatchSession, ScreenShareError> {
-        self.runtime().watch(sharer, track, decoders).await
+        self.runtime().watch(sharer, track, decoders, ask).await
     }
 
-    /// Pauses (`false`) or resumes the video of the stream this device
-    /// watches: its stage is hidden or shown again. Resuming starts at a
-    /// keyframe.
-    pub async fn set_watch_video(&self, id: u64, video: bool) -> Result<(), ScreenShareError> {
-        self.runtime().set_watch_video(id, video).await
+    /// Asks another encoding, temporal limit or size of the subscription
+    /// `id`; `encoding: None` pauses its video. Resuming starts at a keyframe.
+    pub async fn set_watch_ask(&self, id: u64, ask: WatchAsk) -> Result<(), ScreenShareError> {
+        self.runtime().set_watch_ask(id, ask).await
     }
 
     /// The decoder needs a keyframe.
@@ -918,9 +985,10 @@ impl ScreenShareUseCases {
         self.runtime().request_keyframe(id).await
     }
 
-    /// How many frames wait in the decoder now, for the viewer's reports.
-    pub fn report_decoder_queue(&self, id: u64, frames: u16) {
-        self.runtime().report_decoder_queue(id, frames);
+    /// How many frames wait in the decoder now, and how many it decoded in
+    /// the interval, for the viewer's reports.
+    pub fn report_decoder_queue(&self, id: u64, queued: u16, decoded: u16) {
+        self.runtime().report_decoder_queue(id, queued, decoded);
     }
 
     /// Stops watching.

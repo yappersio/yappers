@@ -624,7 +624,7 @@ mod tests {
         settings.save(hidden, 1_000).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            r#"{"shareStatus":false,"typingIndicators":true,"hiddenSinceMs":1000}"#
+            r#"{"value":{"hiddenSinceMs":1000,"shareStatus":false,"typingIndicators":true},"version":1}"#
         );
         let reopened = DesktopPresenceSettings::open(directory.path());
         assert_eq!(reopened.current(), hidden);
@@ -640,7 +640,7 @@ mod tests {
         reopened.save(PresenceSettings::default(), 3_000).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            r#"{"shareStatus":true,"typingIndicators":true}"#
+            r#"{"value":{"shareStatus":true,"typingIndicators":true},"version":1}"#
         );
         assert_eq!(reopened.hidden_since_ms(), None);
         assert!(!directory.path().join("presence-settings.json.tmp").exists());

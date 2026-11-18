@@ -503,7 +503,7 @@ mod tests {
         settings.save(chosen.clone()).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            r#"{"choice":"custom","urls":["https://relay.example.org/","http://localhost:3340/"]}"#
+            r#"{"value":{"choice":"custom","urls":["https://relay.example.org/","http://localhost:3340/"]},"version":1}"#
         );
         assert_eq!(
             DesktopRelaySettings::open(directory.path()).choice(),
@@ -513,7 +513,7 @@ mod tests {
         settings.save(RelayChoice::Default).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            r#"{"choice":"default"}"#
+            r#"{"value":{"choice":"default"},"version":1}"#
         );
         assert_eq!(
             DesktopRelaySettings::open(directory.path()).choice(),
@@ -622,7 +622,7 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             format!(
-                r#"{{"choice":"custom","urls":["https://relay.example.org/"],"pkarr":"{PKARR}"}}"#
+                r#"{{"value":{{"choice":"custom","pkarr":"{PKARR}","urls":["https://relay.example.org/"]}},"version":1}}"#
             )
         );
         assert_eq!(

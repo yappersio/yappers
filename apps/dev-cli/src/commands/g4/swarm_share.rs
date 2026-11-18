@@ -327,6 +327,7 @@ impl Feed<'_> {
         record: &mut ShareRecord,
     ) -> Result<(), G4Error> {
         let mut targets = EncoderTargets {
+            encoding: 0,
             bitrate_bps: quality.target_bps(),
             fps: quality.frame_rate.fps(),
             resolution: quality.resolution,
@@ -351,7 +352,7 @@ impl Feed<'_> {
                             record.targets.push(TargetChange::new(ms_since(self.start), next));
                         }
                     }
-                    Some(SharerEvent::KeyframeWanted) => {
+                    Some(SharerEvent::KeyframeWanted { .. }) => {
                         keyframe = true;
                         record.keyframes_wanted += 1;
                     }

@@ -64,7 +64,8 @@
 
 :root:not([data-mobile-runtime])
   .hub-scope-messages-surface.hub-part-root:has(> .call-expansion[data-expanded="true"]) {
-  grid-template-columns: minmax(0, 1fr) minmax(0, var(--hub-layout-aside-w));
+  grid-template-columns:
+    minmax(0, 1fr) minmax(0, var(--call-chat-w, var(--hub-layout-aside-w)));
   grid-template-rows: auto minmax(0, 1fr);
 }
 

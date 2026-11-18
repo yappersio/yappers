@@ -155,6 +155,10 @@ fn off_retries_mailbox_outage_and_disables_native_only_after_acceptance() {
     push.set_choice(false).unwrap();
     assert_eq!(record(&settings).push_choice, Some(false));
     assert!(record(&settings).unregister_pending);
+    assert!(
+        !push.unregister_acknowledged(),
+        "a local Off choice is not the mailbox answer"
+    );
     let now = Instant::now();
     let (generation, Action::Register(None, _)) = next(&push, now).unwrap() else {
         panic!("unregister first")
@@ -172,6 +176,10 @@ fn off_retries_mailbox_outage_and_disables_native_only_after_acceptance() {
     push.completed(generation, Ok(None), now).unwrap();
     assert_eq!(push.snapshot().state, PushState::Off);
     assert!(!record(&settings).unregister_pending);
+    assert!(
+        push.unregister_acknowledged(),
+        "the mailbox accepted the unregister"
+    );
     let (generation, Action::Disable) = next(&push, now).unwrap() else {
         panic!("disable after answer")
     };
