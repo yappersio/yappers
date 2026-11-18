@@ -15,6 +15,9 @@
 :root[data-mobile-runtime] .mobile-menu-row[aria-disabled="true"] { opacity: .45; }
 :root[data-mobile-runtime] .mobile-menu-row[data-tone="danger"] { color: var(--hub-danger-ink); }
 :root[data-mobile-runtime] .mobile-menu-icon { width: 24px; flex: 0 0 24px; display: inline-flex; justify-content: center; }
+/* The account sheet's two-line rows carry the 40 px account avatar; every icon
+   column in that sheet grows with it, so Add and Manage stay in one line. */
+:root[data-mobile-runtime] .mobile-menu-viewport:has(> .mobile-menu-row > .mobile-menu-icon > .hub-scope-accounts.hub-part-avatar[data-size="xl"]) .mobile-menu-icon { width: 40px; flex-basis: 40px; }
 :root[data-mobile-runtime] .mobile-menu-text { flex: 1; min-width: 0; }
 :root[data-mobile-runtime] .mobile-menu-text small, :root[data-mobile-runtime] .mobile-menu-slider small { display: block; opacity: .7; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); margin-top: 4px; }
 :root[data-mobile-runtime] .mobile-menu-group { margin: 12px; opacity: .7; font: var(--hub-type-section-label); font-stretch: var(--hub-type-section-label-stretch); letter-spacing: var(--hub-type-section-label-tracking); text-transform: var(--hub-type-section-label-case); }

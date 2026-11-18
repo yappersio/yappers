@@ -21,7 +21,6 @@ import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
 import { HubNumberField } from "../../shared/ui/primitive/HubNumberField";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubProgress } from "../../shared/ui/primitive/HubProgress";
-import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubSelect, type SelectOption } from "../../shared/ui/overlay/HubSelect";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
@@ -39,6 +38,7 @@ import {
 } from "./contentPolicyModel";
 import {
   SettingsGroup,
+  SettingsLoading,
   SettingsPage,
   SettingsResult,
   SettingsRow,
@@ -172,12 +172,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
       description={text.contributionDescription}
     >
       {loading && settings === null && errorCode === null && (
-        <p role="status" data-scope="settings-page" data-part="loading"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
-        >
-          <HubSpinner size={16} />
-          {messages.common.loading}
-        </p>
+        <SettingsLoading label={messages.common.loading} />
       )}
       {errorCode !== null && settings === null && (
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>

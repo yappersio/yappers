@@ -9,8 +9,26 @@ import { dmCallStore } from "../messages/calls/dmCallStore";
 import { IDLE_DM_CALL_STATE } from "../messages/calls/dmCallModel";
 import type { ScopedVoiceState } from "../../bridge/scopedVoiceBridge";
 import type { AnnouncedStream } from "../../bridge/screenShareBridge";
-import type { WatchController, WatchState } from "../screenShare/watchController";
+import type { MediaAsk, MediaEntryState, MediaRegistry } from "../screenShare/watchController";
 import { settle } from "../../test/settle";
+
+function fakeRegistry() {
+  const wants: Array<{ key: string; ask: MediaAsk | null }> = [];
+  const api: MediaRegistry = {
+    want: async (key, ask) => { wants.push({ key, ask }); return { ok: true }; },
+    getState: (key) => ({ key, peer: null, track: "camera", phase: "idle", session: 0,
+      canvasVersion: 0, info: null, playing: false, size: null, notice: null,
+      catchingUp: false, video: true, serving: null, ended: null, stats: null }) as MediaEntryState,
+    states: () => [],
+    version: () => wants.length,
+    subscribe: () => () => undefined,
+    canvasOf: () => null,
+    holdStage: () => () => undefined,
+    stageShown: () => false,
+    stopAll: async () => undefined,
+  };
+  return { api, wants };
+}
 
 function fixture() {
   const store = createScopedVoiceStore();
@@ -22,32 +40,11 @@ function fixture() {
     inputSensitivity: 0, call: { forwarded: false, relayingFor: 0, notice: null } };
   store.setState({ voice });
   const start = vi.fn(async (_current: () => boolean, _call: { oneToOne: boolean }) => true),
-    stop = vi.fn(async () => {});
-  const listeners = new Set<() => void>();
-  const screen = { getState: () => ({ phase: "idle", sharer: null }),
-    subscribe: (changed: () => void) => {
-      listeners.add(changed); return () => { listeners.delete(changed); };
-    },
-    stop: vi.fn(async () => {}), drained: async () => {} } as unknown as WatchController;
-  type Slot = { controller: WatchController; active: boolean; listeners: Set<() => void> };
-  const controllers: Slot[] = [];
-  const camera = () => {
-    const slot = { controller: null as unknown as WatchController,
-      active: false, listeners: new Set<() => void>() };
-    slot.controller = {
-      getState: () => ({ phase: slot.active ? "watching" : "idle", sharer: null } as WatchState),
-      subscribe: (listener: () => void) => {
-        slot.listeners.add(listener); return () => { slot.listeners.delete(listener); };
-      },
-      watch: vi.fn(async () => { slot.active = true; return { ok: true as const }; }),
-      stop: vi.fn(async () => { slot.active = false; }), drained: async () => {},
-    } as unknown as WatchController;
-    controllers.push(slot); return slot.controller;
-  };
-  const notify = vi.fn();
-  const runtime = createCallMediaRuntime({ camera, screen, start, stop,
-    cameraShared: () => start.mock.calls.length > stop.mock.calls.length,
-    text: () => enCatalog.screenShare, notify });
+    stop = vi.fn(async () => undefined);
+  const registry = fakeRegistry();
+  const runtime = createCallMediaRuntime({ registry: registry.api, start, stop,
+    cameraShared: () => false, text: () => enCatalog.screenShare, notify: vi.fn(),
+    device: () => "desktop" });
   // Every session this binding hands the shared runtime, as the stage receives it.
   const entered: CallMediaSession[] = [];
   const enter = runtime.enter.bind(runtime);
@@ -55,16 +52,18 @@ function fixture() {
   let streams: AnnouncedStream[] = [];
   const visible = true, available = true;
   const binding = bindScopedCallMedia(store, runtime, () => ({ visible, available,
-    streams, participants: streams.map(stream => stream.sharer), cap: 4 }));
+    streams, participants: [{ accountId: "a", deviceId: "self" },
+      ...streams.map(stream => stream.sharer)], kind: "space",
+    self: { accountId: "a", deviceId: "self" } }));
   const requestKey = `a:voice:${voice.channel!.joinId}`;
-  // The call stage shows, as `useCallMediaStage` holds it.
   runtime.holdStage(requestKey);
-  return { store, voice, runtime, start, stop, screen, notify, binding, requestKey,
-    controllers, listeners, entered,
+  return { store, voice, runtime, start, stop, registry, binding, requestKey, entered,
     remote() {
-      streams = [{ sharer: { accountId: "remote", deviceId: "device" },
-        track: "camera", info: { generation: "1", sound: false, encodings: [] } }] as AnnouncedStream[];
+      const peer = { accountId: "remote", deviceId: "device" };
+      streams = [{ sharer: peer,
+        track: "camera", info: { generation: "1", sound: false, encodings: [] } }];
       binding.update();
+      return peer;
     },
     async dispose() { binding.stop(); await runtime.cameraOff(); await settle(); },
   };
@@ -72,26 +71,22 @@ function fixture() {
 afterEach(() => dmCallStore.setState({ state: IDLE_DM_CALL_STATE }));
 
 it("opens a Space call's remote camera with no prepare step", async () => {
-  const f = fixture(); f.remote(); await settle();
-  expect(f.entered.at(-1)).not.toHaveProperty("prepareReception");
-  expect(f.runtime.getSnapshot().mode).toBe("cameras");
-  expect(f.runtime.getSnapshot().cameras.map(camera => camera.reason)).toEqual([null]);
-  expect(f.controllers).toHaveLength(1);
-  expect(f.controllers[0]?.controller.watch).toHaveBeenCalledTimes(1);
+  const f = fixture(); const peer = f.remote();
+  f.runtime.setTiles([{ peer, track: "camera", height: 480 }]);
+  await settle();
+  expect(f.entered.at(-1)?.kind).toBe("space");
+  expect(f.registry.wants.some(({ key, ask }) => key === "remote:device:camera" && ask !== null))
+    .toBe(true);
   await f.dispose();
 });
 
-it("reuses one scoped owner across joins, releasing controllers and listeners", async () => {
-  const f = fixture(); f.remote(); await settle();
-  expect(f.controllers[0]?.active).toBe(true);
-  f.runtime.holdStage(`a:voice:${"2".repeat(32)}`);
-  f.store.setState({ voice: { ...f.voice,
-    channel: { ...f.voice.channel!, joinId: "2".repeat(32) } } });
+it("releases every subscription when the binding stops", async () => {
+  const f = fixture(); const peer = f.remote();
+  f.runtime.setTiles([{ peer, track: "camera", height: 480 }]);
   await settle();
-  expect(f.controllers.map(slot => slot.active)).toEqual([false, true]);
-  expect(f.controllers[0]?.listeners.size).toBe(0);
-  expect(f.listeners.size).toBe(1);
-  await f.dispose(); await f.dispose();
-  expect(f.controllers.every(slot => !slot.active && slot.listeners.size === 0)).toBe(true);
-  expect(f.listeners.size).toBe(0);
+  const before = f.registry.wants.length;
+  await f.dispose();
+  expect(f.registry.wants.length).toBeGreaterThan(before);
+  expect(f.registry.wants.at(-1)?.ask).toBeNull();
+  expect(f.runtime.getSnapshot().watchedScreen).toBeNull();
 });

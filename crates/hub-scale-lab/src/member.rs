@@ -142,7 +142,6 @@ impl PoolMember {
         let space = space_scope(room_id);
         let header = acceptance_header(
             invite_operation_id,
-            &invite.operation.unsigned.id_body,
             &invite.header,
             &GovernanceDraft {
                 scope: space,

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getStartWithWindows, setStartWithWindows } from "../../bridge/windowsStartupBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { SettingsGroup } from "./SettingsPage";
 
@@ -44,7 +45,7 @@ export function SettingsWindowsStartup() {
 
   if (phase === "unsupported") return null;
   return <SettingsGroup title={text.windowsStartupTitle}>
-    {phase === "loading" ? <p role="status">{messages.common.loading}</p> :
+    {phase === "loading" ? <HubLoading size="inline" label={messages.common.loading} /> :
       phase === "error" ? <>
         <p role="alert">{text.windowsStartupFailed}</p>
         <HubButton onClick={() => setRetry(value => value + 1)}>{messages.common.retry}</HubButton>

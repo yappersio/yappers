@@ -4,9 +4,10 @@
 //! Wire types only. Every GOVERNANCE operation's body is a
 //! [`GovernanceRecord`]: its header, required since plan slice S46m, then
 //! today's action unchanged. The evaluator that judges a record's named
-//! subjects, clocks and authority (plan slice S46k, `hub_room`) does not
-//! live here: this module only encodes, decodes and shape-checks the
-//! header's own fields.
+//! subjects and authority (plan slice S46k, `hub_room`) does not live here:
+//! since design note 25 W2 a header names only the heads of each subject, and
+//! every device derives the subject clock from them. This module only
+//! encodes, decodes and shape-checks the header's own fields.
 //!
 //! **What a record cannot state.** A record's id is derived from its body,
 //! header included, so a header can never name its own record.
@@ -52,8 +53,7 @@ use crate::{
         GOVERNANCE_HEADER_BODY_BYTES, GOVERNANCE_HEADER_READS, GOVERNANCE_HEADER_WRITES,
         GOVERNANCE_NAMED_IDS, ROOM_OPERATION_BODY_BYTES, ROOM_SCOPED_CHAIN_REF_ID_BODY_BYTES,
         ROOM_SCOPED_CONTROL_EXTENSION_BYTES, ROOM_WORD_FILTER_PAGES, SMALL_EXTENSION_BYTES,
-        SUBJECT_CLOCK_BYTES, SUBJECT_CLOCK_ENTRIES, SUBJECT_KEY_BYTES, SUBJECT_READ_BYTES,
-        SUBJECT_WRITE_BYTES, UNKNOWN_SUBJECT_BODY_BYTES,
+        SUBJECT_KEY_BYTES, SUBJECT_READ_BYTES, SUBJECT_WRITE_BYTES, UNKNOWN_SUBJECT_BODY_BYTES,
     },
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
@@ -816,78 +816,39 @@ fn reject_zero_id(id: &[u8; 32]) -> Result<(), RoomScopedGovernanceShapeError> {
     }
 }
 
-/// One subject's version vector (ADR 0055 plan slice S46j): one entry per
-/// device chain that has written the subject, kept ascending by
-/// [`ChainRef`], each paired with the chain's `author_seq` at that write --
-/// its dot for this subject.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubjectClock {
-    pub entries: BoundedVec<(ChainRef, u64), SUBJECT_CLOCK_ENTRIES>,
-    /// Set when the writer left out entries because the complete clock
-    /// would have overflowed the operation body. An omitted entry and one
-    /// that is genuinely absent -- a chain that never wrote this subject --
-    /// look the same on their own; this flag is what tells the two apart.
-    /// When `false`, every chain that ever wrote the subject has an entry,
-    /// and a receiver's check that this record's clock equals the join of
-    /// its superseded records' clocks plus its own dot applies in full.
-    /// When `true`, the clock may be missing entries, that join check does
-    /// not apply, and domination for an omitted chain instead falls back to
-    /// the record's causal past (both the evaluator's job, plan slice
-    /// S46k). The decoder accepts a clock with fewer entries than
-    /// `SUBJECT_CLOCK_ENTRIES` either way.
-    pub truncated: bool,
-}
-
-impl SubjectClock {
-    /// Entries are kept strictly ascending by `ChainRef`; an out-of-order
-    /// pair, including one repeated chain, is rejected.
-    pub fn validate_shape(&self) -> Result<(), RoomScopedGovernanceShapeError> {
-        if self
-            .entries
-            .as_slice()
-            .windows(2)
-            .any(|pair| pair[0].0 >= pair[1].0)
-        {
-            return Err(RoomScopedGovernanceShapeError::UnsortedClock);
-        }
-        Ok(())
-    }
-}
-
-/// A subject this record creates or updates (ADR 0055 plan slice S46j).
+/// A subject this record creates or updates (ADR 0055 plan slice S46j): the
+/// subject, and the heads of it this write supersedes (design note 25, W2 keeps
+/// at most [`GOVERNANCE_NAMED_IDS`] of them). Every device derives the
+/// subject's clock from these heads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubjectWrite {
     pub subject: SubjectKey,
     /// The subject's heads this write supersedes.
     pub supersedes: BoundedVec<RoomOperationId, GOVERNANCE_NAMED_IDS>,
-    pub clock: SubjectClock,
 }
 
 /// A subject a rule consults without writing it -- `MEMBER(target)` for a
 /// rejoin invite, `ADMIN(incarnation)` for a privileged subject, or
 /// `ASSIGN(own incarnation, role)` for self-escalation (ADR 0055 plan slice
-/// S46j).
+/// S46j): the subject, and the heads of it this read names as seen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubjectRead {
     pub subject: SubjectKey,
     /// The subject's heads this read names as seen.
     pub seen: BoundedVec<RoomOperationId, GOVERNANCE_NAMED_IDS>,
-    pub clock: SubjectClock,
 }
 
 impl SubjectWrite {
     pub fn validate_shape(&self) -> Result<(), RoomScopedGovernanceShapeError> {
         self.subject.validate_shape()?;
-        validate_named_ids(self.supersedes.as_slice())?;
-        self.clock.validate_shape()
+        validate_named_ids(self.supersedes.as_slice())
     }
 }
 
 impl SubjectRead {
     pub fn validate_shape(&self) -> Result<(), RoomScopedGovernanceShapeError> {
         self.subject.validate_shape()?;
-        validate_named_ids(self.seen.as_slice())?;
-        self.clock.validate_shape()
+        validate_named_ids(self.seen.as_slice())
     }
 }
 
@@ -1134,8 +1095,6 @@ pub enum RoomScopedGovernanceShapeError {
     ZeroIdentifier,
     #[error("named record ids must be nonzero and strictly ascending")]
     UnsortedIds,
-    #[error("a subject clock's entries must be strictly ascending by chain ref")]
-    UnsortedClock,
     #[error("a governance header names the same subject twice")]
     DuplicateSubject,
     #[error("invalid room scope")]
@@ -1153,12 +1112,6 @@ canonical_body!(
     "governance-subject-key-v1",
     SUBJECT_KEY_BYTES,
     SubjectKey::validate_shape
-);
-canonical_body!(
-    SubjectClock,
-    "governance-subject-clock-v1",
-    SUBJECT_CLOCK_BYTES,
-    SubjectClock::validate_shape
 );
 canonical_body!(
     SubjectWrite,

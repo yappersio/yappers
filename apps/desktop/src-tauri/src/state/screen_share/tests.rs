@@ -17,9 +17,9 @@ fn open_state() -> (tempfile::TempDir, DesktopState) {
 
 fn settings_input() -> ShareSettingsInput {
     serde_json::from_value(json!({
-        "quality": { "resolution": "p1080", "frameRate": 30 },
+        "quality": { "resolution": "p1080", "frameRate": 30, "bestFor": "motion" },
         "stream": {
-            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false
+            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false, "low": false
         }
     }))
     .unwrap()
@@ -83,9 +83,9 @@ fn hold_track(state: &DesktopState, track: hub_app::TrackKind, generation: u64) 
 
 fn settings_with_sound() -> ShareSettingsInput {
     serde_json::from_value(json!({
-        "quality": { "resolution": "p1080", "frameRate": 30 },
+        "quality": { "resolution": "p1080", "frameRate": 30, "bestFor": "motion" },
         "stream": {
-            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": true
+            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": true, "low": false
         }
     }))
     .unwrap()
@@ -551,9 +551,9 @@ async fn a_locked_app_starts_neither_a_share_nor_a_watch_nor_a_capture() {
 async fn a_start_or_watch_with_a_malformed_request_is_refused_before_hub_app_hears_of_it() {
     let (_directory, state) = open_state();
     let mut input = json!({
-        "quality": { "resolution": "p1080", "frameRate": 24 },
+        "quality": { "resolution": "p1080", "frameRate": 24, "bestFor": "motion" },
         "stream": {
-            "codec": "vp8", "width": 1280, "height": 720, "fps": 24, "audio": false
+            "codec": "vp8", "width": 1280, "height": 720, "fps": 24, "audio": false, "low": false
         }
     });
     let odd_rate: ShareSettingsInput = serde_json::from_value(input.clone()).unwrap();
@@ -905,6 +905,10 @@ fn a_stats_line_is_numbers_and_closed_words_only() {
         let mut json = json!({
             "track": "screen", "encoding": 0, "captureFps": 30, "encodeFps": 30,
             "encodeMs": 8, "bitrateBps": 2_500_000, "keyframes": 12, "droppedFrames": 3,
+            "deliveredWidth": 1920, "deliveredHeight": 1080,
+            "askedWidth": 1920, "askedHeight": 1080,
+            "droppedEncoderQueue": 1, "droppedPipeline": 1, "droppedHost": 1,
+            "bitsPerPixel": 0.08,
             "receivedFps": 30, "decodedFps": 30, "delayMs": 120, "frozenMs": 0,
             "frozenCount": 0, "path": "direct"
         });
@@ -921,6 +925,14 @@ fn a_stats_line_is_numbers_and_closed_words_only() {
         ("bitrateBps", json!(100_000_001)),
         ("keyframes", json!(1_000_001)),
         ("droppedFrames", json!(1_000_001)),
+        ("deliveredWidth", json!(0)),
+        ("deliveredHeight", json!(4_097)),
+        ("askedWidth", json!(0)),
+        ("askedHeight", json!(4_097)),
+        ("droppedEncoderQueue", json!(1_000_001)),
+        ("droppedPipeline", json!(1_000_001)),
+        ("droppedHost", json!(1_000_001)),
+        ("bitsPerPixel", json!(101.0)),
         ("receivedFps", json!(241)),
         ("decodedFps", json!(241)),
         ("delayMs", json!(3_600_001)),
@@ -935,13 +947,23 @@ fn a_stats_line_is_numbers_and_closed_words_only() {
     }
     let mut bad_path = json!({
         "track": "screen", "encoding": null, "captureFps": 0, "encodeFps": 0, "encodeMs": 0,
-        "bitrateBps": 0, "keyframes": 0, "droppedFrames": 0, "receivedFps": 0, "decodedFps": 0,
+        "bitrateBps": 0, "keyframes": 0, "droppedFrames": 0,
+        "deliveredWidth": null, "deliveredHeight": null,
+        "askedWidth": 1, "askedHeight": 1,
+        "droppedEncoderQueue": 0, "droppedPipeline": 0, "droppedHost": 0,
+        "bitsPerPixel": 0.0,
+        "receivedFps": 0, "decodedFps": 0,
         "delayMs": 0, "frozenMs": 0, "frozenCount": 0, "path": "somewhere"
     });
     assert!(serde_json::from_value::<MediaStatsInput>(bad_path.take()).is_err());
     let mut with_text = json!({
         "track": "screen", "encoding": null, "captureFps": 0, "encodeFps": 0, "encodeMs": 0,
-        "bitrateBps": 0, "keyframes": 0, "droppedFrames": 0, "receivedFps": 0, "decodedFps": 0,
+        "bitrateBps": 0, "keyframes": 0, "droppedFrames": 0,
+        "deliveredWidth": null, "deliveredHeight": null,
+        "askedWidth": 1, "askedHeight": 1,
+        "droppedEncoderQueue": 0, "droppedPipeline": 0, "droppedHost": 0,
+        "bitsPerPixel": 0.0,
+        "receivedFps": 0, "decodedFps": 0,
         "delayMs": 0, "frozenMs": 0, "frozenCount": 0, "path": null, "note": "hello"
     });
     assert!(serde_json::from_value::<MediaStatsInput>(with_text.clone()).is_err());

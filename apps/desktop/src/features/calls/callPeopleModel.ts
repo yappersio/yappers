@@ -4,7 +4,6 @@ import { voiceTiles, type VoicePeerLink,
   type VoiceTileModel } from "../scopedSpaces/voiceStageModel";
 import { scopedVoiceSpeaksIn } from "../scopedSpaces/scopedVoiceModel";
 import { mediaPeerKey } from "./callMediaModel";
-import type { CameraWatch } from "./callMediaModel";
 
 export type CallScope = ({ kind: "scoped"; spaceId: string; channelId: string } |
   { kind: "dm"; callId: string }) & { ready: boolean };
@@ -26,34 +25,6 @@ export function callPeople(
   return voiceTiles(participants, ready, nameOf, links, screens);
 }
 const NO_LINKS: ReadonlyMap<string, VoicePeerLink> = new Map();
-
-/**
- * The stage's people and their cameras: a card whose camera shows (a watched camera, or this
- * device's own) wears the picture as its face. One enlarged person (`focus`, kept only while that
- * person is in the call) leaves the grid for the stage above it, and everyone else stays as a
- * strip. Reception chooses pictures; it never chooses who stays in the call.
- */
-export function callLayout(
-  people: readonly VoiceTileModel[], cameras: readonly CameraWatch[], selfOn: boolean,
-  focus: string | null,
-) {
-  const watching = new Map(cameras.map(camera => [mediaPeerKey(camera.peer), camera]));
-  const focused = people.find(person => person.key === focus) ?? null;
-  return { watching, focused, cards: people.filter(person => person !== focused) };
-}
-
-/** A group call's grid: one, two, then two by two, then three by three before it scrolls. */
-export function callColumns(count: number): 1 | 2 | 3 {
-  return count <= 1 ? 1 : count <= 4 ? 2 : 3;
-}
-
-/** A two-person call shows the big picture and the small one, whatever its scope. */
-export function callOneToOne(people: number, screen: boolean): boolean {
-  return !screen && people === 2;
-}
-
-/** Past a 3 by 3 grid the stage scrolls instead of shrinking every tile. */
-export const CALL_GRID_MAX = 9;
 
 export function callPersonSpeaks(
   person: VoiceTileModel, scope: CallScope,

@@ -34,14 +34,12 @@ import type { StreamHealthCause } from "./streamHealth";
 function QualityPopover({
   quality,
   bestFor,
-  bestForAvailable,
   changing,
   onChange,
   onBestFor,
 }: {
   quality: ShareQuality | null;
   bestFor: BestFor;
-  bestForAvailable: boolean;
   changing: boolean;
   onChange(quality: ShareQuality): void;
   onBestFor(bestFor: BestFor): void;
@@ -81,7 +79,6 @@ function QualityPopover({
         <QualityPopoverBody
           quality={quality}
           bestFor={bestFor}
-          bestForAvailable={bestForAvailable}
           changing={changing}
           onChange={onChange}
           onBestFor={onBestFor}
@@ -99,14 +96,12 @@ function QualityPopover({
 function QualityPopoverBody({
   quality,
   bestFor,
-  bestForAvailable,
   changing,
   onChange,
   onBestFor,
 }: {
   quality: ShareQuality | null;
   bestFor: BestFor;
-  bestForAvailable: boolean;
   changing: boolean;
   onChange(quality: ShareQuality): void;
   onBestFor(bestFor: BestFor): void;
@@ -131,7 +126,6 @@ function QualityPopoverBody({
         offered={offered}
         quality={quality}
         bestFor={bestFor}
-        showBestFor={bestForAvailable}
         disabled={changing || privacyMode === null}
         onChange={onChange}
         onBestForChange={onBestFor}
@@ -246,7 +240,6 @@ export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string
       healthCause={healthCause}
       nameOf={nameOf}
       showPreview={!native}
-      bestForAvailable={!native}
       collapsed={card.collapsed}
       onToggleCollapsed={card.toggle}
       onStop={() => void stopShare()}
@@ -266,7 +259,6 @@ export function ShareLiveView({
   healthCause,
   previewLabel,
   showPreview = true,
-  bestForAvailable = true,
   collapsed = false,
   onToggleCollapsed,
   onStop,
@@ -292,8 +284,6 @@ export function ShareLiveView({
   previewLabel: string;
   /** `false` where Rust captures natively (macOS): the page holds no stream to preview. */
   showPreview?: boolean;
-  /** `false` where the host cannot take "Best for" yet (the native capture). */
-  bestForAvailable?: boolean;
   /** Folded to the compact row; the choice is this device's (`liveCardPreference.ts`). */
   collapsed?: boolean;
   onToggleCollapsed(): void;
@@ -397,7 +387,6 @@ export function ShareLiveView({
               <QualityPopover
                 quality={share.quality}
                 bestFor={share.bestFor ?? "motion"}
-                bestForAvailable={bestForAvailable}
                 changing={held}
                 onChange={onQuality}
                 onBestFor={onBestFor}

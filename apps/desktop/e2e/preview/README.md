@@ -313,7 +313,8 @@ a valid loading surface; an unnamed or hidden cover and an otherwise empty root 
   `fetch_link_image` (an embed's picture) and the opener plugin's `plugin:opener|open_url`, whose
   calls `preview_opened_urls` lists. No network is touched. A link's fate is read from a marker in
   its text: `OPEN` (the default), `MEMBER`, `EXPIRED`, `REVOKED`, `NOTFORYOU`, `INVALID`,
-  `UNREACHABLE`, `FULL` (an open preview with 3,000 members, Join disabled), and `SLOW` (answers after two seconds); an image address answers a generated PNG,
+  `UNREACHABLE`, `FULL` (an open preview with 3,000 members, Join disabled), `FROMGRANT` (joiners
+  hold only from their grant, so no history line), and `SLOW` (answers after two seconds); an image address answers a generated PNG,
   `wide` and `tall` change its shape, `slow` holds it, and `broken`, `toolarge`, `notimage` and
   `private` refuse with the backend's own `link_image_*` codes. The reply quotes of
   `scoped_channel_messages` and `get_conversation_page` are resolved from the target as it stands.

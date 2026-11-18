@@ -24,8 +24,6 @@
   .workspace-call-panel .workspace-window-header { cursor: grab; touch-action: none; }
   .workspace-call-panel .workspace-window-header:active { cursor: grabbing; }
   .workspace-call-panel .workspace-window-body { flex: 1 1 auto; min-block-size: 0; }
-  /* The stage bar floats over the panel's picture; leave it its row so 2x2 names never sit under it. */
-  .workspace-call-panel .call-surface { padding-block-end: calc(58px + 2 * var(--hub-space-2)); }
   .workspace-call-panel .workspace-corner { z-index: 3; }
   .workspace-call-panel .workspace-corner.is-nw { inset-inline-start: 0; inset-block-start: 0; }
   .workspace-call-panel .workspace-corner.is-ne { inset-inline-end: 0; inset-block-start: 0; }

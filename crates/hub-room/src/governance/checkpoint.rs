@@ -189,6 +189,11 @@ fn stored_stub(graph: &Graph, id: RoomOperationId) -> Option<GovernanceStub> {
         body_bytes: stub.body_bytes,
         created_at_ms: stub.created_at_ms,
         newest_losses: stub.newest_losses.clone(),
+        writes: stub
+            .writes
+            .values()
+            .map(|(subject, clock)| (*subject, clock.clone()))
+            .collect(),
     })
 }
 
@@ -2000,6 +2005,7 @@ fn stubs(
             newest_losses: graph.newest_loss_ids(*candidate),
             depth: record.depth,
             body_bytes,
+            write_clocks: graph.stub_of(*candidate).write_clocks_digest(),
         };
         entries.push(committed.to_entry());
     }
@@ -2062,6 +2068,9 @@ fn stubs_oracle(
                 .get(&graph.chains[stub.chain].chain_ref)
                 .is_some_and(|top| stub.seq <= *top)
         {
+            let Some(stored) = stored_stub(graph, *id) else {
+                continue;
+            };
             let committed = CheckpointStubCommitment {
                 operation: *id,
                 chain: *graph.chains[stub.chain].chain_ref.as_bytes(),
@@ -2069,6 +2078,7 @@ fn stubs_oracle(
                 newest_losses: stub.newest_losses.clone(),
                 depth: stub.depth,
                 body_bytes: stub.body_bytes,
+                write_clocks: stored.write_clocks_digest(),
             };
             entries.push(committed.to_entry());
         }
@@ -2103,6 +2113,7 @@ fn stubs_oracle(
             newest_losses: graph.newest_loss_ids(node),
             depth: record.depth,
             body_bytes,
+            write_clocks: graph.stub_of(node).write_clocks_digest(),
         };
         entries.push(committed.to_entry());
     }

@@ -85,9 +85,16 @@ describe("the preview's Space invitation answers (test round 1, T7)", () => {
         memberCount: 12,
         onlineCount: 4,
         inviterName: "Aiko Tanaka",
+        historyPolicy: "all",
       },
     });
     expect(preview.details?.expiresAtMs).toBeGreaterThan(Date.now());
+  });
+
+  it("answers a from-grant Space with its history policy", async () => {
+    install();
+    const preview = await scopedPreviewJoin(`yapinvite1:${"FROMGRANT".repeat(5)}`);
+    expect(preview.details?.historyPolicy).toBe("fromGrant");
   });
 
   it("answers a join link as one that needs approval, with no end", async () => {

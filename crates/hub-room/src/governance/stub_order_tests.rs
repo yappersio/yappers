@@ -44,21 +44,17 @@ fn r1_description(
     story.space_record(author, &control, parents)
 }
 
-/// Replaces the write of `subject` with exactly `supersedes` and `clock`.
+/// Replaces the write of `subject` with exactly `supersedes`.
 fn r1_patch_write(
     inputs: &mut [GovernanceInput],
     id: RoomOperationId,
     subject: SubjectKey,
     supersedes: Vec<RoomOperationId>,
-    clock: Vec<(ChainRef, u64)>,
 ) {
     let input = inputs
         .iter_mut()
         .find(|input| input.operation.unsigned.operation_id == id)
         .expect("the record");
-    let mut clock = clock;
-    clock.sort_unstable();
-    clock.dedup();
     let mut supersedes = supersedes;
     supersedes.sort_unstable();
     supersedes.dedup();
@@ -72,10 +68,6 @@ fn r1_patch_write(
                 SubjectWrite {
                     subject: write.subject,
                     supersedes: BoundedVec::new(supersedes.clone()).unwrap(),
-                    clock: SubjectClock {
-                        entries: BoundedVec::new(clock.clone()).unwrap(),
-                        truncated: false,
-                    },
                 }
             } else {
                 write.clone()
@@ -125,19 +117,8 @@ fn r1_case_a(order: [usize; 3]) -> (Vec<GovernanceInput>, Vec<RoomOperationId>) 
     let b = r1_rename(&mut story, 1, "r1 case a b", vec![x]);
     let h = r1_rename(&mut story, 1, "r1 case a h", vec![b]);
     let mut inputs = story.inputs();
-    let h_input = inputs
-        .iter()
-        .find(|input| input.operation.unsigned.operation_id == h)
-        .expect("h");
-    let h_chain = chain_ref_of(&h_input.operation);
     // h's own dot alone: it supersedes nothing, so it does not hold X.
-    r1_patch_write(
-        &mut inputs,
-        h,
-        r1_name_subject(),
-        Vec::new(),
-        vec![(h_chain, 2)],
-    );
+    r1_patch_write(&mut inputs, h, r1_name_subject(), Vec::new());
     let records = [x, b, h];
     (r1_ordered(inputs, &records, order), vec![x, b, h])
 }
@@ -199,31 +180,8 @@ fn r1_case_b() -> (
         Some((3, Some(d2))),
     );
     let mut inputs = story.inputs();
-    let b_input = inputs
-        .iter()
-        .find(|input| input.operation.unsigned.operation_id == b)
-        .expect("b");
-    let d_chain = chain_ref_of(&b_input.operation);
-    let x_input = inputs
-        .iter()
-        .find(|input| input.operation.unsigned.operation_id == x)
-        .expect("x");
-    let x_chain = chain_ref_of(&x_input.operation);
-    let x_seq = x_input.operation.unsigned.id_body.author_seq;
-    r1_patch_write(
-        &mut inputs,
-        b,
-        r1_name_subject(),
-        vec![x],
-        vec![(d_chain, 2), (x_chain, x_seq)],
-    );
-    r1_patch_write(
-        &mut inputs,
-        h,
-        r1_name_subject(),
-        Vec::new(),
-        vec![(d_chain, 3)],
-    );
+    r1_patch_write(&mut inputs, b, r1_name_subject(), vec![x]);
+    r1_patch_write(&mut inputs, h, r1_name_subject(), Vec::new());
     let at = inputs
         .iter()
         .position(|input| input.operation.unsigned.operation_id == b)
