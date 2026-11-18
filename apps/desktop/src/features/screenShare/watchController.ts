@@ -968,12 +968,15 @@ export function createMediaRegistry(
         entry.ask.encoding === ask.encoding &&
         entry.ask.maxTemporal === ask.maxTemporal &&
         entry.ask.maxHeight === ask.maxHeight;
+      const encodingChanged = entry.ask !== null && entry.ask.encoding !== ask.encoding;
       if (!same) entry.ask = { ...ask };
       entry.wanted = true;
       if (entry.state.phase !== "idle") {
         if (!same) {
           entry.state = { ...entry.state, ended: null };
           await entry.handle?.setWant(ask).catch(() => undefined);
+          // The viewer picked another encoding: move the picture to that decoder's class.
+          if (encodingChanged && entry.decoder !== null) await switchDecoder(entry, ask.encoding);
           syncVideo(entry);
         }
         return { ok: true };

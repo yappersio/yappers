@@ -353,6 +353,20 @@ describe("the subscription registry", () => {
     expect(h.decoders.every((decoder) => decoder.closed)).toBe(true);
   });
 
+  it("moves a camera picture when the viewer asks for another encoding too", async () => {
+    const h = harness();
+    await start(h, CAMERA, { encoding: 1, maxTemporal: 0, maxHeight: 0 });
+    expect(h.decoders.at(-1)?.options.encoding).toBe(1);
+    const subscription = h.subscriptions.at(-1)!;
+    subscription.handlers.onInfo(info());
+    await h.registry.want(CAMERA, ASK);
+    expect(h.decoders.at(-1)?.options.encoding).toBe(0);
+    expect(h.decoders.at(-1)?.options.software).toBe(false);
+    await h.registry.want(CAMERA, { encoding: 1, maxTemporal: 0, maxHeight: 0 });
+    expect(h.decoders.at(-1)?.options.encoding).toBe(1);
+    expect(h.decoders.at(-1)?.options.software).toBe(true);
+  });
+
   it("moves a camera picture to the encoding the publisher serves", async () => {
     const h = harness();
     const subscription = await start(h, CAMERA);

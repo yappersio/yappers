@@ -395,6 +395,29 @@ describe("detaching a canvas", () => {
     h.runtime.handle({ type: "detach", decoder: 9 });
     expect(h.posted).toEqual([{ type: "detached", decoder: 9, canvas: null }]);
   });
+
+  it("answers with null when a drawn canvas cannot be transferred again", () => {
+    const posted: DecodeResponse[] = [];
+    const canvas = new FakeCanvas();
+    const runtime = createDecodeRuntime({
+      postMessage: (message, transfer) => {
+        if (transfer !== undefined && transfer.length > 0) {
+          throw new DOMException("rendering context", "InvalidStateError");
+        }
+        posted.push(message);
+      },
+      VideoDecoder: FakeDecoder as unknown as DecodeScope["VideoDecoder"],
+      EncodedVideoChunk: FakeChunk as unknown as DecodeScope["EncodedVideoChunk"],
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+      setTimeout: () => 1,
+      clearTimeout: () => undefined,
+      now: () => 0,
+    });
+    runtime.handle({ type: "attach", decoder: 1, canvas: canvas as unknown as OffscreenCanvas });
+    runtime.handle({ type: "detach", decoder: 1 });
+    expect(posted.at(-1)).toEqual({ type: "detached", decoder: 1, canvas: null });
+  });
 });
 
 describe("a decoder that fails", () => {

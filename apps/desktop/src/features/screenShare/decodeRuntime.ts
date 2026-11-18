@@ -381,7 +381,13 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
       scope.postMessage({ type: "detached", decoder: id, canvas: null });
       return;
     }
-    scope.postMessage({ type: "detached", decoder: id, canvas }, [canvas]);
+    try {
+      scope.postMessage({ type: "detached", decoder: id, canvas }, [canvas]);
+    } catch {
+      // A canvas that already drew has a rendering context and cannot be transferred again:
+      // the page takes a fresh kept canvas and swaps it in at the first drawn frame.
+      scope.postMessage({ type: "detached", decoder: id, canvas: null });
+    }
   };
 
   return {
