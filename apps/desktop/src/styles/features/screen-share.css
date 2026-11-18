@@ -352,6 +352,27 @@
   text-transform: var(--hub-type-section-label-case);
 }
 
+/* A narrow window (375 px, a phone-sized one at 320): the label sits above its row, so the
+   segmented options are not truncated. */
+@media (max-width: 30rem) {
+  .hub-scope-quality-fields.hub-part-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--hub-space-2);
+  }
+}
+
+/* A phone-sized window at 320 px: tighter segments so four resolutions and both Best for
+   labels still read whole. */
+@media (max-width: 22.5rem) {
+  .hub-scope-quality-fields .hub-scope-segmented.hub-part-item {
+    padding-inline: var(--hub-space-1);
+  }
+
+  .hub-scope-quality-fields .hub-scope-segmented.hub-part-item-label {
+    font-size: 0.8125rem;
+  }
+}
+
 .hub-scope-go-live.hub-part-estimate {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
