@@ -393,9 +393,10 @@ pub const SEED_TABLES: &[SeedTable] = &[
     ),
 ];
 
-/// The seed set belongs to the schema version this build reads. Salvage gate: one stamp for the
-/// whole database, so a table never mixes two readers.
-pub const SEED_SCHEMA_VERSIONS: &[u64] = &[crate::schema_init::CURRENT_SCHEMA_VERSION];
+/// Every shipped schema version salvage reads. The seed decoders are the repository decoders,
+/// so this list only grows when the old rows can still be decoded (or when salvage migrates its
+/// copy). One stamp covers the whole database, so a table never mixes two readers.
+pub const SEED_SCHEMA_VERSIONS: &[u64] = crate::schema_init::SHIPPED_SCHEMA_VERSIONS;
 
 #[cfg(test)]
 mod tests {

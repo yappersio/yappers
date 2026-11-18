@@ -49,7 +49,7 @@ const MAX_TARGET_ROWS: usize = MAX_DM_REACTION_ROWS * 2;
 const MAX_REACTION_SEALED_BYTES: usize = <DirectMessageReaction as CanonicalBody>::MAX_BODY_BYTES
     + (MAX_SEALED_LOCAL_MESSAGE_BYTES - MAX_LOCAL_MESSAGE_BYTES);
 /// The stored reaction row's format: its seal is bound by a local reaction seal id.
-const REACTION_ROW_VERSION: u16 = 2;
+const REACTION_ROW_VERSION: u16 = 1;
 const CHECKSUM_CONTEXT: &str = "hub.message-archive-reaction.v1";
 pub(super) const MAX_REACTION_VALUE_BYTES: usize =
     2 + 32 + 4 + 1 + 16 + 32 + 8 + 8 + 4 + MAX_REACTION_SEALED_BYTES + CHECKSUM_BYTES;

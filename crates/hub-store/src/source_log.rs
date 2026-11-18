@@ -16,7 +16,10 @@ use crate::{Store, StoreError, schema};
 const VALUE_VERSION: u16 = 1;
 /// The value version of a pruned row (P-ACCOUNT-LOG AL5): the link a pruned retired activity
 /// operation leaves, its id and its predecessor's, so the chain stays contiguous and checkable.
-const PRUNED_VALUE_VERSION: u16 = 2;
+/// The tag of a pruned link row. It is not a format version: a pruned link lives in the same
+/// table as an operation row and must never be mistaken for one, so it uses a tag no version
+/// takes.
+const PRUNED_ROW_TAG: u16 = u16::MAX;
 const PRUNED_VALUE_BYTES: usize = 2 + OperationId::BYTE_LEN + 1 + OperationId::BYTE_LEN;
 const HEAD_BYTES: usize = 2 + 8 + OperationId::BYTE_LEN;
 const MAX_SOURCE_RECORDS: u64 = 1_000_000;
@@ -1370,7 +1373,7 @@ fn encode_pruned_row(
     previous_operation_id: Option<OperationId>,
 ) -> [u8; PRUNED_VALUE_BYTES] {
     let mut encoded = [0_u8; PRUNED_VALUE_BYTES];
-    encoded[..2].copy_from_slice(&PRUNED_VALUE_VERSION.to_be_bytes());
+    encoded[..2].copy_from_slice(&PRUNED_ROW_TAG.to_be_bytes());
     encoded[2..34].copy_from_slice(operation_id.as_bytes());
     if let Some(previous) = previous_operation_id {
         encoded[34] = 1;
@@ -1381,7 +1384,7 @@ fn encode_pruned_row(
 
 fn decode_row(encoded: &[u8]) -> Result<StoredRow, SourceStoreError> {
     if encoded.len() < 2
-        || u16::from_be_bytes(encoded[..2].try_into().expect("fixed slice")) != PRUNED_VALUE_VERSION
+        || u16::from_be_bytes(encoded[..2].try_into().expect("fixed slice")) != PRUNED_ROW_TAG
     {
         return decode_value(encoded).map(|operation| StoredRow::Operation(Box::new(operation)));
     }

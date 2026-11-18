@@ -12,9 +12,9 @@ use super::model::{
 const VALUE_VERSION: u16 = 1;
 /// The row frame version (`crate::canonical_value`) of an archive record. A record's body is
 /// `flags (1) ++ origin (1) ++ header ++ [answered delivery id] ++ sealed length (4) ++ sealed
-/// ++ checksum`, the checksum covering everything before it. Version 2 adds the origin byte
-/// (#182); no older record shape is read (unreleased, fresh start).
-const RECORD_VERSION: u16 = 2;
+/// ++ checksum`, the checksum covering everything before it. The baseline layout includes the
+/// origin byte (#182); no older record shape is read (unreleased, fresh start).
+const RECORD_VERSION: u16 = 1;
 /// [`RECORD_VERSION`] flag: the record answers another DM (test round 1, T20), and carries the
 /// answered delivery's id after `admitted_at_ms`.
 const RECORD_FLAG_REPLY: u8 = 1;
