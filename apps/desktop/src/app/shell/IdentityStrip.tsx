@@ -8,12 +8,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import type { ProfileSnapshot } from "../../bridge/backend";
-import { AccountAvatar } from "../../features/accounts/AccountAvatar";
-import {
-  accountLabel,
-  addAccount,
-  switchToAccount,
-} from "../../features/accounts/accountActions";
+import { addAccount, switchToAccount } from "../../features/accounts/accountActions";
+import { accountMenuItems } from "../../features/accounts/accountMenu";
 import { loadAccounts, useAccounts } from "../../features/accounts/accountsStore";
 import { LockButton } from "../../features/lock/LockButton";
 import {
@@ -158,23 +154,11 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
   const secondary = profile?.status ?? text.thisDevice;
   const shownName = name ?? text.noProfile;
   const accountRows: HubMenuEntry[] = (accounts.entries ?? []).length > 1
-    ? [{
-        kind: "group",
-        id: "switcher-accounts",
-        items: (accounts.entries ?? []).map((row): HubMenuEntry => ({
-          kind: "checkbox",
-          id: `account-${row.slot}`,
-          label: accountLabel(row, accountText),
-          description: row.state === "attention" ? accountText.row.attention
-            : row.state === "setup" ? accountText.row.setup
-            : row.pushWaiting ? accountText.row.pushWaiting : undefined,
-          icon: <AccountAvatar entry={row} name={accountLabel(row, accountText)} />,
-          checked: row.active,
-          onCheckedChange: (checked) => {
-            if (checked) void switchToAccount(row, confirm, accountText, locale);
-          },
-        })),
-      }]
+    ? accountMenuItems({
+        entries: accounts.entries ?? [],
+        text: accountText,
+        onSelect: (row) => void switchToAccount(row, confirm, accountText, locale),
+      })
     : [];
   const accountMenu: HubMenuEntry[] = [
     ...accountRows,

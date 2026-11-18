@@ -29,6 +29,83 @@
   background: var(--hub-accent);
 }
 
+.hub-scope-accounts.hub-part-choice {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-accounts.hub-part-choice-panel {
+  position: absolute;
+  z-index: var(--hub-layer-local-raised);
+  inset-block-start: calc(100% + var(--hub-space-2));
+  inset-inline-start: 0;
+  display: grid;
+  min-inline-size: 14rem;
+  max-inline-size: min(22rem, calc(100vw - 2 * var(--hub-space-6)));
+  max-block-size: min(50vh, 20rem);
+  padding: var(--hub-space-1);
+  overflow-y: auto;
+  border: var(--hub-line-width, 1px) solid var(--hub-floating-edge, transparent);
+  border-radius: var(--hub-floating-radius, var(--hub-radius-lg));
+  background: var(--hub-surface-overlay-solid);
+  box-shadow: var(--hub-floating-shadow, var(--hub-shadow-float));
+  animation: hub-account-choice-in var(--hub-motion-enter, var(--hub-motion-fixed-200)) var(--hub-ease-standard, ease-out) both;
+}
+
+.hub-scope-accounts.hub-part-choice[data-placement="above"] .hub-scope-accounts.hub-part-choice-panel {
+  inset-block-start: auto;
+  inset-block-end: calc(100% + var(--hub-space-2));
+}
+
+.hub-scope-accounts.hub-part-choice-row {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  inline-size: 100%;
+  min-block-size: var(--hub-control-md);
+  padding: var(--hub-space-1) var(--hub-space-2);
+  border: 0;
+  border-radius: var(--hub-radius-sm);
+  background: transparent;
+  color: var(--hub-text-primary);
+  text-align: start;
+  cursor: pointer;
+}
+
+.hub-scope-accounts.hub-part-choice-row:is(:hover, :focus-visible) {
+  background: var(--hub-surface-hover);
+}
+
+.hub-scope-accounts.hub-part-choice-row:focus-visible {
+  outline: var(--hub-focus-width) solid var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+
+.hub-scope-accounts.hub-part-choice-row[aria-checked="true"] {
+  background: var(--hub-surface-selected);
+}
+
+.hub-scope-accounts.hub-part-choice-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes hub-account-choice-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--hub-space-1));
+  }
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-accounts.hub-part-choice-panel {
+  animation: none;
+}
+
 .hub-scope-settings-accounts.hub-part-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
