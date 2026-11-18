@@ -130,8 +130,23 @@ describe("going live natively", () => {
     expect(state.encoding).toBeNull();
   });
 
-  it("asks for no sound where the host cannot capture it", async () => {
-    const rust = fakeRust();
+  it("changes Best for through the native update, without a restart", async () => {
+    const { rust, controller } = await live();
+    expect(controller.getState().bestFor).toBe("motion");
+    expect(await controller.setBestFor("text")).toEqual({ ok: true });
+    expect(rust.handle.update).toHaveBeenCalledExactlyOnceWith({
+      quality: { ...Q1080, bestFor: "text" },
+      sound: true,
+    });
+    expect(controller.getState()).toMatchObject({
+      phase: "live",
+      quality: { ...Q1080, bestFor: "text" },
+      bestFor: "text",
+    });
+    expect(rust.asked).toHaveLength(1);
+  });
+
+  it("asks for no sound where the host cannot capture it", async () => {    const rust = fakeRust();
     const controller = createNativeShareController(rust.dependencies);
     await controller.start(request({ soundAvailable: false, sound: true }));
     expect(rust.asked[0]?.sound).toBe(false);

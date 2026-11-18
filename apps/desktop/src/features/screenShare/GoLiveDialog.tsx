@@ -120,7 +120,6 @@ export interface GoLiveDialogViewProps {
   /** The host captures the system's sound: "Include sound" is offered. */
   soundAvailable: boolean;
   /** `false` where the host cannot take "Best for" yet (the native screen capture). */
-  bestForAvailable?: boolean;
   /** What this device can share is still being read. */
   loading: boolean;
   /** Going live is under way: the source picker is open. */
@@ -149,7 +148,6 @@ export function GoLiveDialogView({
   offered,
   privacyMode,
   soundAvailable,
-  bestForAvailable = true,
   loading,
   working,
   denied = false,
@@ -235,7 +233,6 @@ export function GoLiveDialogView({
               offered={offered}
               quality={choice.quality}
               bestFor={choice.bestFor}
-              showBestFor={bestForAvailable}
               disabled={working}
               onChange={(quality) => {
                 const bestFor = bestForForFrameRate(quality.frameRate, choice.bestFor);
@@ -411,7 +408,6 @@ export function GoLiveDialog({
       offered={offered}
       privacyMode={host?.privacyMode ?? false}
       soundAvailable={host?.streamAudio ?? false}
-      bestForAvailable={host === null || !host.capabilities.native}
       loading={host === null}
       working={working}
       denied={denied}
