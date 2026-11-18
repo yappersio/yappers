@@ -434,16 +434,23 @@ pub(crate) fn without_reduced_frontier_cross_check() -> ReducedFrontierCrossChec
 /// rest are derived again on demand ([`Graph::checkpoint_frontier`]).
 pub(super) const KEPT_CHECKPOINT_FRONTIERS: usize = 4;
 
+/// One cached checkpoint digest and the covered root and previous checkpoint
+/// it was computed for.
+pub(super) type CheckpointDigestCache = std::collections::VecDeque<(
+    [u8; 32],
+    Option<RoomOperationId>,
+    super::checkpoint::CheckpointDigest,
+)>;
+
 /// Every stored record, indexed.
 #[derive(Default)]
 pub(super) struct Graph {
     pub(super) member_chains: MemberChains,
-    /// Checkpoint digests by the root of the records they cover, the most
-    /// recent first (verified-6 H3): a checkpoint covering a frontier
-    /// already digested -- its author's own draft, a concurrent one --
-    /// replays nothing again.
-    pub(super) checkpoint_digests:
-        Mutex<std::collections::VecDeque<([u8; 32], super::checkpoint::CheckpointDigest)>>,
+    /// Checkpoint digests by the root of the records they cover and the
+    /// previous checkpoint the stub delta subtracts, the most recent first
+    /// (verified-6 H3): a checkpoint covering a frontier already digested --
+    /// its author's own draft, a concurrent one -- replays nothing again.
+    pub(super) checkpoint_digests: Mutex<CheckpointDigestCache>,
     /// The one nested evaluator the last digest left for the next checkpoint
     /// of its scope to extend (P-SPACE-CHECKPOINTS N6): one copy of the
     /// covered governance, extended in place instead of replayed. Dropped by
@@ -819,6 +826,11 @@ impl Graph {
     /// The chain `operation` belongs to, once one of its records is stored.
     pub(super) fn chain_of(&self, operation: &SignedRoomScopedOperation) -> Option<usize> {
         let chain_ref = chain_ref(&operation.unsigned.id_body)?;
+        self.chain_by_ref.get(&chain_ref).copied()
+    }
+
+    /// The index of the chain `chain_ref` names, once one of its records is stored.
+    pub(super) fn chain_index(&self, chain_ref: ChainRef) -> Option<usize> {
         self.chain_by_ref.get(&chain_ref).copied()
     }
 
