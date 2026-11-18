@@ -11,6 +11,16 @@ use hub_core::{
 
 use super::*;
 
+/// The G0 measurement's scale factors: `1`, `2`, `4` (512, 1,024, 2,048
+/// records), or one of them from `HUB_GROWTH_SCALE` so a run measures a size
+/// in a fresh process instead of on the heap the previous size left.
+fn measurement_scales() -> Vec<usize> {
+    std::env::var("HUB_GROWTH_SCALE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map_or_else(|| vec![1, 2, 4], |scale| vec![scale])
+}
+
 /// Live checkpoints on a history of `checkpoints` rounds of 256 records: the
 /// insert time of each checkpoint, in order, and how many digests came from
 /// the live state and from a fresh replay.
@@ -468,6 +478,31 @@ fn channel_history(
     (story.inputs(), checkpoint_ids, records)
 }
 
+// A3/P1: the leave fixture takes both fast paths -- a later leave builds its
+// frontier from an earlier leave's whole past frontier, and a record whose
+// parents add no new loss shares their list -- while the cross-checks keep
+// both equal to the old walks on every build.
+#[test]
+fn the_leave_fixture_uses_the_newest_loss_and_frontier_bases() {
+    let (inputs, _) = leave_history(256, 16);
+    let evaluator = evaluate(&inputs);
+    let measured = evaluator.measurements();
+    assert!(
+        measured.loss_frontier_bases >= 15,
+        "the later leaves did not use the earlier whole frontiers: {} bases",
+        measured.loss_frontier_bases
+    );
+    assert!(
+        measured.newest_loss_merges >= 16,
+        "the leaves did not merge their newest losses: {} merges",
+        measured.newest_loss_merges
+    );
+    assert!(
+        measured.newest_loss_shares > 0,
+        "no record shared its parents' newest losses"
+    );
+}
+
 // A3: the author filter, not every author's past list.
 #[test]
 fn a_record_does_not_carry_another_authors_self_leave() {
@@ -599,13 +634,14 @@ fn measure_growth_paths() {
     let _no_frontier_cross = crate::governance::without_frontier_cross_check();
     let _no_stub_eligibility = crate::governance::without_stub_eligibility_cross_check();
     let _no_reduced = crate::governance::without_reduced_frontier_cross_check();
+    let _no_newest = crate::governance::without_newest_loss_cross_check();
     let millis = |times: &[Duration]| {
         times
             .iter()
             .map(|time| time.as_secs_f64() * 1_000.0)
             .sum::<f64>()
     };
-    for scale in [1_usize, 2, 4] {
+    for scale in measurement_scales() {
         let checkpoints = 2 * scale;
         let records = 256 * checkpoints;
 
@@ -756,5 +792,62 @@ fn measure_growth_paths() {
             after.2,
             after.1
         );
+    }
+}
+
+/// The A3 growth split by caller: `make_present`'s steps and the ancestry
+/// visits of each step, at 512 / 1,024 / 2,048 records.
+#[test]
+#[ignore = "opt-in A3 measurement: make-present time and ancestry visits by caller"]
+fn measure_a3_make_present_split() {
+    let _no_live_cross = crate::governance::without_live_digest_cross_check();
+    let _no_self_cross = crate::governance::without_self_denial_cross_check();
+    let _no_frontier_index_cross = crate::governance::without_frontier_index_cross_check();
+    let _no_digest_cross = crate::governance::without_digest_cross_check();
+    let _no_coverage_cross = crate::governance::without_coverage_cross_check();
+    let _no_stub_cross = crate::governance::without_stub_cross_check();
+    let _no_frontier_cross = crate::governance::without_frontier_cross_check();
+    let _no_stub_eligibility = crate::governance::without_stub_eligibility_cross_check();
+    let _no_reduced = crate::governance::without_reduced_frontier_cross_check();
+    let _no_newest = crate::governance::without_newest_loss_cross_check();
+    let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
+    for scale in measurement_scales() {
+        let records = 512 * scale;
+        let leaves = records / 16;
+        let (inputs, _) = leave_history(records, leaves);
+        let evaluator = evaluate(&inputs);
+        let measured = evaluator.measurements();
+        let steps = evaluator.make_present_nanos_by_step();
+        let sites = evaluator.ancestry_visits_by_site();
+        let kinds = evaluator.judgment_kinds();
+        let accept = kinds
+            .get("TargetInviteAccepted")
+            .copied()
+            .unwrap_or_default();
+        eprintln!(
+            "G0 A3 split at {records} records ({leaves} leaves): make present {:.1} ms; \
+             judgment {:.1} ms; accept {} judgments {:.1} ms; ancestry visits {}; newest losses \
+             shared {} merged {}; loss frontier builds {} visits {} bases {} full walks {}",
+            millis(measured.settle_present_nanos),
+            millis(measured.judgment_nanos),
+            accept.0,
+            millis(accept.1),
+            measured.ancestry_walk_visits,
+            measured.newest_loss_shares,
+            measured.newest_loss_merges,
+            measured.loss_frontier_builds,
+            measured.loss_frontier_visits,
+            measured.loss_frontier_bases,
+            measured.loss_frontier_full_walks
+        );
+        for (step, nanos) in &steps {
+            eprintln!(
+                "G0 A3 make-present step at {records} records: {step}: {:.1} ms",
+                millis(*nanos)
+            );
+        }
+        for (site, visits) in &sites {
+            eprintln!("G0 A3 ancestry at {records} records: {site}: {visits} visits");
+        }
     }
 }

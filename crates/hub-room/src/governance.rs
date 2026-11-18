@@ -280,7 +280,7 @@ pub(crate) use checkpoint::{
 };
 
 /// Test-only: runs `run` with every loss keeping its whole frontier (see
-/// `graph::Graph::derive_reduced_frontier`).
+/// `graph::Graph::reduce_frontier`).
 #[cfg(test)]
 pub(crate) fn with_whole_loss_frontiers<T>(run: impl FnOnce() -> T) -> T {
     graph::WHOLE_LOSS_FRONTIERS.with(|whole| whole.set(true));
@@ -290,7 +290,7 @@ pub(crate) fn with_whole_loss_frontiers<T>(run: impl FnOnce() -> T) -> T {
 }
 #[cfg(test)]
 pub(crate) use graph::{
-    without_frontier_index, without_frontier_index_cross_check,
+    without_frontier_index, without_frontier_index_cross_check, without_newest_loss_cross_check,
     without_reduced_frontier_cross_check, without_self_denial_cross_check,
     without_self_denial_index,
 };
@@ -528,6 +528,8 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) settle_frontier_nanos: u64,
     pub(crate) settle_checks: u64,
     pub(crate) self_denial_nanos: u64,
+    pub(crate) newest_loss_shares: u64,
+    pub(crate) newest_loss_merges: u64,
     pub(crate) loss_frontier_builds: u64,
     pub(crate) loss_frontier_visits: u64,
     pub(crate) loss_frontier_bases: u64,
@@ -702,6 +704,29 @@ impl GovernanceEvaluator {
 
     #[cfg(test)]
     #[doc(hidden)]
+    /// Every ancestry visit by the make-present step or frontier, self-denial,
+    /// incarnation or coverage walk that made it, for the A3 measurement.
+    pub(crate) fn ancestry_visits_by_site(&self) -> BTreeMap<&'static str, u64> {
+        self.graph
+            .ancestry_visits_by_site
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
+    /// The nanoseconds of each `make_present` step, for the A3 measurement.
+    pub(crate) fn make_present_nanos_by_step(&self) -> BTreeMap<&'static str, u64> {
+        self.graph
+            .make_present_nanos_by_step
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
     /// Every judgment of a record since this evaluator was built.
     pub fn judgments(&self) -> u64 {
         self.graph
@@ -785,6 +810,8 @@ impl GovernanceEvaluator {
             settle_frontier_nanos: self.graph.settle_frontier_nanos.load(Relaxed),
             settle_checks: self.graph.settle_checks.load(Relaxed),
             self_denial_nanos: self.graph.self_denial_nanos.load(Relaxed),
+            newest_loss_shares: self.graph.newest_loss_shares.load(Relaxed),
+            newest_loss_merges: self.graph.newest_loss_merges.load(Relaxed),
             loss_frontier_builds: self.graph.loss_frontier_builds.load(Relaxed),
             loss_frontier_visits: self.graph.loss_frontier_visits.load(Relaxed),
             loss_frontier_bases: self.graph.loss_frontier_bases.load(Relaxed),

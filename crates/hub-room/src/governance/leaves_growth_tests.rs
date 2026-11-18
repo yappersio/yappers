@@ -163,6 +163,7 @@ fn measure_checkpoint_life_with_leaves() {
     let _no_frontier_index = crate::governance::without_frontier_index();
     let _no_frontier_index_check = crate::governance::without_frontier_index_cross_check();
     let _no_reduced = crate::governance::without_reduced_frontier_cross_check();
+    let _no_newest = crate::governance::without_newest_loss_cross_check();
     for checkpoints in [10_usize, 20, 40] {
         let fixture_started = Instant::now();
         let (inputs, ids) = checkpoint_life_with_leaves(checkpoints);
