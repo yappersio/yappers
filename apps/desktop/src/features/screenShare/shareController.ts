@@ -45,6 +45,7 @@ import {
   reportPageMediaError,
   startPublication,
   type EncoderTargets,
+  type EncoderReport,
   type MediaStats,
   type ShareBestFor,
   type ShareQuality,
@@ -61,7 +62,7 @@ import {
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { cameraCapture } from "./cameraCapture";
-import { cameraFrames, selectCameraFramePath } from "./cameraFrames";
+import { cameraFrames, selectCameraFramePath, type CameraFramePath } from "./cameraFrames";
 import {
   CAMERA_SMALL_SIZE,
   presetOf,
@@ -212,7 +213,7 @@ export interface ShareControllerDependencies {
   start(
     settings: ShareSettings,
     handlers: SharerHandlers,
-    encoder: { codecString: string; hardware: boolean; temporalLayers: boolean },
+    encoder: EncoderReport,
   ): Promise<ShareHandle>;
   getDisplayMedia(options: DisplayMediaStreamOptions): Promise<MediaStream>;
   getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
@@ -323,6 +324,8 @@ interface Session {
   soundAvailable: boolean;
   /** The camera it sends, `null` for a screen. */
   facing: CameraFacing | null;
+  /** Where its frames are read: the encode worker, the page, or video callbacks. */
+  cameraFrames: CameraFramePath;
   encoder: EncodeClient | null;
   handle: ShareHandle | null;
   /** The share is over: nothing of it is used any more. */
@@ -582,8 +585,8 @@ export function createPublisher(
   const frameInput = async (
     encoder: EncodeClient,
     capturedTrack: MediaStreamTrack,
-  ): Promise<EncodeFrameInput> => {
-    if (!capture.camera) return { readable: dependencies.readFrames(capturedTrack) };
+  ): Promise<{ input: EncodeFrameInput; path: CameraFramePath }> => {
+    if (!capture.camera) return { input: { readable: dependencies.readFrames(capturedTrack) }, path: "page" };
     const capabilities = await encoder
       .workerCapabilities()
       .catch(() => ({ trackProcessor: false }));
@@ -593,9 +596,20 @@ export function createPublisher(
     });
     console.info(`screen share: camera frames read by ${path}`);
     return path === "worker"
-      ? { cameraTrack: capturedTrack }
-      : { readable: dependencies.readFrames(capturedTrack) };
+      ? { input: { cameraTrack: capturedTrack }, path }
+      : { input: { readable: dependencies.readFrames(capturedTrack) }, path };
   };
+
+  /** The encoders the page runs, for the host's lifecycle log (test 0.0.1 #47). */
+  const encoderReportOf = (candidate: Session): EncoderReport => ({
+    encodings: candidate.plans.map((plan) => ({
+      id: plan.id,
+      codecString: plan.choice.codecString,
+      hardwareAsked: plan.choice.hardwareAcceleration === "prefer-hardware",
+      hardwareSupported: plan.choice.hardwareAcceleration === "prefer-hardware",
+    })),
+    cameraFrames: candidate.cameraFrames,
+  });
 
   const handlersOf = (candidate: Session): SharerHandlers => ({
     onTargets: (targets) => onTargets(candidate, targets),
@@ -737,6 +751,7 @@ export function createPublisher(
       sound: request.soundAvailable === true && request.sound === true,
       soundAvailable: request.soundAvailable === true,
       facing: captured.facing,
+      cameraFrames: "page",
       encoder: null,
       handle: null,
       over: false,
@@ -750,13 +765,40 @@ export function createPublisher(
     session = candidate;
     listenForEnd(candidate, candidate.track);
 
+    let input: EncodeFrameInput;
+    try {
+      const encoder = dependencies.createEncoder({
+        onBatch: (batch) => {
+          if (!running(candidate)) return;
+          addPublishStats(
+            candidate.statsWindow,
+            batch.stats,
+            candidate.pipeline?.stats() ?? { droppedPipeline: 0, droppedHost: 0 },
+          );
+          candidate.pipeline?.accept(batch);
+        },
+        onError: () => {
+          void reportMediaError({ source: "encoder", name: "EncoderError" }).catch(() => undefined);
+          void teardown(candidate, "encoder_failed", true);
+        },
+      });
+      candidate.encoder = encoder;
+      const given = await frameInput(encoder, candidate.track);
+      candidate.cameraFrames = given.path;
+      input = given.input;
+    } catch (error) {
+      reportPageMediaError("encoder", error);
+      await teardown(candidate, "encoder_failed", false);
+      return { ok: false, reason: "capture_failed", name: error instanceof Error ? error.name : "Error" };
+    }
+
     let handle: ShareHandle;
     try {
-      handle = await dependencies.start(streamSettings(candidate), handlersOf(candidate), {
-        codecString: candidate.choice.codecString,
-        hardware: candidate.choice.hardwareAcceleration === "prefer-hardware",
-        temporalLayers: false,
-      });
+      handle = await dependencies.start(
+        streamSettings(candidate),
+        handlersOf(candidate),
+        encoderReportOf(candidate),
+      );
     } catch (error) {
       await teardown(candidate, "stopped", false);
       idle();
@@ -775,22 +817,8 @@ export function createPublisher(
     }
 
     try {
-      const encoder = dependencies.createEncoder({
-        onBatch: (batch) => {
-          if (!running(candidate)) return;
-          addPublishStats(
-            candidate.statsWindow,
-            batch.stats,
-            candidate.pipeline?.stats() ?? { droppedPipeline: 0, droppedHost: 0 },
-          );
-          candidate.pipeline?.accept(batch);
-        },
-        onError: () => {
-          void reportMediaError({ source: "encoder", name: "EncoderError" }).catch(() => undefined);
-          void teardown(candidate, "encoder_failed", true);
-        },
-      });
-      candidate.encoder = encoder;
+      const encoder = candidate.encoder;
+      if (encoder === null) return { ok: false, reason: "cancelled" };
       candidate.pipeline = createPushPipeline(
         { push: (batch) => handle.pushBatch(batch), errorCode: dependencies.errorCode },
         {
@@ -799,7 +827,6 @@ export function createPublisher(
           onFailed: () => void teardown(candidate, "encoder_failed", true),
         },
       );
-      const input = await frameInput(encoder, candidate.track);
       encoder.start({
         ...input,
         encodings: candidate.plans,
@@ -922,9 +949,9 @@ export function createPublisher(
       listenForEnd(candidate, captured.track);
       candidate.sourceSize = captured.size;
       candidate.facing = captured.facing;
-      candidate.encoder.replaceSource(
-        await frameInput(candidate.encoder, captured.track),
-      );
+      const source = await frameInput(candidate.encoder, captured.track);
+      candidate.cameraFrames = source.path;
+      candidate.encoder.replaceSource(source.input);
       const cap = capture.cap(candidate.preset, candidate.camera ? captured.size : null);
       const size = capture.encodeSize(captured.size, cap);
       const resized = size.width !== candidate.size.width || size.height !== candidate.size.height;

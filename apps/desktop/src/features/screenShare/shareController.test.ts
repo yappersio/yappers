@@ -559,7 +559,8 @@ describe("a picker or a start that does not end in a share", () => {
       expect(track.stopped).toBe(true);
       expect(track.listenerCount).toBe(0);
       expect(h.controller.getState()).toMatchObject({ phase: "idle", ended: null });
-      expect(h.encoders).toHaveLength(0);
+      expect(h.encoders).toHaveLength(1);
+      expect(h.encoder().named("stop")).toHaveLength(1);
     }
   });
 
@@ -593,7 +594,8 @@ describe("a picker or a start that does not end in a share", () => {
     expect(failed(await started)).toEqual({ ok: false, reason: "cancelled" });
     expect(h.handle.stop).toHaveBeenCalledOnce();
     expect(track.stopped).toBe(true);
-    expect(h.encoders).toHaveLength(0);
+    expect(h.encoders).toHaveLength(1);
+    expect(h.encoder().named("stop")).toHaveLength(1);
     expect(h.controller.getState()).toMatchObject({ phase: "idle", ended: null });
   });
 
@@ -1381,6 +1383,31 @@ describe("the camera", () => {
       width: { max: 640 },
       height: { max: 360 },
     });
+  });
+
+  it("reports each encoding and the camera frame path to the host", async () => {
+    const h = harness({
+      caps: cameraCaps(),
+      track: "camera",
+      publishesCameraLow: true,
+      dual: true,
+      workerTrackProcessor: true,
+    });
+    const track = new FakeTrack({ width: 1_280, height: 720 });
+    const started = h.controller.start({ capabilities: h.caps });
+    await tick();
+    h.pick.answers.at(-1)?.resolve(new FakeStream(track));
+    expect(await started).toEqual({ ok: true });
+    const report = h.backendStart.mock.calls[0]?.[2];
+    expect(report?.encodings.map((encoding) => encoding.id)).toEqual([0, 1]);
+    expect(report?.encodings[0]).toEqual({
+      id: 0,
+      codecString: "avc1.640028",
+      hardwareAsked: true,
+      hardwareSupported: true,
+    });
+    expect(report?.encodings[1]?.hardwareAsked).toBe(false);
+    expect(report?.cameraFrames).toBe("worker");
   });
 
   it("publishes the host's main and low encodings when two sessions run", async () => {    const h = harness({ caps: cameraCaps(), track: "camera", publishesCameraLow: true, dual: true });

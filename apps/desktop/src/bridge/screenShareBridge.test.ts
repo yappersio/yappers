@@ -44,7 +44,12 @@ function channel(index: number): { id: number; send(message: unknown): void } {
 
 const SHARER: StreamPeer = { accountId: "a".repeat(64), deviceId: "b".repeat(64) };
 const GENERATION = "18446744073709551615";
-const ENCODER = { codecString: "avc1.640028", hardware: true, temporalLayers: false };
+const ENCODER = {
+  encodings: [
+    { id: 0, codecString: "avc1.640028", hardwareAsked: true, hardwareSupported: true },
+  ],
+  cameraFrames: "page" as const,
+};
 
 const settings: ShareSettings = {
   quality: { resolution: "p1080", frameRate: 30, bestFor: "motion" },

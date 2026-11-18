@@ -145,8 +145,10 @@ async function share(settings: ShareSettings = SHARE) {
     onViewers: (viewers) => seen.viewers.push(viewers),
     onEnded: (reason) => seen.ended.push(reason),
   };
-  const handle = await startPublication("screen", settings, handlers,
-    { codecString: "avc1.640028", hardware: true, temporalLayers: false });
+  const handle = await startPublication("screen", settings, handlers, {
+    encodings: [{ id: 0, codecString: "avc1.640028", hardwareAsked: true, hardwareSupported: true }],
+    cameraFrames: "page",
+  });
   return { handle, seen };
 }
 

@@ -213,15 +213,29 @@ export interface WatchWant {
 /** Main encoding, no temporal or size limit. */
 export const DEFAULT_WATCH_WANT: WatchWant = { encoding: 0, maxTemporal: 0, maxHeight: 0 };
 
+/** Where a camera's frames are read (MD-13): the encode worker, the page, or video callbacks. */
+export const CAMERA_FRAME_PATHS = ["worker", "page", "video"] as const;
+export type CameraFramePath = (typeof CAMERA_FRAME_PATHS)[number];
+
+/** One encoding the page runs, for the log (test 0.0.1 #47). */
+export interface EncoderEncodingReport {
+  /** `0` main, `1` a camera's low encoding. */
+  id: number;
+  /** Its WebCodecs codec string. */
+  codecString: string;
+  /** Whether the encoder was asked to run in hardware. */
+  hardwareAsked: boolean;
+  /** Whether the hardware-accelerated configuration was supported. */
+  hardwareSupported: boolean;
+}
+
 /**
- * The encoder a share runs on, for the log (test 0.0.1 #47): its WebCodecs codec string, whether
- * it was asked to run in hardware (a choice the probe made only where the webview has one), and
- * whether it makes two temporal layers.
+ * The encoders a share runs on, for the log (test 0.0.1 #47): each encoding's WebCodecs codec
+ * string and hardware answer, and where the camera's frames are read.
  */
 export interface EncoderReport {
-  codecString: string;
-  hardware: boolean;
-  temporalLayers: boolean;
+  encodings: EncoderEncodingReport[];
+  cameraFrames: CameraFramePath;
 }
 
 /** What going live, or changing a live share, asks for. */

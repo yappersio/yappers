@@ -205,24 +205,63 @@ pub struct StreamSettingsInput {
     low: bool,
 }
 
-/// The encoder a share runs on, as the page reports it for the log (test 0.0.1 #47): its codec
-/// string, whether it was asked to run in hardware, and whether it makes two temporal layers.
+/// One encoder of a share, for the log (test 0.0.1 #47): its WebCodecs
+/// codec string and the hardware answer.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EncoderEncodingInput {
+    id: u8,
+    codec_string: String,
+    hardware_asked: bool,
+    hardware_supported: bool,
+}
+
+/// Where a camera's frames are read (MD-13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraFramePathDto {
+    /// The encode worker's own `MediaStreamTrackProcessor`.
+    Worker,
+    /// The page's `MediaStreamTrackProcessor`.
+    Page,
+    /// The `requestVideoFrameCallback` fallback.
+    Video,
+}
+
+impl CameraFramePathDto {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Worker => "worker",
+            Self::Page => "page",
+            Self::Video => "video",
+        }
+    }
+}
+
+/// The encoders a share runs on and where its camera frames are read, as the
+/// page reports them for the log.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EncoderReportInput {
-    codec_string: String,
-    hardware: bool,
-    temporal_layers: bool,
+    encodings: Vec<EncoderEncodingInput>,
+    camera_frames: CameraFramePathDto,
 }
 
 impl EncoderReportInput {
-    /// Logs the encoder a share goes live on.
+    /// Logs each encoding a share goes live on, and the camera frame path.
     pub fn log(&self) {
+        for encoding in &self.encodings {
+            tracing::info!(
+                encoding = encoding.id,
+                codec = %encoding.codec_string,
+                hardware_asked = encoding.hardware_asked,
+                hardware_supported = encoding.hardware_supported,
+                "screen share: the page encodes"
+            );
+        }
         tracing::info!(
-            codec = %self.codec_string,
-            hardware = self.hardware,
-            temporal_layers = self.temporal_layers,
-            "screen share: the page encodes"
+            camera_frames = self.camera_frames.as_str(),
+            "screen share: camera frames"
         );
     }
 }
@@ -1194,6 +1233,32 @@ mod tests {
             }))
             .is_err(),
             "the page's message text is not part of the report"
+        );
+    }
+
+    #[test]
+    fn an_encoder_report_names_each_encoding_and_where_camera_frames_are_read() {
+        let input: EncoderReportInput = serde_json::from_value(json!({
+            "encodings": [
+                { "id": 0, "codecString": "avc1.64001f", "hardwareAsked": true, "hardwareSupported": true },
+                { "id": 1, "codecString": "avc1.64001e", "hardwareAsked": false, "hardwareSupported": false },
+            ],
+            "cameraFrames": "worker"
+        }))
+        .unwrap();
+        assert_eq!(input.encodings.len(), 2);
+        assert_eq!(input.encodings[1].id, 1);
+        assert_eq!(input.encodings[0].codec_string, "avc1.64001f");
+        assert!(input.encodings[0].hardware_supported);
+        assert!(!input.encodings[1].hardware_asked);
+        assert_eq!(input.camera_frames, CameraFramePathDto::Worker);
+        assert!(
+            serde_json::from_value::<EncoderReportInput>(json!({
+                "encodings": [],
+                "cameraFrames": "callbacks"
+            }))
+            .is_err(),
+            "a frame path outside the registry does not parse"
         );
     }
 
