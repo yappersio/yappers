@@ -68,8 +68,32 @@ export interface ScopedMessageAttachment {
  * means (missing epoch key, content not yet fetched, tombstoned, or an
  * unrecognised payload shape).
  */
+export interface ScopedMessageGif {
+  id: string;
+  title: string;
+  animatedUrl: string;
+  stillUrl: string;
+  width: number;
+  height: number;
+}
+
+export interface ScopedMessageSticker {
+  title: string;
+  width: number;
+  height: number;
+  stickerId: string;
+  packItem: string | null;
+}
+
 export type ScopedMessageContent =
-  | { kind: "available"; text: string | null; attachments: ScopedMessageAttachment[] }
+  | {
+      kind: "available";
+      text: string | null;
+      attachments: ScopedMessageAttachment[];
+      gif: ScopedMessageGif | null;
+      gifInvalid: boolean;
+      sticker: ScopedMessageSticker | null;
+    }
   | { kind: "keyPending" }
   | { kind: "contentPending" }
   | { kind: "deleted" }
@@ -135,6 +159,8 @@ export interface ScopedMessageReply {
   excerpt: string | null;
   hasAttachments: boolean;
   mentionsReader: boolean;
+  /** `gif` or `sticker` when the answered message is an expression. */
+  expression: "gif" | "sticker" | null;
 }
 
 /**
@@ -282,7 +308,11 @@ function parseScopedMessageContent(value: unknown): ScopedMessageContent {
     // for the same "validated but not TS-narrowable to one arm" shape.
     return { kind: content.kind } as unknown as ScopedMessageContent;
   }
-  exactKeys(content, ["kind", "text", "attachments"], "Scoped message content");
+  exactKeys(
+    content,
+    ["kind", "text", "attachments", "gif", "gifInvalid", "sticker"],
+    "Scoped message content",
+  );
   // The wire payload's own invariant (`channel_message_payload` in
   // `crates/hub-app/src/scoped_room/mod.rs`) folds an empty caption into
   // `None`/`null`, so a present-but-empty string here is a shape the
@@ -294,11 +324,42 @@ function parseScopedMessageContent(value: unknown): ScopedMessageContent {
     content.attachments,
     "Scoped message content attachments",
   ).map(parseScopedMessageAttachment);
+  assertBoolean(content.gifInvalid, "Scoped message content gifInvalid");
   return {
     kind: "available",
     text: content.text as string | null,
     attachments,
+    gif: content.gif === null ? null : parseScopedMessageGif(content.gif),
+    gifInvalid: content.gifInvalid,
+    sticker: content.sticker === null ? null : parseScopedMessageSticker(content.sticker),
   };
+}
+
+function parseScopedMessageGif(value: unknown): ScopedMessageGif {
+  const gif = record(value, "Scoped message GIF");
+  exactKeys(gif, ["id", "title", "animatedUrl", "stillUrl", "width", "height"], "Scoped message GIF");
+  assertNonEmptyString(gif.id, "Scoped message GIF id");
+  if (typeof gif.title !== "string" || typeof gif.animatedUrl !== "string"
+    || typeof gif.stillUrl !== "string") {
+    throw new BridgeValidationError("Scoped message GIF is invalid");
+  }
+  assertSafeCount(gif.width, "Scoped message GIF width");
+  assertSafeCount(gif.height, "Scoped message GIF height");
+  return gif as unknown as ScopedMessageGif;
+}
+
+function parseScopedMessageSticker(value: unknown): ScopedMessageSticker {
+  const sticker = record(value, "Scoped message sticker");
+  exactKeys(sticker, ["title", "width", "height", "stickerId", "packItem"],
+    "Scoped message sticker");
+  if (typeof sticker.title !== "string") {
+    throw new BridgeValidationError("Scoped message sticker title is invalid");
+  }
+  assertSafeCount(sticker.width, "Scoped message sticker width");
+  assertSafeCount(sticker.height, "Scoped message sticker height");
+  assertShortId(sticker.stickerId, "Scoped message sticker id");
+  assertOptionalScopedId(sticker.packItem, "Scoped message sticker pack item");
+  return sticker as unknown as ScopedMessageSticker;
 }
 
 /** `assertClosedValue` widened to also accept `null` (`ScopedMessage.delivery` is not sent by every author). */
@@ -340,6 +401,7 @@ function parseScopedMessageReply(value: unknown): ScopedMessageReply {
       "excerpt",
       "hasAttachments",
       "mentionsReader",
+      "expression",
     ],
     "Scoped message reply",
   );
@@ -350,6 +412,9 @@ function parseScopedMessageReply(value: unknown): ScopedMessageReply {
   assertOptionalString(reply.excerpt, "replyTo excerpt");
   assertBoolean(reply.hasAttachments, "replyTo hasAttachments");
   assertBoolean(reply.mentionsReader, "replyTo mentionsReader");
+  if (reply.expression !== null) {
+    assertClosedValue(reply.expression, ["gif", "sticker"], "replyTo expression");
+  }
   const known = reply.state !== "missing";
   const available = reply.state === "available";
   if (
@@ -369,6 +434,7 @@ function parseScopedMessageReply(value: unknown): ScopedMessageReply {
     excerpt: reply.excerpt,
     hasAttachments: reply.hasAttachments,
     mentionsReader: reply.mentionsReader,
+    expression: reply.expression as "gif" | "sticker" | null,
   };
 }
 

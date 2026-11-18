@@ -271,6 +271,9 @@ fn available(text: &str) -> ScopedMessageContent {
     ScopedMessageContent::Available {
         text: Some(text.to_owned()),
         attachments: Vec::new(),
+        gif: None,
+        gif_invalid: false,
+        sticker: None,
     }
 }
 

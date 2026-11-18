@@ -872,7 +872,28 @@ impl ScopedRoomUseCases {
         state: Option<&Arc<GovernanceState>>,
     ) -> Result<ShownContent, ScopedRoomError> {
         match content {
-            ScopedMessageContent::Available { text, attachments } => {
+            ScopedMessageContent::Available {
+                text,
+                attachments,
+                gif,
+                gif_invalid,
+                sticker,
+            } => {
+                // A GIF's text is the protocol fallback `GIF`, never the
+                // author's words: the word filter neither masks nor holds it.
+                if gif.is_some() || gif_invalid {
+                    return Ok(ShownContent {
+                        content: ScopedMessageContent::Available {
+                            text: None,
+                            attachments,
+                            gif,
+                            gif_invalid,
+                            sticker,
+                        },
+                        references: Vec::new(),
+                        review: None,
+                    });
+                }
                 let state = match state {
                     Some(state) => Arc::clone(state),
                     None => governance::state(&self.app, room_id)?,
@@ -883,6 +904,9 @@ impl ScopedRoomUseCases {
                     content: ScopedMessageContent::Available {
                         text: filtered.text,
                         attachments,
+                        gif,
+                        gif_invalid,
+                        sticker,
                     },
                     references: filtered.references,
                     review: filtered.review,

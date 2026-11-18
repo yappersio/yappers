@@ -3090,6 +3090,9 @@ mod tests {
                 origin_account_id: None,
                 state,
             }],
+            gif: None,
+            gif_invalid: false,
+            sticker: None,
         };
 
         let preview = |state| require_scoped_previewable_attachment(content(state), origin);

@@ -150,6 +150,7 @@ use hub_core::{
     channel_object::{derive_channel_object_commitment_digest, derive_room_scoped_message_id},
     channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
     fractional_index::OrderKey,
+    giphy::ChannelMessageGif,
     ids::{
         AccountId, CiphertextBlobHash, ContentId, DeviceId, RoomCategoryId, RoomChannelId, RoomId,
         RoomMessageId, RoomOperationId,
@@ -727,6 +728,15 @@ pub enum ScopedMessageContent {
     Available {
         text: Option<String>,
         attachments: Vec<ScopedMessageAttachmentReference>,
+        /// The GIPHY reference of a GIF message, `None` when the marker is
+        /// absent, invalid, or mixed with a sticker or attachments.
+        gif: Option<Box<ChannelMessageGif>>,
+        /// A GIF marker whose reference does not validate: the row shows
+        /// "GIF unavailable", no image and no URL.
+        gif_invalid: bool,
+        /// A valid sticker marker on a message with exactly one attachment;
+        /// otherwise the message renders as the ordinary attachment.
+        sticker: Option<Box<hub_core::sticker::StickerMarker>>,
     },
     /// The channel object is durable locally, but this device has no
     /// detached key grant for it yet (or the author's current device
@@ -1001,6 +1011,16 @@ pub(crate) struct SpaceWakeMessageFacts {
 pub struct ScopedMessageReply {
     pub target_operation_id: RoomOperationId,
     pub state: ScopedReplyState,
+    /// `Some` when the answered message is an expression: the reply strip
+    /// shows the localized word instead of a third-party title.
+    pub expression: Option<ScopedMessageExpression>,
+}
+
+/// What an expression reply quotes instead of text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedMessageExpression {
+    Gif,
+    Sticker,
 }
 
 /// How a reply's target stands on this device (test round 1, T20).
@@ -1443,6 +1463,25 @@ impl ScopedRoomUseCases {
         Ok(entries.into_iter().map(|(_, summary)| summary).collect())
     }
 
+    /// The id of `room_id`'s hidden expressions channel, when one exists and
+    /// the local account reads it. The sticker pack lives there; the channel
+    /// never appears in [`Self::channels`].
+    pub fn expressions_channel(
+        &self,
+        room_id: RoomId,
+    ) -> Result<Option<RoomChannelId>, ScopedProjectionError> {
+        let local = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        Ok(state
+            .channels()
+            .find(|(channel_id, channel)| {
+                channel.expressions
+                    && channel.archived.is_none()
+                    && state.channel_access(local, *channel_id).is_some()
+            })
+            .map(|(channel_id, _)| channel_id))
+    }
+
     pub(super) fn project_channel_summary(
         &self,
         room_id: RoomId,
@@ -1456,6 +1495,12 @@ impl ScopedRoomUseCases {
         else {
             return Ok(None);
         };
+        // The hidden expressions channel holds the Space sticker pack and is
+        // never part of the ordinary channel list, its unread counts, search
+        // or notifications. Its messages still sync and read by id.
+        if channel.expressions {
+            return Ok(None);
+        }
         let Some(mode) = state.channel_access(local, channel_id) else {
             return Ok(None);
         };
@@ -2486,6 +2531,9 @@ impl ScopedRoomUseCases {
             ScopedMessageContent::Available {
                 text,
                 attachments: Vec::new(),
+                gif: None,
+                gif_invalid: false,
+                sticker: None,
             },
             &body.payload.ext,
         )?;
@@ -2737,6 +2785,7 @@ impl ScopedRoomUseCases {
             reply_to: reply_target.map(|target_operation_id| ScopedMessageReply {
                 target_operation_id,
                 state: ScopedReplyState::Missing,
+                expression: None,
             }),
             review,
             newcomer: message.newcomer,
@@ -2793,16 +2842,47 @@ impl ScopedRoomUseCases {
         };
         let reply_target = body.reply_to.map(|reply| reply.target_operation_id);
         let payload: ChannelMessagePayload = body.payload;
-        let mut attachments = Vec::with_capacity(payload.attachments.as_slice().len());
+        let empty_attachments = payload.attachments.is_empty();
+        let attachment_count = payload.attachments.len();
+        // A marker never makes a message malformed: an invalid GIF or sticker
+        // is dropped here and the rest of the message renders normally. GIF
+        // and sticker markers together, or a GIF with attachments, are never
+        // authored and are ignored when a hostile sender writes them.
+        let gif_marker = payload
+            .ext
+            .gif
+            .clone()
+            .filter(|_| payload.ext.sticker.is_none() && empty_attachments);
+        let gif_valid = gif_marker
+            .as_ref()
+            .is_some_and(|marker| marker.gif.validate().is_ok());
+        let gif_invalid = gif_marker.is_some() && !gif_valid;
+        let gif = if gif_valid {
+            gif_marker.map(Box::new)
+        } else {
+            None
+        };
+        let sticker = payload
+            .ext
+            .sticker
+            .clone()
+            .filter(|marker| marker.validate().is_ok() && attachment_count == 1)
+            .map(Box::new);
+        let text = payload.text.map(|text| text.into_inner());
+        let ext = payload.ext;
+        let mut attachments = Vec::with_capacity(attachment_count);
         for reference in payload.attachments.into_inner() {
             attachments
                 .push(self.resolve_scoped_message_attachment(room_id, channel_id, reference)?);
         }
         let content = ScopedMessageContent::Available {
-            text: payload.text.map(|text| text.into_inner()),
+            text,
             attachments,
+            gif,
+            gif_invalid,
+            sticker,
         };
-        Ok((content, reply_target, payload.ext))
+        Ok((content, reply_target, ext))
     }
 
     /// The body a message shows: its current revision `current`'s text over

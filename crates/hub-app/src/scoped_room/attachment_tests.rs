@@ -991,7 +991,10 @@ async fn message_with_text_and_two_attachments_round_trips() {
     assert_eq!(page.messages.len(), 1, "{page:?}");
     let view = &page.messages[0];
     assert_eq!(view.create_operation_id, sent.operation_id);
-    let ScopedMessageContent::Available { text, attachments } = &view.content else {
+    let ScopedMessageContent::Available {
+        text, attachments, ..
+    } = &view.content
+    else {
         panic!("expected available content, got {:?}", view.content);
     };
     assert_eq!(text.as_deref(), Some("look at these files"));
@@ -1105,7 +1108,10 @@ async fn attachment_only_message_works() {
         )
         .unwrap();
     assert_eq!(page.messages.len(), 1, "{page:?}");
-    let ScopedMessageContent::Available { text, attachments } = &page.messages[0].content else {
+    let ScopedMessageContent::Available {
+        text, attachments, ..
+    } = &page.messages[0].content
+    else {
         panic!(
             "expected available content, got {:?}",
             page.messages[0].content
@@ -1721,7 +1727,10 @@ async fn staged_attachments_commit_into_a_message_that_opens() {
     assert_eq!(page.messages.len(), 1, "{page:?}");
     let view = &page.messages[0];
     assert_eq!(view.create_operation_id, sent.operation_id);
-    let ScopedMessageContent::Available { text, attachments } = &view.content else {
+    let ScopedMessageContent::Available {
+        text, attachments, ..
+    } = &view.content
+    else {
         panic!("expected available content, got {:?}", view.content);
     };
     assert_eq!(text.as_deref(), Some("staged, then sent"));
@@ -2410,7 +2419,10 @@ fn shown_content(
         .scoped_message_view(owner.device(), room_id, channel_id, create_operation_id)
         .unwrap()
         .unwrap();
-    let ScopedMessageContent::Available { text, attachments } = view.content else {
+    let ScopedMessageContent::Available {
+        text, attachments, ..
+    } = view.content
+    else {
         panic!("message content unavailable: {:?}", view.content);
     };
     (text, attachments, view.edited)

@@ -673,6 +673,8 @@ struct ScopedMessageReplyDto {
     excerpt: Option<String>,
     has_attachments: bool,
     mentions_reader: bool,
+    /// `gif` or `sticker` when the answered message is an expression.
+    expression: Option<ScopedExpressionDto>,
 }
 
 #[derive(Debug, Serialize)]
@@ -681,6 +683,13 @@ enum ScopedReplyStateDto {
     Available,
     Deleted,
     Missing,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ScopedExpressionDto {
+    Gif,
+    Sticker,
 }
 
 /// One emoji's reaction chip on a message (ADR 0055 plan slice S42d).
@@ -702,6 +711,9 @@ enum ScopedMessageContentDto {
     Available {
         text: Option<String>,
         attachments: Vec<ScopedMessageAttachmentDto>,
+        gif: Option<Box<ScopedGifDto>>,
+        gif_invalid: bool,
+        sticker: Option<Box<ScopedStickerDto>>,
     },
     KeyPending,
     ContentPending,
@@ -709,6 +721,27 @@ enum ScopedMessageContentDto {
     Malformed,
     /// #173: the group is locked and the Locked chats session is closed.
     Locked,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedGifDto {
+    id: String,
+    title: String,
+    animated_url: String,
+    still_url: String,
+    width: u16,
+    height: u16,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedStickerDto {
+    title: String,
+    width: u16,
+    height: u16,
+    sticker_id: String,
+    pack_item: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1015,6 +1048,7 @@ fn scoped_message_reply_dto(reply: ScopedMessageReply) -> ScopedMessageReplyDto 
             excerpt: Some(excerpt),
             has_attachments,
             mentions_reader,
+            expression: reply.expression.map(scoped_expression_dto),
         },
         ScopedReplyState::Deleted {
             author_account_id,
@@ -1028,6 +1062,7 @@ fn scoped_message_reply_dto(reply: ScopedMessageReply) -> ScopedMessageReplyDto 
             excerpt: None,
             has_attachments: false,
             mentions_reader,
+            expression: None,
         },
         ScopedReplyState::Missing => ScopedMessageReplyDto {
             target_operation_id,
@@ -1037,7 +1072,17 @@ fn scoped_message_reply_dto(reply: ScopedMessageReply) -> ScopedMessageReplyDto 
             excerpt: None,
             has_attachments: false,
             mentions_reader: false,
+            expression: None,
         },
+    }
+}
+
+const fn scoped_expression_dto(
+    expression: hub_app::ScopedMessageExpression,
+) -> ScopedExpressionDto {
+    match expression {
+        hub_app::ScopedMessageExpression::Gif => ScopedExpressionDto::Gif,
+        hub_app::ScopedMessageExpression::Sticker => ScopedExpressionDto::Sticker,
     }
 }
 
@@ -1051,15 +1096,41 @@ fn scoped_reaction_dto(reaction: ScopedReactionSummary) -> ScopedReactionDto {
 
 fn scoped_message_content_dto(content: ScopedMessageContent) -> ScopedMessageContentDto {
     match content {
-        ScopedMessageContent::Available { text, attachments } => {
-            ScopedMessageContentDto::Available {
-                text,
-                attachments: attachments
-                    .into_iter()
-                    .map(scoped_message_attachment_dto)
-                    .collect(),
-            }
-        }
+        ScopedMessageContent::Available {
+            text,
+            attachments,
+            gif,
+            gif_invalid,
+            sticker,
+        } => ScopedMessageContentDto::Available {
+            text,
+            attachments: attachments
+                .into_iter()
+                .map(scoped_message_attachment_dto)
+                .collect(),
+            gif: gif.map(|gif| {
+                Box::new(ScopedGifDto {
+                    id: gif.gif.id.as_str().to_owned(),
+                    title: gif.gif.title.as_str().to_owned(),
+                    animated_url: gif.gif.animated_url.as_str().to_owned(),
+                    still_url: gif.gif.still_url.as_str().to_owned(),
+                    width: gif.gif.width,
+                    height: gif.gif.height,
+                })
+            }),
+            gif_invalid,
+            sticker: sticker.map(|sticker| {
+                Box::new(ScopedStickerDto {
+                    title: sticker.title.as_str().to_owned(),
+                    width: sticker.width,
+                    height: sticker.height,
+                    sticker_id: encode_id(&sticker.sticker_id),
+                    pack_item: sticker
+                        .pack_item
+                        .map(|pack_item| encode_id(pack_item.as_bytes())),
+                })
+            }),
+        },
         ScopedMessageContent::KeyPending => ScopedMessageContentDto::KeyPending,
         ScopedMessageContent::ContentPending => ScopedMessageContentDto::ContentPending,
         ScopedMessageContent::Deleted => ScopedMessageContentDto::Deleted,
@@ -1358,6 +1429,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
         E::AttachmentSourceChanged => ScopedErrorKind::AttachmentSourceChanged,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
+        E::InvalidGif | E::InvalidSticker => ScopedErrorKind::InvalidInput,
         E::PrunePinsExceeded { .. } => ScopedErrorKind::PrunePinsExceeded,
         E::WordFilterBlocked { .. } => ScopedErrorKind::WordFilterBlocked,
         E::SendPaced { .. } => ScopedErrorKind::SendPaced,
@@ -3499,6 +3571,9 @@ mod tests {
                 content: ScopedMessageContent::Available {
                     text: Some("hi".to_owned()),
                     attachments: Vec::new(),
+                    gif: None,
+                    gif_invalid: false,
+                    sticker: None,
                 },
                 edited: false,
                 delivery,
@@ -3608,6 +3683,9 @@ mod tests {
             content: ScopedMessageContent::Available {
                 text: Some("MARKER message".to_owned()),
                 attachments: Vec::new(),
+                gif: None,
+                gif_invalid: false,
+                sticker: None,
             },
             edited: true,
             delivery: None,
@@ -3623,6 +3701,7 @@ mod tests {
                     has_attachments: true,
                     mentions_reader: true,
                 },
+                expression: None,
             }),
             review: None,
             newcomer: false,
@@ -3659,6 +3738,9 @@ mod tests {
             content: ScopedMessageContent::Available {
                 text: Some("more *** now".to_owned()),
                 attachments: Vec::new(),
+                gif: None,
+                gif_invalid: false,
+                sticker: None,
             },
             edited: false,
             delivery: None,
@@ -3706,6 +3788,9 @@ mod tests {
             content: ScopedMessageContent::Available {
                 text: Some("coming".to_owned()),
                 attachments: Vec::new(),
+                gif: None,
+                gif_invalid: false,
+                sticker: None,
             },
             edited: false,
             delivery: None,
@@ -3715,6 +3800,7 @@ mod tests {
             reply_to: Some(ScopedMessageReply {
                 target_operation_id: RoomOperationId::from_bytes([5; 32]),
                 state,
+                expression: None,
             }),
             review: None,
             newcomer: false,

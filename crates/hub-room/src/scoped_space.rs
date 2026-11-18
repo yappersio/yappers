@@ -111,6 +111,10 @@ pub struct ScopedSpaceChannel {
     /// [`GovernanceState::voice_chat`]'s answer.
     pub chat: Option<RoomChannelId>,
     pub channel_type: RoomChannelType,
+    /// The channel is the hidden expressions channel that holds the Space
+    /// sticker pack: new clients keep it out of the channel list, unread
+    /// counts, search and notifications. Its messages still sync and read.
+    pub expressions: bool,
     pub archived: Option<RoomOperationId>,
 }
 

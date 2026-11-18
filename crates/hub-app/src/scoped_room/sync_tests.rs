@@ -1811,6 +1811,9 @@ async fn duplicate_push_is_idempotent() {
         ScopedMessageContent::Available {
             text: Some("hello twice".to_string()),
             attachments: Vec::new(),
+            gif: None,
+            gif_invalid: false,
+            sticker: None,
         }
     );
 }

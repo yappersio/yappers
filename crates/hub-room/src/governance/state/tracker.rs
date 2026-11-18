@@ -1208,6 +1208,7 @@ impl Book {
                 icon,
                 chat,
                 channel_type: creation.channel_type,
+                expressions: creation.ext.expressions.is_some(),
                 archived,
             }),
         );

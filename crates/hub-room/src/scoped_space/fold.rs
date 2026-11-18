@@ -8293,6 +8293,7 @@ fn apply_admitted_governance(
                         icon: action.icon,
                         chat: None,
                         channel_type: action.channel_type,
+                        expressions: action.ext.expressions.is_some(),
                         archived: None,
                     },
                 );

@@ -499,6 +499,9 @@ fn text(body: &str) -> ScopedMessageContent {
     ScopedMessageContent::Available {
         text: Some(body.to_owned()),
         attachments: Vec::new(),
+        gif: None,
+        gif_invalid: false,
+        sticker: None,
     }
 }
 

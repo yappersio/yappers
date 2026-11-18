@@ -276,6 +276,20 @@ impl ScopedRoomUseCases {
         // ADR 0055 plan slice S41c: a deleted channel is never searched.
         channel_settings::require_live_channel(&state, channel_id)
             .map_err(ScopedProjectionError::from)?;
+        // The hidden expressions channel is not a search surface.
+        if state
+            .channel(channel_id)
+            .is_some_and(|channel| channel.expressions)
+        {
+            return Err(
+                ScopedProjectionError::from(ScopedRoomError::NoChannelAccess {
+                    room_id,
+                    channel_id,
+                    account_id: local_account_id,
+                })
+                .into(),
+            );
+        }
         let history = state
             .channel_history(local_account_id, channel_id)
             .ok_or_else(|| {
@@ -459,7 +473,10 @@ fn search_candidate_outcome(
     view: &ScopedMessageView,
     normalized_query: &str,
 ) -> SearchCandidateOutcome {
-    let ScopedMessageContent::Available { text, attachments } = &view.content else {
+    let ScopedMessageContent::Available {
+        text, attachments, ..
+    } = &view.content
+    else {
         return SearchCandidateOutcome {
             matched: false,
             normalized_bytes: 0,

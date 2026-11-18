@@ -9460,12 +9460,14 @@ fn the_scale_fixtures_keep_their_verdicts() {
         (
             "12 checkpoints",
             &chain,
-            "4e9e6a74814d7c7cefb0dbee8038943e68569fb6491082e162c6069af7839762",
+            // MANAGE_EXPRESSIONS (bit 22) is a known assignable bit, so a
+            // full mask and every content fingerprint that reads it moved.
+            "c8db9c0b1cce2277da0c248fd7e25f429281f35def7c2a3954b428036e1ea842",
         ),
         (
             "80 concurrent checkpoints",
             &concurrent_inputs,
-            "1569661ec8c0e6b7b7f26e1a573d0b15eea8d8053c3906352aed55f512f8d3e8",
+            "1b231acd7193295fe74ab0153259f206980f0819a041a432984749aaf6ff022b",
         ),
     ] {
         let fingerprint = verdict_fingerprint(inputs);

@@ -1322,6 +1322,9 @@ fn a_grant_that_fails_to_open_is_skipped_for_the_next() {
         ScopedMessageContent::Available {
             text: Some(LONG_TEXT.to_owned()),
             attachments: Vec::new(),
+            gif: None,
+            gif_invalid: false,
+            sticker: None,
         }
     );
 }
@@ -1476,6 +1479,9 @@ fn a_member_sealing_garbage_keys_to_others_holds_no_reader_back() {
         ScopedMessageContent::Available {
             text: Some(LONG_TEXT.to_owned()),
             attachments: Vec::new(),
+            gif: None,
+            gif_invalid: false,
+            sticker: None,
         }
     );
 }
