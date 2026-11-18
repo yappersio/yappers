@@ -14,7 +14,6 @@ import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 
 import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
 import {
-  browserChoiceStorage,
   initialChoice,
   offeredPresets,
   presetFor,
@@ -24,7 +23,9 @@ import {
 } from "./goLiveModel";
 import { QualityFields } from "./QualityFields";
 import { shareFailureText } from "./screenShareNotices";
-import { shareController, type ShareSurface } from "./shareController";
+import { screenPublisher } from "./publishers";
+import type { ShareSurface } from "./shareController";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 /** A picture of what is shared, drawn in the look's own tokens (`currentColor` and its fills). */
 function SurfaceArt({ surface }: { surface: ShareSurface }) {
@@ -326,7 +327,7 @@ export function GoLiveDialog({
       if (!current) return;
       const offered = offeredPresets(view.capabilities, view.privacyMode);
       setHost(view);
-      setChoice(initialChoice(readGoLiveChoice(browserChoiceStorage()), offered, view.privacyMode));
+      setChoice(initialChoice(readGoLiveChoice(accountStorage), offered, view.privacyMode));
     };
     getScreenShareSettings().then(
       (settings) =>
@@ -352,7 +353,7 @@ export function GoLiveDialog({
       return { ok: false, message: text.noQualityOffered };
     }
     const quality = choice.quality;
-    writeGoLiveChoice(browserChoiceStorage(), {
+    writeGoLiveChoice(accountStorage, {
       surface: choice.surface,
       quality,
       sound: choice.sound,
@@ -360,7 +361,7 @@ export function GoLiveDialog({
     setWorking(true);
     setDenied(false);
     try {
-      const result = await shareController.start({
+      const result = await screenPublisher.start({
         surface: choice.surface,
         quality,
         capabilities: host.capabilities,

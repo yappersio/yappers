@@ -1,5 +1,6 @@
 //! Current exact contact intents share the existing live hedge and relationship fence.
-//! No card mailbox fields, single-copy ledger, expiry renewal or delete RPC exists here.
+//! No card mailbox fields, single-copy ledger or delete RPC exists here; an expired
+//! pending copy renews through a new outbox revision in its own carrier.
 use super::*;
 use crate::mailbox::{
     fetch::FetchOpportunity,

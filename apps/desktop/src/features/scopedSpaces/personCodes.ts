@@ -8,6 +8,7 @@
 // made on another device, or before this document existed, has no entry and stays without a person.
 
 import type { SpaceShortCode } from "../../bridge/shortCodesBridge";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 const VERSION = 1;
 const PERSON_CODES_STORAGE_KEY = "hub.spaceCodePeople.v1";
@@ -91,18 +92,10 @@ export function pruneRecordedPersonCodes(
   return Object.keys(kept).length === Object.keys(book).length ? book : kept;
 }
 
-function storage(): Storage | null {
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-}
-
 /** The stored book; empty where storage is missing or unreadable. */
 export function loadPersonCodeBook(): PersonCodeBook {
   try {
-    return parsePersonCodeBook(storage()?.getItem(PERSON_CODES_STORAGE_KEY) ?? null);
+    return parsePersonCodeBook(accountStorage.getItem(PERSON_CODES_STORAGE_KEY));
   } catch {
     return EMPTY_PERSON_CODE_BOOK;
   }
@@ -111,7 +104,7 @@ export function loadPersonCodeBook(): PersonCodeBook {
 /** Stores `book`; a full or blocked storage loses the names, not the codes. */
 export function savePersonCodeBook(book: PersonCodeBook): void {
   try {
-    storage()?.setItem(PERSON_CODES_STORAGE_KEY, serializePersonCodeBook(book));
+    accountStorage.setItem(PERSON_CODES_STORAGE_KEY, serializePersonCodeBook(book));
   } catch {
     // The codes still work; they are listed without a person.
   }

@@ -140,7 +140,6 @@ export const shellMessages: MessageCatalog["shell"] = {
     label: "Hesabın",
     thisDevice: "Bu cihaz",
     noProfile: "Profilini oluştur",
-    editProfileOf: (name: string) => `${name}. Profili düzenle`,
     online: "Çevrimiçi",
     offline: "Çevrimdışı",
     appearOffline: "Çevrimdışı görün",

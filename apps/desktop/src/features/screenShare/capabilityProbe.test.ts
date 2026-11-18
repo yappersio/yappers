@@ -313,6 +313,7 @@ describe("the loader", () => {
     streamAudio: false,
     streamVolume: { gainPercent: 100, muted: false },
     presets: presets(),
+    cameraEncodings: [],
     camera: false,
   });
 

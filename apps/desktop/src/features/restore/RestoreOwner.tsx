@@ -25,7 +25,7 @@ import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
 // #65: the backend keeps an installed copy's status for the whole run, so a reload (the one that
 // applies the installed settings, for one) used to walk the person through the installed step and
 // the device step again. Each shows once per window session: the installed version the person went on
-// from and the finished device review are kept in sessionStorage.
+// from and the finished device review are kept in the account's session storage.
 
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
@@ -62,6 +62,7 @@ import {
   askOffersItself, coalescedReads, mergeSummary, preselectedDevices, restorePollMs, restoreStepHolds, searchOpen,
   type MergeSummary, type RestorePhase,
 } from "./restoreModel";
+import { accountSessionStorage } from "../../shared/storage/scopedStorage";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const NO_DEVICES: readonly DeviceSnapshot[] = [];
@@ -75,7 +76,7 @@ const REVIEWED_KEY = "hub.restore.devicesReviewed.v1";
 
 function readSession(key: string): string | null {
   try {
-    return window.sessionStorage.getItem(key);
+    return accountSessionStorage.getItem(key);
   } catch {
     return null;
   }
@@ -83,7 +84,7 @@ function readSession(key: string): string | null {
 
 function writeSession(key: string, value: string) {
   try {
-    window.sessionStorage.setItem(key, value);
+    accountSessionStorage.setItem(key, value);
   } catch {
     // Without storage the step may show once more after a reload; nothing is lost.
   }
@@ -212,7 +213,7 @@ function RestoreOwnerBody({
 
   // What the installed copy could not bring back yet: settings that did not apply, and signed
   // records that wait for a friend or device to sync them. Before a reload, it waits in
-  // sessionStorage and shows once after it.
+  // the account's session storage and shows once after it.
   function showRestoreOmissions(omissions: RestoreOmissions) {
     if (omissions.skipped) {
       toast.show({ tone: "warning", title: messages.settings.accountBackupSettingsSkipped, dedupeKey: "restore-settings-skipped" });
@@ -226,7 +227,7 @@ function RestoreOwnerBody({
     if (!omissions.skipped && !omissions.left) return;
     if (!reloads) { showRestoreOmissions(omissions); return; }
     try {
-      window.sessionStorage.setItem(OMISSIONS_KEY, JSON.stringify(omissions));
+      accountSessionStorage.setItem(OMISSIONS_KEY, JSON.stringify(omissions));
     } catch {
       showRestoreOmissions(omissions);
     }
@@ -236,8 +237,8 @@ function RestoreOwnerBody({
   useEffect(() => {
     let saved: string | null = null;
     try {
-      saved = window.sessionStorage.getItem(OMISSIONS_KEY);
-      window.sessionStorage.removeItem(OMISSIONS_KEY);
+      saved = accountSessionStorage.getItem(OMISSIONS_KEY);
+      accountSessionStorage.removeItem(OMISSIONS_KEY);
     } catch {
       return;
     }

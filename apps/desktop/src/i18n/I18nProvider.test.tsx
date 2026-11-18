@@ -112,7 +112,7 @@ describe("I18nProvider locale resolution", () => {
 describe("I18nProvider setPreference", () => {
   it("persists the chosen locale so a later mount resolves to it", () => {
     const storage = fakeStorage();
-    vi.stubGlobal("window", { localStorage: storage });
+    vi.stubGlobal("localStorage", storage);
 
     const value = renderWith("en", ["en-US"]);
     expect(value.messages.settings.languageNames.en).toBe("English");
@@ -146,7 +146,7 @@ describe("I18nProvider setPreference", () => {
 
   it("removes the stored key when switching back to system", () => {
     const storage = fakeStorage({ "hub.locale.v1": "tr" });
-    vi.stubGlobal("window", { localStorage: storage });
+    vi.stubGlobal("localStorage", storage);
 
     const value = renderWith("tr", ["en-US"]);
     try {

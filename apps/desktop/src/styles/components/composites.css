@@ -1472,6 +1472,8 @@ button.hub-scope-message-group.hub-part-author:hover {
 /* #59: "Get your backup from a trusted friend": the code field, then the friends to pick from. */
 /* The owner's wording is longer than a phone's line in Turkish: this one title wraps, never cuts. */
 [data-restore-ask] .hub-scope-dialog.hub-part-title { white-space: normal; text-overflow: clip; overflow-wrap: break-word; }
+/* #156: a removal question names the account, and Turkish runs past a phone's line. */
+.hub-scope-dialog.hub-part-title[data-wrap] { white-space: normal; text-overflow: clip; overflow-wrap: break-word; }
 .hub-scope-restore-ask.hub-part-friends { display: grid; gap: var(--hub-space-2); margin-block-start: var(--hub-space-4); }
 .hub-scope-restore-ask.hub-part-label { margin: 0; color: var(--hub-text-secondary); }
 .hub-scope-restore-ask.hub-part-list { display: grid; max-block-size: min(40vh, 320px); margin: 0; padding: 0; overflow-y: auto; list-style: none; }

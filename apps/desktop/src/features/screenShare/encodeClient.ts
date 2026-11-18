@@ -24,6 +24,8 @@ export interface EncodedFrame {
   message: ArrayBuffer;
   keyframe: boolean;
   sequence: number;
+  /** The encoding this frame belongs to: `0` main, `1` a camera's low one. */
+  encoding: number;
 }
 
 export interface EncodeHandlers {
@@ -116,6 +118,7 @@ export function createEncodeClient(
         message: response.message,
         keyframe: response.keyframe,
         sequence: response.sequence,
+        encoding: response.encoding,
       });
     } else {
       handlers.onError(response.message);

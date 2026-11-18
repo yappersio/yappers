@@ -276,7 +276,7 @@ impl DesktopState {
         }
     }
 
-    fn cancel_pairing_invitation_task(&self) {
+    pub(crate) fn cancel_pairing_invitation_task(&self) {
         if let Ok(mut task) = self.pairing_invitation_task.lock()
             && let Some(task) = task.take()
         {

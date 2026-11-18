@@ -1,40 +1,38 @@
 import { BridgeValidationError } from "./commandErrors";
-// Screen sharing (T13, SS3; `docs/design/screen-share.md`). Mirrors the seventeen `screen_share_*`
-// Tauri commands registered from `src-tauri/src/screen_share_commands.rs`, whose state methods and
-// DTOs live in `src-tauri/src/state/screen_share.rs` and `screen_share/dto.rs`, the four macOS ones
-// of `src-tauri/src/screen_share_native_commands.rs` (SS8), and the `screen-share-changed` event
-// that module sends. In short:
-//   - On Windows and Linux the webview captures and encodes (`getDisplayMedia`, WebCodecs); on
-//     macOS Rust does both natively (`ScreenShareSettings.capture`). Rust seals, sends, relays and
-//     opens the frames. A device goes live in the call it is in -- a Space voice channel or a DM
-//     call -- and its peers in that call watch. `getScreenShareState` and the event carry what is
-//     live in the call; `getScreenShareStreamers` tells who is live in any voice channel a reader
-//     can see (the LIVE badge).
-//   - `startScreenShare` opens a channel for the share's events (`onTargets`,
-//     `onKeyframeWanted`, ...) and returns a `ShareHandle`; `handle.pushFrame` sends one frame
-//     message (`screenShareFrame.ts`) as the raw body of an invoke, or as one base64 string in
-//     `frame` on Android, whose webview has no raw body. Push frames one at a time, in order; the
-//     answer is at once.
-//   - `watchScreenShare` opens a channel for a stream: its info and notices as events, each frame
-//     as a `ViewerFrame` whose payload sits in the message's own buffer, ready to transfer to a
-//     decoder without a copy. The bridge counts the frames it received back to Rust, which holds
-//     frames back while too many are on their way; a decoder that cannot keep up asks
-//     `requestKeyframe`.
+// Screen sharing (T13, SS3; `docs/design/screen-share.md`). Mirrors the `screen_share_*` Tauri
+// commands of `src-tauri/src/screen_share_commands.rs`, whose state methods and DTOs live in
+// `src-tauri/src/state/screen_share.rs` and `screen_share/dto.rs`, the four macOS ones of
+// `src-tauri/src/screen_share_native_commands.rs` (SS8), and the `screen-share-changed` event that
+// module sends. In short:
+//   - Two tracks: a camera and a screen. Each publication names its track, and so does every
+//     command. On Windows and Linux the webview captures and encodes (`getDisplayMedia`,
+//     WebCodecs); on macOS Rust does both natively for the screen (`ScreenShareSettings.capture`).
+//     Rust seals, sends, relays and opens the frames.
+//   - `startPublication(track, ...)` opens a channel for the share's events (`onTargets`,
+//     `onKeyframeWanted`, ...) and returns a `ShareHandle`; `handle.push` sends one batch of frame
+//     messages (`screenShareFrame.ts`) as the raw body of one invoke, or as one base64 string in
+//     `frames` on Android, whose webview has no raw body. The answer is one outcome per record.
+//   - The page opens ONE frames channel (`screen_share_open_frames`) and `subscribe`s each
+//     `(sharer, track)` on it. Rust sends each subscription's events at once as
+//     `{ subscription, event }`, and its frames in batches shared by every subscription; the bridge
+//     splits each batch, calls the right subscription's `onFrame` in order, and acknowledges the
+//     batch once. A decoder that cannot keep up asks `requestKeyframe`; `reportDecoder` is
+//     collected into the next acknowledgement.
+//   - Opening the frames channel again (a page reload) ends the old one and every subscription on
+//     it, on the host side.
 //   - A handle's handlers are called only after the promise that returned the handle resolved,
 //     from a microtask after the awaiting code ran, and never after the share or watch ended. A
 //     malformed event or frame is dropped, never handed on.
 //   - The webview may capture only while a click armed it: `armScreenCapture` right before
 //     `getDisplayMedia`, `disarmScreenCapture` once that call settled.
-//   - A native share (`startNativeScreenShare`) opens the system's picker in Rust and needs no
-//     frames from the page; its handle changes the source and the quality. A capture refused for
-//     the Screen Recording permission is `screen_share_capture_denied`, and
-//     `openScreenRecordingSettings` opens the place to allow it. A native capture that stops on its
-//     own -- a closed window, the system's "Stop sharing" -- says so first (`onCaptureEnded`).
-//     `cancelNativeScreenSharePick` closes an open picker as cancelled: a Stop while it is open.
-//   - A share's sound (SS7) is Rust's own: `stream.audio` in the share's settings turns the
-//     capture of what the system plays, less Hub's own sound, on and off, where the platform can
-//     (`ScreenShareSettings.streamAudio`, Windows and macOS 14.2+). A viewer hears it in its voice mix at
-//     the stream volume (`setScreenShareStreamVolume`), which no person's volume touches.
+//   - A native share (`startNativeScreenShare`) is always the screen track, opens the system's
+//     picker in Rust and needs no frames from the page; its handle changes the source and the
+//     quality. A capture refused for the Screen Recording permission is
+//     `screen_share_capture_denied`, and `openScreenRecordingSettings` opens the place to allow it.
+//   - A share's sound (SS7) is Rust's own: `stream.audio` in the share's settings turns the capture
+//     of what the system plays, less Hub's own sound, on and off, where the platform can
+//     (`ScreenShareSettings.streamAudio`, Windows and macOS 14.2+). A viewer hears it in its voice
+//     mix at the stream volume (`setScreenShareStreamVolume`), which no person's volume touches.
 //   - Locking the app, leaving the call, a Listen standing and the like end a share or a watch
 //     from the Rust side, with the reason in the `ended` event.
 
@@ -44,7 +42,17 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isAndroidRuntime } from "../shared/platform/mobileRuntime";
 import { commandErrorCode } from "./backend";
 import { encodeBase64 } from "./base64";
-import { readFrameMessage, SCREEN_SHARE_CODECS, type ScreenShareCodec } from "./screenShareFrame";
+import {
+  encodeFrameBatch,
+  MEDIA_TRACKS,
+  readFrameBatch,
+  readFrameBatchNumber,
+  readFrameMessage,
+  SCREEN_SHARE_CODECS,
+  type FrameHeader,
+  type MediaTrack,
+  type ScreenShareCodec,
+} from "./screenShareFrame";
 import {
   array,
   assertBoolean,
@@ -55,7 +63,7 @@ import {
   record,
 } from "./scopedValidation";
 
-export { SCREEN_SHARE_CODECS, type ScreenShareCodec } from "./screenShareFrame";
+export { MEDIA_TRACKS, SCREEN_SHARE_CODECS, type MediaTrack, type ScreenShareCodec } from "./screenShareFrame";
 
 export const SCREEN_SHARE_CHANGED_EVENT = "screen-share-changed";
 
@@ -78,6 +86,8 @@ export const SCREEN_SHARE_ERROR_CODES = [
   "screen_share_invalid_settings",
   "screen_share_invalid_frame",
   "screen_share_invalid_media_report",
+  "screen_share_invalid_stats",
+  "screen_share_no_frames_channel",
   "screen_share_settings_unavailable",
   "screen_share_sound_unavailable",
   "screen_share_capture_unavailable",
@@ -109,10 +119,6 @@ export type CaptureEndReason = (typeof CAPTURE_END_REASONS)[number];
 export const SCREEN_SHARE_CAPTURE_KINDS = ["webview", "native", "none"] as const;
 export type ScreenShareCaptureKind = (typeof SCREEN_SHARE_CAPTURE_KINDS)[number];
 
-/** What a share shows: a screen or window, or (a DM call's) camera. */
-export const STREAM_SOURCES = ["screen", "camera"] as const;
-export type StreamSource = (typeof STREAM_SOURCES)[number];
-
 export const VIEWER_NOTICES = ["reconnecting", "catching_up"] as const;
 export type ViewerNotice = (typeof VIEWER_NOTICES)[number];
 
@@ -135,9 +141,8 @@ export const PUSH_OUTCOMES = ["accepted", "dropped", "stale"] as const;
 
 /**
  * What became of one pushed frame. `dropped`: the frame was turned back -- the share could not take
- * it now, or the chain it belongs to is broken -- so the encoder's next frame should be a keyframe,
- * and the frames before it are of no use. `stale`: no share of this number is live any more; stop
- * encoding.
+ * it now, or the chain it belongs to is broken -- so the encoder's next frame of that encoding
+ * should be a keyframe. `stale`: no share of this number is live any more; stop encoding.
  */
 export type PushOutcome = (typeof PUSH_OUTCOMES)[number];
 
@@ -147,16 +152,30 @@ export interface StreamPeer {
   deviceId: string;
 }
 
-/** The stream a peer announced. */
-export interface StreamInfo {
-  /** The share's number: a random 64-bit value, as decimal text. */
-  generation: string;
+/** One encoding of a stream. */
+export interface StreamEncoding {
+  /** `0` main, `1` a camera's low encoding. */
+  id: number;
   codec: ScreenShareCodec;
   width: number;
   height: number;
   fps: number;
-  audio: boolean;
-  source: StreamSource;
+  bitrateKbps: number;
+  temporalLayers: number;
+}
+
+/** The encoding a stream's own description leads with: id 0, or the first one. */
+export function mainEncoding(info: StreamInfo): StreamEncoding {
+  return info.encodings.find((encoding) => encoding.id === 0) ?? info.encodings[0];
+}
+
+/** The stream a peer announced. */
+export interface StreamInfo {
+  /** The share's number: a random 64-bit value, as decimal text. */
+  generation: string;
+  /** The stream carries sound (a screen only). */
+  sound: boolean;
+  encodings: StreamEncoding[];
 }
 
 export interface ShareQuality {
@@ -171,8 +190,20 @@ export interface StreamSettings {
   height: number;
   fps: number;
   audio: boolean;
-  source: StreamSource;
 }
+
+/** What a subscription asks for: the encoding (`null` keeps the place, no video), and limits. */
+export interface WatchWant {
+  /** `0` main, `1` a camera's low encoding, `null` paused. */
+  encoding: 0 | 1 | null;
+  /** The most temporal layers this device decodes. */
+  maxTemporal: number;
+  /** The tile's pixel height, a hint for the publisher. */
+  maxHeight: number;
+}
+
+/** Main encoding, no temporal or size limit. */
+export const DEFAULT_WATCH_WANT: WatchWant = { encoding: 0, maxTemporal: 0, maxHeight: 0 };
 
 /**
  * The encoder a share runs on, for the log (test 0.0.1 #47): its WebCodecs codec string, whether
@@ -204,6 +235,16 @@ export interface ScreenSharePreset {
   directViewers: number;
 }
 
+/** One fixed camera encoding, from the host's own table. */
+export interface CameraEncoding {
+  id: number;
+  width: number;
+  height: number;
+  fps: number;
+  targetBps: number;
+  floorBps: number;
+}
+
 /** The loudest the stream volume goes, in percent of the sound as sent. */
 export const MAX_STREAM_GAIN_PERCENT = 200;
 
@@ -232,6 +273,8 @@ export interface ScreenShareSettings {
   streamVolume: StreamVolume;
   /** Every size preset at every frame rate: sizes ascending, each at 15, 30 and 60. */
   presets: ScreenSharePreset[];
+  /** The camera's two encodings, main first: the shape the page encodes at. */
+  cameraEncodings: CameraEncoding[];
   /** The webview may send its camera in a DM call (Windows, Android); `false` hides "Camera". */
   camera: boolean;
 }
@@ -245,33 +288,84 @@ export interface LiveViewer {
   depth: number;
 }
 
-/** This device's share, as its sharer sees it. */
+/** One publication of this device, as its sharer sees it. */
 export interface LiveShare {
+  track: MediaTrack;
   generation: string;
   quality: ShareQuality;
   stream: StreamSettings;
   viewers: LiveViewer[];
 }
 
+/** One publication this device watches. */
+export interface WatchedStream {
+  sharer: StreamPeer;
+  track: MediaTrack;
+}
+
 /** A peer of the call that announced it is live. */
 export interface AnnouncedStream {
   sharer: StreamPeer;
+  track: MediaTrack;
   info: StreamInfo;
 }
 
 /** Screen sharing in this device's call now. */
 export interface ScreenShareState {
-  live: LiveShare | null;
-  watching: StreamPeer | null;
+  /** Every publication of this device, by track. */
+  live: LiveShare[];
+  /** Every publication this device watches. */
+  watching: WatchedStream[];
   /** The call's peers that announced they are live. */
   streams: AnnouncedStream[];
 }
 
-/** What the encoder aims for now. */
+/** What the encoder aims for now, for one encoding. */
 export interface EncoderTargets {
+  encoding: number;
   bitrateBps: number;
   fps: number;
   resolution: ShareResolution;
+}
+
+/** One subscription's path, counts and measured bitrate: the stats of M6. */
+export interface SubscriptionStatus {
+  sharer: StreamPeer;
+  track: MediaTrack;
+  generation: string | null;
+  parent: StreamPeer | null;
+  depth: number | null;
+  path: "direct" | "relay" | "unknown" | null;
+  parentRttMs: number | null;
+  measuredBps: number | null;
+  totals: {
+    receivedFrames: number;
+    receivedBytes: number;
+    skippedFrames: number;
+    lateFrames: number;
+    reparents: number;
+    relayedFrames: number;
+    relayDropped: number;
+    relaySkips: number;
+  };
+}
+
+/** The 10 s lifecycle line of one track or subscription: numbers and closed words only. */
+export interface MediaStats {
+  track: MediaTrack;
+  encoding: number | null;
+  captureFps: number;
+  encodeFps: number;
+  encodeMs: number;
+  bitrateBps: number;
+  keyframes: number;
+  droppedFrames: number;
+  receivedFps: number;
+  decodedFps: number;
+  delayMs: number;
+  frozenMs: number;
+  frozenCount: number;
+  path: "direct" | "relay" | "unknown" | null;
 }
 
 // -- Validation --
@@ -310,25 +404,41 @@ function parsePeer(value: unknown, context: string): StreamPeer {
   return { accountId: peer.accountId, deviceId: peer.deviceId };
 }
 
+function parseEncoding(value: unknown, context: string): StreamEncoding {
+  const encoding = record(value, context);
+  exactKeys(
+    encoding,
+    ["id", "codec", "width", "height", "fps", "bitrateKbps", "temporalLayers"],
+    context,
+  );
+  assertSafeCount(encoding.id, `${context} id`, 2);
+  assertClosedValue(encoding.codec, SCREEN_SHARE_CODECS, `${context} codec`);
+  assertRange(encoding.width, 1, MAX_DIMENSION, `${context} width`);
+  assertRange(encoding.height, 1, MAX_DIMENSION, `${context} height`);
+  assertRange(encoding.fps, 1, MAX_FPS, `${context} fps`);
+  assertSafeCount(encoding.bitrateKbps, `${context} bitrateKbps`, 65_535);
+  assertSafeCount(encoding.temporalLayers, `${context} temporalLayers`, 3);
+  return {
+    id: encoding.id,
+    codec: encoding.codec,
+    width: encoding.width,
+    height: encoding.height,
+    fps: encoding.fps,
+    bitrateKbps: encoding.bitrateKbps,
+    temporalLayers: encoding.temporalLayers,
+  };
+}
+
 function parseStreamInfo(value: unknown, context: string): StreamInfo {
   const info = record(value, context);
-  exactKeys(info, ["generation", "codec", "width", "height", "fps", "audio", "source"], context);
+  exactKeys(info, ["generation", "sound", "encodings"], context);
   assertGeneration(info.generation, `${context} generation`);
-  assertClosedValue(info.codec, SCREEN_SHARE_CODECS, `${context} codec`);
-  assertRange(info.width, 1, MAX_DIMENSION, `${context} width`);
-  assertRange(info.height, 1, MAX_DIMENSION, `${context} height`);
-  assertRange(info.fps, 1, MAX_FPS, `${context} fps`);
-  assertBoolean(info.audio, `${context} audio`);
-  assertClosedValue(info.source, STREAM_SOURCES, `${context} source`);
-  return {
-    generation: info.generation,
-    codec: info.codec,
-    width: info.width,
-    height: info.height,
-    fps: info.fps,
-    audio: info.audio,
-    source: info.source,
-  };
+  assertBoolean(info.sound, `${context} sound`);
+  const encodings = array(info.encodings, `${context} encodings`).map((encoding) =>
+    parseEncoding(encoding, `${context} encoding`),
+  );
+  if (encodings.length === 0) throw new BridgeValidationError(`${context} names no encoding`);
+  return { generation: info.generation, sound: info.sound, encodings };
 }
 
 function parseFrameRate(value: unknown, context: string): ShareFrameRate {
@@ -350,20 +460,18 @@ function parseQuality(value: unknown, context: string): ShareQuality {
 
 function parseStreamSettings(value: unknown, context: string): StreamSettings {
   const stream = record(value, context);
-  exactKeys(stream, ["codec", "width", "height", "fps", "audio", "source"], context);
+  exactKeys(stream, ["codec", "width", "height", "fps", "audio"], context);
   assertClosedValue(stream.codec, SCREEN_SHARE_CODECS, `${context} codec`);
   assertRange(stream.width, 1, MAX_DIMENSION, `${context} width`);
   assertRange(stream.height, 1, MAX_DIMENSION, `${context} height`);
   assertRange(stream.fps, 1, MAX_FPS, `${context} fps`);
   assertBoolean(stream.audio, `${context} audio`);
-  assertClosedValue(stream.source, STREAM_SOURCES, `${context} source`);
   return {
     codec: stream.codec,
     width: stream.width,
     height: stream.height,
     fps: stream.fps,
     audio: stream.audio,
-    source: stream.source,
   };
 }
 
@@ -397,6 +505,25 @@ function parsePreset(value: unknown): ScreenSharePreset {
   };
 }
 
+function parseCameraEncoding(value: unknown): CameraEncoding {
+  const encoding = record(value, "Camera encoding");
+  exactKeys(encoding, ["id", "width", "height", "fps", "targetBps", "floorBps"], "Camera encoding");
+  assertSafeCount(encoding.id, "Camera encoding id", 2);
+  assertRange(encoding.width, 1, MAX_DIMENSION, "Camera encoding width");
+  assertRange(encoding.height, 1, MAX_DIMENSION, "Camera encoding height");
+  assertRange(encoding.fps, 1, MAX_FPS, "Camera encoding fps");
+  assertSafeCount(encoding.targetBps, "Camera encoding targetBps");
+  assertSafeCount(encoding.floorBps, "Camera encoding floorBps");
+  return {
+    id: encoding.id,
+    width: encoding.width,
+    height: encoding.height,
+    fps: encoding.fps,
+    targetBps: encoding.targetBps,
+    floorBps: encoding.floorBps,
+  };
+}
+
 function parseStreamVolume(value: unknown): StreamVolume {
   const volume = record(value, "Stream volume");
   exactKeys(volume, ["gainPercent", "muted"], "Stream volume");
@@ -417,6 +544,7 @@ function parseSettings(value: unknown): ScreenShareSettings {
       "streamAudio",
       "streamVolume",
       "presets",
+      "cameraEncodings",
       "camera",
     ],
     "Screen share settings",
@@ -435,6 +563,9 @@ function parseSettings(value: unknown): ScreenShareSettings {
     streamAudio: settings.streamAudio,
     streamVolume: parseStreamVolume(settings.streamVolume),
     presets: array(settings.presets, "Screen share settings presets").map(parsePreset),
+    cameraEncodings: array(settings.cameraEncodings, "Screen share settings cameraEncodings").map(
+      parseCameraEncoding,
+    ),
     camera: settings.camera,
   };
 }
@@ -452,9 +583,10 @@ function parseLiveViewer(value: unknown): LiveViewer {
 
 function parseLiveShare(value: unknown): LiveShare {
   const live = record(value, "Live share");
-  exactKeys(live, ["generation", "quality", "stream", "viewers"], "Live share");
+  exactKeys(live, ["track", "generation", "quality", "stream", "viewers"], "Live share");
   assertGeneration(live.generation, "Live share generation");
   return {
+    track: parseTrack(live.track, "Live share track"),
     generation: live.generation,
     quality: parseQuality(live.quality, "Live share quality"),
     stream: parseStreamSettings(live.stream, "Live share stream"),
@@ -462,11 +594,26 @@ function parseLiveShare(value: unknown): LiveShare {
   };
 }
 
+function parseTrack(value: unknown, context: string): MediaTrack {
+  assertClosedValue(value, MEDIA_TRACKS, context);
+  return value as MediaTrack;
+}
+
+function parseWatchedStream(value: unknown): WatchedStream {
+  const watched = record(value, "Watched stream");
+  exactKeys(watched, ["sharer", "track"], "Watched stream");
+  return {
+    sharer: parsePeer(watched.sharer, "Watched stream sharer"),
+    track: parseTrack(watched.track, "Watched stream track"),
+  };
+}
+
 function parseAnnouncedStream(value: unknown): AnnouncedStream {
   const stream = record(value, "Announced stream");
-  exactKeys(stream, ["sharer", "info"], "Announced stream");
+  exactKeys(stream, ["sharer", "track", "info"], "Announced stream");
   return {
     sharer: parsePeer(stream.sharer, "Announced stream sharer"),
+    track: parseTrack(stream.track, "Announced stream track"),
     info: parseStreamInfo(stream.info, "Announced stream info"),
   };
 }
@@ -475,18 +622,18 @@ export function parseScreenShareState(value: unknown): ScreenShareState {
   const state = record(value, "Screen share state");
   exactKeys(state, ["live", "watching", "streams"], "Screen share state");
   return {
-    live: state.live === null ? null : parseLiveShare(state.live),
-    watching: state.watching === null ? null : parsePeer(state.watching, "Screen share watching"),
+    live: array(state.live, "Screen share live").map(parseLiveShare),
+    watching: array(state.watching, "Screen share watching").map(parseWatchedStream),
     streams: array(state.streams, "Screen share streams").map(parseAnnouncedStream),
   };
 }
 
-// -- Events of a share and of a watch --
+// -- Events of a share and of a subscription --
 
 /** What a share tells its sharer. */
 export type SharerEvent =
   | ({ type: "targets" } & EncoderTargets)
-  | { type: "keyframe_wanted" }
+  | { type: "keyframe_wanted"; encoding: number }
   | { type: "notice"; notice: ShareNotice }
   | { type: "viewers"; viewers: StreamPeer[] }
   | { type: "capture_ended"; reason: CaptureEndReason }
@@ -499,19 +646,22 @@ export function parseSharerEvent(value: unknown): SharerEvent | null {
     const event = record(value, "Sharer event");
     switch (event.type) {
       case "targets":
-        exactKeys(event, ["type", "bitrateBps", "fps", "resolution"], "Sharer event");
+        exactKeys(event, ["type", "encoding", "bitrateBps", "fps", "resolution"], "Sharer event");
+        assertSafeCount(event.encoding, "Sharer event encoding", 1);
         assertSafeCount(event.bitrateBps, "Sharer event bitrateBps", 4_294_967_295);
         assertRange(event.fps, 1, MAX_FPS, "Sharer event fps");
         assertClosedValue(event.resolution, SHARE_RESOLUTIONS, "Sharer event resolution");
         return {
           type: "targets",
+          encoding: event.encoding,
           bitrateBps: event.bitrateBps,
           fps: event.fps,
           resolution: event.resolution,
         };
       case "keyframe_wanted":
-        exactKeys(event, ["type"], "Sharer event");
-        return { type: "keyframe_wanted" };
+        exactKeys(event, ["type", "encoding"], "Sharer event");
+        assertSafeCount(event.encoding, "Sharer event encoding", 1);
+        return { type: "keyframe_wanted", encoding: event.encoding };
       case "notice":
         exactKeys(event, ["type", "notice"], "Sharer event");
         assertClosedValue(event.notice, SHARE_NOTICES, "Sharer event notice");
@@ -543,13 +693,13 @@ export function parseSharerEvent(value: unknown): SharerEvent | null {
   }
 }
 
-/** What a watch tells its viewer, besides the frames. */
+/** What a subscription tells its viewer, besides the frames. */
 export type ViewerEvent =
   | { type: "info"; info: StreamInfo }
   | { type: "notice"; notice: ViewerNotice }
   | { type: "ended"; reason: WatchEndReason };
 
-/** The event a watch's channel carried, or `null` when it is malformed. */
+/** The event a subscription carried, or `null` when it is malformed. */
 export function parseViewerEvent(value: unknown): ViewerEvent | null {
   try {
     const event = record(value, "Viewer event");
@@ -575,7 +725,8 @@ export function parseViewerEvent(value: unknown): ViewerEvent | null {
 
 /**
  * Holds events back until the command that opened their channel answered, so a caller hears from a
- * share or a watch only once it holds its handle. `discard` drops what is held and what follows.
+ * share or a subscription only once it holds its handle. `discard` drops what is held and what
+ * follows.
  */
 function eventGate<Event>(deliver: (event: Event) => void) {
   let held: Event[] | null = [];
@@ -662,6 +813,29 @@ export async function reportMediaError(input: {
   await invoke("screen_share_report_media_error", { error: input });
 }
 
+/** Writes one 10 s lifecycle line: numbers and closed words, never text. */
+export async function reportMediaStats(stats: MediaStats): Promise<void> {
+  const { track, encoding, path } = stats;
+  await invoke("screen_share_report_stats", {
+    stats: {
+      track,
+      encoding,
+      captureFps: stats.captureFps,
+      encodeFps: stats.encodeFps,
+      encodeMs: stats.encodeMs,
+      bitrateBps: stats.bitrateBps,
+      keyframes: stats.keyframes,
+      droppedFrames: stats.droppedFrames,
+      receivedFps: stats.receivedFps,
+      decodedFps: stats.decodedFps,
+      delayMs: stats.delayMs,
+      frozenMs: stats.frozenMs,
+      frozenCount: stats.frozenCount,
+      path,
+    },
+  });
+}
+
 /** A page error's short token: its DOM name and numeric code, nothing else. */
 function mediaErrorToken(value: string): string | undefined {
   const token = value.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 64);
@@ -681,16 +855,18 @@ export function reportPageMediaError(source: MediaErrorSource, error: unknown): 
 }
 
 /**
- * Stops a share and a watch that Rust still holds although no session of this page does: the
- * page was reloaded, so nobody encodes the share's frames or shows the stream. Ask once, as the
- * page starts. Where nothing is held it does nothing.
+ * Stops every publication and every subscription Rust still holds although no session of this page
+ * does: the page was reloaded, so nobody encodes the share's frames or shows the stream. Ask once,
+ * as the page starts. Where nothing is held it does nothing.
  */
 export async function stopOrphanedScreenShares(): Promise<void> {
   const state = await getScreenShareState();
   const gone = ["screen_share_not_live", "screen_share_not_watching", "screen_share_not_in_call"];
   const ignoreGone = ignoreRefusals(gone);
-  if (state.live !== null) await invoke<unknown>("screen_share_stop").catch(ignoreGone);
-  await invoke<unknown>("screen_share_stop_watches").catch(ignoreGone);
+  for (const live of state.live) {
+    await invoke<unknown>("screen_share_stop", { track: live.track }).catch(ignoreGone);
+  }
+  await invoke<unknown>("screen_share_unsubscribe_all").catch(ignoreGone);
 }
 
 /**
@@ -740,10 +916,10 @@ export function listenForScreenShareChanges(
 // -- Sharing --
 
 export interface SharerHandlers {
-  /** What to encode at now: the share sends it at the start and at every change. */
+  /** What to encode at now, for one encoding: the share sends it at the start and at each change. */
   onTargets(targets: EncoderTargets): void;
-  /** Encode the next frame as a keyframe. */
-  onKeyframeWanted(): void;
+  /** Encode the next frame of this encoding as a keyframe. */
+  onKeyframeWanted(encoding: number): void;
   onNotice(notice: ShareNotice): void;
   /** Everyone who watches now, relayed viewers included. */
   onViewers(viewers: StreamPeer[]): void;
@@ -759,16 +935,17 @@ export interface SharerHandlers {
 }
 
 export interface ShareHandle {
+  readonly track: MediaTrack;
   /** The share's number, as decimal text (`BigInt(handle.generation)` for a frame header). */
   readonly generation: string;
-  /** Hands the share one frame message (`screenShareFrame.ts`) and says what became of it. */
-  pushFrame(message: ArrayBuffer): Promise<PushOutcome>;
   /**
-   * The quality, or what the encoder produces, changed -- a new source, size or frame rate -- or
-   * the sound was turned on or off (`stream.audio`).
+   * Hands the share one batch of frame messages (`screenShareFrame.ts`) and says what became of
+   * each, in order. An empty batch sends nothing.
    */
+  push(messages: readonly ArrayBuffer[]): Promise<PushOutcome[]>;
+  /** The quality, or what the encoder produces, changed, or the sound was turned on or off. */
   update(settings: ShareSettings): Promise<void>;
-  /** Stops the share; a share that is over already is no error. */
+  /** Stops this publication; a share that is over already is no error. */
   stop(): Promise<void>;
 }
 
@@ -776,13 +953,14 @@ function dispatchSharerEvent(event: SharerEvent, handlers: SharerHandlers): void
   switch (event.type) {
     case "targets":
       handlers.onTargets({
+        encoding: event.encoding,
         bitrateBps: event.bitrateBps,
         fps: event.fps,
         resolution: event.resolution,
       });
       return;
     case "keyframe_wanted":
-      handlers.onKeyframeWanted();
+      handlers.onKeyframeWanted(event.encoding);
       return;
     case "notice":
       handlers.onNotice(event.notice);
@@ -836,30 +1014,45 @@ function parseStarted(value: unknown): string {
   return answer.generation;
 }
 
-/** Stops the share; a share that is over already is no error. */
-async function stopShare(): Promise<void> {
-  await invoke<unknown>("screen_share_stop").catch(
+/** Stops one publication; one that is over already is no error. */
+async function stopPublication(track: MediaTrack): Promise<void> {
+  await invoke<unknown>("screen_share_stop", { track }).catch(
     ignoreRefusals(["screen_share_not_live", "screen_share_not_in_call"]),
   );
 }
 
+/** The batch a push sends: every record on subscription 0, batch number 0. */
+function pushBatch(messages: readonly ArrayBuffer[]): ArrayBuffer {
+  return encodeFrameBatch(
+    0,
+    messages.map((message) => ({ subscription: 0, message })),
+  );
+}
+
 /**
- * Goes live in the call this device is in. The first event is the targets to encode at. Refused
- * with `screen_share_not_in_call`, `screen_share_no_speak_standing`, `screen_share_already_live`,
- * `screen_share_sound_unavailable` (sound asked for where it cannot be captured) or `app_locked`.
+ * Goes live on `track` in the call this device is in. The first event is the targets to encode at.
+ * Refused with `screen_share_not_in_call`, `screen_share_no_speak_standing`,
+ * `screen_share_already_live`, `screen_share_sound_unavailable` (sound asked for where it cannot be
+ * captured) or `app_locked`.
  */
-export async function startScreenShare(
+export async function startPublication(
+  track: MediaTrack,
   settings: ShareSettings,
   handlers: SharerHandlers,
   encoder: EncoderReport,
 ): Promise<ShareHandle> {
+  assertClosedValue(track, MEDIA_TRACKS, "track");
   const argument = shareSettingsArgument(settings);
   const channel = sharerChannel(handlers);
   let generation: string;
   try {
     generation = parseStarted(
-      await invoke<unknown>("screen_share_start",
-        { settings: argument, events: channel.events, encoder }),
+      await invoke<unknown>("screen_share_start", {
+        track,
+        settings: argument,
+        events: channel.events,
+        encoder,
+      }),
     );
   } catch (error) {
     channel.refused();
@@ -867,20 +1060,28 @@ export async function startScreenShare(
   }
   channel.opened();
   return {
+    track,
     generation,
-    async pushFrame(message) {
-      if (channel.isOver()) return "stale";
-      const outcome = await invoke<unknown>(
-        "screen_share_push_frame",
-        isAndroidRuntime() ? { frame: encodeBase64(new Uint8Array(message)) } : message,
+    async push(messages) {
+      if (channel.isOver() || messages.length === 0) return [];
+      const batch = pushBatch(messages);
+      const outcomes = await invoke<unknown>(
+        "screen_share_push_frames",
+        isAndroidRuntime() ? { frames: encodeBase64(new Uint8Array(batch)) } : batch,
       );
-      assertClosedValue(outcome, PUSH_OUTCOMES, "Screen share push outcome");
-      return outcome;
+      const answer = array(outcomes, "Screen share push outcomes");
+      return answer.map((outcome) => {
+        assertClosedValue(outcome, PUSH_OUTCOMES, "Screen share push outcome");
+        return outcome as PushOutcome;
+      });
     },
     async update(next) {
-      await invoke<unknown>("screen_share_update", { settings: shareSettingsArgument(next) });
+      await invoke<unknown>("screen_share_update", {
+        track,
+        settings: shareSettingsArgument(next),
+      });
     },
-    stop: stopShare,
+    stop: () => stopPublication(track),
   };
 }
 
@@ -912,10 +1113,10 @@ const SURFACES = ["monitor", "window"] as const;
 
 /**
  * Shows the system's picker for a screen or a window and goes live in the call this device is in
- * with what is picked; Rust captures and encodes it. The first event is the targets. Refused with
- * `screen_share_capture_cancelled` (the picker was closed), `screen_share_capture_denied` (Screen
- * Recording is not allowed), `screen_share_capture_failed`, `screen_share_capture_unavailable`,
- * and as `startScreenShare` is.
+ * with what is picked; Rust captures and encodes it. A native share is always the screen track. The
+ * first event is the targets. Refused with `screen_share_capture_cancelled` (the picker was
+ * closed), `screen_share_capture_denied` (Screen Recording is not allowed),
+ * `screen_share_capture_failed`, `screen_share_capture_unavailable`, and as `startPublication` is.
  */
 export async function startNativeScreenShare(
   request: NativeShareRequest,
@@ -954,7 +1155,7 @@ export async function startNativeScreenShare(
         request: { quality, sound: change.sound },
       });
     },
-    stop: stopShare,
+    stop: () => stopPublication("screen"),
   };
 }
 
@@ -973,134 +1174,404 @@ export async function openScreenRecordingSettings(): Promise<void> {
 
 // -- Watching --
 
-/** One frame of a watched stream, in order, whole and checked. */
+/** One frame of a subscription, in order, whole and checked. */
 export interface ViewerFrame {
   keyframe: boolean;
   codec: ScreenShareCodec;
+  track: MediaTrack;
+  encoding: number;
+  temporal: number;
   /** The share's number, as the frame header carries it. */
   generation: bigint;
   /** The wire sequence: grows by one for a frame after a frame, jumps where frames were skipped. */
   sequence: number;
   timestampUs: number;
-  /** The whole frame message: transfer it to the decoder. The frame starts at `payloadOffset`. */
+  /** The publisher's Unix capture time in microseconds, 0 when unknown. */
+  captureUnixUs: number;
+  /** The frame's own message: transfer it to the decoder. The frame starts at `payloadOffset`. */
   message: ArrayBuffer;
   payloadOffset: number;
 }
 
 export interface WatchHandlers {
-  /** The stream this watch gets: at the start and at every change. */
+  /** The stream this subscription gets: at the start and at every change. */
   onInfo(info: StreamInfo): void;
   onFrame(frame: ViewerFrame): void;
   onNotice(notice: ViewerNotice): void;
-  /** The watch is over, whichever way; no other handler is called after it. */
+  /** The subscription is over, whichever way; no other handler is called after it. */
   onEnded(reason: WatchEndReason): void;
 }
 
 export interface WatchHandle {
   readonly sharer: StreamPeer;
-  /** The stage is hidden (`false`) or shown again: the video pauses, or resumes at a keyframe. */
-  setVideo(video: boolean): Promise<void>;
+  readonly track: MediaTrack;
+  /** The host-made number this subscription is known by. */
+  readonly subscription: number;
+  /** Another encoding, temporal limit or tile height; `encoding: null` pauses the video. */
+  setWant(want: WatchWant): Promise<void>;
   /** The decoder needs a keyframe. */
   requestKeyframe(): Promise<void>;
-  /** How many frames wait in the decoder now; the share sends it on in its reports. */
-  reportDecoderQueue(frames: number): void;
-  /** Stops watching. Nothing is delivered afterwards; a watch that is over already is no error. */
+  /** The subscription's path, counted frames and measured bitrate. */
+  status(): Promise<SubscriptionStatus>;
+  /** How many frames wait in the decoder now; sent in the next acknowledgement. */
+  reportDecoder(queuedFrames: number): void;
+  /** Stops watching. Nothing is delivered afterwards; one that is over already is no error. */
   stop(): Promise<void>;
 }
 
-/** After how many received frames the bridge tells Rust the count. */
-export const ACK_EVERY_FRAMES = 8;
+/** One live subscription of this page, by the host's number. */
+interface Subscription {
+  handlers: WatchHandlers;
+  gate: { push(event: ViewerEvent | ViewerFrame): void; open(): void; discard(): void };
+  over: boolean;
+  /** Frames handed to `onFrame` since the subscription started. */
+  delivered: number;
+  /** The last `decoded` sent in an acknowledgement. */
+  acknowledgedDelivered: number;
+  /** The decoder's queue as last reported, for the next acknowledgement. */
+  queued: number | null;
+}
+
+const subscriptions = new Map<number, Subscription>();
+
+/** The one frames channel of this page, opened on the first subscription. */
+let framesChannel: Channel<unknown> | null = null;
+let openingFrames: Promise<Channel<unknown>> | null = null;
+/** Messages for a subscription that was not registered yet: the host may answer before the id. */
+const heldMessages = new Map<number, unknown[]>();
+/** How many messages one unregistered subscription may hold; the oldest go first. */
+export const MAX_HELD_MESSAGES = 8;
+
+function parseSubscriptionEvent(value: unknown): { subscription: number; event: ViewerEvent } | null {
+  try {
+    const message = record(value, "Subscription event");
+    exactKeys(message, ["subscription", "event"], "Subscription event");
+    assertSafeCount(message.subscription, "Subscription event subscription");
+    const event = parseViewerEvent(message.event);
+    return event === null ? null : { subscription: message.subscription, event };
+  } catch {
+    return null;
+  }
+}
+
+function deliverEvent(subscription: Subscription, event: ViewerEvent): void {
+  if (subscription.over) return;
+  if (event.type === "ended") subscription.over = true;
+  subscription.gate.push(event);
+}
+
+function deliverFrame(subscription: Subscription, frame: ViewerFrame): void {
+  if (subscription.over) return;
+  subscription.delivered += 1;
+  subscription.gate.push(frame);
+}
+
+function acknowledge(batch: number, subscriptionsInBatch: readonly number[]): void {
+  const queues = new Set<number>(subscriptionsInBatch);
+  for (const [id, subscription] of subscriptions) {
+    if (subscription.queued !== null) queues.add(id);
+  }
+  const report = [...queues].flatMap((id) => {
+    const subscription = subscriptions.get(id);
+    if (subscription === undefined) return [];
+    const decoded = subscription.delivered - subscription.acknowledgedDelivered;
+    const entry = { subscription: id, queued: subscription.queued ?? 0, decoded };
+    subscription.acknowledgedDelivered = subscription.delivered;
+    subscription.queued = null;
+    return [entry];
+  });
+  void invoke<unknown>("screen_share_ack_frames", { batch, queues: report }).catch(
+    () => undefined,
+  );
+}
+
+/** Asks the host for a keyframe of `subscription`: its decoder lost the chain. */
+function requestSubscriptionKeyframe(subscription: number): void {
+  void invoke<unknown>("screen_share_request_keyframe", { subscription }).catch(
+    () => undefined,
+  );
+}
+
+function receiveBatch(buffer: ArrayBuffer): void {
+  const batch = readFrameBatch(buffer);
+  if (batch === null) {
+    // A batch this page cannot read may have carried any subscription's
+    // frames: acknowledge it so the host's flow control moves on, and start
+    // every decoder again at a keyframe.
+    const number = readFrameBatchNumber(buffer);
+    if (number === null) return;
+    acknowledge(number, []);
+    for (const id of subscriptions.keys()) requestSubscriptionKeyframe(id);
+    return;
+  }
+  const inBatch: number[] = [];
+  for (const record of batch.records) {
+    const subscription = subscriptions.get(record.subscription);
+    if (subscription === undefined) continue;
+    inBatch.push(record.subscription);
+    const frame = readFrameMessage(buffer, record.messageOffset, record.messageLength);
+    if (frame === null) {
+      requestSubscriptionKeyframe(record.subscription);
+      continue;
+    }
+    // The decoder moves each frame's own buffer to its worker
+    // (`streamDecoder.decode` transfers it), so a record must be a buffer of its own: a view over
+    // the batch would move the whole batch and detach it for the records after this one. The copy
+    // is made only once the record is known to hold a frame this page plays.
+    const message = buffer.slice(record.messageOffset, record.messageOffset + record.messageLength);
+    deliverFrame(subscription, {
+      ...frame.header,
+      message,
+      payloadOffset: frame.payloadOffset,
+    });
+  }
+  acknowledge(batch.number, inBatch);
+}
+
+function dispatchMessage(message: unknown): void {
+  if (isArrayBuffer(message)) {
+    receiveBatch(message);
+    return;
+  }
+  const parsed = parseSubscriptionEvent(message);
+  if (parsed === null) return;
+  const subscription = subscriptions.get(parsed.subscription);
+  if (subscription === undefined) {
+    const held = heldMessages.get(parsed.subscription) ?? [];
+    held.push(message);
+    if (held.length > MAX_HELD_MESSAGES) held.shift();
+    heldMessages.set(parsed.subscription, held);
+    return;
+  }
+  deliverEvent(subscription, parsed.event);
+}
+
+/** Opens the page's one frames channel, or returns the open one. */
+function ensureFramesChannel(): Promise<Channel<unknown>> {
+  if (framesChannel !== null) return Promise.resolve(framesChannel);
+  if (openingFrames !== null) return openingFrames;
+  const frames = new Channel<unknown>();
+  frames.onmessage = dispatchMessage;
+  openingFrames = invoke<unknown>("screen_share_open_frames", { frames })
+    .then(() => {
+      framesChannel = frames;
+      openingFrames = null;
+      return frames;
+    })
+    .catch((error: unknown) => {
+      openingFrames = null;
+      frames.onmessage = () => undefined;
+      throw error;
+    });
+  return openingFrames;
+}
 
 /**
- * Watches `sharer`'s stream in its own channel: the one screen, or one of a call's cameras.
- * `decoders` lists the codecs this device decodes; a sharer whose codec is not among them refuses
- * the watch. Refused with
- * `screen_share_not_in_call`, `screen_share_already_watching`, `screen_share_sharer_unreachable`,
- * `screen_share_blocked`, `screen_share_own_stream` or `app_locked`.
+ * Forgets this page's frames channel and its subscriptions, for a page that tears its media down
+ * on purpose (the preview's world switch). The host ends the old subscriptions when the next
+ * `screen_share_open_frames` arrives.
  */
-export async function watchScreenShare(
+export function closeScreenShareFrames(): void {
+  if (framesChannel !== null) framesChannel.onmessage = () => undefined;
+  framesChannel = null;
+  openingFrames = null;
+  subscriptions.clear();
+  heldMessages.clear();
+}
+
+/** A subscription's answer: the host-made number. */
+function parseSubscription(value: unknown): number {
+  const answer = record(value, "Screen share subscription");
+  exactKeys(answer, ["subscription"], "Screen share subscription");
+  assertSafeCount(answer.subscription, "Screen share subscription");
+  if (answer.subscription === 0) throw new BridgeValidationError("subscription 0 is no subscription");
+  return answer.subscription;
+}
+
+function wantArgument(want: WatchWant): WatchWant {
+  if (want.encoding !== null && want.encoding !== 0 && want.encoding !== 1) {
+    throw new BridgeValidationError("want encoding is invalid");
+  }
+  assertSafeCount(want.maxTemporal, "want maxTemporal", 2);
+  assertSafeCount(want.maxHeight, "want maxHeight", MAX_DIMENSION);
+  return { encoding: want.encoding, maxTemporal: want.maxTemporal, maxHeight: want.maxHeight };
+}
+
+function parseStatus(value: unknown): SubscriptionStatus {
+  const status = record(value, "Subscription status");
+  exactKeys(
+    status,
+    [
+      "sharer",
+      "track",
+      "generation",
+      "parent",
+      "depth",
+      "path",
+      "parentRttMs",
+      "measuredBps",
+      "totals",
+    ],
+    "Subscription status",
+  );
+  const totals = record(status.totals, "Subscription totals");
+  exactKeys(
+    totals,
+    [
+      "receivedFrames",
+      "receivedBytes",
+      "skippedFrames",
+      "lateFrames",
+      "reparents",
+      "relayedFrames",
+      "relayDropped",
+      "relaySkips",
+    ],
+    "Subscription totals",
+  );
+  const count = (value: unknown, field: string, max = Number.MAX_SAFE_INTEGER) => {
+    assertSafeCount(value, field, max);
+    return value;
+  };
+  return {
+    sharer: parsePeer(status.sharer, "Subscription status sharer"),
+    track: parseTrack(status.track, "Subscription status track"),
+    generation:
+      status.generation === null
+        ? null
+        : (() => {
+            assertGeneration(status.generation, "Subscription status generation");
+            return status.generation as string;
+          })(),
+    parent:
+      status.parent === null ? null : parsePeer(status.parent, "Subscription status parent"),
+    depth: status.depth === null ? null : count(status.depth, "Subscription depth", 255),
+    path:
+      status.path === null
+        ? null
+        : (() => {
+            assertClosedValue(status.path, ["direct", "relay", "unknown"], "Subscription path");
+            return status.path as "direct" | "relay" | "unknown";
+          })(),
+    parentRttMs: status.parentRttMs === null ? null : count(status.parentRttMs, "Parent RTT"),
+    measuredBps: status.measuredBps === null ? null : count(status.measuredBps, "Measured bps"),
+    totals: {
+      receivedFrames: count(totals.receivedFrames, "Totals receivedFrames"),
+      receivedBytes: count(totals.receivedBytes, "Totals receivedBytes"),
+      skippedFrames: count(totals.skippedFrames, "Totals skippedFrames"),
+      lateFrames: count(totals.lateFrames, "Totals lateFrames"),
+      reparents: count(totals.reparents, "Totals reparents"),
+      relayedFrames: count(totals.relayedFrames, "Totals relayedFrames"),
+      relayDropped: count(totals.relayDropped, "Totals relayDropped"),
+      relaySkips: count(totals.relaySkips, "Totals relaySkips"),
+    },
+  };
+}
+
+/**
+ * Subscribes to `sharer`'s `track` on the page's one frames channel, which it opens first if
+ * needed. `decoders` lists the codecs this device decodes; a sharer whose codec is not among them
+ * refuses the watch. When the host's frames mux is gone (`screen_share_no_frames_channel`: it
+ * closed, or another account's page took it) the page forgets its dead channel and opens a new one
+ * once, which ends the old subscriptions on the host. Refused with `screen_share_not_in_call`,
+ * `screen_share_already_watching`, `screen_share_sharer_unreachable`, `screen_share_blocked`,
+ * `screen_share_own_stream`, `screen_share_no_frames_channel` or `app_locked`.
+ */
+export async function subscribe(
   sharer: StreamPeer,
+  track: MediaTrack,
+  want: WatchWant,
   decoders: readonly ScreenShareCodec[],
   handlers: WatchHandlers,
-  camera = false,
+): Promise<WatchHandle> {
+  try {
+    return await subscribeOnce(sharer, track, want, decoders, handlers);
+  } catch (error) {
+    if (commandErrorCode(error) !== "screen_share_no_frames_channel") throw error;
+    closeScreenShareFrames();
+    return subscribeOnce(sharer, track, want, decoders, handlers);
+  }
+}
+
+async function subscribeOnce(
+  sharer: StreamPeer,
+  track: MediaTrack,
+  want: WatchWant,
+  decoders: readonly ScreenShareCodec[],
+  handlers: WatchHandlers,
 ): Promise<WatchHandle> {
   const peer = parsePeer({ ...sharer }, "sharer");
+  assertClosedValue(track, MEDIA_TRACKS, "track");
+  const asked = wantArgument({ ...want });
   for (const codec of decoders) assertClosedValue(codec, SCREEN_SHARE_CODECS, "decoder");
-  let over = false;
-  const gate = eventGate<ViewerEvent | ViewerFrame>((event) => {
-    if (over) return;
-    if ("message" in event) {
-      handlers.onFrame(event);
-      return;
-    }
-    switch (event.type) {
-      case "info":
-        handlers.onInfo(event.info);
-        return;
-      case "notice":
-        handlers.onNotice(event.notice);
-        return;
-      case "ended":
-        over = true;
-        handlers.onEnded(event.reason);
-    }
-  });
-  const frames = new Channel<unknown>();
-  let received = 0;
-  let acknowledged = 0;
-  frames.onmessage = (message) => {
-    if (over) return;
-    if (!isArrayBuffer(message)) {
-      const event = parseViewerEvent(message);
-      if (event !== null) gate.push(event);
-      return;
-    }
-    received += 1;
-    if (received - acknowledged >= ACK_EVERY_FRAMES) {
-      acknowledged = received;
-      void invoke<unknown>("screen_share_ack_frames", { channel: frames.id, received }).catch(
-        () => undefined,
-      );
-    }
-    const frame = readFrameMessage(message);
-    if (frame !== null) {
-      gate.push({ ...frame.header, message, payloadOffset: frame.payloadOffset });
-    }
-  };
-  try {
-    await invoke<unknown>("screen_share_watch", {
+  await ensureFramesChannel();
+  const subscription = parseSubscription(
+    await invoke<unknown>("screen_share_subscribe", {
       sharer: peer,
+      track,
+      want: asked,
       decoders: [...decoders],
-      frames,
-      camera,
-    });
-  } catch (error) {
-    gate.discard();
-    frames.onmessage = () => undefined;
-    throw error;
-  }
-  afterCaller(gate.open);
+      h264Level: 40,
+    }),
+  );
+  const entry: Subscription = {
+    handlers,
+    gate: eventGate<ViewerEvent | ViewerFrame>((event) => {
+      if ("message" in event) {
+        handlers.onFrame(event);
+        return;
+      }
+      switch (event.type) {
+        case "info":
+          handlers.onInfo(event.info);
+          return;
+        case "notice":
+          handlers.onNotice(event.notice);
+          return;
+        case "ended":
+          entry.over = true;
+          subscriptions.delete(subscription);
+          heldMessages.delete(subscription);
+          handlers.onEnded(event.reason);
+      }
+    }),
+    over: false,
+    delivered: 0,
+    acknowledgedDelivered: 0,
+    queued: null,
+  };
+  subscriptions.set(subscription, entry);
+  afterCaller(() => {
+    entry.gate.open();
+    for (const held of heldMessages.get(subscription) ?? []) dispatchMessage(held);
+    heldMessages.delete(subscription);
+  });
   const ifOver = ignoreRefusals(["screen_share_not_watching", "screen_share_not_in_call"]);
   return {
     sharer: peer,
-    async setVideo(video) {
-      assertBoolean(video, "video");
-      await invoke<unknown>("screen_share_watch_video", { video, channel: frames.id })
-        .catch(ifOver);
+    track,
+    subscription,
+    async setWant(next) {
+      await invoke<unknown>("screen_share_set_subscription", {
+        subscription,
+        want: wantArgument({ ...next }),
+      }).catch(ifOver);
     },
     async requestKeyframe() {
-      await invoke<unknown>("screen_share_request_keyframe", { channel: frames.id }).catch(ifOver);
+      await invoke<unknown>("screen_share_request_keyframe", { subscription }).catch(ifOver);
     },
-    reportDecoderQueue(queued) {
-      const count = Math.min(Math.max(Math.trunc(queued), 0), 65_535);
-      void invoke<unknown>("screen_share_report_decoder", { frames: count, channel: frames.id })
-        .catch(() => undefined);
+    async status() {
+      return invoke<unknown>("screen_share_subscription_status", { subscription }).then(parseStatus);
+    },
+    reportDecoder(queuedFrames) {
+      entry.queued = Math.min(Math.max(Math.trunc(queuedFrames), 0), 65_535);
     },
     async stop() {
-      over = true;
-      gate.discard();
-      frames.onmessage = () => undefined;
-      await invoke<unknown>("screen_share_unwatch", { channel: frames.id }).catch(ifOver);
+      entry.over = true;
+      entry.gate.discard();
+      subscriptions.delete(subscription);
+      heldMessages.delete(subscription);
+      await invoke<unknown>("screen_share_unsubscribe", { subscription }).catch(ifOver);
     },
   };
 }

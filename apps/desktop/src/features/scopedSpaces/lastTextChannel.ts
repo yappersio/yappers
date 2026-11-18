@@ -1,20 +1,14 @@
 // The last text channel this device showed in a Space (#214). The voice stage's chat under the
 // call falls back to it, so opening a voice channel never quietly moves the reader to the Space's
-// first text channel. Device-local, bounded, and tolerant of unreadable storage.
+// first text channel. Kept in the open account's storage, bounded, and tolerant of unreadable storage.
+
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 const LAST_TEXT_KEY = "hub.spaces.lastText.v1";
 const MAX_SPACES = 64;
 const MAX_ID = 256;
 
 type Stored = Pick<Storage, "getItem" | "setItem">;
-
-function safeStorage(): Pick<Storage, "getItem" | "setItem"> | null {
-  try {
-    return typeof localStorage === "undefined" ? null : localStorage;
-  } catch {
-    return null;
-  }
-}
 
 function readAll(storage: Pick<Storage, "getItem"> | null): Record<string, string> {
   try {
@@ -37,7 +31,7 @@ function readAll(storage: Pick<Storage, "getItem"> | null): Record<string, strin
 /** The last text channel shown in `spaceId` on this device, if any. */
 export function readLastTextChannel(
   spaceId: string,
-  storage: Pick<Storage, "getItem"> | null = safeStorage(),
+  storage: Pick<Storage, "getItem"> | null = accountStorage,
 ): string | null {
   return readAll(storage)[spaceId] ?? null;
 }
@@ -46,7 +40,7 @@ export function readLastTextChannel(
 export function writeLastTextChannel(
   spaceId: string,
   channelId: string,
-  storage: Stored | null = safeStorage(),
+  storage: Stored | null = accountStorage,
 ): void {
   if (storage === null || spaceId.length === 0 || channelId.length === 0) return;
   const all = readAll(storage);

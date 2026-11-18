@@ -27,9 +27,9 @@ use tokio::{
 };
 
 use super::{
-    EncodedVideoFrame, LiveShare, LiveViewer, PushOutcome, RelaySettings, ScreenShareError,
-    ScreenShareState, ShareEnd, ShareScope, ShareScopeKey, ShareSettings, SharerEvent, ViewerEvent,
-    WatchEnd, WatchStatus,
+    EncodedVideoFrame, LinkWants, LiveShare, LiveViewer, PushOutcome, RelaySettings,
+    ScreenShareError, ScreenShareState, ShareEnd, ShareScope, ShareScopeKey, ShareSettings,
+    SharerEvent, ViewerEvent, WatchAsk, WatchEnd, WatchStatus,
     audio::{StreamAudioFrame, StreamAudioOutput},
     carrier::{CarrierPeer, LinkControl, StreamCarrier, StreamInbox},
     keys::{LinkKeys, VideoOpeners, VideoSealer},
@@ -37,7 +37,7 @@ use super::{
     sender::{LaneKey, LinkMux, UploadSnapshot},
     sharer::Sharer,
     upload_estimate::{RelayMemory, UploadBinding, UploadEstimate, UploadSampler, VoiceReserve},
-    viewer::Viewer,
+    viewer::{Viewer, WatchRequest},
 };
 use crate::audio_runtime::runtime_time_ms;
 
@@ -85,12 +85,13 @@ pub(super) enum HubCommand {
         sharer: StreamPeer,
         track: TrackKind,
         decoders: VideoDecoders,
+        ask: WatchAsk,
         events: mpsc::Sender<ViewerEvent>,
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
     },
-    WatchVideo {
+    WatchAsk {
         id: u64,
-        video: bool,
+        ask: WatchAsk,
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
     },
     RequestKeyframe {
@@ -126,7 +127,11 @@ pub(super) enum HubInput {
     MayShare(bool),
     StreamPermissions(BTreeSet<StreamPeer>),
     Relay(RelaySettings, Arc<()>),
-    DecoderQueue(u64, u16),
+    DecoderQueue {
+        id: u64,
+        queued: u16,
+        decoded: u16,
+    },
     /// The call is over for this device.
     End {
         share: ShareEnd,
@@ -152,7 +157,7 @@ impl HubHandle {
         scope: ShareScope,
         upload_memory: Arc<Mutex<RelayMemory>>,
         state: watch::Sender<ScreenShareState>,
-        link_wants: watch::Sender<BTreeSet<StreamPeer>>,
+        link_wants: watch::Sender<LinkWants>,
         voice: Arc<VoiceReserve>,
         current: Arc<AtomicU64>,
         stream_audio: Arc<StreamAudioOutput>,
@@ -170,7 +175,7 @@ impl HubHandle {
             (relay, Arc::clone(&memory.token))
         };
         state.send_replace(ScreenShareState::default());
-        link_wants.send_replace(BTreeSet::new());
+        link_wants.send_replace(LinkWants::default());
         let (inputs, inputs_rx) = mpsc::unbounded_channel();
         let (controls, controls_rx) = mpsc::channel(CONTROL_QUEUE);
         let (inbound, inbound_rx) = mpsc::channel(INBOUND_QUEUE);
@@ -241,9 +246,9 @@ impl HubHandle {
 /// what voice takes of the upload.
 pub(super) struct Publisher {
     state: watch::Sender<ScreenShareState>,
-    /// The peers the hub needs a link to for the publications it watches,
-    /// beyond what the call links anyway (P-VOICE-FORWARDERS section 3.12).
-    link_wants: watch::Sender<BTreeSet<StreamPeer>>,
+    /// The peers a share or watch of this hub needs a link to, and which
+    /// side dials each (P-VOICE-FORWARDERS section 3.12).
+    link_wants: watch::Sender<LinkWants>,
     pub(super) voice: Arc<VoiceReserve>,
     id: u64,
     current: Arc<AtomicU64>,
@@ -269,7 +274,7 @@ impl Publisher {
         self.current.load(Ordering::Acquire) == self.id
     }
 
-    fn publish(&self, value: ScreenShareState, link_wants: BTreeSet<StreamPeer>) {
+    fn publish(&self, value: ScreenShareState, link_wants: LinkWants) {
         if !self.is_current() {
             return;
         }
@@ -451,10 +456,10 @@ impl ShareHub {
     fn handle_input(&mut self, input: HubInput) {
         self.metadata_dirty |= !matches!(
             &input,
-            HubInput::DecoderQueue(..)
+            HubInput::DecoderQueue { .. }
                 | HubInput::Command(
                     HubCommand::WatchStatus { .. }
-                        | HubCommand::WatchVideo { .. }
+                        | HubCommand::WatchAsk { .. }
                         | HubCommand::RequestKeyframe { .. }
                 )
         );
@@ -496,12 +501,15 @@ impl ShareHub {
                     self.prime_upload_sender(peer);
                 }
             }
-            HubInput::DecoderQueue(id, frames) => {
+            HubInput::DecoderQueue {
+                id,
+                queued,
+                decoded,
+            } => {
                 let _ = self.with_watch(id, |hub| {
-                    hub.focus
-                        .as_mut()
-                        .ok_or(ScreenShareError::NotWatching)?
-                        .decoder_queue = frames;
+                    let viewer = hub.focus.as_mut().ok_or(ScreenShareError::NotWatching)?;
+                    viewer.decoder_queue = queued;
+                    viewer.decoded_frames = decoded;
                     Ok::<(), ScreenShareError>(())
                 });
             }
@@ -537,19 +545,33 @@ impl ShareHub {
                 sharer,
                 track,
                 decoders,
+                ask,
                 events,
                 reply,
             } => {
                 if reply.is_closed() {
                     return;
                 }
-                let result = self.start_watch(id, sharer, track, decoders, events);
-                if reply.send(result).is_err() {
-                    let _ = self.stop_watch(id, WatchEnd::Stopped);
+                let mut reply = Some(reply);
+                let result = self.start_watch(
+                    WatchRequest {
+                        id,
+                        sharer,
+                        track,
+                        decoders,
+                        ask,
+                        events,
+                    },
+                    &mut reply,
+                );
+                if let Err(error) = result
+                    && let Some(reply) = reply
+                {
+                    let _ = reply.send(Err(error));
                 }
             }
-            HubCommand::WatchVideo { id, video, reply } => {
-                let _ = reply.send(self.with_watch(id, |hub| hub.set_watch_video(video)));
+            HubCommand::WatchAsk { id, ask, reply } => {
+                let _ = reply.send(self.with_watch(id, |hub| hub.set_watch_ask(ask)));
             }
             HubCommand::RequestKeyframe { id, reply } => {
                 let _ = reply.send(self.with_watch(id, Self::viewer_wants_keyframe));

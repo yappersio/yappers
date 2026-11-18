@@ -17,6 +17,7 @@ import { isLocale } from "../../i18n/locale";
 import { writeLocalePreference, type LocalePreference } from "../../i18n/localePreference";
 import { commandErrorCode, type BackupMergeResult } from "../../bridge/backend";
 import { openViaAndroidPicker, saveViaAndroidPicker } from "../../mobile/androidAttachmentActions";
+import { accountStorage, deviceStorage, VOICE_SHORTCUT_KEY } from "../../shared/storage/scopedStorage";
 
 export interface CapturedAccountPreferences {
   accountId: string;
@@ -43,7 +44,7 @@ export function captureAccountPreferences(accountId: string, language: LocalePre
   const levels = notificationLevelsStore.getState().levels;
   // This owner has no saveFailed flag. Refuse a failed read/write instead of
   // exporting the empty/default map that its tolerant reader can expose.
-  const storedLevels = window.localStorage.getItem(NOTIFICATION_LEVELS_STORAGE_KEY);
+  const storedLevels = accountStorage.getItem(NOTIFICATION_LEVELS_STORAGE_KEY);
   if (storedLevels !== null && new TextEncoder().encode(storedLevels).byteLength > 65_536) {
     throw { code: "account_export_preferences_unavailable" };
   }
@@ -65,12 +66,11 @@ export function captureAccountPreferences(accountId: string, language: LocalePre
   ];
   // Optional persisted UI choices are preserved as explicit null when absent. Storage
   // failure refuses export instead of quietly asserting no stored preferences.
-  for (const [key, storage] of [
-    ["voice-shortcut", "hub.voice.pushToTalkShortcut.v1"],
-    ["go-live", "hub.screenShare.goLive.v1"],
-    ["ui-layout", storageKey(accountId)],
+  for (const [key, value] of [
+    ["voice-shortcut", deviceStorage.getItem(VOICE_SHORTCUT_KEY)],
+    ["go-live", accountStorage.getItem("hub.screenShare.goLive.v1")],
+    ["ui-layout", accountStorage.getItem(storageKey(accountId))],
   ] as const) {
-    const value = window.localStorage.getItem(storage);
     documents.push({ key, value: value === null ? "null" : JSON.stringify(JSON.parse(value)) });
   }
   for (const document of documents) {
@@ -155,14 +155,23 @@ function readImportResponse(value: unknown): ImportResponse {
 
 type PreferenceDocuments = { key: string; value: string }[];
 
+/** Where an imported document goes: the open account's storage, or the device's own keys. */
+type PreferenceStorage = Pick<Storage, "getItem" | "setItem">;
+
+interface StoredDocument {
+  storage: PreferenceStorage;
+  storageKey: string;
+  value: unknown;
+}
+
 /**
  * The settings documents of a backup where their owners read them at startup, each checked by
  * its owner's own strict parser first; an unreadable one is left out.
  */
-function storedDocuments(accountId: string, documents: PreferenceDocuments, storage: Storage): { storageKey: string; value: unknown }[] {
-  const stored: { storageKey: string; value: unknown }[] = [];
-  const keep = (storageKey: string, value: unknown) => {
-    if (value !== null) stored.push({ storageKey, value });
+function storedDocuments(accountId: string, documents: PreferenceDocuments, storage: Storage): StoredDocument[] {
+  const stored: StoredDocument[] = [];
+  const keep = (storageKey: string, value: unknown, target: PreferenceStorage = accountStorage) => {
+    if (value !== null) stored.push({ storage: target, storageKey, value });
   };
   for (const { key, value } of documents) {
     let parsed: unknown;
@@ -188,7 +197,7 @@ function storedDocuments(accountId: string, documents: PreferenceDocuments, stor
         });
         break;
       }
-      case "voice-shortcut": keep("hub.voice.pushToTalkShortcut.v1", parsed); break;
+      case "voice-shortcut": keep(VOICE_SHORTCUT_KEY, parsed, deviceStorage); break;
       case "go-live": keep("hub.screenShare.goLive.v1", parsed); break;
       case "ui-layout": keep(storageKey(accountId), parsed); break;
       default: break;
@@ -203,10 +212,9 @@ function storedDocuments(accountId: string, documents: PreferenceDocuments, stor
  * set, and keeps the language. Returns how many it wrote.
  */
 function installImportedPreferences(accountId: string, preferences: NonNullable<ImportResponse["preferences"]>, fillOnly = false): number {
-  const storage = window.localStorage;
-  const documents = storedDocuments(accountId, preferences.documents, storage)
-    .filter((document) => !fillOnly || storage.getItem(document.storageKey) === null);
-  for (const { storageKey: key, value } of documents) storage.setItem(key, JSON.stringify(value));
+  const documents = storedDocuments(accountId, preferences.documents, accountStorage)
+    .filter((document) => !fillOnly || document.storage.getItem(document.storageKey) === null);
+  for (const { storage, storageKey: key, value } of documents) storage.setItem(key, JSON.stringify(value));
   let written = documents.length;
   if (!fillOnly && (preferences.language === "system" || isLocale(preferences.language))) {
     writeLocalePreference(preferences.language);
@@ -218,8 +226,8 @@ function installImportedPreferences(accountId: string, preferences: NonNullable<
 /** How many of a friend's copy's settings documents this device has not set: what a merge fills. */
 export function unsetPreferenceDocuments(accountId: string, documents: PreferenceDocuments): number {
   try {
-    const storage = window.localStorage;
-    return storedDocuments(accountId, documents, storage).filter((document) => storage.getItem(document.storageKey) === null).length;
+    return storedDocuments(accountId, documents, accountStorage)
+      .filter((document) => document.storage.getItem(document.storageKey) === null).length;
   } catch {
     return 0;
   }

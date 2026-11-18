@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { isCameraShare } from "../screenShare/cameraActions";
-import { shareController } from "../screenShare/shareController";
+import { cameraOn, cameraPublisher } from "../screenShare/publishers";
 import { screenShareCapabilitiesNow, useScreenShareCapabilities, useShareState } from "../screenShare/useScreenShare";
 
 // Device kinds are listed without asking for permission. A phone always has a camera, and its
@@ -40,9 +39,9 @@ export function useCameraDevice(): boolean | null {
 function cameraFacts(
   capabilities: ReturnType<typeof useScreenShareCapabilities>,
   device: boolean | null,
-  share: ReturnType<typeof shareController.getState>,
+  share: ReturnType<typeof cameraPublisher.getState>,
 ): { available: boolean; on: boolean; busy: boolean } {
-  const on = isCameraShare(share);
+  const on = cameraOn();
   return {
     available: (capabilities?.cameraPreset != null && device === true) || on,
     on,
@@ -54,7 +53,7 @@ function cameraFacts(
 
 /** Whether this device sends its camera now, and whether it may: the Camera button's facts. */
 export function useCamera(): { available: boolean; on: boolean; busy: boolean } {
-  return cameraFacts(useScreenShareCapabilities(), useCameraDevice(), useShareState());
+  return cameraFacts(useScreenShareCapabilities(), useCameraDevice(), useShareState(cameraPublisher));
 }
 
 /**
@@ -63,7 +62,7 @@ export function useCamera(): { available: boolean; on: boolean; busy: boolean } 
  */
 export function cameraAvailableNow(): boolean {
   return cameraFacts(screenShareCapabilitiesNow(), cameraDevice,
-    shareController.getState()).available;
+    cameraPublisher.getState()).available;
 }
 
 /** Whether a call offers Join with camera: this device sends a camera and may stream there. */

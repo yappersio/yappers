@@ -82,6 +82,9 @@ pub(super) struct Sharer {
     decoders: BTreeMap<StreamPeer, VideoDecoders>,
     /// The encoding each viewer gets now.
     encoding: BTreeMap<StreamPeer, u8>,
+    /// The encoding each viewer asks for, kept apart from what it gets: a
+    /// lowered viewer that asks main again can be raised when a place frees.
+    wish: BTreeMap<StreamPeer, u8>,
     /// The most temporal layers each viewer decodes.
     max_temporal: BTreeMap<StreamPeer, u8>,
     /// The viewers whose stage is hidden.
@@ -227,12 +230,20 @@ impl Sharer {
 
     /// How many viewers this publication serves its main encoding.
     fn main_viewers(&self) -> usize {
+        self.main_viewers_excluding(None)
+    }
+
+    /// How many viewers other than `except` this publication serves its main
+    /// encoding: the asking viewer does not compete with itself.
+    fn main_viewers_excluding(&self, except: Option<StreamPeer>) -> usize {
         if !self.is_camera() {
             return 0;
         }
         self.encoding
             .iter()
-            .filter(|(viewer, encoding)| **encoding == 0 && self.tree.contains(**viewer))
+            .filter(|(viewer, encoding)| {
+                **encoding == 0 && self.tree.contains(**viewer) && Some(**viewer) != except
+            })
             .count()
     }
 }
@@ -383,6 +394,7 @@ impl ShareHub {
             viewers_shown: Vec::new(),
             decoders: BTreeMap::new(),
             encoding: BTreeMap::new(),
+            wish: BTreeMap::new(),
             max_temporal: BTreeMap::new(),
             paused: BTreeSet::new(),
             lagging: BTreeSet::new(),
@@ -425,6 +437,16 @@ impl ShareHub {
             .is_none_or(|sharer| sharer.generation != generation)
         {
             return Err(ScreenShareError::NotLive);
+        }
+        // `low` is a property of the publication: a camera names it at the
+        // start, and withdrawing it within a generation would leave every
+        // low viewer and its lanes where they were.
+        if self
+            .published
+            .get(&track)
+            .is_some_and(|sharer| sharer.settings.stream.low != settings.stream.low)
+        {
+            return Err(ScreenShareError::InvalidSettings);
         }
         let Some((quality_changed, unsupported, info)) =
             self.with_publication(track, |_, sharer| {
@@ -670,7 +692,7 @@ impl ShareHub {
                 Duration::from_secs(2)
             });
             if limiter.request(now) {
-                sharer.emit(SharerEvent::KeyframeWanted);
+                sharer.emit(SharerEvent::KeyframeWanted { encoding });
             }
         });
     }
@@ -681,12 +703,14 @@ impl ShareHub {
         for track in tracks {
             let _ = self.with_publication(track, |_, sharer| {
                 let now = Instant::now();
-                let mut wanted = false;
-                for limiter in sharer.keyframes.values_mut() {
-                    wanted |= limiter.fire(now);
+                let mut wanted = Vec::new();
+                for (encoding, limiter) in &mut sharer.keyframes {
+                    if limiter.fire(now) {
+                        wanted.push(*encoding);
+                    }
                 }
-                if wanted {
-                    sharer.emit(SharerEvent::KeyframeWanted);
+                for encoding in wanted {
+                    sharer.emit(SharerEvent::KeyframeWanted { encoding });
                 }
             });
         }
@@ -764,14 +788,22 @@ impl ShareHub {
             );
             return;
         }
-        let requested = watch.encoding.unwrap_or(0);
+        // The wish outlives what the publisher serves: a paused or lowered
+        // viewer that asks again keeps the encoding it wants.
+        let requested = watch
+            .encoding
+            .or_else(|| sharer.wish.get(&from).copied())
+            .unwrap_or(0);
+        let switch = self.camera_main_capacity(track);
         let mut selected = requested;
         // MD-02: a camera lowers one viewer to `low` when the upload cannot
-        // carry another `main`; the screen lowers per encoding.
+        // carry another `main`; the screen lowers per encoding. The asking
+        // viewer is not counted among the main viewers it would compete
+        // with.
         if selected == 0
             && track.is_camera()
             && sharer.settings.stream.low
-            && sharer.main_viewers() >= self.camera_main_capacity(track)
+            && sharer.main_viewers_excluding(Some(from)) >= switch
         {
             selected = 1;
         }
@@ -802,6 +834,9 @@ impl ShareHub {
         }
         let paused = watch.encoding.is_none();
         let max_temporal = watch.max_temporal.min(MAX_TEMPORAL);
+        let _ = self.with_publication(track, |_, sharer| {
+            sharer.wish.insert(from, requested);
+        });
         let already = self
             .published
             .get(&track)
@@ -907,6 +942,7 @@ impl ShareHub {
                 sharer.tree.orphan(viewer);
                 sharer.decoders.remove(&viewer);
                 sharer.encoding.remove(&viewer);
+                sharer.wish.remove(&viewer);
                 sharer.max_temporal.remove(&viewer);
                 sharer.paused.remove(&viewer);
             });
@@ -1191,6 +1227,7 @@ impl ShareHub {
                 let orphans = sharer.tree.remove(viewer);
                 sharer.decoders.remove(&viewer);
                 sharer.encoding.remove(&viewer);
+                sharer.wish.remove(&viewer);
                 sharer.max_temporal.remove(&viewer);
                 sharer.paused.remove(&viewer);
                 sharer.lagging.remove(&viewer);

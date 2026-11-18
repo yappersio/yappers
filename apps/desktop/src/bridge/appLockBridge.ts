@@ -21,6 +21,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { assertBoolean, assertSafeCount, exactKeys, record } from "./scopedValidation";
+import { whenAccountsBound } from "../app/bootstrap/accountBoot";
 
 export const APP_LOCK_CHANGED_EVENT = "app-lock-changed";
 
@@ -98,6 +99,7 @@ function passwordArgument(value: string, field: string): string {
 }
 
 export async function getAppLockStatus(): Promise<AppLockStatus> {
+  await whenAccountsBound();
   return invoke<unknown>("app_password_status").then(parseAppLockStatus);
 }
 

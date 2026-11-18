@@ -3,6 +3,14 @@
 // channel, account or operation in every run and every screenshot, and every
 // timestamp derives from one fixed base time.
 
+/** The preview world's one account slot; equal to `PREVIEW_SLOT` in `src/shared/storage/scopedStorage.ts`. */
+export const PREVIEW_SLOT = "7072657669657701";
+
+/** `key` in the preview account's part of browser storage (`a.<slot>.<key>`). */
+export function previewAccountKey(key) {
+  return `a.${PREVIEW_SLOT}.${key}`;
+}
+
 /** The preview's "now": the clock the preview installs starts here (see `install-preview.mjs`). */
 export const BASE_TIME_MS = 1_784_900_900_000;
 

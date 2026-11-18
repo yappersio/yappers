@@ -34,6 +34,7 @@ const SHARE_IDLE: ShareControllerState = {
 
 const WATCH_IDLE: WatchState = {
   phase: "idle",
+  track: "screen",
   sharer: null,
   session: 0,
   info: null,

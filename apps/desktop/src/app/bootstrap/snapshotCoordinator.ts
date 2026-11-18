@@ -7,11 +7,17 @@ import {
   canonicalStore,
   type CanonicalStore,
 } from "../../state/canonical/canonicalStore";
+import { noticeAccountSwitching, whenAccountsBound } from "./accountBoot";
+import { endSwitching } from "../../features/accounts/switchingStore";
 
 export interface SnapshotCoordinatorDependencies {
   store: CanonicalStore;
   getSnapshot(): Promise<AppSnapshot>;
   errorCode(error: unknown): string;
+  /** The page's account bind (and its slot sweep); the first snapshot waits for it. */
+  ready?(): Promise<void>;
+  /** The first snapshot has arrived (or failed): the boot switch notice is done. */
+  settled?(): void;
 }
 
 export interface SnapshotCoordinator {
@@ -42,6 +48,7 @@ export function createSnapshotCoordinator(
     startingRevision = dependencies.store.getState().revision,
   ): Promise<AppSnapshot | null> {
     if (kind === "startup") {
+      await dependencies.ready?.();
       dependencies.store.getState().beginStartup();
     } else {
       dependencies.store.getState().beginRefresh();
@@ -59,6 +66,7 @@ export function createSnapshotCoordinator(
         return null;
       }
       const code = dependencies.errorCode(error);
+      noticeAccountSwitching(code);
       if (kind === "startup") {
         if (startingRevision >= 0) {
           dependencies.store.getState().failRefresh(code);
@@ -69,6 +77,8 @@ export function createSnapshotCoordinator(
         dependencies.store.getState().failRefresh(code);
       }
       throw error;
+    } finally {
+      if (kind === "startup") dependencies.settled?.();
     }
   }
 
@@ -175,5 +185,7 @@ export function createDesktopSnapshotCoordinator(): SnapshotCoordinator {
     store: canonicalStore,
     getSnapshot: getAppSnapshot,
     errorCode: commandErrorCode,
+    ready: whenAccountsBound,
+    settled: endSwitching,
   });
 }

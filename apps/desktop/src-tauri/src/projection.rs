@@ -66,7 +66,7 @@ pub struct MailboxRecoverySnapshot {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileSnapshot {
-    display_name: String,
+    pub(crate) display_name: String,
     about: Option<String>,
     status: Option<String>,
     has_avatar: bool,

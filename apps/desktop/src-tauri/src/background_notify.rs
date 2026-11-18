@@ -78,7 +78,9 @@ pub(crate) struct NoticeCopy {
     notice_many: String,
 }
 
-/// #173: the localized words a locked chat's content-free notice uses.
+/// #173: the localized words a locked chat's content-free notice uses. Desktop only:
+/// the mobile background notice is built by the native code.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChatLockNoticeCopy {
@@ -191,6 +193,30 @@ static TOLD: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 /// How many messages each conversation's notice tells of since the app went to the background:
 /// a catch-up updates one notice per conversation ("3 new messages") instead of one each (m12).
 static TOLD_COUNTS: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
+
+/// Forgets the policy and every "told" mark: they belong to the account that
+/// just ended, and the next account installs its own policy.
+pub(crate) fn forget_process_state() {
+    *POLICY.lock_unpoisoned() = None;
+    BACKGROUND_SINCE_MS.store(0, std::sync::atomic::Ordering::Release);
+    *TOLD.lock_unpoisoned() = None;
+    *TOLD_COUNTS.lock_unpoisoned() = None;
+}
+
+#[cfg(test)]
+pub(crate) fn poison_process_state_for_test() {
+    BACKGROUND_SINCE_MS.store(1, std::sync::atomic::Ordering::Release);
+    *TOLD.lock_unpoisoned() = Some(HashMap::new());
+    *TOLD_COUNTS.lock_unpoisoned() = Some(HashMap::new());
+}
+
+#[cfg(test)]
+pub(crate) fn process_state_is_empty_for_test() -> bool {
+    POLICY.lock_unpoisoned().is_none()
+        && BACKGROUND_SINCE_MS.load(std::sync::atomic::Ordering::Acquire) == 0
+        && TOLD.lock_unpoisoned().is_none()
+        && TOLD_COUNTS.lock_unpoisoned().is_none()
+}
 
 /// The webview's snapshot of the rules (see the module doc); `null` forgets it, and nothing
 /// notifies from here until the next one. The policy is kept first: a wake-interest failure

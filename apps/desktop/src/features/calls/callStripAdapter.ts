@@ -72,7 +72,7 @@ export function dmCallPeople(call: DmCall, dm: DmCallState,
   return callPeople([own, { ...own, accountId: call.peerAccountId,
     deviceId: peer?.deviceId ?? call.peerAccountId, displayName: peerName, isLocal: false,
     muted: false, deafened: false, video: streams.some(stream =>
-      stream.sharer.accountId === call.peerAccountId && stream.info.source === "camera"),
+      stream.sharer.accountId === call.peerAccountId && stream.track === "camera"),
   }], call.phase === "in_call", person => person.displayName ?? selfName,
     share.phase === "live" && share.surface !== "camera"
       ? new Set([`${accountId}:self`]) : new Set(), streams);

@@ -32,7 +32,6 @@ import {
   type ThemeResult,
 } from "../../shared/theme/themeData";
 import {
-  browserThemeStorage,
   clearStoredTheme,
   currentTheme,
   themeStateStore,
@@ -40,6 +39,7 @@ import {
   type ThemeState,
   type ThemeStateStore,
 } from "../../shared/theme/themeState";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 export type { ThemeState } from "../../shared/theme/themeState";
 
@@ -121,7 +121,7 @@ function applyOnScreen(): void {
 
 export const themeActions: ThemeActions = createThemeActions({
   state: themeStateStore,
-  storage: browserThemeStorage,
+  storage: () => accountStorage,
   apply: applyOnScreen,
   previewSelection: (choice) => appearanceStore.getState().previewPatch(choice),
   // Cancelling a theme must cancel a look switch it already asked for, not
@@ -187,6 +187,6 @@ export async function revalidateInstalledTheme(): Promise<void> {
   const result = validateTheme(installed, tokens);
   if (result.ok || themeStateStore.getState().installed !== installed) return;
   themeStateStore.setState({ installed: null, saveFailed: false });
-  clearStoredTheme(browserThemeStorage());
+  clearStoredTheme(accountStorage);
   applyOnScreen();
 }

@@ -145,6 +145,11 @@ impl CommandError {
             retry_at_ms: None,
         }
     }
+
+    /// The refusal's code.
+    pub(crate) const fn code(&self) -> &'static str {
+        self.code
+    }
 }
 
 impl From<DesktopStateError> for CommandError {
@@ -397,11 +402,7 @@ pub(crate) async fn opened_state(app: &AppHandle) -> Result<Active, CommandError
     }
     app.state::<crate::account_host::AccountHost>()
         .active()
-        .ok_or_else(|| {
-            CommandError::from_code(crate::account_host::failure_code(
-                app.try_state::<crate::startup_recovery::DesktopStartup>(),
-            ))
-        })
+        .map_err(CommandError::from_code)
 }
 
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]

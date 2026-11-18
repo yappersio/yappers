@@ -1,6 +1,6 @@
 import { messageRecord, withReplies } from "./scoped-state.mjs";
 import { scope, refuse } from "./scoped-context.mjs";
-import { hexId, accountId, BASE_TIME_MS } from "./ids.mjs";
+import { hexId, accountId, BASE_TIME_MS, previewAccountKey } from "./ids.mjs";
 import { avatarImage } from "./fixtures/avatars.mjs";
 
 /** GROUP specimens reuse the scoped preview's message, admission and voice owners. */
@@ -69,7 +69,7 @@ export function groupHandlers(context, spaces, voice) {
     if (specimen === "syncing") first.syncing = true;
     if (specimen === "archived") first.archived = true;
     const initial = {version:1,mode:params.has("groupModeChoice") ? null : "lite",pinned:[`group:${first.spaceId}`,`dm:${accountId("aiko")}`],archived:[],muted:[],lastChat:null,lastSpace:"/spaces"};
-    const preferenceKey = `hub.chats.v1:${context.localAccountId()}`;
+    const preferenceKey = previewAccountKey(`hub.chats.v1:${context.localAccountId()}`);
     if (!params.has("groupPersist") || !window.localStorage.getItem(preferenceKey)) window.localStorage.setItem(preferenceKey,JSON.stringify(initial));
     context.groupSpecimen = {first:first.spaceId,second:second.spaceId};
   }

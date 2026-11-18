@@ -1,4 +1,5 @@
 import { isMobileRuntime } from "../platform/mobileRuntime";
+import { accountStorage } from "../storage/scopedStorage";
 
 /**
  * Which received photos download on their own (Settings, Downloads). Videos, documents and every
@@ -38,14 +39,14 @@ export function canDetectWifi(): boolean {
 
 export function photoAutoDownload(): PhotoAutoDownload {
   try {
-    const stored = localStorage.getItem(KEY);
+    const stored = accountStorage.getItem(KEY);
     if (stored === "wifi" && !canDetectWifi()) return DEFAULT_PHOTO_AUTO_DOWNLOAD;
     return PHOTO_AUTO_DOWNLOAD_CHOICES.find((choice) => choice === stored) ?? DEFAULT_PHOTO_AUTO_DOWNLOAD;
   } catch { return DEFAULT_PHOTO_AUTO_DOWNLOAD; }
 }
 
 export function setPhotoAutoDownload(choice: PhotoAutoDownload): void {
-  try { localStorage.setItem(KEY, choice); } catch { /* The control shows the choice actually stored. */ }
+  try { accountStorage.setItem(KEY, choice); } catch { /* The control shows the choice actually stored. */ }
   window.dispatchEvent(new Event(EVENT));
 }
 

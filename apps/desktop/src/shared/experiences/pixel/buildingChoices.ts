@@ -7,6 +7,7 @@ import { createStore } from "zustand/vanilla";
 
 import { isPixelBuildingId, type PixelBuildingId } from "./buildingCatalog";
 import type { BarBuilding } from "./buildingAssignment";
+import { accountStorage } from "../../storage/scopedStorage";
 
 export const PIXEL_BUILDING_STORAGE_PREFIX = "hub.pixel-buildings.v1:";
 export const PIXEL_AUTOMATIC_STORAGE_PREFIX = "hub.pixel-buildings.automatic.v1:";
@@ -115,9 +116,7 @@ export function createBuildingChoicesStore(storage: () => ChoiceStorage | null) 
   }));
 }
 
-export const buildingChoicesStore = createBuildingChoicesStore(() =>
-  typeof window === "undefined" ? null : window.localStorage,
-);
+export const buildingChoicesStore = createBuildingChoicesStore(() => accountStorage);
 
 const NO_CHOICES: Choices = {};
 

@@ -2057,9 +2057,86 @@ impl<'app> DeliveryRetry<'app> {
             return Ok(MailboxMaintenance::NotDue);
         };
         let current = mailbox.for_current_peer(self.app)?;
+        let refreshed = self
+            .renew_expired_mailbox_copy(&current, envelope, now_ms)
+            .await;
+        let envelope = refreshed
+            .as_ref()
+            .map_or(envelope, |delivery| &delivery.envelope);
         self.maintain_mailbox_copy(endpoint, &current, envelope, now_ms)
             .await
             .inspect_err(|error| tracing::debug!(?error, "mailbox copy remains pending"))
+    }
+
+    /// MBX-3: a pending generic packet whose frozen mailbox copy passed its deadline and
+    /// holds no receipt gets one deliberately new carrier with a fresh transport identity
+    /// and deadline. The new outbox revision is durable, so a restart continues it; the old
+    /// revision's material retires through the existing replacement lifecycle. `None` when
+    /// the delivery ended, the copy is still live, or its own lifetime ended.
+    async fn renew_expired_mailbox_copy(
+        &self,
+        target: &DeliveryMailboxTarget,
+        envelope: &hub_core::packet::PacketEnvelope,
+        now_ms: u64,
+    ) -> Option<hub_store::OutboxDelivery> {
+        if envelope.kind != PacketKind::GENERIC {
+            return None;
+        }
+        let key = hub_store::mailbox::send_intent::SendKey {
+            account: envelope.from_account,
+            logical_id: envelope.delivery_id,
+            revision: envelope.delivery_revision,
+            kind: hub_core::mailbox::copy::InnerKind::PACKET,
+        };
+        let expired = self
+            .app
+            .store()
+            .mailbox()
+            .load_send(key)
+            .ok()
+            .flatten()
+            .is_some_and(|intent| {
+                intent.row.inner_hash.is_some()
+                    && now_ms >= hub_store::mailbox::send_intent::send_deadline(&intent.row)
+                    && intent
+                        .row
+                        .intrinsic_expiry_ms
+                        .is_none_or(|expiry| now_ms < expiry)
+            });
+        if !expired {
+            return None;
+        }
+        let authority = self
+            .app
+            .current_manifest_authority(target.local_account)
+            .ok()?;
+        let mut entropy = OsEntropy;
+        match self
+            .app
+            .friend_packet_authoring()
+            .renew_expired_carrier(
+                Arc::clone(&target.sender),
+                authority,
+                envelope.delivery_id,
+                now_ms,
+                &mut entropy,
+            )
+            .await
+        {
+            Ok(Some(refreshed)) => {
+                tracing::info!(
+                    delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
+                    revision = refreshed.envelope.delivery_revision,
+                    "mailbox copy: expired, renewed as a new carrier"
+                );
+                Some(refreshed)
+            }
+            Ok(None) => None,
+            Err(error) => {
+                tracing::debug!(?error, "mailbox copy renewal remains pending");
+                None
+            }
+        }
     }
 
     fn note_next_retry(

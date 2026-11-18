@@ -1109,7 +1109,7 @@ async fn a_fresh_joiner_sees_who_is_in_voice_within_seconds() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn camera_join_without_stream_standing_joins_voice_without_the_camera() {
+async fn a_voice_join_carries_no_camera_until_the_hub_publishes_one() {
     let owner = TestAccount::create("camera-listen-owner").await;
     let listener = TestAccount::create("camera-listen-member").await;
     let (room_id, memberships) = space_with_members(&owner, &[&listener], 1_000);
@@ -1137,106 +1137,50 @@ async fn camera_join_without_stream_standing_joins_voice_without_the_camera() {
     listener
         .app
         .scoped_rooms()
-        .join_voice_with_video(&listener.device, room_id, voice, true)
-        .expect("a listener asking for its camera still joins voice");
+        .join_voice(&listener.device, room_id, voice)
+        .expect("a listener joins voice");
     let presence = listener.app.scoped_room_runtime.voice_presence();
     let (_, state) = presence.own_state(room_id).unwrap();
-    assert!(state.unsigned.ext.tracks().is_empty());
-    let refused = listener
-        .app
-        .scoped_rooms()
-        .set_voice_video(state.unsigned.join_id, true);
-    assert!(matches!(
-        refused,
-        Err(ScopedRoomError::NoStreamStanding { .. })
-    ));
+    assert!(
+        state.unsigned.ext.tracks().is_empty(),
+        "only the hub's published set names a track"
+    );
     let _ = listener_session.stop().await;
     let _ = owner_session.stop().await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn camera_presence_is_atomic_source_aware_and_guarded_by_join_incarnation() {
+async fn the_participants_camera_bit_reads_the_hubs_published_tracks() {
     let owner = TestAccount::create("camera-presence-owner").await;
     let (room, _) = space_with_members(&owner, &[], 1_000);
     let voice = open_voice_channel(&owner, room, "Cameras", 1_100);
     let rooms = owner.app.scoped_rooms();
-    rooms
-        .join_voice_with_video(&owner.device, room, voice, true)
-        .unwrap();
+    rooms.join_voice(&owner.device, room, voice).unwrap();
     let presence = owner.app.scoped_room_runtime.voice_presence();
     let (_, first) = presence.own_state(room).unwrap();
-    assert_eq!(first.unsigned.sequence, 1);
-    assert!(
-        first
-            .unsigned
-            .ext
-            .tracks()
-            .contains(PublishedTracks::CAMERA)
-    );
-    assert!(rooms.voice_streamers(room, voice).is_empty());
     let old = first.unsigned.join_id;
     rooms.leave_voice().unwrap();
-    rooms
-        .join_voice_with_video(&owner.device, room, voice, true)
-        .unwrap();
+    rooms.join_voice(&owner.device, room, voice).unwrap();
     let (_, next) = presence.own_state(room).unwrap();
     let current = next.unsigned.join_id;
     assert_ne!(old, current);
-    let identity = presence.live_participations(room, voice);
-    rooms.set_voice_video(current, false).unwrap();
-    assert_eq!(presence.live_participations(room, voice), identity);
-    rooms.set_voice_video(current, true).unwrap();
-    assert!(rooms.set_voice_video(old, false).is_err());
-    voice_presence::set_streaming(&owner.app, old, PublishedTracks::NONE);
-    assert!(rooms.voice_participants(room, voice).unwrap()[0].video);
+
+    // The published set is the only source of the participant's camera bit.
     voice_presence::set_streaming(&owner.app, current, PublishedTracks::SCREEN);
     assert!(!rooms.voice_participants(room, voice).unwrap()[0].video);
     assert_eq!(rooms.voice_streamers(room, voice).len(), 1);
-    rooms.set_voice_video(current, true).unwrap();
+    voice_presence::set_streaming(
+        &owner.app,
+        current,
+        PublishedTracks::CAMERA | PublishedTracks::SCREEN,
+    );
+    assert!(rooms.voice_participants(room, voice).unwrap()[0].video);
+    // A state for the ended join incarnation changes nothing.
+    voice_presence::set_streaming(&owner.app, old, PublishedTracks::NONE);
+    assert!(rooms.voice_participants(room, voice).unwrap()[0].video);
     voice_presence::set_streaming(&owner.app, current, PublishedTracks::NONE);
     assert!(!rooms.voice_participants(room, voice).unwrap()[0].video);
     assert!(rooms.voice_streamers(room, voice).is_empty());
-    voice_presence::set_streaming(&owner.app, current, PublishedTracks::CAMERA);
-    rooms.set_voice_flags(true, false).unwrap();
-    rooms.set_voice_video(current, false).unwrap();
-    assert!(!rooms.voice_participants(room, voice).unwrap()[0].video);
-    assert!(rooms.voice_streamers(room, voice).is_empty());
-    voice_presence::set_streaming(&owner.app, current, PublishedTracks::NONE);
-    assert!(!rooms.voice_participants(room, voice).unwrap()[0].video);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_camera_request_adds_and_removes_only_the_camera_track() {
-    let owner = TestAccount::create("camera-request-track-owner").await;
-    let (room, _) = space_with_members(&owner, &[], 1_000);
-    let voice = open_voice_channel(&owner, room, "Camera request", 1_100);
-    let rooms = owner.app.scoped_rooms();
-    rooms.join_voice(&owner.device, room, voice).unwrap();
-    let presence = owner.app.scoped_room_runtime.voice_presence();
-    let (_, joined) = presence.own_state(room).unwrap();
-    let join = joined.unsigned.join_id;
-
-    tokio::time::sleep(Duration::from_millis(1_001)).await;
-    voice_presence::set_streaming(&owner.app, join, PublishedTracks::SCREEN);
-    tokio::time::sleep(Duration::from_millis(1_001)).await;
-    rooms.set_voice_video(join, true).unwrap();
-    let (_, on) = presence.own_state(room).unwrap();
-    let tracks = on.unsigned.ext.tracks();
-    assert!(
-        tracks.contains(PublishedTracks::SCREEN),
-        "the screen share stays published"
-    );
-    assert!(tracks.contains(PublishedTracks::CAMERA));
-
-    tokio::time::sleep(Duration::from_millis(1_001)).await;
-    rooms.set_voice_video(join, false).unwrap();
-    let (_, off) = presence.own_state(room).unwrap();
-    let tracks = off.unsigned.ext.tracks();
-    assert!(
-        tracks.contains(PublishedTracks::SCREEN),
-        "the screen share stays published"
-    );
-    assert!(!tracks.contains(PublishedTracks::CAMERA));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1260,11 +1204,11 @@ async fn camera_and_screen_changes_coalesce_with_flags_in_the_pending_heartbeat_
     let presence = owner.app.scoped_room_runtime.voice_presence();
     let (_, first) = presence.own_state(room).unwrap();
     let join = first.unsigned.join_id;
-    rooms.set_voice_video(join, true).unwrap();
+    voice_presence::set_streaming(&owner.app, join, PublishedTracks::CAMERA);
     rooms.set_voice_flags(true, true).unwrap();
     voice_presence::set_streaming(&owner.app, join, PublishedTracks::SCREEN);
     assert_eq!(presence.own_state(room).unwrap().1, first);
-    assert!(!presence.local_participation().unwrap().video);
+    assert!(!rooms.voice_participants(room, voice).unwrap()[0].video);
     assert_eq!(rooms.voice_streamers(room, voice).len(), 1);
     assert!(
         eventually(LIVE_BOUND, &sessions, || presence

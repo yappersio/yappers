@@ -9,7 +9,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type { AnnouncedStream, ScreenShareState } from "../../bridge/screenShareBridge";
 
-export const NO_SCREEN_SHARE: ScreenShareState = { live: null, watching: null, streams: [] };
+export const NO_SCREEN_SHARE: ScreenShareState = { live: [], watching: [], streams: [] };
 
 export interface ScreenShareStoreState {
   state: ScreenShareState;

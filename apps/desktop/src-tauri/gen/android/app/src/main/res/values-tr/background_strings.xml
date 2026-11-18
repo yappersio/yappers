@@ -10,4 +10,6 @@
   <string name="locked_call_in_call">Görüşme</string>
   <string name="locked_call_answer_failed">Arama yanıtlanamadı</string>
   <string name="push_new_message">Yeni mesaj</string>
+  <string name="push_other_activity">Yeni hareket · %1$s</string>
+  <string name="push_other_call">%1$s hesabında arama</string>
 </resources>
