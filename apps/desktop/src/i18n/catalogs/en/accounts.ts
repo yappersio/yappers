@@ -52,6 +52,10 @@ export const accountsMessages = {
     toast: "Account removed",
   },
   section: "Accounts",
+  keepConnected: {
+    label: "Keep others connected",
+    description: "Messages and calls arrive for accounts you are not using.",
+  },
   startup: {
     other: "Use another account",
     remove: "Remove this account from this device",

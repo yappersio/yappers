@@ -62,7 +62,17 @@ describe("Settings › Accounts", () => {
     expect(html).toContain('placeholder="Aiko"');
     expect(html).toContain(enCatalog.accounts.remove.ok);
     expect(html).toContain(enCatalog.accounts.remove.inactive);
+    expect(html).toContain(enCatalog.accounts.keepConnected.label);
+    expect(html).toContain(enCatalog.accounts.keepConnected.description);
+    expect(html.match(/role="switch"/g)).toHaveLength(1);
     expect(html.match(/data-scope="info-tip" data-part="trigger"/g)).toHaveLength(1);
+  });
+
+  it("offers the light-mode switch only when another account exists", () => {
+    accountsStore.setState({ entries: [entry()], loading: false, error: null });
+    const html = draw();
+    expect(html).not.toContain(enCatalog.accounts.keepConnected.label);
+    expect(html).not.toContain('role="switch"');
   });
 
   it("shows the state a slot needs attention or is not set up", () => {
