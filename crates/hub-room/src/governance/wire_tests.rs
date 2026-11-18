@@ -890,6 +890,11 @@ fn a_joiner_rebuilds_a_stub_from_its_committed_clock_digest() {
         body_bytes: stub.body_bytes,
         write_clocks: stub.write_clocks_digest(),
     };
+    // The signed entry a checkpoint carries round-trips to the same commitment.
+    let commitment = hub_core::governance_checkpoint::CheckpointStubCommitment::from_entry(
+        &commitment.to_entry(),
+    )
+    .expect("the committed entry decodes");
     let joined = crate::GovernanceStub::from_commitment(
         stub.scope,
         stub.account,
