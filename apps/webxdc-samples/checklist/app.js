@@ -8,6 +8,7 @@ import {
   createAdd,
   createCheck,
   createRemove,
+  displayName,
   initialState,
   reduce,
   visibleItems,
@@ -112,8 +113,17 @@ function render() {
       if (item.checked) name.classList.add("done");
       label.append(checkbox, name);
 
-      const meta = element("span", "meta", text.addedBy(item.addedBy));
-      if (item.checked) meta.append(" · ", element("span", "", text.checkedBy(item.checkedBy)));
+      const meta = element(
+        "span",
+        "meta",
+        text.addedBy(displayName(item.addedBy, item.addedByAddr)),
+      );
+      if (item.checked) {
+        meta.append(
+          " · ",
+          element("span", "", text.checkedBy(displayName(item.checkedBy, item.checkedByAddr))),
+        );
+      }
 
       const remove = element("button", "remove", "×");
       remove.type = "button";

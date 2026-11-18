@@ -38,6 +38,14 @@ export function updateSender(update) {
   };
 }
 
+// A claimed display name is shown only beside the verified address, so a
+// payload cannot make one person look like another.
+export function displayName(name, addr) {
+  const short = typeof addr === "string" ? addr.slice(0, 8) : "";
+  if (name && short) return `${name} (${short})`;
+  return name || short;
+}
+
 export function initialState() {
   return { items: {} };
 }
@@ -113,7 +121,9 @@ export function visibleItems(state) {
       checked: Boolean(item.check?.checked),
       addedAt: item.add.version.at,
       addedBy: item.add.byName,
+      addedByAddr: item.add.version.by,
       checkedBy: item.check?.checked ? item.check.byName : "",
+      checkedByAddr: item.check?.checked ? item.check.version.by : "",
       removedBy: item.removed?.byName ?? "",
     }))
     .sort((left, right) =>

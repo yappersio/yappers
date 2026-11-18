@@ -92,6 +92,53 @@ test("the host sender wins over the payload's own by field", () => {
   assert.equal(visibleItems(unverified)[0].addedBy, "Ada");
 });
 
+test("an item carries the verified adder and checker addresses, not the claimed name", () => {
+  const add = {
+    v: 1,
+    kind: "add",
+    id: "item-1",
+    text: "A claim",
+    by: "forged",
+    byName: "Ada",
+    at: 10,
+    op: "op-1",
+  };
+  const check = {
+    v: 1,
+    kind: "check",
+    id: "item-1",
+    checked: true,
+    by: "forged",
+    byName: "Ada",
+    at: 11,
+    op: "op-2",
+  };
+  let state = reduce(initialState(), {
+    payload: add,
+    yappers: { sender: { addr: "mallory-verified" } },
+    info: {},
+  });
+  state = reduce(state, {
+    payload: check,
+    yappers: { sender: { addr: "mallory-verified" } },
+    info: {},
+  });
+  const [item] = visibleItems(state);
+  assert.equal(item.addedByAddr, "mallory-verified");
+  assert.equal(item.checkedByAddr, "mallory-verified");
+});
+
+test("the app shows the verified address beside a claimed name", async () => {
+  const host = new FakePeer("peer", "Peer");
+  const app = await loadApp("../checklist/app.js", host);
+  const mallory = { addr: "mallory0123456789", name: "Ada" };
+  host.receive(createAdd("A claim", mallory, 1_000), mallory, { sequence: 1 });
+  app.flushFrames();
+  const row = app.document.getElementById("list").children[0];
+  assert.match(nodeText(row.children[1]), /Ada \(mallory0\)/);
+  app.restore();
+});
+
 test("the fake peer host delivers the same operation set in two orders", () => {
   const left = new FakePeer("ada", "Ada");
   const right = new FakePeer("emre", "Emre");

@@ -228,9 +228,12 @@ function winnerOf(board) {
   return null;
 }
 
+// A claimed name is shown only beside the verified address, so a payload
+// cannot make one person look like another.
 export function displayName(name, addr) {
-  if (name) return name;
-  return addr ? addr.slice(0, 8) : "";
+  const short = typeof addr === "string" ? addr.slice(0, 8) : "";
+  if (name && short) return `${name} (${short})`;
+  return name || short;
 }
 
 export function derive(state) {

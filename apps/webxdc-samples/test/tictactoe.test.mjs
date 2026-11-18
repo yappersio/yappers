@@ -184,6 +184,23 @@ test("only the two players can move and vote", () => {
   assert.equal(displayName("", "abcdefghij"), "abcdefgh");
 });
 
+test("a claimed name is shown beside the verified address", async () => {
+  const host = new FakePeer("peer", "Peer");
+  const app = await loadApp("../tictactoe/app.js", host);
+  const mallory = { addr: "mallory0123456789", name: "Ada" };
+  let state = initialState();
+  const first = createJoin(mallory, state, 1_000);
+  state = deliver(state, first, mallory);
+  const second = createJoin(emre, state, 1_001);
+  state = deliver(state, second, emre);
+  host.receive(first, mallory, { sequence: 1 });
+  host.receive(second, emre, { sequence: 1 });
+  app.flushFrames();
+  assert.equal(displayName("Ada", "mallory0123456789"), "Ada (mallory0)");
+  assert.match(nodeText(app.document.getElementById("legend")), /Ada \(mallory0\)/);
+  app.restore();
+});
+
 test("the app keeps an earlier join that arrives after a newer move from the same sender", async () => {
   const host = new FakePeer("peer", "Peer");
   const app = await loadApp("../tictactoe/app.js", host);
