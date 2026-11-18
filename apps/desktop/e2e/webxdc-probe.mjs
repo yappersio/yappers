@@ -24,13 +24,19 @@ import { chromium } from "playwright-core";
 import {
   assertBackgroundSupported,
   assertRuntimeE2eExecutable,
-  runtimeExecutable,
+  runtimeTargetDirectory,
 } from "./runtime/runtime-feature.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
-const executable = process.env.HUB_WEBXDC_PROBE_EXE ?? runtimeExecutable(repoRoot);
+const executable =
+  process.env.HUB_WEBXDC_PROBE_EXE ??
+  path.join(
+    runtimeTargetDirectory(repoRoot),
+    "release",
+    process.platform === "win32" ? "hub-desktop.exe" : "hub-desktop",
+  );
 const startupTimeoutMs = 60_000;
 const doneTimeoutMs = 60_000;
 const keepTemp = process.env.HUB_WEBXDC_PROBE_KEEP === "1";
