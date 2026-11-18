@@ -398,7 +398,8 @@ describe("sharing", () => {
     expect(seen.viewers.at(-1)).toHaveLength(2);
     const state = await getScreenShareState();
     expect(state.live[0]?.viewers).toHaveLength(2);
-    expect(state.live[0]?.quality).toEqual({ resolution: "p1080", frameRate: 30 });
+    expect(state.live[0]?.quality).toEqual({ resolution: "p1080", frameRate: 30,
+      bestFor: "motion" });
   });
 
   it("shows this device among the streamers of its channel while it shares", async () => {
@@ -429,6 +430,7 @@ describe("sharing", () => {
     expect((await getScreenShareState()).live[0]?.quality).toEqual({
       resolution: "p720",
       frameRate: 15,
+      bestFor: "motion",
     });
   });
 
@@ -498,6 +500,7 @@ describe("sharing from a Mac", () => {
       height: 720,
       fps: 15,
       audio: true,
+      low: false,
     });
     await handle.changeSource();
     await handle.update({ quality: { resolution: "p1080", frameRate: 30, bestFor: "motion" }, sound: false });

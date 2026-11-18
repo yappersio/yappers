@@ -102,6 +102,8 @@ export function screenSharePresets({ privacyMode }) {
         maxWidth,
         maxHeight,
         targetBps,
+        // The Sharp text column is the design's second column (roughly 0.6 of motion).
+        sharpTextBps: Math.round(target * factor * 0.6),
         directViewers: Math.min(MAX_DIRECT_VIEWERS, Math.floor(budget / targetBps)),
       };
     }),
@@ -384,6 +386,7 @@ export function screenShareBackend(context, options = {}) {
         height,
         fps: request.quality.frameRate,
         audio: request.sound === true,
+        low: false,
       },
     };
   }
@@ -422,6 +425,9 @@ export function screenShareBackend(context, options = {}) {
     const clip = feed === null ? null
       : await feed.clip(watch.track === "camera" ? watch.portrait ? "portrait" : "camera" : "screen");
     if (clip === null || !currentWatch(watch)) return;
+    const spec = specOf(watch.sharer);
+    // A scripted tile that is still connecting has no info yet: its tile shows the spinner.
+    if (spec?.state === "connecting") return;
     event(watch, {
       type: "info",
       info: {
@@ -433,6 +439,25 @@ export function screenShareBackend(context, options = {}) {
         }],
       },
     });
+    if (spec?.state === "paused") {
+      context.later(() => {
+        if (!currentWatch(watch)) return;
+        event(watch, { type: "serving", generation: watch.generation, encoding: null, reason: 1 });
+      }, 100);
+    }
+    if (spec?.state === "reconnecting") {
+      context.later(() => {
+        if (currentWatch(watch)) event(watch, { type: "notice", notice: "reconnecting" });
+      }, 100);
+    }
+    if (spec?.state === "cannot-play") {
+      context.later(() => endWatch("unsupported_codec", watch), 200);
+      return;
+    }
+    if (spec?.state === "full") {
+      context.later(() => endWatch("full", watch), 200);
+      return;
+    }
     const period = 1_000 / (feed.fps ?? 15);
     watch.timer = setTimer(() => {
       if (!currentWatch(watch) || !watch.video) return;
@@ -491,11 +516,12 @@ export function screenShareBackend(context, options = {}) {
       script.streamers = channel.participants.filter(p => p.video).map((p, i) => ({
         peer: { accountId: p.accountId, deviceId: p.deviceId }, spaceId: id, channelId: channel.channelId,
         person: `camera-${i}`, source: "camera", portrait: i === 1,
+        state: (args.states ?? [])[i] ?? "live",
       }));
       if (args.screen) {
         const source = channel.participants.find(person => !person.video && person.accountId !== context.localAccountId());
         script.streamers.push({ peer: { accountId: source.accountId, deviceId: source.deviceId }, spaceId: id, channelId: channel.channelId,
-          person: "screen", source: "screen", portrait: false });
+          person: "screen", source: "screen", portrait: false, state: args.screenState ?? "live" });
       }
       context.invalidate(scope.channel(id, channel.channelId), scope.space(id));
       context.emit("scoped-voice-changed", { kind: "state" }); changed();
@@ -612,9 +638,6 @@ export function screenShareBackend(context, options = {}) {
       }
       if ([...state.subscriptions.values()].some(watch =>
         samePeer(watch.sharer, args.sharer) && watch.track === args.track)) {
-        refuse("screen_share_already_watching");
-      }
-      if (args.track === "camera" && state.subscriptions.size >= 4) {
         refuse("screen_share_already_watching");
       }
       const watch = {
