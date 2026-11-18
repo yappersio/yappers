@@ -1,0 +1,100 @@
+/*
+ * HubLoading (design brief, loaders round 1; design-system 6.31/6.33):
+ * one loading surface in every look. The screen size is the look's own
+ * backdrop with the bird breathing; panel and inline sizes hand the box to a
+ * surface's skeleton or show a small bird. The mark moves in transform and
+ * opacity only, at the skeleton loop (1.6 s), and stands still under reduced
+ * motion. No ring, no "Loading" word: the accessible name is visually hidden.
+ */
+
+.hub-scope-loading.hub-part-root {
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-loading.hub-part-root[data-size="screen"] {
+  position: fixed;
+  inset: 0;
+  z-index: var(--hub-layer-local-raised);
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--hub-space-5);
+  padding: var(--hub-space-10);
+  text-align: center;
+  pointer-events: none;
+}
+
+.hub-scope-loading.hub-part-root[data-size="panel"] {
+  display: grid;
+  place-items: center;
+  gap: var(--hub-space-3);
+  padding-block: var(--hub-space-4);
+  text-align: center;
+}
+
+.hub-scope-loading.hub-part-root[data-size="inline"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  justify-self: start;
+  gap: var(--hub-space-2);
+  vertical-align: middle;
+}
+
+.hub-scope-loading.hub-part-art {
+  display: block;
+  animation: hub-loading-breathe var(--hub-motion-skeleton) var(--hub-ease-in-out) infinite;
+}
+
+@keyframes hub-loading-breathe {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: translateY(calc(var(--hub-space-1) * -0.75)) scale(1.035);
+    opacity: 0.86;
+  }
+}
+
+/* The one real step line, on a readable pill rather than raw art. */
+.hub-scope-loading.hub-part-step {
+  max-inline-size: min(40ch, calc(100vw - var(--hub-space-12)));
+  margin: 0;
+  padding: var(--hub-space-1) var(--hub-space-3);
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-raised);
+  color: var(--hub-text-secondary);
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  animation: hub-loading-step-in var(--hub-motion-utility) var(--hub-ease-standard) both;
+}
+
+@keyframes hub-loading-step-in {
+  from {
+    opacity: 0;
+  }
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-loading.hub-part-art,
+:root[data-hub-motion="reduced"] .hub-scope-loading.hub-part-step {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-scope-loading.hub-part-art,
+  .hub-scope-loading.hub-part-step {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .hub-scope-loading.hub-part-step {
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+}

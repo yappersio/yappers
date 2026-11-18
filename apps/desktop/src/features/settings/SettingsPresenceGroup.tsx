@@ -5,7 +5,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
-import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import {
   presenceSettingsStore,
@@ -72,12 +72,7 @@ export function PresenceSettingsView({
     <>
       <SettingsGroup title={text.groupTitle} description={text.groupDescription}>
         {shown === null && phase !== "error" && (
-          <p role="status" data-scope="settings-page" data-part="loading"
-            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
-          >
-            <HubSpinner size={16} />
-            {messages.common.loading}
-          </p>
+          <HubLoading size="inline" label={messages.common.loading} />
         )}
         {shown === null && phase === "error" && (
           <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>

@@ -17,7 +17,7 @@ import { AccountAvatar } from "../../shared/ui/account/AccountAvatar";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
-import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { takePendingRoutedSlot } from "../../shared/platform/routedSlot";
 import {
@@ -112,7 +112,7 @@ export function AccountPicker({
       }
     >
       {entries === null ? (
-        stored.loading ? <HubSpinner size={20} /> : null
+        stored.loading ? <HubLoading size="panel" label={messages.common.loading} /> : null
       ) : entries.length === 0 ? (
         <p data-scope="accounts" data-part="picker-empty" data-type="caption">
           {picker.empty}
