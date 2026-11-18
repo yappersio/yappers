@@ -664,9 +664,14 @@ async fn sibling_wakes_the_original_phone_without_an_activation_rule() {
         ))
         .await
         .unwrap();
-    // The gateway queues the wake before it answers, so the event is already
-    // there when `wake_sibling` returns: wait on it, never on a short clock.
-    assert_eq!(wakes.recv().await, Some(PushWakeClass::MESSAGE));
+    // The event follows the gateway call; wait on it, with a guard far above any
+    // load delay so a lost wake fails the test instead of hanging the suite.
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(60), wakes.recv())
+            .await
+            .expect("the sibling wake reaches the gateway"),
+        Some(PushWakeClass::MESSAGE)
+    );
     phone
         .mailbox_resources
         .close_from(phone_node.endpoint().id());
