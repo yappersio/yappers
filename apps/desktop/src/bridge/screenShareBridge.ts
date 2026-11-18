@@ -1533,14 +1533,15 @@ export async function subscribe(
   track: MediaTrack,
   want: WatchWant,
   decoders: readonly ScreenShareCodec[],
+  h264Level: number,
   handlers: WatchHandlers,
 ): Promise<WatchHandle> {
   try {
-    return await subscribeOnce(sharer, track, want, decoders, handlers);
+    return await subscribeOnce(sharer, track, want, decoders, h264Level, handlers);
   } catch (error) {
     if (commandErrorCode(error) !== "screen_share_no_frames_channel") throw error;
     closeScreenShareFrames();
-    return subscribeOnce(sharer, track, want, decoders, handlers);
+    return subscribeOnce(sharer, track, want, decoders, h264Level, handlers);
   }
 }
 
@@ -1549,11 +1550,13 @@ async function subscribeOnce(
   track: MediaTrack,
   want: WatchWant,
   decoders: readonly ScreenShareCodec[],
+  h264Level: number,
   handlers: WatchHandlers,
 ): Promise<WatchHandle> {
   const peer = parsePeer({ ...sharer }, "sharer");
   assertClosedValue(track, MEDIA_TRACKS, "track");
   const asked = wantArgument({ ...want });
+  assertSafeCount(h264Level, "H.264 level", 255);
   for (const codec of decoders) assertClosedValue(codec, SCREEN_SHARE_CODECS, "decoder");
   await ensureFramesChannel();
   const subscription = parseSubscription(
@@ -1562,7 +1565,7 @@ async function subscribeOnce(
       track,
       want: asked,
       decoders: [...decoders],
-      h264Level: 40,
+      h264Level,
     }),
   );
   const entry: Subscription = {

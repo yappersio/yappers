@@ -62,6 +62,7 @@ class FakeDecoder implements StreamDecoder {
 interface FakeWatch {
   sharer: StreamPeer;
   decoders: readonly ScreenShareCodec[];
+  h264Level: number;
   handlers: WatchHandlers;
   handle: WatchHandle & {
     setWant: ReturnType<typeof vi.fn>;
@@ -105,7 +106,8 @@ function setup(options: { live?: boolean; random?: () => number; decoders?: Watc
   const dependencies: WatchControllerDependencies = {
     track: "screen",
     decoders: options.decoders ?? (async () => ["h264_annexb", "vp8"]),
-    async watch(sharer, decodersOffered, handlers) {
+    h264Level: async () => 51,
+    async watch(sharer, decodersOffered, h264Level, handlers) {
       await script({ sharer, index: watches.length });
       const handle = {
         sharer,
@@ -114,7 +116,7 @@ function setup(options: { live?: boolean; random?: () => number; decoders?: Watc
         reportDecoder: vi.fn(),
         stop: vi.fn(() => Promise.resolve()),
       } as FakeWatch["handle"];
-      watches.push({ sharer, decoders: decodersOffered, handlers, handle });
+      watches.push({ sharer, decoders: decodersOffered, h264Level, handlers, handle });
       return handle;
     },
     createDecoder(hooks) {
@@ -213,6 +215,7 @@ describe("starting a watch", () => {
     expect(watches).toHaveLength(1);
     expect(watches[0]?.sharer).toEqual(AIKO);
     expect(watches[0]?.decoders).toEqual(["h264_annexb", "vp8"]);
+    expect(watches[0]?.h264Level).toBe(51);
     expect(controller.getState()).toMatchObject({
       phase: "watching",
       sharer: AIKO,
@@ -283,6 +286,7 @@ describe("starting a watch", () => {
     const failing = createWatchController({
       track: "screen",
       decoders: () => Promise.reject({ code: "screen_share_settings_unavailable" }),
+      h264Level: async () => 0,
       watch: () => Promise.reject(new Error("not reached")),
       createDecoder: () => new FakeDecoder({} as StreamDecoderHooks),
       createCanvas: () => ({}) as HTMLCanvasElement,

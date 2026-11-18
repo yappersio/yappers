@@ -122,7 +122,7 @@ async function watch(sharer: StreamPeer, decoders: Array<"vp8" | "h264_annexb"> 
     onNotice: (notice) => seen.notices.push(notice),
     onEnded: (reason) => seen.ended.push(reason),
   };
-  const handle = await subscribe(sharer, "screen", DEFAULT_WATCH_WANT, decoders, handlers);
+  const handle = await subscribe(sharer, "screen", DEFAULT_WATCH_WANT, decoders, 40, handlers);
   return { handle, seen };
 }
 

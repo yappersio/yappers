@@ -138,10 +138,13 @@ export interface WatchControllerDependencies {
   track: MediaTrack;
   /** The codecs this device decodes. */
   decoders(): Promise<readonly ScreenShareCodec[]>;
+  /** The highest H.264 level this device decodes: `0` without H.264. */
+  h264Level(): Promise<number>;
   /** Passed as it is: the bridge's handlers run only after the awaiting code had its turn. */
   watch(
     sharer: StreamPeer,
     decoders: readonly ScreenShareCodec[],
+    h264Level: number,
     handlers: WatchHandlers,
   ): Promise<WatchHandle>;
   createDecoder(hooks: StreamDecoderHooks): StreamDecoder;
@@ -416,8 +419,12 @@ export function createWatchController(dependencies: WatchControllerDependencies)
   const openOnce = async (sharer: StreamPeer, attempt: number, auto: boolean,
     call: string | null): Promise<Opened> => {
     let decoders: readonly ScreenShareCodec[];
+    let h264Level: number;
     try {
-      decoders = await dependencies.decoders();
+      [decoders, h264Level] = await Promise.all([
+        dependencies.decoders(),
+        dependencies.h264Level(),
+      ]);
     } catch (error) {
       return { ok: false, code: dependencies.errorCode(error) };
     }
@@ -457,7 +464,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
     noticeAt = dependencies.now();
     let handle: WatchHandle;
     try {
-      handle = await dependencies.watch(sharer, decoders, handlersOf(session));
+      handle = await dependencies.watch(sharer, decoders, h264Level, handlersOf(session));
     } catch (error) {
       if (current === session) current = null;
       session.over = true;
@@ -631,8 +638,9 @@ function browserDependencies(track: MediaTrack): WatchControllerDependencies {
   return {
     track,
     decoders: async () => (await screenShareCapabilities.load()).decoders,
-    watch: (peer, decoders, handlers) =>
-      subscribeStream(peer, track, DEFAULT_WATCH_WANT, decoders, handlers),
+    h264Level: async () => (await screenShareCapabilities.load()).h264Level,
+    watch: (peer, decoders, h264Level, handlers) =>
+      subscribeStream(peer, track, DEFAULT_WATCH_WANT, decoders, h264Level, handlers),
     createDecoder: (hooks) => createStreamDecoder(hooks),
     createCanvas: () => document.createElement("canvas"),
     isSharerLive: isPeerLive,

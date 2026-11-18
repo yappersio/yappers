@@ -290,6 +290,21 @@ describe("publishing", () => {
 });
 
 describe("subscribing", () => {
+  it("sends the decoder's highest H.264 level on every subscribe", async () => {
+    invokeMock.mockResolvedValueOnce(null).mockResolvedValueOnce({ subscription: 9 });
+    const handle = await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], 51, {
+      onInfo: vi.fn(),
+      onFrame: vi.fn(),
+      onNotice: vi.fn(),
+      onEnded: vi.fn(),
+    });
+    expect(invokeMock).toHaveBeenCalledWith("screen_share_subscribe", expect.objectContaining({
+      h264Level: 51,
+    }));
+    await handle.stop();
+    closeScreenShareFrames();
+  });
+
   it("opens one frames channel, demultiplexes a batch and acknowledges it once", async () => {
     invokeMock
       .mockResolvedValueOnce(null) // screen_share_open_frames
@@ -307,8 +322,8 @@ describe("subscribing", () => {
       onNotice: vi.fn(),
       onEnded: vi.fn(),
     } satisfies WatchHandlers;
-    const handleA = await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], a);
-    const handleB = await subscribe(SHARER, "camera", DEFAULT_WATCH_WANT, ["h264_annexb"], b);
+    const handleA = await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, a);
+    const handleB = await subscribe(SHARER, "camera", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, b);
     expect(handleA.subscription).toBe(3);
     expect(handleB.subscription).toBe(4);
     const frames = channel(0);
@@ -360,7 +375,7 @@ describe("subscribing", () => {
       onNotice: vi.fn(),
       onEnded: vi.fn(),
     } satisfies WatchHandlers;
-    await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], handlers);
+    await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, handlers);
     const frames = openFrames!;
     const good = encodeFrameMessage(frameHeader(1), new Uint8Array([1, 2, 3]));
     const bad = encodeFrameMessage(frameHeader(2), new Uint8Array([4]));
@@ -399,7 +414,7 @@ describe("subscribing", () => {
       onNotice: vi.fn(),
       onEnded: vi.fn(),
     };
-    const handle = await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], handlers);
+    const handle = await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, handlers);
     handle.reportDecoder(4);
     const frames = openFrames!;
     frames.send(
@@ -433,8 +448,8 @@ describe("subscribing", () => {
     });
     const a = handlers();
     const b = handlers();
-    const handleA = await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], a);
-    await subscribe(SHARER, "camera", DEFAULT_WATCH_WANT, ["h264_annexb"], b);
+    const handleA = await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, a);
+    await subscribe(SHARER, "camera", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, b);
     const frames = openFrames!;
     await handleA.stop();
     expect(invokeMock).toHaveBeenLastCalledWith("screen_share_unsubscribe", { subscription: 3 });
@@ -458,8 +473,8 @@ describe("subscribing", () => {
       onNotice: vi.fn(),
       onEnded: vi.fn(),
     });
-    await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], handlers());
-    await subscribe(SHARER, "camera", DEFAULT_WATCH_WANT, ["h264_annexb"], handlers());
+    await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, handlers());
+    await subscribe(SHARER, "camera", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, handlers());
     const frames = openFrames!;
     const bad = new Uint8Array(
       encodeFrameBatch(9, [
@@ -485,7 +500,7 @@ describe("subscribing", () => {
       .mockResolvedValueOnce(null) // screen_share_open_frames
       .mockResolvedValueOnce({ subscription: 3 })
       .mockResolvedValueOnce({ subscription: 12 });
-    await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], {
+    await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, {
       onInfo: vi.fn(),
       onFrame: vi.fn(),
       onNotice: vi.fn(),
@@ -504,7 +519,7 @@ describe("subscribing", () => {
       onNotice: vi.fn(),
       onEnded: vi.fn(),
     };
-    await subscribe(SHARER, "camera", DEFAULT_WATCH_WANT, ["h264_annexb"], late);
+    await subscribe(SHARER, "camera", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, late);
     await Promise.resolve();
     await Promise.resolve();
     expect(late.onNotice).toHaveBeenCalledTimes(MAX_HELD_MESSAGES);
@@ -517,7 +532,7 @@ describe("subscribing", () => {
       .mockRejectedValueOnce({ code: "screen_share_no_frames_channel" }) // subscribe
       .mockResolvedValueOnce(null) // screen_share_open_frames again
       .mockResolvedValueOnce({ subscription: 5 }); // subscribe again
-    const handle = await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], {
+    const handle = await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], 40, {
       onInfo: vi.fn(),
       onFrame: vi.fn(),
       onNotice: vi.fn(),
