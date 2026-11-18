@@ -82,9 +82,15 @@ fn vault_needs_password(directory: &Path) -> bool {
             continue;
         }
         device_record = true;
-        password_sealed |= record.protector_kind() == VaultProtectorKind::PasswordArgon2id;
+        password_sealed |= protector_needs_password(record.protector_kind());
     }
     !device_record || password_sealed
+}
+
+/// Only the app-password protector stops a background open; every platform keystore opens
+/// without one.
+fn protector_needs_password(kind: VaultProtectorKind) -> bool {
+    kind == VaultProtectorKind::PasswordArgon2id
 }
 
 /// Where a light runtime's notices and unread marks go. The app sink raises the existing system
@@ -415,6 +421,21 @@ mod tests {
 
     /// A password-sealed device vault and a slot with no account never qualify; a ready slot
     /// whose vault file is unreadable fails closed.
+    #[test]
+    fn only_the_app_password_protector_keeps_a_slot_push_only() {
+        for kind in [
+            VaultProtectorKind::WindowsUserDpapi,
+            VaultProtectorKind::LinuxSecretService,
+            VaultProtectorKind::MacOsUserKeychain,
+            VaultProtectorKind::AndroidKeystore,
+        ] {
+            assert!(!protector_needs_password(kind), "{kind:?}");
+        }
+        assert!(protector_needs_password(
+            VaultProtectorKind::PasswordArgon2id
+        ));
+    }
+
     #[test]
     fn only_a_ready_slot_without_a_password_vault_qualifies() {
         let directory = tempfile::tempdir().unwrap();
