@@ -3,22 +3,40 @@
  * Settings › Accounts rows. Layout only; every colour is a look token.
  */
 
+/* The wrapper takes its box from the avatar, so the dot follows the size a
+   surface asks for: 16 px in a one-line chooser, 40 px in a two-line row. */
 .hub-scope-accounts.hub-part-avatar {
   position: relative;
-  display: grid;
-  width: var(--hub-icon-md);
-  height: var(--hub-icon-md);
+  display: inline-grid;
+  flex: none;
   place-items: center;
+}
+
+/* A 40 px avatar needs more than the 12 px meta role for its initials. */
+.hub-scope-accounts.hub-part-avatar[data-size="xl"] .hub-scope-avatar.hub-part-fallback {
+  font: var(--hub-type-row-title);
 }
 
 .hub-scope-accounts.hub-part-dot {
   position: absolute;
   inset-block-start: 0;
   inset-inline-end: 0;
-  width: 6px;
-  height: 6px;
+  width: max(6px, 24%);
+  height: max(6px, 24%);
   border-radius: 50%;
   box-shadow: 0 0 0 2px var(--hub-surface-raised);
+}
+
+/* The switcher's rows are two-line account rows, so their avatar takes the same
+   40 px box. Every row's icon column grows with it, keeping Add and Manage in
+   one line down the menu. */
+.hub-scope-menu.hub-part-content[data-icons]:has(.hub-scope-accounts.hub-part-avatar[data-size="xl"])
+  :is(.hub-part-item, .hub-part-checkbox-item, .hub-part-radio-item, .hub-part-submenu-trigger) {
+  grid-template-columns: var(--hub-space-10) minmax(0, 1fr) auto auto;
+}
+
+.hub-scope-menu.hub-part-item-icon:has(> .hub-scope-accounts.hub-part-avatar[data-size="xl"]) {
+  inline-size: var(--hub-space-10);
 }
 
 .hub-scope-accounts.hub-part-dot[data-tone="attention"] {
@@ -173,10 +191,20 @@
 
 .hub-scope-accounts.hub-part-picker-state {
   min-width: 0;
+  overflow: hidden;
   color: var(--hub-text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.hub-scope-accounts.hub-part-picker-auto {
+/* The short label reads first, right-aligned, with the box last on the row's
+   right edge (the row's 8 px padding on both sides). The checkbox root is the
+   label, so the whole pair stays one click target. */
+.hub-scope-checkbox.account-picker-auto {
+  display: inline-grid;
+  grid-template-columns: minmax(0, auto) var(--hub-space-4);
+  align-items: center;
+  column-gap: var(--hub-space-2);
   color: var(--hub-text-secondary);
   font: var(--hub-type-caption);
   cursor: pointer;
@@ -184,16 +212,36 @@
 
 /* The control's own label part is body by default; here it is the row's
    secondary line, so it takes the caption role and stays on one line. */
-.hub-scope-accounts.hub-part-picker-auto .hub-scope-checkbox.hub-part-label {
+.hub-scope-checkbox.account-picker-auto .hub-scope-checkbox.hub-part-label {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: end;
   color: var(--hub-text-secondary);
   font: var(--hub-type-caption);
   font-stretch: var(--hub-type-caption-stretch);
   letter-spacing: var(--hub-type-caption-tracking);
   text-transform: var(--hub-type-caption-case);
+  text-align: end;
   white-space: nowrap;
 }
 
-.hub-scope-accounts.hub-part-picker-auto input {
+.hub-scope-checkbox.account-picker-auto .hub-scope-checkbox.hub-part-control {
+  grid-column: 2;
+  grid-row: 1;
+  margin-block-start: 0;
+}
+
+/* The native input covers the whole pair, so the label, the box and the 44 px
+   phone target are one hit area. */
+.hub-scope-checkbox.account-picker-auto .hub-scope-checkbox.hub-part-input {
+  inset-block-start: 0;
+  inset-inline-start: auto;
+  inset-inline-end: 0;
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+.hub-scope-checkbox.account-picker-auto input {
   accent-color: var(--hub-accent);
 }
 
@@ -207,29 +255,30 @@
     max-block-size: min(46vh, 22rem);
   }
 
-  .hub-scope-accounts.hub-part-picker-auto {
+  .hub-scope-checkbox.account-picker-auto {
     min-block-size: var(--hub-control-default);
   }
 }
 
-/* 360 px and up keeps the control on the row's right, as every account row
-   does. At 320 px the label and the account cannot share a line, so the
-   control drops under the name at the phone's target height; the indent is
-   part of the checkbox's own label, so the whole line still toggles it. */
+/* 360 px and up keeps the label on the row's right, before the box. At 320 px
+   the account name needs the width more than the short label does, so the
+   visible caption drops; the box stays on the right edge in a 44 px target,
+   and its full accessible name ("Open Deniz at start") still tells a reader
+   what it does. */
 @media (max-width: 359px) {
-  .hub-scope-accounts.hub-part-picker-row {
-    grid-template-columns: minmax(0, 1fr);
-    align-items: start;
-  }
-
-  .hub-scope-accounts.hub-part-picker-start {
-    inline-size: 100%;
-  }
-
-  .hub-scope-accounts.hub-part-picker-auto {
-    justify-self: start;
+  .hub-scope-checkbox.account-picker-auto {
+    inline-size: var(--hub-control-default);
     min-block-size: var(--hub-control-default);
-    padding-inline-start: calc(var(--hub-icon-md) + var(--hub-space-2));
+    grid-template-columns: var(--hub-space-4);
+    justify-content: end;
+  }
+
+  .hub-scope-checkbox.account-picker-auto .hub-scope-checkbox.hub-part-label {
+    display: none;
+  }
+
+  .hub-scope-checkbox.account-picker-auto .hub-scope-checkbox.hub-part-control {
+    grid-column: 1;
   }
 }
 

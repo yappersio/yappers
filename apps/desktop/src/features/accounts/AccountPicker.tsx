@@ -1,7 +1,7 @@
 // The startup picker (#156, owner decision 2026-11-15): when no account opens
 // by itself the app starts here, with every account listed, its state line,
-// its "Start with this account" checkbox and Add account. It reuses the account
-// row pieces of the switcher and renders in the pre-product frame, so every look
+// its "Open at start" checkbox and Add account. It reuses the account row
+// pieces of the switcher and renders in the pre-product frame, so every look
 // and both languages show it.
 
 import { useEffect } from "react";
@@ -13,7 +13,7 @@ import {
 } from "../../bridge/accountsBridge";
 import { OnboardingCard } from "../../features/onboarding/OnboardingCard";
 import { useI18n } from "../../i18n/I18nProvider";
-import { AccountAvatar } from "../../shared/ui/account/AccountAvatar";
+import { ACCOUNT_ROW_AVATAR_SIZE, AccountAvatar } from "../../shared/ui/account/AccountAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
@@ -152,7 +152,7 @@ export function AccountPicker({
                   onClick={() => void switchToAccount(entry, confirm, text, locale)}
                   className="hub-scope-accounts hub-part-picker-start"
                 >
-                  <AccountAvatar entry={entry} name={name} />
+                  <AccountAvatar entry={entry} name={name} size={ACCOUNT_ROW_AVATAR_SIZE} />
                   <span className="hub-scope-accounts hub-part-picker-body">
                     <span
                       data-type="row-title"
@@ -179,10 +179,10 @@ export function AccountPicker({
                     void setAccountAutoOpen(entry, checked, locale)
                   }
                   label={<span data-type="caption">{picker.autoOpen}</span>}
-                  aria-label={`${picker.autoOpen}, ${name}`}
+                  aria-label={picker.autoOpenFor(name)}
                   aria-labelledby={undefined}
                   size={16}
-                  className="hub-scope-accounts hub-part-picker-auto"
+                  className="account-picker-auto"
                 />
               </li>
             );

@@ -39,7 +39,7 @@ describe("the startup picker", () => {
       entry({ slot: "c".repeat(16), label: "", displayName: "Mert", unreadCount: 120 }),
     ]);
     expect(markup).toContain("Choose an account");
-    expect(markup).toContain("Start with this account");
+    expect(markup).toContain("Open at start");
     expect(markup).toContain("3 unread");
     expect(markup).toContain("120 unread");
     expect(markup.match(/data-account-picker-row/g)).toHaveLength(3);
@@ -57,10 +57,27 @@ describe("the startup picker", () => {
     expect(markup).toMatch(/data-type="caption"[^>]*>3 unread</);
     expect(markup).toContain('data-size="16"');
     expect(markup).toMatch(/type="checkbox"/);
-    expect(markup).toMatch(/data-type="caption">Start with this account</);
-    expect(markup).toContain('aria-label="Start with this account, Deniz"');
-    expect(markup).toContain('aria-label="Start with this account, Work"');
+    expect(markup).toMatch(/data-type="caption">Open at start</);
+    expect(markup).toContain('aria-label="Open Deniz at start"');
+    expect(markup).toContain('aria-label="Open Work at start"');
     expect(markup).not.toMatch(/<input[^>]*aria-labelledby[^>]*>/);
+    // The checkbox root keeps a class of its own (the primitive drops hub-* caller classes).
+    expect(markup).toMatch(/class="[^"]*\baccount-picker-auto\b/);
+  });
+
+  it("gives every two-line row the shared 40 px account avatar", () => {
+    const markup = render([
+      entry({ slot: "a".repeat(16), label: "Deniz" }),
+      entry({ slot: "b".repeat(16), label: "Work", unreadCount: 3 }),
+    ]);
+    expect(markup.match(/data-part="avatar"[^>]*data-size="xl"/g)).toHaveLength(2);
+    expect(markup.match(/hub-avatar-xl/g)).toHaveLength(2);
+  });
+
+  it("keeps the full checkbox name in Turkish while the visible label stays short", () => {
+    const markup = render([entry({ slot: "a".repeat(16), label: "Deniz" })], "tr");
+    expect(markup).toMatch(/data-type="caption">Açılışta aç</);
+    expect(markup).toContain('aria-label="Deniz hesabını açılışta aç"');
   });
 
   it("describes the start control with its state without renaming it", () => {

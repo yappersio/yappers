@@ -36,7 +36,8 @@ describe("the accounts copy", () => {
     expect(text.startup.remove).toBe("Remove this account from this device");
     expect(text.onboarding.back("Work")).toBe("Back to Work");
     expect(text.picker.title).toBe("Choose an account");
-    expect(text.picker.autoOpen).toBe("Start with this account");
+    expect(text.picker.autoOpen).toBe("Open at start");
+    expect(text.picker.autoOpenFor("Deniz")).toBe("Open Deniz at start");
     expect(text.picker.unread(3)).toBe("3 unread");
     expect(text.picker.open("Work")).toBe("Start Work");
     expect(text.duplicate).toBe("This account is already on this device.");
@@ -77,7 +78,8 @@ describe("the accounts copy", () => {
     expect(text.startup.remove).toBe("Bu hesabı bu cihazdan kaldır");
     expect(text.onboarding.back("Work")).toBe("Work hesabına dön");
     expect(text.picker.title).toBe("Bir hesap seç");
-    expect(text.picker.autoOpen).toBe("Bu hesapla başla");
+    expect(text.picker.autoOpen).toBe("Açılışta aç");
+    expect(text.picker.autoOpenFor("Deniz")).toBe("Deniz hesabını açılışta aç");
     expect(text.picker.unread(3)).toBe("3 okunmamış");
     expect(text.picker.open("Work")).toBe("Work hesabını başlat");
     expect(text.duplicate).toBe("Bu hesap bu cihazda zaten var.");
