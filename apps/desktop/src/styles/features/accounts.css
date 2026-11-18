@@ -130,18 +130,27 @@
   background: var(--hub-surface-raised);
 }
 
+/* The account start is one target: avatar, the row-title name and one caption
+   line. The inset padding gives the hover and focus rings room without moving
+   the avatar off the row's text edge. */
 .hub-scope-accounts.hub-part-picker-start {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: var(--hub-space-1) var(--hub-space-2);
+  column-gap: var(--hub-space-2);
   min-inline-size: 0;
-  padding: 0;
+  margin: calc(var(--hub-space-1) * -1);
+  padding: var(--hub-space-1);
   border: 0;
+  border-radius: var(--hub-radius-sm);
   background: transparent;
   color: var(--hub-text-primary);
   text-align: start;
   cursor: pointer;
+}
+
+.hub-scope-accounts.hub-part-picker-start:hover {
+  background: var(--hub-surface-hover);
 }
 
 .hub-scope-accounts.hub-part-picker-start:focus-visible {
@@ -149,34 +158,39 @@
   outline-offset: var(--hub-focus-offset);
 }
 
+.hub-scope-accounts.hub-part-picker-body {
+  display: grid;
+  min-inline-size: 0;
+  gap: var(--hub-space-0-5);
+}
+
 .hub-scope-accounts.hub-part-picker-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: var(--hub-type-body);
-  font-weight: var(--hub-type-strong-weight);
 }
 
 .hub-scope-accounts.hub-part-picker-state {
-  flex-basis: 100%;
-  padding-inline-start: calc(var(--hub-icon-md) + var(--hub-space-2));
+  min-width: 0;
   color: var(--hub-text-tertiary);
 }
 
-.hub-scope-accounts.hub-part-picker-unread {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-1);
-}
-
 .hub-scope-accounts.hub-part-picker-auto {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-1);
   color: var(--hub-text-secondary);
   font: var(--hub-type-caption);
   cursor: pointer;
+}
+
+/* The control's own label part is body by default; here it is the row's
+   secondary line, so it takes the caption role and stays on one line. */
+.hub-scope-accounts.hub-part-picker-auto .hub-scope-checkbox.hub-part-label {
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
+  white-space: nowrap;
 }
 
 .hub-scope-accounts.hub-part-picker-auto input {
@@ -193,12 +207,28 @@
     max-block-size: min(46vh, 22rem);
   }
 
+  .hub-scope-accounts.hub-part-picker-auto {
+    min-block-size: var(--hub-control-default);
+  }
+}
+
+/* 360 px and up keeps the control on the row's right, as every account row
+   does. At 320 px the label and the account cannot share a line, so the
+   control drops under the name at the phone's target height; the indent is
+   part of the checkbox's own label, so the whole line still toggles it. */
+@media (max-width: 359px) {
   .hub-scope-accounts.hub-part-picker-row {
     grid-template-columns: minmax(0, 1fr);
     align-items: start;
   }
 
+  .hub-scope-accounts.hub-part-picker-start {
+    inline-size: 100%;
+  }
+
   .hub-scope-accounts.hub-part-picker-auto {
+    justify-self: start;
+    min-block-size: var(--hub-control-default);
     padding-inline-start: calc(var(--hub-icon-md) + var(--hub-space-2));
   }
 }

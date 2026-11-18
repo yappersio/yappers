@@ -61,7 +61,7 @@ export const accountsMessages = {
   },
   picker: {
     title: "Choose an account",
-    lead: "Start with one account. The others stay offline and catch up when you switch back.",
+    lead: "Pick the account to open. You still get message notifications from the others.",
     add: "Add account",
     start: "Start",
     autoOpen: "Start with this account",
