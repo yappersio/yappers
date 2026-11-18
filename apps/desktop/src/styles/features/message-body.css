@@ -448,6 +448,12 @@
   gap: var(--hub-space-2);
 }
 
+/* The join history line spans the card under its facts, so its four windows keep one line. */
+.hub-scope-messages-invite.hub-part-history {
+  grid-column: 1 / -1;
+  min-inline-size: 0;
+}
+
 .hub-scope-messages-invite.hub-part-status {
   color: var(--hub-text-secondary);
   white-space: nowrap;
