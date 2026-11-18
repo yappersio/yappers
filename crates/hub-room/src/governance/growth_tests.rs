@@ -628,6 +628,196 @@ fn the_trim_index_is_the_derived_set() {
     );
 }
 
+// W2 item 3: a stubbed chain of many writers must not store a wide clock on
+// every pruned record. Only the stubs that are still subject heads keep one.
+#[test]
+#[ignore = "opt-in W2 measurement: 500 pruned records over 2,000 writer chains"]
+fn measure_pruned_stub_clock_growth() {
+    const WRITERS: usize = 2_000;
+    const PRUNED: usize = 500;
+    let mut cast = vec![super::wire_tests::owner_device(1)];
+    for index in 0..WRITERS {
+        cast.push(super::wire_tests::owner_device(20_000 + index as u64));
+    }
+    let mut story = Story::new(&cast, 311, member_bits());
+    let genesis = story.genesis;
+    let genesis_header = {
+        let mut header = super::wire_tests::header(genesis);
+        header.writes = BoundedVec::new(vec![super::wire_tests::write(
+            SubjectKey::Space,
+            Vec::new(),
+        )])
+        .unwrap();
+        header
+    };
+    let mut inputs = vec![GovernanceInput {
+        operation: Arc::new(story.history().first().expect("genesis").clone()),
+        header: genesis_header,
+    }];
+    let mut previous = genesis;
+    let mut ids = Vec::with_capacity(WRITERS);
+    for index in 0..WRITERS {
+        let id = story.space_record(
+            index + 1,
+            &super::wire_tests::space_name(&format!("Filled {index}")),
+            vec![previous],
+        );
+        let operation = story
+            .history()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == id)
+            .expect("the writer")
+            .clone();
+        let mut record = super::wire_tests::header(genesis);
+        record.writes = BoundedVec::new(vec![super::wire_tests::write(
+            SubjectKey::SpaceField(SpaceField::Name),
+            if index == 0 {
+                Vec::new()
+            } else {
+                vec![previous]
+            },
+        )])
+        .unwrap();
+        inputs.push(GovernanceInput {
+            operation: Arc::new(operation),
+            header: record,
+        });
+        ids.push(id);
+        previous = id;
+    }
+    let full = super::evaluate(&inputs);
+    let mut stubs: BTreeMap<RoomOperationId, crate::GovernanceStub> = ids[..PRUNED]
+        .iter()
+        .filter_map(|id| Some((*id, full.stub(*id)?)))
+        .collect();
+    let before: usize = stubs.values().map(|stub| stub.to_bytes().len()).sum();
+    let clocks_before: usize = stubs.values().map(|stub| stub.writes.len()).sum();
+    let kept: Vec<GovernanceInput> = inputs
+        .iter()
+        .filter(|input| !stubs.contains_key(&input.operation.unsigned.operation_id))
+        .cloned()
+        .collect();
+    crate::governance::retain_head_clocks(&mut stubs, &kept);
+    let after: usize = stubs.values().map(|stub| stub.to_bytes().len()).sum();
+    let clocks_after: usize = stubs.values().map(|stub| stub.writes.len()).sum();
+    assert_eq!(stubs.len(), PRUNED);
+    assert_eq!(clocks_after, 1, "only the top stub of the chain is a head");
+    assert!(
+        clocks_before > clocks_after * 100,
+        "the fixture must hold a wide clock on most pruned records"
+    );
+    eprintln!(
+        "W2 stub clocks: {PRUNED} pruned records over {WRITERS} writers: \
+         {clocks_before} clocks / {before} bytes before, \
+         {clocks_after} clocks / {after} bytes after ({:.2}%)",
+        after as f64 * 100.0 / before as f64
+    );
+}
+
+// W2 item 3, r4: the head-only stub clock form must judge exactly as the
+// full form over the random history families. Every seed prunes the first
+// half of its loss-free records to stubs (losses, checkpoints and the genesis
+// excepted), then judges every kept record twice: once with every stub clock,
+// once with `retain_head_clocks`. Every verdict and both self-denial lists
+// must agree, and the head-only form must actually drop clocks over the run.
+// Loss-bearing stubs are left out so the newest-loss derivation is the same
+// on both peers and this test measures only the write clocks.
+#[test]
+fn head_only_stub_clocks_keep_every_verdict_and_loss_list() {
+    let cast = cast();
+    let mut seeds = 0_usize;
+    let mut clocks_before = 0_usize;
+    let mut clocks_after = 0_usize;
+    let mut judged = 0_usize;
+    for (family, family_seeds, denials, roles, devices, transfers) in families() {
+        for seed in 1..=family_seeds {
+            let (room, history) =
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+            let state = reduce_scoped_space(room, &history).unwrap();
+            let derivation = derive(&history, &state);
+            let full = evaluate(&derivation.inputs);
+            let genesis = derivation.inputs[0].operation.unsigned.operation_id;
+            let prune_count = derivation.inputs.len() / 2;
+            let mut stubs = BTreeMap::new();
+            for input in derivation.inputs.iter().take(prune_count) {
+                let id = input.operation.unsigned.operation_id;
+                if id == genesis {
+                    continue;
+                }
+                let Ok(action) = decode_room_scoped_control_action(&input.operation) else {
+                    continue;
+                };
+                if crate::governance::has_frontier(&action)
+                    || matches!(action, Action::GovernanceCheckpoint(_))
+                {
+                    continue;
+                }
+                if let Some(stub) = full.stub(id)
+                    && stub.newest_losses.is_empty()
+                {
+                    stubs.insert(id, stub);
+                }
+            }
+            if stubs.is_empty() {
+                continue;
+            }
+            clocks_before += stubs.values().map(|stub| stub.writes.len()).sum::<usize>();
+            let kept: Vec<GovernanceInput> = derivation
+                .inputs
+                .iter()
+                .filter(|input| !stubs.contains_key(&input.operation.unsigned.operation_id))
+                .cloned()
+                .collect();
+            let mut head_only = stubs.clone();
+            crate::governance::retain_head_clocks(&mut head_only, &kept);
+            clocks_after += head_only
+                .values()
+                .map(|stub| stub.writes.len())
+                .sum::<usize>();
+            let judge = |stubs: BTreeMap<RoomOperationId, crate::GovernanceStub>| {
+                let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+                evaluator.seed_stubs(stubs);
+                let report = evaluator.insert(kept.clone());
+                assert!(
+                    report.refused.is_empty(),
+                    "{family} seed {seed}: refused {:?}",
+                    report.refused
+                );
+                evaluator
+            };
+            let full_peer = judge(stubs);
+            let head_peer = judge(head_only);
+            for input in &derivation.inputs {
+                let id = input.operation.unsigned.operation_id;
+                if full_peer.verdict(id).is_some() || head_peer.verdict(id).is_some() {
+                    judged += 1;
+                }
+                assert_eq!(
+                    full_peer.verdict(id),
+                    head_peer.verdict(id),
+                    "{family} seed {seed}: {id:?} verdict differs"
+                );
+                assert_eq!(
+                    full_peer.self_denials_of(id),
+                    head_peer.self_denials_of(id),
+                    "{family} seed {seed}: {id:?} self-denial lists differ"
+                );
+            }
+            seeds += 1;
+        }
+    }
+    assert!(seeds >= 200, "only {seeds} seeds");
+    assert!(
+        clocks_after < clocks_before,
+        "head-only kept every clock: {clocks_after} of {clocks_before}"
+    );
+    assert!(judged > 0, "no record judged");
+    eprintln!(
+        "W2 head-only stub clocks: {seeds} seeds, {judged} judgments, \
+         {clocks_before} clocks before, {clocks_after} after"
+    );
+}
+
 // W1b: the stub delta's growth on the readiness replaceable-history fixture.
 #[test]
 #[ignore = "opt-in W1b measurement: signs H/2H/4H replaceable histories and sums the stub delta"]

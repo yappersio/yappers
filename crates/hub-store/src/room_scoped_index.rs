@@ -760,8 +760,9 @@ pub fn gov_attestations_key(
 /// record pruned below a final checkpoint, keyed like the durable operations
 /// table, so a closure walk meeting its absence finds why
 /// ([`crate::room_scoped_held_from`]). Value: `hub_room::GovernanceStub`'s
-/// bytes -- the record's device chain, sequence and depth and the newest
-/// losses in its causal past, which answer an anchor resting on it.
+/// bytes -- the record's device chain, sequence and depth, the newest losses
+/// in its causal past, which answer an anchor resting on it, and the write
+/// clock it derived for each subject it wrote, which a later head joins.
 pub(crate) const GOV_STUBS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_gov_stubs");
 /// One [`GOV_STUBS`] key's length: scope(32) ++ op(32).

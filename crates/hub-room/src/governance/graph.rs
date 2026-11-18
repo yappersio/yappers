@@ -126,6 +126,9 @@ pub(super) struct Node {
     pub(super) self_leaves_seen: Vec<NodeId>,
     /// Every denial of its own author in its causal past, itself included.
     pub(super) self_denials_seen: Vec<NodeId>,
+    /// The clock of each subject this record writes or reads, derived locally
+    /// from the clocks of the heads it names (design note 25, W2).
+    pub(super) clocks: BTreeMap<SubjectId, subject::DerivedClock>,
     /// Whether this record or a previous operation on its chain is a
     /// frontier loss: a stored frontier maximum's loss chain, without a walk
     /// (P1).
@@ -574,7 +577,7 @@ pub(super) struct Graph {
     /// ([`super::subject::dominates`]), for the same tests.
     #[cfg(test)]
     pub(super) causal_tests: std::sync::atomic::AtomicU64,
-    /// Every truncated-clock test that had to walk the causal past instead
+    /// Every causal test that had to walk the causal past instead
     /// ([`Self::in_past`]), for the scale measurements.
     #[cfg(test)]
     pub(super) causal_fallbacks: std::sync::atomic::AtomicU64,
@@ -582,14 +585,6 @@ pub(super) struct Graph {
     /// across all checkpoint judgments, for the scale measurements.
     #[cfg(test)]
     pub(super) checkpoint_subject_scans: std::sync::atomic::AtomicU64,
-    /// Every subject clock this evaluator's drafted headers wrote truncated,
-    /// for the scale measurements.
-    #[cfg(test)]
-    pub(super) truncated_clocks: std::sync::atomic::AtomicU64,
-    /// The largest subject clock this evaluator's drafted headers wrote, for
-    /// the scale measurements.
-    #[cfg(test)]
-    pub(super) max_clock_entries: std::sync::atomic::AtomicU64,
     /// Every full past `coverage_of` walked, for the scale measurements.
     #[cfg(test)]
     pub(super) coverage_walks: std::sync::atomic::AtomicU64,
@@ -961,6 +956,7 @@ impl Graph {
             newest_losses: Arc::new(Vec::new()),
             self_leaves_seen: Vec::new(),
             self_denials_seen: Vec::new(),
+            clocks: BTreeMap::new(),
             saw_loss: false,
             #[cfg(test)]
             self_denials_seen_all: Vec::new(),
@@ -1301,6 +1297,7 @@ impl Graph {
         record.newest_losses = Arc::new(Vec::new());
         record.self_leaves_seen = Vec::new();
         record.self_denials_seen = Vec::new();
+        record.clocks = BTreeMap::new();
         record.saw_loss = false;
         #[cfg(test)]
         {
@@ -1526,10 +1523,10 @@ impl Graph {
         self.settle_checks
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match checked {
-            Ok(()) => {
+            Ok(clocks) => {
                 #[cfg(test)]
                 let present_started = std::time::Instant::now();
-                self.make_present(node);
+                self.make_present(node, clocks);
                 #[cfg(test)]
                 self.settle_present_nanos.fetch_add(
                     present_started.elapsed().as_nanos() as u64,
@@ -1557,8 +1554,9 @@ impl Graph {
     }
 
     /// Whether a record can be present: `Err(Waiting)` names what it waits
-    /// for, `Err(Refused)` why it never can be.
-    fn check(&self, node: NodeId) -> Result<(), Presence> {
+    /// for, `Err(Refused)` why it never can be. On success, the clock of each
+    /// subject it writes or reads, derived from the heads it names.
+    fn check(&self, node: NodeId) -> Result<BTreeMap<SubjectId, subject::DerivedClock>, Presence> {
         let refused = |reason| Err(Presence::Refused(reason));
         let record = &self.nodes[node];
         let body = record.body();
@@ -1620,12 +1618,12 @@ impl Graph {
             return Err(Presence::Waiting(missing));
         }
         subject::check_subjects(self, node).map_err(Presence::Refused)?;
-        subject::check_clocks(self, node, self.chains[record.chain].chain_ref)
+        let clocks = subject::derive_clocks(self, node, self.chains[record.chain].chain_ref)
             .map_err(Presence::Refused)?;
         if !self.anchor_covers_parents(node) {
             return refused(GovernanceRejectReason::InvalidAnchor);
         }
-        Ok(())
+        Ok(clocks)
     }
 
     /// Whether a channel-scope record names an anchor (P-SPACE-AUTHZ section
@@ -1650,9 +1648,9 @@ impl Graph {
             .all(|required| own.iter().any(|head| self.head_holds(*head, required)))
     }
 
-    /// Makes a checked record present: its jump table, depth, buckets and,
-    /// for a loss or channel record, its frontier.
-    fn make_present(&mut self, node: NodeId) {
+    /// Makes a checked record present: its jump table, depth, buckets, its
+    /// derived subject clocks and, for a loss or channel record, its frontier.
+    fn make_present(&mut self, node: NodeId, clocks: BTreeMap<SubjectId, subject::DerivedClock>) {
         #[cfg(test)]
         let started = std::time::Instant::now();
         let previous = self.nodes[node]
@@ -1691,6 +1689,7 @@ impl Graph {
         self.nodes[node].up = up;
         self.nodes[node].held_from = held_from;
         self.nodes[node].depth = depth;
+        self.nodes[node].clocks = clocks;
         if let Some(stub) = stub_reach {
             self.stub_reach.insert(operation_id, stub);
         }
@@ -3087,11 +3086,11 @@ impl Graph {
     }
 
     /// Whether `other` lies in `node`'s causal past in its own scope: the
-    /// fallback for a truncated clock that omits `other`'s chain (erratum
-    /// E10). Without a stub it walks only records deeper than `other`: one no
-    /// deeper never rests on it. A stub makes a chain linear by sequence
-    /// below it (P-SPACE-CHECKPOINTS SC4b), so a fork there can sit at any
-    /// depth and the full walk decides.
+    /// fallback for a derived clock naming a stub, which contributes no
+    /// entries for the chains it held. Without a stub it walks only records
+    /// deeper than `other`: one no deeper never rests on it. A stub makes a
+    /// chain linear by sequence below it (P-SPACE-CHECKPOINTS SC4b), so a
+    /// fork there can sit at any depth and the full walk decides.
     pub(super) fn in_past(&self, node: NodeId, other: NodeId) -> bool {
         if !self.stubs.is_empty() {
             return self.in_past_through_stubs(node, other);
@@ -3219,6 +3218,9 @@ impl Graph {
                     .sum::<usize>()
         }
         let mut bytes = size_of::<Self>();
+        // A clock's inline entries or wide parts are shared between every
+        // record holding that clock: count each allocation once.
+        let mut clock_allocations = std::collections::BTreeSet::new();
         let mut newest_loss_arenas: BTreeSet<*const Vec<NodeId>> = BTreeSet::new();
         for record in &self.nodes {
             bytes += size_of::<Node>();
@@ -3228,6 +3230,10 @@ impl Graph {
             }
             bytes += record.self_leaves_seen.capacity() * size_of::<NodeId>();
             bytes += record.self_denials_seen.capacity() * size_of::<NodeId>();
+            bytes += record.clocks.len() * (size_of::<(SubjectId, subject::DerivedClock)>() + 24);
+            for clock in record.clocks.values() {
+                bytes += clock.estimated_bytes(&mut clock_allocations);
+            }
             bytes += size_of_val(record.header.writes.as_slice());
             bytes += size_of_val(record.header.reads.as_slice());
             bytes += size_of_val(record.header.authority.as_slice());
