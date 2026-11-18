@@ -79,9 +79,10 @@ use hub_core::{
     limits::ALLOWED_CLOCK_SKEW_MS,
     message::MessageType,
     room_join_preview::{
-        ROOM_JOIN_PREVIEW_ALPN, RoomJoinPreview, RoomJoinPreviewRequest, RoomJoinPreviewResponse,
-        RoomJoinPreviewStatus,
+        ROOM_JOIN_PREVIEW_ALPN, RoomJoinPreview, RoomJoinPreviewExt, RoomJoinPreviewRequest,
+        RoomJoinPreviewResponse, RoomJoinPreviewStatus,
     },
+    room_permissions::RoomHistoryEntitlement,
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomScopedJoinPolicy, decode_room_scoped_control_action,
     },
@@ -217,6 +218,10 @@ pub struct ScopedJoinPreviewDetails {
     pub inviter_name: Option<String>,
     pub join_policy: RoomScopedJoinPolicy,
     pub invite_expires_at_ms: Option<u64>,
+    /// The history a member joining now reads (ADR 0055 slice S35);
+    /// `None` when the answering device did not say, or named a policy this
+    /// build does not know. A join then shows the history line as before.
+    pub history_policy: Option<RoomHistoryEntitlement>,
 }
 
 impl From<RoomJoinPreview> for ScopedJoinPreviewDetails {
@@ -228,6 +233,10 @@ impl From<RoomJoinPreview> for ScopedJoinPreviewDetails {
             inviter_name: preview.inviter_name.map(ProfileDisplayName::into_inner),
             join_policy: preview.join_policy,
             invite_expires_at_ms: preview.invite_expires_at_ms,
+            history_policy: preview
+                .ext
+                .history_policy
+                .filter(|history| history.is_known()),
         }
     }
 }
@@ -677,7 +686,11 @@ impl ScopedRoomUseCases {
             inviter_name,
             join_policy: state.join_policy(),
             invite_expires_at_ms,
-            ext: Default::default(),
+            ext: RoomJoinPreviewExt {
+                // The policy this device enforces for the next join (S35).
+                history_policy: Some(state.history_policy()),
+                ..Default::default()
+            },
         })
     }
 }
