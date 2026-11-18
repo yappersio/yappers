@@ -120,9 +120,12 @@ export function beginAccountBoot(): Promise<AccountBootResult> {
   void boot.then(() => {
     if (listening) return;
     listening = true;
-    void listenForAccountsPhase((phase) => {
-      if (phase === "switching") beginHostSwitching();
-    }).catch(() => undefined);
+    // A bridge without an event backend registers nothing and answers no promise.
+    void Promise.resolve(
+      listenForAccountsPhase((phase) => {
+        if (phase === "switching") beginHostSwitching();
+      }),
+    ).catch(() => undefined);
   });
   return boot;
 }
