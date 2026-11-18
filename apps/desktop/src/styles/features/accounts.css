@@ -106,6 +106,103 @@
   animation: none;
 }
 
+.hub-scope-accounts.hub-part-picker-list {
+  display: grid;
+  inline-size: 100%;
+  max-block-size: min(52vh, 26rem);
+  margin: 0;
+  padding: 0;
+  gap: var(--hub-space-2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  text-align: start;
+}
+
+.hub-scope-accounts.hub-part-picker-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2);
+  border: 1px solid var(--hub-border-subtle);
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-raised);
+}
+
+.hub-scope-accounts.hub-part-picker-start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-1) var(--hub-space-2);
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--hub-text-primary);
+  text-align: start;
+  cursor: pointer;
+}
+
+.hub-scope-accounts.hub-part-picker-start:focus-visible {
+  outline: var(--hub-focus-width) solid var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+
+.hub-scope-accounts.hub-part-picker-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--hub-type-body);
+  font-weight: var(--hub-type-strong-weight);
+}
+
+.hub-scope-accounts.hub-part-picker-state {
+  flex-basis: 100%;
+  padding-inline-start: calc(var(--hub-icon-md) + var(--hub-space-2));
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-accounts.hub-part-picker-unread {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-accounts.hub-part-picker-auto {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  cursor: pointer;
+}
+
+.hub-scope-accounts.hub-part-picker-auto input {
+  accent-color: var(--hub-accent);
+}
+
+.hub-scope-accounts.hub-part-picker-empty,
+.hub-scope-accounts.hub-part-picker-error {
+  color: var(--hub-text-tertiary);
+}
+
+@media (max-width: 719px) {
+  .hub-scope-accounts.hub-part-picker-list {
+    max-block-size: min(46vh, 22rem);
+  }
+
+  .hub-scope-accounts.hub-part-picker-row {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .hub-scope-accounts.hub-part-picker-auto {
+    padding-inline-start: calc(var(--hub-icon-md) + var(--hub-space-2));
+  }
+}
+
 .hub-scope-settings-accounts.hub-part-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -113,7 +210,6 @@
   gap: var(--hub-space-3);
   padding-block: var(--hub-space-3);
 }
-
 .hub-scope-settings-accounts.hub-part-row + .hub-scope-settings-accounts.hub-part-row {
   border-block-start: 1px solid var(--hub-border-subtle);
 }

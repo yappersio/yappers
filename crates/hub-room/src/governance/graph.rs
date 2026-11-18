@@ -228,6 +228,10 @@ pub(super) struct Chain {
     pub(super) scope: RoomScopeIdBody,
     /// Every present record of the chain.
     pub(super) nodes: Vec<NodeId>,
+    /// Whether `nodes` is strictly ascending by sequence (no fork), so a
+    /// suffix above a checkpoint's covered top can be read without scanning
+    /// the whole chain.
+    pub(super) monotonic_seq: bool,
     /// The chain's present seq-1 records, the roots that decide whether any
     /// record of the chain is in a past closed under `previous` (P1). A
     /// chain can carry more than one when a device signed a seq-1 fork.
@@ -493,16 +497,23 @@ pub(crate) fn without_newest_loss_cross_check() -> NewestLossCrossCheckGuard {
 /// rest are derived again on demand ([`Graph::checkpoint_frontier`]).
 pub(super) const KEPT_CHECKPOINT_FRONTIERS: usize = 4;
 
+/// One cached checkpoint digest and the covered root and previous checkpoint
+/// it was computed for.
+pub(super) type CheckpointDigestCache = std::collections::VecDeque<(
+    [u8; 32],
+    Option<RoomOperationId>,
+    super::checkpoint::CheckpointDigest,
+)>;
+
 /// Every stored record, indexed.
 #[derive(Default)]
 pub(super) struct Graph {
     pub(super) member_chains: MemberChains,
-    /// Checkpoint digests by the root of the records they cover, the most
-    /// recent first (verified-6 H3): a checkpoint covering a frontier
-    /// already digested -- its author's own draft, a concurrent one --
-    /// replays nothing again.
-    pub(super) checkpoint_digests:
-        Mutex<std::collections::VecDeque<([u8; 32], super::checkpoint::CheckpointDigest)>>,
+    /// Checkpoint digests by the root of the records they cover and the
+    /// previous checkpoint the stub delta subtracts, the most recent first
+    /// (verified-6 H3): a checkpoint covering a frontier already digested --
+    /// its author's own draft, a concurrent one -- replays nothing again.
+    pub(super) checkpoint_digests: Mutex<CheckpointDigestCache>,
     /// The one nested evaluator the last digest left for the next checkpoint
     /// of its scope to extend (P-SPACE-CHECKPOINTS N6): one copy of the
     /// covered governance, extended in place instead of replayed. Dropped by
@@ -895,6 +906,11 @@ impl Graph {
         self.chain_by_ref.get(&chain_ref).copied()
     }
 
+    /// The index of the chain `chain_ref` names, once one of its records is stored.
+    pub(super) fn chain_index(&self, chain_ref: ChainRef) -> Option<usize> {
+        self.chain_by_ref.get(&chain_ref).copied()
+    }
+
     /// Stores a record as waiting; `None` when its chain reference does not
     /// derive.
     pub(super) fn add(
@@ -1029,6 +1045,7 @@ impl Graph {
             generation,
             scope,
             nodes: Vec::new(),
+            monotonic_seq: true,
             roots: BTreeSet::new(),
         });
         let chain = self.chains.len() - 1;
@@ -1672,6 +1689,14 @@ impl Graph {
         }
         self.nodes[node].presence = Presence::Present;
         self.present_revision = self.present_revision.wrapping_add(1);
+        let sequence = self.nodes[node].seq();
+        if self.chains[chain]
+            .nodes
+            .last()
+            .is_some_and(|last| self.nodes[*last].seq() >= sequence)
+        {
+            self.chains[chain].monotonic_seq = false;
+        }
         self.chains[chain].nodes.push(node);
         #[cfg(test)]
         let heads_started = std::time::Instant::now();

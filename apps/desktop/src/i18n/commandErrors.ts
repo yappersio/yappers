@@ -12,6 +12,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["account_switch_busy", "End the call, voice channel or screen share first.", "Önce aramayı, ses kanalını ya da ekran paylaşımını bitir."],
   ["account_switch_setup_running", "A setup is running. Finish or cancel it first.", "Bir kurulum sürüyor. Önce bitir ya da iptal et."],
   ["account_switch_drain_timeout", "That account is still closing. Try again in a moment.", "O hesap hâlâ kapanıyor. Birazdan yeniden dene."],
+  ["account_no_open", "No account is open. Choose one to start.", "Açık bir hesap yok. Başlamak için birini seç."],
   ["account_label_invalid", "Use a name of up to 32 characters with no control characters.", "En fazla 32 karakterlik, kontrol karakteri olmayan bir ad kullan."],
   ["account_remove_inactive", "Switch to this account to remove it.", "Kaldırmak için önce bu hesaba geç."],
   ["account_remove_unregister_failed", "Couldn't turn off its notifications. Try again, or remove it anyway.", "Bildirimleri kapatılamadı. Tekrar dene ya da yine de kaldır."],

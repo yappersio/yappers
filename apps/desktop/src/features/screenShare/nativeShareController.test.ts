@@ -44,7 +44,7 @@ function nativeCapabilities(native = true): ScreenShareCapabilities {
       };
     }),
   );
-  return { canCapture: true, native, presets, decoders: ["h264_annexb", "vp8"], cameraPreset: null };
+  return { canCapture: true, native, presets, decoders: ["h264_annexb", "vp8"], h264Level: 51, cameraPreset: null };
 }
 
 const Q1080: ShareQuality = { resolution: "p1080", frameRate: 30 };
@@ -357,6 +357,7 @@ describe("the routed controller", () => {
       start: vi.fn(async () => ({ ok: true as const })),
       changeSource: vi.fn(async () => ({ ok: true as const })),
       setQuality: vi.fn(async () => ({ ok: true as const })),
+      setBestFor: vi.fn(async () => ({ ok: true as const })),
       setSound: vi.fn(async () => ({ ok: true as const })),
       stop: vi.fn(async () => undefined),
       dismissEnded: vi.fn(),

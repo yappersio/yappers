@@ -14,6 +14,7 @@ import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 
 import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
 import {
+  bestForForFrameRate,
   initialChoice,
   offeredPresets,
   presetFor,
@@ -24,7 +25,7 @@ import {
 import { QualityFields } from "./QualityFields";
 import { shareFailureText } from "./screenShareNotices";
 import { screenPublisher } from "./publishers";
-import type { ShareSurface } from "./shareController";
+import type { BestFor, ShareSurface } from "./shareController";
 import { accountStorage } from "../../shared/storage/scopedStorage";
 
 /** A picture of what is shared, drawn in the look's own tokens (`currentColor` and its fills). */
@@ -102,6 +103,7 @@ export interface GoLiveChoiceState {
   surface: ShareSurface;
   /** `null` when this device offers no quality at all. */
   quality: ShareQuality | null;
+  bestFor: BestFor;
   /** "Include sound": counts only where the host can capture the system's sound. */
   sound: boolean;
 }
@@ -117,6 +119,8 @@ export interface GoLiveDialogViewProps {
   privacyMode: boolean;
   /** The host captures the system's sound: "Include sound" is offered. */
   soundAvailable: boolean;
+  /** `false` where the host cannot take "Best for" yet (the native screen capture). */
+  bestForAvailable?: boolean;
   /** What this device can share is still being read. */
   loading: boolean;
   /** Going live is under way: the source picker is open. */
@@ -145,6 +149,7 @@ export function GoLiveDialogView({
   offered,
   privacyMode,
   soundAvailable,
+  bestForAvailable = true,
   loading,
   working,
   denied = false,
@@ -229,8 +234,17 @@ export function GoLiveDialogView({
             <QualityFields
               offered={offered}
               quality={choice.quality}
+              bestFor={choice.bestFor}
+              showBestFor={bestForAvailable}
               disabled={working}
-              onChange={(quality) => onChange({ ...choice, quality })}
+              onChange={(quality) =>
+                onChange({
+                  ...choice,
+                  quality,
+                  bestFor: bestForForFrameRate(quality.frameRate, choice.bestFor),
+                })
+              }
+              onBestForChange={(bestFor) => onChange({ ...choice, bestFor })}
             />
             <div data-scope="go-live" data-part="estimate" data-privacy={privacyMode || undefined}
               className="hub-has-scope hub-scope-go-live hub-has-part hub-part-estimate"
@@ -313,6 +327,7 @@ export function GoLiveDialog({
   const [choice, setChoice] = useState<GoLiveChoiceState>({
     surface: "monitor",
     quality: null,
+    bestFor: "motion",
     sound: true,
   });
   const [working, setWorking] = useState(false);
@@ -356,6 +371,7 @@ export function GoLiveDialog({
     writeGoLiveChoice(accountStorage, {
       surface: choice.surface,
       quality,
+      bestFor: choice.bestFor,
       sound: choice.sound,
     });
     setWorking(true);
@@ -364,6 +380,7 @@ export function GoLiveDialog({
       const result = await screenPublisher.start({
         surface: choice.surface,
         quality,
+        bestFor: choice.bestFor,
         capabilities: host.capabilities,
         soundAvailable: host.streamAudio,
         sound: host.streamAudio && choice.sound,
@@ -391,6 +408,7 @@ export function GoLiveDialog({
       offered={offered}
       privacyMode={host?.privacyMode ?? false}
       soundAvailable={host?.streamAudio ?? false}
+      bestForAvailable={host === null || !host.capabilities.native}
       loading={host === null}
       working={working}
       denied={denied}

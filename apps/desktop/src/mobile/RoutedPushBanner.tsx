@@ -1,14 +1,15 @@
-// The phone's routed-wake banner (#156): while the app is in front and
-// `accounts_list` reports a new `pushWaiting` account, a small line names it by
-// label; a tap switches, and the close button hides that account's line until
-// its next wake. The event the native tap dispatches carries no slot, so a tap
-// switches only when exactly one inactive account is waiting.
+// The phone's routed-wake banner (#156): while the app is in front and a
+// routed wake marks another account waiting, a small line names it by label; a
+// tap switches, and the close button hides that account's line until its next
+// wake. The host sends `accounts-push-wake` when the wake lands, and the native
+// tap carries the slot, so there is no poll.
 
 import { useEffect, useRef, useState } from "react";
 
 import {
   accountsList,
   accountsSwitch,
+  listenForAccountsPushWake,
   type AccountSlotEntry,
 } from "../bridge/accountsBridge";
 import { commandErrorCode } from "../bridge/commandErrors";
@@ -18,10 +19,9 @@ import { CloseIcon } from "../shared/ui/icons/HubIcons";
 import { toast } from "../shared/ui/overlay/toast";
 import { beginSwitching, endSwitching } from "../features/accounts/switchingStore";
 import { accountLabel } from "../features/accounts/accountActions";
+import { isRoutedSlot, takePendingRoutedSlot } from "../shared/platform/routedSlot";
 import { useMobileCopy } from "./mobileCopy";
 import { routedNoticeLabel, routedTapAccount } from "./routedPush";
-
-const POLL_MS = 15_000;
 
 export function RoutedPushBanner() {
   const { locale, messages } = useI18n();
@@ -52,14 +52,15 @@ export function RoutedPushBanner() {
 
   useEffect(() => {
     let alive = true;
-    function read(fromTap: boolean): void {
+    let stopWake: (() => void) | undefined;
+    function read(tappedSlot?: string): void {
       void accountsList().then((entries) => {
         if (!alive) return;
         const waiting = entries.filter((entry) => !entry.active && entry.pushWaiting);
         const slots = new Set(waiting.map((entry) => entry.slot));
         for (const slot of [...suppressed.current]) if (!slots.has(slot)) suppressed.current.delete(slot);
-        if (fromTap) {
-          const tapped = routedTapAccount(entries);
+        if (tappedSlot !== undefined) {
+          const tapped = routedTapAccount(entries, tappedSlot);
           if (tapped !== null) {
             void switchRef.current(tapped);
             return;
@@ -71,20 +72,35 @@ export function RoutedPushBanner() {
         else setNotice((current) => current !== null && slots.has(current.slot) ? current : null);
       }).catch(() => undefined);
     }
-    read(false);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") read(false);
-    }, POLL_MS);
+    read();
+    // A routed notice tapped during a cold start kept its slot until this page mounted.
+    void takePendingRoutedSlot().then((slot) => {
+      if (alive && slot !== null) read(slot);
+    });
+    void listenForAccountsPushWake(() => {
+      if (document.visibilityState === "visible") read();
+    }).then((stop) => {
+      if (alive) stopWake = stop;
+      else stop();
+    }).catch(() => undefined);
     const visible = () => {
-      if (document.visibilityState === "visible") read(false);
+      if (document.visibilityState === "visible") read();
     };
-    const tapped = () => read(true);
+    const tapped = (event: Event) => {
+      const detailSlot = (event as CustomEvent<{ slot?: unknown }>).detail?.slot;
+      void takePendingRoutedSlot().then((nativeSlot) => {
+        if (!alive) return;
+        const slot = nativeSlot ?? (isRoutedSlot(detailSlot) ? detailSlot : null);
+        if (slot !== null) read(slot);
+        else read();
+      });
+    };
     document.addEventListener("visibilitychange", visible);
     window.addEventListener("focus", visible);
     window.addEventListener("hub:notification-click", tapped);
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      stopWake?.();
       document.removeEventListener("visibilitychange", visible);
       window.removeEventListener("focus", visible);
       window.removeEventListener("hub:notification-click", tapped);

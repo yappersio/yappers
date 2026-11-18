@@ -116,29 +116,45 @@ fn record_kind_and_schema_bind_selected_payload() {
     assert!(encode_canonical_body(&wrong_carrier).is_err());
 }
 
+/// FC-06: a raised advertised budget is accepted and clamped to the local profile by the
+/// session's `min(local, remote)` negotiation.
 #[test]
-fn budget_accepts_maximum_and_rejects_zero_or_overflow() {
+fn budget_accepts_maximum_and_a_higher_peer_budget_and_rejects_zero() {
     let maximum = SyncBudget::profile_maximum();
     maximum.validate().unwrap();
+    let raised = SyncBudget {
+        max_message_bytes: maximum.max_message_bytes.saturating_add(1),
+        max_session_bytes: maximum.max_session_bytes.saturating_add(1),
+        max_session_changes: maximum.max_session_changes.saturating_add(1),
+        max_session_duration_ms: maximum.max_session_duration_ms.saturating_add(1),
+    };
+    raised.validate().unwrap();
+    assert_eq!(
+        SyncBudget {
+            max_message_bytes: maximum.max_message_bytes.min(raised.max_message_bytes),
+            max_session_bytes: maximum.max_session_bytes.min(raised.max_session_bytes),
+            max_session_changes: maximum.max_session_changes.min(raised.max_session_changes),
+            max_session_duration_ms: maximum
+                .max_session_duration_ms
+                .min(raised.max_session_duration_ms),
+        },
+        maximum
+    );
     for budget in [
         SyncBudget {
             max_message_bytes: 0,
             ..maximum
         },
         SyncBudget {
-            max_message_bytes: maximum.max_message_bytes + 1,
+            max_session_bytes: 0,
             ..maximum
         },
         SyncBudget {
-            max_session_bytes: maximum.max_session_bytes + 1,
+            max_session_changes: 0,
             ..maximum
         },
         SyncBudget {
-            max_session_changes: maximum.max_session_changes + 1,
-            ..maximum
-        },
-        SyncBudget {
-            max_session_duration_ms: maximum.max_session_duration_ms + 1,
+            max_session_duration_ms: 0,
             ..maximum
         },
     ] {

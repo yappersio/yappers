@@ -5,7 +5,9 @@
 //! not know) loses that operation alone: the operations it knows are kept, and the read names
 //! each one it left out by its own id, so a reader asks for none of them again. A history page
 //! also leaves out what follows such an operation on its chain, which could not link, with the
-//! floors and objects of what it left out. A `JoinAccepted` carrying one is left out whole.
+//! floors and objects of what it left out. An object whose identity kind this build does not
+//! know is likewise left out alone, and a `JoinAccepted` carrying an unknown operation is left
+//! out whole.
 //!
 //! Unknown is never malformed: a frame that is not canonical, over a bound, or malformed in what
 //! it keeps -- an operation left out included -- stays refused, and so does an operation left out
@@ -52,10 +54,11 @@ pub fn decode_room_scoped_frame(bytes: &[u8]) -> Result<RoomScopedFrameRead, Can
         Err(error) => return Err(error),
     };
     let mut not_understood = Vec::new();
+    let mut dropped_unknown = false;
     let kind = match frame.kind {
         RoomScopedFrameKind::OpsPush { ops, objects, ext } => RoomScopedFrameKind::OpsPush {
             ops: kept(keep_known(ops.into_inner(), &mut not_understood)?)?,
-            objects,
+            objects: keep_known_objects(objects, &mut dropped_unknown)?,
             ext,
         },
         RoomScopedFrameKind::GossipPush {
@@ -71,11 +74,9 @@ pub fn decode_room_scoped_frame(bytes: &[u8]) -> Result<RoomScopedFrameRead, Can
                     known.push(entry);
                 }
             }
+            let objects = keep_known_objects(objects, &mut dropped_unknown)?;
             if known.is_empty() {
                 validate_gossip_topic(&topic).map_err(|_| malformed())?;
-                for object in objects.as_slice() {
-                    object.validate_shape().map_err(|_| malformed())?;
-                }
                 return Ok(RoomScopedFrameRead {
                     frame: None,
                     not_understood,
@@ -87,9 +88,9 @@ pub fn decode_room_scoped_frame(bytes: &[u8]) -> Result<RoomScopedFrameRead, Can
                 objects,
             }
         }
-        RoomScopedFrameKind::HistoryPage(page) => {
-            RoomScopedFrameKind::HistoryPage(keep_known_page(page, &mut not_understood)?)
-        }
+        RoomScopedFrameKind::HistoryPage(page) => RoomScopedFrameKind::HistoryPage(
+            keep_known_page(page, &mut not_understood, &mut dropped_unknown)?,
+        ),
         RoomScopedFrameKind::JoinAccepted(operation) => {
             if operation.unknown_part()?.is_none() {
                 return Err(whole());
@@ -101,7 +102,7 @@ pub fn decode_room_scoped_frame(bytes: &[u8]) -> Result<RoomScopedFrameRead, Can
         }
         _ => return Err(whole()),
     };
-    if not_understood.is_empty() {
+    if not_understood.is_empty() && !dropped_unknown {
         return Err(whole());
     }
     // What is kept is read again whole: malformed there stays refused, and an unknown part of
@@ -134,12 +135,31 @@ fn keep_known(
     Ok(known)
 }
 
+/// The objects of `objects` whose identity this build knows. An object of an unknown identity
+/// kind is skipped alone and sets `dropped_unknown`; any other invalid object is malformed.
+fn keep_known_objects(
+    objects: RoomScopedObjectBatch,
+    dropped_unknown: &mut bool,
+) -> Result<RoomScopedObjectBatch, CanonicalWireError> {
+    let mut known = Vec::new();
+    for object in objects.into_inner() {
+        match object.validate_shape() {
+            Ok(()) => known.push(object),
+            Err(RoomScopedSessionShapeError::UnknownObject(_)) => *dropped_unknown = true,
+            Err(_) => return Err(malformed()),
+        }
+    }
+    kept(known)
+}
+
 /// `page` without the operations this build does not know, whose ids go to `not_understood`,
 /// nor the operations after one on its chain, which could not link, nor the floors and objects
-/// of any operation left out. Its cursor stays: the next page goes on past what was left out.
+/// of any operation left out. An object of an unknown identity kind is skipped alone and sets
+/// `dropped_unknown`. Its cursor stays: the next page goes on past what was left out.
 fn keep_known_page(
     page: RoomScopedHistoryPage,
     not_understood: &mut Vec<RoomOperationId>,
+    dropped_unknown: &mut bool,
 ) -> Result<RoomScopedHistoryPage, CanonicalWireError> {
     let mut stopped: Vec<(RoomScopeIdBody, DeviceId, u32)> = Vec::new();
     let mut left_out = Vec::new();
@@ -168,12 +188,17 @@ fn keep_known_page(
         .filter_map(|operation| decode_scoped_channel_publication(operation).ok())
         .map(|publication| publication.commitment)
         .collect();
-    let objects = page
-        .objects
-        .into_inner()
-        .into_iter()
-        .filter(|object| commitments.contains(&object.commitment))
-        .collect();
+    let mut objects = Vec::new();
+    for object in page.objects.into_inner() {
+        if !commitments.contains(&object.commitment) {
+            continue;
+        }
+        match object.validate_shape() {
+            Ok(()) => objects.push(object),
+            Err(RoomScopedSessionShapeError::UnknownObject(_)) => *dropped_unknown = true,
+            Err(_) => return Err(malformed()),
+        }
+    }
     let floors = page
         .floors
         .into_inner()

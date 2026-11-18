@@ -443,6 +443,33 @@ mod tests {
         );
     }
 
+    /// FC-06: a peer advertising above the local profile succeeds, and the session uses the
+    /// local profile's values.
+    #[test]
+    fn a_higher_remote_budget_is_accepted_and_clamped_to_local() {
+        let owner = owner(manifest(1, true));
+        let context = owner
+            .authorize_peer(
+                DeviceId::from_bytes([3; 32]),
+                4,
+                IrohEndpointId::from_bytes([5; 32]),
+            )
+            .unwrap();
+        let local = SyncBudget::profile_maximum();
+        let mut remote = open(owner.current_manifest.manifest_id);
+        remote.budget = SyncBudget {
+            max_message_bytes: local.max_message_bytes.saturating_add(1),
+            max_session_bytes: local.max_session_bytes.saturating_add(1),
+            max_session_changes: local.max_session_changes.saturating_add(1),
+            max_session_duration_ms: local.max_session_duration_ms.saturating_add(1),
+        };
+        let negotiated = owner
+            .validate_open(&context, &remote, &descriptor(), local)
+            .unwrap()
+            .get();
+        assert_eq!(negotiated, local);
+    }
+
     #[test]
     fn the_author_omits_the_default_automerge_level() {
         let owner = owner(manifest(1, true));

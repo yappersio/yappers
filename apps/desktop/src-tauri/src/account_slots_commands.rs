@@ -24,6 +24,8 @@ pub struct AccountSlotEntry {
     last_failure: Option<String>,
     last_active_at_ms: Option<u64>,
     push_waiting: bool,
+    auto_open: bool,
+    unread_count: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -75,6 +77,8 @@ impl AccountSlotEntry {
             last_failure: entry.last_failure.clone(),
             last_active_at_ms: (entry.last_active_at_ms != 0).then_some(entry.last_active_at_ms),
             push_waiting: entry.push_waiting,
+            auto_open: entry.auto_open,
+            unread_count: entry.unread_count,
         }
     }
 }
@@ -160,6 +164,19 @@ pub async fn accounts_rename(
     accounts_list(app).await
 }
 
+/// Marks one slot to open directly at the next start, clearing every other mark, and
+/// answers the new list.
+#[tauri::command]
+pub async fn accounts_set_auto_open(
+    slot: String,
+    enabled: bool,
+    app: AppHandle,
+) -> Result<AccountSlotsResponse, CommandError> {
+    let slot = parse_slot(&slot)?;
+    app.state::<AccountHost>().set_auto_open(&slot, enabled)?;
+    accounts_list(app).await
+}
+
 /// Removes a slot. An inactive ready account is refused; the active one is
 /// swapped away from first. Answers the new list, or nothing when the removed
 /// slot was active (the page reloads).
@@ -221,6 +238,8 @@ mod tests {
             push_route: "1011121314151617".to_owned(),
             push_enabled: false,
             push_waiting: false,
+            auto_open: false,
+            unread_count: 0,
         }
     }
 
@@ -251,6 +270,11 @@ mod tests {
         assert_eq!(row.state, "ready");
         assert_eq!(row.account_id.as_deref(), Some("11".repeat(32).as_str()));
         assert!(row.has_avatar);
+        setup.auto_open = true;
+        setup.unread_count = 4;
+        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", true, false);
+        assert!(row.auto_open);
+        assert_eq!(row.unread_count, 4);
 
         setup.last_failure = Some("store_corrupt".to_owned());
         let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", false, false);

@@ -395,6 +395,18 @@ pub async fn get_app_snapshot(app: AppHandle) -> Result<AppSnapshot, CommandErro
     opened_state(&app).await?.snapshot().map_err(Into::into)
 }
 
+/// Records the open account's unread badge in the registry, so the picker can show it without
+/// opening this account's store. Only a page bound to the open session reaches this command.
+#[tauri::command]
+pub async fn accounts_report_unread(
+    count: u32,
+    active: crate::account_host::Active,
+    app: AppHandle,
+) -> Result<(), CommandError> {
+    app.state::<crate::account_host::AccountHost>()
+        .record_unread(active.runtime().slot(), count)
+}
+
 /// The two initial reads (snapshot and lock status) must not race the background open.
 pub(crate) async fn opened_state(app: &AppHandle) -> Result<Active, CommandError> {
     if let Some(startup) = app.try_state::<crate::startup_recovery::DesktopStartup>() {

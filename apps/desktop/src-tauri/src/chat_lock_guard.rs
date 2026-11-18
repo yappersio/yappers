@@ -681,6 +681,8 @@ pub(crate) const FREE: &[&str] = &[
     "accounts_list",
     "accounts_remove",
     "accounts_rename",
+    "accounts_report_unread",
+    "accounts_set_auto_open",
     "accounts_switch",
     "acknowledge_startup_store_notice",
     "answer_pairing_words",

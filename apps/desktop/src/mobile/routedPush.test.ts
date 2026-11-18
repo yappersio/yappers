@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { AccountSlotEntry } from "../bridge/accountsBridge";
 import { routedNoticeLabel, routedTapAccount } from "./routedPush";
 
-function entry(overrides: Partial<AccountSlotEntry>): AccountSlotEntry {
+function entry(overrides: Partial<AccountSlotEntry> = {}): AccountSlotEntry {
   return {
     slot: "a".repeat(16),
     label: "",
@@ -15,6 +15,8 @@ function entry(overrides: Partial<AccountSlotEntry>): AccountSlotEntry {
     lastFailure: null,
     lastActiveAtMs: 1,
     pushWaiting: false,
+    autoOpen: false,
+    unreadCount: 0,
     ...overrides,
   };
 }
@@ -35,6 +37,18 @@ describe("a routed push tap", () => {
       entry({ slot: "b".repeat(16), pushWaiting: true }),
       entry({ slot: "c".repeat(16), pushWaiting: true }),
     ])).toBeNull();
+  });
+
+  it("opens exactly the slot the native tap names, even when two wait", () => {
+    const second = entry({ slot: "b".repeat(16), label: "Work", pushWaiting: true });
+    const third = entry({ slot: "c".repeat(16), label: "Home", pushWaiting: true });
+    expect(routedTapAccount([entry({ active: true }), second, third], "c".repeat(16))).toBe(third);
+  });
+
+  it("never opens the active account or an unknown slot from a tap", () => {
+    const active = entry({ active: true, pushWaiting: true });
+    expect(routedTapAccount([active], active.slot)).toBeNull();
+    expect(routedTapAccount([entry()], "b".repeat(16))).toBeNull();
   });
 
   it("names a routed notice by its local label only, never a display name", () => {

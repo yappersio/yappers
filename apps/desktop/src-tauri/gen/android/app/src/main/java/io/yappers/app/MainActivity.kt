@@ -37,6 +37,8 @@ class MainActivity : TauriActivity() {
   private var microphone: AndroidMicrophonePermission? = null
   private val pendingUrls = java.util.ArrayDeque<String>()
   private var urlOverflow = false
+  /** A routed notification's slot, kept until the page can switch to it (a cold start). */
+  @Volatile private var pendingRoutedSlot: String? = null
   private var lastHaptic = 0L
   private var drawerGesturesWanted=false
   @Volatile private var drawerBandJson="{}"
@@ -191,6 +193,10 @@ class MainActivity : TauriActivity() {
           while (!pendingUrls.isEmpty()) urls.put(pendingUrls.removeFirst())
           if (urlOverflow) { urls.put("yappers://invalid"); urlOverflow = false }
           reply(JSONObject().put("ok", true).put("value", urls))
+        } else if (method == "notifications.takeRoutedSlot") {
+          val slot = pendingRoutedSlot ?: ""
+          pendingRoutedSlot = null
+          reply(JSONObject().put("ok", true).put("value", JSONObject().put("slot", slot)))
         } else if (method == "updates.openStore") {
           try {
             try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName"))) }
@@ -247,7 +253,18 @@ class MainActivity : TauriActivity() {
   private fun acceptNotificationIntent(source: Intent) {
     if (source.action == ColdPushNotifications.OPEN_NEWEST) {
       notificationEngine?.queueNewest()
-      activeWebView?.evaluateJavascript("window.dispatchEvent(new Event('hub:notification-click'))", null)
+      val slot = source.getStringExtra(ColdPushNotifications.EXTRA_SLOT)
+        ?.takeIf(PushPayload::isSlot)
+      // The slot waits for the page; a mounted page also hears the event and takes it.
+      pendingRoutedSlot = slot
+      val view = activeWebView ?: return
+      val event = if (slot == null) {
+        "window.dispatchEvent(new Event('hub:notification-click'))"
+      } else {
+        // The slot is 16 lowercase hex characters, so it is safe inside the script.
+        "window.dispatchEvent(new CustomEvent('hub:notification-click',{detail:{slot:'$slot'}}))"
+      }
+      view.evaluateJavascript(event, null)
       return
     }
     if (source.action == ColdPushNotifications.OPEN) {

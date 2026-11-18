@@ -535,7 +535,9 @@ pub fn run() {
             account_slots_commands::accounts_switch,
             account_slots_commands::accounts_remove,
             account_slots_commands::accounts_rename,
+            account_slots_commands::accounts_set_auto_open,
             account_slots_commands::accounts_avatar,
+            commands::accounts_report_unread,
             startup_recovery::retry_startup_open,
             startup_recovery::get_startup_phase,
             startup_recovery::move_data_aside_and_restart,
@@ -1030,7 +1032,7 @@ fn spawn_startup_open(app: tauri::AppHandle) {
         let _swap = host.swap.lock().await;
         let now = hub_core::time::unix_now_ms_saturating();
         match host.prepare_startup(now).await {
-            Ok(slot) => {
+            Ok(Some(slot)) => {
                 startup.begin_open(host.slot_dir(&slot));
                 match startup.open().await {
                     Ok(state) => host.finish_startup_open(&startup, &slot, state, &app).await,
@@ -1040,6 +1042,10 @@ fn spawn_startup_open(app: tauri::AppHandle) {
                         host.record_failure(&slot, failure);
                     }
                 }
+            }
+            Ok(None) => {
+                // No account is opened: the page starts on the startup picker.
+                startup.set_failure(None);
             }
             Err(failure) => {
                 // A root failure moves the root itself on Start fresh, which is the directory

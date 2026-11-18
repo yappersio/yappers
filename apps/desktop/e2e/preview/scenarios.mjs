@@ -86,6 +86,7 @@ export const PREVIEW_SCENARIOS = {
   "accounts-duplicate": "Two accounts, the open one failed with account_duplicate_on_device",
   "accounts-drain-timeout": "Two accounts, the open one failed with account_switch_drain_timeout",
   "accounts-onboarding-added": "An empty account added from Deniz: Back to Deniz on the first step",
+  "accounts-picker": "Five accounts with no account open: the startup picker with badges and one marked account",
   "accounts-mobile-banner": "Five accounts, with Mert's routed wake waiting: the phone banner",
   loading: "Like default, but every read answers after a long delay",
   error: "Like default, but scoped reads fail with typed error codes",

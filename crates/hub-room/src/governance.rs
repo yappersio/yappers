@@ -276,7 +276,7 @@ mod graph;
 pub(crate) use checkpoint::{
     without_coverage_cross_check, without_digest_cross_check, without_frontier_cross_check,
     without_live_digest_cross_check, without_live_digest_fast_path, without_stub_cross_check,
-    without_stub_eligibility_cross_check,
+    without_stub_delta_cross_check,
 };
 
 /// Test-only: runs `run` with every loss keeping its whole frontier (see
