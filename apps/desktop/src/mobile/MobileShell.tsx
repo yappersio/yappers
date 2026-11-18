@@ -43,6 +43,7 @@ import { trackMorphPresses } from "../shared/ui/motion/morphOrigin";
 import { PerfTourHost } from "../features/perfDiagnostics/PerfTourHost";
 import { DownloadsWindow } from "../features/downloads/DownloadsWindow";
 import { MobileSyncStatusLogo } from "./MobileSyncStatusLogo";
+import { RoutedPushBanner } from "./RoutedPushBanner";
 
 function createHosts(): RegionHosts {
   return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary", "mobileTools"].map((key) => {
@@ -267,6 +268,7 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
             {!dmOpen && !headerSearch?.open && !inSettings && <MobileInboxBell />}
           </header>
           <div className="mobile-global-call-strip"><MobileVoiceBar /></div>
+          <RoutedPushBanner />
           <div ref={mountHost(hosts.stageNotice)} className="mobile-notice" />
           {/* #34: above every page, the chat list included (the stage notice host follows the route deck). */}
           <UnusedDevicesStrip accountId={accountId} inline />

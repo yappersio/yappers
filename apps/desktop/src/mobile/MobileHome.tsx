@@ -1,11 +1,14 @@
-import { ChevronRight, PenLine } from "lucide-react";
-import { useState } from "react";
-import { Link } from "react-router";
+import { ChevronRight, PenLine, Plus, Settings } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router";
 import type { AppSnapshot, ContactSnapshot, ProfileSnapshot } from "../bridge/backend";
 import type { RefreshState } from "../state/canonical/canonicalStore";
 import { useUtilityStore } from "../state/utility/utilityStore";
 import { useSnapshotCoordinator } from "../app/bootstrap/SnapshotOwner";
 import { buildConversationRoute, buildSettingsRoute, buildSpaceChannelRoute, productLocationState, productRoutePaths } from "../app/router/routeDescriptors";
+import { addAccount, switchToAccount } from "../features/accounts/accountActions";
+import { accountMenuItems } from "../features/accounts/accountMenu";
+import { loadAccounts, useAccounts } from "../features/accounts/accountsStore";
 import { countIncomingFriendRequests } from "../features/people/peopleModel";
 import { knownContactProfile } from "../features/people/knownContactProfiles";
 import { useDmSummaries } from "../features/messages/useDmSummaries";
@@ -13,9 +16,12 @@ import { withoutPreviewSecrets } from "../features/messageBody/previewText";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
+import type { HubMenuEntry } from "../shared/ui/primitive/HubMenu";
+import { useConfirm } from "../shared/ui/overlay/useConfirm";
 import { homePlace } from "../app/shell/spaceTravel";
 import { useMobileSlot } from "../shared/theme/mobileKit";
 import { MobileFriendCode } from "./MobileFriendCode";
+import { MobileMenu } from "./MobileMenu";
 import { useMobileHomeSpaces } from "./useMobileHomeSpaces";
 import { useMobileHomeCopy } from "./mobileHomeCopy";
 import "./MobileHome.css";
@@ -25,10 +31,17 @@ export function MobileHome({ accountId, profile, contacts, backend, refreshState
   accountId: string; profile: ProfileSnapshot | null; contacts: readonly ContactSnapshot[];
   backend: AppSnapshot["backend"]; refreshState: RefreshState;
 }) {
-  const { messages, localeTag } = useI18n();
+  const { locale, messages, localeTag } = useI18n();
   const copy = useMobileHomeCopy();
   const openModal = useUtilityStore(state => state.openModal);
   const snapshot = useSnapshotCoordinator();
+  const navigate = useNavigate();
+  const confirm = useConfirm();
+  const accounts = useAccounts();
+  const accountText = messages.accounts;
+  useEffect(() => {
+    void loadAccounts();
+  }, []);
   const [retrying, setRetrying] = useState(false);
   const [hour] = useState(() => new Date().getHours());
   const period = hour < 5 ? "night" : hour < 12 ? "morning" : hour < 18 ? "afternoon" : hour < 22 ? "evening" : "night";
@@ -36,8 +49,43 @@ export function MobileHome({ accountId, profile, contacts, backend, refreshState
   const unread = useMobileHomeSpaces(accountId);
   const state = productLocationState(accountId);
   const HomeHero = useMobileSlot("MobileHomeHero");
+  const accountItems: HubMenuEntry[] = [
+    ...accountMenuItems({
+      entries: accounts.entries ?? [],
+      text: accountText,
+      onSelect: (row) => void switchToAccount(row, confirm, accountText, locale),
+    }),
+    {
+      id: "add-account",
+      label: accountText.menu.add,
+      icon: <Plus size={20} aria-hidden="true" />,
+      onSelect: () => addAccount(locale),
+    },
+    {
+      id: "manage-accounts",
+      label: accountText.menu.manage,
+      icon: <Settings size={20} aria-hidden="true" />,
+      onSelect: () => navigate(buildSettingsRoute("accounts"), {
+        state: productLocationState(accountId),
+      }),
+    },
+  ];
   const greeting = <header className="mobile-home-profile">
-      <HubAvatar seed={accountId} name={profile?.displayName ?? messages.home.setUpProfileTitle} size="lg" standalone={false} />
+      <MobileMenu
+        label={accountText.menu.switch}
+        items={accountItems}
+        trigger={{
+          kind: "custom",
+          render: (props) => (
+            <button {...props} type="button" data-mobile-account-trigger=""
+              aria-label={accountText.menu.switch}
+              className="mobile-home-avatar"
+            >
+              <HubAvatar seed={accountId} name={profile?.displayName ?? messages.home.setUpProfileTitle} size="lg" standalone={false} />
+            </button>
+          ),
+        }}
+      />
       <div><p className="mobile-home-caption">{messages.home.greetingLead(period)}</p>
         <h1 dir="auto">{profile?.displayName ?? messages.home.setUpProfileTitle}</h1>
         {profile?.status && <p className="mobile-home-status" dir="auto">{profile.status}</p>}

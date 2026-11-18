@@ -9,6 +9,8 @@
     letter-spacing: var(--hub-type-panel-title-tracking); text-transform: var(--hub-type-panel-title-case); }
   .mobile-home-profile { display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px; align-items: center; gap: 8px; }
   .mobile-home-profile > div { min-inline-size: 0; }
+  .mobile-home-avatar { display: grid; place-items: center; inline-size: 48px; block-size: 48px; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }
+  .mobile-home-avatar:focus-visible { outline: var(--hub-focus-width) solid var(--hub-focus-ring); outline-offset: var(--hub-focus-offset); }
   .mobile-home-caption, .mobile-home-status { font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-secondary); }
   .mobile-home-section, .mobile-home-code, .mobile-home-notices { display: grid; gap: 8px; min-inline-size: 0; }
   .mobile-home-section-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
