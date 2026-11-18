@@ -14,7 +14,11 @@
 //! authored at small fixed times, as those tests author them: no session
 //! runtime stamps wall time on a dial here.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use hub_core::{
     codec::encode_canonical_body,
@@ -50,10 +54,10 @@ use tokio::{sync::mpsc, time::Instant};
 
 use crate::{
     AudioCaptureFrame, EncodedVideoFrame, HubApp, InitialVaultProtector, LiveAudioMediaHandle,
-    PushOutcome, ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScreenShareError, ShareEnd,
-    ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, SharerEvent, StreamPeer,
-    StreamSettings, VideoDecoders, ViewerEvent, ViewerFrame, WatchEnd, WatchSession,
-    live_audio_media_channel,
+    LiveShare, LiveViewer, PushOutcome, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
+    ScreenShareError, ScreenShareState, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution,
+    ShareSettings, SharerEvent, StreamPeer, StreamSettings, VideoDecoders, ViewerEvent,
+    ViewerFrame, WatchAsk, WatchEnd, WatchSession, live_audio_media_channel,
 };
 
 use super::{
@@ -507,6 +511,78 @@ fn fully_linked(accounts: &[&TestAccount]) -> bool {
         account.app.scoped_rooms().voice_links().len() == others
             && connected(account).len() == others
     })
+}
+
+/// Pairing: a share's link is dialed by the side it feeds, and only that
+/// side; an ordinary pair, and two devices that feed each other, keep the
+/// lower key.
+#[test]
+fn a_share_pair_has_exactly_one_dialer() {
+    let lower = (
+        AccountId::from_bytes([1; 32]),
+        DeviceId::from_bytes([1; 32]),
+    );
+    let higher = (
+        AccountId::from_bytes([2; 32]),
+        DeviceId::from_bytes([2; 32]),
+    );
+    // A viewer fed by the higher device dials it; the feeder waits.
+    assert!(voice_links::dials_for(lower, higher, true, false));
+    assert!(!voice_links::dials_for(higher, lower, false, true));
+    // A lower-keyed feeder waits for its viewer, though the lower key would
+    // dial in any other pair.
+    assert!(!voice_links::dials_for(lower, higher, false, true));
+    // Each feeds the other: exactly one side, the lower, dials.
+    assert!(voice_links::dials_for(lower, higher, true, true));
+    assert!(!voice_links::dials_for(higher, lower, true, true));
+    // No share between them: the lower dials.
+    assert!(voice_links::dials_for(lower, higher, false, false));
+    assert!(!voice_links::dials_for(higher, lower, false, false));
+}
+
+/// P-VOICE-FORWARDERS section 3.12: a publisher links only to the viewers its
+/// own tree root feeds. A viewer under a relaying one is that viewer's, not
+/// the publisher's, and the root's children are bounded by the fan-out.
+#[test]
+fn a_publisher_links_only_to_the_viewers_it_feeds() {
+    let peer = |index: u8| StreamPeer {
+        account_id: AccountId::from_bytes([index; 32]),
+        device_id: DeviceId::from_bytes([index; 32]),
+    };
+    let direct = |index: u8| LiveViewer {
+        peer: peer(index),
+        parent: None,
+        depth: 1,
+    };
+    let relayed = |index: u8| LiveViewer {
+        peer: peer(index),
+        parent: Some(peer(0)),
+        depth: 2,
+    };
+    let live = LiveShare {
+        generation: 1,
+        settings: share_settings(),
+        viewers: (0..usize::from(hub_core::limits::STREAM_MAX_CHILDREN))
+            .map(|index| direct(u8::try_from(index).expect("a small index")))
+            .chain((8..40).map(relayed))
+            .collect(),
+    };
+    let state = ScreenShareState {
+        live: BTreeMap::from([(TrackKind::CAMERA, live)]),
+        ..ScreenShareState::default()
+    };
+    let watched: BTreeSet<(AccountId, DeviceId)> = voice_links::direct_viewers(&state);
+    assert_eq!(
+        watched.len(),
+        usize::from(hub_core::limits::STREAM_MAX_CHILDREN),
+        "the publisher keeps only the viewers its root feeds"
+    );
+    assert!(
+        watched
+            .iter()
+            .all(|(account_id, _)| account_id.as_bytes()[0] < 8),
+        "a viewer beyond the root's fan-out must not stay the publisher's"
+    );
 }
 
 /// A 440 Hz tone frame, which no processing stage leaves to silence.
@@ -1492,7 +1568,7 @@ fn encode(
         loop {
             tokio::select! {
                 event = events.recv() => match event {
-                    Some(SharerEvent::KeyframeWanted) => keyframe = true,
+                    Some(SharerEvent::KeyframeWanted { .. }) => keyframe = true,
                     Some(SharerEvent::Ended(end)) => return Some(end),
                     Some(_) => {}
                     None => return None,
@@ -1609,6 +1685,7 @@ async fn a_space_share_reaches_a_viewer_over_its_voice_link_and_shows_live() {
             stream_peer(&owner),
             TrackKind::SCREEN,
             VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
         )
         .await
         .expect("the member watches");
@@ -1697,6 +1774,7 @@ async fn a_kick_ends_the_kicked_viewers_watch() {
             stream_peer(&owner),
             TrackKind::SCREEN,
             VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
         )
         .await
         .expect("the member watches");
@@ -1822,6 +1900,7 @@ async fn a_listen_standing_ends_the_share_and_a_blocked_viewer_is_refused() {
             stream_peer(&owner),
             TrackKind::SCREEN,
             VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
         )
         .await
         .expect("the watch starts");
@@ -1918,6 +1997,7 @@ async fn voice_stays_clear_under_video_with_loss_and_a_throttle() {
             stream_peer(&owner),
             TrackKind::SCREEN,
             VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
         )
         .await
         .expect("the member watches");

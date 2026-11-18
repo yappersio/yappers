@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NO_SCREEN_SHARE, screenShareStore } from "../screenShare/screenShareStore";
-import { shareController } from "../screenShare/shareController";
+import { screenPublisher } from "../screenShare/publishers";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole } from "../../test/markup";
 
@@ -32,12 +32,13 @@ function draw(compact: boolean, locale: "en" | "tr" = "en") {
 function goLive() {
   screenShareStore.getState().applyEvent({
     ...NO_SCREEN_SHARE,
-    live: {
+    live: [{
+      track: "screen",
       generation: "1",
       quality: { resolution: "p720", frameRate: 30 },
-      stream: { codec: "vp8", width: 1280, height: 720, fps: 30, audio: false, source: "screen" },
+      stream: { codec: "vp8", width: 1280, height: 720, fps: 30, audio: false },
       viewers: [],
-    },
+    }],
   });
 }
 
@@ -75,8 +76,8 @@ describe("Your friend code while this device shares its screen", () => {
   }
 
   it("masks from the local start of a share, before the backend's live arrives", () => {
-    vi.spyOn(shareController, "getState").mockReturnValue({
-      ...shareController.getState(),
+    vi.spyOn(screenPublisher, "getState").mockReturnValue({
+      ...screenPublisher.getState(),
       phase: "starting",
     });
     const html = draw(false);

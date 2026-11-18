@@ -84,23 +84,10 @@ pub async fn scoped_voice_select_devices(
 pub async fn scoped_voice_join(
     space_id: String,
     channel_id: String,
-    video: bool,
     state: Active,
 ) -> Result<ScopedVoiceStateResponse, CommandError> {
     state
-        .scoped_voice_join(space_id, channel_id, video)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn scoped_voice_set_video(
-    join_id: String,
-    video: bool,
-    state: Active,
-) -> Result<ScopedVoiceStateResponse, CommandError> {
-    state
-        .scoped_voice_set_video(join_id, video)
+        .scoped_voice_join(space_id, channel_id)
         .await
         .map_err(Into::into)
 }

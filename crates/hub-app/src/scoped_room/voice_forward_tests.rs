@@ -11,7 +11,11 @@
 //! the voice states between them.
 //!
 //! Screen sharing in such a call links on demand (section 3.12):
-//! [`a_listener_watches_another_listeners_share_over_a_share_only_link`].
+//! [`a_listener_watches_another_listeners_share_over_a_share_only_link`],
+//! and a camera's viewer opens its publisher's link the same way:
+//! [`a_listener_watches_a_camera_over_a_link_opened_on_demand`]. A share's
+//! link is dialed by one side only, and a dropped one is dialed again by that
+//! side: [`a_dropped_viewer_link_is_dialed_by_one_side`].
 //!
 //! [`seventy_five_participants_hold_one_forwarded_call`] is `#[ignore]` and
 //! runs alone, in release mode:
@@ -41,9 +45,9 @@ use tokio::{sync::mpsc, time::Instant};
 use crate::{
     AudioCaptureFrame, EncodedVideoFrame, HubApp, InitialVaultProtector, LiveAudioMediaHandle,
     PushOutcome, RelaySettings, ScopedRoomError, ScopedVoiceCallFull, ScopedVoiceLinkState,
-    ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, SharerEvent,
-    StreamPeer, StreamSettings, VideoDecoders, ViewerEvent, ViewerFrame, WatchEnd, WatchSession,
-    live_audio_media_channel,
+    ScreenShareError, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings,
+    SharerEvent, StreamPeer, StreamSettings, VideoDecoders, ViewerEvent, ViewerFrame, WatchAsk,
+    WatchEnd, WatchSession, live_audio_media_channel,
 };
 
 use super::{
@@ -70,6 +74,9 @@ const HEAR_ATTEMPTS: usize = 5;
 const QUIET: Duration = Duration::from_secs(2);
 /// Frames one device speaks at a time: half a second.
 const SPOKEN_FRAMES: usize = 25;
+/// The hub's wait for the link a watch needs (the screen share's
+/// `LINK_WAIT`).
+const LINK_WAIT: Duration = Duration::from_secs(5);
 
 type Key = (AccountId, DeviceId);
 
@@ -367,6 +374,17 @@ fn connected(account: &TestAccount) -> BTreeSet<Key> {
         .collect()
 }
 
+/// How `account`'s link to `peer`'s device stands, if it has one.
+fn link_to(account: &TestAccount, peer: &TestAccount) -> Option<ScopedVoiceLinkState> {
+    account
+        .app
+        .scoped_rooms()
+        .voice_links()
+        .into_iter()
+        .find(|status| (status.account_id, status.device_id) == peer.key())
+        .map(|status| status.state)
+}
+
 fn tone() -> Vec<i16> {
     (0..hub_audio::FRAME_SAMPLES_PER_CHANNEL)
         .map(|sample| {
@@ -420,11 +438,23 @@ fn share_settings() -> ShareSettings {
     }
 }
 
-/// A synthetic encoder behind `app`'s share: `bytes`-byte frames at 30 fps,
-/// a keyframe first and whenever the share asks for one. Returns how the
-/// share ended, once it did.
+/// A camera's one encoding: until M5 produces its low one.
+fn camera_settings() -> ShareSettings {
+    ShareSettings {
+        stream: StreamSettings {
+            source: TrackKind::CAMERA,
+            ..share_settings().stream
+        },
+        ..share_settings()
+    }
+}
+
+/// A synthetic encoder behind `app`'s `track` share: `bytes`-byte frames at
+/// 30 fps, a keyframe first and whenever the share asks for one. Returns how
+/// the share ended, once it did.
 fn encode(
     app: &Arc<HubApp>,
+    track: TrackKind,
     mut events: mpsc::Receiver<SharerEvent>,
     bytes: usize,
 ) -> tokio::task::JoinHandle<Option<ShareEnd>> {
@@ -436,7 +466,7 @@ fn encode(
         loop {
             tokio::select! {
                 event = events.recv() => match event {
-                    Some(SharerEvent::KeyframeWanted) => keyframe = true,
+                    Some(SharerEvent::KeyframeWanted { .. }) => keyframe = true,
                     Some(SharerEvent::Ended(end)) => return Some(end),
                     Some(_) => {}
                     None => return None,
@@ -444,7 +474,7 @@ fn encode(
                 _ = ticks.tick() => {
                     captured += 1;
                     let frame = EncodedVideoFrame {
-                        track: TrackKind::SCREEN,
+                        track,
                         encoding: 0,
                         temporal: 0,
                         keyframe,
@@ -502,6 +532,16 @@ struct Call {
 
 impl Call {
     async fn new(label: &str, count: usize) -> Self {
+        Self::build(label, count, None).await
+    }
+
+    /// Like [`Self::new`], but the account at `missing` listens for and
+    /// dials no voice link: it is in the channel and cannot be reached.
+    async fn new_without_transport(label: &str, count: usize, missing: usize) -> Self {
+        Self::build(label, count, Some(missing)).await
+    }
+
+    async fn build(label: &str, count: usize, missing: Option<usize>) -> Self {
         assert!((2..=120).contains(&count), "seeds run out past 120");
         let mut accounts = Vec::with_capacity(count);
         for index in 0..count {
@@ -541,8 +581,10 @@ impl Call {
         }
         settle().await;
         let voice_network = MemoryVoiceNetwork::new();
-        for account in &accounts {
-            attach_transport(&voice_network, account);
+        for (index, account) in accounts.iter().enumerate() {
+            if missing != Some(index) {
+                attach_transport(&voice_network, account);
+            }
         }
         Self {
             accounts,
@@ -878,7 +920,7 @@ async fn a_listener_watches_another_listeners_share_over_a_share_only_link() {
         .start(share_settings())
         .await
         .expect("the listener goes live");
-    let encoder = encode(&sharer.app, share.events, 4_000);
+    let encoder = encode(&sharer.app, TrackKind::SCREEN, share.events, 4_000);
     let linked = || connected(viewer).contains(&sharer.key());
     assert!(
         eventually(SETTLE_BOUND, &call.sessions, linked).await,
@@ -891,6 +933,7 @@ async fn a_listener_watches_another_listeners_share_over_a_share_only_link() {
             sharer.stream_peer(),
             TrackKind::SCREEN,
             VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
         )
         .await
         .expect("the viewer watches");
@@ -921,6 +964,259 @@ async fn a_listener_watches_another_listeners_share_over_a_share_only_link() {
     assert!(
         eventually(SETTLE_BOUND, &call.sessions, || call.settled(&joined)).await,
         "the share's links never closed"
+    );
+    call.stop().await;
+}
+
+/// P-VOICE-FORWARDERS section 3.12: a camera is not a streamer, so a
+/// listener holds no link to its publisher. Its watch waits for one, the
+/// call opens that link on demand, frames flow over it, and the camera is
+/// never listed as a streamer (which would link everyone to every camera).
+#[tokio::test(start_paused = true)]
+async fn a_listener_watches_a_camera_over_a_link_opened_on_demand() {
+    let _clock = TestClock::start();
+    let call = Call::new("vf-camera", 12).await;
+    let joined: Vec<usize> = (0..12).collect();
+    let _handles = call.join(joined.clone());
+    assert!(
+        eventually(SETTLE_BOUND, &call.sessions, || call.settled(&joined)).await,
+        "the call never settled on forwarders"
+    );
+    let forwarders = call.forwarders_seen_by(&call.accounts[0]);
+    let mut listeners = joined
+        .iter()
+        .copied()
+        .filter(|index| !forwarders.contains(&call.accounts[*index].key()));
+    let publisher = &call.accounts[listeners.next().expect("a camera to publish")];
+    let viewer = &call.accounts[listeners.next().expect("a camera to watch")];
+
+    let share = publisher
+        .app
+        .screen_share()
+        .start(camera_settings())
+        .await
+        .expect("the listener's camera goes live");
+    let encoder = encode(&publisher.app, TrackKind::CAMERA, share.events, 4_000);
+
+    // A camera shows as CAMERA in presence, never as a streamer, and the
+    // viewer holds no link to its publisher yet.
+    let streamers = publisher
+        .app
+        .scoped_room_runtime
+        .voice_presence()
+        .streamers(call.room_id, call.voice);
+    assert!(
+        !streamers.contains(&publisher.key()),
+        "a camera was added to streamers"
+    );
+    assert!(
+        !connected(viewer).contains(&publisher.key()),
+        "the viewer already held a link to the camera's publisher"
+    );
+
+    let mut watch = tokio::time::timeout(
+        LIVE_BOUND,
+        viewer.app.screen_share().watch(
+            publisher.stream_peer(),
+            TrackKind::CAMERA,
+            VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
+        ),
+    )
+    .await
+    .expect("the watch answered in time")
+    .expect("the viewer watches the camera");
+    assert!(
+        connected(viewer).contains(&publisher.key()),
+        "the watch never opened the publisher's link"
+    );
+    let first = next_video_frame(&mut watch).await;
+    assert!(first.keyframe);
+    assert_eq!(first.track, TrackKind::CAMERA);
+    let mut last = first.sequence;
+    for _ in 0..20 {
+        let frame = next_video_frame(&mut watch).await;
+        assert_eq!(frame.sequence, last + 1);
+        last = frame.sequence;
+    }
+    // Past the share-only linger the link stands still: the viewer asks for
+    // it while it is fed directly, and the publisher keeps the link of a
+    // viewer placed under its own publication.
+    tokio::time::sleep(Duration::from_secs(36)).await;
+    assert!(
+        connected(viewer).contains(&publisher.key()),
+        "the camera's link closed while the watch ran"
+    );
+
+    publisher
+        .app
+        .screen_share()
+        .stop(TrackKind::CAMERA)
+        .await
+        .expect("the camera stops");
+    assert_eq!(watch_end(&mut watch).await, WatchEnd::StreamEnded);
+    assert_eq!(
+        encoder.await.expect("the encoder ran"),
+        Some(ShareEnd::Stopped)
+    );
+    call.stop().await;
+}
+
+/// P-VOICE-FORWARDERS section 3.12: one side dials a share's link. A
+/// viewer opens its camera's link, the lower-keyed publisher waits, and a
+/// dropped link comes back as exactly one link that stays put.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_viewer_link_is_dialed_by_one_side() {
+    let _clock = TestClock::start();
+    let call = Call::new("vf-viewer-redial", 12).await;
+    let joined: Vec<usize> = (0..12).collect();
+    let _handles = call.join(joined.clone());
+    assert!(
+        eventually(SETTLE_BOUND, &call.sessions, || call.settled(&joined)).await,
+        "the call never settled on forwarders"
+    );
+    let forwarders = call.forwarders_seen_by(&call.accounts[0]);
+    let mut listeners: Vec<&TestAccount> = joined
+        .iter()
+        .copied()
+        .filter(|index| !forwarders.contains(&call.accounts[*index].key()))
+        .map(|index| &call.accounts[index])
+        .collect();
+    listeners.sort_by_key(|account| account.key());
+    let publisher = listeners.remove(0);
+    let viewer = listeners[0];
+    assert!(
+        publisher.key() < viewer.key(),
+        "the publisher is not the lower device"
+    );
+
+    let share = publisher
+        .app
+        .screen_share()
+        .start(camera_settings())
+        .await
+        .expect("the camera goes live");
+    let _encoder = encode(&publisher.app, TrackKind::CAMERA, share.events, 4_000);
+    let mut watch = tokio::time::timeout(
+        LIVE_BOUND,
+        viewer.app.screen_share().watch(
+            publisher.stream_peer(),
+            TrackKind::CAMERA,
+            VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
+        ),
+    )
+    .await
+    .expect("the watch answered in time")
+    .expect("the viewer watches the camera");
+    assert!(next_video_frame(&mut watch).await.keyframe);
+    // The camera's viewer opens the link; the publisher has no viewer of its
+    // own to dial yet.
+    assert!(matches!(
+        link_to(viewer, publisher),
+        Some(ScopedVoiceLinkState::Connected {
+            initiator: true,
+            ..
+        })
+    ));
+    assert!(matches!(
+        link_to(publisher, viewer),
+        Some(ScopedVoiceLinkState::Connected {
+            initiator: false,
+            ..
+        })
+    ));
+
+    // Dropped, the watch ends with its link; whichever side's want is still
+    // there dials it again, and the duplicate-inbound rule keeps one link.
+    viewer
+        .app
+        .scoped_rooms()
+        .close_voice_link_for_test(publisher.account_id(), publisher.device.device_id());
+    assert_eq!(watch_end(&mut watch).await, WatchEnd::LinkLost);
+    let back = || {
+        matches!(
+            link_to(publisher, viewer),
+            Some(ScopedVoiceLinkState::Connected { .. })
+        ) && matches!(
+            link_to(viewer, publisher),
+            Some(ScopedVoiceLinkState::Connected { .. })
+        )
+    };
+    assert!(
+        eventually(LIVE_BOUND, &call.sessions, back).await,
+        "the link never came back: {:?} / {:?}",
+        link_to(publisher, viewer),
+        link_to(viewer, publisher)
+    );
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(
+            back(),
+            "the link flapped: {:?} / {:?}",
+            link_to(publisher, viewer),
+            link_to(viewer, publisher)
+        );
+    }
+
+    publisher
+        .app
+        .screen_share()
+        .stop(TrackKind::CAMERA)
+        .await
+        .expect("the camera stops");
+    call.stop().await;
+}
+
+/// A camera's publisher the call can never link to is refused
+/// `SharerUnreachable` only when [`LINK_WAIT`] is over, never at once.
+#[tokio::test(start_paused = true)]
+async fn a_camera_whose_link_never_stands_is_unreachable_only_after_the_link_wait() {
+    let _clock = TestClock::start();
+    let call = Call::new_without_transport("vf-unreachable", 3, 2).await;
+    let _handles = call.join([0, 1, 2]);
+    settle().await;
+    let publisher = &call.accounts[2];
+    let viewer = &call.accounts[1];
+    let _share = publisher
+        .app
+        .screen_share()
+        .start(camera_settings())
+        .await
+        .expect("the unreachable camera goes live");
+
+    // The viewer's link manager knows the channel, and has no link to the
+    // publisher (it never listens).
+    let knows_publisher = || {
+        viewer
+            .app
+            .scoped_rooms()
+            .voice_links()
+            .iter()
+            .any(|status| (status.account_id, status.device_id) == publisher.key())
+    };
+    assert!(
+        eventually(LIVE_BOUND, &call.sessions, knows_publisher).await,
+        "the viewer never learned of the unreachable publisher"
+    );
+    assert!(!connected(viewer).contains(&publisher.key()));
+
+    let started = Instant::now();
+    let result = viewer
+        .app
+        .screen_share()
+        .watch(
+            publisher.stream_peer(),
+            TrackKind::CAMERA,
+            VideoDecoders::H264_ANNEXB,
+            WatchAsk::MAIN,
+        )
+        .await;
+    assert_eq!(result.err(), Some(ScreenShareError::SharerUnreachable));
+    assert!(
+        started.elapsed() >= LINK_WAIT,
+        "the watch was refused before the wait: {:?}",
+        started.elapsed()
     );
     call.stop().await;
 }

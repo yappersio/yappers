@@ -1,96 +1,127 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  encodeFrameBatch,
   encodeFrameMessage,
+  FRAME_BATCH_MAX_BYTES,
   FRAME_HEADER_BYTES,
+  FRAME_BATCH_HEADER_BYTES,
+  MAX_FRAME_BATCH_RECORDS,
+  MAX_PUSH_BATCH_RECORDS,
+  readFrameBatch,
+  readFrameBatchNumber,
   readFrameMessage,
-  writeFrameHeader,
   type FrameHeader,
 } from "./screenShareFrame";
 
 const header: FrameHeader = {
   keyframe: true,
   codec: "h264_annexb",
-  generation: 0x0102_0304_0506_0708n,
-  sequence: 5,
-  timestampUs: 165_000,
+  track: "camera",
+  encoding: 1,
+  temporal: 2,
+  generation: 18_446_744_073_709_551_615n,
+  sequence: 42,
+  timestampUs: 1_234_567,
+  captureUnixUs: 1_700_000_000_000_000,
 };
 
 describe("the frame message", () => {
-  it("lays the header out as the Rust side reads it", () => {
+  it("reads back as written", () => {
     const message = encodeFrameMessage(header, new Uint8Array([9, 8, 7]));
     expect(message.byteLength).toBe(FRAME_HEADER_BYTES + 3);
-    const bytes = new Uint8Array(message);
-    expect([...bytes.slice(0, 4)]).toEqual([1, 1, 2, 0]);
-    expect([...bytes.slice(4, 12)]).toEqual([8, 7, 6, 5, 4, 3, 2, 1]);
-    expect([...bytes.slice(12, 20)]).toEqual([5, 0, 0, 0, 0, 0, 0, 0]);
-    // 165 000 = 0x028488, little-endian.
-    expect([...bytes.slice(20, 28)]).toEqual([0x88, 0x84, 0x02, 0, 0, 0, 0, 0]);
-    expect([...bytes.slice(28)]).toEqual([9, 8, 7]);
+    const frame = readFrameMessage(message);
+    expect(frame?.header).toEqual(header);
+    expect(frame?.payloadOffset).toBe(FRAME_HEADER_BYTES);
   });
 
-  it("reads back what it wrote, for both codecs and both frame kinds", () => {
-    for (const codec of ["h264_annexb", "vp8"] as const) {
-      for (const keyframe of [true, false]) {
-        const written: FrameHeader = { ...header, codec, keyframe, generation: 2n ** 64n - 1n };
-        const message = encodeFrameMessage(written, new Uint8Array([1]));
-        expect(readFrameMessage(message)).toEqual({ header: written, payloadOffset: 28 });
-      }
-    }
+  it("has the documented 40-byte layout", () => {
+    const message = new Uint8Array(encodeFrameMessage(header, new Uint8Array()));
+    expect([...message.slice(0, 8)]).toEqual([1, 1, 2, 1, 1, 2, 0, 0]);
+    expect(new DataView(message.buffer).getBigUint64(8, true)).toBe(header.generation);
+    expect(new DataView(message.buffer).getBigUint64(16, true)).toBe(42n);
+    expect(new DataView(message.buffer).getBigUint64(24, true)).toBe(1_234_567n);
+    expect(new DataView(message.buffer).getBigUint64(32, true)).toBe(1_700_000_000_000_000n);
   });
 
-  it("writes a header into a buffer the caller allocated", () => {
-    const message = new ArrayBuffer(FRAME_HEADER_BYTES + 2);
-    new Uint8Array(message, FRAME_HEADER_BYTES).set([4, 2]);
-    writeFrameHeader(new DataView(message), { ...header, codec: "vp8", keyframe: false });
-    const read = readFrameMessage(message);
-    expect(read?.header.codec).toBe("vp8");
-    expect(read?.header.keyframe).toBe(false);
-    expect([...new Uint8Array(message, read?.payloadOffset)]).toEqual([4, 2]);
-  });
-
-  it("refuses to write what does not fit the fields", () => {
-    const view = new DataView(new ArrayBuffer(FRAME_HEADER_BYTES));
-    expect(() => writeFrameHeader(view, { ...header, sequence: -1 })).toThrow(RangeError);
-    expect(() => writeFrameHeader(view, { ...header, sequence: 1.5 })).toThrow(RangeError);
-    expect(() =>
-      writeFrameHeader(view, { ...header, timestampUs: Number.MAX_SAFE_INTEGER + 1 }),
-    ).toThrow(RangeError);
-    expect(() => writeFrameHeader(view, { ...header, generation: -1n })).toThrow(RangeError);
-    expect(() => writeFrameHeader(view, { ...header, generation: 2n ** 64n })).toThrow(RangeError);
-    expect(() =>
-      writeFrameHeader(new DataView(new ArrayBuffer(FRAME_HEADER_BYTES - 1)), header),
-    ).toThrow(RangeError);
-  });
-
-  it("takes a message that is no frame message for none", () => {
+  it("refuses a frame of a track or encoding it does not know", () => {
     const good = encodeFrameMessage(header, new Uint8Array([1]));
-    expect(readFrameMessage(new ArrayBuffer(0))).toBeNull();
-    expect(readFrameMessage(good.slice(0, FRAME_HEADER_BYTES - 1))).toBeNull();
-
-    const broken = (change: (bytes: Uint8Array, view: DataView) => void): ArrayBuffer => {
-      const copy = good.slice(0);
-      change(new Uint8Array(copy), new DataView(copy));
-      return copy;
-    };
-    expect(readFrameMessage(broken((bytes) => (bytes[0] = 2)))).toBeNull();
-    expect(readFrameMessage(broken((bytes) => (bytes[1] = 0b10)))).toBeNull();
-    expect(readFrameMessage(broken((bytes) => (bytes[3] = 1)))).toBeNull();
-    for (const code of [0, 1, 4, 255]) {
-      expect(readFrameMessage(broken((bytes) => (bytes[2] = code)))).toBeNull();
+    for (const [at, value] of [
+      [0, 2],
+      [1, 2],
+      [3, 0],
+      [3, 3],
+      [4, 2],
+      [6, 1],
+    ] as const) {
+      const bad = new Uint8Array(good.slice(0));
+      bad[at] = value;
+      expect(readFrameMessage(bad.buffer), `byte ${at} = ${value}`).toBeNull();
     }
-    // A sequence or a timestamp a JS number cannot hold exactly.
-    expect(
-      readFrameMessage(broken((_bytes, view) => view.setBigUint64(12, 2n ** 53n, true))),
-    ).toBeNull();
-    expect(
-      readFrameMessage(broken((_bytes, view) => view.setBigUint64(20, 2n ** 64n - 1n, true))),
-    ).toBeNull();
+    expect(readFrameMessage(good.slice(0, FRAME_HEADER_BYTES - 1))).toBeNull();
+  });
+});
+
+describe("the frame batch", () => {
+  it("reads back as written", () => {
+    const first = encodeFrameMessage(header, new Uint8Array([1, 2]));
+    const second = encodeFrameMessage({ ...header, track: "screen", encoding: 0 }, new Uint8Array([3]));
+    const batch = encodeFrameBatch(9, [
+      { subscription: 0, message: first },
+      { subscription: 4, message: second },
+    ]);
+    expect([...new Uint8Array(batch, 0, 8)]).toEqual([1, 0, 0, 0, 9, 0, 0, 0]);
+    const read = readFrameBatch(batch);
+    expect(read?.number).toBe(9);
+    expect(read?.records.map((record) => record.subscription)).toEqual([0, 4]);
+    const record = read!.records[1];
+    const frame = readFrameMessage(batch, record.messageOffset, record.messageLength);
+    expect(frame?.header.track).toBe("screen");
+    expect(new Uint8Array(batch, record.messageOffset + frame!.payloadOffset, 1)).toEqual(
+      new Uint8Array([3]),
+    );
   });
 
-  it("reads a header alone as a frame with no payload", () => {
-    const message = encodeFrameMessage(header, new Uint8Array(0));
-    expect(message.byteLength).toBe(FRAME_HEADER_BYTES);
-    expect(readFrameMessage(message)?.payloadOffset).toBe(FRAME_HEADER_BYTES);
+  it("refuses a malformed or oversized batch whole", () => {
+    const frame = encodeFrameMessage(header, new Uint8Array([1]));
+    const good = new Uint8Array(encodeFrameBatch(0, [{ subscription: 0, message: frame }]));
+    expect(readFrameBatch(good.slice(0, FRAME_BATCH_HEADER_BYTES - 1).buffer)).toBeNull();
+    const wrongVersion = good.slice(0);
+    wrongVersion[0] = 2;
+    expect(readFrameBatch(wrongVersion.buffer)).toBeNull();
+    const reserved = good.slice(0);
+    reserved[2] = 1;
+    expect(readFrameBatch(reserved.buffer)).toBeNull();
+    const torn = good.slice(0);
+    torn[12] = 200;
+    expect(readFrameBatch(torn.buffer)).toBeNull();
+    expect(readFrameBatchNumber(torn.buffer)).toBe(0);
+    const tooLong = new Uint8Array(FRAME_BATCH_MAX_BYTES + 1);
+    expect(readFrameBatch(tooLong.buffer)).toBeNull();
+    const many = Array.from({ length: MAX_PUSH_BATCH_RECORDS + 1 }, () => ({
+      subscription: 0,
+      message: frame,
+    }));
+    expect(() => encodeFrameBatch(0, many)).toThrow();
+    expect(readFrameBatch(encodeFrameBatch(0, []).slice(0))).toEqual({ number: 0, records: [] });
+  });
+
+  it("refuses a viewer batch past its record bound and still reads its number", () => {
+    const frame = encodeFrameMessage(header, new Uint8Array([1]));
+    const records = Array.from({ length: MAX_FRAME_BATCH_RECORDS + 1 }, () => frame);
+    const bytes = FRAME_BATCH_HEADER_BYTES + records.length * (8 + frame.byteLength);
+    const message = new ArrayBuffer(bytes);
+    const view = new DataView(message);
+    view.setUint8(0, 1);
+    view.setUint32(4, 42, true);
+    let at = FRAME_BATCH_HEADER_BYTES;
+    for (const record of records) {
+      view.setUint32(at, 1, true);
+      view.setUint32(at + 4, record.byteLength, true);
+      new Uint8Array(message, at + 8, record.byteLength).set(new Uint8Array(record));
+      at += 8 + record.byteLength;
+    }
+    expect(readFrameBatch(message)).toBeNull();
+    expect(readFrameBatchNumber(message)).toBe(42);
   });
 });

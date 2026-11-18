@@ -73,8 +73,8 @@ export const groupAction = (
 > => invoke<unknown>("scoped_group_action", { groupId, action, accountId }).then(parseGroupAction);
 export const setGroupSettings = (groupId: string, everyoneInvites: boolean, everyoneEdits: boolean, approval: boolean, fullHistory: boolean): Promise<void> => invoke("scoped_group_settings", { groupId, everyoneInvites, everyoneEdits, approval, fullHistory });
 export const groupCall = async (groupId: string): Promise<GroupCall> => {const call=parseGroupCall(await invoke("scoped_group_call", { groupId }));if(call.groupId!==groupId)throw new Error("Group call target changed");return call;};
-export const joinGroupCall = (groupId: string, video = false): Promise<ScopedVoiceState> =>
-  invoke("scoped_join_group_call", { groupId, video }).then(parseScopedVoiceState);
+export const joinGroupCall = (groupId: string): Promise<ScopedVoiceState> =>
+  invoke("scoped_join_group_call", { groupId }).then(parseScopedVoiceState);
 export const declineGroupCall = (groupId: string): Promise<void> => invoke("scoped_decline_group_call", { groupId });
 export const setGroupCallAttention = (groupId: string, muted: boolean, dnd: boolean): Promise<void> => invoke("scoped_group_call_attention", { groupId, muted, dnd });
 

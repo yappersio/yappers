@@ -26,7 +26,7 @@ it("asks a full sharer again after 15 s, doubling to a minute", () => {
 it("pages only current authorized cameras in stable device order", () => {
   const streams = Array.from({ length: 6 }, (_, i) => ({
     sharer: { accountId: String(5 - i), deviceId: "device" },
-    info: { source: i === 0 ? "screen" : "camera", generation: "1" },
+    track: i === 0 ? "screen" : "camera", info: { generation: "1", sound: false, encodings: [] },
   })) as AnnouncedStream[];
   const peers = streams.slice(0, 5).map(s => s.sharer);
   const first = cameraPage(streams, peers, 2, 0);
@@ -39,7 +39,7 @@ it("pages only current authorized cameras in stable device order", () => {
 
 it("spreads a full all-camera call so no sharer is asked by more than four viewers", () => {
   const peers = Array.from({ length: 6 }, (_, i) => ({ accountId: String(i), deviceId: "d" }));
-  const streams = peers.map(sharer => ({ sharer, info: { source: "camera", generation: "1" } }));
+  const streams = peers.map(sharer => ({ sharer, track: "camera", info: { generation: "1", sound: false, encodings: [] } }));
   const asked = new Map<string, number>();
   for (const self of peers) {
     const others = peers.filter(peer => peer !== self);

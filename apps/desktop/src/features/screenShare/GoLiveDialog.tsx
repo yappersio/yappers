@@ -23,7 +23,8 @@ import {
 } from "./goLiveModel";
 import { QualityFields } from "./QualityFields";
 import { shareFailureText } from "./screenShareNotices";
-import { shareController, type ShareSurface } from "./shareController";
+import { screenPublisher } from "./publishers";
+import type { ShareSurface } from "./shareController";
 import { accountStorage } from "../../shared/storage/scopedStorage";
 
 /** A picture of what is shared, drawn in the look's own tokens (`currentColor` and its fills). */
@@ -360,7 +361,7 @@ export function GoLiveDialog({
     setWorking(true);
     setDenied(false);
     try {
-      const result = await shareController.start({
+      const result = await screenPublisher.start({
         surface: choice.surface,
         quality,
         capabilities: host.capabilities,

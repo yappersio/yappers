@@ -659,9 +659,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             &bot.state.scoped_group_call(a.str("groupId")?).await?,
         )?),
         "group_call_join" => Ok(to_json(
-            &bot.state
-                .scoped_join_group_call(a.str("groupId")?, a.bool_or("video", false))
-                .await?,
+            &bot.state.scoped_join_group_call(a.str("groupId")?).await?,
         )?),
         "group_call_decline" => {
             bot.state
@@ -1467,7 +1465,7 @@ async fn members(bot: &Bot, space: &str) -> CmdResult {
 async fn voice_join(bot: &Bot, a: &Args<'_>) -> CmdResult {
     let joined = to_json(
         &bot.state
-            .scoped_voice_join(a.str("spaceId")?, a.str("channelId")?, false)
+            .scoped_voice_join(a.str("spaceId")?, a.str("channelId")?)
             .await?,
     )?;
     if let Some(error) = joined["mediaError"].as_str() {

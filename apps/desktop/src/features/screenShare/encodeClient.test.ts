@@ -37,6 +37,8 @@ describe("the encode client", () => {
       fps: 30,
       bitrateBps: 1_500_000,
       generation: 7n,
+      track: "screen",
+      encoding: 0,
     });
     expect(posted).toHaveLength(1);
     expect(posted[0]?.request).toMatchObject({
@@ -45,6 +47,8 @@ describe("the encode client", () => {
       fps: 30,
       bitrateBps: 1_500_000,
       generation: 7n,
+      track: "screen",
+      encoding: 0,
     });
     expect(posted[0]?.request).not.toHaveProperty("readable");
     expect(posted[0]?.transfer?.[0]).toBeInstanceOf(MessagePort);
@@ -62,6 +66,8 @@ describe("the encode client", () => {
       fps: 30,
       bitrateBps: 1_500_000,
       generation: 7n,
+      track: "screen",
+      encoding: 0,
     });
     const replacement = readable();
     client.replaceSource(replacement);
@@ -95,11 +101,12 @@ describe("the encode client", () => {
     const handlers = { onFrame: vi.fn(), onError: vi.fn() };
     createEncodeClient(handlers, () => worker, false);
     const message = new ArrayBuffer(30);
-    reply({ type: "chunk", message, keyframe: true, sequence: 4 });
+    reply({ type: "chunk", message, keyframe: true, sequence: 4, encoding: 0 });
     expect(handlers.onFrame).toHaveBeenCalledExactlyOnceWith({
       message,
       keyframe: true,
       sequence: 4,
+      encoding: 0,
     });
     reply({ type: "error", message: "encoder lost" });
     expect(handlers.onError).toHaveBeenCalledExactlyOnceWith("encoder lost");
@@ -121,7 +128,7 @@ describe("the encode client", () => {
     expect(posted.map(({ request }) => request)).toEqual([{ type: "stop" }]);
     expect(worker.terminate).toHaveBeenCalledOnce();
 
-    reply({ type: "chunk", message: new ArrayBuffer(1), keyframe: false, sequence: 1 });
+    reply({ type: "chunk", message: new ArrayBuffer(1), keyframe: false, sequence: 1, encoding: 0 });
     reply({ type: "error", message: "late" });
     worker.onerror?.({ message: "late" } as ErrorEvent);
     expect(handlers.onFrame).not.toHaveBeenCalled();

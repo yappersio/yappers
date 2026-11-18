@@ -174,6 +174,8 @@ function harness() {
       fps: 30,
       bitrateBps: 2_500_000,
       generation: GENERATION,
+      track: "screen",
+      encoding: 0,
       ...overrides,
     });
     return capture;
@@ -293,9 +295,13 @@ describe("the frames it posts", () => {
     expect(readFrameMessage(message)?.header).toEqual({
       keyframe: true,
       codec: "vp8",
+      track: "screen",
+      encoding: 0,
+      temporal: 0,
       generation: GENERATION,
       sequence: 1,
       timestampUs: 1_000,
+      captureUnixUs: 0,
     });
     expect([...new Uint8Array(message, FRAME_HEADER_BYTES)]).toEqual([9, 8, 7, 6]);
     expect(h.posted[0]?.transfer).toEqual([message]);

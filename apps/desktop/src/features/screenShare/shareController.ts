@@ -47,7 +47,7 @@ import {
   disarmScreenCapture,
   reportMediaError,
   reportPageMediaError,
-  startScreenShare,
+  startPublication,
   type EncoderReport,
   type EncoderTargets,
   type ScreenShareCodec,
@@ -57,6 +57,7 @@ import {
   type ShareQuality,
   type SharerHandlers,
   type ShareResolution,
+  type MediaTrack,
   type ShareSettings,
   type StreamPeer,
 } from "../../bridge/screenShareBridge";
@@ -268,6 +269,7 @@ function encodingOf(session: Session): ShareEncoding {
 }
 
 export function createShareController(
+  track: MediaTrack,
   dependencies: ShareControllerDependencies,
 ): ShareController {
   let state: ShareControllerState = IDLE;
@@ -444,7 +446,6 @@ export function createShareController(
       height: candidate.size.height,
       fps: candidate.quality.frameRate,
       audio: candidate.sound,
-      source: candidate.facing === null ? "screen" : "camera",
     },
   });
 
@@ -475,8 +476,9 @@ export function createShareController(
 
   const handlersOf = (candidate: Session): SharerHandlers => ({
     onTargets: (targets) => onTargets(candidate, targets),
-    onKeyframeWanted: () => {
-      if (running(candidate)) candidate.encoder?.requestKeyframe();
+    onKeyframeWanted: (encoding) => {
+      // M4's page makes one encoding; a camera's low one arrives with M5.
+      if (running(candidate) && encoding === 0) candidate.encoder?.requestKeyframe();
     },
     onNotice: (kind) => {
       if (!running(candidate)) return;
@@ -578,7 +580,7 @@ export function createShareController(
       });
       candidate.encoder = encoder;
       candidate.pipeline = createPushPipeline(
-        { push: (message) => handle.pushFrame(message), errorCode: dependencies.errorCode },
+        { push: (messages) => handle.push(messages), errorCode: dependencies.errorCode },
         {
           requestKeyframe: () => encoder.requestKeyframe(),
           onStale: () => markStale(candidate),
@@ -592,6 +594,8 @@ export function createShareController(
         fps: candidate.fps,
         bitrateBps: candidate.bitrateBps,
         generation: BigInt(handle.generation),
+        track,
+        encoding: 0,
         keyframeIntervalMs: candidate.facing === null ? undefined : CAMERA_KEYFRAME_INTERVAL_MS,
       });
     } catch (error) {
@@ -863,11 +867,11 @@ function trackProcessorConstructor(): TrackProcessorConstructor | undefined {
 }
 
 /** The controller's view of the real webview and bridge. */
-function browserDependencies(): ShareControllerDependencies {
+function browserDependencies(track: MediaTrack): ShareControllerDependencies {
   return {
     arm: armScreenCapture,
     disarm: disarmScreenCapture,
-    start: startScreenShare,
+    start: (settings, handlers, encoder) => startPublication(track, settings, handlers, encoder),
     getDisplayMedia: (options) => navigator.mediaDevices.getDisplayMedia(options),
     getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
     readFrames: (track) => {
@@ -885,7 +889,15 @@ function browserDependencies(): ShareControllerDependencies {
  * The app's one share controller: this webview's, or the native capture's where Rust captures
  * (macOS, `nativeShareController.ts`), as the capabilities a start is asked with say.
  */
-export const shareController: ShareController = createRoutedShareController(
-  createShareController(browserDependencies()),
-  createNativeShareController(nativeShareDependencies()),
-);
+/** The screen publisher: the webview's controller, with the native one on macOS. */
+export function createScreenPublisher(): ShareController {
+  return createRoutedShareController(
+    createShareController("screen", browserDependencies("screen")),
+    createNativeShareController(nativeShareDependencies()),
+  );
+}
+
+/** The camera publisher: a second instance of the same controller, bound to its track. */
+export function createCameraPublisher(): ShareController {
+  return createShareController("camera", browserDependencies("camera"));
+}

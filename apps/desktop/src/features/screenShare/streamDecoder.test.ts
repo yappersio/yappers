@@ -35,22 +35,24 @@ function hooks(): StreamDecoderHooks {
 
 const info: StreamInfo = {
   generation: "12345678901234567890",
-  codec: "h264_annexb",
-  width: 1_920,
-  height: 1_080,
-  fps: 30,
-  audio: false, source: "screen",
+  sound: false,
+  encodings: [{ id: 0, codec: "h264_annexb", width: 1_920, height: 1_080, fps: 30,
+    bitrateKbps: 2500, temporalLayers: 0 }],
 };
 
 function viewerFrame(): ViewerFrame {
   return {
     keyframe: true,
     codec: "h264_annexb",
+    track: "screen",
+    encoding: 0,
+    temporal: 0,
     generation: 12_345_678_901_234_567_890n,
     sequence: 7,
     timestampUs: 231_000,
+    captureUnixUs: 0,
     message: new ArrayBuffer(40),
-    payloadOffset: 28,
+    payloadOffset: 40,
   };
 }
 
@@ -91,7 +93,7 @@ describe("the stream decoder", () => {
       sequence: 7,
       timestampUs: 231_000,
       message: frame.message,
-      payloadOffset: 28,
+      payloadOffset: 40,
     });
     expect(posted[0]?.transfer).toEqual([frame.message]);
   });

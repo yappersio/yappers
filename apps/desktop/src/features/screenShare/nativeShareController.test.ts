@@ -284,8 +284,8 @@ describe("a live native share", () => {
     const viewer = { accountId: "a".repeat(64), deviceId: "b".repeat(64) };
     rust.events().onViewers([viewer]);
     rust.events().onNotice("slow_upload");
-    rust.events().onTargets({ bitrateBps: 1_000_000, fps: 15, resolution: "p720" });
-    rust.events().onKeyframeWanted();
+    rust.events().onTargets({ encoding: 0, bitrateBps: 1_000_000, fps: 15, resolution: "p720" });
+    rust.events().onKeyframeWanted(0);
     expect(controller.getState()).toMatchObject({
       viewers: [viewer],
       notice: { kind: "slow_upload", seq: 1 },

@@ -4,7 +4,8 @@ import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scop
 import type { ScopedVoiceState } from "../../bridge/scopedVoiceBridge";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { createNoticeDesk } from "../screenShare/screenShareNotices";
-import { shareController, type ShareControllerState } from "../screenShare/shareController";
+import { screenPublisher } from "../screenShare/publishers";
+import type { ShareControllerState } from "../screenShare/shareController";
 import { watchController, type WatchState } from "../screenShare/watchController";
 import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
@@ -26,7 +27,7 @@ const LOUNGE = "2".repeat(64);
 
 // The controllers' own idle states, so a field they gain later needs no change here.
 const SHARE_LIVE: ShareControllerState = {
-  ...shareController.getState(),
+  ...screenPublisher.getState(),
   phase: "live",
   generation: "1",
 };
