@@ -153,14 +153,15 @@ impl DesktopChatLock {
     /// nothing locked. A failed identity read never replaces a loaded set: the guard keeps
     /// refusing the chats this process already knows are locked.
     fn sync(&self, app: &HubApp) {
+        let mut state = self.state();
         let account = match app.store().local_identity() {
             Ok(identity) => identity.map(|identity| identity.account_id()),
             Err(error) => {
                 tracing::warn!(?error, "chat-lock identity read failed");
+                state.read_failed = true;
                 return;
             }
         };
-        let mut state = self.state();
         match account {
             Some(account) if state.account == Some(account) => {
                 // The account did not change: the in-memory set is the one the lock and unlock
@@ -1040,6 +1041,20 @@ mod tests {
             state.chat_lock_blocks(dm()),
             "the loaded lock still refuses"
         );
+    }
+
+    /// FC-12: before any row was loaded, a failed read (a newer row layout, a damaged table)
+    /// must refuse every chat rather than read as "nothing locked".
+    #[tokio::test]
+    async fn a_first_failed_store_read_blocks_every_chat() {
+        let (directory, state) = ready_state(None).await;
+        std::fs::write(directory.path().join("identity.current"), b"not a marker").unwrap();
+
+        assert!(
+            state.chat_lock_blocks(dm()),
+            "an unreadable lock table keeps every chat locked"
+        );
+        assert!(state.chat_lock_is_locked(dm()));
     }
 
     /// #173 C-7: a mutation or lifecycle status keeps the last counted unread instead of reading
