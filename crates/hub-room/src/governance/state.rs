@@ -954,6 +954,7 @@ impl GovernanceState {
                 .id(app.bundle.as_bytes())
                 .u64(app.size)
                 .u32(app.state_epoch)
+                .byte(app.ledger.bits())
                 .bytes(app.name.as_str().as_bytes())
                 .flag(app.icon_hash.is_some());
             if let Some(icon) = app.icon_hash {

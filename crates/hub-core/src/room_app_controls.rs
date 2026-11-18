@@ -6,6 +6,18 @@
 //! `state_epoch` is an upgrade that keeps state, a new epoch starts empty
 //! state. The bundle itself travels as an `ATTACHMENT` object and is checked
 //! against `bundle` before it is unpacked.
+//!
+//! # Ledger mode
+//!
+//! A pin may turn the channel's ledger mode on
+//! ([`RoomChannelAppLedgerFlags::LEDGER`]). In that mode:
+//!
+//! - moderation never removes an author's past app updates; a kick or ban
+//!   only stops future writes (runtime behaviour of the lane slices S5/S6,
+//!   not this core record);
+//! - a pin that changes `state_epoch` is refused for that channel. The mode
+//!   itself is turned off by a pin that keeps the epoch, after which a later
+//!   pin may start a new one.
 use crate::codec::canonical_body;
 use crate::{
     codec::{CanonicalShapeError, OpaqueExtensions},
@@ -33,6 +45,44 @@ const _: () = assert!(
         <= crate::limits::ROOM_SCOPED_CONTROL_BODY_BYTES
 );
 
+/// How a pin sets the channel's ledger mode, one byte on the wire: bit 0
+/// says the channel's app updates are a ledger (see the module
+/// documentation); every other bit is reserved and kept exactly as received,
+/// so a value a later build defines is not refused or dropped here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RoomChannelAppLedgerFlags(u8);
+
+impl RoomChannelAppLedgerFlags {
+    /// The mode is off: moderation may remove past updates and a new pin may
+    /// start a new state epoch.
+    pub const OFF: Self = Self(0);
+    /// Moderation never removes an author's past app updates -- a kick or ban
+    /// only stops future writes -- and no pin may change `state_epoch` while
+    /// this is set. A pin that keeps the epoch turns it off.
+    pub const LEDGER: Self = Self(1);
+    const LEDGER_BIT: u8 = Self::LEDGER.0;
+
+    /// The byte as sent, reserved bits included.
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// The flags `bits` names; every value is accepted and kept.
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits)
+    }
+
+    /// Whether ledger mode is on. A reserved bit a later build defines does
+    /// not turn it on by itself.
+    #[must_use]
+    pub const fn is_ledger(self) -> bool {
+        self.0 & Self::LEDGER_BIT != 0
+    }
+}
+
 /// `CHANNEL_APP_SET`, in one channel's own authority scope: the app room's
 /// current bundle, its display name and icon, and the state epoch app updates
 /// are admitted under. `bundle` is the hash of the compressed `.xdc` bytes;
@@ -43,6 +93,9 @@ pub struct RoomChannelAppSetAction {
     pub bundle: CiphertextBlobHash,
     pub size: u64,
     pub state_epoch: u32,
+    /// Whether the channel's app updates are a ledger; see the module
+    /// documentation.
+    pub ledger: RoomChannelAppLedgerFlags,
     pub name: RoomChannelName,
     pub icon_hash: Option<CiphertextBlobHash>,
     pub ext: OpaqueExtensions,

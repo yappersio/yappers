@@ -41,14 +41,14 @@ use hub_core::{
         RoomAdminRemovedAction, RoomCategoryArchivedAction, RoomCategoryCreatedAction,
         RoomCategoryCreatedKind, RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction,
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAccessRevokedAction,
-        RoomChannelAppSetAction, RoomChannelArchivedAction, RoomChannelCreatedAction,
-        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType,
-        RoomChannelUpdatedAction, RoomMessagePinnedAction, RoomMessageUnpinnedAction,
-        RoomObservedUnbanAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
-        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
-        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedChainCutoffs,
-        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
-        RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomChannelAppLedgerFlags, RoomChannelAppSetAction, RoomChannelArchivedAction,
+        RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelPlacementSetAction,
+        RoomChannelType, RoomChannelUpdatedAction, RoomMessagePinnedAction,
+        RoomMessageUnpinnedAction, RoomObservedUnbanAction, RoomRevocationCutoffAction,
+        RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
+        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
+        RoomScopedChainCutoffs, RoomScopedControlAction, RoomScopedDenialAction,
+        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
         RoomScopedSpaceAvatarKey, RoomSpaceArchivedAction, RoomSpaceAvatarSetAction,
         RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomSpaceHistoryPolicySetAction,
         RoomSpaceJoinPolicySetAction, RoomSpaceUpdatedAction, RoomTargetInviteAcceptanceAction,
@@ -10938,6 +10938,7 @@ fn an_app_room_carries_text_lanes_and_voice_standing() {
         bundle: CiphertextBlobHash::from_bytes([5; 32]),
         size: 1_000,
         state_epoch: 1,
+        ledger: RoomChannelAppLedgerFlags::OFF,
         name: RoomChannelName::new("Game".to_owned()).unwrap(),
         icon_hash: None,
         ext: Default::default(),
@@ -10970,6 +10971,68 @@ fn an_app_room_carries_text_lanes_and_voice_standing() {
         Some(ScopedVoiceStanding::Speak)
     );
     assert!(!state.typing_standing(MEMBER, fixture.channel));
+}
+
+/// Plan slice S1 owner addition: the fold refuses a pin that changes
+/// `state_epoch` while ledger mode is on; a pin that keeps the epoch turns
+/// the mode off, and a later pin may then start a new epoch.
+#[test]
+fn an_app_room_in_ledger_mode_refuses_a_new_state_epoch() {
+    let fixture = build_typed_channel_space(member_permissions(0), RoomChannelType::APP);
+    let space = &fixture.space;
+    let pin = |bundle: u8, epoch: u32, ledger: RoomChannelAppLedgerFlags| RoomChannelAppSetAction {
+        version: WireVersion::new(),
+        bundle: CiphertextBlobHash::from_bytes([bundle; 32]),
+        size: u64::from(bundle) * 1_000,
+        state_epoch: epoch,
+        ledger,
+        name: RoomChannelName::new("Ledger".to_owned()).unwrap(),
+        icon_hash: None,
+        ext: Default::default(),
+    };
+    let control =
+        |app: &RoomChannelAppSetAction| RoomScopedControlAction::channel_app_set(app).unwrap();
+    let ledger = fixture.owner_channel_control(
+        &control(&pin(1, 5, RoomChannelAppLedgerFlags::LEDGER)),
+        &fixture.epoch_op,
+        1_070,
+    );
+    let changed = fixture.owner_channel_control(
+        &control(&pin(2, 6, RoomChannelAppLedgerFlags::LEDGER)),
+        &ledger,
+        1_071,
+    );
+    let off = fixture.owner_channel_control(
+        &control(&pin(3, 5, RoomChannelAppLedgerFlags::OFF)),
+        &ledger,
+        1_072,
+    );
+    let reset = fixture.owner_channel_control(
+        &control(&pin(4, 6, RoomChannelAppLedgerFlags::OFF)),
+        &off,
+        1_073,
+    );
+    let ops = fixture.with(&[&ledger, &changed, &off, &reset]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_effective(ledger.unsigned.operation_id));
+    assert_eq!(
+        state.rejection_reason(changed.unsigned.operation_id),
+        Some(&ScopedRejectReason::LedgerModeEpochDenied)
+    );
+    assert!(state.is_effective(off.unsigned.operation_id));
+    assert!(state.is_effective(reset.unsigned.operation_id));
+    assert_eq!(
+        state.channel_app(fixture.channel).map(|(id, _)| id),
+        Some(reset.unsigned.operation_id)
+    );
+    assert!(
+        !state
+            .channel_app(fixture.channel)
+            .expect("a current pin")
+            .1
+            .ledger
+            .is_ledger()
+    );
 }
 
 /// Joining needs `join_voice` and speaking `speak` beside read-write access

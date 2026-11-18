@@ -4,7 +4,7 @@
 pub use crate::space_infrastructure::RoomSpaceInfrastructureSetAction;
 
 use crate::codec::canonical_body;
-pub use crate::room_app_controls::RoomChannelAppSetAction;
+pub use crate::room_app_controls::{RoomChannelAppLedgerFlags, RoomChannelAppSetAction};
 pub use crate::room_join_link::{RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction};
 pub use crate::room_moderation_controls::{
     RoomChannelSlowModeSetAction, RoomContentPrunedAction, RoomMemberPurgedAction,

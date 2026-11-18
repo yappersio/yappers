@@ -48,19 +48,19 @@ use hub_core::{
         ChannelKeyBundleCommitment, ChannelKeyEpochAnnouncementAction, ChannelKeyEpochExtensions,
         ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction as Action,
         RoomAdminAppointedAction, RoomAdminRemovedAction, RoomChannelAccessGrantedAction,
-        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAppSetAction,
-        RoomChannelArchivedAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
-        RoomChannelSlowModeSetAction, RoomChannelType, RoomChannelUpdatedAction,
-        RoomContentPrunedAction, RoomIconId, RoomMemberPurgedAction, RoomNewMemberWaitSetAction,
-        RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction,
-        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction,
-        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
-        RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
-        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomSpaceArchivedAction,
-        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
-        decode_room_scoped_control_action, default_room_target_invite_expiry,
-        derive_room_scoped_room_id, derive_space_key_line_id,
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAppLedgerFlags,
+        RoomChannelAppSetAction, RoomChannelArchivedAction, RoomChannelCreatedAction,
+        RoomChannelCreatedKind, RoomChannelSlowModeSetAction, RoomChannelType,
+        RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId, RoomMemberPurgedAction,
+        RoomNewMemberWaitSetAction, RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction,
+        RoomOwnershipOfferedAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
+        RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedControlAction,
+        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
+        RoomSpaceArchivedAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
+        default_room_target_invite_expiry, derive_room_scoped_room_id, derive_space_key_line_id,
     },
     room_scoped_governance::{
         GovernanceHeader, RoomScopedChainRefIdBody, SpaceField, SubjectClock, SubjectKey,
@@ -12662,10 +12662,18 @@ fn app_pin(bundle: u8, epoch: u32, size: u64) -> RoomChannelAppSetAction {
         bundle: CiphertextBlobHash::from_bytes([bundle; 32]),
         size,
         state_epoch: epoch,
+        ledger: RoomChannelAppLedgerFlags::OFF,
         name: RoomChannelName::new("Game".to_owned()).unwrap(),
         icon_hash: None,
         ext: Default::default(),
     }
+}
+
+/// [`app_pin`] in ledger mode.
+fn ledger_app_pin(bundle: u8, epoch: u32, size: u64) -> RoomChannelAppSetAction {
+    let mut pin = app_pin(bundle, epoch, size);
+    pin.ledger = RoomChannelAppLedgerFlags::LEDGER;
+    pin
 }
 
 /// A role granting `install_app` is within the owner's reach (the note's
@@ -12730,7 +12738,7 @@ fn the_app_pin_is_one_latest_state_row_in_the_channel_checkpoint() {
         .checkpoint_digest_at(super::channel_scope(story.room(), channel), &[creation])
         .expect("a checkpoint digest over the channel's creation");
     let first = story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![creation]);
-    let mut pinned = app_pin(2, 7, 2_000);
+    let mut pinned = ledger_app_pin(2, 7, 2_000);
     pinned.icon_hash = Some(CiphertextBlobHash::from_bytes([9; 32]));
     let second = story.set_channel_app(0, channel, pinned.clone(), vec![first]);
     let mut evaluator = evaluate(&story.inputs());
@@ -12752,6 +12760,7 @@ fn the_app_pin_is_one_latest_state_row_in_the_channel_checkpoint() {
     expected.extend_from_slice(pinned.bundle.as_bytes());
     expected.extend_from_slice(&pinned.size.to_be_bytes());
     expected.extend_from_slice(&pinned.state_epoch.to_be_bytes());
+    expected.push(pinned.ledger.bits());
     let name = pinned.name.as_str().as_bytes();
     expected.extend_from_slice(&(name.len() as u32).to_be_bytes());
     expected.extend_from_slice(name);
@@ -12759,4 +12768,73 @@ fn the_app_pin_is_one_latest_state_row_in_the_channel_checkpoint() {
     expected.extend_from_slice(pinned.icon_hash.unwrap().as_bytes());
     assert_eq!(app_rows[0].as_slice(), expected.as_slice());
     assert_eq!(state.channel_app(channel).map(|(id, _)| id), Some(second));
+}
+
+/// Plan slice S1 owner addition: a pin may turn ledger mode on, and a later
+/// pin on the same epoch is an ordinary upgrade inside it.
+#[test]
+fn a_ledger_pin_is_accepted() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 232, member_bits());
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let ledger = story.set_channel_app(0, channel, ledger_app_pin(1, 5, 1_000), vec![creation]);
+    let upgrade = story.set_channel_app(0, channel, ledger_app_pin(2, 5, 2_000), vec![ledger]);
+    let mut evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, ledger), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, upgrade), GovernanceVerdict::Effective);
+    let state = evaluator.current_state();
+    let (current, pin) = state
+        .channel_app(channel)
+        .expect("the ledger pin is current");
+    assert_eq!(current, upgrade);
+    assert!(pin.ledger.is_ledger());
+}
+
+/// Plan slice S1 owner addition: while ledger mode is on, a pin that changes
+/// `state_epoch` is refused; the mode is turned off by a pin that keeps it.
+#[test]
+fn a_ledger_pin_refuses_a_new_state_epoch() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 233, member_bits());
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let ledger = story.set_channel_app(0, channel, ledger_app_pin(1, 5, 1_000), vec![creation]);
+    let changed = story.set_channel_app(0, channel, ledger_app_pin(2, 6, 2_000), vec![ledger]);
+    let mut evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, ledger), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, changed),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::LedgerModeEpochDenied
+        ))
+    );
+    let state = evaluator.current_state();
+    assert_eq!(state.channel_app(channel).map(|(id, _)| id), Some(ledger));
+    assert!(
+        state
+            .channel_app(channel)
+            .is_some_and(|(_, pin)| pin.ledger.is_ledger())
+    );
+}
+
+/// Plan slice S1 owner addition: ledger mode is turned off only by a pin that
+/// keeps the epoch; once off, a later pin may start a new epoch.
+#[test]
+fn turning_ledger_mode_off_keeps_the_epoch() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 234, member_bits());
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let ledger = story.set_channel_app(0, channel, ledger_app_pin(1, 5, 1_000), vec![creation]);
+    let off = story.set_channel_app(0, channel, app_pin(2, 5, 2_000), vec![ledger]);
+    let reset = story.set_channel_app(0, channel, app_pin(3, 6, 3_000), vec![off]);
+    let mut evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, ledger), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, off), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, reset), GovernanceVerdict::Effective);
+    let state = evaluator.current_state();
+    let (current, pin) = state
+        .channel_app(channel)
+        .expect("the reset pin is current");
+    assert_eq!(current, reset);
+    assert!(!pin.ledger.is_ledger());
+    assert_eq!(pin.state_epoch, 6);
 }

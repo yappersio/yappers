@@ -17,8 +17,8 @@ use hub_core::{
     room_scope::{RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        RoomGovernanceCheckpointAction, RoomScopedChainCutoffs, RoomScopedDenialKind,
-        validate_admin_removal_context, validate_category_created_context,
+        RoomChannelAppSetAction, RoomGovernanceCheckpointAction, RoomScopedChainCutoffs,
+        RoomScopedDenialKind, validate_admin_removal_context, validate_category_created_context,
         validate_channel_access_revocation_context, validate_channel_created_context,
         validate_channel_key_epoch_context, validate_device_past_fixed_context,
         validate_message_unpin_context, validate_ownership_acceptance_context,
@@ -4422,13 +4422,60 @@ impl<'a> Ctx<'a> {
     }
 
     /// [`Ctx::channel_action`] for an app pin, whose permission
-    /// `manage_space` also gives.
+    /// `manage_space` also gives, plus the ledger-mode rule: a pin in a
+    /// ledger channel may not change its state epoch (plan slice S1, owner
+    /// addition 2026-11-17). Only a pin that keeps the epoch turns ledger
+    /// mode off.
     fn channel_install_app(&self, node: NodeId) -> Judged<GovernanceVerdict> {
         let Some(channel) = self.record(node).channel() else {
             return Ok(reject(ScopedRejectReason::InvalidPayload));
         };
         self.channel_exists(channel)?;
-        self.require_channel_install_app(node, ScopedRejectReason::InstallAppPermissionDenied)
+        let verdict =
+            self.require_channel_install_app(node, ScopedRejectReason::InstallAppPermissionDenied)?;
+        if !verdict.is_effective() {
+            return Ok(verdict);
+        }
+        let Action::ChannelAppSet(pin) = &self.record(node).action else {
+            return Ok(reject(ScopedRejectReason::InvalidPayload));
+        };
+        if self
+            .current_channel_app(node, channel)
+            .is_some_and(|(_, current)| {
+                current.ledger.is_ledger() && pin.state_epoch != current.state_epoch
+            })
+        {
+            return Ok(reject(ScopedRejectReason::LedgerModeEpochDenied));
+        }
+        Ok(verdict)
+    }
+
+    /// The channel's current app pin as `node` had seen it: of the effective
+    /// `CHANNEL_APP_SET`s in its causal past that no other such pin had seen,
+    /// the greatest by the conflict order (see [`super::state::current_among`]).
+    fn current_channel_app(
+        &self,
+        node: NodeId,
+        channel: RoomChannelId,
+    ) -> Option<(NodeId, &'a RoomChannelAppSetAction)> {
+        use hub_core::room_scoped_governance::ChannelField;
+        let subject = SubjectId::ChannelField(channel, ChannelField::App.code());
+        let seen: Vec<NodeId> = self
+            .effective_of(subject)
+            .filter(|pin| self.dominates(node, subject, *pin))
+            .collect();
+        seen.iter()
+            .copied()
+            .filter(|pin| {
+                !seen
+                    .iter()
+                    .any(|other| other != pin && self.dominates(*other, subject, *pin))
+            })
+            .max_by_key(|pin| self.conflict_key(*pin))
+            .and_then(|pin| match &self.record(pin).action {
+                Action::ChannelAppSet(app) => Some((pin, app)),
+                _ => None,
+            })
     }
 
     /// A pin (today's `authorize_message_pinned`): one that had seen a live

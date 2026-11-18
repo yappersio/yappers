@@ -641,6 +641,10 @@ pub enum ScopedRejectReason {
     SlowModePermissionDenied,
     #[error("issuer lacks install_app permission for an app-room pin")]
     InstallAppPermissionDenied,
+    /// Plan slice S1 (owner addition 2026-11-17): an app room in ledger mode
+    /// keeps its state epoch; the mode is turned off by a pin that keeps it.
+    #[error("the app room is in ledger mode, which refuses a new state epoch")]
+    LedgerModeEpochDenied,
     #[error("issuer lacks manage_space permission for the new-member wait")]
     NewMemberWaitPermissionDenied,
     /// 6e E1: a link invite or revocation names no join link of this room

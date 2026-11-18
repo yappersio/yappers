@@ -372,6 +372,14 @@
 //! `delete_others_messages` and access to the channel
 //! ([`ScopedSpaceState::live_pins`]).
 //!
+//! An app room's pin (plan slice S1) is a `CHANNEL_APP_SET` in its own
+//! channel's authority scope: one latest-state record per channel. It needs
+//! `install_app` (which `manage_space` implies) and access to the channel,
+//! and its ledger mode keeps every past app update through moderation -- the
+//! lane slices S5/S6's runtime, not this reducer -- and refuses a pin that
+//! changes `state_epoch` while it is on. A pin that keeps the epoch turns
+//! the mode off ([`ScopedSpaceState::channel_app`]).
+//!
 //! # Reactions
 //!
 //! Since #51 a reaction is no lane content: it travels as a signed
@@ -1153,6 +1161,10 @@ pub struct ScopedSpaceState {
     /// Each channel's current app pin (plan slice S1): the latest admitted
     /// `CHANNEL_APP_SET` with effect.
     channel_apps: BTreeMap<RoomChannelId, (RoomOperationId, RoomChannelAppSetAction)>,
+    /// Every admitted `CHANNEL_APP_SET` with effect, by its own operation id,
+    /// with its signed time and channel: the ledger rule finds in it the pin a
+    /// later one had seen (plan slice S1, owner addition 2026-11-17).
+    channel_app_history: BTreeMap<RoomOperationId, (u64, RoomChannelId, RoomChannelAppSetAction)>,
     /// Every message create with an admitted tombstone (ADR 0055 plan slice
     /// S21), keyed by the create's own operation id. Deletion is terminal --
     /// nothing in this reducer ever removes an entry once added -- and wins
@@ -1284,6 +1296,7 @@ impl ScopedSpaceState {
             archived: None,
             pins: BTreeMap::new(),
             channel_apps: BTreeMap::new(),
+            channel_app_history: BTreeMap::new(),
             deleted_messages: BTreeSet::new(),
             message_edits: BTreeMap::new(),
             attachment_origins: BTreeMap::new(),
@@ -3649,8 +3662,8 @@ fn authorize_governance(
             operation,
             ScopedRejectReason::SlowModePermissionDenied,
         ),
-        DecodedRoomScopedControlAction::ChannelAppSet(_) => {
-            authorize_channel_app_set(state, operation)
+        DecodedRoomScopedControlAction::ChannelAppSet(action) => {
+            authorize_channel_app_set(state, operation, &action)
         }
         DecodedRoomScopedControlAction::NewMemberWaitSet(_) => require_permission(
             state,
@@ -4889,10 +4902,12 @@ fn authorize_channel_setting(
 /// Pins an app room's mini app (plan slice S1) under the rule
 /// [`authorize_channel_setting`] gives a channel's settings, with
 /// `install_app` for `manage_channels`: the channel must exist, and the
-/// author needs the permission and access to it at its own position.
+/// author needs the permission and access to it at its own position. A pin
+/// in ledger mode may not change `state_epoch` (owner addition 2026-11-17).
 fn authorize_channel_app_set(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
+    action: &RoomChannelAppSetAction,
 ) -> ScopedAuthorization {
     let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
@@ -4901,12 +4916,57 @@ fn authorize_channel_app_set(
         return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
     }
     let standing = governance_standing(state, operation);
-    both(
+    let verdict = both(
         standing.verdict_install_app(ScopedRejectReason::InstallAppPermissionDenied),
         standing
             .access
             .verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied),
-    )
+    );
+    if verdict != ScopedAuthorization::Admit {
+        return verdict;
+    }
+    if current_app_pin_in_causal_past(state, operation, channel_id).is_some_and(|(_, current)| {
+        current.ledger.is_ledger() && action.state_epoch != current.state_epoch
+    }) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::LedgerModeEpochDenied);
+    }
+    verdict
+}
+
+/// The app pin `operation` had seen that is its channel's current one: of
+/// the effective pins in its causal past that no other such pin had seen,
+/// the greatest `(created_at_ms, operation_id)` (the conflict order the
+/// subject model applies).
+fn current_app_pin_in_causal_past<'a>(
+    state: &'a ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    channel_id: RoomChannelId,
+) -> Option<(RoomOperationId, &'a RoomChannelAppSetAction)> {
+    let past = causal_past(state, operation);
+    let candidates: Vec<(RoomOperationId, u64, &RoomChannelAppSetAction)> = state
+        .channel_app_history
+        .iter()
+        .filter(|(pin, (_, channel, _))| *channel == channel_id && past.contains(*pin))
+        .map(|(pin, (created_at_ms, _, app))| (*pin, *created_at_ms, app))
+        .collect();
+    let seen_by: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>> = candidates
+        .iter()
+        .filter_map(|(pin, _, _)| {
+            state
+                .admitted
+                .get(pin)
+                .map(|record| (*pin, causal_past(state, record)))
+        })
+        .collect();
+    candidates
+        .iter()
+        .filter(|(pin, _, _)| {
+            !candidates.iter().any(|(other, _, _)| {
+                other != pin && seen_by.get(other).is_some_and(|seen| seen.contains(pin))
+            })
+        })
+        .max_by_key(|(pin, created_at_ms, _)| (*created_at_ms, *pin))
+        .map(|(pin, _, app)| (*pin, *app))
 }
 
 /// Approves a message the word filter holds (test round 1, T34) under the
@@ -8824,9 +8884,14 @@ fn apply_admitted_governance(
             }
         }
         // Plan slice S1: a plain overwrite, as every channel setting is; the
-        // latest admitted pin is the channel's current one.
+        // latest admitted pin is the channel's current one. The history keeps
+        // every effective pin for the ledger rule.
         DecodedRoomScopedControlAction::ChannelAppSet(action) => {
             if let Some(channel_id) = body.scope.channel_id {
+                state.channel_app_history.insert(
+                    operation_id,
+                    (body.created_at_ms, channel_id, action.clone()),
+                );
                 state
                     .channel_apps
                     .insert(channel_id, (operation_id, action));

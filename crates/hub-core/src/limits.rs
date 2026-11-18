@@ -353,11 +353,11 @@ pub const ROOM_CHANNEL_CREATED_ACTION_BYTES: usize =
 pub const CHANNEL_APP_BUNDLE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// Exact maximum canonical `CHANNEL_APP_SET` body: V1 byte + 32-byte bundle
 /// hash + a maximal `u64` size varint (10) + a maximal `u32` state epoch
-/// varint (5) + the bounded name (one-byte length prefix and
-/// `ROOM_CHANNEL_NAME_BYTES`) + the optional icon hash (Option tag and 32
-/// bytes) = 1 + 32 + 10 + 5 + 101 + 33 = 182.
+/// varint (5) + a one-byte ledger flag set + the bounded name (one-byte
+/// length prefix and `ROOM_CHANNEL_NAME_BYTES`) + the optional icon hash
+/// (Option tag and 32 bytes) = 1 + 32 + 10 + 5 + 1 + 101 + 33 = 183.
 pub const ROOM_CHANNEL_APP_SET_ACTION_BYTES: usize =
-    1 + 32 + 10 + 5 + (1 + ROOM_CHANNEL_NAME_BYTES) + (1 + 32);
+    1 + 32 + 10 + 5 + 1 + (1 + ROOM_CHANNEL_NAME_BYTES) + (1 + 32);
 /// Bytewise-compared fractional-index key bound (ADR 0055 plan slice S20,
 /// `hub_core::fractional_index`): generous enough that repeated subdivision
 /// practically never reaches it (this many printable-ASCII "digit"

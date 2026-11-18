@@ -2,7 +2,9 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::CiphertextBlobHash,
     limits::CHANNEL_APP_BUNDLE_MAX_BYTES,
-    room_app_controls::{CHANNEL_APP_SET_KIND_CODE, RoomChannelAppSetAction},
+    room_app_controls::{
+        CHANNEL_APP_SET_KIND_CODE, RoomChannelAppLedgerFlags, RoomChannelAppSetAction,
+    },
     room_channel::RoomChannelName,
     room_scoped_control::{RoomScopedControlAction, RoomScopedControlKind},
     wire::WireVersion,
@@ -14,6 +16,7 @@ fn app(size: u64) -> RoomChannelAppSetAction {
         bundle: CiphertextBlobHash::from_bytes([1; 32]),
         size,
         state_epoch: 2,
+        ledger: RoomChannelAppLedgerFlags::OFF,
         name: RoomChannelName::new("App".to_owned()).unwrap(),
         icon_hash: None,
         ext: Default::default(),
@@ -30,7 +33,9 @@ fn channel_app_set_kind_code_and_body_have_exact_golden_bytes() {
     let mut expected = vec![1];
     expected.extend([1; 32]);
     expected.extend([0xe8, 0x07]);
-    expected.extend([2, 3]);
+    expected.extend([2]);
+    expected.push(0);
+    expected.push(3);
     expected.extend(b"App");
     expected.push(0);
     assert_eq!(encode_canonical_body(&app(1_000)).unwrap(), expected);
@@ -50,6 +55,27 @@ fn channel_app_set_kind_code_and_body_have_exact_golden_bytes() {
     assert_eq!(
         control.decode().unwrap(),
         hub_core::room_scoped_control::DecodedRoomScopedControlAction::ChannelAppSet(app(1_000))
+    );
+}
+
+/// The ledger byte is open: a value this build does not know decodes and
+/// re-encodes unchanged rather than refusing the pin.
+#[test]
+fn an_unknown_ledger_flag_value_is_kept() {
+    let mut future = app(1);
+    future.ledger = RoomChannelAppLedgerFlags::from_bits(0b1010_0000);
+    assert!(!future.ledger.is_ledger());
+    let encoded = encode_canonical_body(&future).unwrap();
+    let decoded = decode_canonical_body::<RoomChannelAppSetAction>(&encoded).unwrap();
+    assert_eq!(decoded, future);
+    assert_eq!(decoded.ledger.bits(), 0b1010_0000);
+    let mut ledger = app(1);
+    ledger.ledger = RoomChannelAppLedgerFlags::LEDGER;
+    assert!(ledger.ledger.is_ledger());
+    let encoded = encode_canonical_body(&ledger).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomChannelAppSetAction>(&encoded).unwrap(),
+        ledger
     );
 }
 
