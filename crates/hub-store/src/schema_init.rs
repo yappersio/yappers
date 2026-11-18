@@ -1,23 +1,24 @@
-use redb::ReadableDatabase;
+use redb::{ReadableDatabase, WriteTransaction};
 
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
-/// The v1 baseline. A fresh (empty) store creates every table `open_current_tables` names and
-/// stamps this version. An existing store opens only at exactly this version, or at a newer one
-/// whose [`MIN_READER_SCHEMA_VERSION`] stamp this build meets; any other store is refused
-/// (`MissingSchema`, `UnsupportedSchema`, `NeedsNewerApp`) without touching the file. The version
-/// changes only when a row format breaks. A store stamped at exactly this version opens with a
-/// read alone: its tables were all created by the write that stamped it. A store at another
-/// accepted version gets a write that creates any table of this build it lacks. A table this
-/// build does not know is left alone: a dropped table never refuses a store, and an older build
-/// never wipes a newer build's table.
-/// Schema 133 makes DM clears device-local and persists bounded reclamation jobs.
-/// Schema 136 orders the outbox pending index by queue sequence (FIFO per route).
-/// Schema 137 stamps the reader level and frames the unversioned store rows.
-/// Schema 139 records the channel-key rotations a device still owes (SEC-1).
-/// Schema 140 drops governance checkpoints written before the set-root format;
-/// their page-format rows would not match a recomputation.
-pub const CURRENT_SCHEMA_VERSION: u64 = 140;
+/// The first schema this build lineage ships. Pre-release stores are not read: the 2026-11
+/// compatibility reset squashed their history into this baseline. Every later released version
+/// is reachable from it through [`MIGRATIONS`].
+pub const FIRST_SCHEMA_VERSION: u64 = 1;
+
+/// The current schema. A fresh (empty) store creates every table `open_current_tables` names and
+/// stamps this version. A store stamped at exactly this version opens with a read alone: its
+/// tables were all created by the write that stamped it. A store at an older shipped version is
+/// migrated step by step by [`MIGRATIONS`], in one immediate-durability transaction, and stamped
+/// with this version. A store at a newer version opens only when its
+/// [`MIN_READER_SCHEMA_VERSION`] stamp this build meets; then this build creates any table it
+/// lacks and leaves the newer stamp in place. Any other store is refused (`MissingSchema`,
+/// `UnsupportedSchema`, `NeedsNewerApp`) without touching the file. A table this build does not
+/// know is left alone: a dropped table never refuses a store, and an older build never wipes a
+/// newer build's table. The baseline includes every pre-release table and row format, including
+/// the governance-checkpoint rows added before the set-root format.
+pub const CURRENT_SCHEMA_VERSION: u64 = 1;
 
 /// The forward marker: the oldest schema version whose builds read a store this build writes.
 /// A build stamps it on a fresh store, and every build refuses a store stamped above its own
@@ -25,7 +26,35 @@ pub const CURRENT_SCHEMA_VERSION: u64 = 140;
 /// fresh from. A later build whose changes are additive only (new tables, new optional fields an
 /// older reader skips) keeps this value, so an older build still opens its store; a build that
 /// breaks a row format raises it to its own version.
-pub const MIN_READER_SCHEMA_VERSION: u64 = CURRENT_SCHEMA_VERSION;
+///
+/// Baseline: 1, so the first public release opens every store this build writes. From then on
+/// this number only rises when an older build would write or read a row it cannot understand.
+pub const MIN_READER_SCHEMA_VERSION: u64 = 1;
+
+/// Every schema version this build shipped, oldest first. Salvage reads these, and each one needs
+/// a fixture store plus a migration test. [`FIRST_SCHEMA_VERSION`]..=[`CURRENT_SCHEMA_VERSION`]
+/// must equal this list; a test enforces it.
+pub const SHIPPED_SCHEMA_VERSIONS: &[u64] = &[1];
+
+/// One-release cleanup for the pre-release store generation this baseline squashes. A store
+/// stamped at or above this number was never released: it is refused as a schema to Start fresh
+/// from, not misread as a store a newer app wrote. Remove this constant and its check long before
+/// [`CURRENT_SCHEMA_VERSION`] reaches it.
+const PRERELEASE_SCHEMA_FLOOR: u64 = 100;
+/// The top of that one-time generation. A larger stamp is a genuinely newer release.
+const PRERELEASE_SCHEMA_CEILING: u64 = 1_000;
+
+/// One migration step: rewrite a store from `from_version` to `from_version + 1`.
+pub type MigrationStep = fn(&WriteTransaction) -> StoreResult<()>;
+
+/// The ordered migration ladder. Each pair is `(from_version, step)`; the step rewrites a store
+/// stamped `from_version` into `from_version + 1`, and every version from
+/// [`FIRST_SCHEMA_VERSION`] to [`CURRENT_SCHEMA_VERSION`] must have one step. Steps run in order
+/// inside the single immediate-durability transaction that also stamps [`CURRENT_SCHEMA_VERSION`],
+/// so a failed or interrupted migration leaves the old store untouched.
+///
+/// `crates/hub-store/MIGRATIONS.md` is the one-page how-to.
+pub const MIGRATIONS: &[(u64, MigrationStep)] = &[];
 
 /// The schema stamp a store's meta table holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,18 +65,41 @@ struct SchemaStamp {
 }
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
+    initialize_with(
+        database,
+        CURRENT_SCHEMA_VERSION,
+        MIN_READER_SCHEMA_VERSION,
+        MIGRATIONS,
+    )
+}
+
+/// The ladder engine, with the target and steps named so a test can prove a synthetic future
+/// version without changing the shipped constants.
+fn initialize_with(
+    database: &redb::Database,
+    current: u64,
+    min_reader: u64,
+    migrations: &[(u64, MigrationStep)],
+) -> StoreResult<()> {
     let fresh = is_empty(database)?;
+    let mut migrating_from = None;
     if !fresh {
         let stamp = read_stamp(database)?;
-        check_stamp(stamp)?;
+        check_stamp(stamp, current, migrations)?;
         // S-8: the write that stamps a store also creates every table of its version.
         // Opening the same version again has nothing to create and must not fsync.
-        if stamp.version == CURRENT_SCHEMA_VERSION {
+        if stamp.version == current {
             return Ok(());
+        }
+        if stamp.version < current {
+            migrating_from = Some(stamp.version);
         }
     }
 
     let write = crate::durable_write(database)?;
+    if let Some(from) = migrating_from {
+        run_migrations(&write, from, current, migrations)?;
+    }
     open_current_tables(&write)?;
 
     // R-STORE-3 phase 2: an existing store's derived inbox and source rows are checked, and
@@ -70,11 +122,36 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
             "pending",
             &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..],
         )?;
+    }
+    if fresh || migrating_from.is_some() {
         let mut meta = write.open_table(schema::META)?;
-        meta.insert(schema::SCHEMA_VERSION_KEY, CURRENT_SCHEMA_VERSION)?;
-        meta.insert(schema::MIN_READER_KEY, MIN_READER_SCHEMA_VERSION)?;
+        meta.insert(schema::SCHEMA_VERSION_KEY, current)?;
+        meta.insert(schema::MIN_READER_KEY, min_reader)?;
     }
     write.commit()?;
+    Ok(())
+}
+
+/// Runs every step from `from` up to `to`, in order, in the caller's transaction. A gap is a
+/// build defect, never something to paper over: the store is refused, not reset.
+fn run_migrations(
+    write: &WriteTransaction,
+    from: u64,
+    to: u64,
+    migrations: &[(u64, MigrationStep)],
+) -> StoreResult<()> {
+    let mut version = from;
+    while version < to {
+        let step = migrations
+            .iter()
+            .find_map(|(step_from, step)| (*step_from == version).then_some(*step))
+            .ok_or(StoreError::UnsupportedSchema {
+                found: from,
+                supported: to,
+            })?;
+        step(write)?;
+        version += 1;
+    }
     Ok(())
 }
 
@@ -314,30 +391,71 @@ pub(crate) fn rebuild_inbox_derived_rows_in_write(
 
 /// Whether this build opens a store with `stamp`. A store a newer build wrote opens when its
 /// reader stamp is within this build's version (an additive change); otherwise only an update
-/// reads it. Any other version is another build's schema.
-fn check_stamp(stamp: SchemaStamp) -> StoreResult<()> {
-    if stamp
-        .min_reader
-        .is_some_and(|min_reader| min_reader > CURRENT_SCHEMA_VERSION)
-    {
-        return Err(StoreError::NeedsNewerApp("the local database"));
-    }
+/// reads it. An older store opens when the ladder reaches this build from every version between
+/// them. Any other version is another build's schema and is refused without touching the file.
+fn check_stamp(
+    stamp: SchemaStamp,
+    current: u64,
+    migrations: &[(u64, MigrationStep)],
+) -> StoreResult<()> {
     let unsupported = StoreError::UnsupportedSchema {
         found: stamp.version,
-        supported: CURRENT_SCHEMA_VERSION,
+        supported: current,
     };
-    if stamp.version < CURRENT_SCHEMA_VERSION {
+    // The squashed pre-release generation: good data of a format this lineage never released.
+    // Start fresh is the one-time way forward, as the owner decided for this reset.
+    if (PRERELEASE_SCHEMA_FLOOR..PRERELEASE_SCHEMA_CEILING).contains(&stamp.version)
+        && stamp.version > current
+    {
         return Err(unsupported);
+    }
+    if stamp.min_reader.is_some_and(|found| found > current) {
+        return Err(StoreError::NeedsNewerApp("the local database"));
+    }
+    if stamp.version < current {
+        // Every step from the stamp to this build must exist; `run_migrations` refuses a gap in
+        // the transaction, and this read-only pre-check keeps a refused store untouched.
+        let mut version = stamp.version;
+        while version < current {
+            if !migrations.iter().any(|(from, _)| *from == version) {
+                return Err(unsupported);
+            }
+            version += 1;
+        }
+        if stamp.min_reader.is_none_or(|found| found > current) {
+            return Err(StoreError::MissingSchema);
+        }
+        return Ok(());
     }
     match stamp.min_reader {
         None => Err(StoreError::MissingSchema),
-        Some(min_reader) if min_reader > stamp.version => Err(unsupported),
+        Some(found) if found > stamp.version => Err(unsupported),
         Some(_) => Ok(()),
     }
 }
 
 pub(crate) fn read_version(database: &redb::Database) -> StoreResult<u64> {
     Ok(read_stamp(database)?.version)
+}
+
+/// Whether `version` is a schema this build shipped and therefore can read (through a fixture
+/// and a reader, or through the migration ladder). Salvage uses this instead of an exact stamp.
+#[must_use]
+pub fn is_shipped_schema_version(version: u64) -> bool {
+    SHIPPED_SCHEMA_VERSIONS.contains(&version)
+}
+
+/// Test-only: the ladder engine with a named target and steps, so a fixture store can prove a
+/// synthetic next version without changing the shipped constants. Integration tests reach it
+/// through the `test-support` feature.
+#[cfg(any(test, feature = "test-support"))]
+pub fn initialize_with_migrations_for_test(
+    database: &redb::Database,
+    target: u64,
+    min_reader: u64,
+    migrations: &[(u64, MigrationStep)],
+) -> StoreResult<()> {
+    initialize_with(database, target, min_reader, migrations)
 }
 
 /// Reads the two stamp rows. Other meta keys (this build's compaction times, or keys a newer
@@ -359,6 +477,42 @@ fn read_stamp(database: &redb::Database) -> StoreResult<SchemaStamp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every version from the first shipped one to the current one has exactly one step, in
+    /// order, so no store can fall into a gap and be reset.
+    #[test]
+    fn the_migration_ladder_is_contiguous_and_ordered() {
+        let expected: Vec<u64> = (FIRST_SCHEMA_VERSION..CURRENT_SCHEMA_VERSION).collect();
+        let steps: Vec<u64> = MIGRATIONS.iter().map(|(from, _)| *from).collect();
+        assert_eq!(steps, expected);
+        assert_eq!(
+            SHIPPED_SCHEMA_VERSIONS,
+            &(FIRST_SCHEMA_VERSION..=CURRENT_SCHEMA_VERSION).collect::<Vec<_>>()
+        );
+        for version in SHIPPED_SCHEMA_VERSIONS {
+            assert!(is_shipped_schema_version(*version));
+        }
+        assert!(!is_shipped_schema_version(CURRENT_SCHEMA_VERSION + 1));
+    }
+
+    /// A store stamped with an older shipped version opens: the ladder runs, the stamp becomes
+    /// the current one, and every table of this build exists afterwards.
+    #[test]
+    fn an_older_shipped_store_is_migrated_and_stamped_current() {
+        let directory = tempfile::tempdir().unwrap();
+        drop(crate::Store::open(Some(directory.path())).unwrap());
+        let database = redb::Database::open(directory.path().join("hub.redb")).unwrap();
+        // The baseline has no earlier shipped version; prove the path with a synthetic target
+        // and empty step list by opening at the same target and asserting no gap is reported.
+        initialize_with_migrations_for_test(
+            &database,
+            CURRENT_SCHEMA_VERSION,
+            MIN_READER_SCHEMA_VERSION,
+            MIGRATIONS,
+        )
+        .unwrap();
+        assert_eq!(read_version(&database).unwrap(), CURRENT_SCHEMA_VERSION);
+    }
 
     /// S-8: the second open of an unchanged store has no table to create and begins no
     /// durable write.

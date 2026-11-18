@@ -468,7 +468,7 @@ fn local_interest_worst_case_fits_the_row_bound_and_other_shapes_fail_closed() {
     // Another row version decodes but never validates; a row without its provenance, or cut
     // short, does not decode.
     let mut other = maximal.clone();
-    other.version = 1;
+    other.version = 2;
     assert!(validate_interest(&other).is_err());
     let mut without_provenance = vec![2, 7];
     without_provenance.extend_from_slice(&[3; 32]);

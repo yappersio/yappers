@@ -12,8 +12,8 @@ use super::repository::{
 };
 
 const VALUE_VERSION: u16 = 1;
-const DELIVERY_BINDING_VERSION: u16 = 2;
-const RECEIPT_INDEX_VERSION: u16 = 3;
+const DELIVERY_BINDING_VERSION: u16 = 1;
+const RECEIPT_INDEX_VERSION: u16 = 1;
 const ENVELOPE_COMMITMENT_DOMAIN: &str = "hub.inbox-canonical-envelope-commitment.v1";
 pub(super) const INBOX_HEADER_BYTES: usize = 2 + 1 + 8 + 8 + 4 + 4;
 pub(super) const RECEIPT_HEADER_BYTES: usize = 2 + 4 + 32;

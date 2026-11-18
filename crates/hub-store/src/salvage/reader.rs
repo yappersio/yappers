@@ -187,7 +187,7 @@ impl SalvageReader {
                 report.read_only = true;
                 match read_stamp(&database) {
                     Ok(Some((version, min_reader)))
-                        if version == crate::schema_init::CURRENT_SCHEMA_VERSION
+                        if crate::schema_init::is_shipped_schema_version(version)
                             && min_reader.is_none_or(|min| {
                                 min <= crate::schema_init::CURRENT_SCHEMA_VERSION
                             }) =>
@@ -227,7 +227,7 @@ impl SalvageReader {
                 report.repaired_copy = true;
                 match read_stamp(&database) {
                     Ok(Some((version, min_reader)))
-                        if version == crate::schema_init::CURRENT_SCHEMA_VERSION
+                        if crate::schema_init::is_shipped_schema_version(version)
                             && min_reader.is_none_or(|min| {
                                 min <= crate::schema_init::CURRENT_SCHEMA_VERSION
                             }) =>

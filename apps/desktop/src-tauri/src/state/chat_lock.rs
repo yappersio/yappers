@@ -83,6 +83,9 @@ struct State {
     account: Option<AccountId>,
     targets: BTreeSet<ChatLockTarget>,
     settings: ChatLockSettings,
+    /// The lock rows or settings could not be read. The guard refuses every chat until a later
+    /// read succeeds: a newer row version must never silently unlock.
+    read_failed: bool,
     session_open: bool,
     wrong_codes: u32,
     last_wrong_ms: u64,
@@ -98,6 +101,7 @@ impl State {
             account: None,
             targets: BTreeSet::new(),
             settings: ChatLockSettings::default(),
+            read_failed: false,
             session_open: false,
             wrong_codes: 0,
             last_wrong_ms: 0,
@@ -149,14 +153,15 @@ impl DesktopChatLock {
     /// nothing locked. A failed identity read never replaces a loaded set: the guard keeps
     /// refusing the chats this process already knows are locked.
     fn sync(&self, app: &HubApp) {
+        let mut state = self.state();
         let account = match app.store().local_identity() {
             Ok(identity) => identity.map(|identity| identity.account_id()),
             Err(error) => {
                 tracing::warn!(?error, "chat-lock identity read failed");
+                state.read_failed = true;
                 return;
             }
         };
-        let mut state = self.state();
         match account {
             Some(account) if state.account == Some(account) => {
                 // The account did not change: the in-memory set is the one the lock and unlock
@@ -169,14 +174,23 @@ impl DesktopChatLock {
                     Ok(targets) => targets,
                     Err(error) => {
                         tracing::warn!(?error, "chat-lock rows read failed");
+                        state.read_failed = true;
                         return;
                     }
                 };
-                let settings = app.chat_lock_settings(account);
+                let settings = match app.chat_lock_settings(account) {
+                    Ok(settings) => settings,
+                    Err(error) => {
+                        tracing::warn!(?error, "chat-lock settings read failed");
+                        state.read_failed = true;
+                        return;
+                    }
+                };
                 *state = State {
                     account: Some(account),
                     targets,
                     settings,
+                    read_failed: false,
                     session_open: false,
                     wrong_codes: 0,
                     last_wrong_ms: 0,
@@ -198,7 +212,8 @@ impl DesktopChatLock {
     /// Whether `target` is locked for the current account.
     pub(crate) fn is_locked(&self, app: &HubApp, target: ChatLockTarget) -> bool {
         self.sync(app);
-        self.state().targets.contains(&target)
+        let state = self.state();
+        state.read_failed || state.targets.contains(&target)
     }
 
     /// Whether `target` is locked and the session closed, with one sync for the whole answer.
@@ -206,7 +221,7 @@ impl DesktopChatLock {
         self.sync(app);
         self.close_if_idle();
         let state = self.state();
-        state.targets.contains(&target) && !state.session_open
+        state.read_failed || state.targets.contains(&target) && !state.session_open
     }
 
     /// Every locked chat the guard refuses now; empty while the session is open. A list read
@@ -1026,6 +1041,20 @@ mod tests {
             state.chat_lock_blocks(dm()),
             "the loaded lock still refuses"
         );
+    }
+
+    /// FC-12: before any row was loaded, a failed read (a newer row layout, a damaged table)
+    /// must refuse every chat rather than read as "nothing locked".
+    #[tokio::test]
+    async fn a_first_failed_store_read_blocks_every_chat() {
+        let (directory, state) = ready_state(None).await;
+        std::fs::write(directory.path().join("identity.current"), b"not a marker").unwrap();
+
+        assert!(
+            state.chat_lock_blocks(dm()),
+            "an unreadable lock table keeps every chat locked"
+        );
+        assert!(state.chat_lock_is_locked(dm()));
     }
 
     /// #173 C-7: a mutation or lifecycle status keeps the last counted unread instead of reading

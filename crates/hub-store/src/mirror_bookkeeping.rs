@@ -27,7 +27,7 @@ const HELD_BYTES_PREFIX: &[u8] = b"room-bytes/";
 /// beside it proves, so the next epoch begun under that same stamp resumes there.
 const PROOF_PREFIX: &[u8] = b"room-proof/";
 /// The local interest row's format.
-const INTEREST_ROW_VERSION: u16 = 2;
+const INTEREST_ROW_VERSION: u16 = 1;
 const PAGE: usize = 64;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

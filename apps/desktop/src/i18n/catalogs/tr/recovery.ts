@@ -33,9 +33,6 @@ export const recoveryMessages: MessageCatalog["recovery"] = {
   startupKeystorePersistentTitle: "Anahtarlığın reddetmeye devam ediyor",
   startupKeystorePersistentDetail:
     "Anahtarlık birkaç kez reddetti; Yappers cihaz anahtarını okuyamıyor. Açıp tekrar dene. Sıfırdan başlarsan eski verilerin kenarda kalır.",
-  startupVersionTitle: "Önce Yappers'ı güncelle",
-  startupVersionDetail:
-    "Bu veriler daha yeni bir Yappers tarafından yazıldı. Açmak için uygulamayı güncelle. Yine açılmazsa Sıfırdan başla verileri kenara taşır; hiçbir şey silinmez.",
   startupNewerAppTitle: "Önce Yappers'ı güncelle",
   startupNewerAppDetail: "Bu verileri daha yeni bir Yappers yazdı. Açmak için uygulamayı güncelle.",
   startupWipeTitle: "Önce temizliği bitir",

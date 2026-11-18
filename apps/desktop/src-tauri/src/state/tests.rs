@@ -514,10 +514,6 @@ fn every_open_error_maps_to_a_startup_failure() {
             DesktopStartupFailure::NewerAppRequired,
         ),
         (
-            DesktopOpenError::Store(StoreError::VersionUnreadable("fixture")),
-            DesktopStartupFailure::StoreVersionUnreadable,
-        ),
-        (
             DesktopOpenError::Store(StoreError::DataDir(io())),
             DesktopStartupFailure::StoreIo,
         ),
@@ -760,11 +756,6 @@ fn startup_failure_codes_are_stable_and_only_refused_stores_or_pairing_journals_
             DesktopStartupFailure::KeystoreUnavailable,
             "keystore_unavailable",
             false,
-        ),
-        (
-            DesktopStartupFailure::StoreVersionUnreadable,
-            "store_version_unreadable",
-            true,
         ),
         (DesktopStartupFailure::StoreIo, "store_io_failed", true),
         (DesktopStartupFailure::StoreBusy, "store_busy", false),
@@ -5083,25 +5074,26 @@ fn a_protector_mismatch_is_unreadable_data() {
     );
 }
 
-/// S3: a vault bundle whose version field this build does not read offers a fresh start, and the
-/// managed restart path accepts it.
+/// FC-05: a vault whose version field this build does not read is good data from a newer app.
+/// It asks for an update and never offers Start fresh, in any state.
 #[test]
-fn an_unreadable_vault_version_offers_a_managed_fresh_start() {
+fn a_newer_vault_version_asks_for_an_update_and_never_offers_fresh_start() {
     let error = hub_app::LocalDeviceUnlockError::Vault(hub_store::VaultAccessError::Store(
-        StoreError::VersionUnreadable("a vault file"),
+        StoreError::NeedsNewerApp("a vault file"),
     ));
     let failure = device_vault_failure(&error).expect("a failure");
-    assert_eq!(failure, DesktopStartupFailure::StoreVersionUnreadable);
-    assert!(failure.allows_fresh_start());
-    assert!(failure.allows_managed_restart());
-    assert!(crate::startup_recovery::fresh_start_allowed(
+    assert_eq!(failure, DesktopStartupFailure::NewerAppRequired);
+    assert!(!failure.allows_fresh_start());
+    assert!(!failure.allows_managed_restart());
+    assert!(!crate::startup_recovery::fresh_start_allowed(
         true,
         Some(failure)
     ));
-    assert!(crate::startup_recovery::fresh_start_allowed(
+    assert!(!crate::startup_recovery::fresh_start_allowed(
         false,
         Some(failure)
     ));
+    assert!(!crate::startup_recovery::fresh_start_allowed(false, None));
 }
 
 /// S3/S1: a managed state accepts the marker-and-restart path only for a failure that holds
@@ -5111,7 +5103,6 @@ fn a_managed_state_offers_a_fresh_start_only_for_vault_failures() {
     use crate::state::DesktopStartupFailure as Failure;
     for failure in [
         Failure::StoreCorrupt,
-        Failure::StoreVersionUnreadable,
         Failure::KeystoreUnavailablePersistent,
     ] {
         assert!(crate::startup_recovery::fresh_start_allowed(

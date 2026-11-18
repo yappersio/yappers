@@ -173,8 +173,16 @@ pub(crate) fn read_sidecar(data_dir: &Path) -> Option<Sidecar> {
 }
 
 pub(crate) fn write_sidecar(data_dir: &Path, sidecar: &Sidecar) -> std::io::Result<()> {
-    let bytes = postcard::to_allocvec(sidecar).map_err(std::io::Error::other)?;
     let path = sidecar_path(data_dir);
+    if let Some(existing) = read_sidecar(data_dir)
+        && existing.version > SIDECAR_VERSION
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "biometric settings were written by a newer app",
+        ));
+    }
+    let bytes = postcard::to_allocvec(sidecar).map_err(std::io::Error::other)?;
     let staged = path.with_extension("tmp");
     std::fs::write(&staged, bytes)?;
     std::fs::rename(&staged, &path)

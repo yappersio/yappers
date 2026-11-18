@@ -554,6 +554,7 @@ fn map_deadhand_error(error: DeadhandError) -> DesktopStateError {
         DeadhandError::PanicOff => DeadhandErrorKind::PanicOff,
         DeadhandError::DevicesUnavailable
         | DeadhandError::Corrupt
+        | DeadhandError::NeedsNewerApp(_)
         | DeadhandError::Io { .. }
         | DeadhandError::Store(_)
         | DeadhandError::Vault(_) => DeadhandErrorKind::Failed,

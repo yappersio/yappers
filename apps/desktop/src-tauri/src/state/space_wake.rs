@@ -7,7 +7,7 @@ use super::scoped_spaces::{
     map_scoped_projection_error, map_scoped_room_error, parse_scoped_room_id, scoped_invalid_input,
     scoped_stale_binding,
 };
-use super::settings_file::write_settings_file;
+use super::settings_file::{read_settings_file_with_limit, write_settings_file};
 use super::{DesktopState, DesktopStateError, LocalDeviceBinding, ScopedErrorKind, encode_id};
 use crate::account_host::Active;
 use crate::commands::CommandError;
@@ -16,7 +16,6 @@ use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
-    io::Read,
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -36,7 +35,7 @@ pub(super) struct DesktopSpaceWakers {
 impl DesktopSpaceWakers {
     pub(super) fn open(data_dir: &Path) -> Self {
         let path = data_dir.join("space-wake-wakers.json");
-        let read = read_bounded::<Vec<String>>(&path, MAX_FILE_BYTES);
+        let read = read_settings_file_with_limit::<Vec<String>>(&path, MAX_FILE_BYTES);
         let saved = read.is_ok();
         let rooms = match read {
             Ok(ids) => ids
@@ -79,28 +78,6 @@ impl DesktopSpaceWakers {
         self.saved.store(saved, Ordering::Release);
         saved
     }
-}
-
-/// The JSON in `path`, at most `bound` bytes; `None` when there is no file.
-fn read_bounded<T: serde::de::DeserializeOwned>(
-    path: &Path,
-    bound: u64,
-) -> Result<Option<T>, String> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
-    };
-    let mut bytes = Vec::new();
-    file.take(bound + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > bound {
-        return Err("Space wake choices exceed the optional file bound".to_owned());
-    }
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|error| error.to_string())
 }
 
 #[derive(Debug, Serialize)]
