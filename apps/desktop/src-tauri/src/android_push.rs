@@ -174,6 +174,7 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeWake(
         .map_or(crate::account_host::WakeRoute::ColdNotice, |host| {
             host.route_wake(tag.as_deref())
         });
+    crate::account_host::announce_push_wake(app, &route);
     if route != crate::account_host::WakeRoute::Handled {
         return wake_answer(&mut env, route.native_answer());
     }

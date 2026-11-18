@@ -268,10 +268,18 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
     }
     let slot = match host.current_slot() {
         Some(slot) => slot,
-        None => host
+        None => match host
             .prepare_startup(hub_core::time::unix_now_ms_saturating())
             .await
-            .map_err(|failure| StartupCommandError::new(failure.code()))?,
+            .map_err(|failure| StartupCommandError::new(failure.code()))?
+        {
+            Some(slot) => slot,
+            // Still no single choice: the page stays on the picker.
+            None => {
+                startup.set_failure(None);
+                return Ok(());
+            }
+        },
     };
     startup.begin_open(host.slot_dir(&slot));
     let state = match startup.open().await {

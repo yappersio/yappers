@@ -152,17 +152,44 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
         };
         let budget = Duration::from_secs(if class == PushWakeClass::CALL { 25 } else { 10 });
         let result = tokio::time::timeout(budget, async {
+            let app = APP.get()?;
+            // A wake is routed before any account opens: the picker hears it too, and a
+            // routed slot is marked waiting without waiting for another account to open.
+            if let Event::Wake { class: 1 | 2, tag } = &event {
+                let route = app
+                    .try_state::<crate::account_host::AccountHost>()
+                    .map_or(crate::account_host::WakeRoute::ColdNotice, |host| {
+                        host.route_wake(tag.as_deref())
+                    });
+                crate::account_host::announce_push_wake(app, &route);
+                return match route {
+                    crate::account_host::WakeRoute::Handled => {
+                        let state = crate::account_host::current(app.app_handle())?;
+                        serde_json::to_value(state.handle_push_wake(*class, budget).await).ok()
+                    }
+                    crate::account_host::WakeRoute::ColdNotice => {
+                        Some(serde_json::json!({"incomingCall": null, "timedOut": true}))
+                    }
+                    crate::account_host::WakeRoute::Routed { label, slot } => {
+                        Some(serde_json::json!({
+                            "incomingCall": null,
+                            "timedOut": true,
+                            "routed": true,
+                            "label": label,
+                            "slot": slot.as_str()
+                        }))
+                    }
+                    crate::account_host::WakeRoute::Dropped => {
+                        Some(serde_json::json!({"incomingCall": null, "timedOut": false}))
+                    }
+                };
+            }
             let notified = READY.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if APP
-                .get()
-                .and_then(|app| crate::account_host::current(app.app_handle()))
-                .is_none()
-            {
+            if crate::account_host::current(app.app_handle()).is_none() {
                 notified.await;
             }
-            let app = APP.get()?;
             let state = crate::account_host::current(app.app_handle())?;
             match event {
                 Event::Tokens {
@@ -175,30 +202,6 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
                         .and_then(|host| host.active_push_route());
                     let _ = state.push_token_updated(1, environment, alert, Some(voip), route);
                     Some(serde_json::json!({"ok": true}))
-                }
-                Event::Wake { class: 1 | 2, tag } => {
-                    let route = app
-                        .try_state::<crate::account_host::AccountHost>()
-                        .map_or(crate::account_host::WakeRoute::ColdNotice, |host| {
-                            host.route_wake(tag.as_deref())
-                        });
-                    match route {
-                        crate::account_host::WakeRoute::Handled => {
-                            serde_json::to_value(state.handle_push_wake(class, budget).await).ok()
-                        }
-                        crate::account_host::WakeRoute::ColdNotice => {
-                            Some(serde_json::json!({"incomingCall": null, "timedOut": true}))
-                        }
-                        crate::account_host::WakeRoute::Routed(label) => Some(serde_json::json!({
-                            "incomingCall": null,
-                            "timedOut": true,
-                            "routed": true,
-                            "label": label
-                        })),
-                        crate::account_host::WakeRoute::Dropped => {
-                            Some(serde_json::json!({"incomingCall": null, "timedOut": false}))
-                        }
-                    }
                 }
                 Event::Call {
                     action,

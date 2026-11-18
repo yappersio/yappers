@@ -25,6 +25,8 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "accounts_avatar",
     "accounts_bind_ui",
     "accounts_list",
+    "accounts_report_unread",
+    "accounts_set_auto_open",
     "accounts_switch",
     "acknowledge_startup_store_notice",
     "app_lock",

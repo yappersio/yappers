@@ -27,6 +27,8 @@ internal object ColdPushNotifications {
     const val DISMISS = "io.yappers.app.COLD_PUSH_DISMISS"
     /** A tap on the content-free message hint: open the newest conversation the fetch brings. */
     const val OPEN_NEWEST = "io.yappers.app.COLD_PUSH_NEWEST"
+    /** The slot a routed notice belongs to; the tap switches the page to exactly it. */
+    const val EXTRA_SLOT = "io.yappers.app.COLD_PUSH_SLOT"
     const val CALL_TAG = "cold-push-call"
     const val MESSAGE_TAG = "cold-push-message"
     const val ROUTED_TAG = "cold-push-routed"
@@ -50,8 +52,9 @@ internal object ColdPushNotifications {
         (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
         manager(c).areNotificationsEnabled()
 
-    @Synchronized fun show(c: Context, wakeClass: Int, label: String? = null, routed: Boolean = false): Boolean {
+    @Synchronized fun show(c: Context, wakeClass: Int, label: String? = null, routed: Boolean = false, slot: String? = null): Boolean {
         if (!permitted(c) || wakeClass !in 1..2) return false
+        val routedSlot = slot?.takeIf(PushPayload::isSlot)
         val copy = strings(c)
         val calls = wakeClass == 2
         val localLabel = label?.takeIf { it.isNotEmpty() }
@@ -78,8 +81,10 @@ internal object ColdPushNotifications {
             calls -> copy.getString(R.string.locked_call_title)
             else -> genericTitle
         }
-        val open = PendingIntent.getActivity(c, ID, Intent(c, MainActivity::class.java).setAction(OPEN_NEWEST)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        val openIntent = Intent(c, MainActivity::class.java).setAction(OPEN_NEWEST)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (routed && routedSlot != null) openIntent.putExtra(EXTRA_SLOT, routedSlot)
+        val open = PendingIntent.getActivity(c, ID, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = NotificationCompat.Builder(copy, channel).setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
