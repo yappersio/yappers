@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { AccountSlotEntry } from "../../bridge/accountsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { commandErrorMessage } from "../../i18n/commandErrors";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
@@ -133,7 +134,7 @@ function AccountRow({ entry }: { entry: AccountSlotEntry }) {
 }
 
 export function SettingsAccountsSection() {
-  const { messages } = useI18n();
+  const { locale, messages } = useI18n();
   const text = messages.accounts;
   const accounts = useAccounts();
 
@@ -154,6 +155,7 @@ export function SettingsAccountsSection() {
       >
         {accounts.error !== null && (
           <SettingsResult tone="error">
+            <span>{commandErrorMessage(locale, accounts.error)}</span>{" "}
             <HubButton type="button" variant="secondary" size="sm" onClick={() => void loadAccounts()}>
               {messages.common.retry}
             </HubButton>
