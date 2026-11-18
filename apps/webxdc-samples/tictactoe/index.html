@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- MIT License. Copyright (c) 2026 Yappers contributors. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Tic-tac-toe</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="header">
+        <h1 id="title">Tic-tac-toe</h1>
+        <p id="subtitle" class="subtitle"></p>
+      </header>
+      <p id="preview" class="preview" hidden></p>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+      <p id="legend" class="legend"></p>
+      <div id="board" class="board" role="group" aria-label="Tic-tac-toe board"></div>
+      <button id="rematch" class="rematch" type="button" hidden>Rematch</button>
+    </main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

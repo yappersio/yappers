@@ -1,0 +1,119 @@
+// MIT License. Copyright (c) 2026 Yappers contributors.
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  createAdd,
+  createCheck,
+  createRemove,
+  initialState,
+  reduce,
+  updateSender,
+  visibleItems,
+} from "../checklist/logic.js";
+import { applyDeliveries, FakePeer, reverse } from "./host.mjs";
+
+const ada = { addr: "ada", name: "Ada" };
+const emre = { addr: "emre", name: "Emre" };
+
+function operations() {
+  const first = createAdd("Book the community room", ada, 1_000);
+  const second = createAdd("Bring the projector", emre, 1_001);
+  const check = createCheck(first.id, true, ada, 1_002);
+  const remove = createRemove(second.id, emre, 1_003);
+  return { first, second, check, remove };
+}
+
+test("two peers converge whatever the delivery order", () => {
+  const { first, second, check, remove } = operations();
+  const deliveries = [
+    { payload: first, from: ada },
+    { payload: second, from: emre },
+    { payload: check, from: ada },
+    { payload: remove, from: emre },
+  ];
+  const left = applyDeliveries(reduce, initialState(), deliveries);
+  const right = applyDeliveries(reduce, initialState(), reverse(deliveries));
+  assert.deepEqual(visibleItems(left), visibleItems(right));
+  assert.equal(visibleItems(left).length, 1);
+  assert.equal(visibleItems(left)[0].text, "Book the community room");
+  assert.equal(visibleItems(left)[0].checked, true);
+});
+
+test("a remove before its add stays removed, and a check before its add is kept", () => {
+  const { first, second, check, remove } = operations();
+  const before = [
+    { payload: remove, from: emre },
+    { payload: check, from: ada },
+    { payload: second, from: emre },
+    { payload: first, from: ada },
+  ];
+  const state = applyDeliveries(reduce, initialState(), before);
+  const items = visibleItems(state);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].id, first.id);
+  assert.equal(items[0].checked, true);
+});
+
+test("duplicate delivery changes nothing", () => {
+  const { first, check } = operations();
+  const deliveries = [
+    { payload: first, from: ada },
+    { payload: check, from: ada },
+  ];
+  const once = applyDeliveries(reduce, initialState(), deliveries);
+  const twice = applyDeliveries(reduce, initialState(), [...deliveries, ...deliveries]);
+  assert.deepEqual(visibleItems(once), visibleItems(twice));
+});
+
+test("the host sender wins over the payload's own by field", () => {
+  const payload = {
+    v: 1,
+    kind: "add",
+    id: "item-1",
+    text: "A claim",
+    by: "forged",
+    byName: "Ada",
+    at: 10,
+    op: "op-1",
+  };
+  const update = {
+    payload,
+    yappers: { sender: { addr: "verified-ada" } },
+    info: {},
+  };
+  const sender = updateSender(update);
+  assert.equal(sender.addr, "verified-ada");
+  const state = reduce(initialState(), update);
+  assert.equal(visibleItems(state)[0].addedBy, "Ada");
+  const unverified = reduce(initialState(), { payload, info: {} });
+  assert.equal(visibleItems(unverified)[0].addedBy, "Ada");
+});
+
+test("the fake peer host delivers the same operation set in two orders", () => {
+  const left = new FakePeer("ada", "Ada");
+  const right = new FakePeer("emre", "Emre");
+  let leftState = initialState();
+  let rightState = initialState();
+  left.setUpdateListener((update) => {
+    leftState = reduce(leftState, update);
+  });
+  right.setUpdateListener((update) => {
+    rightState = reduce(rightState, update);
+  });
+
+  const first = createAdd("One", ada, 1_000);
+  const second = createAdd("Two", emre, 1_001);
+  const deliveries = [
+    { payload: first, from: ada },
+    { payload: second, from: emre },
+  ];
+  for (const delivery of deliveries) {
+    left.receive(delivery.payload, delivery.from);
+  }
+  for (const delivery of [...deliveries].reverse()) {
+    right.receive(delivery.payload, delivery.from);
+  }
+  assert.deepEqual(visibleItems(leftState), visibleItems(rightState));
+});
