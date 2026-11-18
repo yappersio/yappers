@@ -43,8 +43,9 @@ pub const ACCOUNTS_DIRECTORY: &str = "accounts";
 /// routed lookup itself is answered by the Rust host from the registry, not read
 /// back from this file.
 pub const PUSH_ROUTES_FILE: &str = "push-routes.json";
-/// The registry schema version this build writes.
-pub const REGISTRY_VERSION: u32 = 2;
+/// The registry schema version this build writes: baseline 1 (FC-17). A higher
+/// version is a newer app's registry and is refused as "update the app", never rebuilt.
+pub const REGISTRY_VERSION: u32 = 1;
 /// Random bytes in a slot: 8, written as 16 lowercase hex characters.
 pub const SLOT_BYTES: usize = 8;
 /// Random bytes in a push route: 8, written as 16 lowercase hex characters.
@@ -233,6 +234,9 @@ impl AccountSlots {
         let directories = slot_directories(&accounts_dir)?;
         let path = registry_path(root);
         let loaded = match read_settings_file::<AccountRegistry>(&path) {
+            Ok(Some(registry)) if registry.version > REGISTRY_VERSION => {
+                return Err(AccountSlotsError::NeedsNewerApp);
+            }
             Ok(Some(registry)) => match registry.validate() {
                 Ok(()) => Some(registry),
                 Err(error) => {
@@ -1478,6 +1482,33 @@ mod tests {
                 Err(AccountSlotsError::NeedsNewerApp)
             ));
             assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    /// A registry body at a newer inner version is a newer app's data too: refused,
+    /// never rebuilt from the slot directories or overwritten.
+    #[test]
+    fn a_newer_inner_registry_version_asks_for_an_update_and_is_not_rebuilt() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(
+            root.path()
+                .join(ACCOUNTS_DIRECTORY)
+                .join("0001020304050607"),
+        )
+        .unwrap();
+        let path = root.path().join(ACCOUNTS_FILE);
+        let bytes = format!(
+            r#"{{"version":1,"value":{{"version":{},"active":"0001020304050607","accounts":[]}}}}"#,
+            REGISTRY_VERSION + 1
+        );
+        fs::write(&path, &bytes).unwrap();
+
+        for _ in 0..2 {
+            assert!(matches!(
+                AccountSlots::open(root.path(), 0),
+                Err(AccountSlotsError::NeedsNewerApp)
+            ));
+            assert_eq!(fs::read(&path).unwrap(), bytes.as_bytes());
         }
     }
 
