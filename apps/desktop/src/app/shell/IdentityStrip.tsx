@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import type { ProfileSnapshot } from "../../bridge/backend";
+import { AccountAvatar } from "../../shared/ui/account/AccountAvatar";
 import { addAccount, switchToAccount } from "../../features/accounts/accountActions";
 import { accountMenuItems } from "../../features/accounts/accountMenu";
 import { loadAccounts, useAccounts } from "../../features/accounts/accountsStore";
@@ -157,6 +158,9 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
     ? accountMenuItems({
         entries: accounts.entries ?? [],
         text: accountText,
+        icon: (row, label, showState) => (
+          <AccountAvatar entry={row} name={label} showState={showState} />
+        ),
         onSelect: (row) => void switchToAccount(row, confirm, accountText, locale),
       })
     : [];

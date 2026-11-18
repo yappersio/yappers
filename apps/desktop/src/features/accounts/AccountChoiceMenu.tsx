@@ -7,8 +7,8 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import type { AccountSlotEntry } from "../../bridge/accountsBridge";
 import type { MessageCatalog } from "../../i18n/types";
+import { AccountAvatar } from "../../shared/ui/account/AccountAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { AccountAvatar } from "./AccountAvatar";
 import { accountLabel } from "./accountActions";
 
 type AccountText = MessageCatalog["accounts"];

@@ -6,6 +6,7 @@ import type { RefreshState } from "../state/canonical/canonicalStore";
 import { useUtilityStore } from "../state/utility/utilityStore";
 import { useSnapshotCoordinator } from "../app/bootstrap/SnapshotOwner";
 import { buildConversationRoute, buildSettingsRoute, buildSpaceChannelRoute, productLocationState, productRoutePaths } from "../app/router/routeDescriptors";
+import { AccountAvatar } from "../shared/ui/account/AccountAvatar";
 import { addAccount, switchToAccount } from "../features/accounts/accountActions";
 import { accountMenuItems } from "../features/accounts/accountMenu";
 import { loadAccounts, useAccounts } from "../features/accounts/accountsStore";
@@ -53,6 +54,9 @@ export function MobileHome({ accountId, profile, contacts, backend, refreshState
     ...accountMenuItems({
       entries: accounts.entries ?? [],
       text: accountText,
+      icon: (row, label, showState) => (
+        <AccountAvatar entry={row} name={label} showState={showState} />
+      ),
       onSelect: (row) => void switchToAccount(row, confirm, accountText, locale),
     }),
     {
