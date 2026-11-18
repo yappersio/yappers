@@ -18,6 +18,8 @@ function entry(slot: string): AccountSlotEntry {
     lastFailure: null,
     lastActiveAtMs: null,
     pushWaiting: false,
+    autoOpen: false,
+    unreadCount: 0,
   };
 }
 
@@ -85,12 +87,12 @@ describe("the account boot", () => {
     expect(test.guard()).toBe(false);
   });
 
-  it("leaves a root-scope failure to the startup screen", async () => {
+  it("lists and sweeps the slots when no account is open, without reloading", async () => {
     const test = harness({ binding: { slot: "", sessionId: "0" } });
     await expect(runAccountBoot(test.deps)).resolves.toEqual({
       binding: { slot: "", sessionId: "0" },
       reloaded: false,
     });
-    expect(test.order).toEqual(["bind"]);
+    expect(test.order).toEqual(["bind", "list", `sweep:${SLOT_A},${SLOT_B}`]);
   });
 });

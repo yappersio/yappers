@@ -21,4 +21,19 @@ class PushPayloadTest {
             assertNull(PushPayload.wake(mapOf("w" to value), false))
         assertNull(PushPayload.wake(emptyMap(), false))
     }
+    @Test fun readsARoutedAnswerWithItsLabelAndSlot() {
+        val slot = "0123456789abcdef"
+        val routed = PushPayload.routedAnswer("\u0001Work\u0002$slot")
+        assertEquals("Work", routed?.label)
+        assertEquals(slot, routed?.slot)
+        assertEquals("", PushPayload.routedAnswer("\u0001\u0002$slot")?.label)
+    }
+    @Test fun refusesAMalformedRoutedAnswer() {
+        val slot = "0123456789abcdef"
+        assertNull(PushPayload.routedAnswer(""))
+        assertNull(PushPayload.routedAnswer("plain label"))
+        assertNull(PushPayload.routedAnswer("\u0001Work"))
+        assertNull(PushPayload.routedAnswer("\u0001Work\u0002short"))
+        assertNull(PushPayload.routedAnswer("\u0001Work\u0002${slot.uppercase()}"))
+    }
 }

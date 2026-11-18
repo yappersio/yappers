@@ -60,16 +60,14 @@ impl SyncBudget {
         }
     }
 
+    /// A peer may advertise a budget above this build's profile: the session negotiates the
+    /// minimum of the two, so a larger advertisement is safe and must not fail the open. Only
+    /// zero values are invalid.
     pub fn validate(self) -> Result<(), SyncOpenShapeError> {
-        let maximum = Self::profile_maximum();
         if self.max_message_bytes == 0
-            || self.max_message_bytes > maximum.max_message_bytes
             || self.max_session_bytes == 0
-            || self.max_session_bytes > maximum.max_session_bytes
             || self.max_session_changes == 0
-            || self.max_session_changes > maximum.max_session_changes
             || self.max_session_duration_ms == 0
-            || self.max_session_duration_ms > maximum.max_session_duration_ms
         {
             return Err(SyncOpenShapeError::InvalidBudget);
         }

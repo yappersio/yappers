@@ -58,6 +58,8 @@ export interface NotificationEngineDeps {
   fetchVoiceParticipants(spaceId: string, channelId: string): Promise<void>;
   /** Optional decorative motion; no notice payload or authority crosses this output. */
   visualNotice?(accountId: string): void;
+  /** The open account's unread count, for the startup picker's badge. */
+  unread?(count: number): void;
   enrichInvite?(id: string, patch: { linkHash?: string; space?: string }): void;
   emit?(event: InboxEvent, delivery: Delivery | null, notice: Notice | null): void;
   /**

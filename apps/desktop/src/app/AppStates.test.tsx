@@ -19,6 +19,8 @@ function account(overrides: Partial<AccountSlotEntry>): AccountSlotEntry {
     lastFailure: null,
     lastActiveAtMs: 1,
     pushWaiting: false,
+    autoOpen: false,
+    unreadCount: 0,
     ...overrides,
   };
 }
@@ -156,6 +158,19 @@ describe("startup schema rejection", () => {
   it("explains a fresh start that could not run or move the folder", () => {
     expect(startupError("startup_fresh_start_unavailable")).toContain("Start fresh isn&#x27;t available");
     expect(startupError("startup_fresh_start_failed")).toContain("Your data wasn&#x27;t moved");
+  });
+});
+
+describe("the startup picker", () => {
+  it("shows the account list instead of an error card when no account is open", () => {
+    const markup = startupError("account_no_open", [
+      account({ label: "Work", unreadCount: 2, autoOpen: true }),
+    ]);
+    expect(markup).toContain("Choose an account");
+    expect(markup).toContain("Start with this account");
+    expect(markup).toContain("2 unread");
+    expect(markup).not.toContain("Yappers could not open");
+    expect(markup).not.toContain("Save logs");
   });
 });
 

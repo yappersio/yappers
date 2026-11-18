@@ -622,6 +622,49 @@ fn the_trim_index_is_the_derived_set() {
     );
 }
 
+// W1b: the stub delta's growth on the readiness replaceable-history fixture.
+#[test]
+#[ignore = "opt-in W1b measurement: signs H/2H/4H replaceable histories and sums the stub delta"]
+fn measure_stub_delta_growth() {
+    let _no_live_cross = crate::governance::without_live_digest_cross_check();
+    let _no_digest_cross = crate::governance::without_digest_cross_check();
+    let _no_coverage_cross = crate::governance::without_coverage_cross_check();
+    let _no_frontier_cross = crate::governance::without_frontier_cross_check();
+    let _no_stub_cross = crate::governance::without_stub_cross_check();
+    let _no_stub_delta = crate::governance::without_stub_delta_cross_check();
+    let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
+    let mut previous: Option<(u32, f64, f64)> = None;
+    for checkpoints in [4_usize, 8, 16] {
+        let (inputs, ids) = checkpoint_life_with_role_updates(checkpoints);
+        let started = Instant::now();
+        let evaluator = evaluate(&inputs);
+        let elapsed = started.elapsed();
+        let measured = evaluator.measurements();
+        let entries: u32 = ids
+            .iter()
+            .filter_map(|id| evaluator.checkpoint_digest(*id))
+            .map(|digest| digest.stub_count)
+            .sum();
+        let stub_nanos = measured.digest_stubs_nanos + measured.digest_stub_commit_nanos;
+        let entries_growth = previous
+            .map(|(old, _, _)| entries as f64 / f64::from(old.max(1)))
+            .unwrap_or(1.0);
+        let stub_growth = previous
+            .map(|(_, _, old)| millis(stub_nanos) / old.max(0.001))
+            .unwrap_or(1.0);
+        eprintln!(
+            "W1b stubs at {checkpoints} checkpoints ({} records): total {elapsed:?}, {entries} stub \
+             entries ({entries_growth:.2}x), stub term {:.1} ms ({stub_growth:.2}x); {} digests, {} \
+             fresh builds",
+            inputs.len(),
+            millis(stub_nanos),
+            measured.digest_replays,
+            measured.digest_fresh_builds
+        );
+        previous = Some((entries, millis(stub_nanos), millis(stub_nanos)));
+    }
+}
+
 #[test]
 #[ignore = "opt-in G0 measurement: signs H/2H/4H histories for B6, B7, A3 and A4/A5"]
 fn measure_growth_paths() {
@@ -632,7 +675,7 @@ fn measure_growth_paths() {
     let _no_coverage_cross = crate::governance::without_coverage_cross_check();
     let _no_stub_cross = crate::governance::without_stub_cross_check();
     let _no_frontier_cross = crate::governance::without_frontier_cross_check();
-    let _no_stub_eligibility = crate::governance::without_stub_eligibility_cross_check();
+    let _no_stub_delta = crate::governance::without_stub_delta_cross_check();
     let _no_reduced = crate::governance::without_reduced_frontier_cross_check();
     let _no_newest = crate::governance::without_newest_loss_cross_check();
     let millis = |times: &[Duration]| {
@@ -807,7 +850,7 @@ fn measure_a3_make_present_split() {
     let _no_coverage_cross = crate::governance::without_coverage_cross_check();
     let _no_stub_cross = crate::governance::without_stub_cross_check();
     let _no_frontier_cross = crate::governance::without_frontier_cross_check();
-    let _no_stub_eligibility = crate::governance::without_stub_eligibility_cross_check();
+    let _no_stub_delta = crate::governance::without_stub_delta_cross_check();
     let _no_reduced = crate::governance::without_reduced_frontier_cross_check();
     let _no_newest = crate::governance::without_newest_loss_cross_check();
     let millis = |nanos: u64| nanos as f64 / 1_000_000.0;

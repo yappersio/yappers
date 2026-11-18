@@ -56,6 +56,11 @@ export const ACCOUNTS_SCENARIOS = [
   },
   { id: "accounts-onboarding-back", world: "accounts-onboarding-added" },
   {
+    id: "accounts-picker",
+    world: "accounts-picker",
+    params: { startupError: "account_no_open" },
+  },
+  {
     id: "accounts-mobile-sheet",
     world: "accounts-two",
     route: "/home",

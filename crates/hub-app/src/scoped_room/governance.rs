@@ -1693,7 +1693,7 @@ fn committed_checkpoint(
     let _ = governance.state();
     let digest = governance
         .evaluator
-        .checkpoint_digest_at(scope, &roots)
+        .checkpoint_digest_at_naming(scope, &roots, placeholder.previous)
         .ok_or(ScopedRoomError::Pending { missing: 0 })?;
     Ok(RoomScopedControlAction::governance_checkpoint(
         &RoomGovernanceCheckpointAction {

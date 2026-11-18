@@ -147,7 +147,10 @@ async fn format_one_parked_reaction_replays_once_at_real_account_network_start()
     } = fixture;
     drop(app);
     // Persist the state an older build kept: the real encrypted, receipted
-    // envelope, with no reaction materialization and format-level1.
+    // envelope, with no reaction materialization, parked one level below this
+    // build. The row is due only while its level is strictly lower than the
+    // running FORMAT_LEVEL, so deriving it here keeps the test meaningful
+    // after a future level bump instead of assuming a fixed level.
     let database = redb::Database::open(database_path).unwrap();
     let write = database.begin_write().unwrap();
     {
@@ -186,7 +189,10 @@ async fn format_one_parked_reaction_replays_once_at_real_account_network_start()
         key.extend_from_slice(peer.root.account_id().as_bytes());
         key.extend_from_slice(&3000_u64.to_be_bytes());
         key.extend_from_slice(packet_id.as_bytes());
-        let mut value = 1_u32.to_be_bytes().to_vec();
+        let mut value = hub_core::FORMAT_LEVEL
+            .saturating_sub(1)
+            .to_be_bytes()
+            .to_vec();
         value.extend_from_slice(&encode_canonical_body(&packet).unwrap());
         write
             .open_table(redb::TableDefinition::<&[u8], &[u8]>::new("parked_unknown"))

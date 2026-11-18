@@ -30,6 +30,7 @@ export type PreviewScenarioName =
   | "accounts-two"
   | "accounts-five"
   | "accounts-switching"
+  | "accounts-picker"
   | "loading"
   | "error"
   | "onboarding"

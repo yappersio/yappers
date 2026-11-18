@@ -214,6 +214,13 @@ mod tests {
         }
     }
 
+    /// FC-09: these strings cross the app/gateway process and version boundary.
+    #[test]
+    fn push_context_strings_are_exact() {
+        assert_eq!(REGISTRATION_INFO, b"hub.push-registration.v1");
+        assert_eq!(GATEWAY_KEY_ID_CONTEXT, "hub.push-gateway-key-id.v1");
+    }
+
     #[test]
     fn a_registration_opens_only_at_its_gateway_for_its_mailbox() {
         let gateway = PushGatewaySecret::generate(&mut Counter(1)).unwrap();

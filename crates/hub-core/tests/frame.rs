@@ -5,7 +5,7 @@ use hub_core::{
         FRAME_FLAGS, FRAME_HEADER_LEN, FRAME_MAGIC, FrameError, FrameHeader, WIRE_VERSION,
         decode_frame, encode_frame,
     },
-    limits::RECEIPT_CARRIER_BODY_BYTES,
+    limits::{FORMAT_LEVEL, RECEIPT_CARRIER_BODY_BYTES},
     message::MessageType,
     receipt::Receipt,
     room_scoped_control::GOVERNANCE_RULES_VERSION,
@@ -64,8 +64,9 @@ fn the_generation_one_constants_are_pinned() {
     // `hub_net::live_audio::ring::tests::the_call_signal_codes_are_pinned`;
     // hub-core cannot depend on hub-net.
     //
-    // `FORMAT_LEVEL` is 1 at the freeze; the freeze2 lane owns `limits.rs` and
-    // resets it there.
+    // ADR 0064: the generation-1 tag ships format level 1. Every parked-content
+    // decoder this build has is part of level 1; a later decoder raises it.
+    assert_eq!(FORMAT_LEVEL, 1);
     //
     // A checkpoint action's `rules` (`GOVERNANCE_RULES_VERSION`) is the one
     // version field that may differ: a checkpoint of another rules version is

@@ -638,6 +638,12 @@ impl RoomScopedFrameKind {
                 page: _,
             } => {
                 scope
+                    .validate_structural_shape()
+                    .map_err(|_| RoomScopedSessionShapeError::InvalidScope)?;
+                if !scope.kind.is_known() {
+                    return Err(RoomScopedSessionShapeError::UnknownScope(scope.kind.code()));
+                }
+                scope
                     .validate_shape()
                     .map_err(|_| RoomScopedSessionShapeError::InvalidScope)?;
                 if heads.as_slice().iter().any(|id| all_zero(id.as_bytes()))
@@ -880,6 +886,12 @@ impl RoomScopedFrameKind {
                 scope,
                 operation_ids,
             } => {
+                scope
+                    .validate_structural_shape()
+                    .map_err(|_| RoomScopedSessionShapeError::InvalidOpsAdmittedScope)?;
+                if !scope.kind.is_known() {
+                    return Err(RoomScopedSessionShapeError::UnknownScope(scope.kind.code()));
+                }
                 if scope.validate_shape().is_err() || scope.kind != RoomScopeKind::WRITER_LANE {
                     return Err(RoomScopedSessionShapeError::InvalidOpsAdmittedScope);
                 }

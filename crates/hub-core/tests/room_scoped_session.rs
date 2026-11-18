@@ -7,7 +7,10 @@ use hub_core::{
     channel_object::{
         ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, derive_channel_object_id,
     },
-    codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
+    codec::{
+        CanonicalWireError, UnknownPart, decode_canonical_body,
+        encode_canonical_body_preserving_unknown,
+    },
     content::{
         CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind,
     },
@@ -1273,6 +1276,63 @@ fn a_hello_states_its_session_features() {
     let encoded = encode_canonical_body(&hello).unwrap();
     let decoded = decode_canonical_body::<RoomScopedHello>(&encoded).unwrap();
     assert_eq!(decoded.session_features().bits(), 0xFFFF);
+}
+
+/// FC-04: a hello naming a scope kind this build does not know still opens the session for the
+/// scopes it does know; a `Heads` for that scope alone is unknown, so the sync loop answers
+/// `Unsupported` and keeps going.
+#[test]
+fn an_unknown_scope_kind_opens_the_session_and_only_that_scope_is_unsupported() {
+    let known = scopes().into_inner().pop().expect("one known scope");
+    let unknown_scope = RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::from_code(6).expect("a future scope kind"),
+        room_id: known.room_id,
+        channel_id: Some(RoomChannelId::from_bytes([2; 32])),
+        subject_account_id: None,
+        authority_grant_id: None,
+    };
+    let mut opening = hello(30, 31, 40);
+    opening.requested_scopes = BoundedVec::new(vec![known, unknown_scope]).expect("two scopes");
+    opening
+        .validate_shape()
+        .expect("the known scope opens the session");
+    let encoded = encode_canonical_body(&opening).expect("a hello keeps the unknown scope bytes");
+    assert_eq!(
+        decode_canonical_body::<RoomScopedHello>(&encoded).unwrap(),
+        opening
+    );
+
+    let transcript = RoomScopedTranscript {
+        version: WireVersion::new(),
+        initiator: opening,
+        responder: hello(32, 33, 41),
+    };
+    transcript.validate_shape().expect("the transcript opens");
+
+    let unsupported = frame(RoomScopedFrameKind::Heads {
+        scope: unknown_scope,
+        heads: RoomScopedHeadsList::new(Vec::new()).unwrap(),
+        page: 0,
+    });
+    let bytes = encode_canonical_body_preserving_unknown(&unsupported).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<RoomScopedFrame>(&bytes),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(6)))
+    ));
+    let unsupported = frame(RoomScopedFrameKind::OpsAdmitted {
+        scope: unknown_scope,
+        operation_ids: RoomScopedAdmittedOpsList::new(vec![RoomOperationId::from_bytes([1; 32])])
+            .unwrap(),
+    });
+    let bytes = encode_canonical_body_preserving_unknown(&unsupported).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<RoomScopedFrame>(&bytes),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(6)))
+    ));
+    // A known scope's Heads on the same session still reads.
+    let known_bytes = encode_canonical_body(&frame(heads_kind())).unwrap();
+    assert!(decode_canonical_body::<RoomScopedFrame>(&known_bytes).is_ok());
 }
 
 #[test]
