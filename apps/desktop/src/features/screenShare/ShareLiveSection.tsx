@@ -393,7 +393,7 @@ export function ShareLiveView({
               {text.changeSource}
             </HubButton>
             <div data-scope="share-live" data-part="actions-end" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-actions-end">
-              <StatsPopover stats={share.stats ?? []} />
+              {showPreview && <StatsPopover stats={share.stats ?? []} />}
               <QualityPopover
                 quality={share.quality}
                 bestFor={share.bestFor ?? "motion"}
