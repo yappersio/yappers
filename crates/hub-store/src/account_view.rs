@@ -1025,25 +1025,6 @@ impl<'store> AccountViewRepository<'store> {
         load_evidence_in_read_inner(&read, account_id, None, None, true, EvidenceScope::Full)
     }
 
-    /// The growth-only candidate a staged relationship publication admits against: the account
-    /// half plus `peer_account`'s evidence, allowed while its own publication gate is open.
-    pub fn load_relationship_growth_candidate(
-        &self,
-        account_id: AccountId,
-        peer_account: AccountId,
-    ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
-        let read = self.store.database().begin_read()?;
-        note_evidence_load();
-        load_evidence_in_read_inner(
-            &read,
-            account_id,
-            None,
-            Some(peer_account),
-            true,
-            EvidenceScope::Full,
-        )
-    }
-
     /// The checkpoint candidate a sibling's relationship document with `peer_account` is
     /// validated against: [`Self::load_checkpoint_candidate`], plus that peer's stored governance
     /// when the account holds no reservation for it yet. A sibling's first copy of a new

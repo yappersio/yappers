@@ -182,6 +182,47 @@ impl RelationshipRepository<'_> {
         if candidate.publication().is_some() || peer == account {
             return Err(RelationshipStoreError::RetirementCasConflict);
         }
+        // A current row view answers every count and the ended pair, so a caller that holds
+        // one reads no relationship peer's evidence: the candidate only supplies its CAS.
+        if let Some(view) = view {
+            let already_live = view.peer(peer).is_some();
+            if !already_live
+                && view.state().live_friend_slots as usize >= limits::MAX_RELATIONSHIP_PEERS
+            {
+                return Err(RelationshipStoreError::PeerQuotaExceeded);
+            }
+            if (!already_live
+                && view.state().peer_count as usize >= hub_core::device_catalog::MAX_CATALOG_PEERS)
+                || live_documents(
+                    view.header()
+                        .documents
+                        .as_slice()
+                        .iter()
+                        .map(|document| document.document_id)
+                        .chain(
+                            view.peers()
+                                .values()
+                                .filter_map(|row| row.document.as_ref())
+                                .map(|document| document.document_id),
+                        ),
+                    &Default::default(),
+                ) >= hub_core::device_catalog::MAX_CATALOG_ENTRIES
+            {
+                return Err(RelationshipStoreError::SnapshotSizeQuota);
+            }
+            return Ok(PreparedRelationshipGrowthAdmission {
+                local_account: account,
+                peer_account: peer,
+                evidence: candidate
+                    .prepared_account_cas()
+                    .ok_or(RelationshipStoreError::RetirementCasConflict)?
+                    .clone(),
+                ended_pair: view.contact(peer).is_none_or(|contact| {
+                    contact.state != hub_core::wire::ContactState::ACCEPTED
+                        && contact.state != hub_core::wire::ContactState::PENDING
+                }),
+            });
+        }
         let already_live = candidate
             .reservations()
             .iter()
@@ -229,21 +270,11 @@ impl RelationshipRepository<'_> {
                 .prepared_account_cas()
                 .ok_or(RelationshipStoreError::RetirementCasConflict)?
                 .clone(),
-            ended_pair: view.map_or_else(
-                || {
-                    candidate
-                        .reservations()
-                        .iter()
-                        .find(|row| row.descriptor.peer_account == peer)
-                        .is_none_or(|row| row.retired)
-                },
-                |view| {
-                    view.contact(peer).is_none_or(|contact| {
-                        contact.state != hub_core::wire::ContactState::ACCEPTED
-                            && contact.state != hub_core::wire::ContactState::PENDING
-                    })
-                },
-            ),
+            ended_pair: candidate
+                .reservations()
+                .iter()
+                .find(|row| row.descriptor.peer_account == peer)
+                .is_none_or(|row| row.retired),
         })
     }
 }

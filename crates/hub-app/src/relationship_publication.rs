@@ -676,10 +676,12 @@ fn staged_growth_admission(
     let store = app.store();
     let local = candidate.marker.local_account;
     let peer = candidate.staging.relationship_descriptor.peer_account;
+    // The account core carries the evidence revision the write checks; the current view's
+    // counters answer growth, so no relationship peer's rows are read.
     let view = app.current_view(local)?;
     let evidence = store
         .account_views()
-        .load_relationship_growth_candidate(local, peer)
+        .load_account_evidence_in_read(local)
         .map_err(|error| {
             RelationshipPublicationError::from(AccountViewPublicationError::Store(error))
         })?;
