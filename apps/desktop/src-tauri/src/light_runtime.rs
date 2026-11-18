@@ -320,17 +320,22 @@ fn spawn_dm_watcher(
                 let count = u32::try_from(fresh.len()).unwrap_or(u32::MAX);
                 let hidden = sink.content_hidden()
                     || state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer));
-                let body = if hidden {
-                    String::new()
-                } else {
-                    newest.text.clone()
-                };
+                let body = notice_body(hidden, &newest.text);
                 let title = sink.title(&slot);
                 sink.show(&title, &body);
                 sink.activity(&slot, count);
             }
         }
     })
+}
+
+/// The body a light notice may carry: nothing while the whole-app lock or that chat is locked.
+fn notice_body(hidden: bool, text: &str) -> String {
+    if hidden {
+        String::new()
+    } else {
+        text.to_owned()
+    }
 }
 
 /// Whether an incoming DM is past both of the page's read marks.
@@ -371,13 +376,14 @@ fn spawn_call_watcher(
             let Some(view) = ring else {
                 continue;
             };
-            let body = if sink.content_hidden() {
-                String::new()
-            } else if view.video {
-                "Incoming video call".to_owned()
-            } else {
-                "Incoming call".to_owned()
-            };
+            let body = notice_body(
+                sink.content_hidden(),
+                if view.video {
+                    "Incoming video call"
+                } else {
+                    "Incoming call"
+                },
+            );
             let title = sink.title(&slot);
             sink.show(&title, &body);
             sink.activity(&slot, 1);
@@ -420,6 +426,36 @@ mod tests {
             0
         ));
         assert!(!slot_is_eligible(&entry(Some("11"), None), &path, 0));
+    }
+
+    /// The whole-app lock (or a locked chat) never lets a light notice carry its text.
+    #[test]
+    fn a_locked_light_notice_keeps_the_label_and_no_content() {
+        assert_eq!(notice_body(true, "a private message"), "");
+        assert_eq!(notice_body(false, "a private message"), "a private message");
+    }
+
+    /// The light runtime links no Space, voice or content runtime: its only host tasks are the
+    /// two watchers, and the mailbox poll is the existing receive owner.
+    #[test]
+    fn the_light_runtime_starts_no_space_voice_or_content_runtime() {
+        let source = include_str!("light_runtime.rs");
+        let production = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("the production module precedes its tests");
+        for forbidden in [
+            "ScopedRoomSessionRuntime",
+            "ScopedRoomSessionClient",
+            "AccountNetworkRuntime",
+            "FilesystemBlobStore",
+            "AccountContentRuntimeConfig",
+        ] {
+            assert!(
+                !production.contains(forbidden),
+                "the light runtime must not construct {forbidden}"
+            );
+        }
     }
 
     #[test]
