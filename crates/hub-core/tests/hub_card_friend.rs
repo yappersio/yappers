@@ -476,8 +476,11 @@ fn unknown_kind(error: Result<impl std::fmt::Debug, CanonicalWireError>) -> u16 
     }
 }
 
+/// FC-16: a packet-level kind this build does not know decodes and is accepted as opaque carrier
+/// data, so the receive path can park it and receipt it. A newer payload class or key-wrap suite
+/// cannot be opened, so both stay typed unknown.
 #[test]
-fn a_packet_naming_a_newer_kind_class_or_suite_decodes_as_unknown() {
+fn a_packet_naming_a_newer_kind_decodes_but_a_newer_class_or_suite_is_unknown() {
     let card = hub_card();
     let known = friend_packet(&card, PacketKind::GENERIC);
     let decode = |packet: &PacketEnvelope| {
@@ -487,7 +490,8 @@ fn a_packet_naming_a_newer_kind_class_or_suite_decodes_as_unknown() {
 
     let mut kind = known.clone();
     kind.kind = PacketKind::from_code(9).unwrap();
-    assert_eq!(unknown_kind(decode(&kind)), 9);
+    kind.packet_id = derive_packet_id(&kind.packet_id_body()).unwrap();
+    assert_eq!(decode(&kind).unwrap().kind.code(), 9);
 
     let mut class = known.clone();
     class.payload_class = PayloadClass::from_code(8).unwrap();
@@ -507,22 +511,18 @@ fn a_packet_naming_a_newer_kind_class_or_suite_decodes_as_unknown() {
         Err(CanonicalWireError::InvalidShape { .. })
     ));
 
-    // A friend carrier holding such a packet is unknown alike, not an invalid packet.
+    // A friend carrier holding the unknown packet kind is well formed opaque carrier data.
     let carrier = FriendPacketBody {
         ext: Default::default(),
         version: WireVersion::new(),
         authority: authority(&kind),
         packet: kind,
     };
+    carrier.validate_shape().unwrap();
     assert_eq!(
-        carrier.validate_shape(),
-        Err(FriendCarrierError::Unknown(9))
-    );
-    assert_eq!(
-        unknown_kind(decode_canonical_body::<FriendPacketBody>(
-            &unvalidated_with_absent_region(&carrier)
-        )),
-        9
+        decode_canonical_body::<FriendPacketBody>(&unvalidated_with_absent_region(&carrier))
+            .unwrap(),
+        carrier
     );
 }
 

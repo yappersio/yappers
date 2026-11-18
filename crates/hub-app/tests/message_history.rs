@@ -222,6 +222,27 @@ impl Fixture {
         marker: u8,
         now_ms: u64,
     ) -> Result<hub_core::ids::PacketId, hub_app::FriendPacketIngressError> {
+        self.try_receive_from_kind(
+            sender,
+            PacketKind::GENERIC,
+            content_type,
+            payload,
+            marker,
+            now_ms,
+        )
+        .await
+        .map(|body| body.packet.packet_id)
+    }
+
+    async fn try_receive_from_kind(
+        &self,
+        sender: &LocalAccount,
+        kind: PacketKind,
+        content_type: &str,
+        payload: &[u8],
+        marker: u8,
+        now_ms: u64,
+    ) -> Result<FriendPacketBody, hub_app::FriendPacketIngressError> {
         let packet = encrypt_packet(
             &sender.device,
             &sender.manifest,
@@ -232,7 +253,7 @@ impl Fixture {
                 packet_seq: u64::from(marker),
                 created_at_ms: now_ms,
                 expires_at_ms: None,
-                kind: PacketKind::GENERIC,
+                kind,
                 content_type: ContentType::new(content_type.to_owned()).unwrap(),
                 schema_version: 1,
                 payload_class: PayloadClass::INLINE,
@@ -241,7 +262,6 @@ impl Fixture {
             &mut PatternEntropy(marker.wrapping_add(40)),
         )
         .unwrap();
-        let packet_id = packet.packet_id;
         let (authority, authority_plan) = content_friend::packet_authority(sender, &packet);
         let body = FriendPacketBody {
             ext: Default::default(),
@@ -258,8 +278,8 @@ impl Fixture {
             receive_time,
         )
         .unwrap()
-        .receive_with_finalized_authority(live.peer(), body, &evidence)
-        .map(|_| packet_id)
+        .receive_with_finalized_authority(live.peer(), body.clone(), &evidence)
+        .map(|_| body)
     }
 }
 

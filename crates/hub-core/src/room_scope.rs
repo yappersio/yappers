@@ -47,10 +47,10 @@ pub struct RoomScopeIdBody {
 }
 
 impl RoomScopeIdBody {
-    pub fn validate_shape(&self) -> Result<(), RoomScopeShapeError> {
-        if !self.kind.is_known() {
-            return Err(RoomScopeShapeError::UnknownKind(self.kind.code()));
-        }
+    /// What every scope must satisfy whatever its kind: nonzero room and selector ids. A kind
+    /// this build does not know is accepted here so a session hello can carry it and this build
+    /// simply does not open that scope.
+    pub fn validate_structural_shape(&self) -> Result<(), RoomScopeShapeError> {
         if self.room_id.as_bytes() == &[0; 32]
             || self.channel_id.is_some_and(|id| id.as_bytes() == &[0; 32])
             || self
@@ -62,6 +62,17 @@ impl RoomScopeIdBody {
         {
             return Err(RoomScopeShapeError::ZeroIdentifier);
         }
+        Ok(())
+    }
+
+    /// A canonical scope: a kind this build knows, its nonzero ids and the selectors that kind
+    /// requires. A session hello uses [`Self::validate_session_shape`] instead, because an
+    /// unknown kind must not close the whole session.
+    pub fn validate_shape(&self) -> Result<(), RoomScopeShapeError> {
+        if !self.kind.is_known() {
+            return Err(RoomScopeShapeError::UnknownKind(self.kind.code()));
+        }
+        self.validate_structural_shape()?;
         let selectors = (
             self.channel_id.is_some(),
             self.subject_account_id.is_some(),
@@ -80,6 +91,17 @@ impl RoomScopeIdBody {
             return Err(RoomScopeShapeError::InvalidSelectors);
         }
         Ok(())
+    }
+
+    /// The shape a session hello requires of a requested scope: a known kind keeps its exact
+    /// selector rules, an unknown kind only its structural ids, so this build opens the scopes it
+    /// knows and leaves the rest to a newer build.
+    pub fn validate_session_shape(&self) -> Result<(), RoomScopeShapeError> {
+        if self.kind.is_known() {
+            self.validate_shape()
+        } else {
+            self.validate_structural_shape()
+        }
     }
 }
 
