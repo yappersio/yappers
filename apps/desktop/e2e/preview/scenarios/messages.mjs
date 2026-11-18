@@ -53,6 +53,24 @@ export const MESSAGES_SCENARIOS = [
     ],
   },
   {
+    id: "join-history-card-window",
+    world: "message-body",
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="message-group"]:has-text("Our other crew:")' },
+      { kind: "wait-for", selector: '[data-scope="messages-invite"][data-tone="open"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
+    id: "join-history-card-from-grant",
+    world: "message-body",
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="message-group"]:has-text("From the join on:")' },
+      { kind: "wait-for", selector: '[data-scope="messages-invite"][data-tone="open"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
     id: "join-history-dialog",
     world: "default",
     route: "/spaces",
@@ -64,6 +82,20 @@ export const MESSAGES_SCENARIOS = [
       { kind: "wait-for", selector: '[data-scope="space-join"][data-part="preview-copy"] strong' },
       // Segments on a wide stage, one select on a narrow one.
       { kind: "wait-for", selector: '[data-scope="space-join"] :is([data-scope="segmented"], [data-scope="select"])' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
+    id: "join-history-dialog-from-grant",
+    world: "default",
+    route: "/spaces",
+    steps: [
+      {
+        kind: "open-intent",
+        url: "yappers://spaces/join?link=yapinvite1%3AOPENFROMGRANTkamakuratrip0008HHHH",
+      },
+      { kind: "wait-for", selector: '[data-scope="space-join"][data-part="preview-copy"] strong' },
+      // No history line: the policy holds a joiner from its grant.
       { kind: "wait", ms: 400 },
     ],
   },

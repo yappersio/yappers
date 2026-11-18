@@ -5,7 +5,7 @@ import { createScopedJoinPreview, joinPreviewInput } from "./scopedJoinPreview";
 const answer = (name: string): ScopedJoinPreview => ({ status: "open", spaceId: "a".repeat(64),
   linkKind: "join", linkText: "yapjoin1:AAAA", hintedName: null,
   details: { spaceName: name, memberCount: 7, onlineCount: null, inviterName: "Ada",
-    admission: "approval", expiresAtMs: null } });
+    admission: "approval", expiresAtMs: null, historyPolicy: "all" } });
 function setup(input = "7K2P9-QXMAB") {
   vi.useFakeTimers(); let owned = true;
   const pending: Array<{ resolve(value: ScopedJoinPreview): void; reject(error: unknown): void }> = [];

@@ -224,6 +224,10 @@ async fn the_answering_device_previews_an_open_invite_and_a_join_link() {
     assert_eq!(invite.member_count, 1);
     assert!(invite.online_count.is_none_or(|online| online <= 1));
     assert_eq!(invite.join_policy, RoomScopedJoinPolicy::INVITE_ONLY);
+    assert_eq!(
+        invite.ext.history_policy,
+        Some(RoomHistoryEntitlement::ALL_RETAINED)
+    );
     let state = governance::state(&owner.app, room_id).expect("read the Space");
     let issued = state.invite(invite_id).expect("the invite is admitted");
     assert_eq!(invite.invite_expires_at_ms, Some(issued.expires_at_ms));
@@ -240,6 +244,55 @@ async fn the_answering_device_previews_an_open_invite_and_a_join_link() {
     let join = open_preview(answer(&owner, room_id, None, now + 40));
     assert_eq!(join.join_policy, RoomScopedJoinPolicy::APPROVAL);
     assert_eq!(join.invite_expires_at_ms, None);
+}
+
+/// S35-round 5: the answer carries the history policy this device enforces
+/// for the next join, and the asking side reads a policy it does not know as
+/// absent (which shows the history line, as before).
+#[tokio::test]
+async fn the_answering_device_carries_the_history_policy_a_join_reads() {
+    let now = test_now_ms();
+    let owner = TestAccount::create("r5-history-policy-owner");
+    let target = AccountId::from_bytes([0x24; 32]);
+    let room_id = book_club(&owner, now);
+    let (_, invite_id) = invite_link(&owner, room_id, target, now + 10);
+
+    let open = open_preview(answer(&owner, room_id, Some(invite_id), now + 20));
+    assert_eq!(
+        open.ext.history_policy,
+        Some(RoomHistoryEntitlement::ALL_RETAINED)
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .set_history_policy(
+            owner.device(),
+            room_id,
+            RoomHistoryEntitlement::FROM_GRANT,
+            now + 30,
+        )
+        .expect("hold a joiner from its grant");
+    let from_grant = open_preview(answer(&owner, room_id, Some(invite_id), now + 40));
+    assert_eq!(
+        from_grant.ext.history_policy,
+        Some(RoomHistoryEntitlement::FROM_GRANT)
+    );
+    assert_eq!(
+        ScopedJoinPreviewDetails::from(from_grant.clone()).history_policy,
+        Some(RoomHistoryEntitlement::FROM_GRANT)
+    );
+
+    let unknown = postcard::from_bytes::<RoomHistoryEntitlement>(&[3])
+        .expect("a future policy code decodes as its value");
+    let details = ScopedJoinPreviewDetails::from(RoomJoinPreview {
+        ext: RoomJoinPreviewExt {
+            history_policy: Some(unknown),
+            ..Default::default()
+        },
+        ..from_grant
+    });
+    assert_eq!(details.history_policy, None, "unknown reads as absent");
 }
 
 /// A cancelled, an expired and an unknown invite, and an unknown Space, are
@@ -352,6 +405,10 @@ async fn the_local_state_settles_members_foreign_and_expired_links() {
     };
     assert_eq!(details.space_name, "Book club");
     assert_eq!(details.member_count, 1);
+    assert_eq!(
+        details.history_policy,
+        Some(RoomHistoryEntitlement::ALL_RETAINED)
+    );
     let link = own.link.expect("the link parsed");
     assert_eq!(link.room_id, room_id);
     assert_eq!(link.kind, ScopedJoinLinkKind::Invite);
@@ -407,6 +464,10 @@ async fn links_preview_over_the_network_and_answers_are_kept_a_while() {
     assert_eq!(details.space_name, "Book club");
     assert_eq!(details.member_count, 1);
     assert_eq!(details.join_policy, RoomScopedJoinPolicy::INVITE_ONLY);
+    assert_eq!(
+        details.history_policy,
+        Some(RoomHistoryEntitlement::ALL_RETAINED)
+    );
     assert!(details.invite_expires_at_ms.is_some());
     let kind = open.link.as_ref().map(|link| link.kind);
     assert_eq!(kind, Some(ScopedJoinLinkKind::Invite));

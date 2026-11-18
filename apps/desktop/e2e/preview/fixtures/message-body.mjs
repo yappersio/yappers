@@ -73,6 +73,8 @@ function lab() {
   // The last message is the private link whose card offers Load preview (M-06), then a trusted
   // page whose title-and-poster card is #147's proof.
   add("mert", 272, "A private one: yapinvite1:NEEDSCLICKsecretgarden07GGGG");
+  // S35-round 5: a Space whose joiners hold only from their grant shows no history line.
+  add("mert", 272, "From the join on: yapinvite1:OPENFROMGRANTkamakuratrip0008HHHH");
   add("mert", 271, "On X: https://x.com/jack");
   return messages;
 }

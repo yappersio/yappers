@@ -293,9 +293,11 @@ function ScopedJoinOpening({ accountId, prefill, prefillHistory, session, onClos
   // The note goes only with a request the owner decides.
   const asksApproval = preview.phase === "ready" && answer?.status === "open" &&
     answer.details?.admission === "approval";
-  // Every joinable Space offers the history window; it is stored right before the join.
+  // A joinable Space offers the history window unless its joiners hold from
+  // their grant; a chosen window is stored right before the join.
   const showHistory = preview.phase === "ready" && answer?.status === "open" &&
-    answer.spaceId !== null && answer.details?.admission !== "invite_only";
+    answer.spaceId !== null && answer.details?.admission !== "invite_only" &&
+    answer.details?.historyPolicy !== "fromGrant";
   const canSubmit = !full && joinSubmitReady(preview, state.note);
 
   return (
