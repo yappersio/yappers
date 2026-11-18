@@ -851,6 +851,14 @@ describe("the 10 s stats", () => {
       bitrateBps: 240_000,
       keyframes: 1,
       droppedFrames: 1,
+      deliveredWidth: 1_920,
+      deliveredHeight: 1_080,
+      askedWidth: 1_920,
+      askedHeight: 1_080,
+      droppedEncoderQueue: 1,
+      droppedPipeline: 0,
+      droppedHost: 0,
+      bitsPerPixel: expect.any(Number),
     }));
     expect(h.controller.getState().stats?.[0]).toMatchObject({
       encoding: 0,

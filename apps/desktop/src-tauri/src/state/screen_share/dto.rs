@@ -877,6 +877,19 @@ pub struct MediaStatsInput {
     bitrate_bps: u32,
     keyframes: u32,
     dropped_frames: u32,
+    /// The capture's delivered size, when it reports one.
+    delivered_width: Option<u16>,
+    delivered_height: Option<u16>,
+    /// The size the encoding aims at.
+    asked_width: u16,
+    asked_height: u16,
+    /// Frames turned back by the encoder's queue, the page's pipeline and the
+    /// host.
+    dropped_encoder_queue: u32,
+    dropped_pipeline: u32,
+    dropped_host: u32,
+    /// The measured bitrate over the encoding's pixels a second.
+    bits_per_pixel: f32,
     received_fps: u16,
     decoded_fps: u16,
     delay_ms: u32,
@@ -887,6 +900,13 @@ pub struct MediaStatsInput {
 
 impl MediaStatsInput {
     pub(crate) fn validate(&self) -> Result<(), DesktopStateError> {
+        let delivered = match (self.delivered_width, self.delivered_height) {
+            (Some(width), Some(height)) => {
+                (1..=4_096).contains(&width) && (1..=4_096).contains(&height)
+            }
+            (None, None) => true,
+            _ => false,
+        };
         let bounded = self.encoding.is_none_or(|encoding| encoding < 2)
             && self.capture_fps <= 240
             && self.encode_fps <= 240
@@ -897,7 +917,15 @@ impl MediaStatsInput {
             && self.keyframes <= 1_000_000
             && self.dropped_frames <= 1_000_000
             && self.delay_ms <= 3_600_000
-            && self.frozen_ms <= 3_600_000;
+            && self.frozen_ms <= 3_600_000
+            && delivered
+            && (1..=4_096).contains(&self.asked_width)
+            && (1..=4_096).contains(&self.asked_height)
+            && self.dropped_encoder_queue <= 1_000_000
+            && self.dropped_pipeline <= 1_000_000
+            && self.dropped_host <= 1_000_000
+            && self.bits_per_pixel.is_finite()
+            && (0.0..=100.0).contains(&self.bits_per_pixel);
         if bounded {
             Ok(())
         } else {
@@ -918,6 +946,14 @@ impl MediaStatsInput {
             bitrate_bps = self.bitrate_bps,
             keyframes = self.keyframes,
             dropped_frames = self.dropped_frames,
+            delivered_width = self.delivered_width,
+            delivered_height = self.delivered_height,
+            asked_width = self.asked_width,
+            asked_height = self.asked_height,
+            dropped_encoder_queue = self.dropped_encoder_queue,
+            dropped_pipeline = self.dropped_pipeline,
+            dropped_host = self.dropped_host,
+            bits_per_pixel = self.bits_per_pixel,
             received_fps = self.received_fps,
             decoded_fps = self.decoded_fps,
             delay_ms = self.delay_ms,

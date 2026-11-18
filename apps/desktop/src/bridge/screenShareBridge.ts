@@ -384,6 +384,18 @@ export interface MediaStats {
   bitrateBps: number;
   keyframes: number;
   droppedFrames: number;
+  /** The capture's delivered size, when it reports one. */
+  deliveredWidth: number | null;
+  deliveredHeight: number | null;
+  /** The size the encoding aims at. */
+  askedWidth: number;
+  askedHeight: number;
+  /** Frames turned back by the encoder's queue, the page's pipeline and the host. */
+  droppedEncoderQueue: number;
+  droppedPipeline: number;
+  droppedHost: number;
+  /** The measured bitrate over the encoding's pixels a second. */
+  bitsPerPixel: number;
   receivedFps: number;
   decodedFps: number;
   delayMs: number;
