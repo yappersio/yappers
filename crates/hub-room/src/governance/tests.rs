@@ -7672,8 +7672,7 @@ fn measure_checkpoint_stub_scan_cost_over_replaceable_history() {
     let _no_stub_cross_check = crate::governance::without_stub_cross_check();
     let _no_coverage_cross_check = crate::governance::without_coverage_cross_check();
     let _no_frontier_cross_check = crate::governance::without_frontier_cross_check();
-    let _no_stub_eligibility_cross_check =
-        crate::governance::without_stub_eligibility_cross_check();
+    let _no_stub_delta_cross_check = crate::governance::without_stub_delta_cross_check();
     for checkpoints in [10_usize, 20, 40, 80] {
         let fixture_started = std::time::Instant::now();
         let (inputs, ids) = checkpoint_life_with_role_updates(checkpoints);

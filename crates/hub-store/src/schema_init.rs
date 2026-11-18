@@ -15,7 +15,9 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// Schema 136 orders the outbox pending index by queue sequence (FIFO per route).
 /// Schema 137 stamps the reader level and frames the unversioned store rows.
 /// Schema 139 records the channel-key rotations a device still owes (SEC-1).
-pub const CURRENT_SCHEMA_VERSION: u64 = 139;
+/// Schema 140 drops governance checkpoints written before the set-root format;
+/// their page-format rows would not match a recomputation.
+pub const CURRENT_SCHEMA_VERSION: u64 = 140;
 
 /// The forward marker: the oldest schema version whose builds read a store this build writes.
 /// A build stamps it on a fresh store, and every build refuses a store stamped above its own
