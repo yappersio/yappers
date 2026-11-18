@@ -181,7 +181,6 @@ export const screenShareMessages = {
   cameraFailed: "The camera couldn't start",
   cameraNotAllowed: "You can't turn on a camera here",
   cameraBackground: "Camera turned off in the background",
-  cameraStoppedForScreen: "Camera turned off: it can't run with screen share",
 
   // Settings > Voice.
   helpRelay: "Help relay calls and streams",
