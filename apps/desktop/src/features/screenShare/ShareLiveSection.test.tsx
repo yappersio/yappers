@@ -53,6 +53,7 @@ function render(
         onStop={() => {}}
         onChangeSource={() => {}}
         onQuality={() => {}}
+        onBestFor={() => {}}
         onSound={() => {}}
       />
     </I18nProvider>,

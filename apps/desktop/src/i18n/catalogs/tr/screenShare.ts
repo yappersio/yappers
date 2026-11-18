@@ -56,6 +56,9 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   },
   frameRate: "Kare hızı",
   frameRateName: (frameRate: number) => `${frameRate} fps`,
+  bestFor: "Şunun için",
+  smoothMotion: "Akıcı hareket",
+  sharpText: "Net yazı",
   directViewers: (count: number) =>
     count === 1
       ? "Bağlantın bu kalitede 1 izleyiciye doğrudan yetiyor."

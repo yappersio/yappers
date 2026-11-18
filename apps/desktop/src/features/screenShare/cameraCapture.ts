@@ -113,8 +113,8 @@ export function cameraCapture(dependencies: CameraCaptureDependencies): CaptureS
     async constrain(track: MediaStreamTrack, cap: Size, fps: number): Promise<Size> {
       await track
         .applyConstraints({
-          width: { max: cap.width },
-          height: { max: cap.height },
+          width: { ideal: cap.width, max: cap.width },
+          height: { ideal: cap.height, max: cap.height },
           frameRate: { max: fps },
         })
         .catch(() => undefined);

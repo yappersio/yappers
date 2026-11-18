@@ -56,6 +56,7 @@ function capabilities(
 const CHOICE: GoLiveChoiceState = {
   surface: "monitor",
   quality: { resolution: "p1080", frameRate: 30 },
+  bestFor: "motion",
   sound: true,
 };
 
@@ -239,10 +240,22 @@ describe("GoLiveDialogView", () => {
     expect("disabled" in (byRole(render(), "radio", "720p")?.attrs ?? {})).toBe(false);
   });
 
+  it("offers Best for as one row, Smooth motion and Sharp text, in both languages", () => {
+    const english = render();
+    expect(byRole(english, "radio", "Smooth motion")).not.toBeNull();
+    expect(byRole(english, "radio", "Sharp text")).not.toBeNull();
+    expect(words(english)).toContain("Best for");
+
+    const turkish = render({ locale: "tr" });
+    expect(byRole(turkish, "radio", "Akıcı hareket")).not.toBeNull();
+    expect(byRole(turkish, "radio", "Net yazı")).not.toBeNull();
+    expect(words(turkish)).toContain("Şunun için");
+  });
+
   it("in privacy mode offers 720p and 1080p at 30 fps at most, and says fewer viewers are fed directly", () => {
     const html = render({
       privacyMode: true,
-      choice: { surface: "monitor", quality: { resolution: "p720", frameRate: 30 }, sound: true },
+      choice: { surface: "monitor", quality: { resolution: "p720", frameRate: 30 }, bestFor: "motion", sound: true },
     });
     expect(byRole(html, "radio", "720p")).not.toBeNull();
     expect(byRole(html, "radio", "1080p")).not.toBeNull();

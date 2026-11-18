@@ -62,6 +62,9 @@ export const screenShareMessages = {
   },
   frameRate: "Frame rate",
   frameRateName: (frameRate: number) => `${frameRate} fps`,
+  bestFor: "Best for",
+  smoothMotion: "Smooth motion",
+  sharpText: "Sharp text",
   directViewers: (count: number) =>
     count === 1
       ? "Your connection feeds 1 viewer directly at this quality."

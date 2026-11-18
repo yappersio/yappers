@@ -25,11 +25,11 @@ export function fitSize(source: Size, cap: Size): Size {
 }
 
 /**
- * The track's `contentHint`: `detail` for the 15 and 30 fps presets, so text stays sharp and the
- * frame rate drops first; `motion` for 60 fps, so the resolution drops first.
+ * The track's `contentHint` from the screen's "Best for": `motion` for Smooth motion, `detail`
+ * for Sharp text.
  */
-export function contentHintFor(fps: number): "detail" | "motion" {
-  return fps >= 60 ? "motion" : "detail";
+export function contentHintFor(bestFor: "motion" | "text"): "detail" | "motion" {
+  return bestFor === "motion" ? "motion" : "detail";
 }
 
 // -- H.264 --

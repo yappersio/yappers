@@ -569,7 +569,13 @@ export function createPublisher(
       return { ok: false, reason: "cancelled" };
     }
 
-    const sourceSize = captured.size;
+    const sourceSize = camera
+      ? captured.size
+      : await capture.constrain(
+          captured.track,
+          capture.cap(preset, null),
+          preset.frameRate,
+        );
     const mainCap = capture.cap(preset, camera ? sourceSize : null);
     const size = capture.encodeSize(sourceSize, mainCap);
     const bestFor: BestFor = request.bestFor ?? (preset.frameRate >= 60 ? "motion" : "text");

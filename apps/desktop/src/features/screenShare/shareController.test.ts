@@ -628,8 +628,8 @@ describe("what the share tells its sharer", () => {
       stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 30, audio: false  },
     });
     expect(track.constraints.at(-1)).toEqual({
-      width: { max: 1_280 },
-      height: { max: 720 },
+      width: { ideal: 1_280, max: 1_280 },
+      height: { ideal: 720, max: 720 },
       frameRate: { max: 15 },
     });
     // The 60 fps hint stays as the quality's, whatever the frame rate falls to.
@@ -1014,8 +1014,8 @@ describe("changing the quality", () => {
       bestFor: "text",
     });
     expect(track.constraints.at(-1)).toEqual({
-      width: { max: 1_280 },
-      height: { max: 720 },
+      width: { ideal: 1_280, max: 1_280 },
+      height: { ideal: 720, max: 720 },
       frameRate: { max: 15 },
     });
     expect(h.handle.update).toHaveBeenCalledExactlyOnceWith({
@@ -1094,6 +1094,18 @@ describe("changing the quality", () => {
     expect(failed(await h.controller.changeSource())).toEqual({ ok: false, reason: "busy" });
     finish();
     expect(await first).toEqual({ ok: true });
+  });
+
+  it("changes Best for as an update: hint and bitrate mode, no restart", async () => {
+    const h = harness();
+    const { track } = await h.goLive(Q1440_60, { width: 2_560, height: 1_440 });
+    expect(h.controller.getState().bestFor).toBe("motion");
+    expect(await h.controller.setBestFor("text")).toEqual({ ok: true });
+    expect(h.controller.getState()).toMatchObject({ phase: "live", bestFor: "text" });
+    expect(track.contentHint).toBe("detail");
+    expect(h.encoder().named("setTargets").at(-1)).toMatchObject({ bestFor: "text" });
+    expect(h.backendStart).toHaveBeenCalledTimes(1);
+    expect(h.handle.update).not.toHaveBeenCalled();
   });
 
   it("puts the encoder back when the backend refuses the change", async () => {
