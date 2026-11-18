@@ -26,9 +26,9 @@ function deliver(state, payload, from, index = 0) {
 
 function joined() {
   let state = initialState();
-  const first = createJoin(ada, state, 1_000);
+  const first = createJoin(ada, 1_000);
   state = deliver(state, first, ada);
-  const second = createJoin(emre, state, 1_001);
+  const second = createJoin(emre, 1_001);
   state = deliver(state, second, emre);
   return { state, first, second };
 }
@@ -53,11 +53,10 @@ function playMoves() {
 }
 
 test("concurrent joins keep both players in either delivery order", () => {
-  const first = createJoin(ada, initialState(), 1_000);
-  let second = createJoin(emre, initialState(), 1_001);
-  // Both joins name no predecessor: each peer joined before hearing the other.
-  assert.equal(first.prev, null);
-  assert.equal(second.prev, null);
+  const first = createJoin(ada, 1_000);
+  const second = createJoin(emre, 1_001);
+  // Each peer joined before hearing the other; the verified sender and
+  // sequence, not a payload predecessor, decide the roster.
   const deliveries = [
     { payload: first, from: ada },
     { payload: second, from: emre },
@@ -100,7 +99,7 @@ test("a spectator's move is never played", () => {
   state = deliver(state, spectatorMove, zoe);
   const game = derive(state);
   assert.equal(game.board[4], null);
-  assert.equal(game.invalid, false);
+  assert.ok(!game.invalid);
   assert.equal(game.played, 0);
 });
 
@@ -117,14 +116,16 @@ test("the verified sender, not the payload's by field, decides the turn", () => 
     at: 2_000,
     op: "forged-first",
   };
-  // Emre delivers a move that claims Ada wrote it. The host metadata says Emre.
+  // Emre delivers a move that claims Ada wrote it. The host metadata says Emre,
+  // so it is a wrong-turn root and is ignored, not allowed to freeze the game.
   state = deliver(state, forged, emre);
   const game = derive(state);
-  assert.equal(game.invalid, true, "O moved first; the chain stops");
+  assert.ok(!game.invalid);
   assert.equal(game.board[0], null);
+  assert.equal(game.nextAddr, ada.addr);
 });
 
-test("an out-of-turn second move stops the chain", () => {
+test("an out-of-turn second move is skipped instead of stopping the game", () => {
   let { state } = joined();
   const first = createMove(derive(state), 0, ada, 2_000);
   state = deliver(state, first, ada);
@@ -143,9 +144,10 @@ test("an out-of-turn second move stops the chain", () => {
   };
   state = deliver(state, forged, ada);
   const game = derive(state);
-  assert.equal(game.invalid, true);
+  assert.ok(!game.invalid);
   assert.equal(game.board[0], "X");
   assert.equal(game.board[4], null);
+  assert.equal(game.nextAddr, emre.addr);
 });
 
 test("both rematch votes advance the round in either order", () => {
@@ -184,14 +186,104 @@ test("only the two players can move and vote", () => {
   assert.equal(displayName("", "abcdefghij"), "abcdefgh");
 });
 
+test("a later root join with an early at cannot displace a player", () => {
+  let state = initialState();
+  state = deliver(state, createJoin(ada, 1_000), ada);
+  state = deliver(state, createJoin(emre, 1_001), emre);
+  const zoeRoot = {
+    v: 1,
+    kind: "join",
+    prev: null,
+    at: 1,
+    op: "zoe-root",
+  };
+  state = deliver(state, zoeRoot, zoe);
+  assert.deepEqual(
+    derive(state).players.map((player) => player.addr),
+    ["ada", "emre"],
+  );
+});
+
+test("a later root move with an early at cannot truncate the board", () => {
+  const { state: joinedState } = joined();
+  const first = createMove(derive(joinedState), 0, ada, 2_000);
+  assert.ok(first);
+  let state = deliver(joinedState, first, ada);
+  const lateRoot = {
+    v: 1,
+    kind: "move",
+    round: 0,
+    prev: null,
+    cell: 4,
+    by: ada.addr,
+    byName: ada.name,
+    at: 0,
+    op: "ada-root-2",
+  };
+  state = deliver(state, lateRoot, ada);
+  const game = derive(state);
+  assert.equal(game.board[0], "X");
+  assert.equal(game.board[4], null);
+  assert.equal(game.played, 1);
+});
+
+test("an out-of-turn child is skipped instead of freezing the game", () => {
+  const { state: joinedState } = joined();
+  const first = createMove(derive(joinedState), 0, ada, 2_000);
+  assert.ok(first);
+  let state = deliver(joinedState, first, ada);
+  const outOfTurn = {
+    v: 1,
+    kind: "move",
+    round: 0,
+    prev: first.op,
+    cell: 4,
+    by: ada.addr,
+    byName: ada.name,
+    at: 0,
+    op: "ada-second",
+  };
+  state = deliver(state, outOfTurn, ada);
+  const game = derive(state);
+  assert.ok(!game.invalid, "the wrong-turn sibling must not freeze the game");
+  assert.equal(game.board[0], "X");
+  assert.equal(game.nextAddr, emre.addr);
+  const reply = createMove(derive(state), 3, emre, 2_001);
+  assert.ok(reply, "the opponent can still play");
+  state = deliver(state, reply, emre);
+  assert.equal(derive(state).board[3], "O");
+});
+
+test("the roster freezes at the first move and ignores a later join", () => {
+  const { state: joinedState } = joined();
+  const first = createMove(derive(joinedState), 0, ada, 2_000);
+  assert.ok(first);
+  let state = deliver(joinedState, first, ada);
+  const earlyJoiner = { addr: "aaa", name: "Zoe" };
+  const late = {
+    v: 1,
+    kind: "join",
+    prev: null,
+    at: 1,
+    op: "late-join",
+  };
+  state = deliver(state, late, earlyJoiner);
+  const game = derive(state);
+  assert.deepEqual(
+    game.players.map((player) => player.addr),
+    ["ada", "emre"],
+  );
+  assert.equal(game.board[0], "X");
+});
+
 test("a claimed name is shown beside the verified address", async () => {
   const host = new FakePeer("peer", "Peer");
   const app = await loadApp("../tictactoe/app.js", host);
   const mallory = { addr: "mallory0123456789", name: "Ada" };
   let state = initialState();
-  const first = createJoin(mallory, state, 1_000);
+  const first = createJoin(mallory, 1_000);
   state = deliver(state, first, mallory);
-  const second = createJoin(emre, state, 1_001);
+  const second = createJoin(emre, 1_001);
   state = deliver(state, second, emre);
   host.receive(first, mallory, { sequence: 1 });
   host.receive(second, emre, { sequence: 1 });
@@ -205,9 +297,9 @@ test("the app keeps an earlier join that arrives after a newer move from the sam
   const host = new FakePeer("peer", "Peer");
   const app = await loadApp("../tictactoe/app.js", host);
   let state = initialState();
-  const adaJoin = createJoin(ada, state, 1_000);
+  const adaJoin = createJoin(ada, 1_000);
   state = deliver(state, adaJoin, ada);
-  const emreJoin = createJoin(emre, state, 1_001);
+  const emreJoin = createJoin(emre, 1_001);
   state = deliver(state, emreJoin, emre);
   const adaMove = createMove(derive(state), 0, ada, 2_000);
   assert.ok(adaMove);

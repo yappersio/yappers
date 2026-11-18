@@ -30,9 +30,11 @@ function previous(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 128 ? value : null;
 }
 
-function compareOp(left, right) {
-  if (left.at !== right.at) return left.at - right.at;
+// The host-verified author sequence orders one sender's operations. A crafted
+// payload `at` cannot move an operation before or after another.
+function compareNode(left, right) {
   if (left.by !== right.by) return left.by < right.by ? -1 : 1;
+  if (left.sequence !== right.sequence) return left.sequence - right.sequence;
   if (left.op !== right.op) return left.op < right.op ? -1 : 1;
   return 0;
 }
@@ -46,16 +48,20 @@ function newOpId(identity, now) {
 
 // The host-verified sender when a Yappers host delivered the update, else the
 // standard webxdc payload fallback. Names are display data, never identity.
+// The sequence is the author's own; it orders that author's operations.
 export function updateSender(update) {
   const verified = update?.yappers?.sender?.addr;
   const payload = update?.payload ?? {};
   const info = update?.info ?? {};
+  const sequence = update?.yappers?.sequence;
   return {
     addr: typeof verified === "string" && verified ? verified : stringOrEmpty(payload.by),
     name:
       stringOrEmpty(payload.byName) ||
       stringOrEmpty(info.senderName) ||
       stringOrEmpty(info.sender),
+    sequence:
+      typeof sequence === "number" && Number.isFinite(sequence) ? sequence : null,
   };
 }
 
@@ -71,6 +77,7 @@ export function reduce(state, update) {
   const base = {
     op: stringOrEmpty(payload.op).slice(0, 128),
     at: numberOrZero(payload.at),
+    sequence: sender.sequence ?? numberOrZero(payload.at),
     by: sender.addr,
     byName: sender.name.slice(0, 80),
   };
@@ -78,10 +85,7 @@ export function reduce(state, update) {
 
   if (payload.kind === "join") {
     if (state.joins[base.op]) return state;
-    return {
-      ...state,
-      joins: { ...state.joins, [base.op]: { ...base, prev: previous(payload.prev) } },
-    };
+    return { ...state, joins: { ...state.joins, [base.op]: base } };
   }
 
   if (payload.kind === "move") {
@@ -96,6 +100,11 @@ export function reduce(state, update) {
     ) {
       return state;
     }
+    const roster = Array.isArray(payload.roster)
+      ? payload.roster
+          .filter((op) => typeof op === "string" && op.length > 0 && op.length <= 128)
+          .slice(0, 2)
+      : [];
     return {
       ...state,
       moves: {
@@ -105,6 +114,7 @@ export function reduce(state, update) {
           prev: previous(payload.prev),
           cell: payload.cell,
           round: payload.round,
+          roster,
         },
       },
     };
@@ -128,70 +138,83 @@ export function reduce(state, update) {
   return state;
 }
 
-// One predecessor chain, selected by the smallest (at, by, op) at every fork.
-// A node whose predecessor is missing is not reachable and never played.
-function chain(nodes) {
-  const children = new Map();
-  for (const node of nodes) {
-    const key = node.prev ?? null;
-    if (!children.has(key)) children.set(key, []);
-    children.get(key).push(node);
-  }
-  for (const list of children.values()) list.sort(compareOp);
-  const result = [];
-  const seen = new Set();
-  let current = (children.get(null) ?? [])[0];
-  while (current && !seen.has(current.op)) {
-    seen.add(current.op);
-    result.push(current);
-    current = (children.get(current.op) ?? [])[0];
-  }
-  return result;
-}
-
 // Joins are not turns: two peers may both join before hearing from each other.
-// A deterministic causal order keeps both, respecting `prev` when it is known.
-function causalOrder(nodes) {
-  const known = new Set(nodes.map((node) => node.op));
-  const children = new Map();
-  const waiting = new Map(nodes.map((node) => [node.op, 0]));
-  for (const node of nodes) {
-    if (node.prev && known.has(node.prev)) {
-      waiting.set(node.op, 1);
-      if (!children.has(node.prev)) children.set(node.prev, []);
-      children.get(node.prev).push(node);
-    }
-  }
-  const ready = nodes.filter((node) => waiting.get(node.op) === 0).sort(compareOp);
-  const result = [];
-  while (ready.length > 0) {
-    const node = ready.shift();
-    result.push(node);
-    for (const child of (children.get(node.op) ?? []).slice().sort(compareOp)) {
-      waiting.set(child.op, waiting.get(child.op) - 1);
-      if (waiting.get(child.op) === 0) {
-        ready.push(child);
-        ready.sort(compareOp);
-      }
-    }
-  }
-  return result;
-}
-
-export function joinTail(state) {
-  const joins = causalOrder(Object.values(state.joins));
-  return joins.length > 0 ? joins[joins.length - 1].op : null;
-}
-
-function playersOf(state) {
+// The verified sender and the author's sequence, never the payload's `at`,
+// decide the two candidates.
+function candidatesOf(state) {
   const players = [];
-  for (const join of causalOrder(Object.values(state.joins))) {
+  for (const join of Object.values(state.joins).sort(compareNode)) {
     if (players.length >= 2) break;
     if (!players.some((player) => player.addr === join.by)) {
-      players.push({ addr: join.by, name: join.byName });
+      players.push({ addr: join.by, name: join.byName, join: join.op });
     }
   }
   return players;
+}
+
+// The first move names the two joins its author played with, so a join that
+// arrives later is a spectator. The sample is client-authoritative: a
+// modified player can lie in its own move, but no spectator can rewrite one.
+function frozenPlayers(state, candidates) {
+  const roots = Object.values(state.moves).filter(
+    (move) =>
+      move.round === 0 &&
+      move.prev === null &&
+      move.roster.length > 0 &&
+      candidates.some((player) => player.addr === move.by),
+  );
+  if (roots.length === 0) return candidates;
+  const expected = candidates[0]?.addr;
+  const eligible = roots.filter((move) => move.by === expected);
+  const root = [...(eligible.length > 0 ? eligible : roots)].sort(compareNode)[0];
+  const players = [];
+  for (const op of root.roster) {
+    const join = state.joins[op];
+    if (!join || players.some((player) => player.addr === join.by)) continue;
+    players.push({ addr: join.by, name: join.byName, join: join.op });
+    if (players.length === 2) break;
+  }
+  return players.length === 2 ? players : candidates;
+}
+
+// Walk the one legal next move for the expected player. A sibling from the
+// wrong player, a repeated cell or a fork not rooted at the round start is
+// skipped, so one bad update cannot freeze the game.
+function validChain(moves, players) {
+  if (players.length < 2) return [];
+  const children = new Map();
+  for (const move of moves) {
+    if (!children.has(move.prev)) children.set(move.prev, []);
+    children.get(move.prev).push(move);
+  }
+  for (const list of children.values()) list.sort(compareNode);
+  const legal = (move) =>
+    Number.isInteger(move.cell) && move.cell >= 0 && move.cell <= 8;
+  const result = [];
+  const seen = new Set();
+  let current = (children.get(null) ?? []).find(
+    (move) => move.by === players[0].addr && legal(move),
+  );
+  while (current && !seen.has(current.op)) {
+    const index = result.length;
+    if (
+      current.by !== players[index % 2].addr ||
+      !legal(current) ||
+      result.some((move) => move.cell === current.cell)
+    ) {
+      break;
+    }
+    seen.add(current.op);
+    result.push(current);
+    const next = players[(index + 1) % 2].addr;
+    current = (children.get(current.op) ?? []).find(
+      (move) =>
+        move.by === next &&
+        legal(move) &&
+        !result.some((played) => played.cell === move.cell),
+    );
+  }
+  return result;
 }
 
 function currentRound(state, players) {
@@ -237,60 +260,44 @@ export function displayName(name, addr) {
 }
 
 export function derive(state) {
-  const players = playersOf(state);
+  const candidates = candidatesOf(state);
+  const players = frozenPlayers(state, candidates);
   const round = currentRound(state, players);
   const byPlayer = new Set(players.map((player) => player.addr));
-  const moves = chain(
+  const moves = validChain(
     Object.values(state.moves).filter(
       (move) => move.round === round && byPlayer.has(move.by),
     ),
+    players,
   );
 
   const board = Array(9).fill(null);
   let head = null;
-  let played = 0;
-  let invalid = false;
   for (let index = 0; index < moves.length; index += 1) {
-    const move = moves[index];
-    const player = players[index % 2];
-    if (
-      !player ||
-      move.by !== player.addr ||
-      !Number.isInteger(move.cell) ||
-      move.cell < 0 ||
-      move.cell > 8 ||
-      board[move.cell] !== null
-    ) {
-      invalid = true;
-      break;
-    }
-    board[move.cell] = index % 2 === 0 ? "X" : "O";
-    head = move.op;
-    played = index + 1;
+    board[moves[index].cell] = index % 2 === 0 ? "X" : "O";
+    head = moves[index].op;
   }
 
   const winner = winnerOf(board);
   const draw = !winner && board.every((cell) => cell !== null);
-  const open = players.length === 2 && !winner && !draw && !invalid;
+  const open = players.length === 2 && !winner && !draw;
   return {
     players,
     round,
     board,
     head,
-    played,
+    played: moves.length,
     winner,
     draw,
-    invalid,
-    nextAddr: open ? players[played % 2].addr : null,
+    nextAddr: open ? players[moves.length % 2].addr : null,
     active: open,
   };
 }
 
-export function createJoin(identity, state, now = Date.now()) {
+export function createJoin(identity, now = Date.now()) {
   return {
     v: VERSION,
     kind: "join",
-    prev: joinTail(state),
     by: identity.addr,
     byName: identity.name,
     at: now,
@@ -309,6 +316,7 @@ export function createMove(derived, cell, identity, now = Date.now()) {
     round: derived.round,
     prev: derived.head,
     cell,
+    roster: derived.players.map((player) => player.join),
     by: identity.addr,
     byName: identity.name,
     at: now,

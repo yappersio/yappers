@@ -26,7 +26,6 @@ const COPY = {
     turn: (name, symbol) => `${name}'s turn: ${symbol}`,
     won: (name, symbol) => `${name} wins as ${symbol}.`,
     draw: "It's a draw.",
-    invalid: "The game stopped: an invalid move was received.",
     legend: (x, o) => `X ${x} · O ${o}`,
     rematch: "Rematch",
     rematchWaiting: "Waiting for the other player…",
@@ -48,7 +47,6 @@ const COPY = {
     turn: (name, symbol) => `Sıra ${name}: ${symbol}`,
     won: (name, symbol) => `${name} ${symbol} olarak kazandı.`,
     draw: "Berabere.",
-    invalid: "Oyun durdu: geçersiz bir hamle geldi.",
     legend: (x, o) => `X ${x} · O ${o}`,
     rematch: "Yeniden oyna",
     rematchWaiting: "Diğer oyuncu bekleniyor…",
@@ -103,7 +101,7 @@ function element(tag, className, content) {
 function joinIfNeeded() {
   if (!live || !canWrite) return;
   const joined = Object.values(state.joins).some((join) => join.by === identity.addr);
-  if (!joined) send(createJoin(identity, state));
+  if (!joined) send(createJoin(identity));
 }
 
 function render() {
@@ -115,8 +113,6 @@ function render() {
   const selfIsPlayer = game.players.some((player) => player.addr === identity.addr);
   if (!canWrite) {
     status.textContent = text.readOnly;
-  } else if (game.invalid) {
-    status.textContent = text.invalid;
   } else if (game.winner) {
     const winner = game.players[game.winner === "X" ? 0 : 1];
     status.textContent = text.won(
@@ -159,7 +155,7 @@ function render() {
     }),
   );
 
-  const finished = Boolean(game.winner || game.draw || game.invalid);
+  const finished = Boolean(game.winner || game.draw);
   rematch.hidden = !finished || game.players.length < 2;
   const voted = hasVoted(state, game.round, identity.addr);
   rematch.disabled = !canWrite || !selfIsPlayer || voted;
@@ -214,11 +210,11 @@ function seedPreview() {
   const you = { addr: identity.addr, name: identity.name };
   let joins = initialState();
   joins = reduce(joins, {
-    payload: createJoin(you, joins, now),
+    payload: createJoin(you, now),
     yappers: { sender: { addr: you.addr } },
   });
   joins = reduce(joins, {
-    payload: createJoin(ada, joins, now + 1),
+    payload: createJoin(ada, now + 1),
     yappers: { sender: { addr: ada.addr } },
   });
   state = joins;
@@ -228,18 +224,10 @@ function seedPreview() {
     [you.addr, 4],
     [ada.addr, 2],
   ].entries()) {
-    const game = derive(state);
-    const move = {
-      v: 1,
-      kind: "move",
-      round: game.round,
-      prev: game.head,
-      cell,
-      by: addr,
-      byName: addr === you.addr ? you.name : ada.name,
-      at: now + 2 + index,
-      op: `preview-move-${index}`,
-    };
-    state = reduce(state, { payload: move, yappers: { sender: { addr } } });
+    const person = addr === you.addr ? you : ada;
+    const move = createMove(derive(state), cell, person, now + 2 + index);
+    if (move) {
+      state = reduce(state, { payload: move, yappers: { sender: { addr } } });
+    }
   }
 }
