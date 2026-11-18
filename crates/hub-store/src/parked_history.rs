@@ -33,6 +33,10 @@ pub struct PreparedParkedHistory {
     scope: LocalHistoryScope,
 }
 impl PreparedParkedHistory {
+    /// `format_level` is the build that parked the row. Level `0` is the floor
+    /// below every build: the owned replay uses it for a peer edit that is not
+    /// due yet, so this build's next replay admits it rather than waiting for
+    /// a format-level rise.
     pub fn new(
         device: &DeviceKeyBundle,
         scope: LocalHistoryScope,
@@ -41,7 +45,7 @@ impl PreparedParkedHistory {
         format_level: u32,
         entropy: &mut impl EntropySource,
     ) -> Result<Self, MessageArchiveStoreError> {
-        if admitted_at_ms == 0 || format_level == 0 || format_level > hub_core::FORMAT_LEVEL {
+        if admitted_at_ms == 0 || format_level > hub_core::FORMAT_LEVEL {
             return Err(MessageArchiveStoreError::InvalidHistoryRequest);
         }
         let sealed = SealedLocalHistory::seal(device, scope, entry, entropy)?;
@@ -391,8 +395,15 @@ mod tests {
             let prepared = (after + 1..=end)
                 .map(|seq| {
                     let s = scope(&device, seq as u64, 2);
-                    PreparedParkedHistory::new(&device, s, &unknown(s), seq as u64, 1, &mut entropy)
-                        .unwrap()
+                    PreparedParkedHistory::new(
+                        &device,
+                        s,
+                        &unknown(s),
+                        seq as u64,
+                        hub_core::FORMAT_LEVEL.saturating_sub(1),
+                        &mut entropy,
+                    )
+                    .unwrap()
                 })
                 .collect();
             assert_eq!(
@@ -543,7 +554,15 @@ mod tests {
                 let mut entry = unknown(s);
                 entry.payload =
                     BoundedBytes::new(vec![61; DM_HISTORY_ENTRY_PAYLOAD_BYTES]).unwrap();
-                PreparedParkedHistory::new(&device, s, &entry, seq, 1, &mut entropy).unwrap()
+                PreparedParkedHistory::new(
+                    &device,
+                    s,
+                    &entry,
+                    seq,
+                    hub_core::FORMAT_LEVEL.saturating_sub(1),
+                    &mut entropy,
+                )
+                .unwrap()
             })
             .collect();
         store
