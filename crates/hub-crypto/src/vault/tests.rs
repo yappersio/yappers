@@ -55,6 +55,42 @@ fn raw_device_payload_decoding_cannot_manufacture_restore_provenance() {
     );
 }
 
+/// FC-05: a version field past this build's is good data from a newer app. Every vault format
+/// answers the same typed "update the app", never corruption and never a fresh start.
+#[test]
+fn a_newer_vault_version_asks_for_an_update_in_every_format() {
+    let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(46)).unwrap();
+    let endpoint = crate::IrohEndpointSecret::from_bytes([47; 32]);
+    let mut device_payload = super::payload::encode_device_payload(&device, &endpoint, None)
+        .unwrap()
+        .as_ref()
+        .to_vec();
+    device_payload[0] = 2;
+    assert!(matches!(
+        decode_device_session(AccountId::from_bytes([46; 32]), &device_payload),
+        Err(VaultError::NeedsNewerApp(_))
+    ));
+
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let mut root_payload = encode_root_payload(&mnemonic).unwrap().as_ref().to_vec();
+    root_payload[0] = 2;
+    assert!(matches!(
+        decode_root_session(
+            mnemonic.derive_root_signing_key().unwrap().account_id(),
+            &root_payload
+        ),
+        Err(VaultError::NeedsNewerApp(_))
+    ));
+
+    let encoded_throttle = UnlockThrottle::default().encode().unwrap();
+    let mut throttle = encoded_throttle.to_vec();
+    throttle[8] = 2;
+    assert!(matches!(
+        UnlockThrottle::decode(&throttle),
+        Err(VaultError::NeedsNewerApp(_))
+    ));
+}
+
 struct PatternEntropy(u8);
 
 impl EntropySource for PatternEntropy {
@@ -341,6 +377,14 @@ fn wrong_password_and_authenticated_payload_damage_have_distinct_failures() {
         wrong_version.encode().unwrap_err(),
         VaultError::InvalidRecord
     );
+    // A record a newer app wrote decodes far enough to name its version: good data to update
+    // for, not damage.
+    let mut newer = record.encode().unwrap();
+    newer[8] = 2;
+    assert!(matches!(
+        VaultRecord::decode(&newer),
+        Err(VaultError::NeedsNewerApp(_))
+    ));
     let mut oversized = record.clone();
     oversized.payload_ciphertext.resize(4 * 1024 + 1, 0);
     assert_eq!(oversized.encode().unwrap_err(), VaultError::InvalidRecord);
