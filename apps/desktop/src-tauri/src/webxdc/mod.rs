@@ -512,8 +512,11 @@ pub(crate) async fn close_for_account_change(app: &AppHandle) {
 pub(crate) async fn hide_for_lock(app: &AppHandle) {
     #[cfg(windows)]
     {
-        if status_slot().runner.is_open() {
-            let _ = status_slot().runner.set_visible(app, false).await;
+        if status_slot().runner.is_open()
+            && status_slot().runner.set_visible(app, false).await.is_err()
+        {
+            // A view that cannot be hidden must not stay over the lock screen.
+            let _ = status_slot().runner.close(app).await;
         }
     }
     #[cfg(not(windows))]
