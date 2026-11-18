@@ -26,7 +26,7 @@ pub async fn use_default_server(
     state: Active,
 ) -> Result<ServerLinkAppliedResponse, CommandError> {
     let result = state.use_default_server().await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
 
@@ -37,6 +37,6 @@ pub async fn apply_server_link(
     state: Active,
 ) -> Result<ServerLinkAppliedResponse, CommandError> {
     let result = state.apply_server_link(&link).await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }

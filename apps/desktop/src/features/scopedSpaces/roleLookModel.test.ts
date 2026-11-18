@@ -3,10 +3,10 @@ import { describe, expect, it } from "vitest";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { LOOK_IDS } from "../../shared/theme/experiences";
+import { BUILT_IN_THEMES } from "../../shared/theme/builtInThemes";
 import { parseColor, contrastRatio } from "../../shared/theme/contrastPairs";
-import { TERMINAL_PRESETS } from "../../state/appearance/terminalColors";
 
-import { readableRoleColor, roleSurfaces } from "./roleColor";
+import { readableRoleColor, roleSurfacesForTheme } from "./roleColor";
 import { PLAIN_MEMBER_LOOK, memberLookIndex, nameLookFor, resolveMemberLook } from "./roleLookModel";
 
 const ADMINS = "a".repeat(64);
@@ -124,15 +124,15 @@ describe("memberLookIndex", () => {
 describe("nameLookFor", () => {
   it("uses the same actual surfaces for timeline and member names in either polarity", () => {
     const role = { ...PLAIN_MEMBER_LOOK, color: 0x3498db };
-    for (const pair of Object.values(TERMINAL_PRESETS)) {
-      const backgrounds = roleSurfaces("terminal-dark", pair)!;
-      expect(roleSurfaces("terminal-dark", { ...pair })).toBe(backgrounds);
+    for (const { theme } of BUILT_IN_THEMES) {
+      const backgrounds = roleSurfacesForTheme("terminal-dark", theme)!;
+      expect(roleSurfacesForTheme("terminal-dark", theme)).toEqual(backgrounds);
       const { color } = nameLookFor(role, "terminal-dark", backgrounds);
       for (const background of backgrounds)
         expect(contrastRatio(parseColor(color!)!, parseColor(background)!))
           .toBeGreaterThanOrEqual(4.5);
     }
-    expect(roleSurfaces("relay-dark", TERMINAL_PRESETS.inverted)).toBeUndefined();
+    expect(roleSurfacesForTheme("relay-dark", BUILT_IN_THEMES[1].theme)).toBeUndefined();
   });
 
   const look = resolveMemberLook([MODS, CREW], ROLES);

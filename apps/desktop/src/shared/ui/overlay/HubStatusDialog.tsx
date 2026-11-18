@@ -100,6 +100,8 @@ export interface HubStatusDialogProps extends HubStatusStageProps {
   busy?: boolean;
   /** `false`: a static specimen (markup tests, galleries), rendered in place, not modal. */
   portal?: boolean;
+  /** Show the close button; a switch with nothing to cancel turns it off. */
+  closeButton?: boolean;
 }
 
 /**
@@ -121,6 +123,7 @@ export function HubStatusDialog({
   dismissLocked,
   busy,
   portal,
+  closeButton,
   ...stage
 }: HubStatusDialogProps) {
   return (
@@ -135,6 +138,7 @@ export function HubStatusDialog({
       dismissLocked={dismissLocked}
       busy={busy}
       portal={portal}
+      closeButton={closeButton}
       headerActions={
         tip === undefined
           ? undefined

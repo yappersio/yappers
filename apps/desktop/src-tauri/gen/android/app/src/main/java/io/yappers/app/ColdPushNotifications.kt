@@ -27,8 +27,11 @@ internal object ColdPushNotifications {
     const val DISMISS = "io.yappers.app.COLD_PUSH_DISMISS"
     /** A tap on the content-free message hint: open the newest conversation the fetch brings. */
     const val OPEN_NEWEST = "io.yappers.app.COLD_PUSH_NEWEST"
+    /** The slot a routed notice belongs to; the tap switches the page to exactly it. */
+    const val EXTRA_SLOT = "io.yappers.app.COLD_PUSH_SLOT"
     const val CALL_TAG = "cold-push-call"
     const val MESSAGE_TAG = "cold-push-message"
+    const val ROUTED_TAG = "cold-push-routed"
     private const val SLOT = "coldCallReceipt"
     private const val ID = 940
     private fun prefs(c: Context) = c.getSharedPreferences("hub-native-notifications", Context.MODE_PRIVATE)
@@ -49,10 +52,19 @@ internal object ColdPushNotifications {
         (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
         manager(c).areNotificationsEnabled()
 
-    @Synchronized fun show(c: Context, wakeClass: Int): Boolean {
+    @Synchronized fun show(c: Context, wakeClass: Int, label: String? = null, routed: Boolean = false, slot: String? = null): Boolean {
         if (!permitted(c) || wakeClass !in 1..2) return false
+        val routedSlot = slot?.takeIf(PushPayload::isSlot)
         val copy = strings(c)
         val calls = wakeClass == 2
+        val localLabel = label?.takeIf { it.isNotEmpty() }
+        // A routed notice names only the local label; an unnamed slot falls back to generic text.
+        val routedText = if (routed) {
+            if (calls) localLabel?.let { copy.getString(R.string.push_other_call, it) }
+                ?: copy.getString(R.string.locked_call_title)
+            else localLabel?.let { copy.getString(R.string.push_other_activity, it) }
+                ?: copy.getString(R.string.push_new_message)
+        } else null
         // L11: a cold message notice follows the in-app sounds choice, as a warm one does.
         val sounds = prefs(c).getBoolean("pushSounds", true)
         val channel = if (calls) AndroidNotificationEngine.CALLS
@@ -63,18 +75,37 @@ internal object ColdPushNotifications {
                 if (calls) NotificationManager.IMPORTANCE_HIGH
                 else if (sounds) NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_LOW))
         if (manager(c).getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
-        val title = copy.getString(if (calls) R.string.locked_call_title else R.string.app_name)
+        val genericTitle = copy.getString(R.string.app_name)
+        val title = when {
+            routed -> routedText!!
+            calls -> copy.getString(R.string.locked_call_title)
+            else -> genericTitle
+        }
+        val openIntent = Intent(c, MainActivity::class.java).setAction(OPEN_NEWEST)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (routed && routedSlot != null) openIntent.putExtra(EXTRA_SLOT, routedSlot)
+        val open = PendingIntent.getActivity(c, ID, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = NotificationCompat.Builder(copy, channel).setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(title).setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setOnlyAlertOnce(true)
+            .setContentTitle(title).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
+        // The public lock-screen version never carries a label or message text.
+        val public = NotificationCompat.Builder(copy, channel).setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(if (calls) copy.getString(R.string.locked_call_title) else genericTitle)
+            .setContentText(if (calls) "" else copy.getString(R.string.push_new_message))
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC).build()
+        // Another account's call is a plain notice: its Accept could only reach the active account.
+        if (calls && routed) {
+            val notice = builder.setContentText(copy.getString(R.string.push_new_message))
+                .setContentIntent(open).setAutoCancel(true)
+                .setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setPublicVersion(public).build()
+            return try { manager(c).notify(ROUTED_TAG, ID, notice); true } catch (_: SecurityException) { false }
+        }
         if (!calls) {
-            val open = PendingIntent.getActivity(c, ID, Intent(c, MainActivity::class.java).setAction(OPEN_NEWEST)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val body = copy.getString(R.string.push_new_message)
+            val body = routedText ?: copy.getString(R.string.push_new_message)
             val notice = builder.setContentText(body).setContentIntent(open).setAutoCancel(true)
-                .setCategory(NotificationCompat.CATEGORY_MESSAGE).build()
-            notice.publicVersion = NotificationCompat.Builder(copy, channel).setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle(title).setContentText(body).setVisibility(NotificationCompat.VISIBILITY_PUBLIC).build()
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setPublicVersion(public).build()
             return try { manager(c).notify(MESSAGE_TAG, ID, notice); true } catch (_: SecurityException) { false }
         }
         val receipt = ColdCallReceipt(UUID.randomUUID().toString(), SystemClock.elapsedRealtime(), boot(c))
@@ -86,14 +117,12 @@ internal object ColdPushNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val decline = PendingIntent.getBroadcast(c, ID + 3, Intent(c, ColdPushDismissReceiver::class.java)
             .setAction(DISMISS).putExtra(LockedCallActivity.TOKEN, receipt.token), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val open = screen(false)
-        builder.setContentIntent(open).setDeleteIntent(decline).setCategory(NotificationCompat.CATEGORY_CALL)
+        val openCall = screen(false)
+        builder.setContentIntent(openCall).setDeleteIntent(decline).setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX).setOngoing(true).setTimeoutAfter(ColdCallReceipt.TTL_MS)
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(Person.Builder().setName(title).build(), decline, screen(true)))
-        if (Build.VERSION.SDK_INT < 34 || manager(c).canUseFullScreenIntent()) builder.setFullScreenIntent(open, true)
-        val notice = builder.build()
-        notice.publicVersion = NotificationCompat.Builder(copy, channel).setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(title).setVisibility(NotificationCompat.VISIBILITY_PUBLIC).build()
+        if (Build.VERSION.SDK_INT < 34 || manager(c).canUseFullScreenIntent()) builder.setFullScreenIntent(openCall, true)
+        val notice = builder.setPublicVersion(public).build()
         return try { manager(c).notify(CALL_TAG, ID, notice); true } catch (_: SecurityException) { dismiss(c, receipt.token); false }
     }
     @Synchronized fun ringing(c: Context, token: String): Boolean {
@@ -123,6 +152,7 @@ internal object ColdPushNotifications {
     @Synchronized fun clear(c: Context) {
         prefs(c).edit().remove(SLOT).commit()
         manager(c).cancel(CALL_TAG, ID)
+        manager(c).cancel(ROUTED_TAG, ID)
         clearMessage(c)
         LockedCallActivity.endCold()
     }

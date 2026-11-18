@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn unsupported_names_the_outer_kind_and_session_can_continue() {
         for input in [
-            frame(FrameKind::from_code(0x13).unwrap(), vec![]),
+            frame(FrameKind::from_code(0x14).unwrap(), vec![]),
             frame(FrameKind::PENDING, vec![0, 1, 3, 3, 1, 9]),
         ] {
             let encoded = encode_wire_frame(&input).unwrap();
@@ -170,6 +170,17 @@ mod tests {
         assert!(matches!(decoded.payload, PayloadStatus::Malformed(_)));
         assert_eq!(decoded.frame.request_id, [9; 16]);
     }
+    #[test]
+    fn an_unknown_even_extension_field_is_ignored_and_the_payload_stays_known() {
+        let mut input = frame(FrameKind::PENDING, vec![0, 1]);
+        input.ext.unknown.push(2, vec![7]);
+        let decoded =
+            MailboxFrame::decode_with_payload_status(&encode_canonical_body(&input).unwrap())
+                .unwrap();
+        assert!(matches!(decoded.payload, PayloadStatus::Known));
+        assert_eq!(decoded.frame.request_id, input.request_id);
+    }
+
     #[test]
     fn unknown_outer_extension_retains_a_routable_envelope() {
         let mut input = frame(FrameKind::PENDING, vec![0, 1]);

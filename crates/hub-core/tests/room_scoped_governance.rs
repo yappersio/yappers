@@ -1,10 +1,14 @@
 use hub_core::{
     bounded::BoundedVec,
-    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
+    codec::{
+        CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body,
+        encode_canonical_body,
+    },
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     limits::{
-        GOVERNANCE_NAMED_IDS, SUBJECT_KEY_BYTES, SUBJECT_READ_BYTES, SUBJECT_WRITE_BYTES,
-        UNKNOWN_SUBJECT_BODY_BYTES,
+        GOVERNANCE_HEADER_BODY_BYTES, GOVERNANCE_NAMED_IDS, ROOM_OPERATION_BODY_BYTES,
+        ROOM_SCOPED_CONTROL_ACTION_BYTES, SUBJECT_KEY_BYTES, SUBJECT_READ_BYTES,
+        SUBJECT_WRITE_BYTES, UNKNOWN_SUBJECT_BODY_BYTES,
     },
     room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::{
@@ -306,6 +310,20 @@ fn governance_header_rejects_an_extension_region_over_its_bound() {
             })
         ),
         "{decoded:?}"
+    );
+}
+
+/// FC-23: a governance header at its own ceiling plus the largest action always fits one
+/// operation body.
+#[test]
+fn a_maximum_header_and_action_fit_one_operation_body() {
+    assert_eq!(
+        <RoomScopedControlAction as CanonicalBody>::MAX_BODY_BYTES,
+        ROOM_SCOPED_CONTROL_ACTION_BYTES
+    );
+    assert!(
+        GOVERNANCE_HEADER_BODY_BYTES + ROOM_SCOPED_CONTROL_ACTION_BYTES
+            <= ROOM_OPERATION_BODY_BYTES
     );
 }
 

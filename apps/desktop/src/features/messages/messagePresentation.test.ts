@@ -51,6 +51,19 @@ describe("Space-invitation message detection (MVP plan section 2.4)", () => {
     ).toEqual({ kind: "join", link: joinLink });
   });
 
+  it("recognizes the yapp.contact link and strips it to the raw code", () => {
+    expect(detectSpaceInviteLinkMessage(`https://yapp.contact/#${inviteLink}`)).toEqual({
+      kind: "invite",
+      link: inviteLink,
+    });
+    expect(detectSpaceInviteLinkMessage(`yapp.contact/#${joinLink}`)).toEqual({
+      kind: "join",
+      link: joinLink,
+    });
+    expect(detectSpaceInviteLinkMessage("https://yapp.contact/#4XH2K-9MQ7R")).toBeNull();
+    expect(detectSpaceInviteLinkMessage("https://yappers.io/#yapjoin1:Abc_123")).toBeNull();
+  });
+
   it("reads a text as an invitation only when it is nothing but the link", () => {
     expect(detectSpaceInviteLinkMessage(`join my space: ${inviteLink}`)).toBeNull();
     expect(detectSpaceInviteLinkMessage(`${inviteLink} thanks!`)).toBeNull();

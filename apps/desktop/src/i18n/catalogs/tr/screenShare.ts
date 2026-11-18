@@ -30,6 +30,18 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   viewersEmpty: "Henüz kimse yok. Aramadakiler “İzle”ye basabilir.",
   viewersClose: "İzleyenler listesini kapat",
   watchingInCall: "Aramada izleniyor",
+  stats: "İstatistikler",
+  statsClose: "İstatistikleri kapat",
+  statsEmpty: "Henüz sayı yok; 10 saniyede bir gelir.",
+  statsUnknown: "—",
+  statsEncoding: (encoding: number) => (encoding === 0 ? "Ana" : "Düşük"),
+  statsCapture: (fps: number, delivered: string, asked: string) =>
+    `Yakalama ${fps} fps · ${delivered} (istenen ${asked})`,
+  statsEncode: (fps: number, ms: string) => `Kodlama ${fps} fps · ${ms} ms`,
+  statsBitrate: (mbit: string, bpp: string) => `Bit hızı ${mbit} Mbit/s · ${bpp} bpp`,
+  statsKeyframes: (count: number) => `Anahtar kareler ${count}`,
+  statsDropped: (total: number, encoder: number, pipeline: number, host: number) =>
+    `Düşen ${total} (kodlayıcı ${encoder}, ardışık düzen ${pipeline}, sunucu ${host})`,
 
   // The Go Live modal.
   goLiveTitle: "Yayına başla",
@@ -56,6 +68,9 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   },
   frameRate: "Kare hızı",
   frameRateName: (frameRate: number) => `${frameRate} fps`,
+  bestFor: "Şunun için",
+  smoothMotion: "Akıcı hareket",
+  sharpText: "Net yazı",
   directViewers: (count: number) =>
     count === 1
       ? "Bağlantın bu kalitede 1 izleyiciye doğrudan yetiyor."
@@ -171,7 +186,6 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   cameraFailed: "Kamera açılamadı",
   cameraNotAllowed: "Burada kamera açamazsın",
   cameraBackground: "Arka planda kamera kapandı",
-  screenStoppedForCamera: "Ekran paylaşımı durdu: kamerayla birlikte çalışmaz",
   cameraStoppedForScreen: "Kamera kapandı: ekran paylaşımıyla birlikte çalışmaz",
 
   // Settings > Voice.

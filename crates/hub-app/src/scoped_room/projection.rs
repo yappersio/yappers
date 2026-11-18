@@ -978,6 +978,21 @@ pub struct ScopedMessageView {
     pub references: Vec<ScopedTextReference>,
 }
 
+/// One message's typed Space-wake targets (#170), resolved before the due
+/// pass chooses registrations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SpaceWakeMessageFacts {
+    pub author: AccountId,
+    /// `@person` references, in message order.
+    pub member_refs: Vec<AccountId>,
+    /// `@role` references, in message order.
+    pub role_refs: Vec<RoomOperationId>,
+    pub reply_author: Option<AccountId>,
+    pub deleted: bool,
+    pub held_for_review: bool,
+    pub newcomer: bool,
+}
+
 /// The message a reply answers (test round 1, T20): the target's create
 /// operation id, as the reply's encrypted body names it, and what this
 /// device makes of it now -- resolved on every read, so an edit or a delete
@@ -2402,6 +2417,80 @@ impl ScopedRoomUseCases {
             return Ok(None);
         }
         Ok(Some(view))
+    }
+
+    /// #170: what a Space waker needs of one message to choose its typed
+    /// targets, without the reader's block list or UI references. A message
+    /// that cannot be opened still reports its author, so ALL-level
+    /// registrations can be woken; mentions need the opened body.
+    pub(crate) fn space_wake_message_facts(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+    ) -> Result<Option<SpaceWakeMessageFacts>, ScopedProjectionError> {
+        let Some(message) = self.resolve_message(room_id, channel_id, create_operation_id)? else {
+            return Ok(None);
+        };
+        let body = &message.create.unsigned.id_body;
+        let mut facts = SpaceWakeMessageFacts {
+            author: body.author_account_id,
+            member_refs: Vec::new(),
+            role_refs: Vec::new(),
+            reply_author: None,
+            deleted: message.deleted,
+            held_for_review: false,
+            newcomer: message.newcomer,
+        };
+        if facts.deleted {
+            return Ok(Some(facts));
+        }
+        let Some(current) = &message.current else {
+            return Ok(Some(facts));
+        };
+        let body =
+            match self.open_message_body_in_state(device, room_id, channel_id, current, None)? {
+                MessageBodyRead::Opened(body) => *body,
+                MessageBodyRead::ContentPending
+                | MessageBodyRead::KeyPending
+                | MessageBodyRead::Malformed => return Ok(Some(facts)),
+            };
+        facts.member_refs = body
+            .payload
+            .ext
+            .member_refs
+            .iter()
+            .flat_map(|refs| refs.as_slice())
+            .map(|member| member.account_id)
+            .collect();
+        facts.role_refs = body
+            .payload
+            .ext
+            .role_refs
+            .iter()
+            .flat_map(|refs| refs.as_slice())
+            .map(|role| role.role_id)
+            .collect();
+        facts.reply_author = body.reply_to.and_then(|reply| {
+            self.resolve_message(room_id, channel_id, reply.target_operation_id)
+                .ok()
+                .flatten()
+                .map(|target| target.create.unsigned.id_body.author_account_id)
+        });
+        let text = body.payload.text.map(|text| text.into_inner());
+        let shown = self.filter_message_content(
+            room_id,
+            channel_id,
+            current,
+            ScopedMessageContent::Available {
+                text,
+                attachments: Vec::new(),
+            },
+            &body.payload.ext,
+        )?;
+        facts.held_for_review = shown.review.is_some();
+        Ok(Some(facts))
     }
 
     /// Inactive held-Arc data-read foundation, NOT an attachment authority or

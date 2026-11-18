@@ -6,6 +6,7 @@ import type { AppSnapshot } from "../../bridge/backend";
 import { productLocationState, productRoutePaths } from "../../app/router/routeDescriptors";
 import { ContentContributionSection } from "./ContentContributionSection";
 import { SettingsAboutSection } from "./SettingsAboutSection";
+import { SettingsAccountsSection } from "./SettingsAccountsSection";
 import { SettingsAppearanceSection } from "./SettingsAppearanceSection";
 import { SettingsLanguageSection } from "./SettingsLanguageSection";
 import { SettingsMailboxSection } from "./SettingsMailboxSection";
@@ -64,6 +65,7 @@ export function SettingsRoute({
             onRefresh={onRefresh}
           />
         )}
+        {section === "accounts" && <SettingsAccountsSection />}
         {section === "appearance" && <SettingsAppearanceSection accountId={account.accountId} />}
         {section === "language" && <SettingsLanguageSection />}
         {section === "privacy" && <SettingsPrivacySection accountId={account.accountId}

@@ -128,6 +128,45 @@ pub fn chain_positions_key(
 pub(crate) const LANE_ANCHORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_lane_anchors");
 
+/// P-RANGED-HISTORY (2026-11-16): every recorded anchor of every writer
+/// chain, keyed by its channel topic and creation time, so the newest-first
+/// history walk reads a channel's segments in one reverse range. A derived
+/// table: written and deleted with [`LANE_ANCHORS`] and rebuilt with the
+/// content index.
+pub(crate) const ANCHOR_TIMES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_anchor_times");
+/// One [`ANCHOR_TIMES`] key's length: topic(32) ++ created_at_ms(8) ++
+/// anchor op(32).
+pub const ANCHOR_TIMES_KEY_BYTES: usize = 32 + 8 + 32;
+/// `topic(32) ++ created_at_ms(8, big-endian) ++ anchor op(32)`: one
+/// channel topic's anchors, ascending by creation time then operation id.
+pub fn anchor_times_key(
+    topic: RoomScopeId,
+    created_at_ms: u64,
+    operation_id: RoomOperationId,
+) -> [u8; ANCHOR_TIMES_KEY_BYTES] {
+    concat_key(&[
+        topic.as_bytes(),
+        &created_at_ms.to_be_bytes(),
+        operation_id.as_bytes(),
+    ])
+}
+/// One [`ANCHOR_TIMES`] value's length: lane chain(68) ++ seq(8).
+pub const ANCHOR_TIMES_VALUE_BYTES: usize = LANE_CHAIN_KEY_BYTES + 8;
+/// `lane chain(68) ++ seq(8, big-endian)`: the chain the anchor belongs to
+/// and its position there.
+pub fn anchor_times_value(
+    lane_scope: RoomScopeId,
+    device: DeviceId,
+    generation: u32,
+    seq: u64,
+) -> [u8; ANCHOR_TIMES_VALUE_BYTES] {
+    concat_key(&[
+        &lane_chain_key(lane_scope, device, generation),
+        &seq.to_be_bytes(),
+    ])
+}
+
 /// One [`RoomScopedIndexTable::Content`] key's length: the content
 /// operation's own id.
 pub const CONTENT_KEY_BYTES: usize = 32;
@@ -746,6 +785,8 @@ pub enum RoomScopedIndexTable {
     ChainPositions,
     /// P-SPACE-AUTHZ (schema 84): [`LANE_ANCHORS`].
     LaneAnchors,
+    /// P-RANGED-HISTORY (2026-11-16): [`ANCHOR_TIMES`].
+    AnchorTimes,
     Content,
     Chains,
     HeldChains,
@@ -816,6 +857,7 @@ impl RoomScopedIndexTable {
             Self::ChainPositions => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_POSITION),
             Self::Chains => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_STATE),
             Self::LaneAnchors => PhysicalTable::alone(LANE_ANCHORS),
+            Self::AnchorTimes => PhysicalTable::alone(ANCHOR_TIMES),
             Self::HeldChains => PhysicalTable::alone(HELD_CHAINS),
             Self::Lanes => PhysicalTable::alone(LANES),
             Self::Touches => PhysicalTable::alone(TOUCHES),
@@ -1498,6 +1540,27 @@ mod tests {
         assert!(!other_chain.starts_with(&prefix));
     }
 
+    /// P-RANGED-HISTORY: [`ANCHOR_TIMES`] keys of one topic ascend by
+    /// creation time then anchor operation, so the newest-first walk reads
+    /// them in one reverse range; the value names the lane chain and the
+    /// anchor's position there.
+    #[test]
+    fn anchor_times_keys_order_by_time_within_their_topic_prefix() {
+        let earlier = anchor_times_key(TOPIC, 10, OP);
+        let later = anchor_times_key(TOPIC, 20, OP);
+        assert!(earlier < later);
+        assert!(earlier.starts_with(TOPIC.as_bytes()));
+        assert!(anchor_times_key(TOPIC, 10, OP) < anchor_times_key(TOPIC, 10, OP2));
+        let other_topic = anchor_times_key(RoomScopeId::from_bytes([3; 32]), 90, OP);
+        assert!(!other_topic.starts_with(TOPIC.as_bytes()));
+        let value = anchor_times_value(LANE, DEVICE, GENERATION, 9);
+        assert_eq!(
+            &value[..LANE_CHAIN_KEY_BYTES],
+            lane_chain_key(LANE, DEVICE, GENERATION)
+        );
+        assert_eq!(&value[LANE_CHAIN_KEY_BYTES..], &9_u64.to_be_bytes());
+    }
+
     /// Timeline keys are read back in `created_at_ms` order within one
     /// topic, and one topic's rows share its exact byte prefix (design doc
     /// section 3.3's "pages, badges, search").
@@ -1648,6 +1711,7 @@ mod tests {
     fn table_names_are_unique() {
         let names: Vec<String> = vec![
             LANE_ANCHORS.name().to_owned(),
+            ANCHOR_TIMES.name().to_owned(),
             HELD_CHAINS.name().to_owned(),
             LANES.name().to_owned(),
             TOUCHES.name().to_owned(),

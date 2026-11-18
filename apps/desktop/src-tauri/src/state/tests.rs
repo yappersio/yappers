@@ -4,6 +4,34 @@ use std::path::PathBuf;
 #[cfg(windows)]
 mod reverse_pairing;
 
+/// F2: every snapshot a command returns runs through `snapshot_for`, which
+/// leaves the runtime worker; only the helper names `build_snapshot`.
+#[test]
+fn no_command_path_builds_the_snapshot_inline() {
+    let state = include_str!("../state.rs");
+    assert_eq!(
+        state.matches("self.build_snapshot(").count(),
+        1,
+        "only snapshot_for may call build_snapshot"
+    );
+    for source in [
+        include_str!("device.rs"),
+        include_str!("friendship.rs"),
+        include_str!("joiner_pairing.rs"),
+        include_str!("joiner_pairing/completion.rs"),
+        include_str!("joiner_pairing/discard.rs"),
+        include_str!("packet.rs"),
+        include_str!("pairing_invitation.rs"),
+        include_str!("profile.rs"),
+        include_str!("restore_runtime.rs"),
+    ] {
+        assert!(
+            !source.contains("build_snapshot("),
+            "a command path builds the snapshot inline"
+        );
+    }
+}
+
 /// #180: a removal that answered `pending` before the quit is still there after the restart,
 /// and it reports failed, never a normal active device.
 #[test]
@@ -49,7 +77,7 @@ async fn approve_pairing_on_both(
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     });
-    let result = approver.approve_pairing(pairing_code).await;
+    let result = approver.approve_pairing(pairing_code, None).await;
     watcher.abort();
     result
 }
@@ -486,10 +514,6 @@ fn every_open_error_maps_to_a_startup_failure() {
             DesktopStartupFailure::NewerAppRequired,
         ),
         (
-            DesktopOpenError::Store(StoreError::VersionUnreadable("fixture")),
-            DesktopStartupFailure::StoreVersionUnreadable,
-        ),
-        (
             DesktopOpenError::Store(StoreError::DataDir(io())),
             DesktopStartupFailure::StoreIo,
         ),
@@ -732,11 +756,6 @@ fn startup_failure_codes_are_stable_and_only_refused_stores_or_pairing_journals_
             DesktopStartupFailure::KeystoreUnavailable,
             "keystore_unavailable",
             false,
-        ),
-        (
-            DesktopStartupFailure::StoreVersionUnreadable,
-            "store_version_unreadable",
-            true,
         ),
         (DesktopStartupFailure::StoreIo, "store_io_failed", true),
         (DesktopStartupFailure::StoreBusy, "store_busy", false),
@@ -1934,7 +1953,7 @@ async fn revoke_rejects_malformed_device_id_before_unlock() {
     let state = DesktopState::open(Some(directory.path())).unwrap();
 
     assert!(matches!(
-        state.revoke_device("invalid".to_owned(), 0).await,
+        state.revoke_device("invalid".to_owned(), 0, None).await,
         Err(DesktopStateError::InvalidDeviceId)
     ));
 }
@@ -1954,7 +1973,7 @@ async fn revoke_rejects_the_running_local_device() {
 
     assert!(matches!(
         state
-            .revoke_device(ready.device_id, ready.device_generation)
+            .revoke_device(ready.device_id, ready.device_generation, None)
             .await,
         Err(DesktopStateError::CannotRevokeLocalDevice)
     ));
@@ -1967,12 +1986,14 @@ async fn pairing_rejects_oversized_or_malformed_code_before_network_work() {
 
     assert!(matches!(
         state
-            .approve_pairing("x".repeat(MAX_PAIRING_CODE_INPUT_BYTES + 1))
+            .approve_pairing("x".repeat(MAX_PAIRING_CODE_INPUT_BYTES + 1), None)
             .await,
         Err(DesktopStateError::PairingCodeTooLong)
     ));
     assert!(matches!(
-        state.approve_pairing("not-a-pairing-code".to_owned()).await,
+        state
+            .approve_pairing("not-a-pairing-code".to_owned(), None)
+            .await,
         Err(DesktopStateError::InvalidPairingCode)
     ));
 }
@@ -2216,15 +2237,17 @@ async fn cancelling_joiner_pairing_clears_waiting_code_and_returns_to_idle() {
     let task_registration = started.task_registration;
     let task_state = Arc::clone(&state);
     let progress_state = Arc::clone(&state);
-    let task = tokio::spawn(async move {
+    let (done, completed) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
         let result = attempt
             .complete(cancel, move |progress| {
                 progress_state.update_joiner_pairing_progress(attempt_id, progress);
             })
             .await;
         task_state.finish_joiner_pairing(attempt_id, result).await;
+        let _ = done.send(());
     });
-    task_registration.send(task).unwrap();
+    task_registration.send(completed).unwrap();
 
     let JoinerPairingAction::Snapshot {
         snapshot: cancelling,
@@ -2265,9 +2288,11 @@ async fn shutdown_waits_for_pending_joiner_task_registration() {
     let cancel = started.cancel;
     let task_registration = started.task_registration;
     let task_state = Arc::clone(&state);
-    let task = tokio::spawn(async move {
+    let (done, completed) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
         let result = attempt.complete(cancel, |_| {}).await;
         task_state.finish_joiner_pairing(attempt_id, result).await;
+        let _ = done.send(());
     });
     let shutdown = state.shutdown_network();
     tokio::pin!(shutdown);
@@ -2275,7 +2300,7 @@ async fn shutdown_waits_for_pending_joiner_task_registration() {
         result = &mut shutdown => panic!("shutdown skipped pending task registration: {result:?}"),
         () = tokio::task::yield_now() => {}
     }
-    task_registration.send(task).unwrap();
+    task_registration.send(completed).unwrap();
     assert!(shutdown.await.is_clean());
     assert!(matches!(
         state.snapshot().unwrap().account,
@@ -2377,7 +2402,7 @@ async fn queued_pairing_cannot_restart_network_after_shutdown_begins() {
         .to_owned();
 
     let operation = state.operations.write().await;
-    let approve = state.approve_pairing(pairing_code);
+    let approve = state.approve_pairing(pairing_code, None);
     tokio::pin!(approve);
     tokio::select! {
         result = &mut approve => panic!("pairing completed while operation lock held: {result:?}"),
@@ -2763,7 +2788,8 @@ async fn created_account_can_approve_real_local_pairing() {
         let attempt_id = started.attempt_id;
         let task_joiner = Arc::clone(&joiner);
         let progress_joiner = Arc::clone(&joiner);
-        let task = tokio::spawn(async move {
+        let (done, completed) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
             let result = started
                 .attempt
                 .complete(started.cancel, move |progress| {
@@ -2782,8 +2808,9 @@ async fn created_account_can_approve_real_local_pairing() {
                 })
                 .await;
             task_joiner.finish_joiner_pairing(attempt_id, result).await;
+            let _ = done.send(());
         });
-        started.task_registration.send(task).unwrap();
+        started.task_registration.send(completed).unwrap();
 
         let approved = approve_pairing_on_both(&owner, &joiner, pairing_code)
             .await
@@ -3611,12 +3638,15 @@ fn paired_lifecycle_claim_registered_pairing_task(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take()
         .expect("pairing task registration should remain pending until claimed");
-    let task = match slot {
+    let done = match slot {
         super::joiner_pairing::JoinerPairingTaskSlot::Pending(mut receiver) => receiver
             .try_recv()
             .expect("sent pairing task should be immediately claimable"),
-        super::joiner_pairing::JoinerPairingTaskSlot::Running(task) => task,
+        super::joiner_pairing::JoinerPairingTaskSlot::Running(done) => done,
     };
+    let task = tokio::spawn(async move {
+        let _ = done.await;
+    });
     paired_lifecycle_transfer_registered_task(lifecycle, owner, task)
 }
 
@@ -3689,6 +3719,7 @@ async fn paired_lifecycle_pairing_phase(
     let task_joiner = Arc::clone(&joiner);
     let progress_joiner = Arc::clone(&joiner);
     let task_evidence = Arc::clone(&evidence);
+    let (done, completed) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         let result = attempt
             .complete(cancel, move |progress| {
@@ -3710,12 +3741,14 @@ async fn paired_lifecycle_pairing_phase(
             Err(super::joiner_pairing::JoinerPairingAttemptError::Discarded) => "discarded",
         });
         task_joiner.finish_joiner_pairing(attempt_id, result).await;
+        let _ = done.send(());
     });
-    let registration = match task_registration.send(task) {
+    let registration = match task_registration.send(completed) {
         Ok(()) => {
+            drop(task);
             paired_lifecycle_claim_registered_pairing_task(&joiner, lifecycle.as_ref(), &registered)
         }
-        Err(task) => {
+        Err(_completed) => {
             let registration =
                 paired_lifecycle_transfer_registered_task(lifecycle.as_ref(), &registered, task);
             evidence
@@ -3944,14 +3977,15 @@ async fn paired_lifecycle_post_pair_phase(
             .joiner
             .enable_device_admin(
                 "legal winner thank year wave sausage worth useful legal winner thank yellow"
-                    .to_owned()
+                    .to_owned(),
+                None,
             )
             .await,
         Err(DesktopStateError::RootSeedMismatch)
     ));
     let elevated = phase
         .joiner
-        .enable_device_admin(MNEMONIC.to_owned())
+        .enable_device_admin(MNEMONIC.to_owned(), None)
         .await
         .unwrap();
     let AccountSnapshot::Ready(elevated) = elevated.account else {
@@ -3991,7 +4025,7 @@ async fn paired_lifecycle_revoke_cleanup_phase(phase: Box<PairedLifecyclePairing
         .unwrap();
 
     let revoked = approver
-        .revoke_device(paired_device_id.clone(), paired_device_generation)
+        .revoke_device(paired_device_id.clone(), paired_device_generation, None)
         .await
         .unwrap();
     let revoked = serde_json::to_value(revoked).unwrap();
@@ -5040,25 +5074,26 @@ fn a_protector_mismatch_is_unreadable_data() {
     );
 }
 
-/// S3: a vault bundle whose version field this build does not read offers a fresh start, and the
-/// managed restart path accepts it.
+/// FC-05: a vault whose version field this build does not read is good data from a newer app.
+/// It asks for an update and never offers Start fresh, in any state.
 #[test]
-fn an_unreadable_vault_version_offers_a_managed_fresh_start() {
+fn a_newer_vault_version_asks_for_an_update_and_never_offers_fresh_start() {
     let error = hub_app::LocalDeviceUnlockError::Vault(hub_store::VaultAccessError::Store(
-        StoreError::VersionUnreadable("a vault file"),
+        StoreError::NeedsNewerApp("a vault file"),
     ));
     let failure = device_vault_failure(&error).expect("a failure");
-    assert_eq!(failure, DesktopStartupFailure::StoreVersionUnreadable);
-    assert!(failure.allows_fresh_start());
-    assert!(failure.allows_managed_restart());
-    assert!(crate::startup_recovery::fresh_start_allowed(
+    assert_eq!(failure, DesktopStartupFailure::NewerAppRequired);
+    assert!(!failure.allows_fresh_start());
+    assert!(!failure.allows_managed_restart());
+    assert!(!crate::startup_recovery::fresh_start_allowed(
         true,
         Some(failure)
     ));
-    assert!(crate::startup_recovery::fresh_start_allowed(
+    assert!(!crate::startup_recovery::fresh_start_allowed(
         false,
         Some(failure)
     ));
+    assert!(!crate::startup_recovery::fresh_start_allowed(false, None));
 }
 
 /// S3/S1: a managed state accepts the marker-and-restart path only for a failure that holds
@@ -5068,7 +5103,6 @@ fn a_managed_state_offers_a_fresh_start_only_for_vault_failures() {
     use crate::state::DesktopStartupFailure as Failure;
     for failure in [
         Failure::StoreCorrupt,
-        Failure::StoreVersionUnreadable,
         Failure::KeystoreUnavailablePersistent,
     ] {
         assert!(crate::startup_recovery::fresh_start_allowed(
@@ -5162,7 +5196,7 @@ async fn approve_pairing_given_a_join_code_is_pairing_code_for_new_device() {
     };
     let code = hub_core::pairing_code::encode_pairing_invitation(&invitation).unwrap();
     assert!(matches!(
-        state.approve_pairing(code).await,
+        state.approve_pairing(code, None).await,
         Err(DesktopStateError::PairingCodeForNewDevice)
     ));
 }

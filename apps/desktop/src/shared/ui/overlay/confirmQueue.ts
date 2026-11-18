@@ -12,6 +12,8 @@ export type ConfirmActionResult<R> = { ok: true; value?: R } | { ok: false; mess
 export interface ConfirmRequest<R = void> {
   /** A question naming the object: "Delete this message?" */
   title: string;
+  /** Let a long title wrap instead of cutting it at a narrow width. */
+  titleWrap?: boolean;
   /** Consequence and scope, always present. */
   description: string;
   /** What exactly will change. */

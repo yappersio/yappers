@@ -99,7 +99,8 @@ impl GovernanceEvaluator {
                     .values()
                     .flat_map(|taken| taken.keys())
                     .any(|incarnation| before(*incarnation))
-        });
+        }) || state.access_loss_exposes(line, before)
+            || state.role_loss_exposes(before);
         Some(BundleEpochStanding {
             line,
             announcement,

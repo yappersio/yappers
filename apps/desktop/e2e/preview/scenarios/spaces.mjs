@@ -72,6 +72,32 @@ export const SPACES_SCENARIOS = [
       { kind: "wait-for", selector: '[data-space-relay-status="connected"]' },
     ],
   },
+  // #170: Space settings with the waker switch beside the mirror, on desktop
+  // and through the phone's left drawer.
+  {
+    id: "space-settings-waker",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}`,
+    steps: [
+      { kind: "click-target", selector: '[data-scope="space-nav"] button[aria-haspopup="menu"]' },
+      { kind: "wait-for", selector: '[role="menu"]' },
+      { kind: "click", role: "menuitem", nameKey: "scopedSpaces.spaceSettings" },
+      { kind: "wait-for", selector: '[data-space-settings]' },
+    ],
+  },
+  {
+    id: "space-settings-waker-phone",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}`,
+    steps: [
+      { kind: "click-target", selector: '[data-mobile-action="left"]' },
+      { kind: "wait-for", selector: '[data-scope="space-nav"] button[aria-haspopup="menu"]' },
+      { kind: "click-target", selector: '[data-scope="space-nav"] button[aria-haspopup="menu"]' },
+      { kind: "wait-for", selector: '[role="menu"]' },
+      { kind: "click", role: "menuitem", nameKey: "scopedSpaces.spaceSettings" },
+      { kind: "wait-for", selector: '[data-space-settings]' },
+    ],
+  },
   {
     id: "spaces-text",
     world: "default",

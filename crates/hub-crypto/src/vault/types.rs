@@ -67,6 +67,7 @@ impl PasswordKdfParams {
     }
 }
 
+#[derive(Clone)]
 pub struct VaultPassword(pub(super) SecretString);
 
 impl VaultPassword {
@@ -157,6 +158,9 @@ impl UnlockThrottle {
         let body = &encoded[THROTTLE_MAGIC.len()..];
         let (wire, trailing) = postcard::take_from_bytes::<UnlockThrottleWire>(body)
             .map_err(|_| VaultError::InvalidRecord)?;
+        if wire.version > 1 {
+            return Err(VaultError::NeedsNewerApp("a vault unlock throttle"));
+        }
         if !trailing.is_empty() || wire.version != 1 {
             return Err(VaultError::InvalidRecord);
         }
@@ -262,6 +266,10 @@ pub enum VaultError {
     UnlockThrottled { retry_at_ms: u64 },
     #[error("vault plaintext is invalid")]
     InvalidPayload,
+    /// A newer app wrote this record, payload, throttle or journal in a format this build does
+    /// not read. The data is good; updating the app opens it, and this build never rewrites it.
+    #[error("{0} was written by a newer app; update the app to open it")]
+    NeedsNewerApp(&'static str),
 }
 
 impl From<EntropyError> for VaultError {
@@ -346,6 +354,9 @@ impl fmt::Debug for RootVaultSession {
 pub struct DeviceVaultSession {
     pub(super) device: DeviceKeyBundle,
     pub(super) iroh_endpoint_secret: IrohEndpointSecret,
+    /// The root-derived recovery material this device holds, when it holds
+    /// the account root (SEC-2).
+    pub(super) recovery: Option<crate::DeviceRecoveryMaterial>,
     pub(super) opened_binding: Option<OpenedDeviceVaultBinding>,
 }
 
@@ -428,6 +439,20 @@ impl DeviceVaultSession {
         &self.iroh_endpoint_secret
     }
 
+    /// The root-derived material sealed into this device vault, if the device
+    /// holds the account root.
+    #[must_use]
+    pub fn recovery_material(&self) -> Option<&crate::DeviceRecoveryMaterial> {
+        self.recovery.as_ref()
+    }
+
+    /// Attaches the root-derived material a re-seal is about to store.
+    #[must_use]
+    pub fn with_recovery(mut self, recovery: crate::DeviceRecoveryMaterial) -> Self {
+        self.recovery = Some(recovery);
+        self
+    }
+
     #[must_use]
     pub fn into_parts(self) -> (DeviceKeyBundle, IrohEndpointSecret) {
         (self.device, self.iroh_endpoint_secret)
@@ -447,6 +472,7 @@ impl DeviceVaultSession {
         .map_err(|_| VaultError::InvalidPayload)?;
         Ok(Self {
             device,
+            recovery: self.recovery.clone(),
             opened_binding: self.opened_binding.clone(),
             iroh_endpoint_secret: IrohEndpointSecret::from_bytes(
                 *self.iroh_endpoint_secret.to_bytes(),

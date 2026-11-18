@@ -11,7 +11,9 @@ use tokio::{sync::watch, time::Instant};
 
 mod registration;
 mod sibling;
+mod space_wake;
 mod state;
+pub use space_wake::*;
 pub use state::*;
 pub(crate) mod transport;
 pub use transport::{PushNetwork, PushWakeOutcome};
@@ -182,6 +184,15 @@ impl PushRegistration {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .snapshot()
+    }
+
+    /// Whether the mailbox answered the last unregister (`Ok(None)`): the device may cut the
+    /// network without losing a mailbox registration that would wake it again.
+    pub fn unregister_acknowledged(&self) -> bool {
+        let machine = self.machine.lock().unwrap_or_else(PoisonError::into_inner);
+        machine.record.state == PushState::Off
+            && machine.record.last_registered.is_none()
+            && !machine.record.unregister_pending
     }
 
     fn change(&self, update: impl FnOnce(&mut Machine), notify: bool) -> io::Result<PushSnapshot> {

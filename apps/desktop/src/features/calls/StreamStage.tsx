@@ -10,7 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import type { StreamInfo, ViewerNotice } from "../../bridge/screenShareBridge";
+import { mainEncoding, type StreamInfo, type ViewerNotice } from "../../bridge/screenShareBridge";
 import { setWindowFullscreen } from "../../bridge/windowChromeBridge";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { setMobileLandscape } from "../../mobile/nativeMetrics";
@@ -136,7 +136,8 @@ export function StreamStageView({
   const { messages } = useI18n();
   const text = messages.screenShare;
   const state = ended !== null ? "ended" : playing ? "playing" : "connecting";
-  return (
+    const shownEncoding = info === null ? null : mainEncoding(info);
+return (
     <section {...anatomyProps("section", {
         "data-scope": "stream-stage",
         "data-part": "root",
@@ -193,13 +194,13 @@ export function StreamStageView({
       })} >
           {name}
         </span>
-        {info !== null && ended === null && (
+        {shownEncoding !== null && ended === null && (
           <span {...anatomyProps("span", {
         "data-scope": "stream-stage",
         "data-part": "meta",
         "data-numeric": "",
       })} >
-            {text.stageMeta(info.width, info.height, info.fps)}
+            {text.stageMeta(shownEncoding.width, shownEncoding.height, shownEncoding.fps)}
           </span>
         )}
       </div>
@@ -219,7 +220,7 @@ export function StreamStageView({
         "role": "group",
         "aria-label": text.stageLabel(name),
       })} >
-          {info?.audio === true && volume}
+          {info?.sound === true && volume}
           <StageFullscreenButton fullscreen={fullscreen} onToggle={onToggleFullscreen} />
           {isMobileRuntime() ? <HubIconButton
             data-stage-part="stop" label={text.stopWatchingLabel(name)}
@@ -362,7 +363,8 @@ export function StreamStage({ name }: { name: string }) {
 
   if (!shown) return null;
   // The frame fits the stage to the picture's shape, so a wide window has no bars above and below.
-  const picture = watch.size ?? watch.info;
+  const shownEncoding = watch.info === null ? null : mainEncoding(watch.info);
+  const picture = watch.size ?? (shownEncoding === null ? null : shownEncoding);
   const ratio = picture === null ? DEFAULT_RATIO : picture.width / picture.height;
   const view = (
     <StreamStageView

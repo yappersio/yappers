@@ -9,9 +9,9 @@ import {
   MANAGED_IMAGE_THUMBNAIL_DIMENSION,
 } from "../../../state/layout/limits";
 import type { AppearanceBackground } from "../../../state/layout/appearanceSchema";
+import { MANAGED_BACKGROUNDS_DATABASE, openAccountDatabase } from "../../../shared/storage/scopedStorage";
 export { collectManagedBackgroundAssetIds } from "../../../state/layout/managedAssetRefs";
 
-const DATABASE_NAME = "hub-managed-backgrounds-v1";
 const OBJECT_STORE = "assets";
 const SUPPORTED_IMAGE_TYPES = new Set([
   "image/jpeg",
@@ -363,7 +363,11 @@ async function sha256Hex(input: ArrayBuffer): Promise<string> {
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DATABASE_NAME, 1);
+    const request = openAccountDatabase(MANAGED_BACKGROUNDS_DATABASE, 1);
+    if (request === null) {
+      reject(new Error("managed_backgrounds_unavailable"));
+      return;
+    }
     request.onupgradeneeded = () => {
       const database = request.result;
       const store = database.createObjectStore(OBJECT_STORE, {

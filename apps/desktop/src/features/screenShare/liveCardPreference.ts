@@ -3,11 +3,12 @@
 // it, so a device that never chose sees the compact row every time.
 
 import { useSyncExternalStore } from "react";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 const LIVE_CARD_KEY = "hub.screenShare.liveCard.v1";
 
 export function readLiveCardCollapsed(
-  storage: Pick<Storage, "getItem"> | null = safeStorage(),
+  storage: Pick<Storage, "getItem"> | null = accountStorage,
 ): boolean {
   try {
     return storage?.getItem(LIVE_CARD_KEY) !== "open";
@@ -18,21 +19,13 @@ export function readLiveCardCollapsed(
 
 export function writeLiveCardCollapsed(
   collapsed: boolean,
-  storage: Pick<Storage, "setItem" | "removeItem"> | null = safeStorage(),
+  storage: Pick<Storage, "setItem" | "removeItem"> | null = accountStorage,
 ): void {
   try {
     if (collapsed) storage?.removeItem(LIVE_CARD_KEY);
     else storage?.setItem(LIVE_CARD_KEY, "open");
   } catch {
     // A private window or blocked storage: the card still folds for this visit.
-  }
-}
-
-function safeStorage(): Storage | null {
-  try {
-    return typeof localStorage === "undefined" ? null : localStorage;
-  } catch {
-    return null;
   }
 }
 
@@ -46,7 +39,7 @@ export interface LiveCardStore {
 }
 
 /** The card's fold, shared by the panel's card and the control row's share button. */
-export function createLiveCardStore(storage: Stored | null = safeStorage()): LiveCardStore {
+export function createLiveCardStore(storage: Stored | null = accountStorage): LiveCardStore {
   let collapsed = readLiveCardCollapsed(storage);
   const listeners = new Set<() => void>();
   const setCollapsed = (next: boolean) => {

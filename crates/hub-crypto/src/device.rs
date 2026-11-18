@@ -61,6 +61,11 @@ impl DeviceSigningKey {
         self.0.public_key()
     }
 
+    /// Signs exact bytes under a caller-selected purpose-bound domain.
+    pub(crate) fn sign_bytes(&self, message: &[u8]) -> Ed25519Signature {
+        self.0.sign(message)
+    }
+
     /// This signing surface is deliberately limited to DEVICE_ACTIVATED.
     pub fn activate_device(
         &self,

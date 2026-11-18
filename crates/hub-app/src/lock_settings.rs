@@ -15,16 +15,25 @@ use serde::{Deserialize, Serialize};
 use crate::{HubApp, app_password::AppPasswordError};
 
 const SETTINGS_FILE: &str = "lock-settings.v1";
+const SETTINGS_VERSION: u16 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LockSettings {
+    /// The layout this file uses. A newer value reads as the default, which keeps calls locked.
+    #[serde(default = "settings_version")]
+    pub(crate) version: u16,
     /// An incoming call on the lock screen asks for the phone's unlock before it is answered.
     pub(crate) calls_require_unlock: bool,
+}
+
+const fn settings_version() -> u16 {
+    SETTINGS_VERSION
 }
 
 impl Default for LockSettings {
     fn default() -> Self {
         Self {
+            version: SETTINGS_VERSION,
             calls_require_unlock: true,
         }
     }
@@ -34,17 +43,42 @@ fn settings_path(data_dir: &Path) -> PathBuf {
     data_dir.join(SETTINGS_FILE)
 }
 
+fn decode_settings(bytes: &[u8]) -> Option<LockSettings> {
+    if bytes.len() > 64 {
+        return None;
+    }
+    postcard::from_bytes(bytes).ok()
+}
+
 pub(crate) fn read_settings(data_dir: &Path) -> LockSettings {
-    std::fs::read(settings_path(data_dir))
+    let Some(settings) = std::fs::read(settings_path(data_dir))
         .ok()
-        .filter(|bytes| bytes.len() <= 64)
-        .and_then(|bytes| postcard::from_bytes(&bytes).ok())
-        .unwrap_or_default()
+        .and_then(|bytes| decode_settings(&bytes))
+    else {
+        return LockSettings::default();
+    };
+    // A newer layout is good data this build does not read. The default keeps calls locked.
+    if settings.version > SETTINGS_VERSION {
+        return LockSettings::default();
+    }
+    if settings.version != SETTINGS_VERSION {
+        return LockSettings::default();
+    }
+    settings
 }
 
 fn write_settings(data_dir: &Path, settings: LockSettings) -> std::io::Result<()> {
-    let bytes = postcard::to_allocvec(&settings).map_err(std::io::Error::other)?;
     let path = settings_path(data_dir);
+    if let Ok(bytes) = std::fs::read(&path)
+        && let Some(existing) = decode_settings(&bytes)
+        && existing.version > SETTINGS_VERSION
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "lock settings were written by a newer app",
+        ));
+    }
+    let bytes = postcard::to_allocvec(&settings).map_err(std::io::Error::other)?;
     let staged = path.with_extension("tmp");
     std::fs::write(&staged, bytes)?;
     std::fs::rename(&staged, &path)

@@ -243,6 +243,57 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
   color: var(--hub-warning-ink);
 }
 
+/* The quiet way to another account (#156): fixed at the screen's foot, so adding it never moves
+ * the clock or the password field. Its own confirmation stays inside the lock layer. */
+.hub-scope-lock.hub-part-switch {
+  position: fixed;
+  inset-block-end: calc(var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom)) + var(--hub-space-6));
+  inset-inline: 0;
+  z-index: var(--hub-layer-local-raised);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--hub-space-2);
+  pointer-events: none;
+}
+
+.hub-scope-lock.hub-part-switch > * {
+  pointer-events: auto;
+}
+
+.hub-scope-lock.hub-part-switch-note {
+  max-inline-size: min(36ch, calc(100vw - 2 * var(--hub-space-6)));
+  margin: 0;
+  padding: var(--hub-space-1) var(--hub-space-3);
+  border-radius: var(--hub-radius-sm);
+  background: var(--hub-surface-overlay-solid);
+  color: var(--hub-text-secondary);
+  text-align: center;
+}
+
+.hub-scope-lock.hub-part-switch-confirm {
+  display: grid;
+  gap: var(--hub-space-2);
+  inline-size: min(22rem, calc(100vw - 2 * var(--hub-space-6)));
+  padding: var(--hub-space-4);
+  border: var(--hub-line-width, 1px) solid var(--hub-floating-edge, transparent);
+  border-radius: var(--hub-floating-radius, var(--hub-radius-lg));
+  background: var(--hub-surface-overlay-solid);
+  box-shadow: var(--hub-floating-shadow, var(--hub-shadow-float));
+  color: var(--hub-text-primary);
+  text-align: start;
+}
+
+.hub-scope-lock.hub-part-switch-confirm p {
+  margin: 0;
+}
+
+.hub-scope-lock.hub-part-switch-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--hub-space-2);
+}
+
 /* ------------------------------------------------------------------------
  * The calls: a ring, and the chip of a call in progress. They float above the card in the look's
  * own floating surface.

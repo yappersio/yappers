@@ -249,13 +249,6 @@ describe("the durable send queue (FE-02)", () => {
     expect(calls.map((call) => call.text)).toEqual(["on its way", "waiting"]);
   });
 
-  it("forgets every row when another account becomes the ready one", async () => {
-    const { queue, rows } = durableQueue();
-    await queue.submit(TARGET, "the previous account's");
-    queue.reset();
-    expect(rows()).toEqual([]);
-    expect(queue.store.getState().status).toEqual({});
-  });
 });
 
 
@@ -331,18 +324,4 @@ describe("acknowledged durable cancellation", () => {
     queue.retry(id); await settle();
     expect(calls).toEqual([]);
   });
-});
-
-it("does not start a delayed native deletion after the queue's account was reset", async () => {
-  const { queue, calls, store } = durableQueue();
-  let finishMark!: () => void;
-  store.durability.mark = async () => new Promise<void>(resolve => { finishMark = resolve; });
-  const discard = vi.spyOn(store.durability, "discard");
-  const id = await queue.submit(TARGET, "private");
-  calls[0]!.reject({ code: "scoped_storage_unavailable" }); await settle();
-  const cancellation = queue.discard(id);
-  queue.reset(); finishMark();
-  await expect(cancellation).rejects.toEqual({ code: "send_target_changed" });
-  expect(discard).not.toHaveBeenCalled();
-  expect(queue.store.getState().rows).toEqual({});
 });

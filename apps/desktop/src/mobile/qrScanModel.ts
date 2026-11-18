@@ -16,8 +16,10 @@ export function classifyScannedQr(raw: string, kind: QrScanKind): string | null 
   if (kind === "join") return new RegExp(`^hubjoin:${ZBASE32_BODY}$`, "u").test(value) && value.length <= PAIRING_QR_VISIBLE_CHARS ? value : null;
   const input = parseInviteInput(value);
   if (input.kind === "code") return input.code;
-  if (kind === "friend" && isFriendInvite(value)) return value;
-  if (kind === "space" && classifyScopedSpaceLink(value) !== null) return value;
+  // A `yapp.contact/#` link arrives here as the raw code its fragment carries.
+  const code = input.kind === "long" ? input.text : value;
+  if (kind === "friend" && isFriendInvite(code)) return code;
+  if (kind === "space" && classifyScopedSpaceLink(code) !== null) return code;
   const parsed = parseOpenIntent(value);
   if (!parsed.ok) return null;
   if (kind === "friend" && parsed.intent.kind === "add-friend") return parsed.intent.invite;

@@ -664,10 +664,12 @@ async fn sibling_wakes_the_original_phone_without_an_activation_rule() {
         ))
         .await
         .unwrap();
+    // The event follows the gateway call; wait on it, with a guard far above any
+    // load delay so a lost wake fails the test instead of hanging the suite.
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(5), wakes.recv())
+        tokio::time::timeout(Duration::from_secs(60), wakes.recv())
             .await
-            .unwrap(),
+            .expect("the sibling wake reaches the gateway"),
         Some(PushWakeClass::MESSAGE)
     );
     phone

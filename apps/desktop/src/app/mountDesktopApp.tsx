@@ -11,8 +11,10 @@ import { LayerProvider } from "../shared/ui/overlay/LayerProvider";
 import { TruncationTooltipHost } from "../shared/ui/overlay/TruncationTooltipHost";
 import { createLayerRoots } from "../shared/ui/overlay/useLayerRoot";
 import { App } from "./App";
+import { beginAccountBoot } from "./bootstrap/accountBoot";
 import { SnapshotOwner } from "./bootstrap/SnapshotOwner";
 import { DesktopContextMenuOwner } from "./DesktopContextMenuOwner";
+import { AccountsSwitchingHost } from "../features/accounts/AccountsSwitchingHost";
 
 let desktopRoot: Root | null = null;
 /** Undoes everything the mount installed on the window and document. */
@@ -22,6 +24,8 @@ export function mountDesktopApp(container: HTMLElement): void {
   if (desktopRoot !== null) {
     throw new Error("Desktop app is already mounted");
   }
+  // The page's first host call, before any window is drawn: the account bind.
+  void beginAccountBoot();
   // The browser-surface guard comes before every other listener (design-system 6.2).
   const removeGuard = installBrowserGuard(window, { production: import.meta.env.PROD });
   // The layer roots exist before the first render (design-system 7.1).
@@ -51,6 +55,7 @@ export function mountDesktopApp(container: HTMLElement): void {
               <SnapshotOwner>
                 <App />
               </SnapshotOwner>
+              <AccountsSwitchingHost />
               <DesktopContextMenuOwner root={document} />
               <TruncationTooltipHost />
             </LayerProvider>

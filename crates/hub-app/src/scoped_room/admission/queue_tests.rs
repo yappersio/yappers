@@ -4,7 +4,7 @@
 //! panicking drainer, a full queue nor a dropped submitter loses anything.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     task::{Context, Waker},
 };
@@ -516,9 +516,22 @@ async fn a_lone_source_streaming_pushes_never_waits() {
     let owner = TestAccount::create("gc-lone-owner");
     let importer = TestAccount::create("gc-lone-importer");
     let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
-    let messages: Vec<SignedRoomScopedOperation> = (0..30)
-        .map(|index| send(&owner, room_id, channels[0], 2_000 + 10 * index))
+    for index in 0..30 {
+        send(&owner, room_id, channels[0], 2_000 + 10 * index);
+    }
+    // The lane whole: A1's anchors between the messages are pushed too, as
+    // a session streaming the lane normally pushes them.
+    let lane = lane_scope(&owner, room_id, channels[0]);
+    let mut messages = authoring::fetch_scope_operations(owner.app.store(), lane).unwrap();
+    messages.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    // `space_with_channels` imported the lane's opening anchor; the stream
+    // starts at its first message and carries the anchors written with it.
+    let held: BTreeSet<_> = authoring::fetch_scope_operations(importer.app.store(), lane)
+        .unwrap()
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
         .collect();
+    messages.retain(|operation| !held.contains(&operation.unsigned.operation_id));
     let pusher = AccountId::from_bytes([7; 32]);
     let app = &importer.app;
     let queues = app.scoped_room_runtime.admission_queues();

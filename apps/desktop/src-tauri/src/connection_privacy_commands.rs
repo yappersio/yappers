@@ -19,6 +19,6 @@ pub async fn connection_privacy_set(
     state: Active,
 ) -> Result<ConnectionPrivacyResponse, CommandError> {
     let result = state.connection_privacy_set(choice).await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }

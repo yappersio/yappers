@@ -173,7 +173,7 @@ impl GovernanceEvaluator {
         let frontier = match self.frontier(operation_id) {
             Some(frontier) => frontier,
             None => {
-                // The frontier trim drops all but the deepest few derived
+                // The frontier trim drops all but a few recently read derived
                 // checkpoint frontiers after a batch. A stored boundary must
                 // still be written for every checkpoint whose digest was
                 // computed here, so derive a dropped one again.

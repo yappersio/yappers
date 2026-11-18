@@ -470,6 +470,14 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
                 peer_account_id,
                 link.remote().endpoint_id(),
             );
+            app.scoped_room_runtime.history_backfill().join_ran(
+                &app,
+                room_id,
+                peer_account_id,
+                peer_device.0,
+                peer_device.1,
+                tokio::time::Instant::now(),
+            );
         }
     }
     // Otherwise neither side is joining: no join exchange to run, exactly
@@ -2032,6 +2040,14 @@ pub(super) async fn establish_and_redeem_join_link(
     if joined {
         app.scoped_room_runtime
             .note_joining(room_id, peer_account_id, link.remote().endpoint_id());
+        app.scoped_room_runtime.history_backfill().join_ran(
+            &app,
+            room_id,
+            peer_account_id,
+            peer_device.0,
+            peer_device.1,
+            tokio::time::Instant::now(),
+        );
     }
     let handle = sync::spawn_from_established_stream(
         app,

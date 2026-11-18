@@ -88,6 +88,18 @@ impl VaultRecord {
         self.protector.kind()
     }
 
+    /// Whether the OS keystore, not this record, holds the key it needs. A
+    /// Windows DPAPI blob and a password seal live inside the record.
+    #[must_use]
+    pub fn has_external_platform_credential(&self) -> bool {
+        matches!(
+            self.protector_kind(),
+            VaultProtectorKind::LinuxSecretService
+                | VaultProtectorKind::MacOsUserKeychain
+                | VaultProtectorKind::AndroidKeystore
+        )
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, VaultError> {
         self.validate()?;
         let wire = VaultRecordWire::from(self);
@@ -112,6 +124,9 @@ impl VaultRecord {
         let body = &encoded[MAGIC.len()..];
         let (wire, trailing) = postcard::take_from_bytes::<VaultRecordWire>(body)
             .map_err(|_| VaultError::InvalidRecord)?;
+        if wire.version > Self::VERSION {
+            return Err(VaultError::NeedsNewerApp("a vault record"));
+        }
         if !trailing.is_empty() {
             return Err(VaultError::InvalidRecord);
         }

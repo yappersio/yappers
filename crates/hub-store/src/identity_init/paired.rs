@@ -388,7 +388,7 @@ pub(super) fn encode(paired: &PairedIdentity) -> StoreResult<Vec<u8>> {
         ));
     }
     let wire = PairedIdentityWire {
-        version: 2,
+        version: 1,
         device_vault,
         transcript,
         proposal,
@@ -416,7 +416,10 @@ pub(super) fn decode(encoded: &[u8]) -> StoreResult<PairedIdentity> {
     let (wire, trailing) =
         postcard::take_from_bytes::<PairedIdentityWire>(&encoded[JOURNAL_MAGIC.len()..])
             .map_err(|_| StoreError::IdentityInitCorrupt("paired identity decoding failed"))?;
-    if wire.version != 2
+    if wire.version > 1 {
+        return Err(StoreError::NeedsNewerApp("the paired identity journal"));
+    }
+    if wire.version != 1
         || !trailing.is_empty()
         || wire.device_vault.len() > MAX_VAULT_RECORD_BYTES
         || wire.transcript.len() > PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES

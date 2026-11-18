@@ -22,7 +22,7 @@ pub const MAX_OUTGOING_JOINS: usize = 32;
 /// mints.
 pub const OUTGOING_JOIN_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 
-const VALUE_VERSION: u16 = 2;
+const VALUE_VERSION: u16 = 1;
 
 /// One join request this device sent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

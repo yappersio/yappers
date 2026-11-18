@@ -20,8 +20,7 @@ use crate::received_file_safety::{
     remove_mobile_import,
 };
 use crate::state::{
-    DesktopState, account_state_export::AccountExportCommandError as E,
-    account_state_import::BackupImportSource,
+    account_state_export::AccountExportCommandError as E, account_state_import::BackupImportSource,
 };
 
 fn staged(app: &AppHandle, name: &str) -> Result<PathBuf, SaveFileError> {
@@ -111,7 +110,7 @@ pub async fn import_account_backup(
         Err(error) => Err(error),
     };
     remove_mobile_import(&file);
-    crate::commands::emit_revision(&app, state.revision());
+    crate::commands::emit_revision(&app, &state, state.revision());
     result.map(Some)
 }
 

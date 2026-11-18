@@ -214,6 +214,7 @@ impl RetryBook {
         let mut rooms = BTreeSet::new();
         for (key, state) in &mut self.states {
             if state.attempts >= super::MAX_REDIAL_FAILURES && matches(key) {
+                super::log_sibling_window_reset(*key, state.attempts);
                 state.attempts = 0;
                 state.next_attempt_at = Instant::now();
                 self.deadlines.insert((state.next_attempt_at, *key));
@@ -242,6 +243,7 @@ impl RetryBook {
             .take_while(|(key, _)| key.0 == room)
         {
             if state.attempts >= super::MAX_REDIAL_FAILURES {
+                super::log_sibling_window_reset(*key, state.attempts);
                 state.attempts = 0;
                 state.next_attempt_at = now;
                 self.deadlines.insert((now, *key));

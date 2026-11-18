@@ -136,9 +136,16 @@ fn the_threshold_is_sixty_percent_and_fifty_mib_of_unused_space() {
 }
 
 #[test]
-fn a_store_over_the_threshold_compacts_at_startup() {
+fn a_store_over_the_threshold_is_requested_and_compacts_at_the_next_start() {
     let (directory, before) = large_fixture();
     let bytes = size(&directory);
+    // The background check runs after the open and schedules the pass.
+    let database = redb::Database::open(directory.path().join("hub.redb")).unwrap();
+    check(&database, NOW, bytes, MIN_FREE_BYTES).unwrap();
+    assert_eq!(get(&database, REQUESTED), Some(1));
+    assert_eq!(get(&database, ATTEMPT), Some(NOW));
+    drop(database);
+
     let phases = RefCell::new(Vec::new());
     let store = crate::Store::open_with_compaction(
         Some(directory.path()),
@@ -153,11 +160,14 @@ fn a_store_over_the_threshold_compacts_at_startup() {
 }
 
 #[test]
-fn a_store_under_the_threshold_does_not_compact() {
+fn a_store_under_the_threshold_is_not_requested_and_does_not_compact() {
     // Nearly every page is unused, but far fewer bytes than the threshold asks.
     let (directory, database) = fixture();
     let bytes = size(&directory);
     assert!(free(&database, bytes) < MIN_FREE_BYTES);
+    check(&database, NOW, bytes, MIN_FREE_BYTES).unwrap();
+    assert_eq!(get(&database, REQUESTED), None);
+    assert_eq!(get(&database, ATTEMPT), None);
     drop(database);
     let store = crate::Store::open_with_compaction(
         Some(directory.path()),
@@ -200,7 +210,7 @@ fn allocator_free_pages_shrink_without_changing_rows_and_reopen_normally() {
         "fixture must exercise the unused-space gate"
     );
     let phases = RefCell::new(Vec::new());
-    attempt(&mut database, NOW, bytes, TEST_MIN_FREE, &|phase| {
+    compact_requested(&mut database, NOW, bytes, &|phase| {
         phases.borrow_mut().push(phase)
     })
     .unwrap();
@@ -219,15 +229,13 @@ fn allocator_free_pages_shrink_without_changing_rows_and_reopen_normally() {
 }
 
 #[test]
-fn a_compaction_within_a_day_and_clock_rollback_do_not_compact() {
-    let (directory, mut database) = fixture();
+fn a_check_within_a_day_and_clock_rollback_do_not_request() {
+    let (directory, database) = fixture();
     for success in [NOW - AFTER_SUCCESS + 1, NOW + DAY] {
         put(&database, ATTEMPT, success);
         put(&database, SUCCESS, success);
-        attempt(&mut database, NOW, size(&directory), TEST_MIN_FREE, &|_| {
-            panic!("no compaction")
-        })
-        .unwrap();
+        check(&database, NOW, size(&directory), TEST_MIN_FREE).unwrap();
+        assert_eq!(get(&database, REQUESTED), None);
         assert_eq!(get(&database, SUCCESS), Some(success));
         assert_eq!(get(&database, ATTEMPT), Some(success));
     }
@@ -242,80 +250,54 @@ fn a_time_more_than_a_day_ahead_does_not_switch_compaction_off() {
         (NOW + AFTER_FAILURE, 0),
         (NOW + AFTER_FAILURE, NOW - AFTER_SUCCESS),
     ] {
-        let (directory, mut database) = fixture();
+        let (directory, database) = fixture();
         put(&database, ATTEMPT, attempted);
         if succeeded > 0 {
             put(&database, SUCCESS, succeeded);
         }
-        let phases = RefCell::new(Vec::new());
-        attempt(
-            &mut database,
-            NOW,
-            size(&directory),
-            TEST_MIN_FREE,
-            &|phase| phases.borrow_mut().push(phase),
-        )
-        .unwrap();
+        check(&database, NOW, size(&directory), TEST_MIN_FREE).unwrap();
         assert_eq!(
-            *phases.borrow(),
-            [true, false],
+            get(&database, REQUESTED),
+            Some(1),
             "attempted {attempted}, succeeded {succeeded}"
         );
         assert_eq!(get(&database, ATTEMPT), Some(NOW));
-        assert_eq!(get(&database, SUCCESS), Some(NOW));
     }
 }
 
 #[test]
 fn a_day_after_a_compaction_the_threshold_alone_decides() {
-    let (directory, mut database) = fixture();
+    let (directory, database) = fixture();
     let success = NOW - AFTER_SUCCESS;
     put(&database, ATTEMPT, success);
     put(&database, SUCCESS, success);
-    let phases = RefCell::new(Vec::new());
-    attempt(
-        &mut database,
-        NOW,
-        size(&directory),
-        TEST_MIN_FREE,
-        &|phase| phases.borrow_mut().push(phase),
-    )
-    .unwrap();
-    assert_eq!(*phases.borrow(), [true, false]);
+    check(&database, NOW, size(&directory), TEST_MIN_FREE).unwrap();
+    assert_eq!(get(&database, REQUESTED), Some(1));
     assert_eq!(get(&database, ATTEMPT), Some(NOW));
-    assert_eq!(get(&database, SUCCESS), Some(NOW));
 }
 
 #[test]
 fn over_the_automatic_cap_is_recorded_as_skipped_and_deferred_for_a_week() {
-    let (_directory, mut database) = fixture();
+    let (_directory, database) = fixture();
     // Supply the measured size to the policy; no multi-GB allocation is needed.
-    attempt(
-        &mut database,
-        NOW,
-        AUTO_MAX_BYTES + 1,
-        TEST_MIN_FREE,
-        &|_| panic!("no compaction"),
-    )
-    .unwrap();
+    check(&database, NOW, AUTO_MAX_BYTES + 1, TEST_MIN_FREE).unwrap();
     assert_eq!(get(&database, OUTCOME), Some(OUTCOME_TOO_LARGE));
     assert_eq!(get(&database, ATTEMPT), Some(NOW));
     assert_eq!(get(&database, SUCCESS), None);
-    attempt(
-        &mut database,
+    assert_eq!(get(&database, REQUESTED), None);
+    check(
+        &database,
         NOW + AFTER_FAILURE - 1,
         AUTO_MAX_BYTES + 1,
         TEST_MIN_FREE,
-        &|_| panic!("no compaction"),
     )
     .unwrap();
     assert_eq!(get(&database, ATTEMPT), Some(NOW));
-    attempt(
-        &mut database,
+    check(
+        &database,
         NOW + AFTER_FAILURE,
         AUTO_MAX_BYTES + 1,
         TEST_MIN_FREE,
-        &|_| panic!("no compaction"),
     )
     .unwrap();
     assert_eq!(get(&database, ATTEMPT), Some(NOW + AFTER_FAILURE));
@@ -324,6 +306,9 @@ fn over_the_automatic_cap_is_recorded_as_skipped_and_deferred_for_a_week() {
 #[test]
 fn compaction_write_failure_still_opens_store_with_rows_and_cooldown() {
     let (directory, before) = large_fixture();
+    let database = redb::Database::open(directory.path().join("hub.redb")).unwrap();
+    put(&database, REQUESTED, 1);
+    drop(database);
     let fault = Arc::new(AtomicBool::new(false));
     let phases = RefCell::new(Vec::new());
     let progress = |active| {
@@ -364,18 +349,12 @@ fn compaction_write_failure_still_opens_store_with_rows_and_cooldown() {
 /// next start waits a week instead of walking every table again.
 #[test]
 fn over_the_automatic_cap_is_skipped_by_length_alone() {
-    let (_directory, mut database) = fixture();
+    let (_directory, database) = fixture();
     // The supplied length leaves less unused than the minimum: the share never qualifies.
-    attempt(
-        &mut database,
-        NOW,
-        AUTO_MAX_BYTES + 1,
-        AUTO_MAX_BYTES + 1,
-        &|_| panic!("no compaction"),
-    )
-    .unwrap();
+    check(&database, NOW, AUTO_MAX_BYTES + 1, AUTO_MAX_BYTES + 1).unwrap();
     assert_eq!(get(&database, OUTCOME), Some(OUTCOME_TOO_LARGE));
     assert_eq!(get(&database, ATTEMPT), Some(NOW));
+    assert_eq!(get(&database, REQUESTED), None);
 }
 
 /// The user's request ignores the one-day wait, the unused-space threshold and the automatic
@@ -388,7 +367,7 @@ fn a_requested_compaction_ignores_the_wait_the_threshold_and_the_cap() {
     put(&database, SUCCESS, success);
     put(&database, REQUESTED, 1);
     let phases = Cell::new(0);
-    attempt(&mut database, NOW, AUTO_MAX_BYTES + 1, u64::MAX, &|_| {
+    compact_requested(&mut database, NOW, AUTO_MAX_BYTES + 1, &|_| {
         phases.set(phases.get() + 1)
     })
     .unwrap();
@@ -402,12 +381,10 @@ fn a_requested_compaction_ignores_the_wait_the_threshold_and_the_cap() {
 fn a_request_runs_once() {
     let (directory, mut database) = fixture();
     put(&database, REQUESTED, 1);
-    attempt(&mut database, NOW, size(&directory), TEST_MIN_FREE, &|_| {}).unwrap();
+    let path = directory.path().join("hub.redb");
+    run(&mut database, &path, &|_| {}).unwrap();
     assert_eq!(get(&database, REQUESTED), None);
-    attempt(&mut database, NOW, size(&directory), TEST_MIN_FREE, &|_| {
-        panic!("a request runs once")
-    })
-    .unwrap();
+    run(&mut database, &path, &|_| panic!("a request runs once")).unwrap();
 }
 
 #[test]
@@ -425,35 +402,18 @@ fn request_and_status_round_trip() {
 /// failure, instead of walking every table on each start.
 #[test]
 fn a_check_under_the_threshold_is_recorded_and_waits_a_week() {
-    let (directory, mut database) = fixture();
+    let (directory, database) = fixture();
     let bytes = size(&directory);
     // Asking for the whole file unused: the fixture passes the length gate, not the share.
-    attempt(&mut database, NOW, bytes, bytes, &|_| {
-        panic!("no compaction")
-    })
-    .unwrap();
+    check(&database, NOW, bytes, bytes).unwrap();
     assert_eq!(get(&database, OUTCOME), Some(OUTCOME_NOT_WORTH));
     assert_eq!(get(&database, ATTEMPT), Some(NOW));
     assert_eq!(get(&database, SUCCESS), None);
+    assert_eq!(get(&database, REQUESTED), None);
     // Within the week even a qualifying threshold does not check again.
-    attempt(
-        &mut database,
-        NOW + AFTER_FAILURE - 1,
-        bytes,
-        TEST_MIN_FREE,
-        &|_| panic!("no check within the week"),
-    )
-    .unwrap();
+    check(&database, NOW + AFTER_FAILURE - 1, bytes, TEST_MIN_FREE).unwrap();
     assert_eq!(get(&database, ATTEMPT), Some(NOW));
-    let phases = RefCell::new(Vec::new());
-    attempt(
-        &mut database,
-        NOW + AFTER_FAILURE,
-        bytes,
-        TEST_MIN_FREE,
-        &|phase| phases.borrow_mut().push(phase),
-    )
-    .unwrap();
-    assert_eq!(*phases.borrow(), [true, false]);
-    assert_eq!(get(&database, OUTCOME), Some(OUTCOME_COMPACTED));
+    assert_eq!(get(&database, REQUESTED), None);
+    check(&database, NOW + AFTER_FAILURE, bytes, TEST_MIN_FREE).unwrap();
+    assert_eq!(get(&database, REQUESTED), Some(1));
 }

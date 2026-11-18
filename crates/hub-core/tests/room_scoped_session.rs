@@ -7,7 +7,10 @@ use hub_core::{
     channel_object::{
         ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, derive_channel_object_id,
     },
-    codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
+    codec::{
+        CanonicalWireError, UnknownPart, decode_canonical_body,
+        encode_canonical_body_preserving_unknown,
+    },
     content::{
         CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind,
     },
@@ -1273,6 +1276,63 @@ fn a_hello_states_its_session_features() {
     let encoded = encode_canonical_body(&hello).unwrap();
     let decoded = decode_canonical_body::<RoomScopedHello>(&encoded).unwrap();
     assert_eq!(decoded.session_features().bits(), 0xFFFF);
+}
+
+/// FC-04: a hello naming a scope kind this build does not know still opens the session for the
+/// scopes it does know; a `Heads` for that scope alone is unknown, so the sync loop answers
+/// `Unsupported` and keeps going.
+#[test]
+fn an_unknown_scope_kind_opens_the_session_and_only_that_scope_is_unsupported() {
+    let known = scopes().into_inner().pop().expect("one known scope");
+    let unknown_scope = RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::from_code(6).expect("a future scope kind"),
+        room_id: known.room_id,
+        channel_id: Some(RoomChannelId::from_bytes([2; 32])),
+        subject_account_id: None,
+        authority_grant_id: None,
+    };
+    let mut opening = hello(30, 31, 40);
+    opening.requested_scopes = BoundedVec::new(vec![known, unknown_scope]).expect("two scopes");
+    opening
+        .validate_shape()
+        .expect("the known scope opens the session");
+    let encoded = encode_canonical_body(&opening).expect("a hello keeps the unknown scope bytes");
+    assert_eq!(
+        decode_canonical_body::<RoomScopedHello>(&encoded).unwrap(),
+        opening
+    );
+
+    let transcript = RoomScopedTranscript {
+        version: WireVersion::new(),
+        initiator: opening,
+        responder: hello(32, 33, 41),
+    };
+    transcript.validate_shape().expect("the transcript opens");
+
+    let unsupported = frame(RoomScopedFrameKind::Heads {
+        scope: unknown_scope,
+        heads: RoomScopedHeadsList::new(Vec::new()).unwrap(),
+        page: 0,
+    });
+    let bytes = encode_canonical_body_preserving_unknown(&unsupported).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<RoomScopedFrame>(&bytes),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(6)))
+    ));
+    let unsupported = frame(RoomScopedFrameKind::OpsAdmitted {
+        scope: unknown_scope,
+        operation_ids: RoomScopedAdmittedOpsList::new(vec![RoomOperationId::from_bytes([1; 32])])
+            .unwrap(),
+    });
+    let bytes = encode_canonical_body_preserving_unknown(&unsupported).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<RoomScopedFrame>(&bytes),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(6)))
+    ));
+    // A known scope's Heads on the same session still reads.
+    let known_bytes = encode_canonical_body(&frame(heads_kind())).unwrap();
+    assert!(decode_canonical_body::<RoomScopedFrame>(&known_bytes).is_ok());
 }
 
 #[test]
@@ -4060,7 +4120,10 @@ fn every_frame_kind() -> Vec<RoomScopedFrameKind> {
             since_ms: 1_700_000_000_000,
             before: Some((42, id([0x38; 32]))),
             max_ops: 64,
-            ext: Default::default(),
+            ext: RoomScopedHistoryExt {
+                order: Some(1),
+                ..Default::default()
+            },
         }),
         RoomScopedFrameKind::HistoryPage(RoomScopedHistoryPage {
             topic: channel_topic(),
@@ -4136,7 +4199,7 @@ const FRAME_KIND_GOLDEN: &[(u16, usize, &str)] = &[
     (49, 36, "e75449f3ea18030ac344cbdcbf9dc7ccdc5f6c6981f41f0dc7dfade405ef60cb"),
     (50, 38, "9c8cb1f3d8d67dcb8097783b1113745af85a1924a60cb1a9e0fd74052fb67ab8"),
     (51, 34, "dbe69599a619ad5cf55a1c39e435b8864be20b5a4c2233ceead1a038b63ab395"),
-    (54, 75, "cb07d4dca9cfacc3c6f87121e2f7e849fe8d88f71dde74e8886f1a2633a3fb5f"),
+    (54, 78, "735735af7def33e02469111bf468e53a3bfeb22a4de1ffe006a285fa18a18593"),
     (55, 459, "2014a01771054d1a321d71f2d1e457d081e6f03974f7412deaf5e1d0277996ae"),
     (56, 35, "ddddbab807ba77f8bd41feb90c2a3e013a48fa27f1e6c99105bd618f5c10bbb7"),
     (57, 17, "1225c24e3ea3b9247bfc6d523db34183a91c6e92fefaa731cefc08dabdb5456c"),
@@ -4176,6 +4239,34 @@ fn every_frame_kind_keeps_its_pinned_bytes_and_round_trips() {
             postcard::from_bytes::<RoomScopedFrameKind>(&bytes).unwrap(),
             kind
         );
+    }
+}
+
+/// W1: a history pull's `order` is any nonzero value in shape -- a later
+/// serving order is not malformed -- while zero and no order are refused.
+#[test]
+fn history_pull_order_requires_a_nonzero_value() {
+    let pull = |order| {
+        frame(RoomScopedFrameKind::HistoryPull(RoomScopedHistoryPull {
+            topic: channel_topic(),
+            since_ms: 1_700_000_000_000,
+            before: None,
+            max_ops: 32,
+            ext: RoomScopedHistoryExt {
+                request_nonce: Some([7; 16]),
+                order,
+                ..Default::default()
+            },
+        }))
+    };
+    for order in [1, 2, 3, 255] {
+        assert!(pull(Some(order)).kind.validate_shape().is_ok());
+    }
+    for order in [None, Some(0)] {
+        assert!(matches!(
+            pull(order).kind.validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidSelector)
+        ));
     }
 }
 

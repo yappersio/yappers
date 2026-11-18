@@ -128,6 +128,9 @@ impl Default for ScopedViewing {
 #[derive(Default)]
 struct ViewingBook {
     mirrored: BTreeSet<RoomId>,
+    /// Spaces where the local admin turned on the Space-waker switch (#170).
+    /// A mirror is a waker regardless of this set.
+    wakers: BTreeSet<RoomId>,
     mirror_settings_initialized: bool,
     mirror_settings_revision: Option<u64>,
     mirror_settings_owner: Option<(AccountId, hub_core::ids::DeviceId, u32)>,
@@ -752,6 +755,47 @@ impl ScopedRoomUseCases {
         Ok(governance::state(&self.app, room)?.may_mirror(account_id))
     }
 
+    /// Device-local consent for the Space-waker switch (#170): the same
+    /// standing check as the mirror, since the two are the same trust
+    /// decision. Spaces the account may not wake in are dropped.
+    pub fn set_waker_spaces(&self, rooms: BTreeSet<RoomId>) {
+        let rooms: BTreeSet<_> = rooms
+            .into_iter()
+            .filter(|room| *room.as_bytes() != [0; 32])
+            .take(MAX_MIRRORED_SPACES)
+            .filter(|room| self.may_mirror(*room).ok() != Some(false))
+            .collect();
+        let changed = {
+            let mut book = self.app.scoped_room_runtime.viewing().state();
+            let changed: Vec<_> = book.wakers.symmetric_difference(&rooms).copied().collect();
+            book.wakers = rooms;
+            changed
+        };
+        for room in changed {
+            super::space_presence::waker_changed(&self.app, room, self.is_waker(room));
+        }
+        self.app.sibling_wake.space_wake_changed.notify_waiters();
+    }
+
+    /// The Spaces with the waker switch saved, ascending.
+    pub fn waker_spaces(&self) -> BTreeSet<RoomId> {
+        self.app
+            .scoped_room_runtime
+            .viewing()
+            .state()
+            .wakers
+            .clone()
+    }
+
+    /// Whether this device may wake sleeping members of `room` now: its
+    /// mirror is on, or its own switch is on, and the local account still
+    /// passes the mirror standing check.
+    pub fn is_waker(&self, room: RoomId) -> bool {
+        let book = self.app.scoped_room_runtime.viewing().state();
+        (book.mirrored.contains(&room) || book.wakers.contains(&room))
+            && self.may_mirror(room).unwrap_or(false)
+    }
+
     /// Follows mirror revocations: the value moves at each, and a receiver
     /// made after one still sees it as changed. What was revoked is what
     /// [`Self::take_mirror_revocations`] returns.
@@ -884,6 +928,13 @@ impl ScopedRoomUseCases {
             {
                 tracing::debug!(?error, "scoped viewing: a frame did not encode");
             }
+        }
+        let backfill = self.app.scoped_room_runtime.history_backfill();
+        if let Some(before) = before {
+            backfill.show(before, None)?;
+        }
+        if let Some(room_id) = room_id {
+            backfill.show(room_id, channel_id)?;
         }
         Ok(())
     }

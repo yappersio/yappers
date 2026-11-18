@@ -126,6 +126,9 @@ pub(crate) enum ScopedErrorKind {
     /// Mirroring a Space needs its ownership, MANAGE_SPACE or MIRROR_SPACE,
     /// and the local member holds none of them.
     MirrorNotPermitted,
+    /// Waking a Space's sleeping members needs the same standing as
+    /// mirroring: its ownership, MANAGE_SPACE or MIRROR_SPACE.
+    WakeNotPermitted,
     /// The Space waits on work of its own: a permission change still being
     /// applied, a record it waits for. The same action succeeds shortly; the
     /// Space send queue tries it again by itself.
@@ -185,6 +188,7 @@ impl ScopedErrorKind {
             Self::SendPaced => "scoped_send_paced",
             Self::NewcomerProbation => "scoped_newcomer_probation",
             Self::MirrorNotPermitted => "scoped_mirror_not_permitted",
+            Self::WakeNotPermitted => "scoped_wake_not_permitted",
             Self::Busy => "scoped_busy",
             Self::ReportTargetStaff => "scoped_report_target_staff",
             Self::OwnershipOfferNotOwner => "scoped_ownership_offer_not_owner",
@@ -3212,6 +3216,7 @@ mod tests {
                 "mode",
                 "name",
                 "pinnedCount",
+                "removedMemberMayRead",
                 "topic",
                 "unreadCount",
             ]

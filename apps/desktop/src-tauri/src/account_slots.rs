@@ -1,5 +1,5 @@
-//! Account slots: the accounts root, its durable registry and the native push
-//! route file.
+//! Account slots: the accounts root, its durable registry and the push route
+//! snapshot.
 //!
 //! An accounts root `R` holds `accounts.json`, one complete data directory per
 //! slot under `accounts/<slot>/`, and the mobile-only `push-routes.json`:
@@ -20,6 +20,10 @@
 //! account does. The registry is the only account list the host trusts; a
 //! missing or unreadable one is rebuilt from the slot directories and logged.
 //! Nothing here opens a store or talks to the platform.
+//!
+//! The registry also decides the startup picker: `autoOpen` names at most one
+//! slot to open directly, and `unreadCount` is the badge the picker shows
+//! without opening another account's store.
 
 use std::{
     fs, io,
@@ -35,9 +39,12 @@ use crate::state::settings_file::{read_settings_file, write_settings_file};
 pub const ACCOUNTS_FILE: &str = "accounts.json";
 /// The directory holding one complete data directory per account.
 pub const ACCOUNTS_DIRECTORY: &str = "accounts";
-/// The mobile-only route list native push code reads.
+/// The mobile-only route snapshot the host writes for external push tooling. The
+/// routed lookup itself is answered by the Rust host from the registry, not read
+/// back from this file.
 pub const PUSH_ROUTES_FILE: &str = "push-routes.json";
-/// The registry schema version this build writes.
+/// The registry schema version this build writes: baseline 1 (FC-17). A higher
+/// version is a newer app's registry and is refused as "update the app", never rebuilt.
 pub const REGISTRY_VERSION: u32 = 1;
 /// Random bytes in a slot: 8, written as 16 lowercase hex characters.
 pub const SLOT_BYTES: usize = 8;
@@ -63,6 +70,11 @@ const ROOT_FILES: &[&str] = &[
     ".hub.startup.lock",
     ".yappers-last-install",
     ".start-fresh-confirmed",
+    // A whole-device wipe committed but not finished; the start sweep consumes it.
+    "accounts.wipe",
+    // A wipe could not move the WebView profile before its window opened; the
+    // next pre-window step retries it.
+    "webview-profile.pending",
 ];
 
 /// What an accounts root holds before any store opens.
@@ -117,6 +129,10 @@ pub struct AccountEntry {
     pub push_route: String,
     pub push_enabled: bool,
     pub push_waiting: bool,
+    /// The one slot the app opens at the next start without showing the picker.
+    pub auto_open: bool,
+    /// New activity the host knows without opening the store: the picker's badge.
+    pub unread_count: u32,
 }
 
 /// The whole registry, written durably through `state/settings_file.rs`.
@@ -128,7 +144,8 @@ pub struct AccountRegistry {
     pub accounts: Vec<AccountEntry>,
 }
 
-/// One entry of `push-routes.json`, read by native push code.
+/// One entry of `push-routes.json`; the host writes it for external push tooling
+/// and answers routed lookups from the registry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PushRouteEntry {
@@ -163,6 +180,8 @@ pub enum RegistryError {
     DisplayName,
     #[error("account registry has an invalid failure code")]
     FailureCode,
+    #[error("account registry marks more than one slot to open at start")]
+    AutoOpen,
 }
 
 /// What the registry and slot layout operations can fail with.
@@ -170,6 +189,10 @@ pub enum RegistryError {
 pub enum AccountSlotsError {
     #[error("the data directory holds a pre-multi-account store")]
     LegacyLayout,
+    /// A newer app wrote the registry in a version this build does not read. The slot
+    /// directories still hold every account; updating the app reads the registry.
+    #[error("accounts.json was written by a newer app; update the app")]
+    NeedsNewerApp,
     #[error("account slot is unknown")]
     UnknownSlot,
     #[error("account slot is active")]
@@ -211,6 +234,9 @@ impl AccountSlots {
         let directories = slot_directories(&accounts_dir)?;
         let path = registry_path(root);
         let loaded = match read_settings_file::<AccountRegistry>(&path) {
+            Ok(Some(registry)) if registry.version > REGISTRY_VERSION => {
+                return Err(AccountSlotsError::NeedsNewerApp);
+            }
             Ok(Some(registry)) => match registry.validate() {
                 Ok(()) => Some(registry),
                 Err(error) => {
@@ -219,6 +245,9 @@ impl AccountSlots {
                 }
             },
             Ok(None) => None,
+            Err(crate::state::settings_file::SettingsFileError::NeedsNewerApp { .. }) => {
+                return Err(AccountSlotsError::NeedsNewerApp);
+            }
             Err(error) => {
                 tracing::warn!(%error, "accounts registry is unreadable; rebuilding it");
                 None
@@ -342,8 +371,74 @@ impl AccountSlots {
             .find(|entry| entry.slot == slot.as_str())
         {
             entry.push_waiting = false;
+            entry.unread_count = 0;
         }
         self.write()
+    }
+
+    /// Marks the one slot the next start opens directly, or clears the mark. At most one
+    /// slot carries it: enabling one clears every other.
+    pub fn set_auto_open(&mut self, slot: &SlotId, enabled: bool) -> Result<(), AccountSlotsError> {
+        if self.entry(slot).is_none() {
+            return Err(AccountSlotsError::UnknownSlot);
+        }
+        for entry in &mut self.registry.accounts {
+            entry.auto_open = enabled && entry.slot == slot.as_str();
+        }
+        self.write()
+    }
+
+    /// Records the unread badge the host can show without opening this slot's store.
+    pub fn set_unread_count(&mut self, slot: &SlotId, count: u32) -> Result<(), AccountSlotsError> {
+        let entry = self
+            .registry
+            .accounts
+            .iter_mut()
+            .find(|entry| entry.slot == slot.as_str())
+            .ok_or(AccountSlotsError::UnknownSlot)?;
+        if entry.unread_count == count {
+            return Ok(());
+        }
+        entry.unread_count = count;
+        self.write()
+    }
+
+    /// Marks a routed wake: the slot waits for its person and its badge gains the wake.
+    pub fn mark_push_wake(&mut self, slot: &SlotId) -> Result<(), AccountSlotsError> {
+        let entry = self
+            .registry
+            .accounts
+            .iter_mut()
+            .find(|entry| entry.slot == slot.as_str())
+            .ok_or(AccountSlotsError::UnknownSlot)?;
+        entry.push_waiting = true;
+        entry.unread_count = entry.unread_count.saturating_add(1);
+        self.write()
+    }
+
+    /// The slot the next start opens directly: the single `autoOpen` slot, else the only
+    /// slot that holds an account, else none (the picker).
+    #[must_use]
+    pub fn startup_slot(&self) -> Option<SlotId> {
+        let marked = self
+            .registry
+            .accounts
+            .iter()
+            .filter(|entry| entry.auto_open)
+            .collect::<Vec<_>>();
+        if let [entry] = marked.as_slice() {
+            return SlotId::parse(&entry.slot).ok();
+        }
+        let ready = self
+            .registry
+            .accounts
+            .iter()
+            .filter(|entry| entry.account_id.is_some())
+            .collect::<Vec<_>>();
+        match ready.as_slice() {
+            [entry] => SlotId::parse(&entry.slot).ok(),
+            _ => None,
+        }
     }
 
     /// Renames a slot for this device. The label is trimmed and must be at
@@ -385,22 +480,6 @@ impl AccountSlots {
         self.write()
     }
 
-    /// Sets or clears the routed-wake marker of one slot.
-    pub fn set_push_waiting(
-        &mut self,
-        slot: &SlotId,
-        waiting: bool,
-    ) -> Result<(), AccountSlotsError> {
-        let entry = self
-            .registry
-            .accounts
-            .iter_mut()
-            .find(|entry| entry.slot == slot.as_str())
-            .ok_or(AccountSlotsError::UnknownSlot)?;
-        entry.push_waiting = waiting;
-        self.write()
-    }
-
     /// Records this slot's push choice.
     pub fn set_push_enabled(
         &mut self,
@@ -415,6 +494,45 @@ impl AccountSlots {
             .ok_or(AccountSlotsError::UnknownSlot)?;
         entry.push_enabled = enabled;
         self.write()
+    }
+
+    /// Drops the slots a start sweep finished wiping. When the active slot is
+    /// one of them, the first remaining slot takes its place; with none left,
+    /// a new empty slot is created. One durable write.
+    pub fn finish_start_sweep(
+        &mut self,
+        wiped: &[SlotId],
+        now_ms: u64,
+    ) -> Result<SlotId, AccountSlotsError> {
+        let before = self.registry.accounts.len();
+        self.registry
+            .accounts
+            .retain(|entry| !wiped.iter().any(|slot| entry.slot == slot.as_str()));
+        let mut changed = self.registry.accounts.len() != before;
+        if changed
+            && !self
+                .registry
+                .accounts
+                .iter()
+                .any(|entry| entry.slot == self.registry.active)
+        {
+            self.registry.active = self
+                .registry
+                .accounts
+                .first()
+                .map(|entry| entry.slot.clone())
+                .unwrap_or_default();
+        }
+        if self.registry.accounts.is_empty() {
+            let entry = new_entry(create_slot_directory(&self.accounts_dir())?, now_ms)?;
+            self.registry.active = entry.slot.clone();
+            self.registry.accounts.push(entry);
+            changed = true;
+        }
+        if changed {
+            self.write()?;
+        }
+        SlotId::parse(&self.registry.active)
     }
 
     /// Forgets a non-active slot in the registry. Its directory is wiped by
@@ -463,13 +581,15 @@ impl AccountSlots {
             .map(|entry| PushRouteEntry {
                 route: entry.push_route.clone(),
                 slot: entry.slot.clone(),
-                label: entry.shown_label().to_owned(),
+                // Native notices may appear on a locked screen: the local label only, never
+                // the account's display name.
+                label: entry.label.clone(),
                 notify: entry.push_enabled,
             })
             .collect()
     }
 
-    /// Rewrites `push-routes.json` for native push code.
+    /// Rewrites the `push-routes.json` snapshot external push tooling reads.
     pub fn write_push_routes(&self) -> Result<(), AccountSlotsError> {
         let path = self.root.join(PUSH_ROUTES_FILE);
         write_settings_file(&path, &self.push_routes())
@@ -478,18 +598,6 @@ impl AccountSlots {
 
     fn write(&self) -> Result<(), AccountSlotsError> {
         write_registry(&self.root, &self.registry)
-    }
-}
-
-impl AccountEntry {
-    /// The name the switcher and a routed notice show.
-    #[must_use]
-    pub fn shown_label(&self) -> &str {
-        if self.label.is_empty() {
-            self.display_name.as_deref().unwrap_or("")
-        } else {
-            &self.label
-        }
     }
 }
 
@@ -505,12 +613,16 @@ impl AccountRegistry {
         }
         let mut slots = std::collections::BTreeSet::new();
         let mut routes = std::collections::BTreeSet::new();
+        let mut auto_open = 0;
         for entry in &self.accounts {
             if !is_slot_id(&entry.slot) {
                 return Err(RegistryError::Slot);
             }
             if !slots.insert(entry.slot.as_str()) {
                 return Err(RegistryError::DuplicateSlot);
+            }
+            if entry.auto_open {
+                auto_open += 1;
             }
             if !is_slot_id(&entry.push_route) {
                 return Err(RegistryError::PushRoute);
@@ -528,6 +640,9 @@ impl AccountRegistry {
         }
         if !self.accounts.iter().any(|entry| entry.slot == self.active) {
             return Err(RegistryError::ActiveSlot);
+        }
+        if auto_open > 1 {
+            return Err(RegistryError::AutoOpen);
         }
         Ok(())
     }
@@ -625,6 +740,8 @@ fn new_entry(slot: String, created_at_ms: u64) -> Result<AccountEntry, AccountSl
         push_route: generate_push_route()?,
         push_enabled: false,
         push_waiting: false,
+        auto_open: false,
+        unread_count: 0,
     })
 }
 
@@ -811,7 +928,7 @@ fn validate_failure_code(failure: Option<&str>) -> Result<(), AccountSlotsError>
     Ok(())
 }
 
-fn is_real_directory(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_real_directory(metadata: &fs::Metadata) -> bool {
     let file_type = metadata.file_type();
     #[cfg(windows)]
     {
@@ -860,6 +977,8 @@ mod tests {
             push_route: route.to_owned(),
             push_enabled: false,
             push_waiting: false,
+            auto_open: false,
+            unread_count: 0,
         }
     }
 
@@ -1056,7 +1175,7 @@ mod tests {
         }
 
         let mut wrong_version = valid.clone();
-        wrong_version.version = 2;
+        wrong_version.version = REGISTRY_VERSION + 1;
         assert_eq!(
             wrong_version.validate(),
             Err(RegistryError::UnsupportedVersion)
@@ -1140,8 +1259,9 @@ mod tests {
         assert_eq!(slots.accounts().len(), 1);
         assert_eq!(slots.active().slot, slots.accounts()[0].slot);
         assert!(slots.slot_dir(&slot(&slots.active().slot)).is_dir());
-        let stored: AccountRegistry =
-            serde_json::from_slice(&fs::read(root.path().join(ACCOUNTS_FILE)).unwrap()).unwrap();
+        let stored: AccountRegistry = read_settings_file(&root.path().join(ACCOUNTS_FILE))
+            .unwrap()
+            .unwrap();
         assert_eq!(stored, *slots.registry());
         assert!(!root.path().join(PUSH_ROUTES_FILE).exists());
 
@@ -1336,10 +1456,59 @@ mod tests {
                     .collect::<Vec<_>>(),
                 ["0001020304050607", "1011121314151617"]
             );
-            let stored: AccountRegistry =
-                serde_json::from_slice(&fs::read(root.path().join(ACCOUNTS_FILE)).unwrap())
-                    .unwrap();
+            let stored: AccountRegistry = read_settings_file(&root.path().join(ACCOUNTS_FILE))
+                .unwrap()
+                .unwrap();
             assert_eq!(stored, *slots.registry());
+        }
+    }
+
+    /// FC-17: a registry file a newer app wrote is good data this build cannot
+    /// read. It is refused as "update the app" and never rebuilt from the slot
+    /// directories or overwritten.
+    #[test]
+    fn a_newer_registry_file_asks_for_an_update_and_is_not_rebuilt() {
+        let root = tempfile::tempdir().unwrap();
+        let accounts = root.path().join(ACCOUNTS_DIRECTORY);
+        fs::create_dir_all(accounts.join("0001020304050607")).unwrap();
+        let path = root.path().join(ACCOUNTS_FILE);
+        let bytes =
+            br#"{"version":2,"value":{"version":1,"active":"0001020304050607","accounts":[]}}"#;
+        fs::write(&path, bytes).unwrap();
+
+        for _ in 0..2 {
+            assert!(matches!(
+                AccountSlots::open(root.path(), 0),
+                Err(AccountSlotsError::NeedsNewerApp)
+            ));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    /// A registry body at a newer inner version is a newer app's data too: refused,
+    /// never rebuilt from the slot directories or overwritten.
+    #[test]
+    fn a_newer_inner_registry_version_asks_for_an_update_and_is_not_rebuilt() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(
+            root.path()
+                .join(ACCOUNTS_DIRECTORY)
+                .join("0001020304050607"),
+        )
+        .unwrap();
+        let path = root.path().join(ACCOUNTS_FILE);
+        let bytes = format!(
+            r#"{{"version":1,"value":{{"version":{},"active":"0001020304050607","accounts":[]}}}}"#,
+            REGISTRY_VERSION + 1
+        );
+        fs::write(&path, &bytes).unwrap();
+
+        for _ in 0..2 {
+            assert!(matches!(
+                AccountSlots::open(root.path(), 0),
+                Err(AccountSlotsError::NeedsNewerApp)
+            ));
+            assert_eq!(fs::read(&path).unwrap(), bytes.as_bytes());
         }
     }
 
@@ -1349,7 +1518,9 @@ mod tests {
         let mut slots = AccountSlots::open(root.path(), 0).unwrap();
         let first = slots.active().slot.clone();
         let second = slots.create_slot(0).unwrap().slot;
-        slots.set_push_waiting(&slot(&second), true).unwrap();
+        slots.mark_push_wake(&slot(&second)).unwrap();
+        assert_eq!(slots.entry(&slot(&second)).unwrap().unread_count, 1);
+        slots.set_unread_count(&slot(&second), 4).unwrap();
         slots.set_active(&slot(&second), 1_800_000_000_000).unwrap();
 
         assert_eq!(slots.active().slot, second);
@@ -1358,10 +1529,82 @@ mod tests {
             1_800_000_000_000
         );
         assert!(!slots.entry(&slot(&second)).unwrap().push_waiting);
+        assert_eq!(slots.entry(&slot(&second)).unwrap().unread_count, 0);
         assert_eq!(
             AccountSlots::open(root.path(), 0).unwrap().registry(),
             slots.registry()
         );
+    }
+
+    #[test]
+    fn only_one_slot_can_be_marked_to_open_at_start() {
+        let root = tempfile::tempdir().unwrap();
+        let mut slots = AccountSlots::open(root.path(), 0).unwrap();
+        let first = slot(&slots.active().slot);
+        let second = slot(&slots.create_slot(0).unwrap().slot);
+        slots.set_auto_open(&first, true).unwrap();
+        slots.set_auto_open(&second, true).unwrap();
+        assert!(!slots.entry(&first).unwrap().auto_open);
+        assert!(slots.entry(&second).unwrap().auto_open);
+        let stored: AccountRegistry = read_settings_file(&root.path().join(ACCOUNTS_FILE))
+            .unwrap()
+            .unwrap();
+        assert!(stored.validate().is_ok());
+        slots.set_auto_open(&second, false).unwrap();
+        assert!(!slots.entry(&second).unwrap().auto_open);
+    }
+
+    #[test]
+    fn the_startup_slot_is_the_marked_one_else_the_only_account() {
+        let root = tempfile::tempdir().unwrap();
+        let mut slots = AccountSlots::open(root.path(), 0).unwrap();
+        let first = slot(&slots.active().slot);
+        // One setup slot holds no account: the picker shows.
+        assert_eq!(slots.startup_slot(), None);
+
+        slots
+            .record_open(&first, Some(&"11".repeat(32)), Some("Ada"), None)
+            .unwrap();
+        assert_eq!(slots.startup_slot(), Some(first.clone()));
+
+        let second = slot(&slots.create_slot(0).unwrap().slot);
+        assert_eq!(slots.startup_slot(), Some(first.clone()));
+        slots
+            .record_open(&second, Some(&"22".repeat(32)), Some("Bea"), None)
+            .unwrap();
+        assert_eq!(slots.startup_slot(), None, "two accounts show the picker");
+        slots.set_auto_open(&second, true).unwrap();
+        assert_eq!(slots.startup_slot(), Some(second.clone()));
+        slots.set_auto_open(&second, false).unwrap();
+        assert_eq!(slots.startup_slot(), None);
+    }
+
+    #[test]
+    fn a_routed_wake_marks_the_slot_waiting_and_adds_to_its_badge() {
+        let root = tempfile::tempdir().unwrap();
+        let mut slots = AccountSlots::open(root.path(), 0).unwrap();
+        let id = slot(&slots.active().slot);
+        slots.mark_push_wake(&id).unwrap();
+        assert!(slots.entry(&id).unwrap().push_waiting);
+        assert_eq!(slots.entry(&id).unwrap().unread_count, 1);
+        slots.mark_push_wake(&id).unwrap();
+        assert_eq!(slots.entry(&id).unwrap().unread_count, 2);
+        slots.set_unread_count(&id, 7).unwrap();
+        assert_eq!(slots.entry(&id).unwrap().unread_count, 7);
+        assert_eq!(
+            AccountSlots::open(root.path(), 0).unwrap().registry(),
+            slots.registry()
+        );
+    }
+
+    #[test]
+    fn a_registry_marking_two_slots_to_open_is_invalid() {
+        let mut first = entry("0001020304050607", "2021222324252627");
+        let mut second = entry("1011121314151617", "3031323334353637");
+        first.auto_open = true;
+        second.auto_open = true;
+        let invalid = registry("0001020304050607", vec![first, second]);
+        assert_eq!(invalid.validate(), Err(RegistryError::AutoOpen));
     }
 
     #[test]
@@ -1382,9 +1625,14 @@ mod tests {
         slots
             .record_open(&id, Some(&"11".repeat(32)), Some("Ada"), Some("store_busy"))
             .unwrap();
-        assert_eq!(slots.entry(&id).unwrap().shown_label(), "Home");
+        assert_eq!(slots.push_routes()[0].label, "Home");
         slots.rename(&id, "").unwrap();
-        assert_eq!(slots.entry(&id).unwrap().shown_label(), "Ada");
+        // The display name stays in the registry; the native route list is local-label only.
+        assert_eq!(slots.push_routes()[0].label, "");
+        assert_eq!(
+            slots.entry(&id).unwrap().display_name.as_deref(),
+            Some("Ada")
+        );
         assert!(matches!(
             slots.record_open(&id, Some("xyz"), None, None),
             Err(AccountSlotsError::Registry(RegistryError::AccountId))
@@ -1402,8 +1650,9 @@ mod tests {
         slots.set_push_enabled(&slot(&second), false).unwrap();
         slots.write_push_routes().unwrap();
 
-        let routes: Vec<PushRouteEntry> =
-            serde_json::from_slice(&fs::read(root.path().join(PUSH_ROUTES_FILE)).unwrap()).unwrap();
+        let routes: Vec<PushRouteEntry> = read_settings_file(&root.path().join(PUSH_ROUTES_FILE))
+            .unwrap()
+            .unwrap();
         assert_eq!(routes.len(), 2);
         assert_eq!(
             routes[0],

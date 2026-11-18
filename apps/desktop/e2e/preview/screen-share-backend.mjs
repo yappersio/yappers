@@ -51,21 +51,42 @@ const FEED_GENERATION = "7777777777777";
 const FIRST_VIEWER_MS = 900;
 const NEXT_VIEWER_MS = 1_400;
 
-const FRAME_HEADER_BYTES = 28;
+const FRAME_HEADER_BYTES = 40;
 const CODEC_VP8 = 3;
+const TRACK_CODES = { camera: 1, screen: 2 };
 
-/** One frame message (`src/bridge/screenShareFrame.ts`): 28 bytes of header, then the frame. */
-export function frameMessage({ keyframe, generation, sequence, timestampUs }, payload) {
+/** One frame message (`src/bridge/screenShareFrame.ts`): 40 bytes of header, then the frame. */
+export function frameMessage({ keyframe, track = "screen", encoding = 0, generation, sequence, timestampUs }, payload) {
   const message = new ArrayBuffer(FRAME_HEADER_BYTES + payload.byteLength);
   const view = new DataView(message);
   view.setUint8(0, 1);
   view.setUint8(1, keyframe ? 1 : 0);
   view.setUint8(2, CODEC_VP8);
-  view.setUint8(3, 0);
-  view.setBigUint64(4, BigInt(generation), true);
-  view.setBigUint64(12, BigInt(sequence), true);
-  view.setBigUint64(20, BigInt(timestampUs), true);
+  view.setUint8(3, TRACK_CODES[track] ?? TRACK_CODES.screen);
+  view.setUint8(4, encoding);
+  view.setUint8(5, 0);
+  view.setBigUint64(8, BigInt(generation), true);
+  view.setBigUint64(16, BigInt(sequence), true);
+  view.setBigUint64(24, BigInt(timestampUs), true);
+  view.setBigUint64(32, 0n, true);
   new Uint8Array(message, FRAME_HEADER_BYTES).set(payload);
+  return message;
+}
+
+/** The frames-channel batch message (`src/bridge/screenShareFrame.ts`). */
+function frameBatch(number, records) {
+  const size = 8 + records.reduce((sum, record) => sum + 8 + record.message.byteLength, 0);
+  const message = new ArrayBuffer(size);
+  const view = new DataView(message);
+  view.setUint8(0, 1);
+  view.setUint32(4, number, true);
+  let at = 8;
+  for (const record of records) {
+    view.setUint32(at, record.subscription, true);
+    view.setUint32(at + 4, record.message.byteLength, true);
+    new Uint8Array(message, at + 8).set(new Uint8Array(record.message));
+    at += 8 + record.message.byteLength;
+  }
   return message;
 }
 
@@ -94,6 +115,7 @@ function targetsFor(quality) {
   const [, factor] = FRAME_RATES.find(([rate]) => rate === quality.frameRate) ?? FRAME_RATES[1];
   return {
     type: "targets",
+    encoding: 0,
     bitrateBps: Math.round(target * factor),
     fps: quality.frameRate,
     resolution: quality.resolution,
@@ -130,8 +152,10 @@ export function screenShareBackend(context, options = {}) {
     streamAudio: (script?.capture ?? "webview") !== "none",
     streamVolume: { gainPercent: 100, muted: false },
     live: null,
-    watch: null,
-    watches: new Map(),
+    frames: null,
+    subscriptions: new Map(),
+    nextSubscription: 1,
+    nextBatch: 0,
     stopped: new Set(),
     started: 0,
   };
@@ -211,25 +235,27 @@ export function screenShareBackend(context, options = {}) {
     // A scripted streamer's stream has sound: the stage shows its volume.
     const info = (generation, peer) => ({
       generation,
-      codec: "vp8",
-      width: 1_280,
-      height: 720,
-      fps: 15,
-      audio: specOf(peer)?.source !== "camera",
-      source: specOf(peer)?.source ?? "screen",
+      sound: specOf(peer)?.source !== "camera",
+      encodings: [{
+        id: 0, codec: "vp8", width: 1_280, height: 720, fps: 15,
+        bitrateKbps: 2_500, temporalLayers: 0,
+      }],
     });
+    const trackOf = (peer) => specOf(peer)?.source ?? "screen";
     if (place.kind === "voice") {
       return streamersIn(place.spaceId, place.channelId)
         .filter((peer) => !samePeer(peer, localPeer()))
-        .map((sharer) => ({ sharer, info: info(generationOf(sharer), sharer) }));
+        .map((sharer) => ({ sharer, track: trackOf(sharer), info: info(generationOf(sharer), sharer) }));
     }
     const peer = dmPeerDevice(place.peerAccountId);
-    return peer === null ? [] : [{ sharer: peer, info: info(generationOf(peer), peer) }];
+    return peer === null ? []
+      : [{ sharer: peer, track: trackOf(peer), info: info(generationOf(peer), peer) }];
   }
 
   function liveView() {
     if (state.live === null) return null;
     return {
+      track: state.live.track,
       generation: state.live.generation,
       quality: { ...state.live.quality },
       stream: { ...state.live.stream },
@@ -238,7 +264,13 @@ export function screenShareBackend(context, options = {}) {
   }
 
   function view() {
-    return { live: liveView(), watching: state.watch?.sharer ?? null, streams: announcedStreams() };
+    return {
+      live: liveView() === null ? [] : [liveView()],
+      watching: [...state.subscriptions.values()].map((watch) => ({
+        sharer: watch.sharer, track: watch.track,
+      })),
+      streams: announcedStreams(),
+    };
   }
 
   const changed = () => context.emit(SCREEN_SHARE_CHANGED_EVENT, view());
@@ -266,6 +298,10 @@ export function screenShareBackend(context, options = {}) {
       streamAudio: state.streamAudio,
       streamVolume: { ...state.streamVolume },
       presets: screenSharePresets({ privacyMode: state.privacyMode }),
+      cameraEncodings: [
+        { id: 0, width: 1_280, height: 720, fps: 30, targetBps: 2_500_000, floorBps: 1_250_000 },
+        { id: 1, width: 320, height: 180, fps: 15, targetBps: 150_000, floorBps: 75_000 },
+      ],
       camera: true,
     };
   }
@@ -316,9 +352,10 @@ export function screenShareBackend(context, options = {}) {
   }
 
   /** Goes live in `place` with `settings`, telling `events` the targets and the viewers. */
-  function goLive(place, settings, events) {
+  function goLive(place, track, settings, events) {
     state.started += 1;
     const live = {
+      track,
       generation: String(SHARE_GENERATION_BASE + state.started),
       quality: { ...settings.quality },
       stream: { ...settings.stream },
@@ -347,30 +384,30 @@ export function screenShareBackend(context, options = {}) {
         height,
         fps: request.quality.frameRate,
         audio: request.sound === true,
-        source: "screen",
       },
     };
   }
 
   // -- Watching -----------------------------------------------------------------------------------
 
-  const channelOf = value => value.id;
-  const currentWatch = watch => state.watches.get(watch.channel) === watch;
-  const namedWatch = args => state.watches.get(args?.channel) ?? null;
-  function stopWatch(watch = state.watch) {
+  const currentWatch = watch => state.subscriptions.get(watch.id) === watch;
+  const namedWatch = args => state.subscriptions.get(args?.subscription) ?? null;
+  function stopWatch(watch) {
     if (watch === null) return;
     if (watch.timer !== null) clearTimer(watch.timer);
-    state.watches.delete(watch.channel);
-    if (state.watch === watch) state.watch = null;
+    state.subscriptions.delete(watch.id);
+  }
+  function event(watch, message) {
+    send(state.frames, { subscription: watch.id, event: message });
   }
   function unwatch(args) {
     const watch = namedWatch(args);
     if (!watch) refuse("screen_share_not_watching");
     stopWatch(watch); changed(); return null;
   }
-  function endWatch(reason, watch = state.watch) {
-    if (watch === null) return;
-    stopWatch(watch); send(watch.frames, { type: "ended", reason }); changed();
+  function endWatch(reason, watch) {
+    if (watch === null || !currentWatch(watch)) return;
+    stopWatch(watch); event(watch, { type: "ended", reason }); changed();
   }
   function isLive(sharer, place) {
     if (place.kind === "voice") {
@@ -382,18 +419,18 @@ export function screenShareBackend(context, options = {}) {
 
   async function startFeed(watch) {
     const feed = feedSource();
-    const clip = feed === null ? null : await feed.clip(watch.camera ? watch.portrait ? "portrait" : "camera" : "screen");
+    const clip = feed === null ? null
+      : await feed.clip(watch.track === "camera" ? watch.portrait ? "portrait" : "camera" : "screen");
     if (clip === null || !currentWatch(watch)) return;
-    send(watch.frames, {
+    event(watch, {
       type: "info",
       info: {
         generation: watch.generation,
-        codec: "vp8",
-        width: clip.width ?? 1_280,
-        height: clip.height ?? 720,
-        fps: feed.fps ?? 15,
-        audio: !watch.camera,
-        source: watch.camera ? "camera" : "screen",
+        sound: watch.track !== "camera",
+        encodings: [{
+          id: 0, codec: "vp8", width: clip.width ?? 1_280, height: clip.height ?? 720,
+          fps: feed.fps ?? 15, bitrateKbps: 2_500, temporalLayers: 0,
+        }],
       },
     });
     const period = 1_000 / (feed.fps ?? 15);
@@ -401,18 +438,20 @@ export function screenShareBackend(context, options = {}) {
       if (!currentWatch(watch) || !watch.video) return;
       const chunk = clip[watch.index % clip.length];
       watch.sequence += 1;
-      send(
-        watch.frames,
-        frameMessage(
+      send(state.frames, frameBatch(state.nextBatch++, [{
+        subscription: watch.id,
+        message: frameMessage(
           {
             keyframe: chunk.keyframe,
+            track: watch.track,
+            encoding: 0,
             generation: watch.generation,
             sequence: watch.sequence,
             timestampUs: Math.round(watch.sequence * period * 1_000),
           },
           chunk.data,
         ),
-      );
+      }]));
       watch.index += 1;
     }, period);
   }
@@ -484,7 +523,7 @@ export function screenShareBackend(context, options = {}) {
       const space = context.memberSpace(args.spaceId);
       context.channel(space, args.channelId);
       return { streamers: streamersIn(args.spaceId, args.channelId)
-        .filter(peer => samePeer(peer, localPeer()) ? state.live?.stream.source !== "camera" : specOf(peer)?.source !== "camera") };
+        .filter(peer => samePeer(peer, localPeer()) ? state.live?.track !== "camera" : specOf(peer)?.source !== "camera") };
     },
     screen_share_arm_capture() {
       return null;
@@ -498,14 +537,14 @@ export function screenShareBackend(context, options = {}) {
       if (args.settings.stream.audio === true && !state.streamAudio) {
         refuse("screen_share_sound_unavailable");
       }
-      return goLive(place, args.settings, args.events);
+      return goLive(place, args.track, args.settings, args.events);
     },
     screen_share_start_native(args) {
       if (state.capture !== "native") refuse("screen_share_capture_unavailable");
       if (script?.nativeDenied === true) refuse("screen_share_capture_denied");
       const place = requireCall();
       if (state.live !== null) refuse("screen_share_already_live");
-      return goLive(place, nativeSettings(args.request), args.events);
+      return goLive(place, "screen", nativeSettings(args.request), args.events);
     },
     screen_share_change_source_native() {
       if (state.live === null) refuse("screen_share_not_live");
@@ -529,7 +568,7 @@ export function screenShareBackend(context, options = {}) {
     },
     screen_share_update(args) {
       const live = state.live;
-      if (live === null) refuse("screen_share_not_live");
+      if (live === null || live.track !== args.track) refuse("screen_share_not_live");
       if (args.settings.stream.audio === true && !state.streamAudio) {
         refuse("screen_share_sound_unavailable");
       }
@@ -539,62 +578,78 @@ export function screenShareBackend(context, options = {}) {
       changed();
       return null;
     },
-    screen_share_stop() {
-      if (state.live === null) refuse("screen_share_not_live");
+    screen_share_stop(args) {
+      if (state.live === null || state.live.track !== args.track) refuse("screen_share_not_live");
       endLive("stopped");
       return null;
     },
-    screen_share_push_frame() {
-      return state.live === null ? "stale" : "accepted";
+    screen_share_push_frames(body) {
+      // The raw body is a batch of records; each answers accepted, or stale when nothing is live.
+      const bytes = body instanceof ArrayBuffer ? body : null;
+      const count = bytes === null || bytes.byteLength < 8 ? 0 : Math.max(1,
+        new DataView(bytes).getUint32(4, true) === 0 && state.live === null ? 0 : 1);
+      const outcomes = [];
+      let at = 8;
+      while (bytes !== null && at + 8 <= bytes.byteLength) {
+        const length = new DataView(bytes).getUint32(at + 4, true);
+        outcomes.push(state.live === null ? "stale" : "accepted");
+        at += 8 + length;
+      }
+      return outcomes.length === 0 ? Array.from({ length: count }, () => "accepted") : outcomes;
     },
-    screen_share_watch(args) {
+    screen_share_open_frames(args) {
+      for (const watch of [...state.subscriptions.values()]) stopWatch(watch);
+      state.frames = args.frames;
+      changed();
+      return null;
+    },
+    screen_share_subscribe(args) {
       const place = requireCall();
       if (samePeer(args.sharer, localPeer())) refuse("screen_share_own_stream");
       // The voice links are still dialing after a join: the sharer cannot be reached yet.
       if (place.kind === "voice" && context.state.voice.linking === true) {
         refuse("screen_share_sharer_unreachable");
       }
-      if ([...state.watches.values()].some(watch => samePeer(watch.sharer, args.sharer))) {
+      if ([...state.subscriptions.values()].some(watch =>
+        samePeer(watch.sharer, args.sharer) && watch.track === args.track)) {
         refuse("screen_share_already_watching");
       }
-      if (args.camera && state.watches.size >= 4) refuse("screen_share_already_watching");
-      if (!args.camera) for (const watch of [...state.watches.values()]) stopWatch(watch);
-      else stopWatch();
+      if (args.track === "camera" && state.subscriptions.size >= 4) {
+        refuse("screen_share_already_watching");
+      }
       const watch = {
-        channel: channelOf(args.frames), camera: args.camera === true,
+        id: state.nextSubscription++,
+        track: args.track,
+        want: { ...args.want },
         portrait: specOf(args.sharer)?.portrait === true,
         generation: generationOf(args.sharer),
         sharer: { accountId: args.sharer.accountId, deviceId: args.sharer.deviceId },
-        frames: args.frames,
         place,
-        video: true,
+        video: args.want.encoding !== null,
         index: 0,
         sequence: 0,
         timer: null,
       };
-      state.watches.set(watch.channel, watch);
-      if (!watch.camera) state.watch = watch;
+      state.subscriptions.set(watch.id, watch);
       changed();
       if (!args.decoders.includes("vp8")) {
-        context.later(() => currentWatch(watch) && endWatch("unsupported_codec", watch), 200);
+        context.later(() => endWatch("unsupported_codec", watch), 200);
       } else if (!isLive(watch.sharer, place)) {
-        context.later(() => currentWatch(watch) && endWatch("not_live", watch), 200);
+        context.later(() => endWatch("not_live", watch), 200);
       } else {
         void startFeed(watch);
       }
-      return null;
+      return { subscription: watch.id };
     },
-    screen_share_unwatch: unwatch,
-    screen_share_stop_watches() {
-      for (const watch of [...state.watches.values()]) stopWatch(watch);
-      changed(); return null;
-    },
-    screen_share_watch_video(args) {
+    screen_share_set_subscription(args) {
       const watch = namedWatch(args);
       if (watch === null) refuse("screen_share_not_watching");
+      const video = args.want.encoding !== null;
       // Coming back starts at a keyframe: the loop begins with one.
-      if (args.video === true && !watch.video) watch.index = 0;
-      watch.video = args.video === true;
+      if (video && !watch.video) watch.index = 0;
+      watch.want = { ...args.want };
+      watch.video = video;
+      changed();
       return null;
     },
     screen_share_request_keyframe(args) {
@@ -603,20 +658,48 @@ export function screenShareBackend(context, options = {}) {
       watch.index = 0;
       return null;
     },
-    screen_share_report_decoder() {
-      return null;
+    screen_share_subscription_status(args) {
+      const watch = namedWatch(args);
+      if (!watch) refuse("screen_share_not_watching");
+      return {
+        sharer: watch.sharer,
+        track: watch.track,
+        generation: watch.generation,
+        parent: null,
+        depth: 1,
+        path: "direct",
+        parentRttMs: 12,
+        measuredBps: 2_500_000,
+        totals: {
+          receivedFrames: watch.sequence, receivedBytes: watch.sequence * 1_000,
+          skippedFrames: 0, lateFrames: 0, reparents: 0, relayedFrames: 0,
+          relayDropped: 0, relaySkips: 0,
+        },
+      };
+    },
+    screen_share_unsubscribe(args) {
+      const watch = namedWatch(args);
+      if (!watch) refuse("screen_share_not_watching");
+      stopWatch(watch); changed(); return null;
+    },
+    screen_share_unsubscribe_all() {
+      for (const watch of [...state.subscriptions.values()]) stopWatch(watch);
+      changed(); return null;
     },
     screen_share_ack_frames() {
+      return null;
+    },
+    screen_share_report_stats() {
       return null;
     },
   };
 
   const controls = {
-    watchCount: () => state.watches.size,
+    watchCount: () => state.subscriptions.size,
     /** A scripted streamer stops sharing. */
     endStream(personKey) {
       state.stopped.add(personKey);
-      for (const watch of [...state.watches.values()]) {
+      for (const watch of [...state.subscriptions.values()]) {
         if (!isLive(watch.sharer, watch.place)) endWatch("stream_ended", watch);
       }
       changed();
@@ -638,10 +721,13 @@ export function screenShareBackend(context, options = {}) {
     },
     /** The watch tells its viewer the picture stalls. */
     viewerNotice(kind) {
-      send(state.watch?.frames, { type: "notice", notice: kind });
+      const watch = [...state.subscriptions.values()].find(each => each.video);
+      if (watch) event(watch, { type: "notice", notice: kind });
     },
     /** The watch ends for `reason`. */
-    endWatch,
+    endWatch(reason = "stopped") {
+      endWatch(reason, [...state.subscriptions.values()].find((watch) => watch.video));
+    },
   };
 
   return {
@@ -652,7 +738,7 @@ export function screenShareBackend(context, options = {}) {
     tick() {
       const place = callPlace();
       if (state.live !== null && !samePlace(state.live.place, place)) endLive("call_left");
-      for (const watch of [...state.watches.values()]) {
+      for (const watch of [...state.subscriptions.values()]) {
         if (!samePlace(watch.place, place)) endWatch("call_left", watch);
       }
     },

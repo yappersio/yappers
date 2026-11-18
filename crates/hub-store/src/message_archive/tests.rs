@@ -779,7 +779,7 @@ fn message_archive_record_refuses_unknown_flags_and_other_versions() {
     flagged[6] = 4;
     assert!(super::codec::decode_record(account, 1, &flagged).is_err());
     let mut newer = row.clone();
-    newer[1] = 2;
+    newer[1] = 3;
     assert!(super::codec::decode_record(account, 1, &newer).is_err());
     assert!(super::codec::decode_record(account, 1, &row[6..]).is_err());
 }

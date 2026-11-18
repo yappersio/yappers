@@ -105,7 +105,8 @@ describe("InviteCodeView: the code to share yourself", () => {
     const made: LinkState = { phase: "ready", text: "yapjoin1:ABCDEF" };
     const open = view({ linkOpen: true, link: made });
     expect(byRole(open, "button", "Hide full link")?.attrs["aria-expanded"]).toBe("true");
-    expect(open).toContain("yapjoin1:ABCDEF");
+    expect(open).toContain("https://yapp.contact/#yapjoin1:ABCDEF");
+    expect(open).not.toContain(">yapjoin1:ABCDEF<");
     const making = view({ linkOpen: true, link: { phase: "loading" } });
     expect(making).toContain("Making the link");
   });

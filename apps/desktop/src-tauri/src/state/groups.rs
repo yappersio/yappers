@@ -303,7 +303,6 @@ impl DesktopState {
     pub async fn scoped_join_group_call(
         &self,
         group_id: String,
-        video: bool,
     ) -> Result<super::ScopedVoiceStateResponse, DesktopStateError> {
         let group = self.scoped_group_info(group_id.clone()).await?;
         if group.syncing {
@@ -311,7 +310,7 @@ impl DesktopState {
                 missing: 1,
             }));
         }
-        self.scoped_voice_join(group_id, group.voice_channel_id, video)
+        self.scoped_voice_join(group_id, group.voice_channel_id)
             .await
     }
     pub async fn scoped_group_action(

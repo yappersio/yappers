@@ -34,6 +34,42 @@ pub(crate) const ADVISORY_UPLOAD_ESTIMATE_BPS: u64 = 6_000_000;
 /// The camera's low encoding target: 320x180 at 15 fps, for small tiles and
 /// relayed viewers.
 pub(crate) const CAMERA_LOW_BITRATE_BPS: u32 = 150_000;
+/// One camera encoding's fixed shape, for the Go Live settings: the main
+/// encoding's 720p30 preset, and the low encoding beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraEncoding {
+    pub id: u8,
+    pub width: u16,
+    pub height: u16,
+    pub fps: u8,
+    pub bitrate_bps: u32,
+    /// The bitrate the encoding never drops below: half its target.
+    pub floor_bps: u32,
+}
+
+/// The camera's two encodings, main first.
+#[must_use]
+pub const fn camera_encodings() -> [CameraEncoding; 2] {
+    [
+        CameraEncoding {
+            id: 0,
+            width: 1_280,
+            height: 720,
+            fps: 30,
+            bitrate_bps: 2_500_000,
+            floor_bps: 1_250_000,
+        },
+        CameraEncoding {
+            id: 1,
+            width: CAMERA_LOW_WIDTH,
+            height: CAMERA_LOW_HEIGHT,
+            fps: CAMERA_LOW_FPS,
+            bitrate_bps: CAMERA_LOW_BITRATE_BPS,
+            floor_bps: CAMERA_LOW_BITRATE_BPS / 2,
+        },
+    ]
+}
+
 /// The camera's low encoding size and frame rate.
 pub(crate) const CAMERA_LOW_WIDTH: u16 = 320;
 pub(crate) const CAMERA_LOW_HEIGHT: u16 = 180;
@@ -257,6 +293,7 @@ impl RateControl {
             resolution = resolution.smaller().unwrap_or(resolution);
         }
         EncoderTargets {
+            encoding: 0,
             bitrate_bps: self.bitrate_bps,
             fps: if self.fps_halved {
                 (full_fps / 2).max(1)

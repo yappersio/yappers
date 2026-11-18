@@ -63,6 +63,7 @@ const IDLE: ShareControllerState = {
   sound: false,
   soundAvailable: false,
   facing: null,
+  bestFor: null,
 };
 
 /** Everything one native share holds while it runs. */
@@ -166,10 +167,11 @@ export function createNativeShareController(
 
   const start = async (request: StartRequest): Promise<ShareResult> => {
     if (attempt !== null || session !== null) return { ok: false, reason: "busy" };
-    const { surface, quality, capabilities } = request;
+    const surface = request.surface ?? "monitor";
+    const quality = request.quality ?? { resolution: "p1080", frameRate: 30 };
+    const capabilities = request.capabilities;
     const preset = presetOf(capabilities, quality.resolution, quality.frameRate);
-    // The camera is never native.
-    if (surface === "camera" || !capabilities.native || preset === undefined || preset.encoder === null) {
+    if (!capabilities.native || preset === undefined || preset.encoder === null) {
       return { ok: false, reason: "unsupported" };
     }
     const current = { cancelRequested: false };
@@ -301,6 +303,8 @@ export function createNativeShareController(
     start,
     changeSource,
     setQuality,
+    // The native capture's "Best for" follows the host once its request carries the choice.
+    setBestFor: async () => ({ ok: false, reason: "unsupported" }),
     setSound,
     async stop() {
       if (attempt !== null) {
@@ -350,8 +354,7 @@ export function createRoutedShareController(
       return () => void listeners.delete(listener);
     },
     async start(request) {
-      // The camera is the webview's everywhere it is offered.
-      const chosen = request.capabilities.native && request.surface !== "camera" ? native : webview;
+      const chosen = request.capabilities.native ? native : webview;
       if (chosen !== active) {
         if (active.getState().phase !== "idle") return { ok: false, reason: "busy" };
         active = chosen;
@@ -361,6 +364,7 @@ export function createRoutedShareController(
     },
     changeSource: () => active.changeSource(),
     setQuality: (quality) => active.setQuality(quality),
+    setBestFor: (bestFor) => active.setBestFor(bestFor),
     setSound: (on) => active.setSound(on),
     stop: () => active.stop(),
     dismissEnded: () => active.dismissEnded(),

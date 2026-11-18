@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 246] = [
+const EXPECTED_TABLES: [&str; 251] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -85,6 +85,7 @@ const EXPECTED_TABLES: [&str; 246] = [
     "pending_account_restore",
     "room_scoped_durable_operations",
     "room_scoped_admission_scopes",
+    "room_scoped_anchor_times",
     "room_scoped_admission_objects",
     "room_scoped_read_markers",
     "room_scoped_delivery_watermarks",
@@ -310,17 +311,13 @@ const EXPECTED_TABLES: [&str; 246] = [
     "dm_history_share_incoming",
     "dm_history_share_outgoing",
     "peer_device_first_seen",
+    "space_wake_members",
+    "space_wake_registration_counts",
+    "space_wake_registrations",
+    "space_wake_routes",
 ];
 
-#[test]
-fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 139);
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    let path = store.database_path();
-    drop(store);
-
+fn table_names(path: std::path::PathBuf) -> BTreeSet<String> {
     let database = redb::Database::open(path).unwrap();
     let read = database.begin_read().unwrap();
     let names = read
@@ -328,15 +325,33 @@ fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
         .unwrap()
         .map(|table| table.name().to_owned())
         .collect::<BTreeSet<_>>();
-    assert_eq!(
-        names,
-        EXPECTED_TABLES.into_iter().map(str::to_owned).collect()
-    );
     drop(read);
     drop(database);
+    names
+}
+
+#[test]
+fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
+    assert_eq!(CURRENT_SCHEMA_VERSION, 1);
+    assert_eq!(hub_store::MIN_READER_SCHEMA_VERSION, 1);
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    let path = store.database_path();
+    drop(store);
+
+    let expected = EXPECTED_TABLES.into_iter().map(str::to_owned).collect();
+    assert_eq!(table_names(path), expected);
 
     let reopened = Store::open(Some(temp.path())).unwrap();
     assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    let path = reopened.database_path();
+    drop(reopened);
+    assert_eq!(
+        table_names(path),
+        expected,
+        "a second open leaves every table of the fresh store in place"
+    );
 }
 
 /// The identity, pairing and vault files a refused store's directory keeps as they were.
@@ -391,21 +406,12 @@ fn store_at_stamp(data_dir: &std::path::Path, version: u64, min_reader: u64) -> 
     database
 }
 
-/// Every older marker, including 131, is refused before decoding account rows.
-/// Repeated attempts leave the database and its identity/vault files unchanged.
+/// A store below the first shipped schema, and the one-time pre-release generation this
+/// baseline squashes, are refused as schemas to start fresh from -- before decoding account
+/// rows. Repeated attempts leave the database and its identity/vault files unchanged.
 #[test]
-fn other_schema_version_is_refused_without_touching_the_store() {
-    for version in [
-        1,
-        125,
-        126,
-        127,
-        128,
-        129,
-        130,
-        131,
-        CURRENT_SCHEMA_VERSION - 1,
-    ] {
+fn pre_baseline_and_pre_release_stores_are_refused_without_touching_the_store() {
+    for version in [0, 139] {
         let temp = tempfile::tempdir().unwrap();
         drop(store_at_version(temp.path(), version));
         write_markers(temp.path());
@@ -529,10 +535,11 @@ fn the_reader_level_is_stamped_and_unknown_meta_keys_are_tolerated() {
     ));
 }
 
-/// A store at this version that misses a table gains it empty, and a table this build does not
-/// know stays as it was: the table set never refuses a store.
+/// S-8: a store stamped at this version opens read-only, so a table missing from it stays
+/// missing and a table this build does not know stays as it was: the table set never refuses
+/// a store.
 #[test]
-fn a_missing_table_is_created_and_an_unknown_table_is_kept() {
+fn an_unknown_table_is_kept_and_a_missing_table_is_not_added_to_a_same_stamp_store() {
     let temp = tempfile::tempdir().unwrap();
     let database = store_at_version(temp.path(), CURRENT_SCHEMA_VERSION);
     let write = database.begin_write().unwrap();
@@ -565,6 +572,7 @@ fn a_missing_table_is_created_and_an_unknown_table_is_kept() {
             .into_iter()
             .map(str::to_owned)
             .collect::<BTreeSet<_>>();
+        expected.remove("dm_sibling_carrier");
         expected.insert("outbox_v1".to_owned());
         assert_eq!(names, expected);
         assert_eq!(
@@ -579,12 +587,16 @@ fn a_missing_table_is_created_and_an_unknown_table_is_kept() {
     }
 }
 
-/// #35: a baseline store from before a table added since opens at its version
-/// and gains the table, empty.
+/// A store a newer build stamped within this reader level keeps that stamp and gains this
+/// build's missing table, empty: only the exact-version open skips the write.
 #[test]
-fn a_baseline_store_without_an_added_table_opens_and_gains_it() {
+fn a_newer_store_within_this_reader_level_gains_a_missing_table() {
     let temp = tempfile::tempdir().unwrap();
-    let database = store_at_version(temp.path(), CURRENT_SCHEMA_VERSION);
+    let database = store_at_stamp(
+        temp.path(),
+        CURRENT_SCHEMA_VERSION + 1,
+        CURRENT_SCHEMA_VERSION,
+    );
     let write = database.begin_write().unwrap();
     assert!(
         write
@@ -597,21 +609,8 @@ fn a_baseline_store_without_an_added_table_opens_and_gains_it() {
     drop(database);
 
     let store = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION + 1);
     assert!(store.outgoing_joins().unwrap().is_empty());
-    let path = store.database_path();
-    drop(store);
-    let database = redb::Database::open(path).unwrap();
-    let read = database.begin_read().unwrap();
-    let names = read
-        .list_tables()
-        .unwrap()
-        .map(|table| table.name().to_owned())
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        names,
-        EXPECTED_TABLES.into_iter().map(str::to_owned).collect()
-    );
 }
 
 #[test]

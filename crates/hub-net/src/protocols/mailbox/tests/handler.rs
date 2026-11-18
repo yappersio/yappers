@@ -16,7 +16,7 @@ async fn unknown_and_malformed_requests_never_reach_service_and_session_continue
     });
     for (kind, payload, code) in [
         (
-            FrameKind::from_code(19).unwrap(),
+            FrameKind::from_code(20).unwrap(),
             Vec::new(),
             ErrorCode::UNSUPPORTED,
         ),

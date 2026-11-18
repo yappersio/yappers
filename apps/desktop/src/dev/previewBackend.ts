@@ -16,6 +16,7 @@ import {
   installPreviewBackend,
   previewIds,
   resolveCatalogueScenario,
+  WORK_ACCOUNT_SLOT,
   type PreviewScenarioName,
 } from "../../e2e/preview/index.mjs";
 import { productRouter } from "../app/router/router";
@@ -36,6 +37,7 @@ import { seedWorkspacePreview } from "./previewWorkspaceSeed";
 import { parsePreviewUrl } from "./previewUrl";
 import { installReactTimingRetention } from "./reactTimingRetention";
 import { useHistoryRequestUi } from "../features/messages/historyRequest/ui";
+import { beginSwitching } from "../features/accounts/switchingStore";
 
 /**
  * The account activation navigates the product router to `/home` with the
@@ -170,6 +172,13 @@ export function installPreview(root: HTMLElement): boolean {
   const installed = window.__HUB_PREVIEW__;
   if (installed !== undefined) {
     installPreviewControls({ scenario: installed.scenario, backend: installed.backend });
+  }
+  if (scenario === "accounts-switching") {
+    // The switch status is a click-to-reload state; the capture starts after the
+    // first snapshot, so seed it once the app is drawn.
+    void window.__HUB_PREVIEW__?.ready?.then(() => {
+      window.setTimeout(() => beginSwitching(WORK_ACCOUNT_SLOT, "Work"), 500);
+    });
   }
   // Previews only: open a person's profile directly, so a screenshot can show the profile's
   // Add friend actions without hunting for its author or member row.

@@ -1,84 +1,108 @@
-// The share controller (T13, SS4; `docs/design/screen-share.md`, "Capture: webview or native"
-// and "Encoding"): the sharer's side of a screen share in the webview, for the Go Live modal and
-// the live panel (SS6) to drive and to show.
+// The publisher of one media track (M5; design 4.1, 4.11): the screen's or the camera's own
+// controller, for the Go Live modal and the live panel (SS6) to drive and to show.
 //
-//   const result = await shareController.start({ surface: "monitor", quality, capabilities });
-//   shareController.subscribe(listener); shareController.getState()  // for `useSyncExternalStore`
-//   await shareController.changeSource(); await shareController.setQuality(next);
-//   await shareController.setSound(false); await shareController.stop();
+//   const result = await publisher.start({ surface: "monitor", quality, capabilities });
+//   publisher.subscribe(listener); publisher.getState()  // for `useSyncExternalStore`
+//   await publisher.changeSource(); await publisher.setQuality(next);
+//   await publisher.setSound(false); await publisher.stop();
 //
-// `start` opens the platform's source picker with the chosen kind preselected (`getDisplayMedia`,
-// armed with the host first), goes live in the call through the bridge, and runs the whole
-// chain: the capture track's frames go to the encode worker (`encodeRuntime.ts`), each encoded
-// frame is pushed to the share (`pushPipeline.ts`, `bridge/screenShareBridge.ts`), and what the
-// share tells its sharer is applied -- the targets to encode at, a keyframe to make. The share
-// ends when the user stops it, the shared window or screen goes away (`source_closed`), the
-// encoder fails (`encoder_failed`), or the backend ends it: the call ended, the standing fell
-// to Listen, the app locked.
+// A publisher is built from one capture strategy (`screenCapture.ts`, `cameraCapture.ts`): a
+// screen publisher never sees a camera and the reverse. Each publisher keeps its own phase, busy
+// flag, encode client, pipeline, preview and stats; starting, stopping or failing one never
+// touches the other.
+//
+// `start` opens the capture (`getDisplayMedia` for a screen, `getUserMedia` for a camera), goes
+// live in the call through the bridge, and runs the whole chain: the capture track's frames go to
+// the encode worker (`encodeRuntime.ts`), each encoded frame is pushed to the share
+// (`pushPipeline.ts`, `bridge/screenShareBridge.ts`), and what the share tells its sharer is
+// applied -- the targets to encode at, a keyframe to make. The share ends when the user stops it,
+// the shared window or screen goes away (`source_closed`), the encoder fails (`encoder_failed`),
+// or the backend ends it: the call ended, the standing fell to Listen, the app locked.
 //
 //   - Every action is one at a time. While a picker is open, a start is under way, or a change of
 //     source or quality is in flight, another `start`, `changeSource` or `setQuality` answers
 //     `busy` and opens no second picker.
 //   - A picker that is cancelled is no error: `start` answers `cancelled` and changes nothing,
 //     and a live share goes on when the picker of `changeSource` is cancelled.
-//   - `changeSource` opens the picker again; the stream goes on and the next frame from the new
-//     source is a keyframe. `setQuality` reconfigures the encoder and viewers get a keyframe. The
-//     codec of a session does not change: a quality whose encoder is of another codec answers
-//     `unsupported` (`state.encoding.codec` tells which codec the session uses).
+//   - `changeSource` opens the picker again (a camera flips); the stream goes on and the next
+//     frame from the new source is a keyframe. `setQuality` reconfigures the encoder and viewers
+//     get a keyframe. The codec of a session does not change.
 //   - The share's sound (SS7) is captured by the host, not the page: `start` asks for it with
 //     `sound` where the host said it can (`soundAvailable`), and `setSound` turns it on or off
-//     while live, one action at a time like a change of quality. Where sound cannot be captured,
-//     `setSound` answers `unsupported`.
-//   - The local preview is `state.preview`, the captured stream itself and never decoded: a muted
-//     `<video>` with it as `srcObject` shows it.
-//   - `state.ended` says why the last share ended until the next start or `dismissEnded()`; a
-//     stop by the user leaves it `null`.
-//   - A DM call's camera (`surface: "camera"`) is a share like a screen's: `getUserMedia` at the
-//     camera preset (`capabilities.cameraPreset`) with the front camera first, its stream info
-//     saying `camera`. `changeSource` flips to the other camera (`state.facing`); the stream goes
-//     on, and the next frame is a keyframe. A refused camera answers `capture_denied`.
-//   - A frame the share cannot take, or turns back, breaks the chain a viewer decodes: frames
-//     are dropped up to the next keyframe, which the encoder is asked for. The capture never
-//     waits for a push.
+//     while live. Where sound cannot be captured, `setSound` answers `unsupported`.
+//   - The local preview is `state.preview`, the captured stream itself and never decoded.
+//   - `state.ended` says why the last share ended until the next start or `dismissEnded()`.
+//   - A frame the share cannot take, or turns back, breaks the chain a viewer decodes: frames are
+//     dropped up to the next keyframe, which the encoder is asked for. The capture never waits
+//     for a push.
 
 import { commandErrorCode } from "../../bridge/backend";
 import {
   armScreenCapture,
   disarmScreenCapture,
   reportMediaError,
+  reportMediaStats,
   reportPageMediaError,
-  startScreenShare,
-  type EncoderReport,
+  startPublication,
   type EncoderTargets,
-  type ScreenShareCodec,
+  type MediaStats,
+  type PushOutcome,
+  type ShareQuality,
   type ShareEndReason,
   type ShareHandle,
   type ShareNotice,
-  type ShareQuality,
+  type ShareSettings,
   type SharerHandlers,
   type ShareResolution,
-  type ShareSettings,
+  type MediaTrack,
   type StreamPeer,
 } from "../../bridge/screenShareBridge";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
-import { presetOf, type PresetCapability, type ScreenShareCapabilities } from "./capabilityProbe";
-import { cameraFrames } from "./cameraFrames";
-import { createEncodeClient, type EncodeClient, type EncodeHandlers } from "./encodeClient";
+import { cameraCapture } from "./cameraCapture";
+import { cameraFrames, selectCameraFramePath } from "./cameraFrames";
+import {
+  CAMERA_SMALL_SIZE,
+  presetOf,
+  type CameraEncodingPlan,
+  type PresetCapability,
+  type ScreenShareCapabilities,
+} from "./capabilityProbe";
+import { dualEncoderSupport, type DualEncoderPlan } from "./dualEncoderProbe";
+import {
+  createEncodeClient,
+  splitBatchMessages,
+  type EncodeClient,
+  type EncodeFrameInput,
+  type EncodeHandlers,
+} from "./encodeClient";
+import type { EncodeEncoding, EncodeTargets } from "./encodeRuntime";
 import {
   createNativeShareController,
   createRoutedShareController,
   nativeShareDependencies,
 } from "./nativeShareController";
 import { createPushPipeline, type PushPipeline } from "./pushPipeline";
-import { contentHintFor, fitSize, type EncoderChoice, type Size } from "./screenSharePresets";
+import {
+  addPublishStats,
+  createPublishStatsWindow,
+  publishStatsOf,
+  type PublishStats,
+  type PublishStatsWindow,
+} from "./publishStats";
+import type { EncoderChoice, Size } from "./screenSharePresets";
+import { screenCapture, insideCap } from "./screenCapture";
 
 export type ShareSurface = "monitor" | "window";
 
-/** What a share sends: a screen surface, or (a DM call's) camera. */
-export type ShareSource = ShareSurface | "camera";
+/** The state's own word for what a publisher sends: a screen surface, or the camera. */
+export type PublisherSurface = ShareSurface | "camera";
 
-/** Which camera a camera share sends: the front one, or the back one. */
+/** Which camera a camera publisher sends: the front one, or the back one. */
 export type CameraFacing = "user" | "environment";
+
+/** The screen's "Best for" choice (design 4.6): motion or text. */
+export type BestFor = "motion" | "text";
 
 export type SharePhase = "idle" | "picking" | "starting" | "live" | "stopping";
 
@@ -93,7 +117,7 @@ export type ShareEndedReason =
   | "capture_failed";
 
 export interface ShareEncoding {
-  codec: ScreenShareCodec;
+  codec: EncoderChoice["codec"];
   /** The size and frame rate the encoder produces now, and the bitrate it aims for. */
   width: number;
   height: number;
@@ -104,14 +128,13 @@ export interface ShareEncoding {
 
 export interface ShareControllerState {
   phase: SharePhase;
-  surface: ShareSource | null;
+  surface: PublisherSurface | null;
   quality: ShareQuality | null;
   /** The share's number, as decimal text, once it is live. */
   generation: string | null;
   encoding: ShareEncoding | null;
   /** Everyone who watches now, relayed viewers included. */
   viewers: StreamPeer[];
-  /** The latest lowering of the quality; `seq` grows with each, so a toast fires once. */
   /** The last notice, numbered: the share's own, or `sound_blocked` from a native capture. */
   notice: { kind: ShareNotice | "sound_blocked"; seq: number } | null;
   /** Why the last share ended, `null` after a stop by the user. */
@@ -124,20 +147,30 @@ export interface ShareControllerState {
   sound: boolean;
   /** The host can capture the system's sound: the sound can be turned on and off. */
   soundAvailable: boolean;
-  /** The camera a camera share sends, `null` for a screen. */
+  /** The camera a camera publisher sends, `null` for a screen. */
   facing: CameraFacing | null;
+  /** The screen's "Best for" choice; `null` for a camera and for a native capture until asked. */
+  bestFor?: BestFor | null;
+  /** The last 10 s window's numbers, one per encoding; empty until the first window closes. */
+  stats?: PublishStats[];
 }
 
 export interface StartRequest {
-  surface: ShareSource;
-  quality: ShareQuality;
+  /** The screen's source kind; a camera needs none. */
+  surface?: ShareSurface;
+  /** The screen's quality; a camera's shape comes from the host's table. */
+  quality?: ShareQuality;
   capabilities: ScreenShareCapabilities;
+  /** Smooth motion or sharp text: a screen's own choice. */
+  bestFor?: BestFor;
   /** Lifetime of the call that requested automatic camera capture. */
   current?: () => boolean;
   /** Whether the host can capture the system's sound (`ScreenShareSettings.streamAudio`). */
   soundAvailable?: boolean;
   /** Include the sound the system plays; only where `soundAvailable`. */
   sound?: boolean;
+  /** A camera in a one-to-one call keeps its large shape; outside one it caps lower. */
+  oneToOne?: boolean;
 }
 
 /** Why an action did not happen. */
@@ -152,6 +185,8 @@ export type ShareFailure =
   | { reason: "capture_denied" }
   | { reason: "backend"; code: string };
 
+export type CaptureFailure = ShareFailure;
+
 export type ShareResult = { ok: true } | ({ ok: false } & ShareFailure);
 
 export interface ShareController {
@@ -160,6 +195,8 @@ export interface ShareController {
   start(request: StartRequest): Promise<ShareResult>;
   changeSource(): Promise<ShareResult>;
   setQuality(quality: ShareQuality): Promise<ShareResult>;
+  /** A screen's "Best for" change: an update, never a restart. */
+  setBestFor(bestFor: BestFor): Promise<ShareResult>;
   /** Turns the share's sound on or off; viewers hear of it with the stream's info. */
   setSound(on: boolean): Promise<ShareResult>;
   /** Stops the share, or takes back a start that is under way. */
@@ -168,14 +205,14 @@ export interface ShareController {
   dismissEnded(): void;
 }
 
-/** What the controller needs of the webview and the bridge, so a test can stand in for them. */
+/** What the publisher needs of the webview and the bridge, so a test can stand in for them. */
 export interface ShareControllerDependencies {
   arm(): Promise<void>;
   disarm(): Promise<void>;
   start(
     settings: ShareSettings,
     handlers: SharerHandlers,
-    encoder: EncoderReport,
+    encoder: { codecString: string; hardware: boolean; temporalLayers: boolean },
   ): Promise<ShareHandle>;
   getDisplayMedia(options: DisplayMediaStreamOptions): Promise<MediaStream>;
   getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
@@ -185,6 +222,55 @@ export interface ShareControllerDependencies {
   errorCode(error: unknown): string;
   setTimeout(callback: () => void, ms: number): number;
   clearTimeout(timer: number): void;
+  setInterval(callback: () => void, ms: number): number;
+  clearInterval(timer: number): void;
+  /** The page's clock, in milliseconds. */
+  now(): number;
+  /** Writes one 10 s lifecycle line; `reportMediaStats` in production. */
+  reportStats(stats: MediaStats): Promise<void>;
+  /**
+   * Whether the bridge and host take a camera's second encoding. The bridge's `StreamSettings`
+   * has no `low` yet (join list), so production starts main only.
+   */
+  publishesCameraLow?: boolean;
+  /** The session's "two encoders run" answer; the first camera start probes it. */
+  dualEncoders?(main: DualEncoderPlan, low: DualEncoderPlan): Promise<boolean>;
+}
+
+/** What a capture strategy hands the publisher. */
+export interface Captured {
+  ok: true;
+  stream: MediaStream;
+  track: MediaStreamTrack;
+  /** The size the capture delivers now. */
+  size: Size;
+  facing: CameraFacing | null;
+}
+
+export interface CaptureContext {
+  surface: ShareSurface;
+  quality: ShareQuality;
+  facing: CameraFacing | null;
+  bestFor: BestFor;
+}
+
+/**
+ * One way of obtaining a track: the screen's picker or the camera. The publisher holds the
+ * lifecycle; a strategy only opens, constrains and sizes the capture.
+ */
+export interface CaptureStrategy {
+  readonly track: MediaTrack;
+  readonly camera: boolean;
+  /** The area the capture is asked for at `preset`; a camera stands it up to the source. */
+  cap(preset: PresetCapability, source: Size | null): Size;
+  open(request: StartRequest, preset: PresetCapability): Promise<Captured | { ok: false; failure: ShareFailure }>;
+  reopen(context: CaptureContext, preset: PresetCapability): Promise<Captured | { ok: false; failure: ShareFailure }>;
+  /** Ask the live track for `cap` at `fps`; the size it delivers after. */
+  constrain(track: MediaStreamTrack, cap: Size, fps: number): Promise<Size>;
+  /** The encoder's size for a delivered `source` inside `cap`. */
+  encodeSize(source: Size, cap: Size): Size;
+  /** The track's content hint for a "Best for" choice. */
+  hint(bestFor: BestFor): "detail" | "motion";
 }
 
 /** How long a share whose frames come back stale waits for the backend's own end. */
@@ -204,13 +290,16 @@ const IDLE: ShareControllerState = {
   sound: false,
   soundAvailable: false,
   facing: null,
+  bestFor: null,
 };
 
 /** Everything one share holds while it runs. */
 interface Session {
   request: StartRequest;
-  surface: ShareSource;
+  surface: PublisherSurface;
+  camera: boolean;
   quality: ShareQuality;
+  preset: PresetCapability;
   choice: EncoderChoice;
   /** The size preset the encoder works at: the quality's, or one below it. */
   resolution: ShareResolution;
@@ -218,10 +307,17 @@ interface Session {
   track: MediaStreamTrack;
   /** The size the capture delivers, under the quality's cap. */
   sourceSize: Size;
+  /** The cap the main encoding is kept inside (a phone's 360p, or the host's main shape). */
+  mainCap: Size;
+  /** The camera's low encoding when it is published; `null` for a screen and the fallback. */
+  lowPlan: CameraEncodingPlan | null;
   /** The size the encoder produces now. */
   size: Size;
   fps: number;
   bitrateBps: number;
+  /** The encoders of this publication: main, and a camera's low one when it produces it. */
+  plans: EncodeEncoding[];
+  bestFor: BestFor;
   /** The share carries the system's sound. */
   sound: boolean;
   soundAvailable: boolean;
@@ -238,22 +334,13 @@ interface Session {
   /** The share is not there any more: the backend's own end is awaited until this timer. */
   staleTimer: number | null;
   removeTrackListener: (() => void) | null;
+  /** This window's 10 s numbers. */
+  statsWindow: PublishStatsWindow;
+  statsTimer: number | null;
 }
-
-/** A capture the picker returned, or why it did not. */
-type Captured =
-  | { ok: true; stream: MediaStream; track: MediaStreamTrack }
-  | { ok: false; failure: ShareFailure };
 
 function stopStream(stream: MediaStream): void {
   for (const track of stream.getTracks()) track.stop();
-}
-
-/** A closed picker is a `NotAllowedError` (or an abort); anything else is a real failure. */
-function classifyCaptureError(error: unknown): ShareFailure {
-  const name = error instanceof Error ? error.name : "UnknownError";
-  if (name === "NotAllowedError" || name === "AbortError") return { reason: "cancelled" };
-  return { reason: "capture_failed", name };
 }
 
 function encodingOf(session: Session): ShareEncoding {
@@ -267,7 +354,40 @@ function encodingOf(session: Session): ShareEncoding {
   };
 }
 
-export function createShareController(
+/** `request`'s quality, or the camera's shape at the host's own rate. */
+function qualityOf(request: StartRequest, preset: PresetCapability, camera: boolean): ShareQuality {
+  if (request.quality !== undefined) return request.quality;
+  return camera
+    ? { resolution: "p720", frameRate: preset.frameRate }
+    : { resolution: "p1080", frameRate: preset.frameRate };
+}
+
+/** The probe preset of one of the host's camera encodings at `cap`. */
+function cameraPresetAt(plan: CameraEncodingPlan, cap: Size): PresetCapability {
+  return {
+    resolution: "p720",
+    frameRate: plan.encoding.fps as 15 | 30 | 60,
+    maxWidth: cap.width,
+    maxHeight: cap.height,
+    targetBps: plan.encoding.targetBps,
+    directViewers: 0,
+    encoder: plan.encoder,
+  };
+}
+
+/** One camera encoding as the dual-encoder probe asks for it. */
+function dualPlanOf(plan: CameraEncodingPlan): DualEncoderPlan {
+  return {
+    choice: plan.encoder,
+    size: { width: plan.encoding.width, height: plan.encoding.height },
+    fps: plan.encoding.fps,
+    bitrateBps: plan.encoding.targetBps,
+  };
+}
+
+export function createPublisher(
+  track: MediaTrack,
+  capture: CaptureStrategy,
   dependencies: ShareControllerDependencies,
 ): ShareController {
   let state: ShareControllerState = IDLE;
@@ -282,111 +402,42 @@ export function createShareController(
     for (const listener of [...listeners]) listener();
   };
 
-  const idle = () => update({ phase: "idle", surface: null, quality: null, changing: false });
+  const idle = () =>
+    update({
+      phase: "idle",
+      surface: null,
+      quality: null,
+      bestFor: null,
+      changing: false,
+    });
 
   /** Whether `candidate` is the share that runs now. */
   const running = (candidate: Session) => session === candidate && !candidate.over;
 
-  /** The largest size the preset of `resolution` encodes at; a portrait camera's stands up. */
-  const capOf = (candidate: Session, resolution: ShareResolution): Size => {
-    const cap = presetCap(candidate, resolution);
-    return candidate.facing === null ? cap : upright(cap, candidate.sourceSize);
-  };
-
   /** The preset's own cap, as the host lists it. */
-  const presetCap = (candidate: Session, resolution: ShareResolution): Size => {
+  const capOf = (candidate: Session, resolution: ShareResolution): Size => {
     const preset = candidate.request.capabilities.presets.find(
       (each) => each.resolution === resolution,
     );
-    return preset === undefined
-      ? candidate.sourceSize
-      : { width: preset.maxWidth, height: preset.maxHeight };
+    const base =
+      preset === undefined
+        ? { width: candidate.sourceSize.width, height: candidate.sourceSize.height }
+        : { width: preset.maxWidth, height: preset.maxHeight };
+    return capture.cap(
+      {
+        ...candidate.preset,
+        maxWidth: base.width,
+        maxHeight: base.height,
+        frameRate: candidate.preset.frameRate,
+      },
+      candidate.sourceSize,
+    );
   };
 
-  /** Asks for the camera facing `facing`, about 1280 x 720 and inside `cap`, at `fps`. */
-  const captureCamera = async (facing: CameraFacing, cap: Size, fps: number): Promise<Captured> => {
-    // Either way up: a phone held upright sends portrait frames.
-    const longest = Math.max(cap.width, cap.height);
-    try {
-      const stream = await dependencies.getUserMedia({
-        video: {
-          facingMode: { ideal: facing },
-          width: { ideal: CAMERA_IDEAL.width, max: longest },
-          height: { ideal: CAMERA_IDEAL.height, max: longest },
-          frameRate: { ideal: fps, max: CAMERA_MAX_FPS },
-        },
-        audio: false,
-      });
-      const [track] = stream.getVideoTracks();
-      if (track === undefined) {
-        stopStream(stream);
-        return { ok: false, failure: { reason: "capture_failed", name: "NoVideoTrack" } };
-      }
-      track.contentHint = "motion";
-      return { ok: true, stream, track };
-    } catch (error) {
-      const name = error instanceof Error ? error.name : "UnknownError";
-      reportPageMediaError("camera", error);
-      // A refused camera is no closed picker: it is shown.
-      if (name === "NotAllowedError" || name === "SecurityError") {
-        return { ok: false, failure: { reason: "capture_denied" } };
-      }
-      return { ok: false, failure: { reason: "capture_failed", name } };
-    }
-  };
-
-  /** Asks the platform's picker for a source of `surface` under `cap` at `fps`. */
-  const capture = async (surface: ShareSurface, cap: Size, fps: number): Promise<Captured> => {
-    try {
-      await dependencies.arm();
-    } catch (error) {
-      return { ok: false, failure: { reason: "backend", code: dependencies.errorCode(error) } };
-    }
-    try {
-      const stream = await dependencies.getDisplayMedia({
-        video: {
-          displaySurface: surface,
-          frameRate: { ideal: fps, max: fps },
-          width: { max: cap.width },
-          height: { max: cap.height },
-        },
-        audio: false,
-      });
-      const [track] = stream.getVideoTracks();
-      if (track === undefined) {
-        stopStream(stream);
-        return { ok: false, failure: { reason: "capture_failed", name: "NoVideoTrack" } };
-      }
-      // Text stays sharp and the frame rate drops first, except at 60 fps.
-      track.contentHint = contentHintFor(fps);
-      return { ok: true, stream, track };
-    } catch (error) {
-      reportPageMediaError("screen", error);
-      return { ok: false, failure: classifyCaptureError(error) };
-    } finally {
-      await dependencies.disarm().catch(() => undefined);
-    }
-  };
-
-  const sizeOf = (track: MediaStreamTrack, fallback: Size): Size => {
-    const settings = track.getSettings();
-    return { width: settings.width ?? fallback.width, height: settings.height ?? fallback.height };
-  };
-
-  /** Best effort: asks the capture for no more than the encoder needs. */
-  const limitCapture = (track: MediaStreamTrack, cap: Size, fps: number): Promise<void> =>
-    track
-      .applyConstraints({
-        width: { max: cap.width },
-        height: { max: cap.height },
-        frameRate: { max: fps },
-      })
-      .catch(() => undefined);
-
-  const listenForEnd = (candidate: Session, track: MediaStreamTrack) => {
+  const listenForEnd = (candidate: Session, capturedTrack: MediaStreamTrack) => {
     const onEnded = () => void teardown(candidate, "source_closed", true);
-    track.addEventListener("ended", onEnded);
-    candidate.removeTrackListener = () => track.removeEventListener("ended", onEnded);
+    capturedTrack.addEventListener("ended", onEnded);
+    candidate.removeTrackListener = () => capturedTrack.removeEventListener("ended", onEnded);
   };
 
   /** Ends the share on this side: the encoder, the capture, and if asked the share itself. */
@@ -399,6 +450,8 @@ export function createShareController(
     candidate.over = true;
     if (candidate.staleTimer !== null) dependencies.clearTimeout(candidate.staleTimer);
     candidate.staleTimer = null;
+    if (candidate.statsTimer !== null) dependencies.clearInterval(candidate.statsTimer);
+    candidate.statsTimer = null;
     candidate.pipeline?.close();
     candidate.encoder?.stop();
     candidate.removeTrackListener?.();
@@ -421,18 +474,34 @@ export function createShareController(
     }
   }
 
-  const applyEncoderTargets = (
+  const applyEncodingTargets = (
     candidate: Session,
-    targets: { bitrateBps: number; fps: number; size: Size },
+    targets: {
+      encoding: number;
+      bitrateBps: number;
+      fps: number;
+      size: Size;
+    },
   ) => {
-    candidate.bitrateBps = targets.bitrateBps;
-    candidate.fps = targets.fps;
+    const plan = candidate.plans.find((each) => each.id === targets.encoding);
+    if (plan === undefined) return;
+    plan.bitrateBps = targets.bitrateBps;
+    plan.fps = targets.fps;
+    plan.size = targets.size;
     candidate.encoder?.setTargets({
+      encoding: targets.encoding,
       bitrateBps: targets.bitrateBps,
       fps: targets.fps,
       size: targets.size,
-      choice: candidate.choice,
+      choice: plan.choice,
+      scale: plan.scale,
+      bestFor: plan.bestFor,
     });
+    if (targets.encoding === 0) {
+      candidate.bitrateBps = targets.bitrateBps;
+      candidate.fps = targets.fps;
+      candidate.size = targets.size;
+    }
   };
 
   /** What viewers are told: the encoder's size, at the quality's frame rate, and the sound. */
@@ -444,24 +513,35 @@ export function createShareController(
       height: candidate.size.height,
       fps: candidate.quality.frameRate,
       audio: candidate.sound,
-      source: candidate.facing === null ? "screen" : "camera",
     },
   });
 
   /** The backend's targets for the encoder: a bitrate, a frame rate, a size preset. */
   const onTargets = (candidate: Session, targets: EncoderTargets) => {
     if (!running(candidate)) return;
-    const cap = capOf(candidate, targets.resolution);
-    const size = fitSize(candidate.sourceSize, cap);
-    const resized = size.width !== candidate.size.width || size.height !== candidate.size.height;
-    candidate.resolution = targets.resolution;
-    candidate.size = size;
-    applyEncoderTargets(candidate, { bitrateBps: targets.bitrateBps, fps: targets.fps, size });
+    const plan = candidate.plans.find((each) => each.id === targets.encoding);
+    if (plan === undefined) return;
+    const main = !candidate.camera || targets.encoding === 0;
+    const cap = candidate.camera ? candidate.mainCap : capOf(candidate, targets.resolution);
+    const size = main ? capture.encodeSize(candidate.sourceSize, cap) : plan.size;
+    const resized =
+      main && (size.width !== candidate.size.width || size.height !== candidate.size.height);
+    if (main) {
+      candidate.resolution = targets.resolution;
+      candidate.mainCap = cap;
+      candidate.size = size;
+    }
+    applyEncodingTargets(candidate, {
+      encoding: targets.encoding,
+      bitrateBps: targets.bitrateBps,
+      fps: targets.fps,
+      size,
+    });
     if (resized) {
-      void limitCapture(candidate.track, cap, targets.fps);
+      void capture.constrain(candidate.track, cap, targets.fps).catch(() => undefined);
       void candidate.handle?.update(streamSettings(candidate)).catch(() => undefined);
     }
-    update({ encoding: encodingOf(candidate) });
+    if (main) update({ encoding: encodingOf(candidate) });
   };
 
   /** The share is over on the backend's side already: its own end is awaited a moment. */
@@ -473,10 +553,29 @@ export function createShareController(
     );
   };
 
+  /** Where a camera's frames are read (MD-13); a screen's frames are the capture's stream. */
+  const frameInput = async (
+    encoder: EncodeClient,
+    capturedTrack: MediaStreamTrack,
+  ): Promise<EncodeFrameInput> => {
+    if (!capture.camera) return { readable: dependencies.readFrames(capturedTrack) };
+    const capabilities = await encoder
+      .workerCapabilities()
+      .catch(() => ({ trackProcessor: false }));
+    const path = selectCameraFramePath({
+      workerTrackProcessor: capabilities.trackProcessor,
+      pageTrackProcessor: trackProcessorConstructor() !== undefined,
+    });
+    console.info(`screen share: camera frames read by ${path}`);
+    return path === "worker"
+      ? { cameraTrack: capturedTrack }
+      : { readable: dependencies.readFrames(capturedTrack) };
+  };
+
   const handlersOf = (candidate: Session): SharerHandlers => ({
     onTargets: (targets) => onTargets(candidate, targets),
-    onKeyframeWanted: () => {
-      if (running(candidate)) candidate.encoder?.requestKeyframe();
+    onKeyframeWanted: (encoding) => {
+      if (running(candidate)) candidate.encoder?.requestKeyframe(encoding);
     },
     onNotice: (kind) => {
       if (!running(candidate)) return;
@@ -489,20 +588,63 @@ export function createShareController(
     onEnded: (reason) => void teardown(candidate, reason, false),
   });
 
+  /** The 10 s window: what the capture, the encoders and the share did. */
+  const collectStats = (candidate: Session) => {
+    if (!running(candidate)) return;
+    addPublishStats(
+      candidate.statsWindow,
+      [],
+      candidate.pipeline?.stats() ?? { droppedPipeline: 0, droppedHost: 0 },
+    );
+    const settings = candidate.track.getSettings();
+    const delivered =
+      settings.width === undefined || settings.height === undefined
+        ? null
+        : { width: settings.width, height: settings.height };
+    const { stats, next } = publishStatsOf(
+      candidate.statsWindow,
+      dependencies.now(),
+      track,
+      candidate.plans,
+      delivered,
+    );
+    candidate.statsWindow = next;
+    update({ stats });
+    for (const entry of stats) {
+      void dependencies
+        .reportStats({
+          track,
+          encoding: entry.encoding,
+          captureFps: entry.captureFps,
+          encodeFps: entry.encodeFps,
+          encodeMs: entry.encodeMs,
+          bitrateBps: entry.bitrateBps,
+          keyframes: entry.keyframes,
+          droppedFrames:
+            entry.droppedEncoderQueue + entry.droppedPipeline + entry.droppedHost,
+          receivedFps: 0,
+          decodedFps: 0,
+          delayMs: 0,
+          frozenMs: 0,
+          frozenCount: 0,
+          path: null,
+        })
+        .catch(() => undefined);
+    }
+  };
+
   /** Picks a source and sets up the share for it. */
   const launch = async (
     request: StartRequest,
     preset: PresetCapability,
     choice: EncoderChoice,
     current: { cancelRequested: boolean },
+    cameraLow: CameraEncodingPlan | null,
   ): Promise<ShareResult> => {
-    const { surface, quality } = request;
-    const facing: CameraFacing | null = surface === "camera" ? "user" : null;
-    const cap = { width: preset.maxWidth, height: preset.maxHeight };
-    const captured =
-      surface === "camera"
-        ? await captureCamera("user", cap, preset.frameRate)
-        : await capture(surface, cap, preset.frameRate);
+    const camera = capture.camera;
+    const surface: PublisherSurface = camera ? "camera" : (request.surface ?? "monitor");
+    const quality = qualityOf(request, preset, camera);
+    const captured = await capture.open(request, preset);
     if (!captured.ok) {
       idle();
       return { ok: false, ...captured.failure };
@@ -514,23 +656,58 @@ export function createShareController(
       return { ok: false, reason: "cancelled" };
     }
 
-    const sourceSize = sizeOf(captured.track, cap);
-    const encodeCap = facing === null ? cap : upright(cap, sourceSize);
+    const screenCap = capture.cap(preset, null);
+    const sourceSize = camera
+      ? captured.size
+      : insideCap(captured.size, screenCap)
+        ? captured.size
+        : await capture.constrain(captured.track, screenCap, preset.frameRate);
+    const mainCap = capture.cap(preset, camera ? sourceSize : null);
+    const size = capture.encodeSize(sourceSize, mainCap);
+    const bestFor: BestFor = request.bestFor ?? (preset.frameRate >= 60 ? "motion" : "text");
+    captured.track.contentHint = capture.hint(bestFor);
+    const plans: EncodeEncoding[] = [{
+      id: 0,
+      choice,
+      size,
+      fps: preset.frameRate,
+      bitrateBps: preset.targetBps,
+      keyframeIntervalMs: camera ? CAMERA_KEYFRAME_INTERVAL_MS : undefined,
+      scale: false,
+      bestFor,
+    }];
+    if (cameraLow !== null) {
+      plans.push({
+        id: 1,
+        choice: cameraLow.encoder,
+        size: { width: cameraLow.encoding.width, height: cameraLow.encoding.height },
+        fps: cameraLow.encoding.fps,
+        bitrateBps: cameraLow.encoding.targetBps,
+        keyframeIntervalMs: CAMERA_KEYFRAME_INTERVAL_MS,
+        scale: true,
+      });
+    }
     const candidate: Session = {
       request,
       surface,
+      camera,
       quality,
+      preset,
       choice,
       resolution: quality.resolution,
       stream: captured.stream,
       track: captured.track,
       sourceSize,
-      size: fitSize(sourceSize, encodeCap),
+      mainCap,
+      lowPlan: cameraLow,
+      size,
       fps: preset.frameRate,
       bitrateBps: preset.targetBps,
+      plans,
+      bestFor,
       sound: request.soundAvailable === true && request.sound === true,
       soundAvailable: request.soundAvailable === true,
-      facing,
+      facing: captured.facing,
       encoder: null,
       handle: null,
       over: false,
@@ -538,6 +715,8 @@ export function createShareController(
       pipeline: null,
       staleTimer: null,
       removeTrackListener: null,
+      statsWindow: createPublishStatsWindow(dependencies.now()),
+      statsTimer: null,
     };
     session = candidate;
     listenForEnd(candidate, candidate.track);
@@ -547,7 +726,7 @@ export function createShareController(
       handle = await dependencies.start(streamSettings(candidate), handlersOf(candidate), {
         codecString: candidate.choice.codecString,
         hardware: candidate.choice.hardwareAcceleration === "prefer-hardware",
-        temporalLayers: candidate.choice.scalabilityMode !== undefined,
+        temporalLayers: false,
       });
     } catch (error) {
       await teardown(candidate, "stopped", false);
@@ -568,8 +747,14 @@ export function createShareController(
 
     try {
       const encoder = dependencies.createEncoder({
-        onFrame: (frame) => {
-          if (running(candidate)) candidate.pipeline?.accept(frame);
+        onBatch: (batch) => {
+          if (!running(candidate)) return;
+          addPublishStats(
+            candidate.statsWindow,
+            batch.stats,
+            candidate.pipeline?.stats() ?? { droppedPipeline: 0, droppedHost: 0 },
+          );
+          candidate.pipeline?.accept(batch);
         },
         onError: () => {
           void reportMediaError({ source: "encoder", name: "EncoderError" }).catch(() => undefined);
@@ -578,21 +763,19 @@ export function createShareController(
       });
       candidate.encoder = encoder;
       candidate.pipeline = createPushPipeline(
-        { push: (message) => handle.pushFrame(message), errorCode: dependencies.errorCode },
+        { push: (batch) => pushEncoded(handle, batch), errorCode: dependencies.errorCode },
         {
-          requestKeyframe: () => encoder.requestKeyframe(),
+          requestKeyframe: (encoding) => encoder.requestKeyframe(encoding),
           onStale: () => markStale(candidate),
           onFailed: () => void teardown(candidate, "encoder_failed", true),
         },
       );
+      const input = await frameInput(encoder, candidate.track);
       encoder.start({
-        readable: dependencies.readFrames(candidate.track),
-        choice: candidate.choice,
-        size: candidate.size,
-        fps: candidate.fps,
-        bitrateBps: candidate.bitrateBps,
+        ...input,
+        encodings: candidate.plans,
         generation: BigInt(handle.generation),
-        keyframeIntervalMs: candidate.facing === null ? undefined : CAMERA_KEYFRAME_INTERVAL_MS,
+        track,
       });
     } catch (error) {
       reportPageMediaError("encoder", error);
@@ -607,25 +790,64 @@ export function createShareController(
       sound: candidate.sound,
       soundAvailable: candidate.soundAvailable,
       facing: candidate.facing,
+      bestFor: camera ? null : candidate.bestFor,
     });
+    candidate.statsTimer = dependencies.setInterval(() => collectStats(candidate), 10_000);
     return { ok: true };
   };
 
   const start = async (request: StartRequest): Promise<ShareResult> => {
     if (attempt !== null || session !== null) return { ok: false, reason: "busy" };
-    const { surface, quality, capabilities } = request;
-    const camera = surface === "camera";
-    const preset = camera
-      ? (capabilities.cameraPreset ?? undefined)
-      : presetOf(capabilities, quality.resolution, quality.frameRate);
-    if ((!camera && !capabilities.canCapture) || preset === undefined || preset.encoder === null) {
+    const camera = capture.camera;
+    const quality = request.quality ?? { resolution: "p1080", frameRate: 30 };
+    let preset: PresetCapability | undefined;
+    let lowPlan: CameraEncodingPlan | null = null;
+    if (camera) {
+      const main = request.capabilities.cameraMain;
+      if (main === null || main === undefined) return { ok: false, reason: "unsupported" };
+      const small = isMobileRuntime() && request.oneToOne !== true;
+      const mainSmall = request.capabilities.cameraMainSmall ?? null;
+      const mainPlan = small && mainSmall !== null ? mainSmall : main;
+      preset = cameraPresetAt(
+        mainPlan,
+        small ? CAMERA_SMALL_SIZE : { width: main.encoding.width, height: main.encoding.height },
+      );
+      const wantedLow =
+        dependencies.publishesCameraLow === true
+          ? (request.capabilities.cameraLow ?? null)
+          : null;
+      if (wantedLow !== null) {
+        const dual = await (dependencies.dualEncoders ?? dualEncoderSupport)(
+          dualPlanOf(main),
+          dualPlanOf(wantedLow),
+        );
+        if (dual) {
+          lowPlan = wantedLow;
+        } else {
+          // Two encoder sessions do not run: main only, at 360p30.
+          const fallback: CameraEncodingPlan = {
+            encoding: { ...main.encoding, width: CAMERA_SMALL_SIZE.width, height: CAMERA_SMALL_SIZE.height, fps: 30 },
+            encoder: mainSmall?.encoder ?? main.encoder,
+          };
+          preset = cameraPresetAt(fallback, CAMERA_SMALL_SIZE);
+        }
+      }
+    } else {
+      preset = presetOf(request.capabilities, quality.resolution, quality.frameRate);
+    }
+    if ((!camera && !request.capabilities.canCapture) || preset === undefined || preset.encoder === null) {
       return { ok: false, reason: "unsupported" };
     }
     const current = { cancelRequested: false };
     attempt = current;
-    update({ ...IDLE, phase: "picking", surface, quality });
+    update({
+      ...IDLE,
+      phase: "picking",
+      surface: camera ? "camera" : (request.surface ?? "monitor"),
+      quality: camera ? qualityOf(request, preset, true) : quality,
+    });
     try {
-      return await launch(request, preset, preset.encoder, current);
+      return await launch(request, preset, preset.encoder, current, lowPlan);
     } finally {
       attempt = null;
     }
@@ -641,19 +863,17 @@ export function createShareController(
     const previousTrack = candidate.track;
     // Opening the other camera can end the current track before getUserMedia resolves.
     // That belongs to this handoff, not to the lifetime of the whole share.
-    const camera = candidate.surface === "camera";
-    if (camera) candidate.removeTrackListener?.();
+    if (candidate.camera) candidate.removeTrackListener?.();
     try {
-      const facing = flipped(candidate.facing);
-      const cap =
-        facing === null
-          ? capOf(candidate, candidate.quality.resolution)
-          : presetCap(candidate, candidate.quality.resolution);
-      const surface = candidate.surface;
-      const captured =
-        surface === "camera"
-          ? await captureCamera(facing ?? "user", cap, candidate.quality.frameRate)
-          : await capture(surface, cap, candidate.quality.frameRate);
+      const captured = await capture.reopen(
+        {
+          surface: candidate.surface === "camera" ? "monitor" : candidate.surface,
+          quality: candidate.quality,
+          facing: candidate.facing,
+          bestFor: candidate.bestFor,
+        },
+        candidate.preset,
+      );
       if (!captured.ok) return { ok: false, ...captured.failure };
       if (!running(candidate) || candidate.encoder === null || candidate.handle === null) {
         stopStream(captured.stream);
@@ -665,28 +885,33 @@ export function createShareController(
       candidate.stream = captured.stream;
       candidate.track = captured.track;
       listenForEnd(candidate, captured.track);
-      candidate.sourceSize = sizeOf(captured.track, cap);
-      candidate.facing = facing;
-      candidate.encoder.replaceSource(dependencies.readFrames(captured.track));
-      const size = fitSize(candidate.sourceSize, capOf(candidate, candidate.resolution));
+      candidate.sourceSize = captured.size;
+      candidate.facing = captured.facing;
+      candidate.encoder.replaceSource(
+        await frameInput(candidate.encoder, captured.track),
+      );
+      const cap = capture.cap(candidate.preset, candidate.camera ? captured.size : null);
+      const size = capture.encodeSize(captured.size, cap);
       const resized = size.width !== candidate.size.width || size.height !== candidate.size.height;
+      candidate.mainCap = cap;
       candidate.size = size;
       if (resized) {
-        applyEncoderTargets(candidate, {
+        applyEncodingTargets(candidate, {
+          encoding: 0,
           bitrateBps: candidate.bitrateBps,
           fps: candidate.fps,
           size,
         });
       }
-      void limitCapture(captured.track, capOf(candidate, candidate.resolution), candidate.fps);
+      void capture.constrain(captured.track, cap, candidate.fps).catch(() => undefined);
       stopStream(previous);
-      update({ preview: captured.stream, encoding: encodingOf(candidate), facing });
+      update({ preview: captured.stream, encoding: encodingOf(candidate), facing: candidate.facing });
       if (resized) {
         await candidate.handle.update(streamSettings(candidate)).catch(() => undefined);
       }
       return { ok: true };
     } finally {
-      if (camera && running(candidate) && candidate.track === previousTrack) {
+      if (candidate.camera && running(candidate) && candidate.track === previousTrack) {
         if (previousTrack.readyState === "ended") await teardown(candidate, "source_closed", true);
         else listenForEnd(candidate, previousTrack);
       }
@@ -700,6 +925,7 @@ export function createShareController(
     if (candidate === null || !running(candidate) || state.phase !== "live" || candidate.busy) {
       return { ok: false, reason: "busy" };
     }
+    if (candidate.camera) return { ok: false, reason: "unsupported" };
     const preset = presetOf(candidate.request.capabilities, next.resolution, next.frameRate);
     if (
       preset === undefined ||
@@ -716,8 +942,13 @@ export function createShareController(
     }
     candidate.busy = true;
     update({ changing: true });
+    const bestFor: BestFor =
+      next.frameRate === 60 ? "motion" : next.frameRate === 15 ? "text" : candidate.bestFor;
+    candidate.bestFor = bestFor;
+    candidate.track.contentHint = capture.hint(bestFor);
     const before = {
       quality: candidate.quality,
+      preset: candidate.preset,
       choice: candidate.choice,
       resolution: candidate.resolution,
       sourceSize: candidate.sourceSize,
@@ -727,26 +958,35 @@ export function createShareController(
     };
     const apply = async (
       quality: ShareQuality,
+      chosen: PresetCapability,
       choice: EncoderChoice,
       cap: Size,
       fps: number,
       bitrateBps: number,
     ) => {
       candidate.quality = quality;
+      candidate.preset = chosen;
       candidate.choice = choice;
+      const plan = candidate.plans.find((each) => each.id === 0);
+      if (plan !== undefined) plan.choice = choice;
       candidate.resolution = quality.resolution;
-      candidate.track.contentHint = contentHintFor(quality.frameRate);
+      candidate.track.contentHint = capture.hint(candidate.bestFor);
       // The capture is asked for the new size first: a larger cap needs a larger capture.
-      await limitCapture(candidate.track, cap, fps);
-      candidate.sourceSize = sizeOf(candidate.track, candidate.sourceSize);
-      candidate.size = fitSize(candidate.sourceSize, cap);
+      candidate.sourceSize = await capture.constrain(candidate.track, cap, fps);
+      candidate.size = capture.encodeSize(candidate.sourceSize, cap);
       if (!running(candidate)) return;
-      applyEncoderTargets(candidate, { bitrateBps, fps, size: candidate.size });
-      update({ quality, encoding: encodingOf(candidate) });
+      applyEncodingTargets(candidate, {
+        encoding: 0,
+        bitrateBps,
+        fps,
+        size: candidate.size,
+      });
+      update({ quality, bestFor: candidate.bestFor, encoding: encodingOf(candidate) });
     };
     try {
       await apply(
         next,
+        preset,
         preset.encoder,
         { width: preset.maxWidth, height: preset.maxHeight },
         preset.frameRate,
@@ -762,6 +1002,7 @@ export function createShareController(
           candidate.sourceSize = before.sourceSize;
           await apply(
             before.quality,
+            before.preset,
             before.choice,
             capOf(candidate, before.quality.resolution),
             before.fps,
@@ -776,6 +1017,30 @@ export function createShareController(
       candidate.busy = false;
       if (session === candidate) update({ changing: false });
     }
+  };
+
+  const setBestFor = async (bestFor: BestFor): Promise<ShareResult> => {
+    const candidate = session;
+    if (candidate === null || !running(candidate) || state.phase !== "live" || candidate.busy) {
+      return { ok: false, reason: "busy" };
+    }
+    if (candidate.camera) return { ok: false, reason: "unsupported" };
+    if (candidate.bestFor === bestFor) return { ok: true };
+    candidate.bestFor = bestFor;
+    const plan = candidate.plans.find((each) => each.id === 0);
+    if (plan !== undefined) plan.bestFor = bestFor;
+    candidate.track.contentHint = capture.hint(bestFor);
+    candidate.encoder?.setTargets({
+      encoding: 0,
+      bitrateBps: candidate.bitrateBps,
+      fps: candidate.fps,
+      size: candidate.size,
+      choice: candidate.choice,
+      scale: plan?.scale,
+      bestFor,
+    });
+    update({ bestFor });
+    return { ok: true };
   };
 
   const setSound = async (on: boolean): Promise<ShareResult> => {
@@ -815,6 +1080,7 @@ export function createShareController(
     start,
     changeSource,
     setQuality,
+    setBestFor,
     setSound,
     async stop() {
       if (attempt !== null) {
@@ -829,25 +1095,8 @@ export function createShareController(
   };
 }
 
-/** The size a camera is asked for: a sharp picture in an enlarged card, within the 720p preset. */
-const CAMERA_IDEAL: Size = { width: 1_280, height: 720 };
-/** The most frames a second a camera is asked for, the preset's own. */
-const CAMERA_MAX_FPS = 30;
 /** A camera's periodic keyframe: a viewer that lost a frame sees a whole picture within it. */
 const CAMERA_KEYFRAME_INTERVAL_MS = 3_000;
-
-/** `cap` turned to stand up when `source` is portrait, as a phone held upright sends. */
-function upright(cap: Size, source: Size): Size {
-  const portrait = source.height > source.width;
-  const tall = cap.height > cap.width;
-  return portrait === tall ? cap : { width: cap.height, height: cap.width };
-}
-
-/** The other camera; `null` (a screen) stays a screen. */
-function flipped(facing: CameraFacing | null): CameraFacing | null {
-  if (facing === null) return null;
-  return facing === "user" ? "environment" : "user";
-}
 
 interface TrackProcessor {
   readable: ReadableStream<VideoFrame>;
@@ -862,12 +1111,12 @@ function trackProcessorConstructor(): TrackProcessorConstructor | undefined {
   return constructor;
 }
 
-/** The controller's view of the real webview and bridge. */
-function browserDependencies(): ShareControllerDependencies {
+/** The publisher's view of the real webview and bridge. */
+function browserDependencies(track: MediaTrack): ShareControllerDependencies {
   return {
     arm: armScreenCapture,
     disarm: disarmScreenCapture,
-    start: startScreenShare,
+    start: (settings, handlers, encoder) => startPublication(track, settings, handlers, encoder),
     getDisplayMedia: (options) => navigator.mediaDevices.getDisplayMedia(options),
     getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
     readFrames: (track) => {
@@ -878,14 +1127,44 @@ function browserDependencies(): ShareControllerDependencies {
     errorCode: commandErrorCode,
     setTimeout: (callback, ms) => window.setTimeout(callback, ms),
     clearTimeout: (timer) => window.clearTimeout(timer),
+    setInterval: (callback, ms) => window.setInterval(callback, ms),
+    clearInterval: (timer) => window.clearInterval(timer),
+    now: () => Date.now(),
+    reportStats: reportMediaStats,
+    // The bridge's `StreamSettings` carries no `low` yet (join list); until it does, a camera
+    // publishes its main encoding only.
+    publishesCameraLow: false,
+    dualEncoders: dualEncoderSupport,
   };
 }
 
 /**
- * The app's one share controller: this webview's, or the native capture's where Rust captures
- * (macOS, `nativeShareController.ts`), as the capabilities a start is asked with say.
+ * The screen publisher: the page's capture, or the native one on macOS (`nativeShareController.ts`),
+ * as the capabilities say.
  */
-export const shareController: ShareController = createRoutedShareController(
-  createShareController(browserDependencies()),
-  createNativeShareController(nativeShareDependencies()),
-);
+export function createScreenPublisher(): ShareController {
+  const dependencies = browserDependencies("screen");
+  return createRoutedShareController(
+    createPublisher("screen", screenCapture(dependencies), dependencies),
+    createNativeShareController(nativeShareDependencies()),
+  );
+}
+
+/** The camera publisher: the page's own capture and encoding. */
+export function createCameraPublisher(): ShareController {
+  const dependencies = browserDependencies("camera");
+  return createPublisher("camera", cameraCapture(dependencies), dependencies);
+}
+
+/** A handle that can take a whole batch; the bridge's own entry when it has one (join list). */
+interface BatchPushHandle extends ShareHandle {
+  pushBatch?(batch: ArrayBuffer): Promise<PushOutcome[]>;
+}
+
+/** Hands the worker's batch to the share, untouched where the bridge takes one. */
+async function pushEncoded(handle: ShareHandle, batch: ArrayBuffer): Promise<PushOutcome[]> {
+  const extended = handle as BatchPushHandle;
+  if (typeof extended.pushBatch === "function") return extended.pushBatch(batch);
+  return handle.push(splitBatchMessages(batch));
+}
+

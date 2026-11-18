@@ -1,3 +1,4 @@
+import { deviceStorage, LOCALE_KEY, type DeviceStorage } from "../shared/storage/scopedStorage";
 import { isLocale, preferredLocale, type Locale } from "./locale";
 
 /**
@@ -7,8 +8,6 @@ import { isLocale, preferredLocale, type Locale } from "./locale";
  */
 export type LocalePreference = "system" | Locale;
 
-const STORAGE_KEY = "hub.locale.v1";
-
 /**
  * Reads the persisted locale preference. Storage can be missing or throw
  * (private browsing, disabled storage, a cross-origin iframe, etc.), so
@@ -17,10 +16,10 @@ const STORAGE_KEY = "hub.locale.v1";
  * crashing the caller.
  */
 export function readLocalePreference(
-  getStorage: () => Storage = () => window.localStorage,
+  getStorage: () => DeviceStorage = () => deviceStorage,
 ): LocalePreference {
   try {
-    const stored = getStorage().getItem(STORAGE_KEY);
+    const stored = getStorage().getItem(LOCALE_KEY);
     if (stored === null || !isLocale(stored)) return "system";
     return stored;
   } catch {
@@ -37,14 +36,14 @@ export function readLocalePreference(
  */
 export function writeLocalePreference(
   preference: LocalePreference,
-  getStorage: () => Storage = () => window.localStorage,
+  getStorage: () => DeviceStorage = () => deviceStorage,
 ): void {
   try {
     const storage = getStorage();
     if (preference === "system") {
-      storage.removeItem(STORAGE_KEY);
+      storage.removeItem(LOCALE_KEY);
     } else {
-      storage.setItem(STORAGE_KEY, preference);
+      storage.setItem(LOCALE_KEY, preference);
     }
   } catch {
     // Storage unavailable or throwing. The in-memory preference still

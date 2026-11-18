@@ -1,3 +1,4 @@
+import { parseInviteInput, PERMANENT_CODE_PREFIX, shareCodeFromLink } from "../../features/shortCodes/shortCode";
 import type {
   AppOpenIntent,
   OpenIntentParseError,
@@ -22,6 +23,15 @@ const ACCOUNT_ID = /^[0-9a-f]{64}$/u;
 // 2,105 discovery bytes plus family/checksum, as FRIEND_INVITE_BINARY_BYTES in hub-core.
 const FRIEND_INVITE = /^hubfriend1:[A-Za-z0-9_-]{1,2814}$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
+
+/** The site card's own cap on the fragment text it reads. */
+const SHARE_LINK_MAX_CODE_CHARS = 9_000;
+/** A shared link always rides in `https://yapp.contact/#`; the OS delivers it as it stands. */
+const SHARE_LINK_HTTPS = /^https:\/\/yapp\.contact\/#/iu;
+/** The three long invite prefixes, read in any case and canonicalized below. */
+const LONG_INVITE_PREFIX = /^(hubfriend1|yapinvite1|yapjoin1):/iu;
+/** A daily code's 10 Crockford characters, as the site card and the backend read them. */
+const SHORT_CODE_BODY = /^[0-9A-HJKMNP-TV-Z]{10}$/u;
 
 /**
  * `hub_app::SCOPED_INVITE_LINK_PREFIX`/`SCOPED_JOIN_LINK_PREFIX`
@@ -66,25 +76,68 @@ export function classifyScopedSpaceLink(value: string): ScopedSpaceLinkKind | nu
   return null;
 }
 
+/**
+ * The `yappers://` link a shared `https://yapp.contact/#<code>` link opens
+ * (pure): the fragment is classified exactly as the site card and the app's
+ * own code parsers classify it, and an empty, oversized or hostile fragment
+ * opens nothing. The scheme, host and long-invite prefixes are read in any
+ * case. Null when `text` is no `https://yapp.contact/#` link.
+ */
+export function openIntentFromShareLink(text: string): string | null {
+  // A larger input cannot be this link with a fragment this app opens; refuse
+  // it before trimming or matching the whole string.
+  if (text.length > SHARE_LINK_MAX_CODE_CHARS + 64) return null;
+  const trimmed = text.trim();
+  if (!SHARE_LINK_HTTPS.test(trimmed)) return null;
+  const raw = shareCodeFromLink(trimmed)?.trim() ?? null;
+  if (raw === null || raw.length === 0 || raw.length > SHARE_LINK_MAX_CODE_CHARS) {
+    return null;
+  }
+  const long = LONG_INVITE_PREFIX.exec(raw);
+  if (long !== null) {
+    // The app's own validators decide the long form: a friend invite's
+    // discovery bound, or a scoped invite/join link's prefix, charset and
+    // per-kind length.
+    const code = `${long[1]!.toLowerCase()}:${raw.slice(long[0].length)}`;
+    if (isFriendInvite(code)) {
+      return `yappers://people/add?invite=${encodeURIComponent(code)}`;
+    }
+    if (classifyScopedSpaceLink(code) !== null) {
+      return `yappers://spaces/join?link=${encodeURIComponent(code)}`;
+    }
+    return null;
+  }
+  const input = parseInviteInput(raw);
+  if (input.kind !== "code") return null;
+  if (!input.code.startsWith(PERMANENT_CODE_PREFIX) && !SHORT_CODE_BODY.test(input.code.replace(/-/gu, ""))) {
+    return null;
+  }
+  return `yappers://people/add?invite=${encodeURIComponent(input.code)}`;
+}
+
 export function parseOpenIntent(rawUrl: string): ParseOpenIntentResult {
-  const maxUrlChars = rawUrl.startsWith(SPACES_JOIN_URL_PREFIX)
+  // Android App Links and iOS Universal Links hand the page's https URL to
+  // the same intake as `yappers://`; converting here keeps one parser and one
+  // set of refusals for every route.
+  const parsedUrl = openIntentFromShareLink(rawUrl) ?? rawUrl;
+  const maxUrlChars = parsedUrl.startsWith(SPACES_JOIN_URL_PREFIX)
     ? SPACES_JOIN_OPEN_INTENT_MAX_URL_CHARS
     : OPEN_INTENT_MAX_URL_CHARS;
   if (
-    rawUrl.length === 0 ||
-    rawUrl.length > maxUrlChars ||
-    new TextEncoder().encode(rawUrl).byteLength > maxUrlChars
+    parsedUrl.length === 0 ||
+    parsedUrl.length > maxUrlChars ||
+    new TextEncoder().encode(parsedUrl).byteLength > maxUrlChars
   ) {
     return failure("url-too-long");
   }
-  if (!rawUrl.startsWith("yappers://")) {
+  if (!parsedUrl.startsWith("yappers://")) {
     return failure("invalid-scheme");
   }
-  if (CONTROL.test(rawUrl) || hasMalformedPercent(rawUrl)) {
+  if (CONTROL.test(parsedUrl) || hasMalformedPercent(parsedUrl)) {
     return failure("invalid-encoding");
   }
 
-  const rawWithoutScheme = rawUrl.slice("yappers://".length);
+  const rawWithoutScheme = parsedUrl.slice("yappers://".length);
   const rawAuthority = rawWithoutScheme.split(/[/?#]/u, 1)[0]!;
   const rawPathAndQuery = rawWithoutScheme.split("#", 1)[0]!;
   const rawPath = rawPathAndQuery.split("?", 1)[0]!;
@@ -130,7 +183,7 @@ export function parseOpenIntent(rawUrl: string): ParseOpenIntentResult {
   ) {
     return failure("invalid-authority");
   }
-  if (rawUrl.includes("?") && [...url.searchParams].length === 0) {
+  if (parsedUrl.includes("?") && [...url.searchParams].length === 0) {
     return failure("invalid-query");
   }
   if (
@@ -166,6 +219,19 @@ export function isFriendInvite(value: string): boolean {
   return FRIEND_INVITE.test(value);
 }
 
+/**
+ * What Add person opens with for `value` (pure): the long friend invite as it
+ * stands, or a short code or lookup code in its canonical form, with a
+ * `yapp.contact/#` wrapper stripped first; null when the value is no friend
+ * code or invite. The dialog's own look-up runs for the codes.
+ */
+export function addFriendInvite(value: string): string | null {
+  const raw = shareCodeFromLink(value) ?? value;
+  if (FRIEND_INVITE.test(raw)) return raw;
+  const input = parseInviteInput(raw);
+  return input.kind === "code" ? input.code : null;
+}
+
 function routeIntent(
   host: string,
   path: readonly string[],
@@ -183,12 +249,9 @@ function routeIntent(
   if (host === "people") {
     if (path.length !== 1) return failure("invalid-path");
     if (path[0] === "add") {
-      const invite = query.get("invite");
-      if (
-        query.size !== 1 ||
-        invite === undefined ||
-        !FRIEND_INVITE.test(invite)
-      ) {
+      const value = query.get("invite");
+      const invite = value === undefined ? null : addFriendInvite(value);
+      if (query.size !== 1 || invite === null) {
         return failure("invalid-query");
       }
       return { ok: true, intent: { kind: "add-friend", invite } };
@@ -203,12 +266,9 @@ function routeIntent(
   }
   if (host === "spaces") {
     if (path.length === 1 && path[0] === "join") {
-      const link = query.get("link");
-      if (
-        query.size !== 1 ||
-        link === undefined ||
-        classifyScopedSpaceLink(link) === null
-      ) {
+      const value = query.get("link");
+      const link = value === undefined ? null : (shareCodeFromLink(value) ?? value);
+      if (query.size !== 1 || link === null || classifyScopedSpaceLink(link) === null) {
         return failure("invalid-query");
       }
       return { ok: true, intent: { kind: "join-space", link } };

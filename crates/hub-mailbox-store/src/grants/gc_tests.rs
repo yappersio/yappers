@@ -11,8 +11,9 @@ use hub_core::{
     bounded::BoundedBytes,
     mailbox::{
         grant_digest::grant_digest,
-        grant_merge::merge_grant_updates,
-        grants::{GrantExtensions, StoreGrantState},
+        grant_merge::{merge_grant_updates, merge_pending_grant_updates},
+        grants::{GrantExtensions, StoreGrantState, WakeGrant},
+        ids::GrantId,
         ops::FrameKind,
         requests::Put,
     },
@@ -49,6 +50,53 @@ fn probe(f: &Fixture, revision: u32, state: GrantState) -> CanonicalBytes<GrantU
         )
         .unwrap(),
         ext: hub_core::mailbox::allocation_binding::AllocationBindingExtensions::new(PROBE_TAG),
+    })
+    .unwrap()
+}
+
+fn wake(
+    f: &Fixture,
+    revision: u32,
+    state: GrantState,
+) -> (GrantId, CanonicalBytes<GrantUpdate, 219>) {
+    let tag = [204; 32];
+    let id = hub_core::mailbox::allocation_binding::grant_id(f.allocation, &tag).unwrap();
+    let grant = WakeGrant {
+        id,
+        waker_endpoint: [205; 32],
+        revision,
+        wakes_per_hour: 30,
+        not_after_ms: f.clock.wall_ms + 30 * 86_400_000,
+        state,
+        ext: Default::default(),
+    };
+    let update = CanonicalBytes::from_value(&GrantUpdate {
+        kind: GrantKind::WAKE,
+        id,
+        payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
+        ext: hub_core::mailbox::allocation_binding::AllocationBindingExtensions::new(tag),
+    })
+    .unwrap();
+    (id, update)
+}
+
+fn seeded_write(f: &Fixture) -> CanonicalBytes<GrantUpdate, 219> {
+    let grant = Grant {
+        id: f.grant_id,
+        write_key: f.writer.public_key().into_bytes(),
+        revision: 1,
+        max_items: 2500,
+        max_bytes: 4 * 1024 * 1024,
+        message_wakes_per_hour: 120,
+        call_wakes_per_hour: 30,
+        state: GrantState::ACTIVE,
+        ext: Default::default(),
+    };
+    CanonicalBytes::from_value(&GrantUpdate {
+        kind: GrantKind::WRITE,
+        id: f.grant_id,
+        payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
+        ext: hub_core::mailbox::allocation_binding::AllocationBindingExtensions::new([77; 32]),
     })
     .unwrap()
 }
@@ -156,6 +204,69 @@ fn a_revoked_probe_leaves_both_digests_and_its_writes_are_refused() {
     // A revocation sent again finds nothing to retire and changes nothing.
     let again = apply(&f, 5, vec![probe(&f, 2, GrantState::REVOKED)]);
     assert_eq!(again.digest, reply.digest);
+}
+
+#[test]
+fn a_revoked_wake_grant_leaves_the_store_table_like_the_client_ledger() {
+    let f = Fixture::new(1);
+    let (id, active) = wake(&f, 1, GrantState::ACTIVE);
+    apply(&f, 1, vec![active.clone()]);
+    let first: Option<hub_core::mailbox::storage_types::control_rows::StoredGrant> = f
+        .store
+        .read(|tx| tables::get(tx, schema::GRANTS, &schema::grant_key(GrantKind::WAKE, id)))
+        .unwrap();
+    assert!(first.is_some(), "the active WAKE was stored under {id:?}");
+    let (revoked_id, revoked) = wake(&f, 2, GrantState::REVOKED);
+    assert_eq!(revoked_id, id);
+    assert!(
+        !hub_core::mailbox::grants::retained_in_ledger(&revoked).unwrap(),
+        "the shared rule must drop a revoked WAKE"
+    );
+    let reply = apply(&f, 2, vec![revoked.clone()]);
+    assert_eq!(
+        reply.results.as_slice()[0].decode().unwrap().state,
+        GrantResultState::APPLIED
+    );
+
+    // The member's ledger holds the revoke until the acknowledgement, then
+    // settles without it; the store drops its row in the same apply.
+    let empty = StoreGrantState {
+        store_id: f.store.config.store_id,
+        updates: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    };
+    let pending =
+        merge_grant_updates(&empty, f.store.config.store_id, &[seeded_write(&f), active]).unwrap();
+    let pending = merge_pending_grant_updates(
+        &pending,
+        f.store.config.store_id,
+        std::slice::from_ref(&revoked),
+    )
+    .unwrap();
+    assert_eq!(pending.updates.as_slice().len(), 2);
+    let settled = merge_grant_updates(&pending, f.store.config.store_id, &[]).unwrap();
+    assert_eq!(settled.updates.as_slice().len(), 1);
+    assert_eq!(
+        settled.updates.as_slice()[0].decode().unwrap().id,
+        f.grant_id
+    );
+    assert_eq!(reply.digest, grant_digest(&settled, f.allocation).unwrap());
+    let usage_before: ControlUsage = f
+        .store
+        .read(|tx| Ok(tables::get(tx, schema::USAGE, &usage_key(f.allocation))?.unwrap()))
+        .unwrap();
+    assert_eq!((usage_before.active, usage_before.retired), (1, 0));
+
+    let stored: Option<hub_core::mailbox::storage_types::control_rows::StoredGrant> = f
+        .store
+        .read(|tx| tables::get(tx, schema::GRANTS, &schema::grant_key(GrantKind::WAKE, id)))
+        .unwrap();
+    assert!(stored.is_none());
+    let usage: ControlUsage = f
+        .store
+        .read(|tx| Ok(tables::get(tx, schema::USAGE, &usage_key(f.allocation))?.unwrap()))
+        .unwrap();
+    assert_eq!((usage.active, usage.retired), (1, 0));
 }
 
 #[test]

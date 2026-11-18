@@ -43,6 +43,16 @@ export const PEOPLE_HOME_SCENARIOS = [
   },
   { id: "home-no-profile", world: "empty", route: "/home" },
   { id: "people-friends", world: "default", route: "/people" },
+  {
+    id: "people-deep-link-short-code",
+    world: "default",
+    route: "/people",
+    steps: [
+      { kind: "open-intent", url: "yappers://people/add?invite=4XH2K-9MQ7R" },
+      { kind: "wait-for", selector: "[data-people-origin]" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
   { id: "people-empty", world: "empty", route: "/people" },
   // Owner 2026-10-24: Sam's incoming request, with what the reader's records say of the account.
   {

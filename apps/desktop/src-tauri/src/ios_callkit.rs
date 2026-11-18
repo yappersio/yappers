@@ -53,7 +53,9 @@ fn changed(app: &AppHandle) {
 }
 
 pub(crate) fn start(app: &AppHandle) {
-    let state = crate::account_host::required(app.app_handle());
+    let Some(state) = crate::account_host::current(app.app_handle()) else {
+        return;
+    };
     let mut calls = state.subscribe_dm_call();
     let lock_app = app.clone();
     app.listen(

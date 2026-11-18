@@ -1,6 +1,8 @@
 import { HardDriveDownload } from "lucide-react";
 import { useEffect, useState } from "react";
+import { commandErrorCode } from "../../bridge/commandErrors";
 import { listenForMirrorRevoked, type MirrorSpaceStatus } from "../../bridge/scopedMirrorBridge";
+import { readSpaceWakers, writeSpaceWaker, type SpaceWakersSnapshot } from "../../bridge/scopedSpaceWakeBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { formatBytes } from "../../i18n/format";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -9,6 +11,7 @@ import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { HubNumberField } from "../../shared/ui/primitive/HubNumberField";
 import { HubSlider } from "../../shared/ui/primitive/HubSlider";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
+import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 import type { HubMenuCheckboxItem } from "../../shared/ui/primitive/menuModel";
 import {
   CUSTOM_STOP, GIB, MAX_CUSTOM_LIMIT_GB, MIRROR_LIMIT_PRESETS_GB, UNLIMITED_STOP,
@@ -92,12 +95,58 @@ export function mirrorMenuEntry(control: ReturnType<typeof useMirrorControl>, la
 }
 export function ScopedMirrorControl({ spaceId }: { spaceId: string }) {
   const control = useMirrorControl(spaceId), { messages } = useI18n(), text = messages.scopedSpaces;
+  const waker = useSpaceWaker(spaceId);
   return <>
     <HubSwitch label={text.mirrorOnDevice} description={text.mirrorHelp} checked={control.checked}
       disabled={control.disabled} busy={control.busy} onCheckedChange={enabled => { void control.change(enabled); }} />
+    {!control.checked && (
+      <div data-scope="space-waker" data-part="switch">
+        <HubSwitch label={text.wakerOnDevice} description={text.wakerHelp} checked={waker.checked}
+          disabled={waker.snapshot === null || waker.busy} busy={waker.busy}
+          onCheckedChange={enabled => { void waker.change(enabled); }} />
+        <HubTermTip term="spaceWaker" />
+        {(waker.failed || waker.refused) && (
+          <p role="alert">{waker.refused ? text.wakerNotPermitted : text.wakerNotSaved}</p>
+        )}
+      </div>
+    )}
     {control.status !== null && <MirrorLimitRow spaceId={spaceId} status={control.status} disabled={control.disabled} />}
     {control.failed && <p role="alert">{text.mirrorNotSaved}</p>}
   </>;
+}
+
+/**
+ * The device's wake choice for one Space. It is deliberately independent of
+ * the mirror: turning the mirror on makes this device a waker anyway and the
+ * switch hides; an admin without a mirror turns it on here.
+ */
+function useSpaceWaker(spaceId: string) {
+  const [snapshot, setSnapshot] = useState<SpaceWakersSnapshot | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [refused, setRefused] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    readSpaceWakers()
+      .then(next => { if (alive) setSnapshot(next); })
+      .catch(() => { if (alive) setFailed(true); });
+    return () => { alive = false; };
+  }, []);
+  async function change(enabled: boolean) {
+    if (snapshot === null || busy) return;
+    setBusy(true); setFailed(false); setRefused(false);
+    try {
+      const next = await writeSpaceWaker(snapshot.binding, spaceId, enabled);
+      setSnapshot(next);
+      setFailed(!next.saved);
+    } catch (error) {
+      if (commandErrorCode(error) === "scoped_wake_not_permitted") setRefused(true);
+      else setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { snapshot, checked: snapshot?.spaceIds.includes(spaceId) ?? false, busy, failed, refused, change };
 }
 
 /**

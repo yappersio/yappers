@@ -8,6 +8,8 @@ import { AlertIcon, BusyIcon, SuccessIcon } from "../../shared/ui/icons/HubIcons
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 
+import { shareLinkFor } from "./shortCode";
+
 const DONE_HOLD_MS = 1200;
 
 /**
@@ -55,7 +57,8 @@ export function useCopyAction(doneLabel: string): {
  * A short code as people share it (plan slice FF1): the code itself large in
  * the look's mono face, a caption under it (what it does, when it expires),
  * Copy code and the caller's other actions, and optionally the code's QR
- * beside it. Every look styles the `short-code` parts.
+ * beside it, encoding its `yapp.contact` link. Every look styles the
+ * `short-code` parts.
  */
 export function ShortCodeCard({
   kind,
@@ -138,7 +141,7 @@ export function ShortCodeCard({
           {copyCode.state === "failed" ? text.copyFailed : null}
         </p>
       </div>
-      {qrSize !== undefined && <HubQrFrame value={code} label={text.codeQr(code)} size={qrSize} />}
+      {qrSize !== undefined && <HubQrFrame value={shareLinkFor(code)} label={text.codeQr(code)} size={qrSize} />}
     </div>
   );
 }

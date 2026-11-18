@@ -27,7 +27,7 @@ describe("what Add person looks up first (R-FRIEND-1)", () => {
     expect(friendCodeToLookUp(parseInviteInput(" 4xh2k 9mq7r "))).toBe("4XH2K-9MQ7R");
     expect(friendCodeToLookUp(parseInviteInput(` ${PERMANENT} `))).toBe(PERMANENT);
     expect(friendCodeToLookUp(parseInviteInput(PERMANENT.toLowerCase()))).toBe(PERMANENT);
-    expect(friendCodeToLookUp(parseInviteInput("https://yappers.io/#AAAQEAYEAUDAOCAJBIFQYDIOB4"))).toBe(PERMANENT);
+    expect(friendCodeToLookUp(parseInviteInput("https://yapp.contact/#AAAQEAYEAUDAOCAJBIFQYDIOB4"))).toBe(PERMANENT);
     expect(friendCodeToLookUp(parseInviteInput(PERMANENT.slice(0, -2)))).toBeNull();
     expect(friendCodeToLookUp(parseInviteInput("hubfriend1:abc"))).toBeNull();
     expect(friendCodeToLookUp(parseInviteInput(""))).toBeNull();

@@ -29,6 +29,7 @@ import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { badgeIcon } from "./badgeIcon";
 import { CHANNEL_PAGE_LIMIT } from "./channelMessages";
 import { createNotificationEngine, type NotificationEngine } from "./notificationEngine";
+import { reportAccountUnread } from "../../features/accounts/unreadReport";
 import { notificationPreferencesStore } from "./notificationPreferences";
 import { createNotificationSounds, soundPlayer } from "./notificationSounds";
 import { chatLockCopy } from "../../features/lock/lockCopy";
@@ -100,6 +101,7 @@ export function createDesktopNotificationEngine(
     fetchVoiceParticipants: (spaceId, channelId) =>
       fetchScopedVoiceParticipants(scopedSpaceQueryStore, spaceId, channelId),
     visualNotice: logoNotification,
+    unread: reportAccountUnread,
     notifier,
     enrichInvite: (id, patch) => {
       if (owner) void enrichInboxInvite(owner, id, patch);

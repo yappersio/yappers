@@ -374,9 +374,23 @@ async fn a_buffered_chain_wakes_whole_in_a_bounded_number_of_passes() {
     let owner = TestAccount::create("pb-a-chain-owner");
     let importer = TestAccount::create("pb-a-chain-importer");
     let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
-    let chain: Vec<SignedRoomScopedOperation> = (0..=LINKS)
-        .map(|index| send(&owner, room_id, channels[0], 2_000 + index))
+    for index in 0..=LINKS {
+        send(&owner, room_id, channels[0], 2_000 + index);
+    }
+    // The lane whole: A1's anchors between the messages are links of the
+    // chain too, and the buffered chain crosses them as it normally does.
+    let lane = lane_scope(&owner, room_id, channels[0]);
+    let mut chain = authoring::fetch_scope_operations(owner.app.store(), lane).unwrap();
+    chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    // `space_with_channels` imported the lane's opening anchor; the buffered
+    // chain starts at its first message and carries the anchors written with
+    // it.
+    let held: BTreeSet<_> = authoring::fetch_scope_operations(importer.app.store(), lane)
+        .unwrap()
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
         .collect();
+    chain.retain(|operation| !held.contains(&operation.unsigned.operation_id));
     let rooms = importer.app.scoped_rooms();
     let report = rooms
         .admit_batch(room_id, chain[1..].to_vec(), Vec::new())

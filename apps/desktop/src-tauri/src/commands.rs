@@ -32,7 +32,7 @@ pub struct CommandError {
 type BoxedCommandFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CommandError>> + Send + 'a>>;
 
 #[tauri::command]
-pub fn recovery_words_available(state: Active) -> bool {
+pub async fn recovery_words_available(state: Active) -> bool {
     state.recovery_words_available()
 }
 
@@ -144,6 +144,11 @@ impl CommandError {
             entry: None,
             retry_at_ms: None,
         }
+    }
+
+    /// The refusal's code.
+    pub(crate) const fn code(&self) -> &'static str {
+        self.code
     }
 }
 
@@ -390,6 +395,18 @@ pub async fn get_app_snapshot(app: AppHandle) -> Result<AppSnapshot, CommandErro
     opened_state(&app).await?.snapshot().map_err(Into::into)
 }
 
+/// Records the open account's unread badge in the registry, so the picker can show it without
+/// opening this account's store. Only a page bound to the open session reaches this command.
+#[tauri::command]
+pub async fn accounts_report_unread(
+    count: u32,
+    active: crate::account_host::Active,
+    app: AppHandle,
+) -> Result<(), CommandError> {
+    app.state::<crate::account_host::AccountHost>()
+        .record_unread(active.runtime().slot(), count)
+}
+
 /// The two initial reads (snapshot and lock status) must not race the background open.
 pub(crate) async fn opened_state(app: &AppHandle) -> Result<Active, CommandError> {
     if let Some(startup) = app.try_state::<crate::startup_recovery::DesktopStartup>() {
@@ -397,11 +414,7 @@ pub(crate) async fn opened_state(app: &AppHandle) -> Result<Active, CommandError
     }
     app.state::<crate::account_host::AccountHost>()
         .active()
-        .ok_or_else(|| {
-            CommandError::from_code(crate::account_host::failure_code(
-                app.try_state::<crate::startup_recovery::DesktopStartup>(),
-            ))
-        })
+        .map_err(CommandError::from_code)
 }
 
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
@@ -935,9 +948,9 @@ pub fn create_account(
             .create_account_with_password(password)
             .await
             .map_err(CommandError::from)?;
-        emit_revision(&app, response.revision());
+        emit_revision(&app, &state, response.revision());
         crate::app_lock_commands::emit_app_lock_status(&app);
-        crate::spawn_network_start(app);
+        crate::spawn_network_start(app, state.runtime());
         Ok(response)
     })
 }
@@ -960,7 +973,7 @@ pub async fn confirm_account_backup(
         .confirm_account_backup(verification_words)
         .await
         .map_err(CommandError::from)?;
-    emit_revision(&app, snapshot.revision());
+    emit_revision(&app, &state, snapshot.revision());
     Ok(snapshot)
 }
 
@@ -978,9 +991,9 @@ pub fn import_account(
             .import_account_with_password(words, password.map(zeroize::Zeroizing::new))
             .await
             .map_err(CommandError::from)?;
-        emit_revision(&app, snapshot.revision());
+        emit_revision(&app, &state, snapshot.revision());
         crate::app_lock_commands::emit_app_lock_status(&app);
-        crate::spawn_network_start(app);
+        crate::spawn_network_start(app, state.runtime());
         Ok(snapshot)
     })
 }
@@ -996,9 +1009,9 @@ pub fn abandon_account_restore(
             .abandon_account_restore()
             .await
             .map_err(CommandError::from)?;
-        emit_revision(&app, snapshot.revision());
+        emit_revision(&app, &state, snapshot.revision());
         crate::app_lock_commands::emit_app_lock_status(&app);
-        crate::spawn_network_start(app);
+        crate::spawn_network_start(app, state.runtime());
         Ok(snapshot)
     })
 }
@@ -1006,26 +1019,27 @@ pub fn abandon_account_restore(
 /// #179 "Start empty": enter the restored account as soon as its device is authorized on a
 /// verified history, with empty local data; a device or a trusted friend's copy syncs in later.
 #[tauri::command]
-pub fn start_account_restore_empty(
+pub async fn start_account_restore_empty(
     app: AppHandle,
     state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let snapshot = state.start_account_restore_empty()?;
-    emit_revision(&app, snapshot.revision());
+    emit_revision(&app, &state, snapshot.revision());
     Ok(snapshot)
 }
 
 #[tauri::command]
 pub async fn enable_device_admin(
     words: String,
+    root_password: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<AppSnapshot, CommandError> {
     let snapshot = state
-        .enable_device_admin(words)
+        .enable_device_admin(words, root_password)
         .await
         .map_err(CommandError::from)?;
-    emit_revision(&app, snapshot.revision());
+    emit_revision(&app, &state, snapshot.revision());
     Ok(snapshot)
 }
 
@@ -1041,7 +1055,7 @@ pub async fn start_device_pairing(
             return Err(error.into());
         }
     };
-    Ok(spawn_joiner_pairing(app, started))
+    Ok(spawn_joiner_pairing(app, state.runtime(), started))
 }
 
 #[tauri::command]
@@ -1057,7 +1071,7 @@ pub async fn resume_device_pairing(
             return Err(error.into());
         }
     };
-    Ok(finish_pairing_action(app, action))
+    Ok(finish_pairing_action(app, state.runtime(), action))
 }
 
 #[tauri::command]
@@ -1070,26 +1084,34 @@ pub async fn cancel_device_pairing(
         .cancel_joiner_pairing(&session_id)
         .await
         .map_err(CommandError::from)?;
-    Ok(finish_pairing_action(app, action))
+    Ok(finish_pairing_action(app, state.runtime(), action))
 }
 
-fn finish_pairing_action(app: AppHandle, action: JoinerPairingAction) -> AppSnapshot {
+fn finish_pairing_action(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+    action: JoinerPairingAction,
+) -> AppSnapshot {
     match action {
-        JoinerPairingAction::Started(started) => spawn_joiner_pairing(app, started),
+        JoinerPairingAction::Started(started) => spawn_joiner_pairing(app, runtime, started),
         JoinerPairingAction::Snapshot {
             snapshot,
             account_ready,
         } => {
-            emit_revision(&app, snapshot.revision());
+            emit_revision(&app, runtime.state(), snapshot.revision());
             if account_ready {
-                crate::spawn_network_start(app);
+                crate::spawn_network_start(app, runtime);
             }
             snapshot
         }
     }
 }
 
-fn spawn_joiner_pairing(app: AppHandle, started: StartedJoinerPairing) -> AppSnapshot {
+fn spawn_joiner_pairing(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+    started: StartedJoinerPairing,
+) -> AppSnapshot {
     let StartedJoinerPairing {
         attempt_id,
         attempt,
@@ -1099,36 +1121,45 @@ fn spawn_joiner_pairing(app: AppHandle, started: StartedJoinerPairing) -> AppSna
     } = started;
     let task_app = app.clone();
     let progress_app = app.clone();
+    let progress_state = std::sync::Arc::clone(runtime.state());
     let pairing_task = tokio::spawn(async move {
         attempt
             .complete(cancel, move |progress| {
-                if let Some(revision) = crate::account_host::required(progress_app.app_handle())
-                    .update_joiner_pairing_progress(attempt_id, progress)
+                if let Some(revision) =
+                    progress_state.update_joiner_pairing_progress(attempt_id, progress)
                 {
-                    emit_revision(&progress_app, revision);
+                    emit_revision(&progress_app, &progress_state, revision);
                 }
             })
             .await
     });
-    let task = tokio::spawn(async move {
-        let result = match pairing_task.await {
-            Ok(result) => result,
-            Err(_) => Err(JoinerPairingAttemptError::TaskFailed),
-        };
-        if let Some(completion) = crate::account_host::required(task_app.app_handle())
-            .finish_joiner_pairing(attempt_id, result)
-            .await
-        {
-            emit_revision(&task_app, completion.revision);
-            if completion.account_ready {
-                crate::spawn_network_start(task_app.clone());
-            }
+    let task_state = std::sync::Arc::clone(runtime.state());
+    let follow_up = std::sync::Arc::clone(runtime);
+    let (done, task_done) = tokio::sync::oneshot::channel();
+    let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+    let stop_wait = std::sync::Arc::clone(&stop);
+    runtime.spawn("joiner-pairing", async move {
+        tokio::select! {
+            () = stop_wait.notified() => {}
+            () = async {
+                let result = match pairing_task.await {
+                    Ok(result) => result,
+                    Err(_) => Err(JoinerPairingAttemptError::TaskFailed),
+                };
+                if let Some(completion) = task_state.finish_joiner_pairing(attempt_id, result).await {
+                    emit_revision(&task_app, &task_state, completion.revision);
+                    if completion.account_ready {
+                        crate::spawn_network_start(task_app.clone(), &follow_up);
+                    }
+                }
+            } => {}
         }
+        let _ = done.send(());
     });
-    if let Err(task) = task_registration.send(task) {
-        task.abort();
+    if task_registration.send(task_done).is_err() {
+        stop.notify_one();
     }
-    emit_revision(&app, snapshot.revision());
+    emit_revision(&app, runtime.state(), snapshot.revision());
     snapshot
 }
 
@@ -1145,7 +1176,7 @@ pub async fn remove_ignored_request(
         .await;
     match result {
         Ok(snapshot) => {
-            emit_revision(&app, snapshot.revision());
+            emit_revision(&app, &state, snapshot.revision());
             Ok(snapshot)
         }
         Err(error) => {
@@ -1165,7 +1196,7 @@ pub async fn ignore_contact(
     let result = state.ignore_contact(peer_account_id, request_id).await;
     match result {
         Ok(snapshot) => {
-            emit_revision(&app, snapshot.revision());
+            emit_revision(&app, &state, snapshot.revision());
             Ok(snapshot)
         }
         Err(error) => {
@@ -1184,7 +1215,7 @@ pub async fn block_contact(
     let result = state.block_contact(peer_account_id).await;
     match result {
         Ok(snapshot) => {
-            emit_revision(&app, snapshot.revision());
+            emit_revision(&app, &state, snapshot.revision());
             Ok(snapshot)
         }
         Err(error) => {
@@ -1204,7 +1235,7 @@ pub async fn unblock_contact(
     let result = state.unblock_contact(peer_account_id).await;
     match result {
         Ok(snapshot) => {
-            emit_revision(&app, snapshot.revision());
+            emit_revision(&app, &state, snapshot.revision());
             Ok(snapshot)
         }
         Err(error) => {
@@ -1224,7 +1255,7 @@ pub async fn remove_friend(
     let result = state.remove_friend(peer_account_id).await;
     match result {
         Ok(snapshot) => {
-            emit_revision(&app, snapshot.revision());
+            emit_revision(&app, &state, snapshot.revision());
             Ok(snapshot)
         }
         Err(error) => {
@@ -1278,15 +1309,16 @@ pub async fn profile_avatar(
 #[tauri::command]
 pub async fn approve_pairing(
     pairing_code: String,
+    root_password: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<ApprovedPairingResponse, CommandError> {
-    let result = state.approve_pairing(pairing_code).await;
+    let result = state.approve_pairing(pairing_code, root_password).await;
     // `approve_pairing` ends any shown code first; its capture exclusion is gone either way.
     restore_pairing_code_capture(&app, &state);
     match result {
         Ok(response) => {
-            emit_revision(&app, response.revision());
+            emit_revision(&app, &state, response.revision());
             Ok(response)
         }
         Err(error) => {
@@ -1331,28 +1363,38 @@ pub(crate) fn restore_pairing_code_capture(app: &AppHandle, state: &DesktopState
     let _ = (app, state);
 }
 #[tauri::command]
-pub async fn show_pairing_code(app: AppHandle, state: Active) -> Result<AppSnapshot, CommandError> {
-    let (snapshot, handle, session_id) = state
-        .begin_pairing_invitation()
+pub async fn show_pairing_code(
+    root_password: Option<String>,
+    app: AppHandle,
+    state: Active,
+) -> Result<AppSnapshot, CommandError> {
+    let (snapshot, handle, session_id, root_opened) = state
+        .begin_pairing_invitation_with_password(root_password)
         .await
         .map_err(CommandError::from)?;
     set_pairing_code_capture(&app, true);
     let task_app = app.clone();
-    let task = tokio::spawn(async move {
-        let state = crate::account_host::required(task_app.app_handle());
-        let result = state
-            .drive_pairing_invitation(handle, session_id, |update| {
-                emit_revision(&task_app, update.revision());
+    let invitation_state = std::sync::Arc::clone(state.state());
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    state.runtime().spawn("pairing-invitation", async move {
+        let result = tokio::select! {
+            result = invitation_state.drive_pairing_invitation(handle, session_id, |update| {
+                emit_revision(&task_app, &invitation_state, update.revision());
                 if matches!(update, crate::state::PairingInvitationUpdate::Claimed(_)) {
-                    restore_pairing_code_capture(&task_app, &state);
+                    restore_pairing_code_capture(&task_app, &invitation_state);
                 }
-            })
-            .await;
-        restore_pairing_code_capture(&task_app, &state);
-        let _ = result;
+            }) => Some(result),
+            _ = stopped => None,
+        };
+        if root_opened {
+            invitation_state.close_root_action();
+        }
+        if result.is_some() {
+            restore_pairing_code_capture(&task_app, &invitation_state);
+        }
     });
-    state.set_pairing_invitation_task(task);
-    emit_revision(&app, snapshot.revision());
+    state.set_pairing_invitation_task(stop);
+    emit_revision(&app, &state, snapshot.revision());
     Ok(snapshot)
 }
 
@@ -1368,7 +1410,7 @@ pub async fn cancel_pairing_code(
         .cancel_pairing_invitation(session_id)
         .map_err(CommandError::from)?;
     restore_pairing_code_capture(&app, &state);
-    emit_revision(&app, snapshot.revision());
+    emit_revision(&app, &state, snapshot.revision());
     Ok(snapshot)
 }
 
@@ -1385,11 +1427,11 @@ pub async fn start_device_pairing_from_code(
             return Err(error.into());
         }
     };
-    Ok(spawn_joiner_pairing(app, started))
+    Ok(spawn_joiner_pairing(app, state.runtime(), started))
 }
 
 #[tauri::command]
-pub fn answer_pairing_words(
+pub async fn answer_pairing_words(
     session_id: String,
     matches: bool,
     app: AppHandle,
@@ -1777,7 +1819,7 @@ pub async fn mark_conversation_read(
         .mark_conversation_read(peer_account_id, archive_seq)
         .await
         .map_err(CommandError::from)?;
-    crate::invalidation::emit_command_scopes(&app, response.revision(), scopes);
+    crate::invalidation::emit_command_scopes(&app, &state, response.revision(), scopes);
     Ok(response)
 }
 
@@ -1792,7 +1834,7 @@ pub async fn clear_conversation_history(
         .clear_conversation_history(peer_account_id)
         .await
         .map_err(CommandError::from)?;
-    crate::invalidation::emit_command_scopes(&app, response.revision(), scopes);
+    crate::invalidation::emit_command_scopes(&app, &state, response.revision(), scopes);
     Ok(response)
 }
 
@@ -1819,7 +1861,7 @@ pub async fn remove_download(
     expected: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
 ) -> Result<(), CommandError> {
     let result = state.remove_download(binding, target, expected).await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(|code| CommandError {
         code,
         entry: None,
@@ -1854,7 +1896,7 @@ pub async fn clear_content_cache(
     binding: crate::state::LocalDeviceBinding,
 ) -> Result<crate::state::ContentCacheClearedResponse, CommandError> {
     let result = state.clear_content_cache(binding).await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(|code| CommandError {
         code,
         entry: None,
@@ -1889,7 +1931,7 @@ pub async fn update_content_resource_settings(
     let result = state.replace_content_resource_settings(settings).await;
     match result {
         Ok(response) => {
-            emit_revision(&app, response.revision());
+            emit_revision(&app, &state, response.revision());
             Ok(response)
         }
         Err(error) => {
@@ -1903,13 +1945,16 @@ pub async fn update_content_resource_settings(
 pub async fn revoke_device(
     device_id: String,
     device_generation: u32,
+    root_password: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<DeviceRevokeResponse, CommandError> {
-    let result = state.revoke_device(device_id, device_generation).await;
+    let result = state
+        .revoke_device(device_id, device_generation, root_password)
+        .await;
     match result {
         Ok(response) => {
-            emit_revision(&app, response.revision());
+            emit_revision(&app, &state, response.revision());
             Ok(response)
         }
         Err(error) => {
@@ -1962,6 +2007,7 @@ pub struct DeviceTargetInput {
 #[tauri::command]
 pub async fn remove_devices(
     devices: Vec<DeviceTargetInput>,
+    root_password: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<crate::state::DevicesRemoveResponse, CommandError> {
@@ -1969,15 +2015,15 @@ pub async fn remove_devices(
         .into_iter()
         .map(|device| (device.device_id, device.device_generation))
         .collect();
-    let result = state.remove_devices(targets).await;
+    let result = state.remove_devices(targets, root_password).await;
     match result {
         Ok((response, follow_up)) => {
-            emit_revision(&app, response.revision());
+            emit_revision(&app, &state, response.revision());
             let background = app.clone();
-            crate::crash_capture::spawn_logged(async move {
-                let state = crate::account_host::required(background.app_handle());
-                let revision = state.finish_device_removal(follow_up).await;
-                emit_revision(&background, revision);
+            let removal_state = std::sync::Arc::clone(state.state());
+            state.runtime().spawn("device-removal", async move {
+                let revision = removal_state.finish_device_removal(follow_up).await;
+                emit_revision(&background, &removal_state, revision);
             });
             Ok(response)
         }
@@ -2007,7 +2053,7 @@ pub fn keep_unused_device(
     state: Active,
 ) -> Result<(), CommandError> {
     let revision = state.keep_unused_device(device_id, device_generation)?;
-    emit_revision(&app, revision);
+    emit_revision(&app, &state, revision);
     Ok(())
 }
 
@@ -2023,11 +2069,12 @@ pub async fn restore_backup_search(
 #[tauri::command]
 pub async fn confirm_restore_backup(
     install: bool,
+    root_password: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<crate::state::RestoreBackupSearchResponse, CommandError> {
-    let result = state.confirm_restore_backup(install).await;
-    emit_revision(&app, state.revision());
+    let result = state.confirm_restore_backup(install, root_password).await;
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
 
@@ -2036,11 +2083,14 @@ pub async fn confirm_restore_backup(
 pub async fn ask_friend_for_restore_backup(
     code: Option<String>,
     account_id: Option<String>,
+    root_password: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<crate::state::RestoreBackupAskResponse, CommandError> {
-    let result = state.ask_friend_for_restore_backup(code, account_id).await;
-    emit_revision(&app, state.revision());
+    let result = state
+        .ask_friend_for_restore_backup(code, account_id, root_password)
+        .await;
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
 
@@ -2051,7 +2101,7 @@ pub async fn merge_friend_backup(
     state: Active,
 ) -> Result<crate::state::BackupMergeResponse, CommandError> {
     let result = state.merge_friend_backup().await;
-    emit_revision(&app, state.revision());
+    emit_revision(&app, &state, state.revision());
     result.map_err(Into::into)
 }
 
@@ -2063,7 +2113,7 @@ pub fn decline_friend_backup(state: Active) -> Result<(), CommandError> {
 
 /// #59: whether "Get your backup from a trusted friend" offers itself after a restore.
 #[tauri::command]
-pub fn restore_backup_available(state: Active) -> Result<bool, CommandError> {
+pub async fn restore_backup_available(state: Active) -> Result<bool, CommandError> {
     state.restore_backup_available().map_err(Into::into)
 }
 
@@ -2112,7 +2162,7 @@ fn emit_snapshot_result(
 ) -> Result<AppSnapshot, CommandError> {
     match result {
         Ok(snapshot) => {
-            emit_revision(app, snapshot.revision());
+            emit_revision(app, state, snapshot.revision());
             Ok(snapshot)
         }
         Err(error) => {
@@ -2129,7 +2179,7 @@ pub(crate) fn emit_friend_result(
 ) -> Result<FriendControlResponse, CommandError> {
     match result {
         Ok(response) => {
-            emit_revision(app, response.revision());
+            emit_revision(app, state, response.revision());
             Ok(response)
         }
         Err(error) => {
@@ -2148,7 +2198,7 @@ fn emit_delivery_action_result(
 ) -> Result<DeliveryActionResponse, CommandError> {
     match result {
         Ok(response) => {
-            crate::invalidation::emit_command_scopes(app, response.revision(), scopes);
+            crate::invalidation::emit_command_scopes(app, state, response.revision(), scopes);
             Ok(response)
         }
         Err(error) => {
@@ -2182,7 +2232,7 @@ pub(crate) fn emit_dm_result(
     match result {
         Ok(response) => {
             let scopes = delivery_scopes(response.peer_account_id(), response.delivery_id());
-            crate::invalidation::emit_command_scopes(app, response.revision(), scopes);
+            crate::invalidation::emit_command_scopes(app, state, response.revision(), scopes);
             Ok(response)
         }
         Err(error) => {
@@ -2195,13 +2245,13 @@ pub(crate) fn emit_dm_result(
 /// A command that may change anything of the account tells a full event ([`FullCause::Command`]).
 ///
 /// [`FullCause::Command`]: crate::invalidation::FullCause::Command
-pub(crate) fn emit_revision(app: &AppHandle, revision: u64) {
-    crate::invalidation::emit_full(app, revision);
+pub(crate) fn emit_revision(app: &AppHandle, state: &DesktopState, revision: u64) {
+    crate::invalidation::emit_full(app, state, revision);
 }
 
 /// A failed command tells a full event only when it moved the revision anyway.
 pub(crate) fn emit_failed(app: &AppHandle, state: &DesktopState) {
-    crate::invalidation::emit_full_if_moved(app, state.revision());
+    crate::invalidation::emit_full_if_moved(app, state, state.revision());
 }
 
 /// The bytes a JSON invoke body carries as standard base64 in its string field `field`,
@@ -2228,6 +2278,44 @@ mod tests {
         delivery_retry_diagnostic, get_desktop_build_provenance, json_body_bytes,
         network_route_diagnostic,
     };
+
+    /// F1: a command that builds a snapshot must not run on the UI main thread.
+    #[test]
+    fn the_snapshot_commands_are_async() {
+        let source = include_str!("commands.rs");
+        for command in ["answer_pairing_words", "start_account_restore_empty"] {
+            assert!(
+                source.contains(&format!("pub async fn {command}(")),
+                "{command} must be async so its snapshot leaves the main thread"
+            );
+        }
+    }
+
+    /// F8: a command that touches disk must not run on the UI main thread.
+    #[test]
+    fn the_disk_touching_commands_are_async() {
+        for (source, commands) in [
+            (
+                include_str!("commands.rs"),
+                &["recovery_words_available", "restore_backup_available"][..],
+            ),
+            (
+                include_str!("salvage_commands.rs"),
+                &["salvage_status", "list_old_data"][..],
+            ),
+            (
+                include_str!("link_preview_commands.rs"),
+                &["link_previews_set"][..],
+            ),
+        ] {
+            for command in commands {
+                assert!(
+                    source.contains(&format!("pub async fn {command}(")),
+                    "{command} touches disk and must be async"
+                );
+            }
+        }
+    }
 
     #[test]
     fn desktop_build_provenance_is_canonical_and_bounded() {

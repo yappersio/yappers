@@ -17,7 +17,7 @@ use hub_app::is_moved_aside_name;
 use hub_core::{ids::AccountId, sync::LockExt};
 use hub_store::salvage::{SalvageCategory, SalvageKeys, SalvageReader, SalvageReport};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager as _};
+use tauri::AppHandle;
 use zeroize::Zeroizing;
 
 use super::{
@@ -43,6 +43,11 @@ fn claim_job_slot() -> bool {
 
 fn release_job_slot() {
     SALVAGE_RUNNING.store(false, Ordering::Release);
+}
+
+/// Whether an import, a scan or a deletion holds the one salvage job slot.
+pub(crate) fn salvage_running() -> bool {
+    SALVAGE_RUNNING.load(Ordering::Acquire)
 }
 
 /// Releases the one job slot however the work that claimed it ends.
@@ -255,6 +260,20 @@ fn data_dir(state: &DesktopState) -> PathBuf {
     state.app.store().data_dir().to_path_buf()
 }
 
+/// The journal, or the source the move left behind, for a directory read
+/// without an open account (the startup error screen).
+pub(crate) fn salvage_status_in(directory: &Path) -> SalvageStatusDto {
+    // A crash left the journal importing with no job alive: report it failed, so the screen
+    // offers the categories that did not finish.
+    if !SALVAGE_RUNNING.load(Ordering::Acquire) {
+        fail_interrupted_journal(directory);
+    }
+    match load_journal(directory) {
+        Some(journal) => status_from_journal(&journal),
+        None => status_from_source(resolve_source(directory)),
+    }
+}
+
 /// The request file the move writes into the fresh folder.
 #[derive(Serialize, Deserialize)]
 struct SourceRequest {
@@ -274,8 +293,9 @@ fn is_moved_aside_sibling(data_dir: &Path, candidate: &Path) -> bool {
 }
 
 fn read_source_request(data_dir: &Path) -> Option<PathBuf> {
-    let bytes = fs::read(data_dir.join(SOURCE_FILE)).ok()?;
-    let request: SourceRequest = serde_json::from_slice(&bytes).ok()?;
+    let request: SourceRequest = read_settings_file(&data_dir.join(SOURCE_FILE))
+        .ok()
+        .flatten()?;
     let source = PathBuf::from(request.source);
     (source.is_dir() && is_moved_aside_sibling(data_dir, &source)).then_some(source)
 }
@@ -330,8 +350,7 @@ fn journal_path(data_dir: &Path) -> PathBuf {
 }
 
 fn load_journal(data_dir: &Path) -> Option<SalvageJournal> {
-    let bytes = fs::read(journal_path(data_dir)).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    read_settings_file(&journal_path(data_dir)).ok().flatten()
 }
 
 fn save_journal(data_dir: &Path, journal: &SalvageJournal) -> std::io::Result<()> {
@@ -585,30 +604,19 @@ fn prepare_salvage_import(
 /// Ends a journal left importing when the task did not finish. The job slot is released by the
 /// guard `prepare_salvage_import` returns, which the task holds from start to end.
 struct SalvageTask {
-    app: AppHandle,
+    state: std::sync::Arc<DesktopState>,
 }
 
 impl Drop for SalvageTask {
     fn drop(&mut self) {
-        if let Some(state) = crate::account_host::current(self.app.app_handle()) {
-            fail_interrupted_journal(&data_dir(&state));
-        }
+        fail_interrupted_journal(&data_dir(&self.state));
     }
 }
 
 impl DesktopState {
     /// The current journal, or the source the move left behind.
     pub(crate) fn salvage_status(&self) -> SalvageStatusDto {
-        let directory = data_dir(self);
-        // A crash left the journal importing with no job alive: report it failed, so the screen
-        // offers the categories that did not finish.
-        if !SALVAGE_RUNNING.load(Ordering::Acquire) {
-            fail_interrupted_journal(&directory);
-        }
-        match load_journal(&directory) {
-            Some(journal) => status_from_journal(&journal),
-            None => status_from_source(resolve_source(&directory)),
-        }
+        salvage_status_in(&data_dir(self))
     }
 
     /// Scans the old folder and writes the first journal. Never called at startup. Claims the
@@ -674,31 +682,32 @@ impl DesktopState {
     /// Begins (or resumes) an import off the UI thread. Progress is in the journal.
     pub(crate) fn start_salvage_import(
         app: AppHandle,
-        state: &DesktopState,
+        state: &std::sync::Arc<DesktopState>,
+        runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
         categories: Vec<String>,
         password: Option<String>,
     ) -> Result<SalvageStatusDto, SalvageCommandError> {
         let password = password.map(Zeroizing::new);
         let (status, job) = prepare_salvage_import(state, categories)?;
-        let task_app = app.clone();
-        tauri::async_runtime::spawn(async move {
+        let directory = data_dir(state);
+        let task_state = std::sync::Arc::clone(state);
+        let task_runtime = std::sync::Arc::clone(runtime);
+        runtime.spawn("salvage-import", async move {
             let _job = job;
             let _task = SalvageTask {
-                app: task_app.clone(),
+                state: std::sync::Arc::clone(&task_state),
             };
-            let result = run_import(task_app.clone(), password).await;
-            if let Err(error) = result {
-                let state = crate::account_host::required(task_app.app_handle());
-                let directory = data_dir(&state);
-                if let Some(mut journal) = load_journal(&directory) {
-                    journal.error = Some(error.to_owned());
-                    let ended = if SALVAGE_CANCEL.load(Ordering::Acquire) {
-                        SalvageState::Cancelled
-                    } else {
-                        SalvageState::Failed
-                    };
-                    finish_job(&directory, &mut journal, ended);
-                }
+            let result = run_import(app.clone(), task_state, task_runtime, password).await;
+            if let Err(error) = result
+                && let Some(mut journal) = load_journal(&directory)
+            {
+                journal.error = Some(error.to_owned());
+                let ended = if SALVAGE_CANCEL.load(Ordering::Acquire) {
+                    SalvageState::Cancelled
+                } else {
+                    SalvageState::Failed
+                };
+                finish_job(&directory, &mut journal, ended);
             }
         });
         Ok(status)
@@ -820,11 +829,12 @@ fn delete_old_data_now(directory: &Path, candidate: &Path) -> Result<(), Salvage
 
 async fn run_import(
     app: AppHandle,
+    state: std::sync::Arc<DesktopState>,
+    runtime: std::sync::Arc<crate::account_host::AccountRuntime>,
     password: Option<Zeroizing<String>>,
 ) -> Result<(), &'static str> {
-    let state = crate::account_host::required(app.app_handle());
     let task_app = app.clone();
-    let mut start_network = move || crate::spawn_network_start(task_app.clone());
+    let mut start_network = move || crate::spawn_network_start(task_app.clone(), &runtime);
     run_import_state(&state, password, &mut start_network).await
 }
 

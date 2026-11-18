@@ -64,18 +64,19 @@ export async function redeemScopedLinkText(
 ): Promise<ScopedLinkRedemptionResult> {
   const input = parseInviteInput(linkText);
   if (input.kind === "malformed") return { outcome: "error", errorCode: "code_malformed" };
-  const trimmed = linkText.trim();
+  // A `yapp.contact/#` link was already stripped to the raw code it carries.
+  const text = input.kind === "long" ? input.text : linkText.trim();
   try {
     if (input.kind === "code") {
       if (expectedSpaceId === null) return { outcome: "error", errorCode: "code_target_changed" };
       return await joinSpaceByCode(input.code, displayName, note, expectedSpaceId);
     }
-    if (trimmed.startsWith(SCOPED_INVITE_LINK_PREFIX)) {
-      const response = await scopedRedeemInviteLink(trimmed);
+    if (text.startsWith(SCOPED_INVITE_LINK_PREFIX)) {
+      const response = await scopedRedeemInviteLink(text);
       return { outcome: "joined", spaceId: response.spaceId };
     }
-    if (trimmed.startsWith(SCOPED_JOIN_LINK_PREFIX)) {
-      const response = await scopedRedeemJoinLink(trimmed, displayName, note);
+    if (text.startsWith(SCOPED_JOIN_LINK_PREFIX)) {
+      const response = await scopedRedeemJoinLink(text, displayName, note);
       return { outcome: response.outcome, spaceId: response.spaceId };
     }
     return { outcome: "error", errorCode: "scoped_invalid_input" };

@@ -431,6 +431,9 @@ fn decode_journal(encoded: &[u8]) -> StoreResult<InitialIdentity> {
     let body = &encoded[JOURNAL_MAGIC.len()..];
     let (wire, trailing) = postcard::take_from_bytes::<JournalWire>(body)
         .map_err(|_| StoreError::IdentityInitCorrupt("journal decoding failed"))?;
+    if wire.version > 1 {
+        return Err(StoreError::NeedsNewerApp("the initial identity journal"));
+    }
     if !trailing.is_empty() {
         return Err(StoreError::IdentityInitCorrupt(
             "journal has trailing bytes",

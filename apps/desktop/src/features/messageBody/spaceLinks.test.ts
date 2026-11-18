@@ -30,10 +30,17 @@ describe("finding Space links in text", () => {
     expect(found(`iroh-hub://spaces/join?link=hubinvite1:${"A".repeat(24)}`)).toEqual([]);
   });
 
-  it("finds an invite link, a join link and the deep link that wraps one", () => {
+  it("finds an invite link, a join link and the links that wrap one", () => {
     const deep = `yappers://spaces/join?link=${invite("D")}`;
-    const text = `a ${invite("A")} b ${join("B")} c ${deep} d`;
-    expect(found(text)).toEqual([invite("A"), join("B"), deep]);
+    const shared = `https://yapp.contact/#${join("E")}`;
+    const text = `a ${invite("A")} b ${join("B")} c ${deep} d ${shared} e`;
+    expect(found(text)).toEqual([invite("A"), join("B"), deep, shared]);
+  });
+
+  it("finds a yapp.contact link whole and leaves its punctuation off", () => {
+    const shared = `https://yapp.contact/#${invite("F")}`;
+    expect(found(`(${shared}), then.`)).toEqual([shared]);
+    expect(found(`${shared}**`)).toEqual([shared]);
   });
 
   it("keeps a link whole whatever marks its letters hold, and leaves the punctuation off", () => {
@@ -100,6 +107,8 @@ describe("a message with Space links in it", () => {
     expect(isOnlyAtom(messageMarkup.parse(`  ${join("A")}\n`), SPACE_LINK_TAG)).toBe(true);
     const deepLink = messageMarkup.parse(`yappers://spaces/join?link=${invite("A")}`);
     expect(isOnlyAtom(deepLink, SPACE_LINK_TAG)).toBe(true);
+    const shared = messageMarkup.parse(`https://yapp.contact/#${join("A")}`);
+    expect(isOnlyAtom(shared, SPACE_LINK_TAG)).toBe(true);
     expect(isOnlyAtom(messageMarkup.parse(`come in ${invite("A")}`), SPACE_LINK_TAG)).toBe(false);
     const two = messageMarkup.parse(`${invite("A")} ${invite("B")}`);
     expect(isOnlyAtom(two, SPACE_LINK_TAG)).toBe(false);
@@ -122,6 +131,8 @@ describe("a preview of a message with a Space link", () => {
     expect(withoutSpaceLinks(text, "Invite link")).toBe("come in Invite link or Invite link");
     expect(withoutSpaceLinks(`see yappers://spaces/join?link=${invite("C")} now`, "Invite link"))
       .toBe("see Invite link now");
+    expect(withoutSpaceLinks(`see https://yapp.contact/#${join("D")} now`, "Invite link"))
+      .toBe("see Invite link now");
     expect(withoutSpaceLinks("nothing to hide", "Invite link")).toBe("nothing to hide");
   });
 });
@@ -142,6 +153,11 @@ describe("the cards of a message", () => {
       `yappers://spaces/join?link=${invite("A")} ${invite("A")}`,
     );
     expect(inviteCardLinks(document)).toEqual([{ kind: "invite", link: invite("A") }]);
+  });
+
+  it("gives a yapp.contact link one card carrying the raw code", () => {
+    const document = messageMarkup.parse(`https://yapp.contact/#${join("C")}`);
+    expect(inviteCardLinks(document)).toEqual([{ kind: "join", link: join("C") }]);
   });
 
   it(`gives at most ${MAX_INVITE_CARDS} cards to a message`, () => {

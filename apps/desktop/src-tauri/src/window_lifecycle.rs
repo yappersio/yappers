@@ -394,7 +394,9 @@ const fn should_sleep_in_tray(hidden: bool, live: bool) -> bool {
 /// a call that starts ringing or goes live wakes the webview and one that ends lets it sleep.
 pub(crate) fn spawn_dormancy_watch(app: AppHandle) {
     let (mut call, mut voice, mut share, mut groups) = {
-        let state = crate::account_host::required(app.app_handle());
+        let Some(state) = crate::account_host::current(app.app_handle()) else {
+            return;
+        };
         (
             state.subscribe_dm_call(),
             state.subscribe_voice_changes(),
@@ -487,27 +489,35 @@ fn request_quit(app: &AppHandle) {
     if !app.state::<QuitCoordinator>().begin_shutdown() {
         return;
     }
-    if crate::account_host::current(app.app_handle()).is_none() {
+    let Some(state) = crate::account_host::current(app.app_handle()) else {
         app.state::<QuitCoordinator>().mark_ready_to_exit();
         app.exit(CLEAN_EXIT_CODE);
         return;
-    }
+    };
+    let runtime = crate::account_host::current_runtime(app.app_handle());
     let app = app.clone();
     // Shutdown ends a shown pairing code; restore the standing cover before the window goes.
-    crate::commands::restore_pairing_code_capture(
-        &app,
-        &crate::account_host::required(app.app_handle()),
-    );
+    crate::commands::restore_pairing_code_capture(&app, &state);
     crate::crash_capture::spawn_logged(async move {
         let outcome = finish_shutdown(
             &app.state::<QuitCoordinator>(),
             QUIT_SHUTDOWN_TIMEOUT,
-            crate::account_host::required(app.app_handle()).shutdown_network(),
-            || crate::account_host::required(app.app_handle()).flush_deadhand_activity(),
+            state.shutdown_network(),
+            || state.flush_deadhand_activity(),
         )
         .await;
-        let clean =
-            crate::account_host::required(app.app_handle()).consume_shutdown_outcome(outcome);
+        if let Some(runtime) = runtime {
+            let still_running = runtime
+                .stop_tasks(tokio::time::Instant::now() + QUIT_SHUTDOWN_TIMEOUT)
+                .await;
+            if !still_running.is_empty() {
+                tracing::warn!(
+                    tasks = ?still_running,
+                    "account tasks were still running at the exit deadline"
+                );
+            }
+        }
+        let clean = state.consume_shutdown_outcome(outcome);
         app.exit(shutdown_exit_code(clean));
     });
 }
@@ -592,10 +602,21 @@ mod tests {
         );
         assert_eq!(worker.matches("startup.open().await").count(), 1);
         assert!(worker.contains("crash_capture::spawn_logged(async move"));
+        assert!(worker.contains("host.finish_startup_open(&startup, &slot, state, &app).await"));
         assert!(
             worker.find("startup.open().await").unwrap()
-                < worker.find("startup.start_services_once(&app)").unwrap()
+                < worker.find("host.finish_startup_open(").unwrap()
         );
+        let host = include_str!("account_host.rs").replace("\r\n", "\n");
+        let finish_open = host
+            .split_once("pub(crate) async fn finish_startup_open(")
+            .unwrap()
+            .1
+            .split_once("\n    }\n")
+            .unwrap()
+            .0;
+        assert!(finish_open.contains("startup.start_app_services_once(app)"));
+        assert!(finish_open.contains("runtime.start_services_once(app)"));
         assert!(worker.contains(".backup_exclusion_failed()"));
         assert!(worker.contains("StartupStoreNotice::ios_backup_exclusion_failed"));
         assert!(worker.contains("startup.initial_open_done.send_replace(true)"));

@@ -1,13 +1,12 @@
 import { useStore } from "zustand";
-import { getThemePack } from "../../shared/theme/packRegistry";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
-import { readableRoleColor, roleSurfaces } from "./roleColor";
+import { currentTheme, themeStateStore } from "../../shared/theme/themeState";
+import { readableRoleColor, roleSurfacesForTheme } from "./roleColor";
 
 export function useRoleSurfaces() {
   const look = useStore(appliedAppearanceStore, state => state.effective.look);
-  const terminalColors = useStore(appliedAppearanceStore, state =>
-    getThemePack(state.effective.experience).roleSurfaces ? state.effective.terminalColors : null);
-  return { look, backgrounds: terminalColors ? roleSurfaces(look, terminalColors) : undefined };
+  const theme = useStore(themeStateStore, currentTheme);
+  return { look, backgrounds: theme === null ? undefined : roleSurfacesForTheme(look, theme) };
 }
 
 export function useRoleColor(color: number | null): string | undefined {

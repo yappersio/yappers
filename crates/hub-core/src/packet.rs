@@ -105,10 +105,11 @@ pub struct PacketEnvelope {
 }
 
 impl PacketAad {
+    /// A packet kind this build does not know is accepted here (the registry is open): the
+    /// friend-packet receive path parks it and receipts it so the sender's outbox resolves. A
+    /// payload class or key-wrap suite this build does not know stays `Unknown`, because neither
+    /// body can be decoded or opened.
     pub fn validate_shape(&self) -> Result<(), PacketShapeError> {
-        if !self.kind.is_known() {
-            return Err(PacketShapeError::Unknown(self.kind.code()));
-        }
         if !self.payload_class.is_known() {
             return Err(PacketShapeError::Unknown(self.payload_class.code()));
         }

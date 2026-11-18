@@ -109,7 +109,9 @@ impl RoomJoinPreview {
         // The policy code is open in governance (P-FORWARD-COMPAT); a
         // preview answers in this build's terms only.
         if !self.join_policy.is_known() {
-            return Err(RoomJoinPreviewShapeError::UnknownJoinPolicy);
+            return Err(RoomJoinPreviewShapeError::UnknownJoinPolicy(
+                self.join_policy.code(),
+            ));
         }
         if self
             .online_count
@@ -205,6 +207,9 @@ impl CanonicalBody for RoomJoinPreviewResponse {
             return Err(CanonicalShapeError::unknown(self.status.code()));
         }
         RoomJoinPreviewResponse::validate_shape(self).map_err(|error| match error {
+            RoomJoinPreviewShapeError::UnknownJoinPolicy(code) => {
+                CanonicalShapeError::unknown(code)
+            }
             RoomJoinPreviewShapeError::UnknownExtension(field) => {
                 CanonicalShapeError::from_unknown(UnknownPart::CriticalField(field))
             }
@@ -229,8 +234,8 @@ pub enum RoomJoinPreviewShapeError {
     ZeroInviteId,
     #[error("room join preview must count at least one member")]
     NoMembers,
-    #[error("room join preview join policy is unknown")]
-    UnknownJoinPolicy,
+    #[error("room join preview join policy {0} is unknown")]
+    UnknownJoinPolicy(u16),
     #[error("room join preview counts more members online than it has")]
     OnlineOverMembers,
     #[error("room join preview inviter name must not be empty")]
@@ -354,6 +359,24 @@ mod tests {
             ..preview()
         };
         assert_eq!(unnamed.validate_shape(), Ok(()));
+    }
+
+    /// FC-14: an unknown join policy in a preview is a newer format, not a malformed response.
+    #[test]
+    fn a_newer_join_policy_is_unknown_not_malformed() {
+        let response = RoomJoinPreviewResponse::open(RoomJoinPreview {
+            join_policy: postcard::from_bytes::<RoomScopedJoinPolicy>(&[6])
+                .expect("a future policy code decodes as its value"),
+            ..preview()
+        });
+        let bytes = crate::codec::encode_canonical_body_preserving_unknown(&response)
+            .expect("a future response keeps its canonical bytes");
+        assert!(matches!(
+            decode_canonical_body::<RoomJoinPreviewResponse>(&bytes),
+            Err(crate::codec::CanonicalWireError::Unknown(
+                crate::codec::UnknownPart::Kind(6)
+            ))
+        ));
     }
 
     #[test]

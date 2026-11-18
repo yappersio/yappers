@@ -45,6 +45,20 @@ pub(crate) const ROOM_SCOPED_LAST_SEEN: TableDefinition<&[u8], &[u8]> =
 // each Space and when it first admitted its genesis, by room (schema 69).
 pub(crate) const ROOM_SCOPED_ROOM_ORIGIN: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_room_origin");
+// #170: this device's member-side Space wake registrations, by account and
+// room, and the stable push route tag that identifies it (`space_wake`).
+pub(crate) const SPACE_WAKE_MEMBERS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("space_wake_members");
+pub(crate) const SPACE_WAKE_ROUTES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("space_wake_routes");
+// #170: the waker side's one registration per member device, by room,
+// account and device (`space_wake`).
+pub(crate) const SPACE_WAKE_REGISTRATIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("space_wake_registrations");
+// #170: how many registration rows each room holds, so the waker's room list
+// and the per-room cap never scan the registration table.
+pub(crate) const SPACE_WAKE_REGISTRATION_COUNTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("space_wake_registration_counts");
 // Plan slice S47b (ADR 0039): each member account's newest verified room
 // member profile card, by room and account (schema 71).
 pub(crate) const ROOM_SCOPED_MEMBER_PROFILES: TableDefinition<&[u8], &[u8]> =
@@ -98,6 +112,10 @@ pub(crate) const ROOM_SCOPED_REFUSALS: TableDefinition<&[u8], &[u8]> =
 // P-SPACE-AUTHZ (schema 84): each writer lane chain's anchors.
 pub(crate) const ROOM_SCOPED_LANE_ANCHORS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::LANE_ANCHORS;
+// P-RANGED-HISTORY (2026-11-16): every recorded anchor by channel topic and
+// creation time, the newest-first history walk's derived index.
+pub(crate) const ROOM_SCOPED_ANCHOR_TIMES: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::ANCHOR_TIMES;
 // ADR 0055 plan slice S46e (schema 72, design section 3.7, M8): this device's
 // own late-unread record, by account, room and channel.
 pub(crate) const ROOM_SCOPED_LATE_UNREAD: TableDefinition<&[u8], &[u8]> =

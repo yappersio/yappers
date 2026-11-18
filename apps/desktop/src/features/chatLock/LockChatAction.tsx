@@ -20,6 +20,7 @@ import { toast } from "../../shared/ui/overlay/toast";
 import type { ChatKey } from "../groups/chatModel";
 import { chatLockStore, chatLockIsLocked, useChatLockState } from "./chatLockStore";
 import { purgeChatLockTraces } from "./chatLockPurge";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 export function LockChatAction({ accountId, chat }: { accountId: string; chat: ChatKey }) {
   const { messages, locale } = useI18n();
@@ -81,7 +82,7 @@ export function LockChatAction({ accountId, chat }: { accountId: string; chat: C
     }
     const explained = (() => {
       try {
-        return globalThis.localStorage?.getItem(`hub.chat-lock.explained.v1:${accountId}`) === "1";
+        return accountStorage.getItem(`hub.chat-lock.explained.v1:${accountId}`) === "1";
       } catch {
         return false;
       }
@@ -90,7 +91,7 @@ export function LockChatAction({ accountId, chat }: { accountId: string; chat: C
       const answer = await confirm({ title: copy.firstLockTitle, description: copy.firstLockText, confirmLabel: copy.firstLockAction });
       if (answer.status !== "confirmed") return;
       try {
-        globalThis.localStorage?.setItem(`hub.chat-lock.explained.v1:${accountId}`, "1");
+        accountStorage.setItem(`hub.chat-lock.explained.v1:${accountId}`, "1");
       } catch {
         // The one-time note may show again.
       }

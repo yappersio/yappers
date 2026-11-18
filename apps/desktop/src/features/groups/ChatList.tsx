@@ -53,6 +53,7 @@ import { openWorkspaceLabel, openWorkspaceSource } from "../workspaces/openWorks
 import { MobileTabHeader, useMobileTab } from "../../mobile/MobileTabHeader";
 import { MobileFriendCodeDialog } from "../../mobile/MobileFriendCode";
 import "./groups.css";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 /**
  * The one Chats list (0.0.1 test #114, Discord-like): friends and groups in one list, pinned first,
@@ -198,11 +199,11 @@ export function ChatList({ accountId, contacts, active = null }: {
   }
 
   async function lockChat(row: ChatRow) {
-    const explained = (() => { try { return globalThis.localStorage?.getItem(`hub.chat-lock.explained.v1:${accountId}`) === "1"; } catch { return false; } })();
+    const explained = (() => { try { return accountStorage.getItem(`hub.chat-lock.explained.v1:${accountId}`) === "1"; } catch { return false; } })();
     if (!explained) {
       const answer = await confirm({ title: lockCopy.firstLockTitle, description: lockCopy.firstLockText, confirmLabel: lockCopy.firstLockAction });
       if (answer.status !== "confirmed") return;
-      try { globalThis.localStorage?.setItem(`hub.chat-lock.explained.v1:${accountId}`, "1"); } catch { /* the one-time note may show again */ }
+      try { accountStorage.setItem(`hub.chat-lock.explained.v1:${accountId}`, "1"); } catch { /* the one-time note may show again */ }
     }
     await runGate({ kind: "lock", row }, false);
   }

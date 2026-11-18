@@ -3,14 +3,52 @@
 use super::*;
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
+    ids::{DeviceId, IrohEndpointId, RoomId},
     mailbox::{
         allocation_binding::AllocationBindingExtensions,
-        grants::{Grant, GrantKind, GrantState, GrantUpdate},
+        grants::{Grant, GrantKind, GrantState, GrantUpdate, StoreGrantState, WakeGrant},
         ids::StoreId,
         requests::GrantBatch,
     },
 };
 use hub_crypto::{DeviceKeyBundle, mailbox::MailboxSecret};
+
+/// One member device's WAKE grant decision at one mailbox, as the planner asks for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpaceWakeGrantRequest {
+    /// Mailbox store holding the grant.
+    pub store: StoreId,
+    /// Space the wake is about.
+    pub room: RoomId,
+    /// The only endpoint allowed to present the grant.
+    pub waker: IrohEndpointId,
+    /// The member device this grant belongs to.
+    pub member_device: DeviceId,
+    /// Wanted state: active, or revoked.
+    pub active: bool,
+    /// Hourly wake budget, ignored on a revoke.
+    pub wakes_per_hour: u16,
+    /// Absolute expiry the caller wants for a new active grant.
+    pub not_after_ms: u64,
+    /// An active grant expiring after this instant is kept exactly as it is.
+    pub renew_before_ms: u64,
+    /// The revision this device asks for when the ledger holds no row (a
+    /// re-activation after retirement continues above the revoked one). A
+    /// held row always continues above its own revision.
+    pub revision: u32,
+}
+
+/// The exact ledger decision a WAKE request resolved to.
+pub struct PreparedSpaceWakeGrant {
+    /// Canonical decision the account ledger holds after this call.
+    pub update: CanonicalBytes<GrantUpdate, 219>,
+    /// Revision the ledger holds.
+    pub revision: u32,
+    /// Expiry the ledger holds.
+    pub not_after_ms: u64,
+    /// Whether this call wrote a new decision (the replay must run).
+    pub changed: bool,
+}
 
 /// Explicit policy for a newly activated grant; existing policy is never rebuilt from defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +236,186 @@ impl MailboxRepository<'_> {
         };
         tx.commit()?;
         Ok(batch)
+    }
+}
+
+impl MailboxRepository<'_> {
+    /// Composes one exact WAKE decision into the account's local grant ledger,
+    /// deriving the permanent grant id from the mailbox secret and the current
+    /// MRS. A held row's revision is continued; a fresh row starts at the
+    /// caller's high-water so a revoke, a retirement and a lost reply all keep
+    /// a single exact line. The caller sends nothing: the existing Auth digest
+    /// replay publishes the ledger.
+    pub fn prepare_space_wake_grant(
+        &self,
+        device: &DeviceKeyBundle,
+        account: AccountId,
+        request: &SpaceWakeGrantRequest,
+    ) -> MailboxResult<PreparedSpaceWakeGrant> {
+        let local = self.local_receive_witness(account, device)?;
+        let current = self
+            .current_control_image(account)?
+            .ok_or(MailboxError::PendingAuthority)?;
+        let control = self
+            .store_control(account, request.store)?
+            .ok_or(MailboxError::PendingAuthority)?;
+        let roster = control.roster.decode()?;
+        if roster.epoch != current.row().epoch {
+            return Err(MailboxError::PendingAuthority);
+        }
+        let secret = MailboxSecret::from_bytes(current.row().mrs.into());
+        let tag = *secret.space_wake_grant_tag(
+            request.store,
+            request.room,
+            request.waker,
+            request.member_device,
+        )?;
+        let id = secret.space_wake_grant_id(
+            request.store,
+            roster.allocation,
+            request.room,
+            request.waker,
+            request.member_device,
+        )?;
+        let previous = self.own_grant_decision(account, request.store, GrantKind::WAKE, id)?;
+        let old = previous.as_ref().map(|bytes| bytes.decode()).transpose()?;
+        let old_grant = old
+            .as_ref()
+            .map(|update| decode_canonical_body::<WakeGrant>(update.payload.as_slice()))
+            .transpose()?;
+        if let Some(old) = &old
+            && (old.kind != GrantKind::WAKE
+                || old.id != id
+                || old.ext.allocation_tag != Some(tag)
+                || old_grant.as_ref().is_none_or(|grant| {
+                    grant.id != id || grant.waker_endpoint != *request.waker.as_bytes()
+                }))
+        {
+            return Err(MailboxError::Integrity("current own wake grant derivation"));
+        }
+        let unchanged = match (request.active, old_grant.as_ref()) {
+            (true, Some(grant)) => {
+                grant.state == GrantState::ACTIVE
+                    && grant.wakes_per_hour == request.wakes_per_hour
+                    && grant.not_after_ms > request.renew_before_ms
+            }
+            (false, Some(grant)) => grant.state == GrantState::REVOKED,
+            (_, None) => {
+                if request.active {
+                    false
+                } else {
+                    return Err(MailboxError::NotFound);
+                }
+            }
+        };
+        if unchanged {
+            let update = previous.ok_or(MailboxError::Integrity("missing unchanged wake grant"))?;
+            let grant = old_grant.ok_or(MailboxError::Integrity("missing unchanged wake grant"))?;
+            return Ok(PreparedSpaceWakeGrant {
+                update,
+                revision: grant.revision,
+                not_after_ms: grant.not_after_ms,
+                changed: false,
+            });
+        }
+        let wanted = request.revision.max(1);
+        let revision = match old_grant.as_ref() {
+            Some(grant) => grant.revision.checked_add(1).map(|next| next.max(wanted)),
+            None => Some(wanted),
+        }
+        .ok_or(MailboxError::Integrity("wake grant revision exhausted"))?;
+        let not_after_ms = if request.active {
+            request.not_after_ms
+        } else {
+            old_grant.map_or(request.not_after_ms, |grant| grant.not_after_ms)
+        };
+        let grant = WakeGrant {
+            id,
+            waker_endpoint: request.waker.into_bytes(),
+            revision,
+            wakes_per_hour: request.wakes_per_hour,
+            not_after_ms,
+            state: if request.active {
+                GrantState::ACTIVE
+            } else {
+                GrantState::REVOKED
+            },
+            ext: Default::default(),
+        };
+        let decision = CanonicalBytes::from_value(&GrantUpdate {
+            kind: GrantKind::WAKE,
+            id,
+            payload: BoundedBytes::new(encode_canonical_body(&grant)?)
+                .map_err(|_| MailboxError::Integrity("wake grant size"))?,
+            ext: AllocationBindingExtensions::new(tag),
+        })?;
+        let _guard = self
+            .store
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let database = self.store.database();
+        if database.generation() != current.database_generation() {
+            return Err(MailboxError::StateChanged);
+        }
+        let tx = crate::durable_write(&database)?;
+        local.check(self.store, database.generation(), &tx)?;
+        let actual = tx
+            .open_table(schema::MAILBOX_OWN_GRANTS)?
+            .get(owner::grant_decision_key(account, request.store, GrantKind::WAKE, id).as_slice())?
+            .map(|value| value.value().to_vec());
+        if actual.as_deref() != previous.as_ref().map(CanonicalBytes::as_bytes) {
+            return Err(MailboxError::StateChanged);
+        }
+        owner::merge_grant_decisions(
+            &tx,
+            account,
+            &StoreGrantState {
+                store_id: request.store,
+                updates: BoundedVec::new(vec![decision.clone()])
+                    .map_err(|_| MailboxError::Integrity("wake grant batch"))?,
+                ext: Default::default(),
+            },
+        )?;
+        let retained = tx
+            .open_table(schema::MAILBOX_OWN_GRANTS)?
+            .get(owner::grant_decision_key(account, request.store, GrantKind::WAKE, id).as_slice())?
+            .map(|value| value.value().to_vec())
+            .ok_or(MailboxError::StateChanged)?;
+        if retained != decision.as_bytes() {
+            return Err(MailboxError::StateChanged);
+        }
+        tx.commit()?;
+        Ok(PreparedSpaceWakeGrant {
+            update: decision,
+            revision,
+            not_after_ms,
+            changed: true,
+        })
+    }
+
+    /// Drops a revoked WAKE decision after `store` acknowledged it at or above
+    /// `revision` (S12). Until this call the ledger row is what the grant
+    /// replay carries; afterwards the store's own row is gone too.
+    pub fn retire_space_wake_grant(
+        &self,
+        account: AccountId,
+        store: StoreId,
+        id: hub_core::mailbox::ids::GrantId,
+        revision: u32,
+    ) -> MailboxResult<bool> {
+        let _guard = self
+            .store
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let database = self.store.database();
+        let tx = crate::durable_write(&database)?;
+        let retired = owner::retire_space_wake_grant(&tx, account, store, id, revision)?;
+        if retired {
+            tx.commit()?;
+        }
+        Ok(retired)
     }
 }
 

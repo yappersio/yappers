@@ -42,6 +42,7 @@ fn every_request_bound_matches_field_widths_and_registry() {
     maximum!(requests::SiblingWake, 16, REQUEST_MAXIMA);
     maximum!(requests::WorkChallenge, 17, REQUEST_MAXIMA);
     maximum!(requests::RequestPut, 18, REQUEST_MAXIMA);
+    maximum!(requests::SpaceWake, 19, REQUEST_MAXIMA);
 }
 
 #[test]
@@ -64,6 +65,7 @@ fn every_reply_bound_matches_field_widths_and_registry() {
     maximum!(replies::PushWakeReply, 16, REPLY_MAXIMA);
     maximum!(replies::WorkChallengeReply, 17, REPLY_MAXIMA);
     maximum!(replies::PutReply, 18, REPLY_MAXIMA);
+    maximum!(replies::PushWakeReply, 19, REPLY_MAXIMA);
     assert_eq!(ErrorReply::STRUCTURAL_MAX_BYTES, 53);
     assert_eq!(ErrorReply::MAX_BODY_BYTES, 53);
 }
@@ -71,8 +73,8 @@ fn every_reply_bound_matches_field_widths_and_registry() {
 #[test]
 fn dispatcher_keeps_unknown_kinds_and_success_values_unknown() {
     assert!(matches!(
-        validate_payload(FrameKind::from_code(0x13).unwrap(), &[]),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(0x13)))
+        validate_payload(FrameKind::from_code(0x14).unwrap(), &[]),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(0x14)))
     ));
     assert!(matches!(
         validate_payload(FrameKind::from_code(0x193).unwrap(), &[]),

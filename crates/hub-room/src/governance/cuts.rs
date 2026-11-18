@@ -128,6 +128,9 @@ pub(super) fn accepted_offer(
 /// than one rankable loss, and the losses ranking suppresses there.
 #[derive(Debug, Default)]
 pub(super) struct Cuts {
+    /// The rules' derived per-subject values, kept between judgments and
+    /// dropped when a record they read changes (rules lane R1).
+    pub(super) memo: super::rules::RuleMemo,
     /// Every loss in the graph.
     losses: BTreeSet<NodeId>,
     /// The losses whose verdict is admitted or held: the only ones a

@@ -1,0 +1,153 @@
+// The screen's capture strategy (M5; design 4.11): `getDisplayMedia`, the system picker and the
+// size check. A publisher of this track never sees a camera; the camera's own module is
+// `cameraCapture.ts`.
+//
+//   - The picker is armed with the host before `getDisplayMedia` and disarmed once it settled,
+//     whichever way.
+//   - The capture is asked for the preset's cap. When the delivered size is already inside it,
+//     that size is the encode size; a capture that ignores the cap is asked again with
+//     `applyConstraints` and checked with `getSettings`. Only a capture that still ignores it is
+//     fitted to the cap, and the encode worker logs that fallback.
+
+import { reportPageMediaError } from "../../bridge/screenShareBridge";
+
+import type { PresetCapability } from "./capabilityProbe";
+import { contentHintFor, fitSize, type Size } from "./screenSharePresets";
+import type {
+  BestFor,
+  Captured,
+  CaptureContext,
+  CaptureFailure,
+  CaptureStrategy,
+  ShareControllerDependencies,
+  ShareFailure,
+  StartRequest,
+} from "./shareController";
+
+/** A closed picker is a `NotAllowedError` (or an abort); anything else is a real failure. */
+export function classifyCaptureError(error: unknown): CaptureFailure {
+  const name = error instanceof Error ? error.name : "UnknownError";
+  if (name === "NotAllowedError" || name === "AbortError") return { reason: "cancelled" };
+  return { reason: "capture_failed", name };
+}
+
+/** The size the track reports, or `fallback`. */
+export function deliveredSize(track: MediaStreamTrack, fallback: Size): Size {
+  const settings = track.getSettings();
+  return { width: settings.width ?? fallback.width, height: settings.height ?? fallback.height };
+}
+
+/** Whether `size` fits inside `cap`. */
+export function insideCap(size: Size, cap: Size): boolean {
+  return size.width <= cap.width && size.height <= cap.height;
+}
+
+/** `size` with even sides: a 4:2:0 frame has none odd. */
+function evenSize(size: Size): Size {
+  return {
+    width: Math.max(2, Math.floor(size.width / 2) * 2),
+    height: Math.max(2, Math.floor(size.height / 2) * 2),
+  };
+}
+
+function stopStream(stream: MediaStream): void {
+  for (const track of stream.getTracks()) track.stop();
+}
+
+export type ScreenCaptureDependencies = Pick<
+  ShareControllerDependencies,
+  "arm" | "disarm" | "getDisplayMedia"
+>;
+
+export function screenCapture(dependencies: ScreenCaptureDependencies): CaptureStrategy {
+  const openAt = async (
+    surface: "monitor" | "window",
+    cap: Size,
+    fps: number,
+    bestFor: BestFor,
+  ): Promise<Captured | { ok: false; failure: ShareFailure }> => {
+    try {
+      await dependencies.arm();
+    } catch (error) {
+      return {
+        ok: false,
+        failure: { reason: "backend", code: errorCodeOf(error) },
+      };
+    }
+    try {
+      const stream = await dependencies.getDisplayMedia({
+        video: {
+          displaySurface: surface,
+          frameRate: { ideal: fps, max: fps },
+          width: { max: cap.width },
+          height: { max: cap.height },
+        },
+        audio: false,
+      });
+      const [track] = stream.getVideoTracks();
+      if (track === undefined) {
+        stopStream(stream);
+        return { ok: false, failure: { reason: "capture_failed", name: "NoVideoTrack" } };
+      }
+      track.contentHint = contentHintFor(bestFor);
+      return { ok: true, stream, track, size: deliveredSize(track, cap), facing: null };
+    } catch (error) {
+      reportPageMediaError("screen", error);
+      return { ok: false, failure: classifyCaptureError(error) };
+    } finally {
+      await dependencies.disarm().catch(() => undefined);
+    }
+  };
+
+  return {
+    track: "screen",
+    camera: false,
+    cap(preset: PresetCapability): Size {
+      return { width: preset.maxWidth, height: preset.maxHeight };
+    },
+    open(
+      request: StartRequest,
+      preset: PresetCapability,
+    ): Promise<Captured | { ok: false; failure: ShareFailure }> {
+      return openAt(
+        request.surface ?? "monitor",
+        { width: preset.maxWidth, height: preset.maxHeight },
+        preset.frameRate,
+        request.bestFor ?? "text",
+      );
+    },
+    reopen(
+      context: CaptureContext,
+      preset: PresetCapability,
+    ): Promise<Captured | { ok: false; failure: ShareFailure }> {
+      return openAt(
+        context.surface,
+        { width: preset.maxWidth, height: preset.maxHeight },
+        preset.frameRate,
+        context.bestFor,
+      );
+    },
+    async constrain(track: MediaStreamTrack, cap: Size, fps: number): Promise<Size> {
+      await track
+        .applyConstraints({
+          width: { ideal: cap.width, max: cap.width },
+          height: { ideal: cap.height, max: cap.height },
+          frameRate: { max: fps },
+        })
+        .catch(() => undefined);
+      return evenSize(deliveredSize(track, cap));
+    },
+    encodeSize(source: Size, cap: Size): Size {
+      return insideCap(source, cap) ? evenSize(source) : fitSize(source, cap);
+    },
+    hint(bestFor: BestFor): "detail" | "motion" {
+      return bestFor === "motion" ? "motion" : "detail";
+    },
+  };
+}
+
+/** The backend's error code, when a dependency throws one. */
+function errorCodeOf(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : "backend_unavailable";
+}
