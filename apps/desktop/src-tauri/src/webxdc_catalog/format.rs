@@ -1,0 +1,615 @@
+//! The catalog format and its verifier. Everything here is pure: bytes in,
+//! verified apps out. The network and command layers live in `fetch.rs` and
+//! `mod.rs`.
+
+use std::collections::BTreeSet;
+
+use ed25519_dalek::{Signature, VerifyingKey};
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// The signed `catalog.json` byte bound.
+pub(crate) const MAX_CATALOG_BYTES: usize = 256 * 1024;
+/// The `catalog.sig` file bound; the signature itself is 128 hex characters.
+pub(crate) const MAX_SIGNATURE_BYTES: usize = 512;
+/// The number of app entries one catalog may carry.
+pub(crate) const MAX_CATALOG_APPS: usize = 500;
+/// The S2 archive bound, compressed.
+pub(crate) const MAX_APP_BYTES: u64 = 10 * 1024 * 1024;
+/// The host's `webxdc.yappers.api`.
+pub(crate) const HOST_API: u16 = 1;
+pub(crate) const MAX_API: u16 = 1_000;
+
+const MAX_ID_BYTES: usize = 64;
+const MAX_NAME_CHARS: usize = 80;
+const MAX_NAME_BYTES: usize = 240;
+const MAX_DESCRIPTION_CHARS: usize = 500;
+const MAX_DESCRIPTION_BYTES: usize = 2_000;
+const MAX_VERSION_BYTES: usize = 32;
+const MAX_URL_BYTES: usize = 2_048;
+const MAX_LICENCE_BYTES: usize = 64;
+
+const ICON_HOSTS: &[&str] = &[
+    "raw.githubusercontent.com",
+    "github.com",
+    "objects.githubusercontent.com",
+];
+const APP_HOSTS: &[&str] = &["github.com", "objects.githubusercontent.com"];
+
+/// The catalog's localized text. Both languages are required.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Localized {
+    pub(crate) en: String,
+    pub(crate) tr: String,
+}
+
+/// One signed catalog entry. The download URL, size and hash are authoritative
+/// only because they arrived inside the signed bytes.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct CatalogApp {
+    pub(crate) id: String,
+    pub(crate) name: Localized,
+    pub(crate) description: Localized,
+    pub(crate) icon: String,
+    pub(crate) version: String,
+    pub(crate) url: String,
+    pub(crate) sha256: String,
+    pub(crate) size: u64,
+    pub(crate) licence: String,
+    pub(crate) source: String,
+    pub(crate) min_api: u16,
+}
+
+/// What the renderer receives: the signed fields plus the host's API decision.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CatalogAppView {
+    pub(crate) id: String,
+    pub(crate) name: Localized,
+    pub(crate) description: Localized,
+    pub(crate) icon: String,
+    pub(crate) version: String,
+    pub(crate) url: String,
+    pub(crate) sha256: String,
+    pub(crate) size: u64,
+    pub(crate) licence: String,
+    pub(crate) source: String,
+    pub(crate) min_api: u16,
+    pub(crate) supported: bool,
+}
+
+impl From<&CatalogApp> for CatalogAppView {
+    fn from(app: &CatalogApp) -> Self {
+        Self {
+            id: app.id.clone(),
+            name: app.name.clone(),
+            description: app.description.clone(),
+            icon: app.icon.clone(),
+            version: app.version.clone(),
+            url: app.url.clone(),
+            sha256: app.sha256.clone(),
+            size: app.size,
+            licence: app.licence.clone(),
+            source: app.source.clone(),
+            min_api: app.min_api,
+            supported: app.min_api <= HOST_API,
+        }
+    }
+}
+
+/// One refusal reason, mapped to a renderer error code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CatalogError {
+    NotConfigured,
+    PrivacyRequired,
+    NotFetched,
+    UnknownApp,
+    NeedsNewerApp,
+    Offline,
+    TooLarge,
+    SizeMismatch,
+    HashMismatch,
+    OversizeCatalog,
+    OversizeSignature,
+    BadSignature,
+    InvalidJson,
+    TooManyApps,
+    InvalidApp,
+    DuplicateId,
+    WrongHost,
+}
+
+impl CatalogError {
+    /// The stable command error code the renderer shows.
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::NotConfigured => "webxdc_catalog_not_configured",
+            Self::PrivacyRequired => "webxdc_catalog_privacy_required",
+            Self::NotFetched => "webxdc_catalog_not_fetched",
+            Self::UnknownApp => "webxdc_catalog_unknown_app",
+            Self::NeedsNewerApp => "webxdc_catalog_needs_newer_app",
+            Self::Offline => "webxdc_catalog_offline",
+            Self::TooLarge => "webxdc_catalog_too_large",
+            Self::SizeMismatch => "webxdc_catalog_size_mismatch",
+            Self::HashMismatch => "webxdc_catalog_sha_mismatch",
+            Self::BadSignature | Self::OversizeSignature => "webxdc_catalog_signature",
+            Self::OversizeCatalog
+            | Self::InvalidJson
+            | Self::TooManyApps
+            | Self::InvalidApp
+            | Self::DuplicateId
+            | Self::WrongHost => "webxdc_catalog_invalid",
+        }
+    }
+}
+
+/// Verify the exact catalog bytes against the pinned key, then enforce every
+/// bound. The signature is checked before any JSON is parsed.
+pub(crate) fn verify_catalog(
+    bytes: &[u8],
+    signature: &[u8],
+    key: &VerifyingKey,
+) -> Result<Vec<CatalogApp>, CatalogError> {
+    if bytes.len() > MAX_CATALOG_BYTES {
+        return Err(CatalogError::OversizeCatalog);
+    }
+    let signature = decode_signature(signature)?;
+    key.verify_strict(bytes, &signature)
+        .map_err(|_| CatalogError::BadSignature)?;
+
+    let apps: Vec<CatalogApp> =
+        serde_json::from_slice(bytes).map_err(|_| CatalogError::InvalidJson)?;
+    if apps.len() > MAX_CATALOG_APPS {
+        return Err(CatalogError::TooManyApps);
+    }
+    let mut ids = BTreeSet::new();
+    for app in &apps {
+        validate_app(app)?;
+        if !ids.insert(app.id.as_str()) {
+            return Err(CatalogError::DuplicateId);
+        }
+    }
+    Ok(apps)
+}
+
+/// `catalog.sig` is 128 lowercase hex characters and may end with whitespace.
+fn decode_signature(bytes: &[u8]) -> Result<Signature, CatalogError> {
+    if bytes.len() > MAX_SIGNATURE_BYTES {
+        return Err(CatalogError::OversizeSignature);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| CatalogError::BadSignature)?;
+    let text = text.trim_matches(|character: char| character.is_ascii_whitespace());
+    if text.len() != 128
+        || !text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(CatalogError::BadSignature);
+    }
+    let decoded = data_encoding::HEXLOWER
+        .decode(text.as_bytes())
+        .map_err(|_| CatalogError::BadSignature)?;
+    let decoded: [u8; 64] = decoded.try_into().map_err(|_| CatalogError::BadSignature)?;
+    Ok(Signature::from_bytes(&decoded))
+}
+
+fn validate_app(app: &CatalogApp) -> Result<(), CatalogError> {
+    if !valid_id(&app.id) {
+        return Err(CatalogError::InvalidApp);
+    }
+    if !bounded_text(&app.name.en, MAX_NAME_CHARS, MAX_NAME_BYTES)
+        || !bounded_text(&app.name.tr, MAX_NAME_CHARS, MAX_NAME_BYTES)
+        || !bounded_text(
+            &app.description.en,
+            MAX_DESCRIPTION_CHARS,
+            MAX_DESCRIPTION_BYTES,
+        )
+        || !bounded_text(
+            &app.description.tr,
+            MAX_DESCRIPTION_CHARS,
+            MAX_DESCRIPTION_BYTES,
+        )
+    {
+        return Err(CatalogError::InvalidApp);
+    }
+    if !valid_icon_url(&app.icon) || !valid_release_url(&app.url) {
+        return Err(CatalogError::WrongHost);
+    }
+    if !valid_version(&app.version) {
+        return Err(CatalogError::InvalidApp);
+    }
+    if !valid_sha256(&app.sha256) {
+        return Err(CatalogError::InvalidApp);
+    }
+    if !(1..=MAX_APP_BYTES).contains(&app.size) {
+        return Err(CatalogError::InvalidApp);
+    }
+    if !valid_licence(&app.licence) {
+        return Err(CatalogError::InvalidApp);
+    }
+    if !valid_source_url(&app.source) {
+        return Err(CatalogError::WrongHost);
+    }
+    if !(1..=MAX_API).contains(&app.min_api) {
+        return Err(CatalogError::InvalidApp);
+    }
+    Ok(())
+}
+
+fn valid_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_ID_BYTES {
+        return false;
+    }
+    let allowed = |byte: u8| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+    };
+    let edge = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    edge(bytes[0]) && edge(bytes[bytes.len() - 1]) && bytes.iter().copied().all(allowed)
+}
+
+fn bounded_text(value: &str, max_chars: usize, max_bytes: usize) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= max_chars
+        && value.len() <= max_bytes
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_version(value: &str) -> bool {
+    if value.len() > MAX_VERSION_BYTES || value.chars().any(char::is_control) {
+        return false;
+    }
+    let (core, pre_release) = match value.split_once('-') {
+        Some((core, pre_release)) => (core, Some(pre_release)),
+        None => (value, None),
+    };
+    if let Some(pre_release) = pre_release
+        && (pre_release.is_empty()
+            || pre_release.len() > 16
+            || !pre_release
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-')))
+    {
+        return false;
+    }
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty() && part.len() <= 5 && part.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn valid_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn valid_licence(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_LICENCE_BYTES
+        && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+}
+
+fn valid_icon_url(value: &str) -> bool {
+    parse_https(value).is_some_and(|url| {
+        url.fragment().is_none() && https_host(&url, ICON_HOSTS) && url.path().len() > 1
+    })
+}
+
+fn valid_source_url(value: &str) -> bool {
+    parse_https(value).is_some()
+}
+
+/// Only a GitHub release asset or GitHub's resolved asset host may serve a
+/// `.xdc`; the check is applied again to the final URL after redirects.
+pub(crate) fn valid_release_url(value: &str) -> bool {
+    parse_https(value).is_some_and(|url| is_release_asset(&url))
+}
+
+pub(crate) fn is_release_asset(url: &Url) -> bool {
+    if !is_https_on(url, APP_HOSTS) {
+        return false;
+    }
+    match url.host_str() {
+        Some("objects.githubusercontent.com") => url.path().len() > 1,
+        Some("github.com") => release_path(url),
+        _ => false,
+    }
+}
+
+fn release_path(url: &Url) -> bool {
+    let Some(segments) = url.path_segments() else {
+        return false;
+    };
+    let segments: Vec<&str> = segments.collect();
+    segments.len() >= 6
+        && !segments[0].is_empty()
+        && !segments[1].is_empty()
+        && segments[2] == "releases"
+        && segments[3] == "download"
+        && segments[4..].iter().all(|segment| !segment.is_empty())
+}
+
+/// Whether `url` is `https` on one of `hosts`, at the default port, without
+/// credentials or a fragment.
+pub(crate) fn is_https_on(url: &Url, hosts: &[&str]) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none_or(|port| port == 443)
+        && https_host(url, hosts)
+}
+
+pub(crate) fn https_host(url: &Url, hosts: &[&str]) -> bool {
+    url.fragment().is_none() && url.host_str().is_some_and(|host| hosts.contains(&host))
+}
+
+fn parse_https(value: &str) -> Option<Url> {
+    if value.is_empty() || value.len() > MAX_URL_BYTES || value.chars().any(char::is_control) {
+        return None;
+    }
+    let url = Url::parse(value).ok()?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.host_str().is_none()
+        || url.port().is_some_and(|port| port != 443)
+    {
+        return None;
+    }
+    Some(url)
+}
+
+/// Lowercase SHA-256 hex of arbitrary bytes.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use ed25519_dalek::{Signer, SigningKey};
+
+    use super::*;
+
+    fn signing_key(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    fn sample_app(id: &str) -> CatalogApp {
+        CatalogApp {
+            id: id.to_owned(),
+            name: Localized {
+                en: "Checklist".to_owned(),
+                tr: "Yapılacaklar".to_owned(),
+            },
+            description: Localized {
+                en: "A shared list.".to_owned(),
+                tr: "Ortak bir liste.".to_owned(),
+            },
+            icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icons/checklist.png"
+                .to_owned(),
+            version: "1.0.0".to_owned(),
+            url: "https://github.com/yappers/yappers-apps/releases/download/apps-v1/checklist.xdc"
+                .to_owned(),
+            sha256: "a".repeat(64),
+            size: 62_743,
+            licence: "MIT".to_owned(),
+            source: "https://github.com/yappers/yappers-apps".to_owned(),
+            min_api: 1,
+        }
+    }
+
+    fn signed(apps: &[CatalogApp]) -> (Vec<u8>, Vec<u8>) {
+        let bytes = serde_json::to_vec(apps).unwrap();
+        let signature = signing_key(7).sign(&bytes);
+        let signature = data_encoding::HEXLOWER.encode(signature.to_bytes().as_ref());
+        (bytes, signature.into_bytes())
+    }
+
+    #[test]
+    fn a_catalog_signed_by_the_test_key_verifies() {
+        let apps = vec![sample_app("org.yappers.checklist")];
+        let (bytes, signature) = signed(&apps);
+        let verified = verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()).unwrap();
+        assert_eq!(verified.len(), 1);
+        assert_eq!(verified[0].id, "org.yappers.checklist");
+    }
+
+    #[test]
+    fn one_changed_catalog_byte_is_refused() {
+        let apps = vec![sample_app("org.yappers.checklist")];
+        let (mut bytes, signature) = signed(&apps);
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        assert_eq!(
+            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
+            Err(CatalogError::BadSignature)
+        );
+    }
+
+    #[test]
+    fn a_signature_from_another_key_is_refused() {
+        let apps = vec![sample_app("org.yappers.checklist")];
+        let (bytes, signature) = signed(&apps);
+        assert_eq!(
+            verify_catalog(&bytes, &signature, &signing_key(8).verifying_key()),
+            Err(CatalogError::BadSignature)
+        );
+    }
+
+    #[test]
+    fn a_tampered_signature_is_refused() {
+        let apps = vec![sample_app("org.yappers.checklist")];
+        let (bytes, mut signature) = signed(&apps);
+        signature[0] ^= 1;
+        assert_eq!(
+            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
+            Err(CatalogError::BadSignature)
+        );
+    }
+
+    #[test]
+    fn a_signature_may_end_with_a_newline() {
+        let apps = vec![sample_app("org.yappers.checklist")];
+        let (bytes, mut signature) = signed(&apps);
+        signature.push(b'\n');
+        assert!(verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()).is_ok());
+    }
+
+    #[test]
+    fn an_oversized_catalog_is_refused_before_parsing() {
+        let bytes = vec![b' '; MAX_CATALOG_BYTES + 1];
+        assert_eq!(
+            verify_catalog(&bytes, &[0; 128], &signing_key(7).verifying_key()),
+            Err(CatalogError::OversizeCatalog)
+        );
+    }
+
+    #[test]
+    fn more_than_five_hundred_apps_is_refused() {
+        let apps: Vec<CatalogApp> = (0..=MAX_CATALOG_APPS)
+            .map(|index| sample_app(&format!("app.{index}")))
+            .collect();
+        let (bytes, signature) = signed(&apps);
+        assert_eq!(
+            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
+            Err(CatalogError::TooManyApps)
+        );
+    }
+
+    #[test]
+    fn a_wrong_download_host_is_refused() {
+        let mut app = sample_app("org.yappers.checklist");
+        app.url = "https://example.com/checklist.xdc".to_owned();
+        let (bytes, signature) = signed(&[app]);
+        assert_eq!(
+            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
+            Err(CatalogError::WrongHost)
+        );
+    }
+
+    #[test]
+    fn a_wrong_icon_host_is_refused() {
+        let mut app = sample_app("org.yappers.checklist");
+        app.icon = "https://example.com/icon.png".to_owned();
+        let (bytes, signature) = signed(&[app]);
+        assert_eq!(
+            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
+            Err(CatalogError::WrongHost)
+        );
+    }
+
+    #[test]
+    fn field_bounds_are_enforced() {
+        let cases: Vec<fn(&mut CatalogApp)> = vec![
+            |app| app.name.en = "a".repeat(MAX_NAME_CHARS + 1),
+            |app| app.description.tr = "a".repeat(MAX_DESCRIPTION_CHARS + 1),
+            |app| app.version = "1.0".to_owned(),
+            |app| app.sha256 = "A".repeat(64),
+            |app| app.size = 0,
+            |app| app.size = MAX_APP_BYTES + 1,
+            |app| app.licence = "MIT\n".to_owned(),
+            |app| app.min_api = 0,
+            |app| app.id = "Bad Id".to_owned(),
+        ];
+        for mutate in cases {
+            let mut app = sample_app("org.yappers.checklist");
+            mutate(&mut app);
+            let (bytes, signature) = signed(&[app]);
+            assert_eq!(
+                verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
+                Err(CatalogError::InvalidApp)
+            );
+        }
+    }
+
+    #[test]
+    fn a_duplicate_id_is_refused() {
+        let (bytes, signature) = signed(&[
+            sample_app("org.yappers.checklist"),
+            sample_app("org.yappers.checklist"),
+        ]);
+        assert_eq!(
+            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
+            Err(CatalogError::DuplicateId)
+        );
+    }
+
+    #[test]
+    fn an_unknown_field_is_refused() {
+        let mut value = serde_json::to_value(sample_app("org.yappers.checklist")).unwrap();
+        value["extra"] = serde_json::json!(true);
+        let bytes = serde_json::to_vec(&[value]).unwrap();
+        let signature = signing_key(7).sign(&bytes);
+        let signature = data_encoding::HEXLOWER
+            .encode(signature.to_bytes().as_ref())
+            .into_bytes();
+        assert_eq!(
+            verify_catalog(&bytes, &signature, &signing_key(7).verifying_key()),
+            Err(CatalogError::InvalidJson)
+        );
+    }
+
+    #[test]
+    fn only_github_release_assets_pass_the_url_allowlist() {
+        for valid in [
+            "https://github.com/yappers/yappers-apps/releases/download/apps-v1/checklist.xdc",
+            "https://github.com/o/r/releases/download/v1/app.xdc",
+            "https://objects.githubusercontent.com/github-production-release-asset/app.xdc?X-Amz-Signature=x",
+        ] {
+            assert!(valid_release_url(valid), "{valid} must be allowed");
+        }
+        for refused in [
+            "http://github.com/o/r/releases/download/v1/app.xdc",
+            "https://example.com/o/r/releases/download/v1/app.xdc",
+            "https://github.com/o/r/releases/latest/app.xdc",
+            "https://github.com/o/r/releases/download/v1",
+            "https://user:pass@github.com/o/r/releases/download/v1/app.xdc",
+            "https://github.com:444/o/r/releases/download/v1/app.xdc",
+            "https://raw.githubusercontent.com/o/r/main/app.xdc",
+            "https://objects.githubusercontent.com/",
+            "file:///C:/app.xdc",
+            "https://github.com/o/r/releases/download/v1/app.xdc#fragment",
+        ] {
+            assert!(!valid_release_url(refused), "{refused} must be refused");
+        }
+    }
+
+    #[test]
+    fn the_view_marks_a_newer_api_as_unsupported() {
+        let older = CatalogAppView::from(&sample_app("a"));
+        assert!(older.supported);
+        let mut newer = sample_app("b");
+        newer.min_api = HOST_API + 1;
+        assert!(!CatalogAppView::from(&newer).supported);
+    }
+
+    #[test]
+    fn every_error_maps_to_one_renderer_code() {
+        assert_eq!(
+            CatalogError::NotConfigured.code(),
+            "webxdc_catalog_not_configured"
+        );
+        assert_eq!(
+            CatalogError::PrivacyRequired.code(),
+            "webxdc_catalog_privacy_required"
+        );
+        assert_eq!(
+            CatalogError::HashMismatch.code(),
+            "webxdc_catalog_sha_mismatch"
+        );
+        assert_eq!(
+            CatalogError::BadSignature.code(),
+            "webxdc_catalog_signature"
+        );
+        assert_eq!(
+            CatalogError::NeedsNewerApp.code(),
+            "webxdc_catalog_needs_newer_app"
+        );
+    }
+}

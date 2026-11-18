@@ -1,0 +1,230 @@
+//! The catalog's only network code: two small GETs on a user action and one
+//! capped download. No prefetch, no cache, no renderer-supplied URL.
+
+use std::time::Duration;
+
+use reqwest::{Client, Response, Url};
+
+use crate::webxdc_catalog::format::{
+    self, CatalogApp, CatalogError, MAX_APP_BYTES, MAX_CATALOG_BYTES, MAX_SIGNATURE_BYTES,
+};
+use crate::webxdc_catalog::key;
+
+/// The catalog release location. The owner's `yappers-apps` repository must
+/// publish both files here; no renderer input can change either URL.
+pub(crate) const CATALOG_JSON_URL: &str =
+    "https://raw.githubusercontent.com/yappers/yappers-apps/main/catalog.json";
+pub(crate) const CATALOG_SIG_URL: &str =
+    "https://raw.githubusercontent.com/yappers/yappers-apps/main/catalog.sig";
+
+const CATALOG_HOSTS: &[&str] = &[
+    "raw.githubusercontent.com",
+    "github.com",
+    "objects.githubusercontent.com",
+];
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Fetch and verify the catalog. The pinned key is checked before any socket is
+/// opened, so an unconfigured build leaks nothing.
+pub(crate) async fn fetch_catalog() -> Result<(Vec<CatalogApp>, String, String), CatalogError> {
+    let key = key::pinned_key().ok_or(CatalogError::NotConfigured)?;
+    let client = client()?;
+    let bytes = get_bytes(&client, CATALOG_JSON_URL, MAX_CATALOG_BYTES, catalog_host).await?;
+    let signature = get_bytes(&client, CATALOG_SIG_URL, MAX_SIGNATURE_BYTES, catalog_host).await?;
+    let apps = format::verify_catalog(&bytes, &signature, &key)?;
+    Ok((apps, format::sha256_hex(&bytes), key::fingerprint(&key)))
+}
+
+/// Download one app from the URL inside the signed entry, then require the
+/// signed size and SHA-256. The bytes are returned only after both match.
+pub(crate) async fn download_app(app: &CatalogApp) -> Result<Vec<u8>, CatalogError> {
+    let client = client()?;
+    let bytes = get_bytes(
+        &client,
+        &app.url,
+        MAX_APP_BYTES as usize,
+        format::is_release_asset,
+    )
+    .await?;
+    check_download(&bytes, app)?;
+    Ok(bytes)
+}
+
+fn check_download(bytes: &[u8], app: &CatalogApp) -> Result<(), CatalogError> {
+    if bytes.len() as u64 != app.size {
+        return Err(CatalogError::SizeMismatch);
+    }
+    if format::sha256_hex(bytes) != app.sha256 {
+        return Err(CatalogError::HashMismatch);
+    }
+    Ok(())
+}
+
+fn client() -> Result<Client, CatalogError> {
+    let tls = hub_net::endpoint::web_tls_client_config().map_err(|_| CatalogError::Offline)?;
+    Client::builder()
+        .tls_backend_preconfigured(tls)
+        .timeout(REQUEST_TIMEOUT)
+        .user_agent(concat!("Yappers/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|_| CatalogError::Offline)
+}
+
+fn catalog_host(url: &Url) -> bool {
+    format::is_https_on(url, CATALOG_HOSTS)
+}
+
+async fn get_bytes(
+    client: &Client,
+    url: &str,
+    cap: usize,
+    allow: fn(&Url) -> bool,
+) -> Result<Vec<u8>, CatalogError> {
+    let parsed = Url::parse(url).map_err(|_| CatalogError::WrongHost)?;
+    if !allow(&parsed) {
+        return Err(CatalogError::WrongHost);
+    }
+    let response = client
+        .get(parsed)
+        .send()
+        .await
+        .map_err(|_| CatalogError::Offline)?
+        .error_for_status()
+        .map_err(|_| CatalogError::Offline)?;
+    if !allow(response.url()) {
+        return Err(CatalogError::WrongHost);
+    }
+    read_bounded(response, cap).await
+}
+
+/// Keep at most `cap` body bytes. A longer `Content-Length` is refused before
+/// the body is read; a longer stream is refused on the chunk that crosses it.
+async fn read_bounded(mut response: Response, cap: usize) -> Result<Vec<u8>, CatalogError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > cap as u64)
+    {
+        return Err(CatalogError::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| CatalogError::Offline)? {
+        if chunk.len() > cap.saturating_sub(bytes.len()) {
+            return Err(CatalogError::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+    use crate::webxdc_catalog::format::Localized;
+
+    fn app_with(sha256: String, size: u64) -> CatalogApp {
+        CatalogApp {
+            id: "org.yappers.checklist".to_owned(),
+            name: Localized {
+                en: "Checklist".to_owned(),
+                tr: "Yapılacaklar".to_owned(),
+            },
+            description: Localized {
+                en: "A shared list.".to_owned(),
+                tr: "Ortak bir liste.".to_owned(),
+            },
+            icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icon.png".to_owned(),
+            version: "1.0.0".to_owned(),
+            url: "https://github.com/yappers/yappers-apps/releases/download/v1/a.xdc".to_owned(),
+            sha256,
+            size,
+            licence: "MIT".to_owned(),
+            source: "https://github.com/yappers/yappers-apps".to_owned(),
+            min_api: 1,
+        }
+    }
+
+    #[test]
+    fn a_download_must_match_the_signed_size_and_hash() {
+        let bytes = b"xdc bytes";
+        let good = app_with(format::sha256_hex(bytes), bytes.len() as u64);
+        assert_eq!(check_download(bytes, &good), Ok(()));
+
+        let wrong_size = app_with(format::sha256_hex(bytes), bytes.len() as u64 + 1);
+        assert_eq!(
+            check_download(bytes, &wrong_size),
+            Err(CatalogError::SizeMismatch)
+        );
+
+        let wrong_hash = app_with("a".repeat(64), bytes.len() as u64);
+        assert_eq!(
+            check_download(bytes, &wrong_hash),
+            Err(CatalogError::HashMismatch)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_cap_is_refused_and_the_exact_cap_is_kept() {
+        for (body, cap, expected) in [
+            (
+                "Content-Length: 9\r\nConnection: close\r\n\r\n123456789",
+                8,
+                Err(CatalogError::TooLarge),
+            ),
+            (
+                "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\n1234\r\n5\r\n56789\r\n0\r\n\r\n",
+                8,
+                Err(CatalogError::TooLarge),
+            ),
+            (
+                "Content-Length: 8\r\nConnection: close\r\n\r\n12345678",
+                8,
+                Ok(b"12345678".to_vec()),
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 2048];
+                let mut received = 0;
+                while !request[..received].ends_with(b"\r\n\r\n") {
+                    let read = socket.read(&mut request[received..]).await.unwrap();
+                    assert!(read > 0, "request ended before its headers");
+                    received += read;
+                    assert!(
+                        received < request.len(),
+                        "request headers exceed fixture buffer"
+                    );
+                }
+                socket
+                    .write_all(format!("HTTP/1.1 200 OK\r\n{body}").as_bytes())
+                    .await
+                    .unwrap();
+            });
+            let response = reqwest::Client::builder()
+                .tls_backend_preconfigured(
+                    hub_net::endpoint::web_tls_client_config().expect("test TLS config"),
+                )
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(format!("http://{address}"))
+                .send()
+                .await
+                .unwrap();
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                read_bounded(response, cap),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result, expected);
+            tokio::time::timeout(std::time::Duration::from_secs(3), server)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+}
