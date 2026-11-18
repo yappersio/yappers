@@ -1860,6 +1860,29 @@ fn delta_candidates(
                         candidates.insert(candidate);
                     }
                 }
+                // A replaceable write that names no head still holds its own
+                // chain's earlier writes for the subject: a valid clock may
+                // dominate them without naming them.
+                if write.supersedes.as_slice().is_empty() && replaceable(&record.action) {
+                    for earlier in &graph.chains[record.chain].nodes {
+                        let earlier_record = &graph.nodes[*earlier];
+                        if earlier_record.removed
+                            || earlier_record.seq() >= record.seq()
+                            || earlier_record.body().scope != record.body().scope
+                        {
+                            continue;
+                        }
+                        if earlier_record
+                            .header
+                            .writes
+                            .as_slice()
+                            .iter()
+                            .any(|other| other.subject == write.subject)
+                        {
+                            candidates.insert(*earlier);
+                        }
+                    }
+                }
             }
         }
     }
