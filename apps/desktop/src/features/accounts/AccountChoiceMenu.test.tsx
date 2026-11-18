@@ -57,7 +57,7 @@ describe("the quiet account list", () => {
         onSelect={() => undefined}
       />,
     );
-    expect(byRole(html, "menu", "Switch account")).not.toBeNull();
+    expect(byRole(html, "group", "Switch account")).not.toBeNull();
     expect(html).toContain("Deniz");
     expect(html).toContain("Work");
     expect(html).not.toContain("Deniz Yılmaz");

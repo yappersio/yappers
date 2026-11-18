@@ -75,7 +75,7 @@ export function AccountChoiceMenu({
         ref={trigger}
         variant={variant}
         size="sm"
-        aria-haspopup="menu"
+        aria-haspopup="true"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         data-account-switch=""
@@ -84,7 +84,7 @@ export function AccountChoiceMenu({
         {label}
       </HubButton>
       {open && (
-        <div ref={panel} id={id} role="menu" aria-label={label}
+        <div ref={panel} id={id} role="group" aria-label={label}
           data-scope="accounts" data-part="choice-panel"
           className="hub-has-scope hub-scope-accounts hub-has-part hub-part-choice-panel"
         >
@@ -94,8 +94,7 @@ export function AccountChoiceMenu({
               <button
                 key={entry.slot}
                 type="button"
-                role="menuitemradio"
-                aria-checked={entry.active}
+                aria-pressed={entry.active}
                 data-account-choice-row=""
                 data-user-text={entry.label === "" && entry.displayName === null ? undefined : ""}
                 translate={entry.label === "" && entry.displayName === null ? undefined : "no"}

@@ -84,7 +84,7 @@
   outline-offset: var(--hub-focus-offset);
 }
 
-.hub-scope-accounts.hub-part-choice-row[aria-checked="true"] {
+.hub-scope-accounts.hub-part-choice-row[aria-pressed="true"] {
   background: var(--hub-surface-selected);
 }
 
