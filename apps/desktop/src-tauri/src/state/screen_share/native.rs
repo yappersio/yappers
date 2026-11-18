@@ -68,7 +68,7 @@ use std::{
     time::Duration,
 };
 
-use hub_app::{HubApp, ShareQuality, ShareResolution, ShareSettings, StreamSettings};
+use hub_app::{HubApp, ShareQuality, ShareResolution, ShareSettings, StreamSettings, TrackKind};
 use hub_core::wire::AudioCodecProfile;
 use serde::Deserialize;
 
@@ -76,10 +76,11 @@ use super::dto::{CaptureEndDto, ShareQualityInput, SharerEventDto};
 use super::frame::FrameHeader;
 use super::sound::SoundNotice;
 use super::{
-    DesktopScreenShare, PushOutcomeDto, ScreenShareErrorKind, ScreenShareStartedResponse,
-    ShareSlot, SharerSink, forward_sharer_events, lock, map_screen_share_error, push_into,
+    DesktopScreenShare, PublishSlot, PushOutcomeDto, ScreenShareErrorKind,
+    ScreenShareStartedResponse, SharerSink, forward_sharer_events, lock, map_screen_share_error,
+    push_into,
 };
-use super::{ForwardEnd, PushGate, SoundCapture};
+use super::{ForwardEnd, SoundCapture};
 use crate::state::{AppLockErrorKind, DesktopState, DesktopStateError};
 pub(super) use plan::{CaptureConfig, RateTargets};
 
@@ -301,7 +302,7 @@ impl CaptureSink for SerialSink {
 }
 
 /// The stream settings a capture at `config` produces, at `quality`, with
-/// or without the sound. M4: the native command names its track.
+/// or without the sound. A native capture is always the screen track.
 fn settings_of(quality: ShareQuality, config: &CaptureConfig, sound: bool) -> ShareSettings {
     ShareSettings {
         quality,
@@ -699,32 +700,42 @@ struct DesktopLink {
 }
 
 impl DesktopLink {
-    /// Runs `with` on the slot of this native share, if it is the live one.
-    fn with_slot<T>(&self, with: impl FnOnce(&mut ShareSlot) -> T) -> Option<T> {
+    /// Runs `with` on the publications of this device, if the live native
+    /// share is still the screen's slot.
+    fn with_slot<T>(
+        &self,
+        with: impl FnOnce(&mut std::collections::BTreeMap<TrackKind, PublishSlot>) -> T,
+    ) -> Option<T> {
         let screen = self.screen.upgrade()?;
-        let mut share = lock(&screen.share);
-        share
-            .as_mut()
-            .filter(|slot| {
-                slot.native
-                    .as_ref()
-                    .is_some_and(|native| native.id == self.id)
-            })
-            .map(with)
+        let mut publish = lock(&screen.publish);
+        let live = publish.get(&TrackKind::SCREEN).is_some_and(|slot| {
+            slot.native
+                .as_ref()
+                .is_some_and(|native| native.id == self.id)
+        });
+        live.then(|| with(&mut publish))
     }
 }
 
 impl ShareLink for DesktopLink {
     fn push_video(&self, frame: NativeFrame) -> FrameVerdict {
-        let pushed = self.with_slot(|slot| {
+        let pushed = self.with_slot(|publish| {
+            let generation = publish
+                .get(&TrackKind::SCREEN)
+                .map(PublishSlot::generation)
+                .unwrap_or(0);
             let header = FrameHeader {
                 keyframe: frame.keyframe,
                 codec: AudioCodecProfile::H264_ANNEXB,
-                generation: slot.gate.generation(),
+                track: TrackKind::SCREEN,
+                encoding: 0,
+                temporal: 0,
+                generation,
                 sequence: self.sequence.fetch_add(1, Ordering::AcqRel) + 1,
                 timestamp_us: frame.timestamp_us,
+                capture_unix_us: 0,
             };
-            push_into(slot, &self.app, &header, frame.payload)
+            push_into(publish, &self.app, &header, frame.payload)
         });
         match pushed {
             Some(Ok(PushOutcomeDto::Accepted)) => FrameVerdict::Taken,
@@ -733,12 +744,14 @@ impl ShareLink for DesktopLink {
     }
 
     fn stream_changed(&self, settings: ShareSettings) -> BoxFuture<Result<(), DesktopStateError>> {
-        let generation = self.with_slot(|slot| slot.gate.generation());
+        let generation = self
+            .with_slot(|publish| publish.get(&TrackKind::SCREEN).map(PublishSlot::generation))
+            .flatten();
         let app = Arc::clone(&self.app);
         Box::pin(async move {
             let generation = generation.ok_or_else(not_live)?;
             app.screen_share()
-                .update_share(generation, settings)
+                .update_share(TrackKind::SCREEN, generation, settings)
                 .await
                 .map_err(map_screen_share_error)
         })
@@ -759,7 +772,7 @@ impl ShareLink for DesktopLink {
         });
         let app = Arc::clone(&self.app);
         self.runtime.spawn(async move {
-            let _ = app.screen_share().stop().await;
+            let _ = app.screen_share().stop(TrackKind::SCREEN).await;
         });
     }
 }
@@ -800,8 +813,8 @@ impl DesktopScreenShare {
         if let Some(capturer) = self.native.get() {
             capturer.cancel_pick();
         }
-        let native = lock(&self.share)
-            .as_mut()
+        let native = lock(&self.publish)
+            .get_mut(&TrackKind::SCREEN)
             .and_then(|slot| slot.native.take());
         drop(native);
     }
@@ -814,8 +827,8 @@ impl DesktopScreenShare {
 
     /// The native share of the live share, if it is one.
     fn native_share(&self) -> Result<Arc<NativeShare>, DesktopStateError> {
-        lock(&self.share)
-            .as_ref()
+        lock(&self.publish)
+            .get(&TrackKind::SCREEN)
             .ok_or_else(not_live)?
             .native
             .as_ref()
@@ -836,7 +849,7 @@ impl DesktopState {
         self.require_app_unlocked()?;
         let capturer = self.screen_share.native_capturer()?;
         let quality = request.quality.into_hub()?;
-        if lock(&self.screen_share.share).is_some() {
+        if lock(&self.screen_share.publish).contains_key(&TrackKind::SCREEN) {
             return Err(DesktopStateError::ScreenShare(
                 ScreenShareErrorKind::AlreadyLive,
             ));
@@ -901,14 +914,13 @@ impl DesktopState {
             }
         };
         let generation = session.generation;
-        *lock(&self.screen_share.share) = Some(ShareSlot {
-            gate: PushGate::new(generation),
-            sound,
-            native: Some(NativeSlot {
-                id,
-                share: Arc::clone(&share),
-            }),
+        let mut slot = PublishSlot::new(generation);
+        slot.sound = sound;
+        slot.native = Some(NativeSlot {
+            id,
+            share: Arc::clone(&share),
         });
+        lock(&self.screen_share.publish).insert(TrackKind::SCREEN, slot);
         let observed = Arc::downgrade(&share);
         let events: SharerSink = Arc::new(move |event| {
             if let Some(share) = observed.upgrade() {
@@ -921,8 +933,10 @@ impl DesktopState {
         tokio::spawn(async move {
             let end = forward_sharer_events(session.events, &events).await;
             // Nothing shows a share whose webview is gone.
-            if screen.finish_share(generation) && end == ForwardEnd::SinkClosed {
-                let _ = app.screen_share().stop().await;
+            if screen.finish_publication(TrackKind::SCREEN, generation)
+                && end == ForwardEnd::SinkClosed
+            {
+                let _ = app.screen_share().stop(TrackKind::SCREEN).await;
             }
         });
         // The app locked between the check and the start: the share ends.
@@ -933,7 +947,7 @@ impl DesktopState {
         // The capture stopped on its own before the share was live, so
         // nobody heard of it: the share ends.
         if share.is_closed() {
-            let _ = self.app.screen_share().stop().await;
+            let _ = self.app.screen_share().stop(TrackKind::SCREEN).await;
             return Err(CaptureFailure::Failed.error());
         }
         Ok(ScreenShareStartedResponse::of(generation))
@@ -970,8 +984,8 @@ impl DesktopState {
         self.require_app_unlocked()?;
         let quality = request.quality.into_hub()?;
         let share = self.screen_share.native_share()?;
-        let has_sound = lock(&self.screen_share.share)
-            .as_ref()
+        let has_sound = lock(&self.screen_share.publish)
+            .get(&TrackKind::SCREEN)
             .is_some_and(|slot| slot.sound.is_some());
         let started = if request.sound && !has_sound {
             let blocked = sound_notice(Arc::clone(&share.link));
@@ -981,8 +995,8 @@ impl DesktopState {
             )
         } else {
             if !request.sound {
-                let sound = lock(&self.screen_share.share)
-                    .as_mut()
+                let sound = lock(&self.screen_share.publish)
+                    .get_mut(&TrackKind::SCREEN)
                     .and_then(|slot| slot.sound.take());
                 stop_sound(sound);
             }
@@ -991,11 +1005,13 @@ impl DesktopState {
         share.update(quality, request.sound).await?;
         // The capture joins its share only while that share is still held.
         if let Some(capture) = started
-            && let Some(slot) = lock(&self.screen_share.share).as_mut().filter(|slot| {
-                slot.native
-                    .as_ref()
-                    .is_some_and(|native| Arc::ptr_eq(&native.share, &share))
-            })
+            && let Some(slot) = lock(&self.screen_share.publish)
+                .get_mut(&TrackKind::SCREEN)
+                .filter(|slot| {
+                    slot.native
+                        .as_ref()
+                        .is_some_and(|native| Arc::ptr_eq(&native.share, &share))
+                })
         {
             slot.sound = Some(capture);
         }

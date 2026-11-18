@@ -268,6 +268,10 @@ pub struct AccountNetworkRuntime {
     /// #37: keeps the message clock's server offset; stops with the network.
     _message_clock: crate::message_clock::MessageClockTask,
     sibling_wake: crate::sibling_wake::SiblingWakeRuntime,
+    /// #170: the member side keeps its WAKE grants and Space registrations current.
+    space_wake: crate::push_registration::SpaceWakeMemberRuntime,
+    /// #170: the waker side sends the Space's member wakes from this device.
+    space_waker: crate::space_waker::SpaceWakerRuntime,
     relay_status: Option<RelayStatusPublisher>,
     /// The relay choice every status of this runtime is published with.
     relays: RelayChoice,
@@ -576,8 +580,34 @@ impl AccountNetworkRuntime {
             },
             ScopedRoomSessionClient::clone(&backgrounds.scoped_room_sessions),
         );
+        let space_wake = crate::push_registration::SpaceWakeMemberRuntime::spawn(
+            crate::push_registration::PushNetwork {
+                app: Arc::clone(&app),
+                endpoint: server.endpoint().clone(),
+                device: server.signing_device(),
+                account_id: server.identity().account_id(),
+                poll: backgrounds
+                    .mailbox_poll
+                    .as_ref()
+                    .map(MailboxPollRuntime::push_handle),
+            },
+            ScopedRoomSessionClient::clone(&backgrounds.scoped_room_sessions),
+        );
+        let space_waker =
+            crate::space_waker::SpaceWakerRuntime::spawn(crate::push_registration::PushNetwork {
+                app: Arc::clone(&app),
+                endpoint: server.endpoint().clone(),
+                device: server.signing_device(),
+                account_id: server.identity().account_id(),
+                poll: backgrounds
+                    .mailbox_poll
+                    .as_ref()
+                    .map(MailboxPollRuntime::push_handle),
+            });
         Ok(Self {
             sibling_wake,
+            space_wake,
+            space_waker,
             app,
             mode,
             authority_manifest_id: backgrounds.authority_manifest_id,
@@ -827,7 +857,18 @@ impl AccountNetworkRuntime {
         };
         if let Some(mut route_publication) = publication {
             match route_publication.wait_startup().await {
-                Ok(_) => backgrounds.route_publication = Some(route_publication),
+                Ok(_) => {
+                    // A restored device knows its siblings only by what the account authority
+                    // record names. The publication runtime is listening now, so re-read that
+                    // record once: the sibling's signed route is admitted and account sync can
+                    // fill the restored account (and its Spaces) from it. This local one-shot
+                    // bypasses the sibling wake spacing, which may hold a wake sent before the
+                    // runtime existed.
+                    if identity.kind() == hub_store::LocalIdentityKind::Restored {
+                        let _ = route_publication.reread_authority();
+                    }
+                    backgrounds.route_publication = Some(route_publication);
+                }
                 Err(error) if restoring => {
                     let _ = route_publication.shutdown().await;
                     degradations.note(AccountNetworkChildRuntime::RoutePublication, error, true);
@@ -1206,6 +1247,15 @@ impl AccountNetworkRuntime {
             self.degradations
                 .clear(AccountNetworkChildRuntime::RoutePublication);
         }
+        // The mailbox is usable now: a restored device reads the account authority record once
+        // more, so the sibling card it names is admitted and the account (and its Spaces) can
+        // fill from that sibling. A publication started before this point may have read a
+        // record that did not answer yet.
+        if self.identity().kind() == hub_store::LocalIdentityKind::Restored
+            && let Some(publication) = self.route_publication.as_ref()
+        {
+            let _ = publication.reread_authority();
+        }
         if let Some(service) = self.restore_service.take() {
             let _ = service.shutdown().await;
         }
@@ -1511,6 +1561,8 @@ impl AccountNetworkRuntime {
         let Self {
             app,
             sibling_wake,
+            space_wake,
+            space_waker,
             _message_clock: message_clock,
             route_reconcile,
             delivery_retry,
@@ -1539,6 +1591,8 @@ impl AccountNetworkRuntime {
         // Aborting on Drop only schedules cancellation. Join endpoint-owning tasks before
         // closing the router so a restart cannot race their retained UDP sockets.
         sibling_wake.shutdown().await;
+        space_wake.shutdown().await;
+        space_waker.shutdown().await;
         message_clock.shutdown().await;
         drop(route_reconcile);
         let mut first_failed = ChildShutdowns::default();

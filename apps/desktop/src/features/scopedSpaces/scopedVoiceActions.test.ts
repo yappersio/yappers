@@ -151,7 +151,7 @@ describe("joinScopedVoiceChannel", () => {
     expect(store.getState().joiningChannelId).toBe(LOUNGE_ID);
     await joining;
 
-    expect(scopedVoiceJoin).toHaveBeenCalledWith(SPACE_ID, LOUNGE_ID, false);
+    expect(scopedVoiceJoin).toHaveBeenCalledWith(SPACE_ID, LOUNGE_ID);
     expect(store.getState().voice?.channel?.channelId).toBe(LOUNGE_ID);
     expect(store.getState().pending).toBeNull();
     expect(store.getState().joiningChannelId).toBeNull();
@@ -166,7 +166,7 @@ describe("joinScopedVoiceChannel", () => {
 
     await joinScopedVoiceChannel(store, queryStore, SPACE_ID, STAGE_ID);
 
-    expect(scopedVoiceJoin).toHaveBeenCalledWith(SPACE_ID, STAGE_ID, false);
+    expect(scopedVoiceJoin).toHaveBeenCalledWith(SPACE_ID, STAGE_ID);
     expect(scopedVoiceParticipants).toHaveBeenCalledWith(SPACE_ID, STAGE_ID);
     expect(scopedVoiceParticipants).toHaveBeenCalledWith(SPACE_ID, LOUNGE_ID);
   });
@@ -811,7 +811,7 @@ describe("an answer from an earlier activation of the same account (A, B, A)", (
     expect(store.getState().pending).toBe("join");
     answer.resolve(inChannel(LOUNGE_ID));
     await joining;
-    expect(scopedVoiceJoin).toHaveBeenCalledWith(SPACE_ID, LOUNGE_ID, false);
+    expect(scopedVoiceJoin).toHaveBeenCalledWith(SPACE_ID, LOUNGE_ID);
     expect(store.getState().pending).toBeNull();
     expect(store.getState().voice?.channel?.channelId).toBe(LOUNGE_ID);
     expect(uiSound).toHaveBeenCalledWith("callJoin");

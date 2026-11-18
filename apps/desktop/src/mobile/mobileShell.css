@@ -156,6 +156,11 @@
   .mobile-nav-fallback { display: grid; padding: var(--hub-space-2); }
   .mobile-nav-fallback button { display: flex; align-items: center; gap: var(--hub-space-3); min-block-size: 48px; border: 0; text-align: start; background: transparent; color: inherit; font: inherit; }
   .mobile-shell :is(button,a):focus-visible { outline: var(--hub-focus-width) solid var(--hub-focus-ring); outline-offset: calc(-1 * var(--hub-focus-width)); }
+  /* A routed wake for another account (#156): one line under the header, a tap switches. */
+  .mobile-routed-banner { display: flex; align-items: center; gap: var(--hub-space-2); margin: 0 var(--hub-space-4) var(--hub-space-2); border-radius: var(--mobile-radius-control); background: var(--hub-surface-selected); color: var(--hub-text-primary); }
+  .mobile-routed-banner-open { flex: 1; min-inline-size: 0; min-block-size: 48px; padding: var(--hub-space-2) var(--hub-space-3); border: 0; border-radius: var(--mobile-radius-control); background: transparent; color: inherit; font: var(--hub-type-body); text-align: start; cursor: pointer; }
+  .mobile-routed-banner-close { display: grid; flex: none; place-items: center; inline-size: 48px; block-size: 48px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--hub-text-secondary); cursor: pointer; }
+  .mobile-routed-banner :is(button):focus-visible { outline: var(--hub-focus-width) solid var(--hub-focus-ring); outline-offset: calc(-1 * var(--hub-focus-width)); }
   /* A pushed page enters once, through MobileRouteDeck's motion: no CSS entrance on the stage. */
   @media (prefers-reduced-motion: reduce) { .mobile-drawer, .mobile-drawer-scrim { transition: none; } }
   :root[data-hub-motion="reduced"] .mobile-drawer, :root[data-hub-motion="reduced"] .mobile-drawer-scrim { transition: none; }

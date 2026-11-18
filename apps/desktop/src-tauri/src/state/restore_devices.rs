@@ -295,9 +295,12 @@ impl DesktopState {
     pub async fn confirm_restore_backup(
         &self,
         install: bool,
+        root_password: Option<String>,
     ) -> Result<RestoreBackupSearchResponse, DesktopStateError> {
         self.require_app_unlocked()?;
         if install {
+            let opened = self.open_root_for_action(root_password).await?;
+            let _guard = opened.then(|| super::CloseRootOnDrop(&self.app));
             let root = self
                 .app
                 .unlock_local_root_platform_user()
@@ -322,8 +325,11 @@ impl DesktopState {
         &self,
         code: Option<String>,
         account_id: Option<String>,
+        root_password: Option<String>,
     ) -> Result<RestoreBackupAskResponse, DesktopStateError> {
         self.require_app_unlocked()?;
+        let opened = self.open_root_for_action(root_password).await?;
+        let _guard = opened.then(|| super::CloseRootOnDrop(&self.app));
         let client = self.short_code_client().await?;
         let outcome = match (code, account_id) {
             (Some(code), _) => {

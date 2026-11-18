@@ -2,14 +2,16 @@
 // motion profile are eager; the art, decor and portal kits are lazy chunks.
 
 import { definePack } from "../../theme/themePack";
+import { BrandMark } from "./BrandMark";
+import { pixelMeta } from "./meta";
 import { PIXEL_MOTION } from "./motionProfile";
 import { PIXEL_DARK_PALETTE, PIXEL_LIGHT_PALETTE } from "./palettes";
 import { PreviewArt } from "./PreviewArt";
 import { PhonePreviewArt } from "./PhonePreviewArt";
+import { pixelSpaceMenu } from "./spaceMenu";
 
 export const pixelPack = definePack({
-  id: "pixel",
-  looks: ["pixel-light", "pixel-dark"] as const,
+  ...pixelMeta,
   palettes: { "pixel-light": PIXEL_LIGHT_PALETTE, "pixel-dark": PIXEL_DARK_PALETTE },
   motion: PIXEL_MOTION,
   art: async () => {
@@ -41,7 +43,15 @@ export const pixelPack = definePack({
   },
   previewArt: PreviewArt,
   phonePreviewArt: PhonePreviewArt,
+  brandMark: BrandMark,
+  spaceMenu: pixelSpaceMenu,
   mobile: () => import("./mobile").then((module) => module.pixelMobileKit),
   // The concept's #voice gives the stage the whole width: no context column beside a voice channel.
   voiceContext: "none",
+  memberPanel: {
+    kind: "members", grouping: "presence", collapsible: false, action: "close", foot: "shelf",
+    metrics: { row: 46, head: 36, gap: 0, avatar: 38 }, count: "total",
+    onlineHead: "here-now",
+  },
+  integerScaleArt: true,
 });

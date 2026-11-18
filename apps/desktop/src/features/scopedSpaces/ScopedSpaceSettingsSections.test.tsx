@@ -41,6 +41,9 @@ describe("ScopedSpaceSettingsSections: the Space section", () => {
     for (const title of ["Categories", "Joining", "Join requests", "History", "Roles", "Moderation", "Members"]) {
       expect(html).toContain(title);
     }
+    // #170: the mirror control carries the waker switch and its privacy tip.
+    expect(html).toContain("Wake sleeping members");
+    expect(html).toContain("What does waking sleeping members do?");
   });
 
   it("gives an Admin the name field and the manager's sections, but not the deletion of the Space", () => {
@@ -98,5 +101,7 @@ describe("ScopedSpaceSettingsSections: the Space section", () => {
     expect(byRole(html, "button", "Space'i sil")).not.toBeNull();
     expect(html).toContain("Moderasyon");
     expect(html).not.toContain("Moderation");
+    expect(html).toContain("Uyuyanları uyandır");
+    expect(html).toContain("Uyuyan üyeleri uyandırmak ne yapar?");
   });
 });

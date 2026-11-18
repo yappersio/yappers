@@ -7,7 +7,7 @@
 
 use crate::account_host::Active;
 use crate::commands::CommandError;
-use crate::link_image::{LinkImage, LinkImageError, link_image_fetcher};
+use crate::link_image::{LinkImage, LinkImageError};
 use crate::state::{DesktopState, LinkPreviewsResponse, ScopedJoinPreviewResponse};
 use serde::Serialize;
 
@@ -58,7 +58,7 @@ pub fn link_previews_get(state: Active) -> LinkPreviewsResponse {
 }
 
 #[tauri::command]
-pub fn link_previews_set(
+pub async fn link_previews_set(
     enabled: bool,
     state: Active,
 ) -> Result<LinkPreviewsResponse, CommandError> {
@@ -76,7 +76,7 @@ pub async fn fetch_link_image(
     state: Active,
 ) -> Result<tauri::ipc::Response, LinkImageCommandError> {
     previews_allowed(&state)?;
-    let fetcher = link_image_fetcher()?;
+    let fetcher = state.runtime().link_image_fetcher()?;
     let (image, place) = fetcher
         .fetch_request_queued(
             &url,
@@ -125,8 +125,11 @@ async fn clean_link_image(
 }
 
 #[tauri::command]
-pub fn cancel_link_image(request_id: String) -> Result<(), LinkImageCommandError> {
-    link_image_fetcher()?.cancel_image(&request_id);
+pub fn cancel_link_image(request_id: String, state: Active) -> Result<(), LinkImageCommandError> {
+    state
+        .runtime()
+        .link_image_fetcher()?
+        .cancel_image(&request_id);
     Ok(())
 }
 
@@ -136,7 +139,10 @@ pub async fn fetch_link_metadata(
     state: Active,
 ) -> Result<crate::link_metadata::LinkMetadata, LinkImageCommandError> {
     previews_allowed(&state)?;
-    crate::link_metadata::fetch(&url).await.map_err(Into::into)
+    let fetcher = state.runtime().link_image_fetcher()?;
+    crate::link_metadata::fetch(&fetcher, &url)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -145,6 +151,10 @@ pub async fn fetch_link_media(
     state: Active,
 ) -> Result<tauri::ipc::Response, LinkImageCommandError> {
     previews_allowed(&state)?;
-    let media = link_image_fetcher()?.fetch_media(&url).await?;
+    let media = state
+        .runtime()
+        .link_image_fetcher()?
+        .fetch_media(&url)
+        .await?;
     Ok(tauri::ipc::Response::new(media.into_response_bytes()))
 }

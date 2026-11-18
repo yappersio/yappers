@@ -21,6 +21,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { MobileMembers } from "../../mobile/MobileMembers";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { getThemePack } from "../../shared/theme/packRegistry";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
@@ -37,8 +38,6 @@ import { openPersonProfile } from "../profile/PersonProfileModal";
 import { memberMenuItems } from "./memberRowActions";
 import {
   createMemberViewCache,
-  MEMBER_DIALECTS,
-  MEMBER_METRICS,
   memberListItems,
   memberSections,
   mergeMemberSearch,
@@ -100,8 +99,8 @@ export function ScopedSpaceMembersSection({
   const admin = messages.spaceAdmin;
   const effective = useStore(appliedAppearanceStore, (state) => state.effective);
   const experience = effective.experience;
-  const dialect = MEMBER_DIALECTS[experience];
-  const metrics = MEMBER_METRICS[experience];
+  const dialect = getThemePack(experience).memberPanel;
+  const metrics = dialect.metrics;
   const mobile = isMobileRuntime();
   const accountId = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
@@ -443,7 +442,7 @@ export function ScopedSpaceMembersSection({
               experience={experience}
               reducedMotion={effective.motion === "reduced"}
               label={admin.membersTitle}
-              headLabel={(head) => <SectionHead experience={experience} head={head} />}
+              headLabel={(head) => <SectionHead panel={dialect} head={head} />}
               context={context}
               onShown={onShown}
               after={

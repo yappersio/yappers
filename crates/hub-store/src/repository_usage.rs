@@ -180,10 +180,7 @@ mod tests {
     fn zero_rows_are_canonical_and_exact() {
         let relationship = relationship_directory_zero().unwrap();
         let peer = peer_governance_directory_zero().unwrap();
-        assert_eq!(
-            relationship,
-            vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        );
+        assert_eq!(relationship, vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(peer, vec![1, 0, 0, 0, 0, 0]);
         decode_relationship_directory_usage(&relationship).unwrap();
         decode_peer_governance_directory_usage(&peer).unwrap();

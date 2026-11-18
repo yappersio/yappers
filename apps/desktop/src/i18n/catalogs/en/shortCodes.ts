@@ -38,6 +38,7 @@ export const shortCodesMessages = {
   changeLinkDetail:
     "The old link and QR stop working soon. Your friends stay.",
   copyCode: "Copy code",
+  copyLink: "Copy link",
   copied: "Copied",
   copyFailed: "Couldn't copy to the clipboard.",
   showQr: "Show QR",

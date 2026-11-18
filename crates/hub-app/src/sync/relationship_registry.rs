@@ -190,6 +190,7 @@ impl<'store> RelationshipDocumentRegistry<'store> {
             Vec::new()
         } else {
             crate::account_view_publication::validate_synced_relationship_records(
+                self.store,
                 persisted.descriptor.account_id(),
                 &persisted.descriptor.id_body,
                 &verify,
@@ -337,7 +338,7 @@ impl HubApp {
             .account_views()
             .load_relationship_sync_candidate(local, peer)?;
         let reductions = crate::account_view_publication::validate_synced_relationship_records(
-            local, &body, &verify, &evidence,
+            store, local, &body, &verify, &evidence,
         )?;
         let unverified = unverified_lanes(&reductions);
         if !unverified.is_empty() {

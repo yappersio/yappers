@@ -35,6 +35,12 @@ macro_rules! store_error_from_redb {
     };
 }
 
+/// Makes a just-renamed or removed entry in `path` durable. A no-op on
+/// Windows, whose file replacement already writes through.
+pub fn sync_directory(path: &std::path::Path) -> std::io::Result<()> {
+    durable_fs::sync_parent(path)
+}
+
 mod accepted_contact_manifest_adoption;
 mod accepted_contact_route;
 mod account_backup;
@@ -134,11 +140,12 @@ mod room_scoped_held_from;
 mod room_scoped_index;
 mod scoped_attachment_reference_page;
 pub use room_scoped_index::{
-    ATTACHMENT_REFS_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES, LANE_CHAIN_KEY_BYTES,
-    OBJECTLESS_KEY_BYTES, REACTION_CHIPS_KEY_BYTES, REACTION_STATES_KEY_BYTES,
-    RoomScopedIndexDelta, RoomScopedIndexTable, attachment_refs_key, chain_positions_key,
-    chain_touches_key, content_key, decrypt_queue_key, epoch_content_key, fallout_key,
-    fingerprints_key, gov_attestations_key, gov_checkpoints_key, gov_frontiers_key,
+    ANCHOR_TIMES_KEY_BYTES, ANCHOR_TIMES_VALUE_BYTES, ATTACHMENT_REFS_KEY_BYTES,
+    DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES, LANE_CHAIN_KEY_BYTES, OBJECTLESS_KEY_BYTES,
+    REACTION_CHIPS_KEY_BYTES, REACTION_STATES_KEY_BYTES, RoomScopedIndexDelta,
+    RoomScopedIndexTable, anchor_times_key, anchor_times_value, attachment_refs_key,
+    chain_positions_key, chain_touches_key, content_key, decrypt_queue_key, epoch_content_key,
+    fallout_key, fingerprints_key, gov_attestations_key, gov_checkpoints_key, gov_frontiers_key,
     gov_positions_key, gov_records_key, gov_stubs_key, held_chains_key, index_meta_key,
     key_grants_key, lane_chain_key, lanes_key, late_unread_key, late_unread_range,
     loss_snapshots_key, mentions_key, message_ids_key, message_payload_refs_key, messages_key,
@@ -189,7 +196,8 @@ mod room_scoped_history_admission;
 pub use room_scoped_history_admission::RoomScopedHistoryAdmissionContext;
 mod room_scoped_history_window;
 pub use room_scoped_history_window::{
-    RoomScopedBackfillCursor, RoomScopedHistoryChoice, RoomScopedHistoryWindow,
+    RoomScopedBackfillCursor, RoomScopedBackfillPhase, RoomScopedHistoryChoice,
+    RoomScopedHistoryWindow,
 };
 mod room_scoped_lane_floor;
 pub use room_scoped_lane_floor::{RoomScopedLaneFloor, RoomScopedLowerSegment};
@@ -199,6 +207,13 @@ mod room_scoped_room_origin;
 pub use room_scoped_room_origin::{
     MAX_ROOM_SCOPED_ROOM_ORIGINS, RoomScopedRoomOrigin, RoomScopedRoomOriginError,
     RoomScopedRoomOriginRecord,
+};
+mod space_wake;
+pub use space_wake::{
+    MAX_SPACE_WAKE_MEMBERS, MAX_SPACE_WAKE_REGISTRATION_BYTES,
+    MAX_SPACE_WAKE_REGISTRATIONS_PER_ROOM, SpaceWakeChannelChoice, SpaceWakeMemberRecord,
+    SpaceWakeRegistrationRecord, SpaceWakeStoreError, SpaceWakeWakerRecord,
+    SpaceWakeWakerRegistration,
 };
 mod physical_blobs;
 mod pins;
@@ -437,6 +452,7 @@ pub use account_restore::{
     AccountRestoreJournalStatus, AccountRestoreSnapshot, FinalizedAccountRestore,
     PendingAccountRestore, VerifiedAccountRestoreHistory,
 };
+pub use account_view::PeerContextCache;
 #[cfg(any(test, feature = "test-support"))]
 pub use account_view::take_account_checkpoint_decodes_for_test;
 pub use account_view::{
@@ -445,12 +461,19 @@ pub use account_view::{
     AccountViewSourceChainEvidence, CurrentAccountProjectionSource,
     PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError,
     PreparedRevokeAccountEvidence, PublishedAccountViewReceipt, UntrustedAccountViewEvidence,
+    ValidatedPeerContext,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use account_view::{
-    install_account_checkpoint_for_test, reserve_relationship_peers_for_test,
+    checkpoint_row_bytes, install_account_checkpoint_for_test, reserve_relationship_peers_for_test,
     touch_account_evidence_for_test,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use account_view::{
+    record_peer_context_validation_for_test, take_peer_context_validations_for_test,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use db::take_durable_writes_for_test;
 
 pub use audio_session::{
     AudioControl, AudioSessionAcceptance, AudioSessionRecord, AudioSessionRejection,

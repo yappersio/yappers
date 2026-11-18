@@ -822,6 +822,7 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::RoomJoinLinkRequest,
         SignatureDomain::PushWakeBatch,
         SignatureDomain::ScopedLinkDisplayHint,
+        SignatureDomain::SpaceWakeRegistration,
         SignatureDomain::SpaceReport,
         SignatureDomain::SpaceReportStatus,
     );

@@ -21,7 +21,8 @@ function fixture() {
     transmitHeld: false, inputDeviceId: null, outputDeviceId: null, aiNoiseSuppression: true,
     inputSensitivity: 0, call: { forwarded: false, relayingFor: 0, notice: null } };
   store.setState({ voice });
-  const start = vi.fn(async (_current: () => boolean) => true), stop = vi.fn(async () => {});
+  const start = vi.fn(async (_current: () => boolean, _call: { oneToOne: boolean }) => true),
+    stop = vi.fn(async () => {});
   const listeners = new Set<() => void>();
   const screen = { getState: () => ({ phase: "idle", sharer: null }),
     subscribe: (changed: () => void) => {
@@ -52,116 +53,23 @@ function fixture() {
   const enter = runtime.enter.bind(runtime);
   runtime.enter = session => { entered.push(session); return enter(session); };
   let streams: AnnouncedStream[] = [];
-  let visible = true, available = true;
-  const publish = vi.fn(async (_join: string, on: boolean): Promise<ScopedVoiceState> => {
-    const current = store.getState().voice!;
-    return { ...current, channel: { ...current.channel!, video: on } };
-  });
+  const visible = true, available = true;
   const binding = bindScopedCallMedia(store, runtime, () => ({ visible, available,
-    streams, participants: streams.map(stream => stream.sharer), cap: 4 }), publish);
+    streams, participants: streams.map(stream => stream.sharer), cap: 4 }));
   const requestKey = `a:voice:${voice.channel!.joinId}`;
   // The call stage shows, as `useCallMediaStage` holds it.
   runtime.holdStage(requestKey);
-  return { store, voice, runtime, start, stop, screen, publish, notify, binding, requestKey,
+  return { store, voice, runtime, start, stop, screen, notify, binding, requestKey,
     controllers, listeners, entered,
     remote() {
       streams = [{ sharer: { accountId: "remote", deviceId: "device" },
-        info: { source: "camera", generation: "1" } }] as AnnouncedStream[];
+        track: "camera", info: { generation: "1", sound: false, encodings: [] } }] as AnnouncedStream[];
       binding.update();
     },
-    grant() {
-      store.setState({ cameraJoinId: voice.channel!.joinId,
-        voice: { ...voice, channel: { ...voice.channel!, video: true } } });
-      runtime.requestCamera(requestKey);
-    },
-    visible(value: boolean) { visible = value; binding.update(); },
-    available(value: boolean) { available = value; binding.update(); },
     async dispose() { binding.stop(); await runtime.cameraOff(); await settle(); },
   };
 }
 afterEach(() => dmCallStore.setState({ state: IDLE_DM_CALL_STATE }));
-
-it("Join is camera off; a camera join starts once despite duplicate readiness", async () => {
-  const f = fixture(); await settle();
-  expect(f.start).not.toHaveBeenCalled();
-  f.grant(); await settle();
-  f.runtime.requestCamera(f.requestKey); f.binding.update(); await settle();
-  expect(f.start).toHaveBeenCalledTimes(1);
-  expect(f.publish).toHaveBeenCalledWith(f.voice.channel!.joinId, true);
-  await f.dispose();
-  expect(f.publish).toHaveBeenLastCalledWith(f.voice.channel!.joinId, false);
-});
-
-const EXITS = ["permission", "capability", "background", "leave"];
-it.each(EXITS)("keeps voice and consumes camera consent on %s", async exit => {
-  const f = fixture();
-  if (exit === "permission") f.publish.mockImplementation(async (_join, on) => {
-    if (on) throw new Error("stream standing lost"); return f.voice;
-  });
-  if (exit === "capability") f.available(false);
-  f.grant(); await settle();
-  if (exit === "background") { f.visible(false); f.visible(true); }
-  if (exit === "leave") f.store.getState().begin("leave");
-  await settle();
-  expect(f.store.getState().voice?.channel?.joinId).toBe(f.voice.channel!.joinId);
-  const starts = exit === "permission" || exit === "capability" ? 0 : 1;
-  expect(f.start).toHaveBeenCalledTimes(starts);
-  f.binding.update(); await settle();
-  expect(f.start).toHaveBeenCalledTimes(starts);
-  await f.dispose();
-});
-
-it("never changes another join from a late camera completion", async () => {
-  const f = fixture(); let finish!: (on: boolean) => void;
-  f.start.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
-  f.grant(); await settle();
-  const valid = f.start.mock.calls[0]![0];
-  f.store.setState({ cameraJoinId: null, voice: { ...f.voice,
-    channel: { ...f.voice.channel!, joinId: "2".repeat(32) } } });
-  expect(valid()).toBe(false);
-  finish(false); await settle();
-  expect(f.start).toHaveBeenCalledTimes(1);
-  const camerasOn = f.publish.mock.calls.filter(([, on]) => on);
-  expect(camerasOn.every(([join]) => join === "1".repeat(32))).toBe(true);
-  await f.dispose();
-});
-
-it("speaking keeps media subscriptions; an unaccepted DM ring keeps Space media", async () => {
-  const f = fixture(); f.grant(); await settle();
-  const stops = vi.mocked(f.screen.stop).mock.calls.length;
-  for (let i = 0; i < 50; i++) {
-    f.store.getState().setSpeakers({ spaceId: "s", channelId: "v", speakers: [] });
-  }
-  expect(vi.mocked(f.screen.stop).mock.calls).toHaveLength(stops);
-  dmCallStore.setState({ state: { ...IDLE_DM_CALL_STATE, call: {
-    callId: "incoming", peerAccountId: "peer", video: true, direction: "incoming", phase: "ringing",
-    startedAtMs: 1, connectedAtMs: null, peerRinging: false } } });
-  f.binding.update(); await settle();
-  expect(f.listeners.size).toBe(1);
-  expect(f.stop).not.toHaveBeenCalled();
-  await f.dispose();
-});
-
-it("clears a restored camera hint without a local grant and keeps the voice join", async () => {
-  const f = fixture();
-  const joinId = "2".repeat(32);
-  f.store.setState({ voice: { ...f.voice,
-    channel: { ...f.voice.channel!, joinId, video: true } } });
-  await settle();
-  expect(f.start).not.toHaveBeenCalled();
-  expect(f.publish).toHaveBeenCalledWith(joinId, false);
-  expect(f.store.getState().voice?.channel?.joinId).toBe(joinId);
-  await f.dispose();
-});
-
-it("a camera join completed while hidden clears its pending hint without capture", async () => {
-  const f = fixture(); f.visible(false); f.grant(); await settle();
-  expect(f.start).not.toHaveBeenCalled();
-  expect(f.publish).toHaveBeenCalledWith(f.voice.channel!.joinId, false);
-  f.visible(true); await settle();
-  expect(f.start).not.toHaveBeenCalled();
-  await f.dispose();
-});
 
 it("opens a Space call's remote camera with no prepare step", async () => {
   const f = fixture(); f.remote(); await settle();

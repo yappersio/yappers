@@ -746,6 +746,67 @@ mod tests {
         );
     }
 
+    /// M3: a retry after a failed, cancelled or killed import has no work folder left. The
+    /// import source is still a repaired copy, so the old archive opens and its DMs arrive
+    /// instead of the `Unreadable` failure a raw copy of an unclean file gives.
+    #[test]
+    fn a_retry_after_a_failed_import_reads_a_repaired_database_copy() {
+        use crate::salvage::reader::SalvageReader;
+
+        let directory = tempdir().unwrap();
+        let source_directory = directory.path().join("old");
+        let source = Store::open(Some(&source_directory)).unwrap();
+        let (old_device, account, peer) =
+            crate::message_archive::tests::salvage_fixture(&source, 31);
+        drop(source);
+        // A killed writer leaves redb's recovery-required bit set in the header's god byte
+        // (after the magic number): a read-only open refuses the file until a copy is repaired.
+        let database = source_directory.join("hub.redb");
+        let mut bytes = std::fs::read(&database).unwrap();
+        assert_eq!(&bytes[..9], b"redb\x1a\x0a\xa9\x0d\x0a");
+        bytes[9] |= 0x02;
+        std::fs::write(&database, bytes).unwrap();
+
+        let work = directory.path().join("work");
+        let scan = SalvageReader::new(&source_directory, &work)
+            .scan()
+            .expect("scan");
+        assert!(
+            scan.report.database.repaired_copy,
+            "the damaged file must need the scan's repair"
+        );
+        // A failed import cleans the work folder; remove only the repaired copy by its path.
+        std::fs::remove_file(work.join("hub.redb")).unwrap();
+
+        let copy = SalvageReader::new(&source_directory, &work)
+            .database_copy()
+            .expect("the retry copy is repaired");
+        let destination_directory = tempdir().unwrap();
+        let destination = Store::open(Some(destination_directory.path())).unwrap();
+        let new_device = crate::message_archive::tests::salvage_device(32);
+        let report = import_dm_history(
+            &destination,
+            &copy,
+            account,
+            &old_device,
+            &new_device,
+            2_000,
+            || false,
+            |_| {},
+        )
+        .expect("a retry after a failed import imports the old DMs");
+        assert_eq!(report.messages, 2);
+        assert_eq!(
+            destination
+                .message_archive()
+                .page(account, peer, None, 10)
+                .unwrap()
+                .messages
+                .len(),
+            2
+        );
+    }
+
     #[test]
     fn rows_of_another_account_are_refused_before_anything_is_written() {
         let source_directory = tempdir().unwrap();

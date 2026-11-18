@@ -27,6 +27,7 @@ export {
 import { encodeBase64 } from "./base64";
 import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
+import { whenAccountsBound } from "../app/bootstrap/accountBoot";
 
 export function recoveryWordsAvailable(): Promise<boolean> {
   return invoke<boolean>("recovery_words_available");
@@ -622,7 +623,8 @@ export interface RemoveSpaceAttachmentSelectionFileResponse {
   selection: SpaceAttachmentSelection | null;
 }
 
-export function getAppSnapshot(): Promise<AppSnapshot> {
+export async function getAppSnapshot(): Promise<AppSnapshot> {
+  await whenAccountsBound();
   return invoke<unknown>("get_app_snapshot").then(parseAppSnapshot);
 }
 
@@ -700,8 +702,8 @@ export function startDevicePairingFromCode(pairingCode: string): Promise<AppSnap
     .then(parseAppSnapshot);
 }
 
-export function showPairingCode(): Promise<AppSnapshot> {
-  return invoke<unknown>("show_pairing_code").then(parseAppSnapshot);
+export function showPairingCode(rootPassword?: string): Promise<AppSnapshot> {
+  return invoke<unknown>("show_pairing_code", { rootPassword }).then(parseAppSnapshot);
 }
 
 export function cancelPairingCode(sessionId: string): Promise<AppSnapshot> {
@@ -720,12 +722,15 @@ export function answerPairingWords(sessionId: string, matches: boolean): Promise
   return invoke<unknown>("answer_pairing_words", { sessionId, matches }).then(parseAppSnapshot);
 }
 
-export function enableDeviceAdmin(words: string): Promise<AppSnapshot> {
-  return invoke<unknown>("enable_device_admin", { words }).then(parseAppSnapshot);
+export function enableDeviceAdmin(words: string, rootPassword?: string): Promise<AppSnapshot> {
+  return invoke<unknown>("enable_device_admin", { words, rootPassword }).then(parseAppSnapshot);
 }
 
-export function approvePairing(pairingCode: string): Promise<ApprovedPairingResponse> {
-  return invoke<unknown>("approve_pairing", { pairingCode })
+export function approvePairing(
+  pairingCode: string,
+  rootPassword?: string,
+): Promise<ApprovedPairingResponse> {
+  return invoke<unknown>("approve_pairing", { pairingCode, rootPassword })
     .then(parseApprovedPairing)
     .then((result) => {
       suppressInboxChange(`deviceAdded:${result.pairedDeviceId}:${result.pairedDeviceGeneration}`);
@@ -736,11 +741,13 @@ export function approvePairing(pairingCode: string): Promise<ApprovedPairingResp
 export function revokeDevice(
   deviceId: string,
   deviceGeneration: number,
+  rootPassword?: string,
 ): Promise<DeviceRevokeResponse> {
   suppressInboxChange(`deviceRemoved:${deviceId}:${deviceGeneration}`);
   return invoke<unknown>("revoke_device", {
     deviceId,
     deviceGeneration,
+    rootPassword,
   }).then(parseDeviceRevoke);
 }
 
@@ -877,10 +884,11 @@ export function restoreDeviceReview(): Promise<OwnDeviceReview[]> {
 
 export function removeDevices(
   devices: { deviceId: string; deviceGeneration: number }[],
+  rootPassword?: string,
 ): Promise<DevicesRemoveResponse> {
   for (const device of devices)
     suppressInboxChange(`deviceRemoved:${device.deviceId}:${device.deviceGeneration}`);
-  return invoke<unknown>("remove_devices", { devices }).then(parseDevicesRemove);
+  return invoke<unknown>("remove_devices", { devices, rootPassword }).then(parseDevicesRemove);
 }
 
 export function keepUnusedDevice(deviceId: string, deviceGeneration: number): Promise<void> {
@@ -892,8 +900,11 @@ export function restoreBackupSearch(): Promise<RestoreBackupSearch> {
 }
 
 /** After "continue without backup": yes installs the copy a friend offered, no ends the search. */
-export function confirmRestoreBackup(install: boolean): Promise<RestoreBackupSearch> {
-  return invoke<RestoreBackupSearch>("confirm_restore_backup", { install });
+export function confirmRestoreBackup(
+  install: boolean,
+  rootPassword?: string,
+): Promise<RestoreBackupSearch> {
+  return invoke<RestoreBackupSearch>("confirm_restore_backup", { install, rootPassword });
 }
 
 /**
@@ -903,9 +914,10 @@ export function confirmRestoreBackup(install: boolean): Promise<RestoreBackupSea
  */
 export function askFriendForRestoreBackup(
   target: { code: string } | { accountId: string },
+  rootPassword?: string,
 ): Promise<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch; review: BackupMergeReview | null }> {
   return invoke<{ outcome: RestoreAskOutcome; status: RestoreBackupSearch; review: BackupMergeReview | null }>(
-    "ask_friend_for_restore_backup", target);
+    "ask_friend_for_restore_backup", { ...target, rootPassword });
 }
 
 /** Merges the copy the person reviewed: only what this device lacks joins. */

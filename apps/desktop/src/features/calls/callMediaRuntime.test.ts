@@ -45,7 +45,8 @@ function fixture(locale: "en" | "tr" = "en", shared?: () => boolean) {
   };
   const screen = controller(), notify = vi.fn();
   const text = (locale === "en" ? enCatalog : trCatalog).screenShare;
-  const start = vi.fn(async (_current: () => boolean) => true), stop = vi.fn(async () => {});
+  const start = vi.fn(async (_current: () => boolean, _call: { oneToOne: boolean }) => true),
+    stop = vi.fn(async () => {});
   const runtime = createCallMediaRuntime({ camera: controller, screen, start, stop,
     cameraShared: shared ?? (() => start.mock.calls.length > stop.mock.calls.length),
     text: () => text, notify });
@@ -53,7 +54,7 @@ function fixture(locale: "en" | "tr" = "en", shared?: () => boolean) {
   let releaseStage = runtime.holdStage("account:request");
   const streams = Array.from({ length: 5 }, (_, i) => ({
     sharer: { accountId: String(i), deviceId: "d" },
-    info: { source: "camera", generation: "1" },
+    track: "camera", info: { generation: "1", sound: false, encodings: [] },
   })) as AnnouncedStream[];
   const session: CallMediaSession = { key: "account:join", requestKey: "account:request",
     ready: true, cancelled: false, mayShare: true,
@@ -83,7 +84,7 @@ it("keeps a bounded camera page, isolates screen mode, disposes retired controll
   expect(f.runtime.getSnapshot().cameras).toHaveLength(1);
   for (const watch of first) expect(watch.controller.stop).toHaveBeenCalled();
   lease.update({ ...f.session, streams: f.session.streams.map((s, i) =>
-    i === 0 ? { ...s, info: { ...s.info, source: "screen" } } : s) });
+    i === 0 ? { ...s, track: "screen" } : s) });
   f.runtime.watchScreen(f.session.participants[0]!);
   await settle();
   expect(f.runtime.getSnapshot().cameras).toHaveLength(0);
@@ -132,7 +133,7 @@ it("detaches permission observers at once and prevents late capture after cancel
   const dispose = startCallCameraCapture(listener => {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
-  }, () => current, valid => { guard = valid; return pending; }, stop);
+  }, () => current, valid => { guard = valid; return pending; }, stop, { oneToOne: false });
   current = false;
   for (const listener of [...listeners]) listener();
   expect(guard()).toBe(false);
@@ -156,7 +157,7 @@ it.each(REVOCATIONS)("drains opens before screen mode: %s", async revocation => 
   await settle();
   const peer = f.session.participants[0]!;
   const session = { ...f.session, streams: f.session.streams.map((s, i) =>
-    i === 0 ? { ...s, info: { ...s.info, source: "screen" as const } } : s) };
+    i === 0 ? { ...s, track: "screen" as const } : s) };
   lease.update(session);
   f.runtime.watchScreen(peer);
   await Promise.resolve();
@@ -338,7 +339,7 @@ it.each(LOCALES)("reports a refused screen watch once in %s, restoring cameras",
   const f = fixture(locale);
   const lease = await enter(f);
   lease.update({ ...f.session, streams: f.session.streams.map((s, i) =>
-    i === 0 ? { ...s, info: { ...s.info, source: "screen" } } : s) });
+    i === 0 ? { ...s, track: "screen" } : s) });
   vi.mocked(f.screen.watch).mockResolvedValueOnce({
     ok: false, reason: "backend", code: "screen_share_sharer_unreachable",
   });
@@ -385,7 +386,7 @@ it.each(["full", "dismissed", "stream_ended"] as const)(
   "returns from an asynchronously %s screen without retrying it on updates", async end => {
     const f = fixture(), peer = f.session.participants[0]!;
     const session = { ...f.session, streams: f.session.streams.map((stream, i) =>
-      i === 0 ? { ...stream, info: { ...stream.info, source: "screen" as const } } : stream) };
+      i === 0 ? { ...stream, track: "screen" as const } : stream) };
     const lease = await enter(f, session);
     expect(await f.runtime.watchScreen(peer)).toBe(true);
     f.screen.emit({ phase: "idle", sharer: null,
@@ -409,7 +410,7 @@ it.each([[30_000, 2], [61_000, 1]] as const)(
     try {
       const f = fixture(), peer = f.session.participants[0]!;
       const screenOf = (generation: string) => ({ ...f.session, streams: f.session.streams.map(
-        (stream, i) => i === 0 ? { ...stream, info: { source: "screen" as const, generation } }
+        (stream, i) => i === 0 ? { ...stream, track: "screen" as const, info: { ...stream.info, generation } }
           : stream) }) as CallMediaSession;
       const lease = await enter(f, screenOf("1"));
       expect(await f.runtime.watchScreen(peer)).toBe(true);
@@ -437,7 +438,7 @@ it("re-watches a stream first seen at the end of the minute when its wait runs l
   try {
     const f = fixture(), peer = f.session.participants[0]!;
     const screenOf = (generation: string) => ({ ...f.session, streams: f.session.streams.map(
-      (stream, i) => i === 0 ? { ...stream, info: { source: "screen" as const, generation } }
+      (stream, i) => i === 0 ? { ...stream, track: "screen" as const, info: { ...stream.info, generation } }
         : stream) }) as CallMediaSession;
     const lease = await enter(f, screenOf("1"));
     expect(await f.runtime.watchScreen(peer)).toBe(true);
@@ -460,7 +461,7 @@ it("re-watches when the restart's own timer runs a moment early", async () => {
   try {
     const f = fixture(), peer = f.session.participants[0]!;
     const screenOf = (generation: string) => ({ ...f.session, streams: f.session.streams.map(
-      (stream, i) => i === 0 ? { ...stream, info: { source: "screen" as const, generation } }
+      (stream, i) => i === 0 ? { ...stream, track: "screen" as const, info: { ...stream.info, generation } }
         : stream) }) as CallMediaSession;
     const lease = await enter(f, screenOf("1"));
     expect(await f.runtime.watchScreen(peer)).toBe(true);
@@ -483,8 +484,8 @@ it("arms a timer for a second restart while the first one's timer is pending", a
   try {
     const f = fixture(), [first, second] = f.session.participants as [StreamPeer, StreamPeer];
     const screens = (a: string, b: string) => ({ ...f.session, streams: f.session.streams.map(
-      (stream, i) => i < 2 ? { ...stream, info: { source: "screen" as const,
-        generation: i === 0 ? a : b } } : stream) }) as CallMediaSession;
+      (stream, i) => i < 2 ? { ...stream, track: "screen" as const,
+        info: { ...stream.info, generation: i === 0 ? a : b } } : stream) }) as CallMediaSession;
     const end = async (sharer: StreamPeer, seq: number) => {
       f.screen.emit({ phase: "idle", sharer: null,
         ended: { reason: "stream_ended", sharer, seq } });
@@ -514,8 +515,8 @@ it("takes a new stream that was announced before the watched one ended", async (
   try {
     const f = fixture(), peer = f.session.participants[0]!;
     const screens = (...generations: string[]) => ({ ...f.session, streams: [
-      ...generations.map(generation => ({ sharer: peer,
-        info: { source: "screen", generation } }) as AnnouncedStream),
+      ...generations.map(generation => ({ sharer: peer, track: "screen",
+        info: { generation, sound: false, encodings: [] } }) as AnnouncedStream),
       ...f.session.streams.slice(1)] }) as CallMediaSession;
     const lease = await enter(f, screens("1"));
     expect(await f.runtime.watchScreen(peer)).toBe(true);
@@ -552,7 +553,7 @@ it.each([true, false])(
 it("keeps a screen watched from another window's stage hold across call updates", async () => {
   const f = fixture(), peer = f.session.participants[0]!;
   const session = { ...f.session, streams: f.session.streams.map((stream, i) =>
-    i === 0 ? { ...stream, info: { ...stream.info, source: "screen" as const } } : stream) };
+    i === 0 ? { ...stream, track: "screen" as const } : stream) };
   f.hideStage();
   const lease = await enter(f, session);
   // A Workspace window holds the call's stage while it asks for the screen and shows it.
@@ -568,27 +569,11 @@ it("keeps a screen watched from another window's stage hold across call updates"
   lease.release(); await settle();
 });
 
-it.each([
-  ["scoped_no_stream_access", "cameraNotAllowed"], ["scoped_internal", "cameraFailed"],
-] as const)(
-  "names a camera hint refused with %s", async (code, title) => {
-    const f = fixture();
-    const synchronizeCamera = vi.fn(async (on: boolean) => { if (on) throw { code }; });
-    f.runtime.setVisible(true);
-    const lease = f.runtime.enter({ ...f.session, ready: false, granted: true, synchronizeCamera });
-    lease.update({ ...f.session, granted: true, synchronizeCamera });
-    await settle();
-    expect(f.start).not.toHaveBeenCalled();
-    expect(f.notify).toHaveBeenCalledWith(expect.objectContaining({ title: f.text[title] }));
-    lease.release(); await settle();
-  },
-);
-
 it("opens a 1:1 screen share on its own once per generation", async () => {
   const f = fixture(), peer = f.session.participants[0]!;
   const screen = (generation: string): CallMediaSession => ({
     ...f.session, autoWatchScreen: true, cap: 1, participants: [peer],
-    streams: [{ sharer: peer, info: { source: "screen", generation } }] as AnnouncedStream[],
+    streams: [{ sharer: peer, track: "screen", info: { generation, sound: false, encodings: [] } }] as AnnouncedStream[],
   });
   const lease = await enter(f, screen("1"));
   await settle();

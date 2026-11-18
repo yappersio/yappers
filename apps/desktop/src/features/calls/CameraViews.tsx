@@ -1,4 +1,4 @@
-// A call's camera (`cameraActions.ts`, `cameraHooks.ts`): the Camera key of the call's controls
+// A call's camera (`publishers.ts`, `cameraHooks.ts`): the Camera key of the call's controls
 // (the desktop panel, the phone's call strip), and the picture a participant's card shows as its
 // face while their camera is on, with this device's own controls over its own picture.
 
@@ -10,8 +10,7 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 
-import { flipCamera, isCameraShare } from "../screenShare/cameraActions";
-import { shareController } from "../screenShare/shareController";
+import { cameraOn, cameraPublisher, flipCamera } from "../screenShare/publishers";
 import { useCamera } from "./cameraHooks";
 import { createKeptElement } from "./keptElement";
 import type { CameraWatch } from "./callMediaModel";
@@ -56,7 +55,7 @@ export function PeerCameraPicture({ name, camera }: { name: string; camera: Came
   const { messages } = useI18n();
   const text = messages.screenShare;
   const watch = useWatchState(camera.controller);
-  const shown = watch.phase !== "idle" && watch.info?.source === "camera";
+  const shown = watch.phase !== "idle" && watch.track === "camera";
   // The sharer sends while a picture shows.
   useEffect(() => (shown ? camera.controller.holdStage() : undefined), [shown, camera.controller]);
   if (camera.reason !== null) {
@@ -90,9 +89,9 @@ const selfVideos = createKeptElement((stream: MediaStream) => {
   video.srcObject = null;
   video.remove();
 });
-shareController.subscribe(() => {
-  const share = shareController.getState();
-  selfVideos.keepOnly(isCameraShare(share) ? share.preview : null);
+cameraPublisher.subscribe(() => {
+  const share = cameraPublisher.getState();
+  selfVideos.keepOnly(cameraOn() ? share.preview : null);
 });
 
 /**
@@ -103,9 +102,9 @@ shareController.subscribe(() => {
  */
 export function SelfCameraPicture() {
   const { messages } = useI18n();
-  const share = useShareState();
+  const share = useShareState(cameraPublisher);
   const host = useRef<HTMLSpanElement>(null);
-  const stream = isCameraShare(share) ? share.preview : null;
+  const stream = cameraOn() ? share.preview : null;
   const mirrored = share.facing === "user";
   const label = messages.screenShare.selfCameraLabel;
   useEffect(() => {
@@ -132,7 +131,7 @@ export function SelfCameraControls({ muted, muteDisabled, onMute }: {
 }) {
   const { messages } = useI18n();
   const text = messages.screenShare;
-  const share = useShareState();
+  const share = useShareState(cameraPublisher);
   const camera = useCamera();
   return <>
     <HubIconButton size="md" label={text.flipCamera}

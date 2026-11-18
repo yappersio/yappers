@@ -40,6 +40,7 @@ export const shortCodesMessages: MessageCatalog["shortCodes"] = {
   changeLinkDetail:
     "Eski bağlantı ve QR kısa süre sonra çalışmaz. Arkadaşların kalır.",
   copyCode: "Kodu kopyala",
+  copyLink: "Bağlantıyı kopyala",
   copied: "Kopyalandı",
   copyFailed: "Panoya kopyalanamadı.",
   showQr: "QR göster",

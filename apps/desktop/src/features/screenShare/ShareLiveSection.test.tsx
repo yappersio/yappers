@@ -53,6 +53,7 @@ function render(
         onStop={() => {}}
         onChangeSource={() => {}}
         onQuality={() => {}}
+        onBestFor={() => {}}
         onSound={() => {}}
       />
     </I18nProvider>,
@@ -67,6 +68,27 @@ function words(html: string): string {
 }
 
 describe("ShareLiveView", () => {
+  it("offers Stats beside Quality while live", () => {
+    const html = render({
+      stats: [{
+        track: "screen",
+        encoding: 0,
+        captureFps: 30,
+        delivered: { width: 1_920, height: 1_080 },
+        asked: { width: 1_920, height: 1_080 },
+        encodeFps: 30,
+        encodeMs: 4,
+        bitrateBps: 2_500_000,
+        keyframes: 1,
+        droppedEncoderQueue: 0,
+        droppedPipeline: 0,
+        droppedHost: 0,
+        bitsPerPixel: 0.04,
+      }],
+    });
+    expect(byRole(html, "button", "Stats")).not.toBeNull();
+  });
+
   it("says the reader is sharing, and at which quality, without naming the surface", () => {
     const html = render();
     expect(byRole(html, "img", "You're sharing")).not.toBeNull();

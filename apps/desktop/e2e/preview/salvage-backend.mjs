@@ -4,6 +4,8 @@
 // skipped, and the Settings list with its delete. `recover_data_and_restart` reloads into the offer
 // world, as the host restarts.
 
+import { previewAccountKey } from "./ids.mjs";
+
 const SOURCE_NAME = "hub-2026-11-14";
 const SOURCE_PATH = `C:\\Users\\Deniz\\AppData\\Local\\io.yappers.app\\${SOURCE_NAME}`;
 const CATEGORY_KEYS = [
@@ -250,7 +252,7 @@ export function createSalvageBackend(world) {
         return null;
       }
       case "recover_data_and_restart": {
-        window.localStorage.setItem("hub.recovery.offer.v1", "pending");
+        window.localStorage.setItem(previewAccountKey("hub.recovery.offer.v1"), "pending");
         const url = new URL(window.location.href);
         url.searchParams.set("scenario", "recovery-offer");
         url.searchParams.set("run", "none");

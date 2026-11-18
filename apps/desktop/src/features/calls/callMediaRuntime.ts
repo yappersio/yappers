@@ -1,7 +1,6 @@
 import { createCallCameraCapture } from "./callCameraCapture";
 import type { StreamPeer } from "../../bridge/screenShareBridge";
-import { isCameraShare, startCamera, stopCamera } from "../screenShare/cameraActions";
-import { shareController } from "../screenShare/shareController";
+import { cameraOn, startCamera, stopCamera } from "../screenShare/publishers";
 import { createCameraWatchController, REWATCH_JITTER_MS, watchController,
   type WatchController, type WatchEndedReason } from "../screenShare/watchController";
 import { callMessages } from "../../i18n/callMessages";
@@ -24,7 +23,7 @@ interface Restart { peer: StreamPeer; old: string[]; until: number; at?: number 
 interface Dependencies {
   camera(): WatchController;
   screen: WatchController;
-  start(current: () => boolean): Promise<boolean>;
+  start(current: () => boolean, call: { oneToOne: boolean }): Promise<boolean>;
   stop(): Promise<void>;
   /** This device's camera is being shared now, whoever ended it last. */
   cameraShared(): boolean;
@@ -34,8 +33,8 @@ interface Dependencies {
 
 export function createCallMediaRuntime(deps: Dependencies = {
   camera: createCameraWatchController, screen: watchController,
-  start: startCamera, stop: stopCamera,
-  cameraShared: () => isCameraShare(shareController.getState()),
+  start: (current, call) => startCamera(current, call), stop: stopCamera,
+  cameraShared: () => cameraOn(),
   text: () => callMessages().screenShare,
   notify: ({ tone, title, key }) => void toast.show({ tone, title, dedupeKey: key }),
 }) {
@@ -178,7 +177,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
   }
 
   function screenGenerations(peer: StreamPeer) {
-    return (session?.streams ?? []).filter(stream => stream.info.source === "screen" &&
+    return (session?.streams ?? []).filter(stream => stream.track === "screen" &&
       mediaPeerKey(stream.sharer) === mediaPeerKey(peer)).map(stream => stream.info.generation);
   }
 
@@ -203,7 +202,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
       }
     }
     if (screen === null && restart === null && session?.autoWatchScreen === true) {
-      const stream = session.streams.find(candidate => candidate.info.source === "screen" &&
+      const stream = session.streams.find(candidate => candidate.track === "screen" &&
         candidate.info.generation !== autoWatched);
       if (stream) {
         autoWatched = stream.info.generation;
@@ -215,7 +214,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
     const selectedScreen = screen;
     if (selectedScreen && (!authorized(selectedScreen) || session?.streams.some(stream =>
       mediaPeerKey(stream.sharer) === mediaPeerKey(selectedScreen) &&
-      stream.info.source === "camera"))) {
+      stream.track === "camera"))) {
       screen = null;
     }
     const selected = session === null ? { streams: [], page: 0, pages: 1 }
@@ -289,7 +288,6 @@ export function createCallMediaRuntime(deps: Dependencies = {
     intent = decision.intent;
     if (visible && waiting && next.ready && next.requested && next.granted &&
       next.available !== null && (!next.available || !next.mayShare)) {
-      void next.synchronizeCamera?.(false).catch(() => undefined);
       // No camera here, or no right to send one (as the native refusal says).
       deps.notify({ tone: "warning", key: "camera-start-failed",
         title: next.available ? deps.text().cameraNotAllowed : deps.text().cameraFailed });
@@ -309,7 +307,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
   }
   function cancelCapture(consume = true) {
     if (consume && intent !== null) intent = { ...intent, consumed: true };
-    capture.stop(consume && session?.granted ? session : null);
+    capture.stop();
   }
 
   return {

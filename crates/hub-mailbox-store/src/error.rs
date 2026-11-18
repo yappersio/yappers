@@ -17,6 +17,26 @@ pub enum StoreError {
     /// Store format is unreadable by this implementation; preserve the files.
     #[error("mailbox store format is unsupported")]
     Format,
+    /// Image was written by a newer server; preserve it and run that server.
+    #[error(
+        "mailbox store format {found} is newer than this server supports ({current}); run the server that wrote it, or move mailbox.redb and admission.redb aside and start with an empty data directory (this build never deletes them)"
+    )]
+    NewerFormat {
+        /// Format marker found in the image.
+        found: u32,
+        /// Format this server writes.
+        current: u32,
+    },
+    /// An older image has no ladder step to the current format; preserve it.
+    #[error(
+        "mailbox store format {found} cannot be migrated to {current}; move mailbox.redb and admission.redb aside and start with an empty data directory (this build never deletes them)"
+    )]
+    UnsupportedFormat {
+        /// Format marker found in the image.
+        found: u32,
+        /// Format this server writes.
+        current: u32,
+    },
     /// A previously populated message image has no trustworthy admission ledger.
     #[error("mailbox admission ledger requires recovery")]
     LedgerMissing,
@@ -127,7 +147,9 @@ impl StoreError {
         match self {
             Self::AllocationClosed => codes::ALLOCATION_CLOSED,
             Self::AccountNotAllowed => codes::ACCOUNT_NOT_ALLOWED,
-            Self::Format => codes::UPDATE_REQUIRED,
+            Self::Format | Self::NewerFormat { .. } | Self::UnsupportedFormat { .. } => {
+                codes::UPDATE_REQUIRED
+            }
             Self::Auth => codes::AUTH_FAILED,
             Self::Denied => codes::ADMISSION_DENIED,
             Self::Expired => codes::EXPIRED,

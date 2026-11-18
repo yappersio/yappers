@@ -81,7 +81,7 @@ async fn header_eof_and_blocked_writes_have_fixed_deadlines() {
         Err(ClientError::Timeout)
     ));
     let frame = crate::protocols::mailbox::tests::raw_frame(
-        hub_core::mailbox::ops::FrameKind::from_code(19).unwrap(),
+        hub_core::mailbox::ops::FrameKind::from_code(20).unwrap(),
         [1; 16],
         Vec::new(),
     );

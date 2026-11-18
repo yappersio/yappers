@@ -34,7 +34,7 @@
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::AppHandle;
 use tokio::{sync::watch, time::Instant};
 
 use crate::account_host::Active;
@@ -84,23 +84,10 @@ pub async fn scoped_voice_select_devices(
 pub async fn scoped_voice_join(
     space_id: String,
     channel_id: String,
-    video: bool,
     state: Active,
 ) -> Result<ScopedVoiceStateResponse, CommandError> {
     state
-        .scoped_voice_join(space_id, channel_id, video)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn scoped_voice_set_video(
-    join_id: String,
-    video: bool,
-    state: Active,
-) -> Result<ScopedVoiceStateResponse, CommandError> {
-    state
-        .scoped_voice_set_video(join_id, video)
+        .scoped_voice_join(space_id, channel_id)
         .await
         .map_err(Into::into)
 }
@@ -307,19 +294,20 @@ enum Subscription {
 
 /// Starts the task that turns voice changes into the desktop's voice events
 /// (see the module doc's "Events"); it ends once every subscription closed.
-pub(crate) fn spawn_events(app: AppHandle) {
-    let (mut changes, mut call, mut links, mut speakers, mut level, mut mic_test) = {
-        let state = crate::account_host::required(app.app_handle());
-        (
-            Some(state.subscribe_voice_changes()),
-            Some(state.subscribe_voice_call()),
-            Some(state.subscribe_voice_links()),
-            Some(state.subscribe_voice_speakers()),
-            Some(state.subscribe_voice_level()),
-            Some(state.subscribe_mic_test()),
-        )
-    };
-    tauri::async_runtime::spawn(async move {
+pub(crate) fn spawn_events(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let (mut changes, mut call, mut links, mut speakers, mut level, mut mic_test) = (
+        Some(state.subscribe_voice_changes()),
+        Some(state.subscribe_voice_call()),
+        Some(state.subscribe_voice_links()),
+        Some(state.subscribe_voice_speakers()),
+        Some(state.subscribe_voice_level()),
+        Some(state.subscribe_mic_test()),
+    );
+    runtime.spawn("scoped-voice-events", async move {
         let mut links_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
         let mut speakers_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
         while changes.is_some()
@@ -365,35 +353,45 @@ pub(crate) fn spawn_events(app: AppHandle) {
             };
             let now = Instant::now();
             match step {
-                EventStep::State => emit_changed(&app, VoiceChangedEvent::State),
+                EventStep::State => emit_changed(&app, &state, VoiceChangedEvent::State),
                 EventStep::Links => {
                     if links_throttle.change(now) {
-                        emit_changed(&app, VoiceChangedEvent::Links);
+                        emit_changed(&app, &state, VoiceChangedEvent::Links);
                     }
                 }
                 EventStep::Speakers => {
                     if speakers_throttle.change(now) {
-                        emit_speakers(&app);
+                        emit_speakers(&app, &state);
                     }
                 }
                 EventStep::Level => {
                     if let Some(level) = &level {
                         let payload: ScopedVoiceLevel = *level.borrow();
-                        let _ = app.emit(VOICE_LEVEL_EVENT, payload);
+                        crate::account_events::emit_account(
+                            &app,
+                            state.event_session_id(),
+                            VOICE_LEVEL_EVENT,
+                            &payload,
+                        );
                     }
                 }
                 EventStep::MicTest => {
                     if let Some(mic_test) = &mic_test {
                         let payload: ScopedVoiceMicTestResponse = *mic_test.borrow();
-                        let _ = app.emit(VOICE_MIC_TEST_EVENT, payload);
+                        crate::account_events::emit_account(
+                            &app,
+                            state.event_session_id(),
+                            VOICE_MIC_TEST_EVENT,
+                            &payload,
+                        );
                     }
                 }
                 EventStep::Due => {
                     if links_throttle.fire(now) {
-                        emit_changed(&app, VoiceChangedEvent::Links);
+                        emit_changed(&app, &state, VoiceChangedEvent::Links);
                     }
                     if speakers_throttle.fire(now) {
-                        emit_speakers(&app);
+                        emit_speakers(&app, &state);
                     }
                 }
                 // A closed subscription resolves at once on every poll: it
@@ -409,14 +407,19 @@ pub(crate) fn spawn_events(app: AppHandle) {
     });
 }
 
-fn emit_changed(app: &AppHandle, event: VoiceChangedEvent) {
-    let _ = app.emit(VOICE_CHANGED_EVENT, event);
+fn emit_changed(app: &AppHandle, state: &crate::state::DesktopState, event: VoiceChangedEvent) {
+    crate::account_events::emit_account(app, state.event_session_id(), VOICE_CHANGED_EVENT, &event);
 }
 
 /// Sends the speaking set as it is now.
-fn emit_speakers(app: &AppHandle) {
-    let speakers = crate::account_host::required(app.app_handle()).scoped_voice_speakers();
-    let _ = app.emit(VOICE_SPEAKING_EVENT, speakers);
+fn emit_speakers(app: &AppHandle, state: &crate::state::DesktopState) {
+    let speakers = state.scoped_voice_speakers();
+    crate::account_events::emit_account(
+        app,
+        state.event_session_id(),
+        VOICE_SPEAKING_EVENT,
+        &speakers,
+    );
 }
 
 /// Whether `receiver`'s value changed; `false` once its sender is gone, and

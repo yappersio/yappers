@@ -1,9 +1,11 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
+import { memoryStorage, useSlot } from "../../test/scopedStorage";
 import {
-  automaticPhotoAllowed, canDetectWifi, photoAutoDownload,
+  automaticPhotoAllowed,
   type MobileNetworkKind, type PhotoAutoDownload,
 } from "./autoDownloadPolicy";
 
+const KEY = "yappers.auto-download.photos.v1";
 const transports: MobileNetworkKind[] = ["wifi", "cellular", "other", "offline", "unknown"];
 const phone = (policy: PhotoAutoDownload, trustedSender: boolean) =>
   transports.map((network) => automaticPhotoAllowed(policy, { mobile: true, network, trustedSender }));
@@ -30,8 +32,11 @@ describe("automatic photo downloads", () => {
 
 describe("transport capability", () => {
   afterEach(() => vi.unstubAllGlobals());
-  it("normalizes a saved Wi-Fi choice on iOS or any host without transport detection", () => {
-    vi.stubGlobal("localStorage", { getItem: () => "wifi" });
+  it("normalizes a saved Wi-Fi choice on iOS or any host without transport detection", async () => {
+    const SLOT = "0123456789abcdef";
+    useSlot(SLOT, memoryStorage({ [`a.${SLOT}.${KEY}`]: "wifi" }));
+    vi.resetModules();
+    const { canDetectWifi, photoAutoDownload } = await import("./autoDownloadPolicy");
     vi.stubGlobal("window", {});
     expect(canDetectWifi()).toBe(false);
     expect(photoAutoDownload()).toBe("trusted");

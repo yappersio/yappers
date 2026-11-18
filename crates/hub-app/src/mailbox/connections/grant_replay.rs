@@ -4,7 +4,12 @@ use super::*;
 use crate::mailbox::resources::{AccountResources, GrantReplay};
 use hub_core::{
     bounded::BoundedVec,
-    mailbox::{inbox::GrantResultState, replies::ControlState, requests::GrantBatch},
+    mailbox::{
+        grants::{GrantKind, GrantState},
+        inbox::GrantResultState,
+        replies::ControlState,
+        requests::GrantBatch,
+    },
 };
 use hub_store::mailbox::control::{OwnGrantSnapshot, OwnerReconciliation};
 
@@ -13,7 +18,7 @@ impl SlotConnection {
     pub(crate) async fn reconcile_foreground(
         &mut self,
         opportunity: &mut FetchOpportunity,
-        snapshot: Arc<OwnGrantSnapshot>,
+        mut snapshot: Arc<OwnGrantSnapshot>,
         resources: &AccountResources,
         entropy: &mut impl EntropySource,
     ) -> Result<(OwnerReconciliation, bool), FetchError> {
@@ -39,13 +44,24 @@ impl SlotConnection {
             action,
             OwnerReconciliation::ReplayGrants | OwnerReconciliation::Rebuilding
         ) {
-            if !self
+            let (finished, retired) = self
                 .replay_page(opportunity, Arc::clone(&snapshot), resources, entropy)
-                .await?
-            {
+                .await?;
+            if !finished {
                 return Ok((OwnerReconciliation::RefreshControl, false));
             }
             progressed = true;
+            if retired {
+                // A revoked WAKE decision just left the ledger; the store
+                // dropped its own row in the same apply, so the fresh digest
+                // is what marks it ready.
+                let prepared = Arc::clone(&self.prepared);
+                snapshot = self
+                    .own_disk(opportunity, move |store, device| {
+                        Ok(Arc::new(prepared.own_grant_snapshot(store, device)?))
+                    })
+                    .await?;
+            }
             self.refresh_auth(opportunity, entropy).await?;
             action = self.observe_auth(opportunity, snapshot).await?;
             let complete = resources
@@ -82,7 +98,7 @@ impl SlotConnection {
         snapshot: Arc<OwnGrantSnapshot>,
         resources: &AccountResources,
         entropy: &mut impl EntropySource,
-    ) -> Result<bool, FetchError> {
+    ) -> Result<(bool, bool), FetchError> {
         let source = self.prepared.store_id();
         let auth = self.reader.authentication_reply();
         let scope = (snapshot.digest(), auth.incarnation, auth.control_revision);
@@ -109,7 +125,7 @@ impl SlotConnection {
             })
             .await?;
         if page.updates.is_empty() {
-            return Ok(false);
+            return Ok((false, false));
         }
         let request = GrantBatch {
             grants: BoundedVec::new(page.updates).map_err(|_| FetchError::Protocol)?,
@@ -121,6 +137,7 @@ impl SlotConnection {
         let reply = opportunity
             .publish_grants(&self.reader, id, &request)
             .await?;
+        let mut retired = false;
         for (sent, result) in request
             .grants
             .as_slice()
@@ -128,16 +145,36 @@ impl SlotConnection {
             .zip(reply.results.as_slice())
         {
             let result = result.decode()?;
-            let revision = hub_core::mailbox::grants::inspect_decision(sent)?
-                .1
-                .map_or(0, |value| value.0);
+            let (update, decision) = hub_core::mailbox::grants::inspect_decision(sent)?;
+            let revision = decision.map_or(0, |value| value.0);
             if result.revision != revision
                 || !matches!(
                     result.state,
                     GrantResultState::APPLIED | GrantResultState::STALE
                 )
             {
-                return Ok(false);
+                return Ok((false, retired));
+            }
+            // The store drops a revoked WAKE row when it applies it; the
+            // ledger keeps it only until this acknowledgement. Retire it here
+            // so the next Auth digest matches the store's.
+            if result.state == GrantResultState::APPLIED
+                && update.kind == GrantKind::WAKE
+                && decision.is_some_and(|(_, state)| state == GrantState::REVOKED)
+            {
+                let account = self.account;
+                let store_id = self.prepared.store_id();
+                let id = update.id;
+                retired |= self
+                    .own_disk(opportunity, move |store, _device| {
+                        store.mailbox().retire_space_wake_grant(
+                            account,
+                            store_id,
+                            id,
+                            result.revision,
+                        )
+                    })
+                    .await?;
             }
         }
         let mut cursors = resources
@@ -150,6 +187,6 @@ impl SlotConnection {
         {
             cursor.after = page.after;
         }
-        Ok(true)
+        Ok((true, retired))
     }
 }

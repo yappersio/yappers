@@ -143,11 +143,14 @@ pub fn show_system_notification(
     let mut title = clip(&title);
     let mut body = clip(&body);
     let mut target = bounded_target(target);
+    let state = crate::account_host::current(app.app_handle());
+    // A click names a conversation of the account that showed this notice, never another's.
+    let session_id = state.as_ref().map_or(0, |state| state.event_session_id());
     // #173: a notification for a locked chat is rewritten here whatever the webview sent; with
     // the entry hidden it also loses its click target.
-    if let Some(state) = crate::account_host::current(app.app_handle())
+    if let Some(state) = state.as_ref()
         && let Some((locked_title, locked_body, locked_target)) =
-            locked_rewrite(&state, history.as_ref(), target.clone(), &copy)
+            locked_rewrite(state, history.as_ref(), target.clone(), &copy)
     {
         (title, body, target) = (locked_title, locked_body, locked_target);
     }
@@ -172,6 +175,7 @@ pub fn show_system_notification(
         &body,
         target,
         history.and_then(|history| history.key()),
+        session_id,
     );
 }
 
@@ -208,6 +212,63 @@ pub fn clear_system_notifications(app: AppHandle, history: NotificationHistory) 
     }
     #[cfg(not(windows))]
     let _ = (app, key);
+}
+
+/// Removes every delivered notification of this app: a swap must not leave the old
+/// account's notices in the tray or Action Center.
+pub(crate) fn clear_all_delivered(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        let exe_directory = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+        let app_id = toast_app_id(&app.config().identifier, exe_directory.as_deref());
+        if app
+            .run_on_main_thread(move || {
+                use windows::UI::Notifications::ToastNotificationManager;
+                use windows::core::HSTRING;
+                if let Ok(history) = ToastNotificationManager::History()
+                    && let Err(error) = history.ClearWithId(&HSTRING::from(app_id))
+                {
+                    tracing::warn!(%error, "delivered notifications could not be cleared");
+                }
+            })
+            .is_err()
+        {
+            tracing::warn!("delivered notification cleanup could not be queued");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // The plugin shows through NSUserNotificationCenter on this platform: its centre
+        // owns this app's delivered notices and can remove them all.
+        if app
+            .run_on_main_thread(clear_macos_delivered_notifications)
+            .is_err()
+        {
+            tracing::warn!("delivered notification cleanup could not be queued");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // `tauri-plugin-notification` shows through notify-rust, which only closes a
+        // notification through the id/handle its `show` returned; the plugin drops that
+        // handle, and the freedesktop notification API has no "clear this app's
+        // notifications" call. Nothing can be cleared here without taking over the show
+        // path with a direct notify-rust dependency.
+        let _ = app;
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let _ = app;
+}
+
+/// Removes every delivered notification this app put in Notification Center.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn clear_macos_delivered_notifications() {
+    use objc2_foundation::NSUserNotificationCenter;
+
+    NSUserNotificationCenter::defaultUserNotificationCenter().removeAllDeliveredNotifications();
 }
 
 /// `text` cut at [`MAX_TEXT_CHARS`] characters.
@@ -322,6 +383,7 @@ fn show(
     body: &str,
     target: Option<String>,
     history: Option<ToastKey>,
+    session_id: u64,
 ) {
     let exe_directory = std::env::current_exe()
         .ok()
@@ -331,7 +393,7 @@ fn show(
     let clicked = app.clone();
     // WinRT belongs on a thread that has entered COM, which the main thread has.
     let queued = app.run_on_main_thread(move || {
-        let on_click = move || activate(&clicked, target.as_deref());
+        let on_click = move || activate(&clicked, target.as_deref(), session_id);
         if let Err(error) = toast::show(&app_id, &xml, history.as_ref(), on_click) {
             tracing::warn!(%error, "system notification: not shown");
         }
@@ -344,12 +406,10 @@ fn show(
 /// A click on a toast: the window comes forward, and the frontend hears which conversation the
 /// toast named.
 #[cfg(windows)]
-fn activate(app: &AppHandle, target: Option<&str>) {
-    use tauri::Emitter;
-
+fn activate(app: &AppHandle, target: Option<&str>, session_id: u64) {
     crate::window_lifecycle::show_main_window(app);
     if let Some(target) = target {
-        let _ = app.emit(NOTIFICATION_CLICKED_EVENT, target);
+        crate::account_events::emit_account(app, session_id, NOTIFICATION_CLICKED_EVENT, target);
     }
 }
 
@@ -361,6 +421,7 @@ fn show(
     body: &str,
     _target: Option<String>,
     _history: Option<ToastKey>,
+    _session_id: u64,
 ) {
     use tauri_plugin_notification::NotificationExt;
 

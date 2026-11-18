@@ -67,6 +67,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
     let a = Args(&args);
     match cmd {
         "ping" => ping(bot),
+        // Cross-version suite only: send a DM body carrying an extension field
+        // this build knows only as an unknown field.
+        "cross_version_inject_unknown" => cross_version_inject_unknown(bot, &a).await,
         "coverage_push_buckets" => crate::push::buckets::run()
             .await
             .map_err(|e| CmdError::new("push_buckets", e)),
@@ -476,14 +479,18 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             Ok(json!({"started":true}))
         }
         "restore_status" => Ok(to_json(&bot.state.restore_backup_search().await?)?),
-        "restore_confirm" => Ok(to_json(&bot.state.confirm_restore_backup(true).await?)?),
+        "restore_confirm" => Ok(to_json(
+            &bot.state.confirm_restore_backup(true, None).await?,
+        )?),
         // #59: the "Get your backup from a trusted friend" dialog's ask.
         "restore_ask" => Ok(to_json(
             &bot.state
-                .ask_friend_for_restore_backup(a.opt_str("code"), a.opt_str("accountId"))
+                .ask_friend_for_restore_backup(a.opt_str("code"), a.opt_str("accountId"), None)
                 .await?,
         )?),
-        "restore_decline" => Ok(to_json(&bot.state.confirm_restore_backup(false).await?)?),
+        "restore_decline" => Ok(to_json(
+            &bot.state.confirm_restore_backup(false, None).await?,
+        )?),
         // Owner request 2026-11-06: merge a friend's copy into a working device.
         "merge_friend_backup" => Ok(to_json(&bot.state.merge_friend_backup().await?)?),
         "restore_skip" => {
@@ -521,7 +528,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 })
                 .unwrap_or_default();
             // The bot waits for the background part too, so a probe reads the finished removal.
-            let (response, follow_up) = bot.state.remove_devices(targets).await?;
+            let (response, follow_up) = bot.state.remove_devices(targets, None).await?;
             bot.state.finish_device_removal(follow_up).await;
             Ok(to_json(&response)?)
         }
@@ -539,7 +546,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .map_err(|e| CmdError::new("relay_ops", e))
         }
         "enable_admin" => {
-            bot.state.enable_device_admin(a.str("words")?).await?;
+            bot.state.enable_device_admin(a.str("words")?, None).await?;
             Ok(json!({}))
         }
         "count_device_messages" | "delete_device_messages" => {
@@ -652,9 +659,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             &bot.state.scoped_group_call(a.str("groupId")?).await?,
         )?),
         "group_call_join" => Ok(to_json(
-            &bot.state
-                .scoped_join_group_call(a.str("groupId")?, a.bool_or("video", false))
-                .await?,
+            &bot.state.scoped_join_group_call(a.str("groupId")?).await?,
         )?),
         "group_call_decline" => {
             bot.state
@@ -721,7 +726,12 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
 }
 
 fn ping(bot: &Bot) -> CmdResult {
-    Ok(json!({ "pid": std::process::id(), "name": bot.name, "revision": bot.state.revision() }))
+    Ok(json!({
+        "pid": std::process::id(),
+        "name": bot.name,
+        "revision": bot.state.revision(),
+        "apiVersion": crate::protocol::API_VERSION,
+    }))
 }
 
 /// The account and network as the app's snapshot states them.
@@ -730,6 +740,9 @@ pub async fn info(bot: &Bot) -> CmdResult {
     let account = &snapshot["account"];
     Ok(json!({
         "pid": std::process::id(),
+        // The cross-version runner's handshake (protocol::api_verdict).
+        "apiVersion": crate::protocol::API_VERSION,
+        "buildCommit": option_env!("HUB_SWARM_BUILD_COMMIT"),
         "accountState": account["state"],
         "accountReady": account["state"] == "ready",
         "accountId": account["accountId"],
@@ -853,7 +866,7 @@ async fn wait_ready(bot: &Bot, a: &Args<'_>) -> CmdResult {
 }
 
 async fn approve_pairing(bot: &Bot, a: &Args<'_>) -> CmdResult {
-    let approved = to_json(&bot.state.approve_pairing(a.str("code")?).await?)?;
+    let approved = to_json(&bot.state.approve_pairing(a.str("code")?, None).await?)?;
     Ok(json!({
         "pairedDeviceId": approved["pairedDeviceId"],
         "pairedDeviceGeneration": approved["pairedDeviceGeneration"],
@@ -999,6 +1012,42 @@ async fn send_dm(bot: &Bot, a: &Args<'_>) -> CmdResult {
         .send_direct_message_for_request(a.str("peer")?, a.str("text")?, None, None)
         .await?;
     Ok(delivery_summary(&to_json(&response)?))
+}
+
+/// A text DM's canonical plaintext with one extra extension field: field 2
+/// (even, ignorable) is what the cross-version suite sends; field 3 (odd) is
+/// critical and an older reader refuses the body as unknown.
+fn dm_with_unknown_field(text: &str, field: u16) -> Result<Vec<u8>, CmdError> {
+    if field == 0 || field > 0x7f {
+        return Err(CmdError::bad_args("field must be 1..=127"));
+    }
+    let mut bytes = hub_core::direct_message::DirectMessage::encode_text(text, None)
+        .map_err(|error| CmdError::bad_args(format!("DM text: {error:?}")))?;
+    // One region entry: the field's varint, the value's length, the value.
+    let value = [0x42_u8];
+    let entries = [u8::try_from(field).unwrap_or(1), 1, value[0]];
+    bytes.push(u8::try_from(entries.len()).unwrap_or(3));
+    bytes.extend_from_slice(&entries);
+    Ok(bytes)
+}
+
+/// Cross-version suite only (new builds): send a DM body with an unknown ext
+/// field through the real send path, so an older build must tolerate it.
+async fn cross_version_inject_unknown(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let field = u16::try_from(a.u64_or("field", 2))
+        .map_err(|_| CmdError::bad_args("field must fit a u16"))?;
+    let payload = dm_with_unknown_field(&a.str("text")?, field)?;
+    let response = bot
+        .state
+        .send_packet(
+            a.str("peer")?,
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+            payload,
+        )
+        .await?;
+    let mut summary = delivery_summary(&to_json(&response)?);
+    summary["field"] = json!(field);
+    Ok(summary)
 }
 
 /// The files of a send: `[{ name, size, seed }]`, written into a fresh
@@ -1416,7 +1465,7 @@ async fn members(bot: &Bot, space: &str) -> CmdResult {
 async fn voice_join(bot: &Bot, a: &Args<'_>) -> CmdResult {
     let joined = to_json(
         &bot.state
-            .scoped_voice_join(a.str("spaceId")?, a.str("channelId")?, false)
+            .scoped_voice_join(a.str("spaceId")?, a.str("channelId")?)
             .await?,
     )?;
     if let Some(error) = joined["mediaError"].as_str() {
@@ -1967,4 +2016,40 @@ async fn file_safety_probe(bot: &Bot, args: &Value) -> CmdResult {
     let folder = bot.work_dir.join("safety-export");
     let (hash, size, _) = verify_inner(bot, args, &folder, &std::sync::Mutex::new("begin")).await?;
     Ok(json!({"sha256":hash,"size":size}))
+}
+
+#[cfg(test)]
+mod unknown_content_tests {
+    use super::dm_with_unknown_field;
+    use hub_core::{
+        codec::{decode_canonical_body, encode_canonical_body},
+        direct_message::DirectMessage,
+    };
+
+    #[test]
+    fn an_ignorable_unknown_dm_field_round_trips_and_a_critical_one_is_unknown() {
+        let bytes = dm_with_unknown_field("cross-version [n:2a2a2a2a2a2a]", 2).unwrap();
+        let decoded = decode_canonical_body::<DirectMessage>(&bytes).unwrap();
+        assert_eq!(
+            decoded
+                .ext
+                .unknown
+                .iter()
+                .map(|(field, _)| field)
+                .collect::<Vec<_>>(),
+            [2]
+        );
+        assert_eq!(encode_canonical_body(&decoded).unwrap(), bytes);
+        let critical = dm_with_unknown_field("cross-version critical", 3).unwrap();
+        assert!(
+            decode_canonical_body::<DirectMessage>(&critical).is_err(),
+            "an odd field is critical"
+        );
+    }
+
+    #[test]
+    fn the_field_must_be_a_one_byte_nonzero_varint() {
+        assert!(dm_with_unknown_field("x", 0).is_err());
+        assert!(dm_with_unknown_field("x", 128).is_err());
+    }
 }

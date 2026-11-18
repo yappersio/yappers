@@ -51,7 +51,7 @@ pub(crate) struct PairRequestEvidence {
     evidence: UntrustedAccountViewEvidence,
     governance: CompleteGovernance,
     manifests: ManifestCatalog,
-    peers: BTreeMap<AccountId, PeerContext>,
+    peers: BTreeMap<AccountId, std::sync::Arc<PeerContext>>,
 }
 
 #[cfg(test)]
@@ -97,7 +97,7 @@ impl PairRequestEvidence {
             evidence.governance(),
             evidence.manifests(),
         )?;
-        let peers = build_peer_contexts(evidence.peer_governance())?;
+        let peers = build_peer_contexts(store, local, evidence.peer_governance())?;
         Ok(Self {
             evidence,
             governance,

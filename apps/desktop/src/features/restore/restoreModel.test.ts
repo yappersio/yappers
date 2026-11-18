@@ -91,7 +91,7 @@ describe("the restore step (#32/#34)", () => {
     expect(askCode("")).toBeNull();
     expect(askCode("https://example.com/invite")).toBeNull();
     expect(askCode("yappers:aaaqeayeaudaocajbifqydiob4")).toBe("YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4");
-    expect(askCode("https://yappers.io/#AAAQEAYEAUDAOCAJBIFQYDIOB4")).toBe("YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4");
+    expect(askCode("https://yapp.contact/#AAAQEAYEAUDAOCAJBIFQYDIOB4")).toBe("YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4");
     expect(askCode("YAPPERS:abc")).toBeNull();
   });
 

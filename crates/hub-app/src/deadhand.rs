@@ -348,11 +348,11 @@ impl HubApp {
             validate_panic_shortcut(shortcut)?;
         }
         let _operation = self.app_password.operations.lock().await;
-        self.check_deadhand_password(password, now_ms).await?;
+        self.check_deadhand_password(&password, now_ms).await?;
         let mut next = settings_for_edit(self.store().data_dir())?;
         let enabling = next.panic_shortcut.is_none() && shortcut.is_some();
         next.panic_shortcut = shortcut;
-        self.store_deadhand_change(next, enabling, proof, now_ms)
+        self.store_deadhand_change(next, enabling, proof, Some(&password), now_ms)
             .await
     }
 
@@ -367,7 +367,7 @@ impl HubApp {
         now_ms: u64,
     ) -> Result<DeadhandSettings, DeadhandError> {
         let _operation = self.app_password.operations.lock().await;
-        let identity = self.check_deadhand_password(password, now_ms).await?;
+        let identity = self.check_deadhand_password(&password, now_ms).await?;
         let verifier = match duress {
             Some(duress) => Some(self.duress_verifier(identity, duress).await?),
             None => None,
@@ -375,7 +375,7 @@ impl HubApp {
         let mut next = settings_for_edit(self.store().data_dir())?;
         let enabling = next.duress.is_none() && verifier.is_some();
         next.duress = verifier;
-        self.store_deadhand_change(next, enabling, proof, now_ms)
+        self.store_deadhand_change(next, enabling, proof, Some(&password), now_ms)
             .await
     }
 
@@ -394,11 +394,11 @@ impl HubApp {
             return Err(DeadhandError::PeriodInvalid);
         }
         let _operation = self.app_password.operations.lock().await;
-        self.check_deadhand_password(password, now_ms).await?;
+        self.check_deadhand_password(&password, now_ms).await?;
         let mut next = settings_for_edit(self.store().data_dir())?;
         let enabling = next.inactivity_days.is_none() && days.is_some();
         next.inactivity_days = days;
-        self.store_deadhand_change(next, enabling, proof, now_ms)
+        self.store_deadhand_change(next, enabling, proof, Some(&password), now_ms)
             .await
     }
 
@@ -482,11 +482,11 @@ impl HubApp {
 
     async fn check_deadhand_password(
         &self,
-        password: VaultPassword,
+        password: &VaultPassword,
         now_ms: u64,
     ) -> Result<LocalIdentity, DeadhandError> {
         let identity = self.app_password_identity()?;
-        self.unlock_with_app_password(identity, password, now_ms)
+        self.unlock_with_app_password(identity, password.clone(), now_ms)
             .await?
             .lock();
         Ok(identity)
@@ -532,11 +532,13 @@ impl HubApp {
         mut next: StoredDeadhand,
         enabling: bool,
         proof: Option<DeadhandRecoveryProof<'_>>,
+        root_password: Option<&VaultPassword>,
         now_ms: u64,
     ) -> Result<DeadhandSettings, DeadhandError> {
         if enabling {
             let proof = proof.ok_or(DeadhandError::RecoveryProofRequired)?;
-            self.verify_recovery_proof(proof).await?;
+            self.verify_recovery_proof(proof, root_password, now_ms)
+                .await?;
         }
         // The password entry that allowed the change is an unlock too.
         let mut pending = self
@@ -548,19 +550,26 @@ impl HubApp {
         *pending = Some(activity);
         next.last_unlocked_ms = activity;
         let data_dir = self.store().data_dir();
-        if next.inactivity_days.is_some() || settings_for_edit(data_dir)?.inactivity_days.is_some()
-        {
-            store_activity(data_dir, activity)?;
+        // F3: file writes and their retry sleeps belong off the runtime worker.
+        crate::run_store_work(|| {
+            if next.inactivity_days.is_some()
+                || settings_for_edit(data_dir)?.inactivity_days.is_some()
+            {
+                store_activity(data_dir, activity)?;
+                *pending = None;
+            }
+            store_settings(data_dir, &next)?;
             *pending = None;
-        }
-        store_settings(data_dir, &next)?;
-        *pending = None;
+            Ok::<(), DeadhandError>(())
+        })?;
         Ok(next.view())
     }
 
     async fn verify_recovery_proof(
         &self,
         proof: DeadhandRecoveryProof<'_>,
+        root_password: Option<&VaultPassword>,
+        now_ms: u64,
     ) -> Result<(), DeadhandError> {
         let words = match proof {
             DeadhandRecoveryProof::OtherDevice => {
@@ -581,10 +590,27 @@ impl HubApp {
         if positions.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(DeadhandError::RecoveryWordsWrong);
         }
-        let root = self
-            .unlock_local_root_platform_user()
-            .await
-            .map_err(|_| DeadhandError::RecoveryWordsUnavailable)?;
+        let root = match self.unlock_local_root_platform_user().await {
+            Ok(root) => root,
+            Err(crate::LocalRootUnlockError::AppPasswordRequired) => {
+                // The caller already checked this password under the same
+                // operations lock; the root is sealed with it.
+                let password = root_password.ok_or(DeadhandError::RecoveryWordsUnavailable)?;
+                let identity = self.app_password_identity()?;
+                self.store()
+                    .vault()
+                    .unlock_root_password(
+                        hub_store::VaultKey::new(
+                            identity.account_id(),
+                            hub_crypto::VaultRecordKind::Root,
+                        ),
+                        password,
+                        now_ms,
+                    )
+                    .map_err(|_| DeadhandError::RecoveryWordsUnavailable)?
+            }
+            Err(_) => return Err(DeadhandError::RecoveryWordsUnavailable),
+        };
         let phrase = root.backup_words();
         root.lock();
         let matches = words.iter().all(|(position, word)| {
@@ -1445,6 +1471,12 @@ async fn destroy_keys(data_dir: &Path) -> Result<(), DeadhandError> {
         if !matches!(discarded, Ok(Ok(()))) {
             tracing::warn!("the deadhand wipe left an OS keystore credential behind");
         }
+    }
+    // A re-seal journal holds frozen copies of vault records, and its records
+    // name OS keystore credentials too; both go with the keys, before the
+    // files.
+    if let Err(error) = crate::app_password::discard_reseal_journal(data_dir).await {
+        tracing::warn!(%error, "the deadhand wipe left a re-seal journal for the next start");
     }
     remove_vault_directory(data_dir).map_err(DeadhandError::Store)
 }

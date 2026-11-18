@@ -7,6 +7,7 @@ import type {
   AppSnapshot,
   ContentProviderActivitySnapshot,
 } from "../../src/bridge/backend";
+import type { AccountSlotEntry } from "../../src/bridge/accountsBridge";
 import type { PreviewStep } from "../../src/dev/previewControls";
 import type { PlaceRef } from "../../src/state/appearance/spaceArtStore";
 import type { ScreenShareControls } from "./screen-share-backend.mjs";
@@ -25,6 +26,10 @@ export type PreviewScenarioName =
   | "voice-ptt-transmitting"
   | "empty"
   | "new-space"
+  | "accounts-one"
+  | "accounts-two"
+  | "accounts-five"
+  | "accounts-switching"
   | "loading"
   | "error"
   | "onboarding"
@@ -73,6 +78,12 @@ export function resolvePreviewScenario(name: string | null): PreviewScenarioName
 
 /** The fixtures' "now", where the preview's anchored clock starts. */
 export const BASE_TIME_MS: number;
+/** The preview world's one account slot. */
+export const PREVIEW_SLOT: string;
+/** The second account's slot in the `accounts-*` worlds. */
+export const WORK_ACCOUNT_SLOT: string;
+/** `key` in the preview account's part of browser storage (`a.<slot>.<key>`). */
+export function previewAccountKey(key: string): string;
 
 /** What the preview backends start from for one scenario (opaque past these fields). */
 export interface PreviewWorld {
@@ -91,6 +102,8 @@ export interface PreviewWorld {
   /** `network-cold-start`: when the stopped first snapshot's network runs, else `null`. */
   readonly networkReadyAfterMs: number | null;
   readonly snapshot: AppSnapshot;
+  /** The account slots the switcher lists; the open row is the world's own slot. */
+  readonly accounts: readonly AccountSlotEntry[];
   /** The profile photos the world holds (test round 1, T9): PNG bytes as base64 and the profile revision they came with, by account id. */
   readonly photos: Readonly<Record<string, { revision: number; base64: string }>>;
   /** The recovery job's starting state, or `null` when the world has no old data. */

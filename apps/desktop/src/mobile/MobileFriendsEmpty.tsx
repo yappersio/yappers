@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { loadFriendCode, loadPermanentFriendCode, usePermanentFriendCode } from "../features/people/friendCodeStore";
 import { useAddPerson } from "../features/people/useAddPerson";
 import { keepShortCodeCaret } from "../features/shortCodes/keepShortCodeCaret";
-import { formatShortCodeInput } from "../features/shortCodes/shortCode";
+import { formatShortCodeInput, shareLinkFor } from "../features/shortCodes/shortCode";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../shared/ui/primitive/HubEmptyState";
@@ -28,7 +28,7 @@ export function MobileFriendsEmpty({ accountId }: { accountId: string }) {
   const addPerson = useAddPerson(accountId);
   const [code, setCode] = useState("");
   const qr = !masked && permanent?.phase === "ready"
-    ? <HubQrFrame value={permanent.code} label={codes.friendCodeQrTitle} size={136} /> : undefined;
+    ? <HubQrFrame value={shareLinkFor(permanent.code)} label={codes.friendCodeQrTitle} size={136} /> : undefined;
   return <HubEmptyState className="mobile-friends-empty" icon={qr} title={text.emptyAcceptedTitle}
     description={text.emptyAcceptedDetail}>
     <div className="mobile-friends-empty-code">

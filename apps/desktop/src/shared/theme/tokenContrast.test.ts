@@ -7,8 +7,9 @@ import {
   parseLookTokens,
   type PairResult,
 } from "./contrastPairs";
+import { BUILT_IN_THEMES } from "./builtInThemes";
 import { LOOK_IDS, type LookId } from "./experiences";
-import { terminalPaints, TERMINAL_PRESETS } from "../../state/appearance/terminalColors";
+import { validateTheme } from "./themeData";
 
 /** Node's file reader, typed locally (the desktop app has no Node type definitions). */
 const nodeFs: string = "node:fs";
@@ -47,12 +48,10 @@ describe("contrast pairs (design-system Appendix A)", () => {
     });
   }
 
-  for (const [name, pair] of Object.entries(TERMINAL_PRESETS)) {
-    it(`Threshold ${name} meets the complete contrast contract`, () => {
-      const tokens = lookTokens("terminal-dark");
-      for (const [key, value] of Object.entries(terminalPaints(pair))) tokens[`terminal-${key}`] = value;
-      expect(evaluateContrastPairs(tokens).filter(result =>
-        result.ratio !== null && result.ratio < result.floor)).toEqual([]);
+  for (const { id, theme } of BUILT_IN_THEMES) {
+    it(`built-in theme ${id} meets the complete contrast contract`, () => {
+      const result = validateTheme(theme, lookTokens("terminal-dark"));
+      expect(result.ok ? [] : [result.error]).toEqual([]);
     });
   }
 

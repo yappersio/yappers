@@ -144,7 +144,6 @@ export const shellMessages = {
     label: "Your account",
     thisDevice: "This device",
     noProfile: "Set up your profile",
-    editProfileOf: (name: string) => `${name}. Edit profile`,
     online: "Online",
     offline: "Offline",
     appearOffline: "Appear offline",

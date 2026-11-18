@@ -40,7 +40,6 @@ import type { SpaceReference } from "../../state/sendIntents";
 import { getLoadedEmojiCatalog, loadEmojiCatalog, useEmojiCatalog, type EmojiCatalog } from "./emojiCatalog";
 import { emojiToneStore, useEmojiTone } from "./emojiToneStore";
 import { createPendingEmojiInput, type PendingEmojiTicket } from "./emojiPendingInput";
-import { loadEmojiGraphics, useEmojiGraphic } from "../../shared/emoji/emojiGraphics";
 
 export interface MentionSuggest {
   /** The list, to put in the composer's tree. */
@@ -162,7 +161,6 @@ export function useMentionSuggest({
   const channel = enabled ? findChannelToken(value, caret) : null;
   const emoji = enabled && !composing.current ? findEmojiShortcodeToken(value, caret) : null;
   const catalogState = useEmojiCatalog(emoji !== null);
-  const graphics = useEmojiGraphic(emoji !== null ? "\u{1F600}" : "");
   const { catalog } = catalogState;
   const typed = emoji !== null && (!emoji.closed || catalog === null)
     ? { ...emoji, kind: "emoji" as const } : null;
@@ -195,7 +193,7 @@ export function useMentionSuggest({
     [candidates, catalog, channels, kind, query, recents, tone],
   );
   const loading = kind === "emoji" && (catalogState.phase === "idle" || catalogState.phase === "loading");
-  const failed = kind === "emoji" && (catalogState.phase === "failed" || graphics.phase === "failed");
+  const failed = kind === "emoji" && catalogState.phase === "failed";
   const offered = failed ? [] : matches;
   // Escape (or a pick) closes the list for the mention as it stands; other letters open it again.
   if (token === null && closed !== null) setClosed(null);
@@ -330,7 +328,7 @@ export function useMentionSuggest({
       onLoadRetry={() => {
         inputRef.current?.focus({ preventScroll: true });
         const ticket = pending.current;
-        void Promise.all([loadEmojiCatalog(), loadEmojiGraphics()]).then(([catalog]) => {
+        void loadEmojiCatalog().then((catalog) => {
           if (ticket !== null) finish(ticket, catalog);
         }, () => undefined);
       }}

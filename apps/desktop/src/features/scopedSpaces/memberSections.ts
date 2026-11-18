@@ -18,7 +18,6 @@
 import type { ScopedMemberPresence, ScopedSpacePresence } from "../../bridge/scopedPresenceBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
-import type { ExperienceId } from "../../shared/theme/experiences";
 
 import { resolveMemberLook, type ResolvedMemberLook } from "./roleLookModel";
 import { scopedMemberRoles } from "./scopedRoleModel";
@@ -223,34 +222,6 @@ export type MemberSection =
  */
 export type MemberGrouping = "presence" | "path";
 
-/**
- * How each concept draws the panel beside `#chat` (the mockups win): a
- * Members panel grouped by presence (Open Sky's floating "Here now" card,
- * Aperture's aside, Horizon's glass presence panel, Pixel City's shelf), or
- * a Peers panel with the pack's link map (Night Transit grouped by path,
- * Relay by presence); the header's one action; and the foot each mockup
- * ends with.
- */
-export interface MembersDialect {
-  kind: "members" | "peers";
-  grouping: MemberGrouping;
-  /** Open Sky lists who is here and keeps the rest behind "Show all". */
-  collapsible: boolean;
-  action: "invite" | "find" | "close" | "none";
-  foot: "offline" | "facts" | "mesh" | "shelf" | "service" | "none";
-}
-
-export const MEMBER_DIALECTS: Record<ExperienceId, MembersDialect> = {
-  sky: { kind: "members", grouping: "presence", collapsible: true, action: "invite", foot: "offline" },
-  lens: { kind: "members", grouping: "presence", collapsible: false, action: "find", foot: "facts" },
-  horizon: { kind: "members", grouping: "presence", collapsible: false, action: "invite", foot: "mesh" },
-  pixel: { kind: "members", grouping: "presence", collapsible: false, action: "close", foot: "shelf" },
-  night: { kind: "peers", grouping: "path", collapsible: false, action: "close", foot: "service" },
-  relay: { kind: "peers", grouping: "presence", collapsible: false, action: "none", foot: "none" },
-  terminal: { kind: "members", grouping: "presence",
-    collapsible: false, action: "close", foot: "none" },
-};
-
 /** Owner first, then Admins, then members holding a role, then the rest. */
 function standingRank(view: MemberView): number {
   if (view.isOwner) return 0;
@@ -402,22 +373,6 @@ export interface MemberMetrics {
   /** Avatar side, px: the row's two text lines together, the name's and the status's. */
   avatar: number;
 }
-
-/**
- * Each concept's headings: sky `.memgroup__head` 24 + 14; lens `.sect > h3` 30, `.sect` 10;
- * horizon `.pr-sec` 28 + 6; pixel `.psec` 28 + 8 (every heading); night `.pgroup` 32; relay
- * `.pp-sec` 16 + 9.5 + 6. Every row is one shape (test 0.0.1 #131): the avatar as tall as its two
- * lines, a small inset above and below.
- */
-export const MEMBER_METRICS: Record<ExperienceId, MemberMetrics> = {
-  sky: { row: 46, head: 24, gap: 14, avatar: 38 },
-  lens: { row: 46, head: 30, gap: 10, avatar: 38 },
-  horizon: { row: 46, head: 28, gap: 6, avatar: 38 },
-  pixel: { row: 46, head: 36, gap: 0, avatar: 38 },
-  night: { row: 46, head: 32, gap: 0, avatar: 38 },
-  relay: { row: 46, head: 32, gap: 0, avatar: 38 },
-  terminal: { row: 46, head: 40, gap: 0, avatar: 38 },
-};
 
 /** A group's heading in the flat list; a `role` group's names the hoisted role. */
 export type MemberHeadItem = {

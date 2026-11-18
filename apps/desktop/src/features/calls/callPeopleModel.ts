@@ -21,7 +21,7 @@ export function callPeople(
 ): VoiceTileModel[] {
   const screens = new Set(live);
   for (const stream of streams) {
-    if (stream.info.source === "screen") screens.add(mediaPeerKey(stream.sharer));
+    if (stream.track === "screen") screens.add(mediaPeerKey(stream.sharer));
   }
   return voiceTiles(participants, ready, nameOf, links, screens);
 }

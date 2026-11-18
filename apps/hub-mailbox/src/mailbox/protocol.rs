@@ -32,6 +32,7 @@ pub(super) enum Operation {
     Ack(Ack),
     Push(PushSet),
     Wake(SiblingWake),
+    SpaceWake(SpaceWake),
     Challenge(WorkChallenge),
     Request(RequestPut),
 }
@@ -60,6 +61,7 @@ pub(super) fn decode(frame: &MailboxFrame) -> Result<Operation, StoreError> {
         FrameKind::ACK => body!(Ack),
         FrameKind::PUSH_SET => body!(Push),
         FrameKind::SIBLING_WAKE => body!(Wake),
+        FrameKind::SPACE_WAKE => body!(SpaceWake),
         FrameKind::WORK_CHALLENGE => body!(Challenge),
         FrameKind::REQUEST_PUT => body!(Request),
         _ => return Err(StoreError::Unsupported),
@@ -75,6 +77,7 @@ impl Operation {
             Self::RecordPut(value) => MutationRequest::Record(value),
             Self::Push(value) => MutationRequest::Push(value),
             Self::Wake(value) => MutationRequest::Wake(value),
+            Self::SpaceWake(value) => MutationRequest::SpaceWake(value),
             _ => return None,
         })
     }

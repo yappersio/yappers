@@ -77,6 +77,10 @@ export const commonMessages: MessageCatalog["common"] = {
       label: "Ayna nedir?",
       text: "Ayna cihaz, Space'in mesajlarını ve dosyalarını tutar ve üyelere sunar; böylece diğerleri çevrimdışıyken de Space erişilebilir kalır.",
     },
+    spaceWaker: {
+      label: "Uyuyan üyeleri uyandırmak ne yapar?",
+      text: "Bu cihaz Space'teki yeni etkinliği izler ve uyuyan her üyenin kendi posta kutusundan içeriksiz bir uyandırma ister. Telefonları bildirimi kendisi alıp gösterir. Bunu yalnızca Space'in sahibi, bir yönetici ya da bir ayna yapabilir.",
+    },
     cache: {
       label: "Önbellek nedir?",
       text: "Space'lerde açtığın başkalarına ait dosyalar; bir dahaki sefere hemen açılsın diye bu cihazda tutulur. Sohbet dosyaların ayrı tutulur.",
@@ -88,6 +92,10 @@ export const commonMessages: MessageCatalog["common"] = {
     accountId: {
       label: "Hesap kimliği nedir?",
       text: "Hesabının kalıcı kimliği. Arkadaş eklerken, kendi sunucunu kurarken ya da destek isterken paylaşabilirsin. Hiç değişmez.",
+    },
+    theme: {
+      label: "Tema nedir?",
+      text: "Tema dosyası yerleşik bir düzenin renklerini değiştirir. Renkleri ve birkaç yapı seçimini değiştirebilir; düzeni, davranışı ya da uygulamanın güvenlik yüzeylerini değiştiremez.",
     },
   },
   units: {

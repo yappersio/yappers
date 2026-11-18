@@ -150,16 +150,19 @@ describe("a Space invite or join link in a notice", () => {
 describe("a lookup code in a notice", () => {
   const codeBody = "AAAQEAYEAUDAOCAJBIFQYDIOB4";
   const code = `YAPPERS:${codeBody}`;
-  const link = `https://yappers.io/#${codeBody}`;
+  const link = `https://yapp.contact/#${codeBody}`;
 
   it("hides a direct message's code as a plain code, and its link as a friend code", () => {
     expect(directNotice(en, { sender: "Alice", text: code, showContent: true })).toEqual({
       title: "Alice",
       body: "Code",
     });
-    for (const text of [link, `http://yappers.io/#${codeBody}`, `yappers.io/#${codeBody}`, `HTTPS://YAPPERS.IO/#${codeBody}`]) {
+    for (const text of [link, `http://yapp.contact/#${codeBody}`, `yapp.contact/#${codeBody}`, `HTTPS://YAPP.CONTACT/#${codeBody}`]) {
       expect(directNotice(en, { sender: "Alice", text, showContent: true }).body).toBe("Friend code");
     }
+    // The old host is no link spelling any more.
+    expect(directNotice(en, { sender: "Alice", text: `https://yappers.io/#${codeBody}`, showContent: true }).body)
+      .toBe(`https://yappers.io/#${codeBody}`);
   });
 
   it("does not name a direct chat's raw code a friend code, since it may be a Space's", () => {
@@ -170,7 +173,7 @@ describe("a lookup code in a notice", () => {
   it("hides a channel message's code as an invite link, and its link as a friend code", () => {
     expect(channelNotice(en, channelInput({ text: code })).body).toBe("Alice: Invite link");
     expect(channelNotice(en, channelInput({ text: `join ${link}` })).body).toBe("Alice: join Friend code");
-    expect(channelNotice(en, channelInput({ text: `join yappers.io/#${codeBody}` })).body).toBe(
+    expect(channelNotice(en, channelInput({ text: `join yapp.contact/#${codeBody}` })).body).toBe(
       "Alice: join Friend code",
     );
   });

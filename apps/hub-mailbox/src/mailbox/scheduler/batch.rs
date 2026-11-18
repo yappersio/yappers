@@ -81,6 +81,7 @@ fn is_mutation(value: &Operation) -> bool {
             | Operation::RecordPut(_)
             | Operation::Push(_)
             | Operation::Wake(_)
+            | Operation::SpaceWake(_)
     )
 }
 

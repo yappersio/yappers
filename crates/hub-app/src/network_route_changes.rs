@@ -19,6 +19,9 @@ struct Changes {
     peer_epochs: BTreeMap<AccountId, u64>,
     unknown: bool,
     removal_targets: BTreeSet<AccountId>,
+    /// A route was admitted from the account authority record after the running plan was
+    /// built: only a full plan learns it.
+    full_reconcile: bool,
 }
 
 #[derive(Default)]
@@ -51,6 +54,30 @@ impl NetworkRouteChanges {
         let mut accounts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let changes = accounts.entry(local).or_default();
         changes.unknown = true;
+    }
+
+    pub(crate) fn request_full_reconcile(&self, local: AccountId) {
+        let mut accounts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        accounts.entry(local).or_default().full_reconcile = true;
+    }
+
+    pub(crate) fn full_reconcile_pending(&self, local: AccountId) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&local)
+            .is_some_and(|changes| changes.full_reconcile)
+    }
+
+    pub(crate) fn clear_full_reconcile(&self, local: AccountId) {
+        if let Some(changes) = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&local)
+        {
+            changes.full_reconcile = false;
+        }
     }
 
     pub(crate) fn remember(

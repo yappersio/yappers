@@ -595,7 +595,7 @@ pub async fn import_account_backup(
             password,
         )
         .await;
-    crate::commands::emit_revision(&app, state.revision());
+    crate::commands::emit_revision(&app, &state, state.revision());
     result.map(Some)
 }
 

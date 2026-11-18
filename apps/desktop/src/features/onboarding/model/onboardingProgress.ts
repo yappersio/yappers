@@ -5,6 +5,7 @@
 // RESUME_WINDOW_MS is a new start, which opens on the picker again.
 
 import type { ChatMode } from "../../groups/chatModel";
+import { accountStorage } from "../../../shared/storage/scopedStorage";
 
 const KEY = "yappers.onboarding.progress.v1";
 /** How long after its last answered step a restarted setup resumes where it was. */
@@ -22,7 +23,7 @@ export const NO_ONBOARDING_PROGRESS: OnboardingProgress = { experience: false, p
 
 export function readOnboardingProgress(nowMs = Date.now()): OnboardingProgress {
   try {
-    const raw = globalThis.localStorage?.getItem(KEY);
+    const raw = accountStorage.getItem(KEY);
     if (!raw || raw.length > 512) return NO_ONBOARDING_PROGRESS;
     const value = JSON.parse(raw) as Record<string, unknown>;
     const { experience, privacy, mode, permissions, savedAtMs } = value ?? {};
@@ -38,10 +39,10 @@ export function readOnboardingProgress(nowMs = Date.now()): OnboardingProgress {
 }
 
 export function saveOnboardingProgress(progress: OnboardingProgress, nowMs = Date.now()): void {
-  try { globalThis.localStorage?.setItem(KEY, JSON.stringify({ ...progress, savedAtMs: nowMs })); }
+  try { accountStorage.setItem(KEY, JSON.stringify({ ...progress, savedAtMs: nowMs })); }
   catch { /* Without storage a restart opens setup on its first step. */ }
 }
 
 export function clearOnboardingProgress(): void {
-  try { globalThis.localStorage?.removeItem(KEY); } catch { /* Nothing was kept. */ }
+  try { accountStorage.removeItem(KEY); } catch { /* Nothing was kept. */ }
 }

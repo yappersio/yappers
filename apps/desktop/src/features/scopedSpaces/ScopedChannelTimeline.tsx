@@ -336,6 +336,21 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
     [channels],
   );
 
+  // A new row from another person, named as the timeline names them; a hidden run or a
+  // message with no readable text says nothing.
+  const announce = useCallback(
+    (group: ScopedTimelineGroup) => {
+      if (group.blocked !== null) return undefined;
+      const message = group.messages[group.messages.length - 1];
+      if (message === undefined || message.content.kind !== "available") return undefined;
+      const body = message.content.text?.trim() ?? "";
+      return body === ""
+        ? undefined
+        : text.newMessageAnnouncement(scopedAuthor(group.author, naming).name, body);
+    },
+    [naming, text],
+  );
+
   return (
     <ChannelMentionProvider onOpen={onOpenChannel} name={channelNameOf}>
     <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}>
@@ -359,7 +374,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
         isOwn={isOwn}
         dayOf={dayOf}
         olderCopy={olderCopy}
-        announce={text.newMessagesAnnouncement}
+        announce={announce}
         keepMounted={keepMounted}
         hasNewer={hasNewer}
         newerStatus={newerStatus}

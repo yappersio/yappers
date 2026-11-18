@@ -1,4 +1,12 @@
 use std::collections::{BTreeMap, HashSet};
+
+mod peer_context_cache;
+pub use peer_context_cache::{PeerContextCache, ValidatedPeerContext};
+#[cfg(any(test, feature = "test-support"))]
+pub use peer_context_cache::{
+    record_peer_context_validation_for_test, take_peer_context_validations_for_test,
+};
+
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { static CHECKPOINT_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(any(test, feature = "test-support"))]
@@ -1033,6 +1041,42 @@ impl<'store> AccountViewRepository<'store> {
             local_account,
             peer_account,
         )
+    }
+
+    /// H8: the validated context kept for `peer_account` while its evidence identity is `key`.
+    pub fn cached_peer_context(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        key: &[u8; 32],
+    ) -> Option<std::sync::Arc<ValidatedPeerContext>> {
+        self.store
+            .peer_context_cache
+            .get(local_account, peer_account, key)
+    }
+
+    /// H8: keeps `context` as `peer_account`'s validated context for `key`.
+    pub fn remember_peer_context(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        key: [u8; 32],
+        context: std::sync::Arc<ValidatedPeerContext>,
+    ) {
+        self.store
+            .peer_context_cache
+            .put(local_account, peer_account, key, context);
+    }
+
+    /// H8: drops cached contexts of `local_account` for peers the rebuild no longer reads.
+    pub fn retain_peer_contexts(
+        &self,
+        local_account: AccountId,
+        present: &std::collections::BTreeSet<AccountId>,
+    ) {
+        self.store
+            .peer_context_cache
+            .retain_peers(local_account, present);
     }
 
     pub fn load_current_checkpoint(
@@ -2470,6 +2514,17 @@ pub fn touch_account_evidence_for_test(store: &Store, account_id: AccountId) {
     let write = store.database().begin_write().unwrap();
     crate::account_evidence::touch_in_write(&write, account_id).unwrap();
     write.commit().unwrap();
+}
+
+/// Test-only: the stored bytes of `account_id`'s current account-view checkpoint row.
+#[cfg(any(test, feature = "test-support"))]
+pub fn checkpoint_row_bytes(store: &Store, account_id: AccountId) -> Option<usize> {
+    let read = store.database().begin_read().unwrap();
+    read.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .unwrap()
+        .get(account_id.as_bytes().as_slice())
+        .unwrap()
+        .map(|value| value.value().len())
 }
 
 /// Installs trusted projection fixtures with the same certificate/fences as real publication.

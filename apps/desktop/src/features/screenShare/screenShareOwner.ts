@@ -25,7 +25,7 @@ import {
 } from "../../bridge/screenShareBridge";
 
 import { screenShareStore, type ScreenShareStore } from "./screenShareStore";
-import { shareController } from "./shareController";
+import { cameraPublisher, screenPublisher } from "./publishers";
 import { streamers } from "./streamersStore";
 import { watchController } from "./watchController";
 
@@ -104,7 +104,8 @@ const productionDependencies: ScreenShareOwnerDependencies = {
   },
   endAll() {
     void watchController.stop();
-    void shareController.stop();
+    void screenPublisher.stop();
+    void cameraPublisher.stop();
     streamers.reset();
   },
 };

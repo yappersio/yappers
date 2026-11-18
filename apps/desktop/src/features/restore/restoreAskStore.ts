@@ -6,6 +6,7 @@
 import { createStore } from "zustand/vanilla";
 
 import type { RestoreBackupSearch } from "../../bridge/backend";
+import { accountStorage } from "../../shared/storage/scopedStorage";
 
 export const restoreAskStore = createStore<{
   accountId: string | null;
@@ -27,7 +28,7 @@ const DISMISSED_KEY = "hub.restore.askDismissed.v1";
 
 export function restoreAskDismissed(accountId: string): boolean {
   try {
-    return window.localStorage.getItem(DISMISSED_KEY) === accountId;
+    return accountStorage.getItem(DISMISSED_KEY) === accountId;
   } catch {
     return false;
   }
@@ -35,7 +36,7 @@ export function restoreAskDismissed(accountId: string): boolean {
 
 export function dismissRestoreAsk(accountId: string) {
   try {
-    window.localStorage.setItem(DISMISSED_KEY, accountId);
+    accountStorage.setItem(DISMISSED_KEY, accountId);
   } catch {
     // Without storage the ask may offer itself once more at the next start.
   }

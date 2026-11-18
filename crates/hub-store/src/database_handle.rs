@@ -741,7 +741,7 @@ mod tests {
         let refused = write(&store, 2).unwrap_err();
         assert_eq!(
             refused.failure_kind(),
-            crate::StoreFailureKind::Io,
+            crate::StoreFailureKind::DiskFull,
             "{refused:?}"
         );
         // While the disk stays full, every write fails at once, the reopens

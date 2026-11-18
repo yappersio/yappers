@@ -6,14 +6,18 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// stamps this version. An existing store opens only at exactly this version, or at a newer one
 /// whose [`MIN_READER_SCHEMA_VERSION`] stamp this build meets; any other store is refused
 /// (`MissingSchema`, `UnsupportedSchema`, `NeedsNewerApp`) without touching the file. The version
-/// changes only when a row format breaks. A table missing from an existing store is created empty,
-/// and a table this build does not know is left alone: a dropped table never refuses a store, and
-/// an older build never wipes a newer build's table.
+/// changes only when a row format breaks. A store stamped at exactly this version opens with a
+/// read alone: its tables were all created by the write that stamped it. A store at another
+/// accepted version gets a write that creates any table of this build it lacks. A table this
+/// build does not know is left alone: a dropped table never refuses a store, and an older build
+/// never wipes a newer build's table.
 /// Schema 133 makes DM clears device-local and persists bounded reclamation jobs.
 /// Schema 136 orders the outbox pending index by queue sequence (FIFO per route).
 /// Schema 137 stamps the reader level and frames the unversioned store rows.
 /// Schema 139 records the channel-key rotations a device still owes (SEC-1).
-pub const CURRENT_SCHEMA_VERSION: u64 = 139;
+/// Schema 140 drops governance checkpoints written before the set-root format;
+/// their page-format rows would not match a recomputation.
+pub const CURRENT_SCHEMA_VERSION: u64 = 140;
 
 /// The forward marker: the oldest schema version whose builds read a store this build writes.
 /// A build stamps it on a fresh store, and every build refuses a store stamped above its own
@@ -34,7 +38,13 @@ struct SchemaStamp {
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = is_empty(database)?;
     if !fresh {
-        check_stamp(read_stamp(database)?)?;
+        let stamp = read_stamp(database)?;
+        check_stamp(stamp)?;
+        // S-8: the write that stamps a store also creates every table of its version.
+        // Opening the same version again has nothing to create and must not fsync.
+        if stamp.version == CURRENT_SCHEMA_VERSION {
+            return Ok(());
+        }
     }
 
     let write = crate::durable_write(database)?;
@@ -203,6 +213,10 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_JOIN_REFUSALS)?;
     write.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
     write.open_table(schema::ROOM_SCOPED_ROOM_ORIGIN)?;
+    write.open_table(schema::SPACE_WAKE_MEMBERS)?;
+    write.open_table(schema::SPACE_WAKE_ROUTES)?;
+    write.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
+    write.open_table(schema::SPACE_WAKE_REGISTRATION_COUNTS)?;
     write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
     write.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
     write.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;
@@ -234,6 +248,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_GOV_FRONTIERS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_CHAINS)?;
     write.open_table(schema::ROOM_SCOPED_LANE_ANCHORS)?;
+    write.open_table(schema::ROOM_SCOPED_ANCHOR_TIMES)?;
     write.open_table(schema::ROOM_SCOPED_MENTIONS)?;
     write.open_table(schema::ROOM_SCOPED_OP_ROWS)?;
     write.open_table(schema::ROOM_SCOPED_POSTINGS)?;
@@ -339,4 +354,47 @@ fn read_stamp(database: &redb::Database) -> StoreResult<SchemaStamp> {
         version,
         min_reader,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// S-8: the second open of an unchanged store has no table to create and begins no
+    /// durable write.
+    #[test]
+    fn a_second_open_of_an_unchanged_store_begins_no_durable_write() {
+        let directory = tempfile::tempdir().unwrap();
+        drop(crate::Store::open(Some(directory.path())).unwrap());
+        crate::db::take_durable_writes_for_test();
+        let store = crate::Store::open(Some(directory.path())).unwrap();
+        assert_eq!(
+            crate::db::take_durable_writes_for_test(),
+            0,
+            "an unchanged store must open without a write transaction"
+        );
+        assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    }
+
+    /// The read-only open still refuses a store of another build without writing to it.
+    #[test]
+    fn an_unchanged_store_opens_read_only_and_a_missing_stamp_is_still_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::Store::open(Some(directory.path())).unwrap();
+        let path = store.database_path();
+        drop(store);
+        let database = redb::Database::open(&path).unwrap();
+        let write = database.begin_write().unwrap();
+        write
+            .open_table(schema::META)
+            .unwrap()
+            .remove(schema::SCHEMA_VERSION_KEY)
+            .unwrap();
+        write.commit().unwrap();
+        drop(database);
+        assert!(matches!(
+            crate::Store::open(Some(directory.path())),
+            Err(StoreError::MissingSchema)
+        ));
+    }
 }

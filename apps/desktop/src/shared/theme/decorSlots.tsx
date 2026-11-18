@@ -12,6 +12,7 @@ import type { ComponentType, ReactElement, ReactNode, RefObject, SVGProps } from
 import { useStore } from "zustand";
 
 import type { DeviceSnapshot } from "../../bridge/backend";
+import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "./applyAppearance";
 import { ArrivalEffect } from "./decor-defaults/ArrivalEffect";
@@ -157,6 +158,16 @@ export interface DecorSlotProps {
   ChannelStart: ChannelStartProps;
   Wordmark: { size: "sm" | "md" | "lg" };
   EmptyArt: { kind: EmptyArtKind; size: "inline" | "panel" | "page" };
+  /** The static geometry under the Activity header's traffic pulses. */
+  TrafficArt: Record<string, never>;
+  /** The static geometry of the network loader's motif. */
+  LoaderArt: Record<string, never>;
+  /** A pack's provider for the buildings its Space switcher draws. */
+  SpaceBuildingsProvider: {
+    accountId: string;
+    spaces: readonly ScopedSpaceSummary[];
+    children: ReactNode;
+  };
   OnboardingStage: OnboardingStageProps;
   HomeHero: HomeHeroProps;
   ContextCard: ContextCardProps;
@@ -221,5 +232,7 @@ registerDefaultDecor("EmptyArt", EmptyArt);
 registerDefaultDecor("SpaceMark", ({ children }) => <>{children}</>);
 
 registerDefaultDecor("SpaceMarks", ({ children }) => <>{children}</>);
+
+registerDefaultDecor("SpaceBuildingsProvider", ({ children }) => <>{children}</>);
 
 registerDefaultDecor("ChannelTypeIcon", ({ children }) => children);

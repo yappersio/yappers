@@ -1119,3 +1119,4 @@ async fn a_privacy_peer_on_an_untrusted_relay_alone_gets_the_message_in_its_mail
 
 mod custody;
 mod offline_sibling;
+mod renewal;

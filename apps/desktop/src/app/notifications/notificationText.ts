@@ -8,10 +8,10 @@
 //   - Anything while the app is locked (test round 1, T30): one fixed notice that tells of news
 //     and nothing of it -- no person, Space, channel or text.
 // Text is folded to one line and cut, so a long message or an attachment list stays a notification.
-// A Space invite or join link, a `YAPPERS:` lookup code or a `yappers.io/#` link in the text is a
-// capability: it becomes words ("Invite link", "Code", "Friend code"), never notice text a lock
+// A Space invite or join link, a `YAPPERS:` lookup code or a `yapp.contact/#` link in the text is
+// a capability: it becomes words ("Invite link", "Code", "Friend code"), never notice text a lock
 // screen shows. A direct chat's raw code is a plain "Code" because the same prefix may name a
-// friend or a Space; the `yappers.io/#` spelling always names a friend.
+// friend or a Space; the `yapp.contact/#` spelling takes the friend code's words.
 // A notice may also name the conversation a click on it opens (`noticeTarget.ts`); the watchers add
 // it beside these words, and the locked notice names none.
 

@@ -29,7 +29,11 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { currentSlot } from "../../shared/storage/scopedStorage";
 import { canonicalStore, type LoadState } from "../../state/canonical/canonicalStore";
+import { accountLabel, leaveAddedAccount } from "../accounts/accountActions";
+import { loadAccounts, useAccounts } from "../accounts/accountsStore";
+import { addedAccountReturn } from "./model/addedAccountReturn";
 import { BackupFlow } from "./create/BackupFlow";
 import { PasswordStep } from "./create/PasswordStep";
 import { ProfileSetup } from "./create/ProfileSetup";
@@ -55,8 +59,18 @@ export function OnboardingRoute({
   state: ReadyLoadState;
   onSnapshot(snapshot: AppSnapshot): boolean;
 }) {
-  const { messages } = useI18n();
+  const { locale, messages } = useI18n();
   const copy = messages.onboarding;
+  const accounts = useAccounts();
+  const accountText = messages.accounts;
+  useEffect(() => {
+    void loadAccounts();
+  }, []);
+  const returnSlot = currentSlot();
+  const returnEntry = returnSlot === null
+    ? null
+    : addedAccountReturn(accounts.entries ?? [], returnSlot);
+  const returnLabel = returnEntry === null ? null : accountLabel(returnEntry, accountText);
   // A restart in the middle (a phone's permission changed in Settings) resumes where it was.
   const [resumed] = useState(() => {
     const progress = readOnboardingProgress();
@@ -304,7 +318,18 @@ export function OnboardingRoute({
     // under way (a restart mid-pairing) is not a start and keeps its state,
     // nor is a restart shortly after a step was answered.
     if (!experiencePicked && stage.kind === "entry") {
-      return <ExperienceStep onContinue={() => setExperiencePicked(true)} />;
+      return (
+        <ExperienceStep
+          onContinue={() => setExperiencePicked(true)}
+          back={returnLabel === null ? undefined : {
+            label: accountText.onboarding.back(returnLabel),
+            onBack: () => {
+              const slot = currentSlot();
+              if (slot !== null) void leaveAddedAccount(slot, returnLabel, locale);
+            },
+          }}
+        />
+      );
     }
     if (!privacyPicked && stage.kind === "entry") {
       return <ConnectionPrivacyStep onContinue={() => setPrivacyPicked(true)} onBack={() => setExperiencePicked(false)} />;

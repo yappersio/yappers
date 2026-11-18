@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { ChevronDown, ChevronUp, MonitorUp, SlidersHorizontal, Square, Volume2 } from "lucide-react";
+import { BarChart3, ChevronDown, ChevronUp, MonitorUp, SlidersHorizontal, Square, Volume2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import {
@@ -19,8 +19,9 @@ import { ShareViewers } from "./ShareViewers";
 import type { PresetCapability } from "./capabilityProbe";
 import { offeredPresets } from "./goLiveModel";
 import { useLiveCardCollapsed } from "./liveCardPreference";
-import { changeShareQuality, changeShareSound, changeShareSource, stopShare } from "./shareActions";
-import type { ShareControllerState } from "./shareController";
+import type { PublishStats } from "./publishStats";
+import { changeShareBestFor, changeShareQuality, changeShareSound, changeShareSource, stopShare } from "./shareActions";
+import type { BestFor, ShareControllerState } from "./shareController";
 import { useScreenShareCapabilities, useShareHealthCause, useShareState } from "./useScreenShare";
 import type { StreamHealthCause } from "./streamHealth";
 
@@ -32,12 +33,18 @@ import type { StreamHealthCause } from "./streamHealth";
  */
 function QualityPopover({
   quality,
+  bestFor,
+  bestForAvailable,
   changing,
   onChange,
+  onBestFor,
 }: {
   quality: ShareQuality | null;
+  bestFor: BestFor;
+  bestForAvailable: boolean;
   changing: boolean;
   onChange(quality: ShareQuality): void;
+  onBestFor(bestFor: BestFor): void;
 }) {
   const { messages } = useI18n();
   const text = messages.screenShare;
@@ -71,7 +78,14 @@ function QualityPopover({
         ),
       }}
       renderContent={() => (
-        <QualityPopoverBody quality={quality} changing={changing} onChange={onChange} />
+        <QualityPopoverBody
+          quality={quality}
+          bestFor={bestFor}
+          bestForAvailable={bestForAvailable}
+          changing={changing}
+          onChange={onChange}
+          onBestFor={onBestFor}
+        />
       )}
     />
   );
@@ -84,12 +98,18 @@ function QualityPopover({
  */
 function QualityPopoverBody({
   quality,
+  bestFor,
+  bestForAvailable,
   changing,
   onChange,
+  onBestFor,
 }: {
   quality: ShareQuality | null;
+  bestFor: BestFor;
+  bestForAvailable: boolean;
   changing: boolean;
   onChange(quality: ShareQuality): void;
+  onBestFor(bestFor: BestFor): void;
 }) {
   const capabilities = useScreenShareCapabilities();
   const [privacyMode, setPrivacyMode] = useState<boolean | null>(null);
@@ -110,10 +130,92 @@ function QualityPopoverBody({
       <QualityFields
         offered={offered}
         quality={quality}
+        bestFor={bestFor}
+        showBestFor={bestForAvailable}
         disabled={changing || privacyMode === null}
         onChange={onChange}
+        onBestForChange={onBestFor}
       />
     </div>
+  );
+}
+
+/**
+ * The live share's numbers (M5; design 4.13): the last 10 s window of each encoding, as the
+ * publisher measured it. Pure text, refreshed by the publisher's timer.
+ */
+function StatsPopover({ stats }: { stats: readonly PublishStats[] }) {
+  const { messages } = useI18n();
+  const text = messages.screenShare;
+  const size = (value: { width: number; height: number } | null) =>
+    value === null ? text.statsUnknown : `${value.width}×${value.height}`;
+  return (
+    <HubPopover
+      label={text.stats}
+      title={text.stats}
+      closeLabel={text.statsClose}
+      size="md"
+      trigger={{
+        render: (props) => (
+          <button
+            {...anatomyProps("button", {
+              ...(props),
+              "type": "button",
+              "className": "hub-icon-button",
+              "data-scope": "icon-button",
+              "data-part": "root",
+              "data-size": "sm",
+              "data-tone": "neutral",
+              "data-share-part": "stats",
+              "aria-label": text.stats,
+            })}
+          >
+            <span data-scope="icon-button" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-icon-button hub-has-part hub-part-icon">
+              <BarChart3 size={16} />
+            </span>
+          </button>
+        ),
+      }}
+      renderContent={() => (
+        <div data-scope="share-stats" data-part="body" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-body">
+          {stats.length === 0 ? (
+            <p data-scope="share-stats" data-part="empty" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-empty">
+              {text.statsEmpty}
+            </p>
+          ) : (
+            stats.map((entry) => (
+              <section key={entry.encoding} data-scope="share-stats" data-part="encoding"
+                className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-encoding"
+              >
+                <p data-scope="share-stats" data-part="title" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-title">
+                  {text.statsEncoding(entry.encoding)}
+                </p>
+                <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
+                  {text.statsCapture(Math.round(entry.captureFps), size(entry.delivered), size(entry.asked))}
+                </p>
+                <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
+                  {text.statsEncode(Math.round(entry.encodeFps), entry.encodeMs.toFixed(1))}
+                </p>
+                <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
+                  {text.statsBitrate((entry.bitrateBps / 1_000_000).toFixed(1), entry.bitsPerPixel.toFixed(3))}
+                </p>
+                <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
+                  {text.statsKeyframes(entry.keyframes)}
+                </p>
+                <p data-scope="share-stats" data-part="row" data-numeric="" className="hub-has-scope hub-scope-share-stats hub-has-part hub-part-row">
+                  {text.statsDropped(
+                    entry.droppedEncoderQueue + entry.droppedPipeline + entry.droppedHost,
+                    entry.droppedEncoderQueue,
+                    entry.droppedPipeline,
+                    entry.droppedHost,
+                  )}
+                </p>
+              </section>
+            ))
+          )}
+        </div>
+      )}
+    />
   );
 }
 
@@ -144,11 +246,13 @@ export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string
       healthCause={healthCause}
       nameOf={nameOf}
       showPreview={!native}
+      bestForAvailable={!native}
       collapsed={card.collapsed}
       onToggleCollapsed={card.toggle}
       onStop={() => void stopShare()}
       onChangeSource={() => void changeShareSource()}
       onQuality={(quality) => void changeShareQuality(quality)}
+      onBestFor={(bestFor) => void changeShareBestFor(bestFor)}
       onSound={(on) => void changeShareSound(on)}
       previewLabel={text.previewLabel}
     />
@@ -162,11 +266,13 @@ export function ShareLiveView({
   healthCause,
   previewLabel,
   showPreview = true,
+  bestForAvailable = true,
   collapsed = false,
   onToggleCollapsed,
   onStop,
   onChangeSource,
   onQuality,
+  onBestFor,
   onSound,
 }: {
   share: Pick<
@@ -179,19 +285,22 @@ export function ShareLiveView({
     | "preview"
     | "sound"
     | "soundAvailable"
-  >;
+  > & { bestFor?: BestFor | null; stats?: PublishStats[] };
   nameOf(accountId: string): string;
   /** What is wrong with the stream, for the badge's dot (`null`: nothing). */
   healthCause?: StreamHealthCause | null;
   previewLabel: string;
   /** `false` where Rust captures natively (macOS): the page holds no stream to preview. */
   showPreview?: boolean;
+  /** `false` where the host cannot take "Best for" yet (the native capture). */
+  bestForAvailable?: boolean;
   /** Folded to the compact row; the choice is this device's (`liveCardPreference.ts`). */
   collapsed?: boolean;
   onToggleCollapsed(): void;
   onStop(): void;
   onChangeSource(): void;
   onQuality(quality: ShareQuality): void;
+  onBestFor(bestFor: BestFor): void;
   onSound(on: boolean): void;
 }) {
   const { messages } = useI18n();
@@ -284,7 +393,15 @@ export function ShareLiveView({
               {text.changeSource}
             </HubButton>
             <div data-scope="share-live" data-part="actions-end" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-actions-end">
-              <QualityPopover quality={share.quality} changing={held} onChange={onQuality} />
+              {showPreview && <StatsPopover stats={share.stats ?? []} />}
+              <QualityPopover
+                quality={share.quality}
+                bestFor={share.bestFor ?? "motion"}
+                bestForAvailable={bestForAvailable}
+                changing={held}
+                onChange={onQuality}
+                onBestFor={onBestFor}
+              />
               <HubIconButton
                 size="sm"
                 data-share-part="collapse"

@@ -59,6 +59,28 @@ describe("native open-intent intake", () => {
     expect(JSON.stringify(sink.accept.mock.calls)).not.toContain("%ZZ");
   });
 
+  it("takes an Android App Link or iOS Universal Link to the same open intent", () => {
+    const sink = sinkFixture();
+    consumeNativeUrls(
+      [
+        "https://yapp.contact/#4XH2K-9MQ7R",
+        "https://yapp.contact/#yapjoin1:AbC-d_e",
+        "https://yapp.contact/#<img src=x onerror=alert(1)>",
+      ],
+      sink,
+    );
+    expect(sink.accept).toHaveBeenNthCalledWith(1, {
+      kind: "add-friend",
+      invite: "4XH2K-9MQ7R",
+    });
+    expect(sink.accept).toHaveBeenNthCalledWith(2, {
+      kind: "join-space",
+      link: "yapjoin1:AbC-d_e",
+    });
+    expect(sink.accept).toHaveBeenCalledTimes(2);
+    expect(sink.reject).toHaveBeenCalledWith("invalid-scheme");
+  });
+
   it("cleans the running listener if cold intake fails", async () => {
     const unlisten = vi.fn();
     const source: NativeDeepLinkSource = {

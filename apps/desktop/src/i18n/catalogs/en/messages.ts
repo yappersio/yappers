@@ -110,8 +110,7 @@ export const messagesMessages = {
       : count === 1
         ? "1 new message"
         : `${count} new messages`,
-  newMessagesFrom: (name: string, count: number) =>
-    count === 1 ? `1 new message from ${name}` : `${count} new messages from ${name}`,
+  newMessageAnnouncement: (name: string, text: string) => `${name}: ${text}`,
   authorYou: "You",
   messageActions: "Message actions",
   copyText: "Copy text",
@@ -142,7 +141,6 @@ export const messagesMessages = {
   pinTimeline: (name: string) => `${name} pinned a message`,
   pinFailed: "Couldn't pin the message",
   unpinFailed: "Couldn't unpin the message",
-  reactionQueued: "Reaction queued",
   reactionError: (code: string) => commandErrorMessage("en", code, "messages.reactionError"),
 
   // Composer.

@@ -1185,6 +1185,63 @@ mod tests {
         .unwrap();
     }
 
+    /// SEC-2: with the app password set and the root closed at start, the
+    /// approval needs that password; with it, the approval succeeds.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_pairing_approval_with_a_closed_password_root_succeeds_with_the_password() {
+        use crate::{HubApp, PendingDevicePairing};
+        use hub_crypto::VaultPassword;
+
+        const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+            abandon abandon abandon about";
+
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let password = VaultPassword::new("pairing-closed-root");
+            let approver_directory = tempfile::tempdir().unwrap();
+            let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+            approver.create_seeded_password_account_fixture(MNEMONIC, &password);
+            approver.close_app_password_root();
+            let mut supervisor = AccountNetworkSupervisor::start(
+                Arc::clone(&approver),
+                hub_net::EndpointMode::LocalOnly,
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                approver.unlock_local_root_platform_user().await,
+                Err(crate::LocalRootUnlockError::AppPasswordRequired)
+            ));
+            let root = approver
+                .unlock_local_root_with_password(password, hub_core::time::unix_now_ms_saturating())
+                .await
+                .unwrap();
+            approver.replace_app_password_open_root(Some(root));
+
+            let joiner_directory = tempfile::tempdir().unwrap();
+            let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+            let pending = PendingDevicePairing::start(
+                Arc::clone(&joiner),
+                hub_net::EndpointMode::LocalOnly,
+                &hub_net::RelayChoice::Default,
+            )
+            .await
+            .unwrap();
+            let qr = hub_core::pairing_code::decode_pairing_qr(
+                pending.pairing_code().expect("forward pairing code"),
+            )
+            .unwrap();
+            let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
+            supervisor.approve_pairing_for_test(&qr).await.unwrap();
+            approver.close_app_password_root();
+            joiner_task.abort();
+            let _ = joiner_task.await;
+            supervisor.shutdown().await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
     async fn wait_for_device_status(
         app: &HubApp,
         device_id: hub_core::ids::DeviceId,
@@ -1362,7 +1419,6 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn approve_pairing_survives_transient_activation_candidate_changed() {
-        use hub_core::pairing_code::decode_pairing_qr;
         use hub_net::{EndpointConfig, EndpointMode};
         use iroh::SecretKey;
 
@@ -1411,13 +1467,15 @@ mod tests {
             let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
             let pending = PendingDevicePairing::start(
                 Arc::clone(&joiner),
-                EndpointMode::LocalOnly,
+                hub_net::EndpointMode::LocalOnly,
                 &hub_net::RelayChoice::Default,
             )
             .await
             .unwrap();
-            let qr =
-                decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
+            let qr = hub_core::pairing_code::decode_pairing_qr(
+                pending.pairing_code().expect("forward pairing code"),
+            )
+            .unwrap();
             let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
 
             // Force exactly one transient CAS conflict during activation's

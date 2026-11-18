@@ -1,0 +1,169 @@
+/*
+ * Accounts on this device (#156): the switcher row's avatar dot and the
+ * Settings › Accounts rows. Layout only; every colour is a look token.
+ */
+
+.hub-scope-accounts.hub-part-avatar {
+  position: relative;
+  display: grid;
+  width: var(--hub-icon-md);
+  height: var(--hub-icon-md);
+  place-items: center;
+}
+
+.hub-scope-accounts.hub-part-dot {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--hub-surface-raised);
+}
+
+.hub-scope-accounts.hub-part-dot[data-tone="attention"] {
+  background: var(--hub-danger);
+}
+
+.hub-scope-accounts.hub-part-dot[data-tone="waiting"] {
+  background: var(--hub-accent);
+}
+
+.hub-scope-accounts.hub-part-choice {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-accounts.hub-part-choice-panel {
+  position: absolute;
+  z-index: var(--hub-layer-local-raised);
+  inset-block-start: calc(100% + var(--hub-space-2));
+  inset-inline-start: 0;
+  display: grid;
+  min-inline-size: 14rem;
+  max-inline-size: min(22rem, calc(100vw - 2 * var(--hub-space-6)));
+  max-block-size: min(50vh, 20rem);
+  padding: var(--hub-space-1);
+  overflow-y: auto;
+  border: var(--hub-line-width, 1px) solid var(--hub-floating-edge, transparent);
+  border-radius: var(--hub-floating-radius, var(--hub-radius-lg));
+  background: var(--hub-surface-overlay-solid);
+  box-shadow: var(--hub-floating-shadow, var(--hub-shadow-float));
+  animation: hub-account-choice-in var(--hub-motion-enter, var(--hub-motion-fixed-200)) var(--hub-ease-standard, ease-out) both;
+}
+
+.hub-scope-accounts.hub-part-choice[data-placement="above"] .hub-scope-accounts.hub-part-choice-panel {
+  inset-block-start: auto;
+  inset-block-end: calc(100% + var(--hub-space-2));
+}
+
+.hub-scope-accounts.hub-part-choice-row {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  inline-size: 100%;
+  min-block-size: var(--hub-control-md);
+  padding: var(--hub-space-1) var(--hub-space-2);
+  border: 0;
+  border-radius: var(--hub-radius-sm);
+  background: transparent;
+  color: var(--hub-text-primary);
+  text-align: start;
+  cursor: pointer;
+}
+
+.hub-scope-accounts.hub-part-choice-row:is(:hover, :focus-visible) {
+  background: var(--hub-surface-hover);
+}
+
+.hub-scope-accounts.hub-part-choice-row:focus-visible {
+  outline: var(--hub-focus-width) solid var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+
+.hub-scope-accounts.hub-part-choice-row[aria-pressed="true"] {
+  background: var(--hub-surface-selected);
+}
+
+.hub-scope-accounts.hub-part-choice-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes hub-account-choice-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--hub-space-1));
+  }
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-accounts.hub-part-choice-panel {
+  animation: none;
+}
+
+.hub-scope-settings-accounts.hub-part-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--hub-space-3);
+  padding-block: var(--hub-space-3);
+}
+
+.hub-scope-settings-accounts.hub-part-row + .hub-scope-settings-accounts.hub-part-row {
+  border-block-start: 1px solid var(--hub-border-subtle);
+}
+
+.hub-scope-settings-accounts.hub-part-main {
+  display: grid;
+  min-width: 0;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-settings-accounts.hub-part-identity {
+  display: flex;
+  gap: var(--hub-space-2);
+  align-items: center;
+}
+
+.hub-scope-settings-accounts.hub-part-meta {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: var(--hub-space-1) var(--hub-space-2);
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-settings-accounts.hub-part-remove {
+  align-self: start;
+}
+
+.hub-scope-settings-accounts.hub-part-inactive {
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-caption);
+  align-self: center;
+  max-width: 18ch;
+  text-align: end;
+}
+
+.hub-scope-settings-accounts.hub-part-tip {
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-caption);
+}
+
+@media (max-width: 719px) {
+  .hub-scope-settings-accounts.hub-part-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hub-scope-settings-accounts.hub-part-remove,
+  .hub-scope-settings-accounts.hub-part-inactive {
+    justify-self: start;
+    text-align: start;
+    max-width: none;
+  }
+}

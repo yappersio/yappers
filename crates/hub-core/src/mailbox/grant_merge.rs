@@ -84,10 +84,42 @@ type Decisions<'a> = BTreeMap<(GrantKind, GrantId), Decision<'a>>;
 /// Limits are checked on the final result, so revocation plus addition is order
 /// independent. Inputs remain unchanged on conflict, Unknown or capacity refusal.
 /// Unknown entry semantics count as retired and merge only on identical bytes.
+/// The settled GC rule drops a revoked provider-check or WAKE decision.
 pub fn merge_grant_updates(
     current: &StoreGrantState,
     source_store: StoreId,
     incoming: &[CanonicalBytes<GrantUpdate, 219>],
+) -> Result<StoreGrantState, GrantMergeError> {
+    merge_grant_updates_inner(
+        current,
+        source_store,
+        incoming,
+        super::grants::retained_in_ledger,
+    )
+}
+
+/// Merges held registration decisions that are still waiting for their store's
+/// acknowledgement. A revoked WAKE decision stays in the member's own ledger
+/// until `retire_space_wake_grant` drops it; everything else follows the
+/// settled [`retained_in_ledger`](super::grants::retained_in_ledger) rule.
+pub fn merge_pending_grant_updates(
+    current: &StoreGrantState,
+    source_store: StoreId,
+    incoming: &[CanonicalBytes<GrantUpdate, 219>],
+) -> Result<StoreGrantState, GrantMergeError> {
+    merge_grant_updates_inner(
+        current,
+        source_store,
+        incoming,
+        super::grants::retained_pending_in_ledger,
+    )
+}
+
+fn merge_grant_updates_inner(
+    current: &StoreGrantState,
+    source_store: StoreId,
+    incoming: &[CanonicalBytes<GrantUpdate, 219>],
+    retained: impl Fn(&CanonicalBytes<GrantUpdate, 219>) -> Result<bool, CanonicalWireError>,
 ) -> Result<StoreGrantState, GrantMergeError> {
     if current.store_id != source_store {
         return Err(GrantMergeError::StoreMismatch);
@@ -148,11 +180,12 @@ pub fn merge_grant_updates(
             return Err(GrantMergeError::DecisionLimit);
         }
     }
-    // The GC rule: a decision it drops (a revoked provider-check grant) leaves the ledger,
-    // as it leaves the store's grant table.
+    // The GC rule: a decision it drops (a revoked provider-check grant, or a
+    // revoked WAKE once delivery is done) leaves the ledger, as it leaves the
+    // store's grant table.
     let mut kept = BTreeMap::new();
     for (identity, decision) in decisions {
-        if super::grants::retained_in_ledger(decision.bytes)? {
+        if retained(decision.bytes)? {
             kept.insert(identity, decision);
         }
     }

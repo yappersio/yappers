@@ -1,0 +1,595 @@
+//! #170: the waker side against a real two-member Space. A typed mention to
+//! an asleep member reaches that member's mailbox exactly once inside the
+//! coalescing window; an ordinary message in a mentions-only Space reaches
+//! nobody. The fixtures are trimmed copies of `roles_tests.rs`' own, per the
+//! sibling test modules' habit of copying rather than sharing helpers.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::{collections::BTreeSet, sync::Arc};
+
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    channel_message_payload::TextRef,
+    channel_object::derive_channel_object_commitment_digest,
+    channel_publication::decode_scoped_channel_publication,
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
+    mailbox::ids::{GrantId, SlotId},
+    presence_state::{
+        PresenceFlags, PresenceIncarnation, PresenceStateExt, PresenceStateUnsigned,
+        SignedPresenceState,
+    },
+    room_operation::RoomOperationKind,
+    room_scope::RoomScopeIdBody,
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
+    space_wake::{
+        SpaceWakeLevel, SpaceWakeMailboxRoute, SpaceWakeRegistration, SpaceWakeRegistrationExt,
+        SpaceWakeStore,
+    },
+    wire::{Ed25519Signature, WireVersion},
+};
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_store::LocalIdentity;
+
+use crate::{
+    HubApp, InitialVaultProtector, UnlockedLocalDevice,
+    scoped_room::{authoring, governance},
+    space_waker::{SpaceWakeDelivery, SpaceWaker},
+};
+
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    unlocked: UnlockedLocalDevice,
+}
+
+impl TestAccount {
+    fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        Self {
+            _dir: dir,
+            app,
+            identity,
+            unlocked,
+        }
+    }
+
+    fn device(&self) -> &DeviceKeyBundle {
+        self.unlocked.signing_device()
+    }
+
+    fn device_id(&self) -> DeviceId {
+        self.device().device_id()
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.identity.account_id()
+    }
+}
+
+fn import_scope(from: &TestAccount, to: &TestAccount, room_id: RoomId, scope: RoomScopeIdBody) {
+    let operations = authoring::fetch_scope_operations(from.app.store(), scope)
+        .expect("read the source scope's operations");
+    let mut objects = Vec::new();
+    for operation in &operations {
+        if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+            continue;
+        }
+        let publication = decode_scoped_channel_publication(operation).expect("decode publication");
+        let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+            .expect("derive channel object id");
+        if let Some(object) = from
+            .app
+            .store()
+            .room_scoped_object(object_id)
+            .expect("read channel object")
+        {
+            objects.push(object);
+        }
+    }
+    let report = to
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations, objects)
+        .expect("import the scope");
+    assert!(report.rejected.is_empty(), "import rejected: {report:?}");
+}
+
+fn import_space(from: &TestAccount, to: &TestAccount, room_id: RoomId) {
+    import_scope(from, to, room_id, authoring::space_scope(room_id));
+}
+
+/// A Space and its `general` channel, owned by `owner`, with `members`
+/// admitted and every scope imported both ways. `roles_tests.rs`' fixture,
+/// trimmed to one channel.
+fn room_with_members(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+    base_ms: u64,
+) -> (RoomId, RoomChannelId) {
+    let owner_rooms = owner.app.scoped_rooms();
+    let room_id = owner_rooms
+        .create_space(owner.device(), "Space", base_ms)
+        .expect("create space")
+        .room_id;
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(members.iter().copied());
+    for a in &everyone {
+        for b in &everyone {
+            if a.account_id() != b.account_id() {
+                a.app.scoped_rooms().register_account_authority(
+                    b.app
+                        .scoped_rooms()
+                        .local_account_authority(room_id)
+                        .expect("peer local authority"),
+                );
+            }
+        }
+    }
+    let channel_id = owner_rooms
+        .create_channel(owner.device(), room_id, "general", base_ms + 10)
+        .expect("create channel");
+    let mut step_ms = base_ms + 20;
+    for member in members {
+        let member_rooms = member.app.scoped_rooms();
+        let ticket = owner_rooms
+            .invite(owner.device(), room_id, member.account_id(), step_ms)
+            .expect("invite member");
+        import_space(owner, member, room_id);
+        let request = member_rooms
+            .request_join(member.device(), &ticket, step_ms + 10)
+            .expect("build join request");
+        let acceptance = member_rooms
+            .accept_join(member.device(), &ticket, request, step_ms + 20)
+            .expect("member accepts the invite");
+        let report = owner_rooms
+            .import_operations(room_id, vec![acceptance.clone()], Vec::new())
+            .expect("owner imports the acceptance");
+        assert!(
+            report.admitted.contains(&acceptance.unsigned.operation_id),
+            "{report:?}"
+        );
+        owner_rooms
+            .grant_channel_access(
+                owner.device(),
+                room_id,
+                channel_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: acceptance.unsigned.operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
+                step_ms + 30,
+            )
+            .expect("grant channel access");
+        step_ms += 40;
+    }
+    // The channel's keys ride the owner's lane (ADR 0055 plan slice S46a).
+    let owner_lane = {
+        let membership = governance::state(&owner.app, room_id)
+            .expect("read the Space")
+            .channel_lane_basis(channel_id, owner.account_id())
+            .expect("the owner holds channel access");
+        authoring::writer_scope(room_id, channel_id, owner.account_id(), membership)
+    };
+    for member in members {
+        import_space(owner, member, room_id);
+        import_scope(
+            owner,
+            member,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+        import_scope(owner, member, room_id, owner_lane);
+    }
+    (room_id, channel_id)
+}
+
+fn registration(room_id: RoomId) -> SpaceWakeRegistration {
+    SpaceWakeRegistration {
+        version: WireVersion::new(),
+        room: room_id,
+        stores: BoundedVec::new(vec![SpaceWakeStore {
+            mailbox: SpaceWakeMailboxRoute {
+                store: hub_core::mailbox::ids::StoreId::from_bytes([9; 16]),
+                endpoint: [9; 32],
+                relay_hint: BoundedBytes::new(Vec::new()).unwrap(),
+            },
+            grant_id: GrantId::from_bytes([8; 16]),
+            slot: SlotId::from_bytes([7; 16]),
+        }])
+        .unwrap(),
+        level: SpaceWakeLevel::MENTIONS,
+        channels: BoundedVec::new(Vec::new()).unwrap(),
+        revision: 1,
+        issued_at_ms: 1_000,
+        not_after_ms: 1_000_000,
+        ext: SpaceWakeRegistrationExt::default(),
+    }
+}
+
+/// Authors one message, optionally naming `mention`.
+fn send(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    text: &str,
+    mention: Option<AccountId>,
+    at_ms: u64,
+) -> RoomOperationId {
+    let scoped = author.app.scoped_rooms();
+    scoped
+        .ensure_writer_lane(author.device(), room_id, channel_id, at_ms)
+        .expect("open the author's writer lane");
+    let refs = mention.map_or_else(Vec::new, |account| {
+        vec![TextRef {
+            start: 0,
+            end: 7,
+            target: hub_core::channel_message_payload::TextRefTarget::Member(account),
+        }]
+    });
+    scoped
+        .author_text(
+            author.device(),
+            room_id,
+            channel_id,
+            text,
+            &refs,
+            None,
+            None,
+            at_ms + 1,
+        )
+        .expect("send a message")
+        .operation_id
+}
+
+#[tokio::test]
+async fn a_mention_wakes_an_asleep_member_once_and_ordinary_messages_do_not() {
+    let owner = TestAccount::create("space-waker-owner");
+    let member = TestAccount::create("space-waker-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room_id]));
+    let registration = registration(room_id);
+    owner
+        .app
+        .store()
+        .set_space_wake_registration(
+            room_id,
+            member.account_id(),
+            member.device_id(),
+            &registration,
+        )
+        .unwrap();
+
+    let (delivery, records) = SpaceWakeDelivery::recording();
+    let session = owner.unlocked.duplicate_vault_session().unwrap();
+    let (device, _endpoint) = session.into_parts();
+    let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
+
+    // An ordinary message in a mentions-only Space wakes nobody.
+    let ordinary = send(&owner, room_id, channel_id, "just talking", None, 1_100);
+    waker
+        .wake_message(
+            (room_id, channel_id, ordinary),
+            1_101,
+            11_101,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert!(records.lock().unwrap().is_empty());
+
+    // A typed mention wakes the member's own mailbox once.
+    let mention = send(
+        &owner,
+        room_id,
+        channel_id,
+        "@asleep hi",
+        Some(member.account_id()),
+        1_200,
+    );
+    waker
+        .wake_message(
+            (room_id, channel_id, mention),
+            1_201,
+            11_201,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    let delivered = records.lock().unwrap().clone();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(
+        delivered[0].entries,
+        vec![(GrantId::from_bytes([8; 16]), SlotId::from_bytes([7; 16]))]
+    );
+
+    // A second mention inside the thirty-second window adds no wake.
+    let again = send(
+        &owner,
+        room_id,
+        channel_id,
+        "@asleep again",
+        Some(member.account_id()),
+        1_300,
+    );
+    waker
+        .wake_message(
+            (room_id, channel_id, again),
+            1_301,
+            11_301,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert_eq!(records.lock().unwrap().len(), 1);
+}
+
+/// S10: an expired registration is not a target and is pruned from the store.
+#[tokio::test]
+async fn an_expired_registration_is_skipped_and_pruned() {
+    let owner = TestAccount::create("space-waker-expired-owner");
+    let member = TestAccount::create("space-waker-expired-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room_id]));
+    let mut expired = registration(room_id);
+    expired.not_after_ms = 1_500;
+    owner
+        .app
+        .store()
+        .set_space_wake_registration(room_id, member.account_id(), member.device_id(), &expired)
+        .unwrap();
+    let (delivery, records) = SpaceWakeDelivery::recording();
+    let session = owner.unlocked.duplicate_vault_session().unwrap();
+    let (device, _endpoint) = session.into_parts();
+    let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
+    let mention = send(
+        &owner,
+        room_id,
+        channel_id,
+        "@asleep hi",
+        Some(member.account_id()),
+        2_000,
+    );
+    waker
+        .wake_message(
+            (room_id, channel_id, mention),
+            2_001,
+            12_001,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert!(records.lock().unwrap().is_empty());
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .space_wake_registration(room_id, member.account_id(), member.device_id())
+            .unwrap(),
+        None
+    );
+}
+
+/// Item 8: a registration level this build does not know acts as MENTIONS;
+/// an unknown channel override is ignored, so level ALL still applies.
+#[tokio::test]
+async fn unknown_levels_and_overrides_keep_their_safety_meaning() {
+    use hub_core::space_wake::{SpaceWakeChannel, SpaceWakeChannelState};
+
+    let owner = TestAccount::create("space-waker-unknown-owner");
+    let member = TestAccount::create("space-waker-unknown-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room_id]));
+    let (delivery, records) = SpaceWakeDelivery::recording();
+    let session = owner.unlocked.duplicate_vault_session().unwrap();
+    let (device, _endpoint) = session.into_parts();
+    let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
+
+    let mut all = registration(room_id);
+    all.level = SpaceWakeLevel::ALL;
+    all.channels = BoundedVec::new(vec![SpaceWakeChannel {
+        channel: channel_id,
+        state: SpaceWakeChannelState(9),
+    }])
+    .unwrap();
+    all.revision = 1;
+    owner
+        .app
+        .store()
+        .set_space_wake_registration(room_id, member.account_id(), member.device_id(), &all)
+        .unwrap();
+    let ordinary = send(&owner, room_id, channel_id, "all level", None, 1_100);
+    waker
+        .wake_message(
+            (room_id, channel_id, ordinary),
+            1_101,
+            11_101,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert_eq!(records.lock().unwrap().len(), 1, "level ALL still wakes");
+
+    // An unknown level is mentions-only: an ordinary message no longer wakes.
+    let (other_room, other_channel) = room_with_members(&owner, &[&member], 2_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([other_room]));
+    let mut unknown = registration(other_room);
+    unknown.level = SpaceWakeLevel(9);
+    unknown.revision = 1;
+    owner
+        .app
+        .store()
+        .set_space_wake_registration(
+            other_room,
+            member.account_id(),
+            member.device_id(),
+            &unknown,
+        )
+        .unwrap();
+    let before = records.lock().unwrap().len();
+    let ordinary = send(&owner, other_room, other_channel, "nothing", None, 2_100);
+    waker
+        .wake_message(
+            (other_room, other_channel, ordinary),
+            2_101,
+            12_101,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert_eq!(records.lock().unwrap().len(), before);
+}
+
+/// Item 1: a plain member's raw presence hint (fields 4 and 6) with the
+/// lowest device id never becomes a waker; only an account that passes
+/// `grants_mirror` with a manifest device does.
+#[tokio::test]
+async fn a_plain_member_announcing_mirror_and_waker_hints_with_a_low_device_id_is_ignored() {
+    let owner = TestAccount::create("space-waker-hint-owner");
+    let member = TestAccount::create("space-waker-hint-member");
+    let (room_id, _channel) = room_with_members(&owner, &[&member], 1_000);
+    let now = 2_000;
+    let hint = |account_id: AccountId, device_id: DeviceId| SignedPresenceState {
+        version: WireVersion::new(),
+        unsigned: PresenceStateUnsigned {
+            version: WireVersion::new(),
+            room_id,
+            account_id,
+            device_id,
+            device_generation: 1,
+            incarnation: PresenceIncarnation::from_bytes([7; 16]),
+            sequence: 1,
+            flags: PresenceFlags::NONE,
+            created_at_ms: now,
+            ext: PresenceStateExt {
+                mirror: Some(()),
+                waker: Some(()),
+                ..PresenceStateExt::default()
+            },
+        },
+        device_signature: Ed25519Signature::from_bytes([1; 64]),
+    };
+    owner
+        .app
+        .scoped_room_runtime
+        .space_presence()
+        .admit_validated(
+            room_id,
+            vec![
+                hint(member.account_id(), DeviceId::from_bytes([1; 32])),
+                hint(owner.account_id(), owner.device_id()),
+            ],
+            now,
+        );
+    let rooms = owner.app.scoped_rooms();
+    assert!(!rooms.space_wake_active_waker(room_id, DeviceId::from_bytes([1; 32]), now));
+    assert!(rooms.space_wake_active_waker(room_id, owner.device_id(), now));
+    // Only the local device is left standing, and a member never registers
+    // with itself.
+    assert!(rooms.space_wake_wakers(room_id, now).is_empty());
+}
+
+/// M2/M9: the waker's answer carries the revision it holds, so a stale
+/// registration re-bases above it instead of being counted as stored, and a
+/// clear at a newer revision removes the row.
+#[tokio::test]
+async fn a_stale_registration_answers_the_held_revision_and_a_newer_clear_removes_it() {
+    use hub_core::space_wake::SpaceWakeRegisteredState;
+    use hub_crypto::OsEntropy;
+
+    let owner = TestAccount::create("space-waker-stale-owner");
+    let member = TestAccount::create("space-waker-stale-member");
+    let (room_id, _channel) = room_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room_id]));
+    let deliver_answer = |registration: &SpaceWakeRegistration, sealed| {
+        owner.app.scoped_rooms().answer_space_wake_register(
+            owner.device(),
+            room_id,
+            member.account_id(),
+            (member.device_id(), member.device().generation()),
+            registration.revision,
+            &sealed,
+            2_000,
+        )
+    };
+
+    let mut current = registration(room_id);
+    current.revision = 2;
+    let sealed = hub_crypto::space_wake::seal_space_wake_registration(
+        owner.device().encryption_key().public_key(),
+        room_id,
+        member.device_id(),
+        owner.device_id(),
+        &current,
+        member.device(),
+        &mut OsEntropy,
+    )
+    .unwrap();
+    let stored = deliver_answer(&current, sealed);
+    assert_eq!(stored.state, SpaceWakeRegisteredState::STORED);
+    assert_eq!(stored.current, 2);
+
+    let mut stale = registration(room_id);
+    stale.revision = 1;
+    let sealed = hub_crypto::space_wake::seal_space_wake_registration(
+        owner.device().encryption_key().public_key(),
+        room_id,
+        member.device_id(),
+        owner.device_id(),
+        &stale,
+        member.device(),
+        &mut OsEntropy,
+    )
+    .unwrap();
+    let answer = deliver_answer(&stale, sealed);
+    assert_eq!(answer.state, SpaceWakeRegisteredState::STALE);
+    assert_eq!(answer.current, 2);
+
+    let mut clear = registration(room_id);
+    clear.revision = 3;
+    clear.stores = BoundedVec::new(Vec::new()).unwrap();
+    clear.channels = BoundedVec::new(Vec::new()).unwrap();
+    clear.not_after_ms = 0;
+    let sealed = hub_crypto::space_wake::seal_space_wake_registration(
+        owner.device().encryption_key().public_key(),
+        room_id,
+        member.device_id(),
+        owner.device_id(),
+        &clear,
+        member.device(),
+        &mut OsEntropy,
+    )
+    .unwrap();
+    assert_eq!(
+        deliver_answer(&clear, sealed).state,
+        SpaceWakeRegisteredState::STORED
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .space_wake_registration(room_id, member.account_id(), member.device_id())
+            .unwrap(),
+        None
+    );
+}

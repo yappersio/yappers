@@ -138,7 +138,7 @@ describe("deviceRevokeRequest", () => {
 
     // Confirm: the host runs the action.
     await expect(request.action?.(signal)).resolves.toMatchObject({ ok: true });
-    expect(revokeDevice).toHaveBeenCalledExactlyOnceWith("device-a", 2);
+    expect(revokeDevice).toHaveBeenCalledExactlyOnceWith("device-a", 2, undefined);
   });
 
   it("goes stale when the device stops being an active one", () => {
@@ -188,6 +188,7 @@ describe("revokeDeviceAction", () => {
     await revokeDeviceAction(context());
     const notices = Object.values(feedbackStore.getState().notices);
     expect(notices.map((notice) => notice.message)).toEqual(["device-network-refresh-degraded"]);
+    expect(notices[0]?.policy.durability).toBe("transient");
   });
 
   it("refuses an answer for another device without touching the app", async () => {

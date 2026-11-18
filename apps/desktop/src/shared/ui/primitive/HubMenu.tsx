@@ -387,7 +387,8 @@ function MenuLevel({
         },
         "onClick": () => toggle(false),
       })} >
-        <RowBody icon={item.icon} icons={icons} label={item.label} shortcut={item.shortcut}>
+        <RowBody icon={item.icon} icons={icons} label={item.label} description={item.description}
+          shortcut={item.shortcut}>
           {item.checked && <Check aria-hidden="true" size={16} />}
         </RowBody>
       </button>

@@ -60,7 +60,7 @@ impl DesktopState {
                 }
                 drop(pairing);
                 let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-                return self.build_snapshot(account, revision).map(|snapshot| {
+                return self.snapshot_for(account, revision).map(|snapshot| {
                     JoinerPairingAction::Snapshot {
                         snapshot,
                         account_ready: false,
@@ -79,7 +79,7 @@ impl DesktopState {
                 starting.cancelled = Some(CancelReason::User);
                 drop(pairing);
                 let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-                return self.build_snapshot(account, revision).map(|snapshot| {
+                return self.snapshot_for(account, revision).map(|snapshot| {
                     JoinerPairingAction::Snapshot {
                         snapshot,
                         account_ready: false,
@@ -132,7 +132,7 @@ impl DesktopState {
             *pairing = JoinerPairingState::Idle;
             drop(pairing);
             let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-            self.build_snapshot(account, revision)
+            self.snapshot_for(account, revision)
                 .map(|snapshot| JoinerPairingAction::Snapshot {
                     snapshot,
                     account_ready: false,
