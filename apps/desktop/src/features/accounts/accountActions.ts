@@ -94,6 +94,29 @@ export async function switchToAccount(
   return switchNow(entry, false, confirm, text, locale);
 }
 
+/**
+ * Leaves an empty added account with `Back to {label}`: the host swaps back to
+ * the other account and drops the empty slot. Nothing is asked, because the
+ * slot holds no account yet.
+ */
+export async function leaveAddedAccount(
+  slot: string,
+  label: string,
+  locale: Locale,
+): Promise<void> {
+  beginSwitching(slot, label);
+  try {
+    const remaining = await accountsRemove(slot);
+    if (remaining !== null) {
+      applyAccounts(remaining);
+      endSwitching();
+    }
+  } catch (error) {
+    endSwitching();
+    failureToast(locale, commandErrorCode(error));
+  }
+}
+
 /** Adds an empty account, handing it this account's look before the host swaps in. */
 export async function addAccount(locale: Locale): Promise<void> {
   writeLookSeed(appearanceStore.getState().committed);
