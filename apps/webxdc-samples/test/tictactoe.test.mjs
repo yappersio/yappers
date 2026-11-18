@@ -13,7 +13,8 @@ import {
   initialState,
   reduce,
 } from "../tictactoe/logic.js";
-import { applyDeliveries, makeUpdate, reverse } from "./host.mjs";
+import { loadApp, nodeText } from "./dom.mjs";
+import { applyDeliveries, FakePeer, makeUpdate, reverse } from "./host.mjs";
 
 const ada = { addr: "ada", name: "Ada" };
 const emre = { addr: "emre", name: "Emre" };
@@ -181,4 +182,25 @@ test("only the two players can move and vote", () => {
   assert.equal(createMove(derive(state), 0, emre, 2_000), null, "O cannot move first");
   assert.ok(createMove(derive(state), 0, ada, 2_000));
   assert.equal(displayName("", "abcdefghij"), "abcdefgh");
+});
+
+test("the app keeps an earlier join that arrives after a newer move from the same sender", async () => {
+  const host = new FakePeer("peer", "Peer");
+  const app = await loadApp("../tictactoe/app.js", host);
+  let state = initialState();
+  const adaJoin = createJoin(ada, state, 1_000);
+  state = deliver(state, adaJoin, ada);
+  const emreJoin = createJoin(emre, state, 1_001);
+  state = deliver(state, emreJoin, emre);
+  const adaMove = createMove(derive(state), 0, ada, 2_000);
+  assert.ok(adaMove);
+  // Ada authored join sequence 1 and move sequence 2, but the move arrives first.
+  host.receive(adaMove, ada, { sequence: 2 });
+  host.receive(adaJoin, ada, { sequence: 1 });
+  host.receive(emreJoin, emre, { sequence: 1 });
+  app.flushFrames();
+  const board = app.document.getElementById("board");
+  assert.equal(nodeText(board.children[0]), "X");
+  assert.match(nodeText(app.document.getElementById("legend")), /Ada/);
+  app.restore();
 });

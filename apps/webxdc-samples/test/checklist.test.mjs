@@ -12,6 +12,7 @@ import {
   updateSender,
   visibleItems,
 } from "../checklist/logic.js";
+import { loadApp, nodeText } from "./dom.mjs";
 import { applyDeliveries, FakePeer, reverse } from "./host.mjs";
 
 const ada = { addr: "ada", name: "Ada" };
@@ -116,4 +117,20 @@ test("the fake peer host delivers the same operation set in two orders", () => {
     right.receive(delivery.payload, delivery.from);
   }
   assert.deepEqual(visibleItems(leftState), visibleItems(rightState));
+});
+
+test("the app keeps an earlier update that arrives after a newer one from the same sender", async () => {
+  const host = new FakePeer("peer", "Peer");
+  const app = await loadApp("../checklist/app.js", host);
+  const first = createAdd("First", ada, 1_000);
+  const second = createAdd("Second", ada, 1_001);
+  // Ada authored sequence 1 then 2, but one peer receives 2 first.
+  host.receive(second, ada, { sequence: 2 });
+  host.receive(first, ada, { sequence: 1 });
+  app.flushFrames();
+  const list = app.document.getElementById("list");
+  assert.equal(list.children.length, 2, "both updates must survive");
+  assert.match(nodeText(list), /First/);
+  assert.match(nodeText(list), /Second/);
+  app.restore();
 });

@@ -4,13 +4,13 @@
 // what the apps read: selfAddr, selfName, yappers.canWrite, sendUpdate,
 // setUpdateListener and the host-verified sender/sequence metadata.
 
-export function makeUpdate(payload, sender, sequence) {
+export function makeUpdate(payload, sender, sequence, seen = []) {
   return {
     payload,
     yappers: {
       sender: { addr: sender.addr, device: "test-device" },
       sequence,
-      seen: [],
+      seen,
     },
     info: {
       serial: sequence,
@@ -43,10 +43,16 @@ export class FakePeer {
   }
 
   // What the host does for this receiver: one arrival-order sequence, verified
-  // sender metadata, one callback call.
-  receive(payload, sender) {
+  // sender metadata, one callback call. A test may pass the author's own
+  // sequence instead, to deliver one sender's updates out of order.
+  receive(payload, sender, { sequence, seen } = {}) {
     this.sequence += 1;
-    const update = makeUpdate(payload, sender, this.sequence);
+    const update = makeUpdate(
+      payload,
+      sender,
+      sequence ?? this.sequence,
+      seen ?? [],
+    );
     for (const listener of this.listeners) listener(update);
     return update;
   }

@@ -185,16 +185,10 @@ rematch.addEventListener("click", () => {
   if (vote) send(vote);
 });
 
-// A host's per-sender sequence is monotonic in arrival order; an older replay
-// from the same sender is dropped before it can move the game backwards.
-const lastSequence = new Map();
+// The sequence is the author's, not this receiver's arrival order, so an
+// update with a lower sequence can still be new. The reducer applies every
+// operation idempotently; a replayed operation changes nothing.
 host.setUpdateListener((update) => {
-  const sender = update?.yappers?.sender;
-  if (sender?.addr && typeof update.yappers.sequence === "number") {
-    const previous = lastSequence.get(sender.addr) ?? -1;
-    if (update.yappers.sequence <= previous) return;
-    lastSequence.set(sender.addr, update.yappers.sequence);
-  }
   state = reduce(state, update);
   render();
 });
