@@ -1334,8 +1334,8 @@ mod tests {
     };
 
     use hub_app::{
-        MeterReading, ScreenShareError, ShareFrameRate, ShareQuality, ShareResolution,
-        ShareSession, ShareSettings, StreamSettings,
+        MeterReading, ScreenShareError, ShareBestFor, ShareFrameRate, ShareQuality,
+        ShareResolution, ShareSession, ShareSettings, StreamSettings,
     };
     use hub_core::room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode};
     use hub_core::wire::AudioCodecProfile;
@@ -1879,6 +1879,7 @@ mod tests {
             quality: ShareQuality {
                 resolution: ShareResolution::P720,
                 frame_rate: ShareFrameRate::Fps30,
+                best_for: ShareBestFor::Motion,
             },
             stream: StreamSettings {
                 codec: AudioCodecProfile::H264_ANNEXB,

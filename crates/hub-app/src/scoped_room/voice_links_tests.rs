@@ -55,9 +55,9 @@ use tokio::{sync::mpsc, time::Instant};
 use crate::{
     AudioCaptureFrame, EncodedVideoFrame, HubApp, InitialVaultProtector, LiveAudioMediaHandle,
     LiveShare, LiveViewer, PushOutcome, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
-    ScreenShareError, ScreenShareState, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution,
-    ShareSettings, SharerEvent, StreamPeer, StreamSettings, VideoDecoders, ViewerEvent,
-    ViewerFrame, WatchAsk, WatchEnd, WatchSession, live_audio_media_channel,
+    ScreenShareError, ScreenShareState, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality,
+    ShareResolution, ShareSettings, SharerEvent, StreamPeer, StreamSettings, VideoDecoders,
+    ViewerEvent, ViewerFrame, WatchAsk, WatchEnd, WatchSession, live_audio_media_channel,
 };
 
 use super::{
@@ -1539,6 +1539,7 @@ fn share_settings() -> ShareSettings {
         quality: ShareQuality {
             resolution: ShareResolution::P720,
             frame_rate: ShareFrameRate::Fps30,
+            best_for: ShareBestFor::Motion,
         },
         stream: StreamSettings {
             codec: AudioCodecProfile::H264_ANNEXB,

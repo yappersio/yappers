@@ -237,14 +237,17 @@ export function GoLiveDialogView({
               bestFor={choice.bestFor}
               showBestFor={bestForAvailable}
               disabled={working}
-              onChange={(quality) =>
+              onChange={(quality) => {
+                const bestFor = bestForForFrameRate(quality.frameRate, choice.bestFor);
+                onChange({ ...choice, quality: { ...quality, bestFor }, bestFor });
+              }}
+              onBestForChange={(bestFor) =>
                 onChange({
                   ...choice,
-                  quality,
-                  bestFor: bestForForFrameRate(quality.frameRate, choice.bestFor),
+                  quality: choice.quality === null ? null : { ...choice.quality, bestFor },
+                  bestFor,
                 })
               }
-              onBestForChange={(bestFor) => onChange({ ...choice, bestFor })}
             />
             <div data-scope="go-live" data-part="estimate" data-privacy={privacyMode || undefined}
               className="hub-has-scope hub-scope-go-live hub-has-part hub-part-estimate"

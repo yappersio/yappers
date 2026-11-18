@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use hub_app::{ShareFrameRate, ShareResolution};
+use hub_app::{ShareBestFor, ShareFrameRate, ShareResolution};
 use serde_json::json;
 use tokio::{sync::oneshot, time::timeout};
 
@@ -210,6 +210,7 @@ fn quality(resolution: ShareResolution, frame_rate: ShareFrameRate) -> ShareQual
     ShareQuality {
         resolution,
         frame_rate,
+        best_for: ShareBestFor::Motion,
     }
 }
 

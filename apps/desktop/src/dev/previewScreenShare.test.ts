@@ -127,8 +127,8 @@ async function watch(sharer: StreamPeer, decoders: Array<"vp8" | "h264_annexb"> 
 }
 
 const SHARE: ShareSettings = {
-  quality: { resolution: "p1080", frameRate: 30 },
-  stream: { codec: "vp8", width: 1_920, height: 1_080, fps: 30, audio: false },
+  quality: { resolution: "p1080", frameRate: 30, bestFor: "motion" },
+  stream: { codec: "vp8", width: 1_920, height: 1_080, fps: 30, audio: false, low: false },
 };
 
 async function share(settings: ShareSettings = SHARE) {
@@ -419,8 +419,8 @@ describe("sharing", () => {
     const { handle, seen } = await share();
     await settle(0);
     await handle.update({
-      quality: { resolution: "p720", frameRate: 15 },
-      stream: { codec: "vp8", width: 1_280, height: 720, fps: 15, audio: false },
+      quality: { resolution: "p720", frameRate: 15, bestFor: "motion" },
+      stream: { codec: "vp8", width: 1_280, height: 720, fps: 15, audio: false, low: false },
     });
     await settle(0);
     expect(seen.targets.at(-1)).toEqual({ encoding: 0, bitrateBps: 900_000, fps: 15, resolution: "p720" });
@@ -468,7 +468,7 @@ describe("sharing", () => {
 describe("sharing from a Mac", () => {
   const request = {
     surface: "window",
-    quality: { resolution: "p720", frameRate: 15 },
+    quality: { resolution: "p720", frameRate: 15, bestFor: "motion" },
     sound: true,
   } as const;
   const handlers = (): SharerHandlers => ({
@@ -498,7 +498,7 @@ describe("sharing from a Mac", () => {
       audio: true,
     });
     await handle.changeSource();
-    await handle.update({ quality: { resolution: "p1080", frameRate: 30 }, sound: false });
+    await handle.update({ quality: { resolution: "p1080", frameRate: 30, bestFor: "motion" }, sound: false });
     expect((await getScreenShareState()).live[0]?.stream.audio).toBe(false);
     await handle.stop();
     expect((await getScreenShareState()).live).toHaveLength(0);

@@ -47,8 +47,8 @@ const GENERATION = "18446744073709551615";
 const ENCODER = { codecString: "avc1.640028", hardware: true, temporalLayers: false };
 
 const settings: ShareSettings = {
-  quality: { resolution: "p1080", frameRate: 30 },
-  stream: { codec: "h264_annexb", width: 1_920, height: 1_080, fps: 30, audio: false },
+  quality: { resolution: "p1080", frameRate: 30, bestFor: "motion" },
+  stream: { codec: "h264_annexb", width: 1_920, height: 1_080, fps: 30, audio: false, low: false },
 };
 
 const frameHeader = (sequence: number, track: FrameHeader["track"] = "screen"): FrameHeader => ({
@@ -68,8 +68,8 @@ const stateFixture = {
     {
       track: "camera",
       generation: "5",
-      quality: { resolution: "p720", frameRate: 30 },
-      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 30, audio: false },
+      quality: { resolution: "p720", frameRate: 30, bestFor: "motion" },
+      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 30, audio: false, low: true },
       viewers: [{ peer: SHARER, parent: null, depth: 1 }],
     },
   ],
@@ -111,6 +111,7 @@ const settingsFixture = {
       maxWidth: 1_280,
       maxHeight: 720,
       targetBps: 2_500_000,
+      sharpTextBps: 1_500_000,
       directViewers: 3,
     },
   ],
@@ -142,6 +143,7 @@ describe("parsers", () => {
   it("reads the state's publications, subscriptions and streams", () => {
     const state = parseScreenShareState(stateFixture);
     expect(state.live[0]?.track).toBe("camera");
+    expect(state.live[0]?.stream.low).toBe(true);
     expect(state.watching).toEqual([{ sharer: SHARER, track: "screen" }]);
     expect(state.streams[0]?.track).toBe("screen");
     expect(state.streams[0]?.info.encodings[0]?.bitrateKbps).toBe(2_500);
@@ -149,6 +151,12 @@ describe("parsers", () => {
     expect(() =>
       parseScreenShareState({ ...stateFixture, extra: true }),
     ).toThrow();
+    expect(() =>
+      parseScreenShareState({
+        ...stateFixture,
+        live: [{ ...stateFixture.live[0], stream: { ...stateFixture.live[0].stream, low: undefined } }],
+      }),
+    ).toThrow("low");
   });
 
   it("reads the settings with the camera's encodings", async () => {
@@ -237,6 +245,42 @@ describe("publishing", () => {
     }, ENCODER);
     await expect(handle.push([])).resolves.toEqual([]);
     expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("carries the camera's low flag to the host", async () => {
+    invokeMock.mockResolvedValueOnce({ generation: "12" });
+    await startPublication(
+      "camera",
+      { ...settings, stream: { ...settings.stream, low: true } },
+      {
+        onTargets: vi.fn(),
+        onKeyframeWanted: vi.fn(),
+        onNotice: vi.fn(),
+        onViewers: vi.fn(),
+        onEnded: vi.fn(),
+      },
+      ENCODER,
+    );
+    const [command, argument] = invokeMock.mock.calls[0] ?? [];
+    expect(command).toBe("screen_share_start");
+    expect((argument as { settings: ShareSettings }).settings.stream.low).toBe(true);
+  });
+
+  it("sends an already-laid-out batch untouched", async () => {
+    invokeMock.mockResolvedValueOnce({ generation: "12" });
+    invokeMock.mockResolvedValueOnce(["accepted"]);
+    const handle = await startPublication("camera", settings, {
+      onTargets: vi.fn(),
+      onKeyframeWanted: vi.fn(),
+      onNotice: vi.fn(),
+      onViewers: vi.fn(),
+      onEnded: vi.fn(),
+    }, ENCODER);
+    const batch = encodeFrameBatch(7, [
+      { subscription: 0, message: encodeFrameMessage(frameHeader(1), new Uint8Array([1])) },
+    ]);
+    await expect(handle.pushBatch(batch)).resolves.toEqual(["accepted"]);
+    expect(invokeMock).toHaveBeenLastCalledWith("screen_share_push_frames", batch);
   });
 });
 

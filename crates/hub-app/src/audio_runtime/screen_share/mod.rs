@@ -100,7 +100,9 @@ pub(crate) use carrier::{
     CarrierPeer, DirectCarrier, StreamCarrier, StreamInbox, VoiceLinkCarrier,
 };
 use hub::{HubCommand, HubHandle, HubInput};
-pub use rate::{CameraEncoding, ShareFrameRate, ShareQuality, ShareResolution, camera_encodings};
+pub use rate::{
+    CameraEncoding, ShareBestFor, ShareFrameRate, ShareQuality, ShareResolution, camera_encodings,
+};
 #[cfg(test)]
 pub(crate) use viewer::LINK_WAIT;
 

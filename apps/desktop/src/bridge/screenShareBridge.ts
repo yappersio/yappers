@@ -97,11 +97,15 @@ export const SCREEN_SHARE_ERROR_CODES = [
 ] as const;
 
 /** The size presets, smallest first; "source" is the display's own size, up to 1440p. */
-export const SHARE_RESOLUTIONS = ["p720", "p1080", "p1440", "source"] as const;
+export const SHARE_RESOLUTIONS = ["p360", "p720", "p1080", "p1440", "source"] as const;
 export type ShareResolution = (typeof SHARE_RESOLUTIONS)[number];
 
 export const SHARE_FRAME_RATES = [15, 30, 60] as const;
 export type ShareFrameRate = (typeof SHARE_FRAME_RATES)[number];
+
+/** The screen's bitrate column: Smooth motion (games, video) or Sharp text (documents, code). */
+export const SHARE_BEST_FOR = ["motion", "text"] as const;
+export type ShareBestFor = (typeof SHARE_BEST_FOR)[number];
 
 /** What the sharer is told when the share lowers its quality. */
 export const SHARE_NOTICES = ["slow_upload", "relay_budget"] as const;
@@ -181,6 +185,8 @@ export interface StreamInfo {
 export interface ShareQuality {
   resolution: ShareResolution;
   frameRate: ShareFrameRate;
+  /** The bitrate column: Smooth motion or Sharp text. */
+  bestFor: ShareBestFor;
 }
 
 /** What the encoder produces. */
@@ -190,6 +196,8 @@ export interface StreamSettings {
   height: number;
   fps: number;
   audio: boolean;
+  /** A camera publishes its low encoding beside the main one (`0` and `1`). */
+  low: boolean;
 }
 
 /** What a subscription asks for: the encoding (`null` keeps the place, no video), and limits. */
@@ -229,8 +237,10 @@ export interface ScreenSharePreset {
   /** The largest size the preset encodes at, keeping the aspect and never upscaling. */
   maxWidth: number;
   maxHeight: number;
-  /** The bitrate the preset aims for, in bits a second. */
+  /** The bitrate the preset aims for in the Smooth motion column, in bits a second. */
   targetBps: number;
+  /** The bitrate the preset aims for in the Sharp text column. */
+  sharpTextBps: number;
   /** How many viewers this device's upload feeds directly at it. */
   directViewers: number;
 }
@@ -450,28 +460,32 @@ function parseFrameRate(value: unknown, context: string): ShareFrameRate {
 
 function parseQuality(value: unknown, context: string): ShareQuality {
   const quality = record(value, context);
-  exactKeys(quality, ["resolution", "frameRate"], context);
+  exactKeys(quality, ["resolution", "frameRate", "bestFor"], context);
   assertClosedValue(quality.resolution, SHARE_RESOLUTIONS, `${context} resolution`);
+  assertClosedValue(quality.bestFor, SHARE_BEST_FOR, `${context} bestFor`);
   return {
     resolution: quality.resolution,
     frameRate: parseFrameRate(quality.frameRate, `${context} frameRate`),
+    bestFor: quality.bestFor,
   };
 }
 
 function parseStreamSettings(value: unknown, context: string): StreamSettings {
   const stream = record(value, context);
-  exactKeys(stream, ["codec", "width", "height", "fps", "audio"], context);
+  exactKeys(stream, ["codec", "width", "height", "fps", "audio", "low"], context);
   assertClosedValue(stream.codec, SCREEN_SHARE_CODECS, `${context} codec`);
   assertRange(stream.width, 1, MAX_DIMENSION, `${context} width`);
   assertRange(stream.height, 1, MAX_DIMENSION, `${context} height`);
   assertRange(stream.fps, 1, MAX_FPS, `${context} fps`);
   assertBoolean(stream.audio, `${context} audio`);
+  assertBoolean(stream.low, `${context} low`);
   return {
     codec: stream.codec,
     width: stream.width,
     height: stream.height,
     fps: stream.fps,
     audio: stream.audio,
+    low: stream.low,
   };
 }
 
@@ -487,13 +501,14 @@ function parsePreset(value: unknown): ScreenSharePreset {
   const preset = record(value, "Screen share preset");
   exactKeys(
     preset,
-    ["resolution", "frameRate", "maxWidth", "maxHeight", "targetBps", "directViewers"],
+    ["resolution", "frameRate", "maxWidth", "maxHeight", "targetBps", "sharpTextBps", "directViewers"],
     "Screen share preset",
   );
   assertClosedValue(preset.resolution, SHARE_RESOLUTIONS, "Screen share preset resolution");
   assertRange(preset.maxWidth, 1, MAX_DIMENSION, "Screen share preset maxWidth");
   assertRange(preset.maxHeight, 1, MAX_DIMENSION, "Screen share preset maxHeight");
   assertSafeCount(preset.targetBps, "Screen share preset targetBps");
+  assertSafeCount(preset.sharpTextBps, "Screen share preset sharpTextBps");
   assertSafeCount(preset.directViewers, "Screen share preset directViewers", 255);
   return {
     resolution: preset.resolution,
@@ -501,6 +516,7 @@ function parsePreset(value: unknown): ScreenSharePreset {
     maxWidth: preset.maxWidth,
     maxHeight: preset.maxHeight,
     targetBps: preset.targetBps,
+    sharpTextBps: preset.sharpTextBps,
     directViewers: preset.directViewers,
   };
 }
@@ -943,6 +959,8 @@ export interface ShareHandle {
    * each, in order. An empty batch sends nothing.
    */
   push(messages: readonly ArrayBuffer[]): Promise<PushOutcome[]>;
+  /** Hands the share one already-laid-out batch (`screenShareFrame.ts`), untouched. */
+  pushBatch(batch: ArrayBuffer): Promise<PushOutcome[]>;
   /** The quality, or what the encoder produces, changed, or the sound was turned on or off. */
   update(settings: ShareSettings): Promise<void>;
   /** Stops this publication; a share that is over already is no error. */
@@ -1059,21 +1077,28 @@ export async function startPublication(
     throw error;
   }
   channel.opened();
+  /** Hands one laid-out batch to the host and reads one outcome per record. */
+  const pushRaw = async (batch: ArrayBuffer): Promise<PushOutcome[]> => {
+    if (channel.isOver()) return [];
+    const outcomes = await invoke<unknown>(
+      "screen_share_push_frames",
+      isAndroidRuntime() ? { frames: encodeBase64(new Uint8Array(batch)) } : batch,
+    );
+    const answer = array(outcomes, "Screen share push outcomes");
+    return answer.map((outcome) => {
+      assertClosedValue(outcome, PUSH_OUTCOMES, "Screen share push outcome");
+      return outcome as PushOutcome;
+    });
+  };
   return {
     track,
     generation,
     async push(messages) {
       if (channel.isOver() || messages.length === 0) return [];
-      const batch = pushBatch(messages);
-      const outcomes = await invoke<unknown>(
-        "screen_share_push_frames",
-        isAndroidRuntime() ? { frames: encodeBase64(new Uint8Array(batch)) } : batch,
-      );
-      const answer = array(outcomes, "Screen share push outcomes");
-      return answer.map((outcome) => {
-        assertClosedValue(outcome, PUSH_OUTCOMES, "Screen share push outcome");
-        return outcome as PushOutcome;
-      });
+      return pushRaw(pushBatch(messages));
+    },
+    pushBatch(batch) {
+      return pushRaw(batch);
     },
     async update(next) {
       await invoke<unknown>("screen_share_update", {

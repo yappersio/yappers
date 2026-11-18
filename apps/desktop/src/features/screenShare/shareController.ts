@@ -46,7 +46,7 @@ import {
   startPublication,
   type EncoderTargets,
   type MediaStats,
-  type PushOutcome,
+  type ShareBestFor,
   type ShareQuality,
   type ShareEndReason,
   type ShareHandle,
@@ -54,6 +54,7 @@ import {
   type ShareSettings,
   type SharerHandlers,
   type ShareResolution,
+  type ScreenSharePreset,
   type MediaTrack,
   type StreamPeer,
 } from "../../bridge/screenShareBridge";
@@ -71,7 +72,6 @@ import {
 import { dualEncoderSupport, type DualEncoderPlan } from "./dualEncoderProbe";
 import {
   createEncodeClient,
-  splitBatchMessages,
   type EncodeClient,
   type EncodeFrameInput,
   type EncodeHandlers,
@@ -102,7 +102,7 @@ export type PublisherSurface = ShareSurface | "camera";
 export type CameraFacing = "user" | "environment";
 
 /** The screen's "Best for" choice (design 4.6): motion or text. */
-export type BestFor = "motion" | "text";
+export type BestFor = ShareBestFor;
 
 export type SharePhase = "idle" | "picking" | "starting" | "live" | "stopping";
 
@@ -229,8 +229,8 @@ export interface ShareControllerDependencies {
   /** Writes one 10 s lifecycle line; `reportMediaStats` in production. */
   reportStats(stats: MediaStats): Promise<void>;
   /**
-   * Whether the bridge and host take a camera's second encoding. The bridge's `StreamSettings`
-   * has no `low` yet (join list), so production starts main only.
+   * Whether the bridge and host take a camera's second encoding. The bridge carries `low` and the
+   * host records it, so production publishes it when the probe can run two encoders.
    */
   publishesCameraLow?: boolean;
   /** The session's "two encoders run" answer; the first camera start probes it. */
@@ -355,11 +355,20 @@ function encodingOf(session: Session): ShareEncoding {
 }
 
 /** `request`'s quality, or the camera's shape at the host's own rate. */
-function qualityOf(request: StartRequest, preset: PresetCapability, camera: boolean): ShareQuality {
-  if (request.quality !== undefined) return request.quality;
+function qualityOf(
+  request: StartRequest,
+  preset: PresetCapability,
+  camera: boolean,
+  bestFor: BestFor,
+): ShareQuality {
+  if (request.quality !== undefined) return { ...request.quality, bestFor };
   return camera
-    ? { resolution: "p720", frameRate: preset.frameRate }
-    : { resolution: "p1080", frameRate: preset.frameRate };
+    ? { resolution: "p720", frameRate: preset.frameRate, bestFor: "motion" }
+    : { resolution: "p1080", frameRate: preset.frameRate, bestFor };
+}
+/** The bitrate a preset aims at in the chosen Best for column. */
+export function targetBpsFor(preset: ScreenSharePreset, bestFor: BestFor): number {
+  return bestFor === "text" ? preset.sharpTextBps : preset.targetBps;
 }
 
 /** The probe preset of one of the host's camera encodings at `cap`. */
@@ -370,6 +379,7 @@ function cameraPresetAt(plan: CameraEncodingPlan, cap: Size): PresetCapability {
     maxWidth: cap.width,
     maxHeight: cap.height,
     targetBps: plan.encoding.targetBps,
+    sharpTextBps: plan.encoding.targetBps,
     directViewers: 0,
     encoder: plan.encoder,
   };
@@ -513,8 +523,21 @@ export function createPublisher(
       height: candidate.size.height,
       fps: candidate.quality.frameRate,
       audio: candidate.sound,
+      low: candidate.lowPlan !== null,
     },
   });
+
+  /** The camera cap a target size preset asks for: 640 x 360, or the main shape. */
+  const cameraCap = (candidate: Session, resolution: ShareResolution): Size => {
+    const base =
+      resolution === "p360"
+        ? CAMERA_SMALL_SIZE
+        : { width: candidate.preset.maxWidth, height: candidate.preset.maxHeight };
+    return capture.cap(
+      { ...candidate.preset, maxWidth: base.width, maxHeight: base.height },
+      candidate.sourceSize,
+    );
+  };
 
   /** The backend's targets for the encoder: a bitrate, a frame rate, a size preset. */
   const onTargets = (candidate: Session, targets: EncoderTargets) => {
@@ -522,7 +545,9 @@ export function createPublisher(
     const plan = candidate.plans.find((each) => each.id === targets.encoding);
     if (plan === undefined) return;
     const main = !candidate.camera || targets.encoding === 0;
-    const cap = candidate.camera ? candidate.mainCap : capOf(candidate, targets.resolution);
+    const cap = candidate.camera
+      ? cameraCap(candidate, targets.resolution)
+      : capOf(candidate, targets.resolution);
     const size = main ? capture.encodeSize(candidate.sourceSize, cap) : plan.size;
     const resized =
       main && (size.width !== candidate.size.width || size.height !== candidate.size.height);
@@ -643,7 +668,12 @@ export function createPublisher(
   ): Promise<ShareResult> => {
     const camera = capture.camera;
     const surface: PublisherSurface = camera ? "camera" : (request.surface ?? "monitor");
-    const quality = qualityOf(request, preset, camera);
+    const bestFor: BestFor = camera
+      ? "motion"
+      : (request.bestFor ??
+        request.quality?.bestFor ??
+        (preset.frameRate >= 60 ? "motion" : "text"));
+    const quality = qualityOf(request, preset, camera, bestFor);
     const captured = await capture.open(request, preset);
     if (!captured.ok) {
       idle();
@@ -664,14 +694,13 @@ export function createPublisher(
         : await capture.constrain(captured.track, screenCap, preset.frameRate);
     const mainCap = capture.cap(preset, camera ? sourceSize : null);
     const size = capture.encodeSize(sourceSize, mainCap);
-    const bestFor: BestFor = request.bestFor ?? (preset.frameRate >= 60 ? "motion" : "text");
     captured.track.contentHint = capture.hint(bestFor);
     const plans: EncodeEncoding[] = [{
       id: 0,
       choice,
       size,
       fps: preset.frameRate,
-      bitrateBps: preset.targetBps,
+      bitrateBps: camera ? preset.targetBps : targetBpsFor(preset, bestFor),
       keyframeIntervalMs: camera ? CAMERA_KEYFRAME_INTERVAL_MS : undefined,
       scale: false,
       bestFor,
@@ -702,7 +731,7 @@ export function createPublisher(
       lowPlan: cameraLow,
       size,
       fps: preset.frameRate,
-      bitrateBps: preset.targetBps,
+      bitrateBps: camera ? preset.targetBps : targetBpsFor(preset, bestFor),
       plans,
       bestFor,
       sound: request.soundAvailable === true && request.sound === true,
@@ -763,7 +792,7 @@ export function createPublisher(
       });
       candidate.encoder = encoder;
       candidate.pipeline = createPushPipeline(
-        { push: (batch) => pushEncoded(handle, batch), errorCode: dependencies.errorCode },
+        { push: (batch) => handle.pushBatch(batch), errorCode: dependencies.errorCode },
         {
           requestKeyframe: (encoding) => encoder.requestKeyframe(encoding),
           onStale: () => markStale(candidate),
@@ -799,7 +828,11 @@ export function createPublisher(
   const start = async (request: StartRequest): Promise<ShareResult> => {
     if (attempt !== null || session !== null) return { ok: false, reason: "busy" };
     const camera = capture.camera;
-    const quality = request.quality ?? { resolution: "p1080", frameRate: 30 };
+    const quality: ShareQuality = request.quality ?? {
+      resolution: "p1080",
+      frameRate: 30,
+      bestFor: "motion",
+    };
     let preset: PresetCapability | undefined;
     let lowPlan: CameraEncodingPlan | null = null;
     if (camera) {
@@ -844,7 +877,9 @@ export function createPublisher(
       ...IDLE,
       phase: "picking",
       surface: camera ? "camera" : (request.surface ?? "monitor"),
-      quality: camera ? qualityOf(request, preset, true) : quality,
+      quality: camera
+        ? qualityOf(request, preset, true, "motion")
+        : qualityOf(request, preset, false, request.bestFor ?? quality.bestFor),
     });
     try {
       return await launch(request, preset, preset.encoder, current, lowPlan);
@@ -965,10 +1000,14 @@ export function createPublisher(
       bitrateBps: number,
     ) => {
       candidate.quality = quality;
+      candidate.bestFor = quality.bestFor;
       candidate.preset = chosen;
       candidate.choice = choice;
       const plan = candidate.plans.find((each) => each.id === 0);
-      if (plan !== undefined) plan.choice = choice;
+      if (plan !== undefined) {
+        plan.choice = choice;
+        plan.bestFor = quality.bestFor;
+      }
       candidate.resolution = quality.resolution;
       candidate.track.contentHint = capture.hint(candidate.bestFor);
       // The capture is asked for the new size first: a larger cap needs a larger capture.
@@ -990,7 +1029,7 @@ export function createPublisher(
         preset.encoder,
         { width: preset.maxWidth, height: preset.maxHeight },
         preset.frameRate,
-        preset.targetBps,
+        targetBpsFor(preset, next.bestFor),
       );
       if (!running(candidate) || candidate.handle === null) {
         return { ok: false, reason: "cancelled" };
@@ -1027,19 +1066,30 @@ export function createPublisher(
     if (candidate.camera) return { ok: false, reason: "unsupported" };
     if (candidate.bestFor === bestFor) return { ok: true };
     candidate.bestFor = bestFor;
+    candidate.quality = { ...candidate.quality, bestFor };
     const plan = candidate.plans.find((each) => each.id === 0);
-    if (plan !== undefined) plan.bestFor = bestFor;
+    const bitrateBps = targetBpsFor(candidate.preset, bestFor);
+    candidate.bitrateBps = bitrateBps;
+    if (plan !== undefined) {
+      plan.bestFor = bestFor;
+      plan.bitrateBps = bitrateBps;
+    }
     candidate.track.contentHint = capture.hint(bestFor);
     candidate.encoder?.setTargets({
       encoding: 0,
-      bitrateBps: candidate.bitrateBps,
+      bitrateBps,
       fps: candidate.fps,
       size: candidate.size,
       choice: candidate.choice,
       scale: plan?.scale,
       bestFor,
     });
-    update({ bestFor });
+    update({ bestFor, quality: candidate.quality });
+    try {
+      await candidate.handle?.update(streamSettings(candidate));
+    } catch (error) {
+      return { ok: false, reason: "backend", code: dependencies.errorCode(error) };
+    }
     return { ok: true };
   };
 
@@ -1131,9 +1181,7 @@ function browserDependencies(track: MediaTrack): ShareControllerDependencies {
     clearInterval: (timer) => window.clearInterval(timer),
     now: () => Date.now(),
     reportStats: reportMediaStats,
-    // The bridge's `StreamSettings` carries no `low` yet (join list); until it does, a camera
-    // publishes its main encoding only.
-    publishesCameraLow: false,
+    publishesCameraLow: true,
     dualEncoders: dualEncoderSupport,
   };
 }
@@ -1154,17 +1202,5 @@ export function createScreenPublisher(): ShareController {
 export function createCameraPublisher(): ShareController {
   const dependencies = browserDependencies("camera");
   return createPublisher("camera", cameraCapture(dependencies), dependencies);
-}
-
-/** A handle that can take a whole batch; the bridge's own entry when it has one (join list). */
-interface BatchPushHandle extends ShareHandle {
-  pushBatch?(batch: ArrayBuffer): Promise<PushOutcome[]>;
-}
-
-/** Hands the worker's batch to the share, untouched where the bridge takes one. */
-async function pushEncoded(handle: ShareHandle, batch: ArrayBuffer): Promise<PushOutcome[]> {
-  const extended = handle as BatchPushHandle;
-  if (typeof extended.pushBatch === "function") return extended.pushBatch(batch);
-  return handle.push(splitBatchMessages(batch));
 }
 

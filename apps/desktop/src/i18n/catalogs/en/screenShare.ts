@@ -60,8 +60,10 @@ export const screenShareMessages = {
   window: "Window",
   windowDescription: "Just one app's window",
   resolution: "Resolution",
-  resolutionName: (resolution: "p720" | "p1080" | "p1440" | "source") => {
+  resolutionName: (resolution: "p360" | "p720" | "p1080" | "p1440" | "source") => {
     switch (resolution) {
+      case "p360":
+        return "360p";
       case "p720":
         return "720p";
       case "p1080":

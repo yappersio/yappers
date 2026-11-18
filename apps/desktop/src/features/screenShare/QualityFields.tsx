@@ -88,7 +88,11 @@ export function QualityFields({
           }))}
           value={String(quality.frameRate)}
           onValueChange={(value) =>
-            onChange({ resolution: quality.resolution, frameRate: Number(value) as ShareFrameRate })
+            onChange({
+              resolution: quality.resolution,
+              frameRate: Number(value) as ShareFrameRate,
+              bestFor: quality.bestFor,
+            })
           }
         />
       </div>

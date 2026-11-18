@@ -7,9 +7,9 @@
 
 use hub_app::{
     CameraEncoding, EncoderTargets, LiveShare, LiveViewer, PeerVolume, RelaySettings,
-    ScreenShareState, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings,
-    SharerEvent, SharerNotice, StreamInfo, StreamPeer, StreamSettings, TrackKind, VideoDecoders,
-    ViewerNotice, WatchAsk, WatchEnd, WatchStatus,
+    ScreenShareState, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution,
+    ShareSettings, SharerEvent, SharerNotice, StreamInfo, StreamPeer, StreamSettings, TrackKind,
+    VideoDecoders, ViewerNotice, WatchAsk, WatchEnd, WatchStatus,
 };
 use hub_core::{
     ids::{AccountId, DeviceId},
@@ -27,10 +27,20 @@ use super::ScreenShareErrorKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResolutionDto {
+    /// A camera's main encoding at 640 x 360; not a screen preset.
+    P360,
     P720,
     P1080,
     P1440,
     Source,
+}
+
+/// The screen's bitrate column: Smooth motion or Sharp text (`ShareBestFor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BestForDto {
+    Motion,
+    Text,
 }
 
 /// A video codec (`AudioCodecProfile`'s two video entries).
@@ -44,6 +54,7 @@ pub enum CodecDto {
 impl From<ResolutionDto> for ShareResolution {
     fn from(resolution: ResolutionDto) -> Self {
         match resolution {
+            ResolutionDto::P360 => Self::P360,
             ResolutionDto::P720 => Self::P720,
             ResolutionDto::P1080 => Self::P1080,
             ResolutionDto::P1440 => Self::P1440,
@@ -55,10 +66,29 @@ impl From<ResolutionDto> for ShareResolution {
 impl From<ShareResolution> for ResolutionDto {
     fn from(resolution: ShareResolution) -> Self {
         match resolution {
+            ShareResolution::P360 => Self::P360,
             ShareResolution::P720 => Self::P720,
             ShareResolution::P1080 => Self::P1080,
             ShareResolution::P1440 => Self::P1440,
             ShareResolution::Source => Self::Source,
+        }
+    }
+}
+
+impl From<BestForDto> for ShareBestFor {
+    fn from(best_for: BestForDto) -> Self {
+        match best_for {
+            BestForDto::Motion => Self::Motion,
+            BestForDto::Text => Self::Text,
+        }
+    }
+}
+
+impl From<ShareBestFor> for BestForDto {
+    fn from(best_for: ShareBestFor) -> Self {
+        match best_for {
+            ShareBestFor::Motion => Self::Motion,
+            ShareBestFor::Text => Self::Text,
         }
     }
 }
@@ -113,12 +143,14 @@ fn generation_text(generation: u64) -> String {
 
 // -- Requests --
 
-/// The Go Live modal's quality: a size preset and a frame rate (15, 30 or 60).
+/// The Go Live modal's quality: a size preset, a frame rate (15, 30 or 60)
+/// and the bitrate column.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShareQualityInput {
     resolution: ResolutionDto,
     frame_rate: u8,
+    best_for: BestForDto,
 }
 
 impl ShareQualityInput {
@@ -126,6 +158,7 @@ impl ShareQualityInput {
         Ok(ShareQuality {
             resolution: self.resolution.into(),
             frame_rate: frame_rate_of(self.frame_rate)?,
+            best_for: self.best_for.into(),
         })
     }
 }
@@ -168,6 +201,8 @@ pub struct StreamSettingsInput {
     height: u16,
     fps: u8,
     audio: bool,
+    /// A camera publishes its low encoding beside the main one.
+    low: bool,
 }
 
 /// The encoder a share runs on, as the page reports it for the log (test 0.0.1 #47): its codec
@@ -268,8 +303,7 @@ pub struct ShareSettingsInput {
 
 impl ShareSettingsInput {
     /// The settings as the share takes them for `track`; the share checks the
-    /// sizes. Every publication names one encoding here: M5 adds the camera's
-    /// low producer and turns `low` on with it.
+    /// sizes.
     pub(super) fn into_hub(self, track: TrackKind) -> Result<ShareSettings, DesktopStateError> {
         Ok(ShareSettings {
             quality: self.quality.into_hub()?,
@@ -280,9 +314,7 @@ impl ShareSettingsInput {
                 fps: self.stream.fps,
                 audio: self.stream.audio,
                 source: track,
-                // M4's page produces one encoding; M5 produces the camera's low
-                // one and turns this on with it.
-                low: false,
+                low: self.stream.low,
             },
         })
     }
@@ -380,8 +412,11 @@ pub struct ScreenSharePresetDto {
     /// upscaling.
     max_width: u16,
     max_height: u16,
-    /// The bitrate the preset aims for, in bits a second.
+    /// The bitrate the preset aims for in the Smooth motion column, in bits a
+    /// second.
     target_bps: u32,
+    /// The bitrate the preset aims for in the Sharp text column.
+    sharp_text_bps: u32,
     /// How many viewers this device's upload feeds directly at it.
     direct_viewers: u8,
 }
@@ -477,6 +512,7 @@ impl ScreenShareSettingsResponse {
                     let quality = ShareQuality {
                         resolution,
                         frame_rate,
+                        best_for: ShareBestFor::Motion,
                     };
                     let (max_width, max_height) = resolution.size_cap();
                     ScreenSharePresetDto {
@@ -485,6 +521,7 @@ impl ScreenShareSettingsResponse {
                         max_width,
                         max_height,
                         target_bps: quality.target_bps(),
+                        sharp_text_bps: quality.sharp_text_bps(),
                         direct_viewers: quality.direct_viewers(relay.upload_estimate_bps),
                     }
                 })
@@ -573,6 +610,7 @@ impl StreamInfoDto {
 struct ShareQualityDto {
     resolution: ResolutionDto,
     frame_rate: u8,
+    best_for: BestForDto,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -583,6 +621,8 @@ struct StreamSettingsDto {
     height: u16,
     fps: u8,
     audio: bool,
+    /// A camera publishes its low encoding beside the main one.
+    low: bool,
 }
 
 /// One viewer of this device's share, and where the relay tree placed it.
@@ -626,6 +666,7 @@ impl LiveShareDto {
             quality: ShareQualityDto {
                 resolution: quality.resolution.into(),
                 frame_rate: quality.frame_rate.fps(),
+                best_for: quality.best_for.into(),
             },
             stream: StreamSettingsDto {
                 codec: stream.codec.into(),
@@ -633,6 +674,7 @@ impl LiveShareDto {
                 height: stream.height,
                 fps: stream.fps,
                 audio: stream.audio,
+                low: stream.low,
             },
             viewers: live.viewers.iter().map(LiveViewerDto::of).collect(),
         })
@@ -1110,9 +1152,10 @@ mod tests {
 
     fn settings_input() -> serde_json::Value {
         json!({
-            "quality": { "resolution": "p1080", "frameRate": 30 },
+            "quality": { "resolution": "p1080", "frameRate": 30, "bestFor": "motion" },
             "stream": {
-                "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false
+                "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false,
+                "low": true
             }
         })
     }
@@ -1160,6 +1203,7 @@ mod tests {
         let settings = input.into_hub(TrackKind::CAMERA).unwrap();
         assert_eq!(settings.quality.resolution, ShareResolution::P1080);
         assert_eq!(settings.quality.frame_rate, ShareFrameRate::Fps30);
+        assert_eq!(settings.quality.best_for, ShareBestFor::Motion);
         assert_eq!(settings.stream.codec, AudioCodecProfile::H264_ANNEXB);
         assert_eq!(
             (settings.stream.width, settings.stream.height),
@@ -1167,12 +1211,14 @@ mod tests {
         );
         assert_eq!(settings.stream.fps, 30);
         assert!(!settings.stream.audio);
+        assert!(settings.stream.low);
         assert_eq!(settings.stream.source, TrackKind::CAMERA);
     }
 
     #[test]
     fn every_size_preset_and_codec_round_trips_by_name() {
         for (name, resolution) in [
+            ("p360", ShareResolution::P360),
             ("p720", ShareResolution::P720),
             ("p1080", ShareResolution::P1080),
             ("p1440", ShareResolution::P1440),
@@ -1180,6 +1226,14 @@ mod tests {
         ] {
             let dto: ResolutionDto = serde_json::from_value(json!(name)).unwrap();
             assert_eq!(ShareResolution::from(dto), resolution);
+            assert_eq!(serde_json::to_value(dto).unwrap(), json!(name));
+        }
+        for (name, best_for) in [
+            ("motion", ShareBestFor::Motion),
+            ("text", ShareBestFor::Text),
+        ] {
+            let dto: BestForDto = serde_json::from_value(json!(name)).unwrap();
+            assert_eq!(ShareBestFor::from(dto), best_for);
             assert_eq!(serde_json::to_value(dto).unwrap(), json!(name));
         }
         for (name, codec) in [
@@ -1311,7 +1365,7 @@ mod tests {
             value["presets"][4],
             json!({
                 "resolution": "p1080", "frameRate": 30, "maxWidth": 1920, "maxHeight": 1080,
-                "targetBps": 4_500_000, "directViewers": 1
+                "targetBps": 4_500_000, "sharpTextBps": 2_500_000, "directViewers": 1
             })
         );
         // The order: sizes ascending, each with 15, 30 and 60 fps.
@@ -1331,6 +1385,8 @@ mod tests {
         assert_eq!(order[11], ("source".to_owned(), 60));
         assert_eq!(value["presets"][11]["maxWidth"], json!(2_560));
         assert_eq!(value["presets"][11]["targetBps"], json!(10_000_000));
+        assert_eq!(value["presets"][11]["sharpTextBps"], json!(6_000_000));
+        assert_eq!(value["presets"][0]["sharpTextBps"], json!(900_000));
     }
 
     #[test]
@@ -1359,12 +1415,13 @@ mod tests {
         );
         assert_eq!(
             value["live"][0]["quality"],
-            json!({ "resolution": "p720", "frameRate": 15 })
+            json!({ "resolution": "p720", "frameRate": 15, "bestFor": "motion" })
         );
         assert_eq!(
             value["live"][0]["stream"],
             json!({
-                "codec": "vp8", "width": 1280, "height": 720, "fps": 15, "audio": true
+                "codec": "vp8", "width": 1280, "height": 720, "fps": 15, "audio": true,
+                "low": false
             })
         );
         assert_eq!(value["live"][0]["viewers"][0]["depth"], json!(2));
@@ -1403,6 +1460,7 @@ mod tests {
             quality: ShareQuality {
                 resolution: ShareResolution::P720,
                 frame_rate: ShareFrameRate::Fps15,
+                best_for: ShareBestFor::Motion,
             },
             stream: StreamSettings {
                 codec: AudioCodecProfile::VP8,
