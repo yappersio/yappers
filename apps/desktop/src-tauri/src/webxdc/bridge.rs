@@ -287,6 +287,8 @@ pub(crate) struct SaveSchedule {
 }
 
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
+/// An app that writes without pause still reaches the row at least this often.
+const SAVE_MAX_WAIT: Duration = Duration::from_secs(2);
 
 fn lock_bridge(bridge: &Mutex<BridgeState>) -> MutexGuard<'_, BridgeState> {
     bridge
@@ -483,15 +485,18 @@ async fn save_worker(
 ) {
     let mut saved = 0_u64;
     loop {
-        // Debounce: sleep until 250 ms pass with no newer generation.
+        // Debounce: sleep until 250 ms pass with no newer generation, but never
+        // longer than `SAVE_MAX_WAIT`, so constant writes cannot starve the row.
         let mut target = save.generation.load(Ordering::SeqCst);
+        let started = tokio::time::Instant::now();
         loop {
             tokio::time::sleep(SAVE_DEBOUNCE).await;
             let current = save.generation.load(Ordering::SeqCst);
-            if current != target {
+            if current != target && started.elapsed() < SAVE_MAX_WAIT {
                 target = current;
                 continue;
             }
+            target = current;
             break;
         }
         if target == saved {
@@ -767,6 +772,41 @@ mod tests {
             scope.save.snapshots.load(Ordering::SeqCst) <= 2,
             "a burst must not clone the map per message, snapshots={}",
             scope.save.snapshots.load(Ordering::SeqCst)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn constant_writes_still_reach_the_row_within_the_max_wait() {
+        let bridge = bridge();
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
+        // One write every 100 ms keeps the 250 ms debounce from ever settling.
+        let started = Instant::now();
+        let mut index = 0_u64;
+        while started.elapsed() < SAVE_MAX_WAIT + Duration::from_millis(1_500) {
+            apply_at(
+                &scope,
+                BridgeMessage::Storage {
+                    op: StorageOperation::Set,
+                    key: "key".to_owned(),
+                    value: index.to_string(),
+                },
+                Instant::now(),
+            );
+            schedule_save(&scope);
+            index += 1;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            scope.save.snapshots.load(Ordering::SeqCst) >= 1,
+            "a page that never stops writing must still be saved"
+        );
+        assert!(
+            scope
+                .state
+                .webxdc_storage_local_for_test(scope.account, &scope.instance, &scope.key)
+                .unwrap()
+                .is_some(),
+            "the row must exist while the writes continue"
         );
     }
 
