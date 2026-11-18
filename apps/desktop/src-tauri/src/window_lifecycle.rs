@@ -349,11 +349,12 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             }
         }
         RunEvent::Exit if app.state::<QuitCoordinator>().phase() != QuitPhase::ReadyToExit => {
-            let Some(state) = crate::account_host::current(app.app_handle()) else {
+            let state = crate::account_host::current(app.app_handle());
+            let outcome = crate::shutdown_on_worker(app, QUIT_SHUTDOWN_TIMEOUT);
+            let Some(state) = state else {
                 app.state::<QuitCoordinator>().mark_ready_to_exit();
                 return;
             };
-            let outcome = crate::shutdown_on_worker(app, QUIT_SHUTDOWN_TIMEOUT);
             state.consume_shutdown_outcome(outcome);
         }
         // Clicking a notification, or the Dock icon, activates a Mac app whose window sits hidden
@@ -499,6 +500,9 @@ fn request_quit(app: &AppHandle) {
     // Shutdown ends a shown pairing code; restore the standing cover before the window goes.
     crate::commands::restore_pairing_code_capture(&app, &state);
     crate::crash_capture::spawn_logged(async move {
+        if let Some(host) = app.try_state::<crate::account_host::AccountHost>() {
+            host.stop_all_light_runtimes().await;
+        }
         let outcome = finish_shutdown(
             &app.state::<QuitCoordinator>(),
             QUIT_SHUTDOWN_TIMEOUT,

@@ -200,6 +200,27 @@ pub async fn accounts_remove(
     }
 }
 
+/// Whether inactive accounts keep their light mailbox runtime.
+#[tauri::command]
+pub async fn accounts_keep_inactive_connected(app: AppHandle) -> Result<bool, CommandError> {
+    Ok(app.state::<AccountHost>().keep_inactive_connected())
+}
+
+/// Turns the inactive-account light runtime off or on and answers the stored choice.
+#[tauri::command]
+pub async fn accounts_set_keep_inactive_connected(
+    enabled: bool,
+    app: AppHandle,
+) -> Result<bool, CommandError> {
+    let host = app.state::<AccountHost>();
+    host.set_keep_inactive_connected(enabled).await?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if enabled {
+        crate::account_host::spawn_light_reconcile(&app);
+    }
+    Ok(host.keep_inactive_connected())
+}
+
 /// The cached switcher avatar as raw bytes; empty when the slot has none.
 #[tauri::command]
 pub async fn accounts_avatar(

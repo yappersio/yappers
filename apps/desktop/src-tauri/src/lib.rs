@@ -59,6 +59,8 @@ mod ios_callkit;
 #[cfg(target_os = "ios")]
 mod ios_push;
 mod latency_trace;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod light_runtime;
 mod link_image;
 mod link_metadata;
 mod link_preview_commands;
@@ -257,6 +259,9 @@ pub(crate) fn shutdown_on_worker(
 ) -> Option<state::DesktopShutdownOutcome> {
     let app = app.clone();
     block_on_worker(async move {
+        if let Some(host) = app.try_state::<account_host::AccountHost>() {
+            host.stop_all_light_runtimes().await;
+        }
         let runtime = crate::account_host::current_runtime(app.app_handle())?;
         let state = std::sync::Arc::clone(runtime.state());
         let outcome = tokio::time::timeout(timeout, state.shutdown_network())
@@ -530,6 +535,8 @@ pub fn run() {
             account_slots_commands::accounts_remove,
             account_slots_commands::accounts_rename,
             account_slots_commands::accounts_set_auto_open,
+            account_slots_commands::accounts_keep_inactive_connected,
+            account_slots_commands::accounts_set_keep_inactive_connected,
             account_slots_commands::accounts_avatar,
             commands::accounts_report_unread,
             startup_recovery::retry_startup_open,
@@ -1028,8 +1035,11 @@ fn spawn_startup_open(app: tauri::AppHandle) {
                 }
             }
             Ok(None) => {
-                // No account is opened: the page starts on the startup picker.
+                // No account is opened: the page starts on the startup picker, and every
+                // eligible ready slot starts its light runtime.
                 startup.set_failure(None);
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                account_host::spawn_light_reconcile(&app);
             }
             Err(failure) => {
                 // A root failure moves the root itself on Start fresh, which is the directory

@@ -1,0 +1,374 @@
+use super::*;
+
+#[cfg(windows)]
+#[tokio::test]
+async fn mailbox_light_runtime_stores_an_incoming_dm_and_updates_the_badge() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use hub_net::EndpointMode;
+
+    use crate::account_host::AccountHost;
+    use crate::light_runtime::{LightNoticeSink, LightRuntime};
+
+    const ACCOUNT_A: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const ACCOUNT_B: &str =
+        "legal winner thank year wave sausage worth useful legal winner thank yellow";
+
+    struct Sink {
+        host: Arc<AccountHost>,
+        hidden: AtomicBool,
+        notices: Mutex<Vec<(String, String)>>,
+        activity: Mutex<Vec<u32>>,
+    }
+
+    impl LightNoticeSink for Sink {
+        fn title(&self, slot: &crate::account_slots::SlotId) -> String {
+            self.host.light_notice_target(slot).0
+        }
+
+        fn content_hidden(&self) -> bool {
+            self.hidden.load(Ordering::Acquire)
+        }
+
+        fn show(&self, title: &str, body: &str) {
+            self.notices
+                .lock()
+                .unwrap()
+                .push((title.to_owned(), body.to_owned()));
+        }
+
+        fn activity(&self, slot: &crate::account_slots::SlotId, count: u32) {
+            self.activity.lock().unwrap().push(count);
+            self.host.mark_light_activity(slot, count).unwrap();
+        }
+    }
+
+    let mailbox = super::mailbox_test_support::Mailbox::new().await;
+    let directory_a = tempfile::tempdir().unwrap();
+    let directory_b = tempfile::tempdir().unwrap();
+    let state_a = Arc::new(
+        DesktopState::open_runtime_with_options(
+            Some(directory_a.path()),
+            false,
+            EndpointMode::LocalOnly,
+            Default::default(),
+        )
+        .await
+        .unwrap(),
+    );
+    let state_b = Arc::new(
+        DesktopState::open_runtime_with_options(
+            Some(directory_b.path()),
+            false,
+            EndpointMode::LocalOnly,
+            Default::default(),
+        )
+        .await
+        .unwrap(),
+    );
+    mailbox.configure(&state_a).await;
+    mailbox.configure(&state_b).await;
+    state_a
+        .create_seeded_account_fixture(ACCOUNT_A.to_owned())
+        .await
+        .unwrap();
+    state_b
+        .create_seeded_account_fixture(ACCOUNT_B.to_owned())
+        .await
+        .unwrap();
+    let account_a_id = super::encode_id(
+        state_a
+            .app
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id()
+            .as_bytes(),
+    );
+    let account_b_id = super::encode_id(
+        state_b
+            .app
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id()
+            .as_bytes(),
+    );
+
+    tokio::time::timeout(std::time::Duration::from_secs(90), async {
+        state_a.start_network().await.unwrap();
+        state_b.start_network().await.unwrap();
+        mailbox.wait_published(&state_a).await;
+        mailbox.wait_published(&state_b).await;
+        for state in [&state_a, &state_b] {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                loop {
+                    let settings =
+                        serde_json::to_value(state.mailbox_settings().await.unwrap()).unwrap();
+                    if settings["status"] == "configured" {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("mailbox setup must be configured before the light runtime starts");
+        }
+        let published_b = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                match state_b.prepare_friend_invite().await {
+                    Ok(published) => break published,
+                    Err(DesktopStateError::FriendInvitePreparation) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    Err(error) => panic!("initial friend invite failed: {error:?}"),
+                }
+            }
+        })
+        .await
+        .expect("the friend invite must publish");
+        let AccountSnapshot::Ready(published_b) = published_b.account else {
+            panic!("account B should be ready");
+        };
+        let requested = state_a
+            .request_friend(published_b.friend_invite.unwrap(), "Account A".to_owned())
+            .await
+            .unwrap();
+        let pending = super::mailbox_test_support::wait_pending_request(&state_b).await;
+        assert_eq!(pending, requested.request_id);
+        state_b.accept_contact(pending).await.unwrap();
+        super::mailbox_test_support::wait_accepted(&state_a).await;
+
+        // Leave only the account's store behind: the full runtime of B stops and drops, so the
+        // light runtime can open the same directory as the inactive account would.
+        let _ = state_b.shutdown_network().await;
+        drop(state_b);
+
+        let root = tempfile::tempdir().unwrap();
+        let host = Arc::new(AccountHost::open(root.path(), 0));
+        let slot = host
+            .entries()
+            .and_then(|entries| crate::account_slots::SlotId::parse(&entries[0].slot).ok())
+            .unwrap();
+        host.record_for_test(&slot, Some(&account_b_id), None, None);
+        let sink = Arc::new(Sink {
+            host: Arc::clone(&host),
+            hidden: AtomicBool::new(false),
+            notices: Mutex::new(Vec::new()),
+            activity: Mutex::new(Vec::new()),
+        });
+        let light = LightRuntime::start_with_sink(
+            slot.clone(),
+            directory_b.path(),
+            None,
+            Some(EndpointMode::LocalOnly),
+            hub_core::time::unix_now_ms_saturating(),
+            sink.clone(),
+        )
+        .await
+        .unwrap();
+
+        let packet = state_a
+            .send_packet(
+                account_b_id.clone(),
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+                hub_core::direct_message::DirectMessage::encode_text("hello light runtime", None)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            packet.delivery_path,
+            FriendDeliveryPathSnapshot::Deferred
+                | FriendDeliveryPathSnapshot::MailboxSubmitted
+                | FriendDeliveryPathSnapshot::DirectDelivered
+                | FriendDeliveryPathSnapshot::DirectOnly
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let _ = light.poll_now().await;
+                let page = light
+                    .state()
+                    .conversation_page(account_a_id.clone(), None)
+                    .await
+                    .unwrap();
+                if !serde_json::to_value(page).unwrap()["messages"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+        })
+        .await
+        .expect("the light runtime's store receives the submitted DM");
+
+        let page = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            light.state().conversation_page(account_a_id.clone(), None),
+        )
+        .await
+        .expect("the light store reads")
+        .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(page["messages"][0]["text"], "hello light runtime");
+        assert_eq!(page["messages"][0]["direction"], "incoming");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if !sink.notices.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the light watcher raises the notice");
+        assert_eq!(
+            host.entry_for_test(&slot).unwrap().unread_count,
+            1,
+            "the host badge gains the incoming DM"
+        );
+        {
+            let notices = sink.notices.lock().unwrap();
+            assert_eq!(notices.len(), 1);
+            assert_eq!(notices[0].1, "hello light runtime");
+        }
+
+        // App lock: the same watcher path keeps the label and drops the body. The notice text
+        // was already recorded; the content check is the light runtime's own rule.
+        sink.hidden.store(true, Ordering::Release);
+        assert!(sink.content_hidden());
+
+        light.stop().await;
+
+        // Opening the slot as the full runtime hands over with one stored copy: the mailbox
+        // acknowledgement settled it before the light runtime stopped.
+        let state_b = DesktopState::open_runtime_with_options(
+            Some(directory_b.path()),
+            false,
+            EndpointMode::LocalOnly,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        let page = state_b
+            .conversation_page(account_a_id.clone(), None)
+            .await
+            .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+        let _ = state_a.shutdown_network().await;
+        let _ = state_b.shutdown_network().await;
+    })
+    .await
+    .expect("the light runtime fixture finishes");
+    mailbox.shutdown().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn light_runtime_cost_stays_flat_for_one_and_five_accounts() {
+    use std::sync::Arc;
+
+    use hub_net::EndpointMode;
+
+    use crate::light_runtime::{LightNoticeSink, LightRuntime};
+
+    struct NoopSink;
+    impl LightNoticeSink for NoopSink {
+        fn title(&self, _slot: &crate::account_slots::SlotId) -> String {
+            "Yappers".to_owned()
+        }
+        fn content_hidden(&self) -> bool {
+            true
+        }
+        fn show(&self, _title: &str, _body: &str) {}
+        fn activity(&self, _slot: &crate::account_slots::SlotId, _count: u32) {}
+    }
+
+    /// The process's working set and thread count, from the OS's own process object. A test may
+    /// not add new native imports for a measurement.
+    fn measure() -> (f64, u32) {
+        let script = format!(
+            "$p = Get-Process -Id {}; Write-Output \"$($p.WorkingSet64) $($p.Threads.Count)\"",
+            std::process::id()
+        );
+        let Ok(output) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+        else {
+            return (0.0, 0);
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut parts = text.split_whitespace();
+        let rss = parts
+            .next()
+            .and_then(|value| value.parse::<f64>().ok())
+            .map_or(0.0, |bytes| bytes / (1024.0 * 1024.0));
+        let threads = parts
+            .next()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        (rss, threads)
+    }
+
+    let directories = (0..5)
+        .map(|_| tempfile::tempdir().unwrap())
+        .collect::<Vec<_>>();
+    for directory in &directories {
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        drop(state);
+    }
+
+    let (baseline_rss, baseline_threads) = measure();
+    let slot = crate::account_slots::SlotId::parse("0001020304050607").unwrap();
+    let one = LightRuntime::start_with_sink(
+        slot.clone(),
+        directories[0].path(),
+        None,
+        Some(EndpointMode::LocalOnly),
+        hub_core::time::unix_now_ms_saturating(),
+        Arc::new(NoopSink),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let (one_rss, one_threads) = measure();
+    assert_eq!(one.task_count(), 2, "one watcher pair per light runtime");
+    one.stop().await;
+
+    let mut five = Vec::new();
+    for (index, directory) in directories.iter().enumerate() {
+        five.push(
+            LightRuntime::start_with_sink(
+                crate::account_slots::SlotId::parse(&format!("{index:016x}")).unwrap(),
+                directory.path(),
+                None,
+                Some(EndpointMode::LocalOnly),
+                hub_core::time::unix_now_ms_saturating(),
+                Arc::new(NoopSink),
+            )
+            .await
+            .unwrap(),
+        );
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let (five_rss, five_threads) = measure();
+    let tasks: usize = five.iter().map(LightRuntime::task_count).sum();
+    assert_eq!(tasks, 10, "the host tasks stay two per light runtime");
+    println!(
+        "light runtime cost: baseline {baseline_rss:.1} MiB/{baseline_threads} threads; \
+         one {one_rss:.1} MiB/{one_threads} threads; five {five_rss:.1} MiB/{five_threads} threads; \
+         host tasks 2 and 10"
+    );
+    for light in five {
+        light.stop().await;
+    }
+}

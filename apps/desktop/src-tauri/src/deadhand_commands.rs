@@ -134,6 +134,11 @@ pub(crate) async fn wipe_and_restart(
     if restarts && let Some(window) = &window {
         let _ = window.hide();
     }
+    // A light runtime holds its slot's store open and may still write; it stops before any key
+    // or directory is destroyed.
+    if let Some(host) = app.try_state::<AccountHost>() {
+        host.stop_all_light_runtimes().await;
+    }
     if let Err(error) = state.deadhand_wipe().await {
         if scope == WipeScope::WholeDevice {
             let host = app.try_state::<AccountHost>();

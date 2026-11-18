@@ -86,7 +86,10 @@ impl AccountProtocolServer {
             .0)
     }
 
-    pub(crate) async fn start_with_relays(
+    /// Starts the same endpoint, router and protocols a full account runtime uses, for a light
+    /// account that runs only its mailbox poll and its call/DM ingress. Space sessions, voice
+    /// and content runtimes stay out; the caller supplies the account's saved relay choice.
+    pub async fn start_with_relays(
         app: Arc<HubApp>,
         mode: EndpointMode,
         relays: &RelayChoice,

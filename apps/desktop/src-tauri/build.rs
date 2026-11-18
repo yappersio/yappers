@@ -102,6 +102,16 @@ fn main() {
         && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
     {
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+        // Wry's WebView2 code in this library imports a Common Controls v6 symbol
+        // (`TaskDialogIndirect`). Test binaries do not get tauri-build's binary resource, so
+        // the manifest is linked into each final artifact here instead; without it the loader
+        // picks comctl32 v5 and fails with STATUS_ENTRYPOINT_NOT_FOUND before the first test
+        // runs (the same fix as the mini app runner's on master).
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg=/MANIFESTINPUT:{}",
+            manifest_dir.join("windows-app-manifest.xml").display()
+        );
     }
 }
 
