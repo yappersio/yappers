@@ -118,17 +118,51 @@
   installStorage("sessionStorage", sessionStorageShim);
 
   var listeners = [];
-  var pending = null;
+  // Every accepted update is a log entry, so a burst queues in order instead
+  // of overwriting. The queue is bounded, and its pace matches the host's
+  // token bucket (20 at once, then one a second) with a little timer headroom,
+  // so the host never rate-drops an update the page already accepted.
+  var MAX_QUEUED_UPDATES = 200;
+  var MAX_QUEUED_BYTES = 2 * 1024 * 1024;
+  var SEND_BURST = 20;
+  var SEND_SPACING_MS = 1100;
+  var queued = [];
+  var queuedBytes = 0;
+  var tokens = SEND_BURST;
+  var tokenTime = Date.now();
   var timer = null;
-  var lastSent = 0;
 
-  function flush() {
+  function refillTokens(now) {
+    if (tokens >= SEND_BURST) {
+      tokenTime = now;
+      return;
+    }
+    var gained = Math.floor((now - tokenTime) / SEND_SPACING_MS);
+    if (gained <= 0) return;
+    tokens = Math.min(SEND_BURST, tokens + gained);
+    tokenTime += gained * SEND_SPACING_MS;
+  }
+
+  function pump() {
     timer = null;
-    if (pending === null) return;
-    var update = pending;
-    pending = null;
-    lastSent = Date.now();
-    post({ type: "send-update", payload: update.payload, summary: update.summary });
+    var now = Date.now();
+    refillTokens(now);
+    while (queued.length > 0 && tokens >= 1) {
+      tokens -= 1;
+      var entry = queued.shift();
+      queuedBytes -= entry.bytes;
+      post({
+        type: "send-update",
+        payload: entry.payload,
+        summary: entry.summary
+      });
+    }
+    if (queued.length > 0) {
+      timer = setTimeout(
+        pump,
+        Math.max(0, tokenTime + SEND_SPACING_MS - Date.now())
+      );
+    }
   }
 
   function sendUpdate(update, description) {
@@ -145,14 +179,21 @@
     if (byteLength(text) > 16000) {
       throw new Error("webxdc update exceeds sendUpdateMaxSize");
     }
-    pending = {
+    var summary = typeof description === "string" ? description.slice(0, 1000) : "";
+    var entry = {
       payload: JSON.parse(text),
-      summary: typeof description === "string" ? description.slice(0, 1000) : ""
+      summary: summary,
+      bytes: byteLength(text) + byteLength(summary)
     };
-    if (timer === null) {
-      var wait = Math.max(0, 1000 - (Date.now() - lastSent));
-      timer = setTimeout(flush, wait);
+    if (
+      queued.length >= MAX_QUEUED_UPDATES ||
+      queuedBytes + entry.bytes > MAX_QUEUED_BYTES
+    ) {
+      throw new Error("webxdc sendUpdate queue is full");
     }
+    queued.push(entry);
+    queuedBytes += entry.bytes;
+    if (timer === null) pump();
   }
 
   function setUpdateListener(callback, _serialize) {

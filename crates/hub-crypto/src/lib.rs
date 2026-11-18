@@ -125,7 +125,7 @@ pub use local_message::{
 };
 pub use local_webxdc::{
     MAX_SEALED_WEBXDC_STORAGE_BYTES, MAX_WEBXDC_INSTANCE_BYTES, MAX_WEBXDC_STORAGE_PLAINTEXT_BYTES,
-    WebxdcStorageError, WebxdcStorageKey, webxdc_self_addr,
+    WebxdcAddressKey, WebxdcStorageError, WebxdcStorageKey,
 };
 pub use outbox_payload::{
     MAX_SEALED_OUTBOX_PAYLOAD_BYTES, OutboxPayloadError, SealedOutboxPayload, open_outbox_payload,

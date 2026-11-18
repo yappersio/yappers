@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-use wry::http::{Method, Request, Response, StatusCode, header};
+use wry::http::{Method, Request, Response, StatusCode, Uri, header};
 use zip::ZipArchive;
 
 use crate::webxdc::js;
@@ -210,10 +210,59 @@ pub(crate) fn serve(archive: &XdcArchive, request: Request<Vec<u8>>) -> Response
     } else {
         body
     };
-    response(StatusCode::OK, content_type, body)
+    match document_security_policy(content_type) {
+        Some(policy) => response_with_csp(StatusCode::OK, content_type, body, policy),
+        None => response(StatusCode::OK, content_type, body),
+    }
+}
+
+/// Whether a top-level navigation may load `url`: the blank document or an
+/// archive entry the browser renders as HTML. A scripted SVG (or any other
+/// document-capable type) therefore cannot become a document without the
+/// prelude.
+pub(crate) fn navigable(archive: &XdcArchive, url: &str) -> bool {
+    if url == "about:blank" {
+        return true;
+    }
+    if !crate::webxdc::is_xdc_url(url) {
+        return false;
+    }
+    let Ok(uri) = url.parse::<Uri>() else {
+        return false;
+    };
+    let path = uri.path().trim_start_matches('/');
+    let path = if path.is_empty() { "index.html" } else { path };
+    let Some(decoded) = percent_decode(path) else {
+        return false;
+    };
+    let Ok(name) = normalize_entry_name(&decoded) else {
+        return false;
+    };
+    archive.entries.contains_key(&name) && content_type(&name).starts_with("text/html")
+}
+
+/// A non-HTML document gets no script at all and an opaque sandbox; an `<img>`
+/// still renders, but navigating to it can never run its inline script.
+fn document_security_policy(content_type: &str) -> Option<&'static str> {
+    match content_type {
+        "image/svg+xml" | "application/pdf" => Some(
+            "default-src 'none'; script-src 'none'; style-src 'none'; \
+img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox",
+        ),
+        _ => None,
+    }
 }
 
 pub(crate) fn response(status: StatusCode, content_type: &str, body: Vec<u8>) -> Response<Vec<u8>> {
+    response_with_csp(status, content_type, body, &content_security_policy())
+}
+
+fn response_with_csp(
+    status: StatusCode,
+    content_type: &str,
+    body: Vec<u8>,
+    content_security_policy: &str,
+) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
@@ -228,7 +277,7 @@ pub(crate) fn response(status: StatusCode, content_type: &str, body: Vec<u8>) ->
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             "Content-Security-Policy, Permissions-Policy, X-Content-Type-Options",
         )
-        .header("Content-Security-Policy", content_security_policy())
+        .header("Content-Security-Policy", content_security_policy)
         .header("Permissions-Policy", PERMISSIONS_POLICY)
         .body(body)
         .expect("static webxdc response headers")
@@ -483,6 +532,89 @@ mod tests {
                 .get("access-control-allow-origin")
                 .and_then(|value| value.to_str().ok()),
             Some("*")
+        );
+    }
+
+    #[test]
+    fn only_html_entries_may_be_navigated_to() {
+        let archive = archive(&[
+            ("index.html", b"<!doctype html><body>ok", None),
+            ("frame.html", b"<!doctype html><body>frame", None),
+            ("app.js", b"console.log(1)", None),
+            (
+                "icon.svg",
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+                None,
+            ),
+            ("paper.pdf", b"%PDF-1.4", None),
+        ]);
+        for allowed in [
+            "about:blank",
+            "http://xdc.localhost/",
+            "http://xdc.localhost/index.html?probe=x",
+            "http://xdc.localhost/frame.html#top",
+            "xdc://localhost/frame.html",
+        ] {
+            assert!(navigable(&archive, allowed), "{allowed} must be allowed");
+        }
+        for refused in [
+            "http://xdc.localhost/app.js",
+            "http://xdc.localhost/icon.svg",
+            "http://xdc.localhost/paper.pdf",
+            "http://xdc.localhost/missing.html",
+            "http://xdc.localhost/../index.html",
+            "http://127.0.0.1:9/",
+            "data:text/html,hi",
+        ] {
+            assert!(!navigable(&archive, refused), "{refused} must be refused");
+        }
+    }
+
+    #[test]
+    fn non_html_documents_are_served_without_scripts() {
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>window.x=1</script></svg>";
+        let archive = archive(&[
+            ("index.html", b"<!doctype html><body>ok", None),
+            ("icon.svg", svg, None),
+            ("paper.pdf", b"%PDF-1.4", None),
+        ]);
+        for (name, expected) in [("icon.svg", &svg[..]), ("paper.pdf", &b"%PDF-1.4"[..])] {
+            let request = Request::builder()
+                .uri(format!("http://xdc.localhost/{name}"))
+                .body(Vec::new())
+                .expect("request");
+            let response = serve(&archive, request);
+            assert_eq!(response.status(), StatusCode::OK);
+            let csp = response
+                .headers()
+                .get("content-security-policy")
+                .and_then(|value| value.to_str().ok())
+                .expect("document csp")
+                .to_owned();
+            assert!(
+                csp.contains("script-src 'none'"),
+                "{name} must forbid scripts"
+            );
+            assert!(csp.contains("sandbox"), "{name} must be sandboxed");
+            assert_eq!(
+                response.into_body().as_slice(),
+                expected,
+                "{name} bytes unchanged"
+            );
+        }
+        let request = Request::builder()
+            .uri("http://xdc.localhost/index.html")
+            .body(Vec::new())
+            .expect("request");
+        let csp = serve(&archive, request)
+            .headers()
+            .get("content-security-policy")
+            .and_then(|value| value.to_str().ok())
+            .expect("html csp")
+            .to_owned();
+        assert!(
+            !csp.contains("sandbox"),
+            "the app page itself must keep its origin and scripts"
         );
     }
 

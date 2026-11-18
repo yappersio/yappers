@@ -990,6 +990,7 @@ pub(crate) const FREE: &[&str] = &[
     "webxdc_close",
     "webxdc_e2e_deliver_update",
     "webxdc_e2e_open_hostile",
+    "webxdc_e2e_updates",
     "webxdc_forget_instance",
     "webxdc_open",
     "webxdc_platform_status",

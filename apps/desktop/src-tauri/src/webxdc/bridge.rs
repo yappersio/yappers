@@ -7,12 +7,16 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use hub_core::ids::AccountId;
+#[cfg(feature = "runtime-e2e")]
+use hub_core::ids::DeviceId;
+#[cfg(feature = "runtime-e2e")]
+use hub_crypto::WebxdcAddressKey;
 use hub_crypto::WebxdcStorageKey;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -67,18 +71,19 @@ enum StorageOperation {
     Clear,
 }
 
-/// One verified author, as the host knows it; the app cannot choose it.
+/// One verified author, as the host knows it; the app cannot choose it. Both
+/// values are per-instance keyed digests, never raw ids.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct VerifiedSender {
-    pub(crate) account: String,
+    pub(crate) addr: String,
     pub(crate) device: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SeenUpdate {
-    pub(crate) account: String,
+    pub(crate) addr: String,
     pub(crate) device: String,
     pub(crate) sequence: u64,
 }
@@ -124,7 +129,6 @@ pub(crate) struct BridgeState {
     pub(crate) rate_limited: u64,
     pub(crate) updates: Vec<DeliveredUpdate>,
     pub(crate) storage: BTreeMap<String, String>,
-    pub(crate) save_generation: u64,
     pub(crate) heartbeats: u64,
     pub(crate) last_heartbeat: Option<Instant>,
     limiter: RateLimiter,
@@ -142,24 +146,10 @@ impl BridgeState {
     }
 
     /// Apply one accepted update to the memory store.
-    fn push_update(
-        &mut self,
-        account: AccountId,
-        device: &str,
-        payload: Value,
-        summary: String,
-    ) -> bool {
+    fn push_update(&mut self, sender: VerifiedSender, payload: Value, summary: String) -> bool {
         let serial = self.updates.len() as u64 + 1;
-        self.push_delivered(
-            VerifiedSender {
-                account: crate::state::encode_id(account.as_bytes()),
-                device: device.to_owned(),
-            },
-            serial,
-            payload,
-            summary,
-        )
-        .is_some()
+        self.push_delivered(sender, serial, payload, summary)
+            .is_some()
     }
 
     /// Append one update with the host-verified author and order.
@@ -201,20 +191,30 @@ impl BridgeState {
     #[cfg(feature = "runtime-e2e")]
     pub(crate) fn push_incoming(
         &mut self,
+        address_key: &WebxdcAddressKey,
         sender: AccountId,
-        device: &str,
+        device: DeviceId,
         sequence: u64,
         payload: Value,
     ) -> Option<DeliveredUpdate> {
         self.push_delivered(
             VerifiedSender {
-                account: crate::state::encode_id(sender.as_bytes()),
-                device: device.to_owned(),
+                addr: address_key.account_addr(sender),
+                device: address_key.device_addr(device),
             },
             sequence,
             payload,
             String::new(),
         )
+    }
+
+    /// The payloads the memory store holds, in arrival order.
+    #[cfg(feature = "runtime-e2e")]
+    pub(crate) fn payloads(&self) -> Vec<Value> {
+        self.updates
+            .iter()
+            .map(|update| update.payload.clone())
+            .collect()
     }
 
     /// A delivered update as the script `evaluate_script` runs in the app view.
@@ -264,7 +264,8 @@ pub(crate) enum Applied {
 /// message can never choose another account or instance.
 pub(crate) struct BridgeScope {
     pub(crate) account: AccountId,
-    pub(crate) device: String,
+    pub(crate) self_addr: String,
+    pub(crate) device_addr: String,
     pub(crate) instance: String,
     pub(crate) can_write: bool,
     pub(crate) key: Arc<WebxdcStorageKey>,
@@ -272,8 +273,20 @@ pub(crate) struct BridgeScope {
     /// `None` only in the bridge's pure unit tests, which never consult it.
     pub(crate) app: Option<AppHandle>,
     pub(crate) bridge: Arc<Mutex<BridgeState>>,
-    pub(crate) latest_save: Arc<AtomicU64>,
+    pub(crate) save: Arc<SaveSchedule>,
 }
+
+/// The one debounced save task an instance may have. `generation` marks every
+/// change, `pending` keeps a second task from spawning, and a snapshot is taken
+/// only after the debounce, so memory holds at most one copy of the map.
+#[derive(Default)]
+pub(crate) struct SaveSchedule {
+    generation: AtomicU64,
+    pending: AtomicBool,
+    snapshots: AtomicU64,
+}
+
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
 
 fn lock_bridge(bridge: &Mutex<BridgeState>) -> MutexGuard<'_, BridgeState> {
     bridge
@@ -378,7 +391,11 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 bridge.drop_message("rate-limited");
                 return Applied::Nothing;
             }
-            if !bridge.push_update(scope.account, &scope.device, payload, summary) {
+            let sender = VerifiedSender {
+                addr: scope.self_addr.clone(),
+                device: scope.device_addr.clone(),
+            };
+            if !bridge.push_update(sender, payload, summary) {
                 bridge.drop_message("update-store-full");
             }
             Applied::Nothing
@@ -435,51 +452,103 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
     }
 }
 
-/// Debounce the encrypted row: the latest change writes 250 ms later, and an
-/// older task skips once a newer generation exists.
+/// Debounce the encrypted row. Every change bumps a generation; only the first
+/// change spawns the instance's one worker, which waits for 250 ms of quiet,
+/// snapshots the map then, and saves it. A change during the debounce resets
+/// the wait; a change during the save loops once more.
 fn schedule_save(scope: &BridgeScope) {
-    let generation = {
-        let mut bridge = lock_bridge(&scope.bridge);
-        bridge.save_generation = bridge.save_generation.saturating_add(1);
-        bridge.save_generation
-    };
-    scope.latest_save.store(generation, Ordering::SeqCst);
-    let snapshot = lock_bridge(&scope.bridge).storage.clone();
-    let latest = Arc::clone(&scope.latest_save);
+    scope.save.generation.fetch_add(1, Ordering::SeqCst);
+    if scope.save.pending.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let save = Arc::clone(&scope.save);
+    let bridge = Arc::clone(&scope.bridge);
     let state = Arc::clone(&scope.state);
     let key = Arc::clone(&scope.key);
     let account = scope.account;
     let instance = scope.instance.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        if latest.load(Ordering::SeqCst) != generation {
-            return;
+        save_worker(&save, &bridge, state, key, account, instance).await;
+    });
+}
+
+/// The one save task. `saved` is the last generation that reached the row.
+async fn save_worker(
+    save: &SaveSchedule,
+    bridge: &Mutex<BridgeState>,
+    state: Arc<DesktopState>,
+    key: Arc<WebxdcStorageKey>,
+    account: AccountId,
+    instance: String,
+) {
+    let mut saved = 0_u64;
+    loop {
+        // Debounce: sleep until 250 ms pass with no newer generation.
+        let mut target = save.generation.load(Ordering::SeqCst);
+        loop {
+            tokio::time::sleep(SAVE_DEBOUNCE).await;
+            let current = save.generation.load(Ordering::SeqCst);
+            if current != target {
+                target = current;
+                continue;
+            }
+            break;
         }
-        let saved = tokio::task::spawn_blocking(move || {
-            state.webxdc_storage_save(account, &instance, &key, &snapshot)
+        if target == saved {
+            save.pending.store(false, Ordering::SeqCst);
+            if save.generation.load(Ordering::SeqCst) == saved {
+                return;
+            }
+            // A change raced with the release; continue with this worker
+            // unless another one has already taken over.
+            if save
+                .pending
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return;
+            }
+            continue;
+        }
+        // Snapshot only now, after the debounce, and only for the latest
+        // generation, so a burst holds one map copy rather than one per message.
+        let snapshot = lock_bridge(bridge).storage.clone();
+        save.snapshots.fetch_add(1, Ordering::SeqCst);
+        let save_state = Arc::clone(&state);
+        let save_key = Arc::clone(&key);
+        let save_instance = instance.clone();
+        let saved_row = tokio::task::spawn_blocking(move || {
+            save_state.webxdc_storage_save(account, &save_instance, &save_key, &snapshot)
         })
         .await;
-        if !matches!(saved, Ok(Ok(()))) {
+        if !matches!(saved_row, Ok(Ok(()))) {
             tracing::warn!("mini app storage could not be saved");
         }
-    });
+        saved = target;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hub_core::ids::DeviceId;
+    use hub_crypto::WebxdcAddressKey;
+
+    const TEST_DEVICE: DeviceId = DeviceId::from_bytes([3; 32]);
 
     fn bridge() -> Arc<Mutex<BridgeState>> {
         Arc::new(Mutex::new(BridgeState::default()))
     }
 
-    fn scope(bridge: Arc<Mutex<BridgeState>>, can_write: bool) -> BridgeScope {
+    fn scope(bridge: Arc<Mutex<BridgeState>>, can_write: bool) -> (BridgeScope, tempfile::TempDir) {
         let directory = tempfile::tempdir().unwrap();
         let state = Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
-        let device = "device".to_owned();
-        BridgeScope {
-            account: AccountId::from_bytes([7; 32]),
-            device,
+        let account = AccountId::from_bytes([7; 32]);
+        let address_key = WebxdcAddressKey::for_instance_salt(&[9; 32]);
+        let scope = BridgeScope {
+            account,
+            self_addr: address_key.account_addr(account),
+            device_addr: address_key.device_addr(TEST_DEVICE),
             instance: "instance".to_owned(),
             can_write,
             key: Arc::new(WebxdcStorageKey::for_device(
@@ -488,8 +557,9 @@ mod tests {
             state,
             app: None,
             bridge,
-            latest_save: Arc::new(AtomicU64::new(0)),
-        }
+            save: Arc::new(SaveSchedule::default()),
+        };
+        (scope, directory)
     }
 
     fn apply_at(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
@@ -506,7 +576,7 @@ mod tests {
     #[test]
     fn the_three_kinds_are_accepted_and_unknown_kinds_are_not_messages() {
         let bridge = bridge();
-        let scope = scope(Arc::clone(&bridge), true);
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
         assert_eq!(
             apply_at(&scope, update(r#"{"n":1}"#), Instant::now()),
             Applied::Nothing
@@ -546,7 +616,7 @@ mod tests {
     #[test]
     fn a_read_only_instance_refuses_updates_but_keeps_storage() {
         let bridge = bridge();
-        let scope = scope(Arc::clone(&bridge), false);
+        let (scope, _directory) = scope(Arc::clone(&bridge), false);
         apply_at(&scope, update(r#"{"n":1}"#), Instant::now());
         apply_at(
             &scope,
@@ -566,7 +636,7 @@ mod tests {
     #[test]
     fn update_payloads_are_capped_at_the_standard_size() {
         let bridge = bridge();
-        let scope = scope(Arc::clone(&bridge), true);
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
         let payload = format!(r#"{{"text":"{}"}}"#, "x".repeat(MAX_UPDATE_BYTES));
         apply_at(&scope, update(&payload), Instant::now());
         let bridge = lock_bridge(&bridge);
@@ -577,7 +647,7 @@ mod tests {
     #[test]
     fn storage_keys_values_and_the_quota_are_enforced() {
         let bridge = bridge();
-        let scope = scope(Arc::clone(&bridge), true);
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
         let set = |key: &str, value: &str| BridgeMessage::Storage {
             op: StorageOperation::Set,
             key: key.to_owned(),
@@ -609,7 +679,7 @@ mod tests {
     #[test]
     fn the_rate_limit_is_a_burst_then_one_a_second() {
         let bridge = bridge();
-        let scope = scope(Arc::clone(&bridge), true);
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
         let start = Instant::now();
         for index in 0..RATE_BURST as usize {
             apply_at(&scope, update(&format!(r#"{{"n":{index}}}"#)), start);
@@ -633,24 +703,71 @@ mod tests {
     #[test]
     fn every_delivered_update_carries_the_host_sender_and_order() {
         let bridge = bridge();
-        let scope = scope(Arc::clone(&bridge), true);
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
         apply_at(&scope, update(r#"{"n":1}"#), Instant::now());
         let delivered = {
             let bridge = lock_bridge(&bridge);
             bridge.updates[0].clone()
         };
         assert_eq!(delivered.serial, 1);
-        assert_eq!(
-            delivered.yappers.sender.account,
-            crate::state::encode_id(scope.account.as_bytes())
-        );
-        assert_eq!(delivered.yappers.sender.device, "device");
+        assert_eq!(delivered.yappers.sender.addr, scope.self_addr);
+        assert_eq!(delivered.yappers.sender.device, scope.device_addr);
         assert_eq!(delivered.yappers.sequence, 1);
         assert!(delivered.yappers.seen.is_empty());
         let script = BridgeState::delivery_script(&delivered);
         assert!(script.starts_with("window.__webxdcReceiveUpdate("));
         assert!(script.contains("\"yappers\""));
         assert!(script.contains("\"sender\""));
+        assert!(
+            !script.contains(&crate::state::encode_id(scope.account.as_bytes())),
+            "the raw account id must never reach the page"
+        );
+        assert!(
+            !script.contains(&crate::state::encode_id(TEST_DEVICE.as_bytes())),
+            "the raw device id must never reach the page"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ten_thousand_storage_messages_take_one_snapshot_and_save_the_last_state() {
+        let bridge = bridge();
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
+        let set = |value: &str| BridgeMessage::Storage {
+            op: StorageOperation::Set,
+            key: "key".to_owned(),
+            value: value.to_owned(),
+        };
+        for index in 0..10_000 {
+            apply_at(&scope, set(&index.to_string()), Instant::now());
+            schedule_save(&scope);
+        }
+        let expected = lock_bridge(&bridge).storage.clone();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saved = None;
+        while Instant::now() < deadline {
+            saved = scope
+                .state
+                .webxdc_storage_local_for_test(scope.account, &scope.instance, &scope.key)
+                .unwrap();
+            if saved.as_ref() == Some(&expected) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            scope.save.snapshots.load(Ordering::SeqCst) > 0,
+            "the save worker never ran"
+        );
+        assert_eq!(
+            saved.as_ref(),
+            Some(&expected),
+            "the last state must be saved"
+        );
+        assert!(
+            scope.save.snapshots.load(Ordering::SeqCst) <= 2,
+            "a burst must not clone the map per message, snapshots={}",
+            scope.save.snapshots.load(Ordering::SeqCst)
+        );
     }
 
     #[test]

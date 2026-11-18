@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,6 +70,7 @@ try {
   const hostProvenance = await invoke(page, "get_desktop_build_provenance");
   assert.ok(hostProvenance?.sourceSha, "the host Tauri bridge must answer");
 
+  await ensureAccountSlot(page);
   await waitFor(
     () => invoke(page, "accounts_bind_ui").then(() => true).catch(() => false),
     startupTimeoutMs,
@@ -77,7 +79,7 @@ try {
   const account = await createAccount(page);
   process.stderr.write(`[webxdc] account ${account.accountId ?? "created"}\n`);
 
-  await openRun(page, viewPort, sink.origin, "probe-instance-1");
+  const opened1 = await openRun(page, viewPort, sink.origin, "probe-instance-1");
   const view1 = await attachView(viewPort, app.child);
   viewBrowser = view1.browser;
   const viewPage1 = view1.page;
@@ -140,8 +142,8 @@ try {
   );
   await invoke(page, "webxdc_e2e_deliver_update", {
     payload: JSON.stringify({ probe: "delivered" }),
-    sender: "09".repeat(32),
-    device: "probe-device",
+    sender: opened1.account,
+    device: "0b".repeat(32),
     sequence: 7,
   });
   await waitFor(
@@ -180,6 +182,41 @@ try {
     status1.pageLoads.some((line) => line.includes("xdc.localhost/index.html")),
     `the app view did not load the xdc document: ${JSON.stringify(status1.pageLoads)}`,
   );
+  assert.ok(
+    status1.refusedNavigations.some((url) => url.includes("scripted.svg")),
+    `SVG navigation was not refused: ${JSON.stringify(status1.refusedNavigations)}`,
+  );
+
+  const burst = assertBurstUpdates(
+    await invoke(page, "webxdc_e2e_updates"),
+    "run 1",
+  );
+  report1.results.update_burst = {
+    probe: "update_burst",
+    outcome: "positive",
+    detail: `${burst.length} burst updates arrived in order 0..49`,
+  };
+
+  const proxyPort = status1.proxyPort;
+  assert.ok(
+    Number.isInteger(proxyPort) && proxyPort > 0,
+    `the status must name the proxy trap port: ${JSON.stringify(status1.proxyPort)}`,
+  );
+  const proxyClosed = await probeProxyTrap(proxyPort);
+  const afterProxy = await invoke(page, "webxdc_status");
+  assert.ok(
+    afterProxy.proxyConnections > status1.proxyConnections,
+    `the proxy trap did not count the connection: ${status1.proxyConnections} -> ${afterProxy.proxyConnections}`,
+  );
+  assert.ok(
+    proxyClosed,
+    `the proxy trap did not close the connection at once on port ${proxyPort}`,
+  );
+  report1.results.proxy_trap = {
+    probe: "proxy_trap",
+    outcome: "positive",
+    detail: `port ${proxyPort} stayed bound; the connection was closed at once and counted (${afterProxy.proxyConnections})`,
+  };
 
   const beforeForge = status1.dropped;
   await viewPage1.evaluate(() => {
@@ -212,6 +249,11 @@ try {
   const closed1 = await invoke(page, "webxdc_close");
   assert.equal(closed1.open, false);
   assert.equal(closed1.dataDirRemoved, true, "run 1's data directory must be gone");
+  assert.equal(
+    await proxyPortAccepts(proxyPort),
+    false,
+    "the proxy trap must release its port with the view",
+  );
   await viewBrowser?.close().catch(() => {});
   viewBrowser = null;
   assert.deepEqual(
@@ -221,7 +263,7 @@ try {
   );
 
   // A reopened instance must find the previous run's encrypted storage.
-  await openRun(page, viewPort, sink.origin, "probe-instance-1");
+  const opened2 = await openRun(page, viewPort, sink.origin, "probe-instance-1");
   const view2 = await attachView(viewPort, app.child);
   viewBrowser = view2.browser;
   const viewPage2 = view2.page;
@@ -232,8 +274,8 @@ try {
   );
   await invoke(page, "webxdc_e2e_deliver_update", {
     payload: JSON.stringify({ probe: "delivered" }),
-    sender: "09".repeat(32),
-    device: "probe-device",
+    sender: opened2.account,
+    device: "0b".repeat(32),
     sequence: 7,
   });
   await waitFor(
@@ -249,6 +291,7 @@ try {
   assert.equal(status2.open, true);
   assert.equal(status2.inPrivate, true);
   assert.ok(status2.storageBytes > 0);
+  assertBurstUpdates(await invoke(page, "webxdc_e2e_updates"), "run 2");
   assert.equal(
     report2.results.persistence?.outcome,
     "positive",
@@ -277,7 +320,7 @@ try {
   // Deleting the instance removes its encrypted row; a new instance starts
   // empty rather than reading the previous run's map.
   await invoke(page, "webxdc_forget_instance", { instance: "probe-instance-1" });
-  await openRun(page, viewPort, sink.origin, "probe-instance-1");
+  const opened3 = await openRun(page, viewPort, sink.origin, "probe-instance-1");
   const view3 = await attachView(viewPort, app.child);
   viewBrowser = view3.browser;
   const viewPage3 = view3.page;
@@ -288,8 +331,8 @@ try {
   );
   await invoke(page, "webxdc_e2e_deliver_update", {
     payload: JSON.stringify({ probe: "delivered" }),
-    sender: "09".repeat(32),
-    device: "probe-device",
+    sender: opened3.account,
+    device: "0b".repeat(32),
     sequence: 7,
   });
   await waitFor(
@@ -303,6 +346,7 @@ try {
   );
   const status3 = await invoke(page, "webxdc_status");
   assert.equal(status3.open, true);
+  assertBurstUpdates(await invoke(page, "webxdc_e2e_updates"), "run 3");
   assert.equal(
     report3.results.localstorage_shim?.outcome,
     "positive",
@@ -413,6 +457,7 @@ try {
     "update_listener",
     "update_metadata",
     "bridge_present",
+    "svg_image",
   ]) {
     assert.equal(
       report1.results[probe]?.outcome,
@@ -428,6 +473,9 @@ try {
   assert.equal(report1.results.bridge_unknown_field.outcome, "attempted");
   assert.equal(report1.results.bridge_heartbeat.outcome, "attempted");
   assert.equal(report1.results.bridge_rate_limit.outcome, "attempted");
+  assert.equal(report1.results.svg_navigation.outcome, "attempted");
+  assert.equal(report1.results.update_burst.outcome, "positive");
+  assert.equal(report1.results.proxy_trap.outcome, "positive");
 
   process.stdout.write(
     `webxdc product probe passed; report: ${path.join(outDir, "report.json")}\n`,
@@ -452,6 +500,37 @@ try {
       () => {},
     );
   }
+}
+
+/// A fresh data directory starts on the account picker with an empty slot.
+/// Adding the account swaps into it, which is what the onboarding UI does.
+async function ensureAccountSlot(page) {
+  const listed = await invoke(page, "accounts_list");
+  if (listed.accounts.some((account) => account.state === "ready")) return;
+  process.stderr.write(
+    `[webxdc] entering onboarding from ${listed.accounts.length} slot(s)\n`,
+  );
+  await invoke(page, "accounts_add").catch(() => {});
+  await waitFor(
+    async () => {
+      try {
+        const binding = await invoke(page, "accounts_bind_ui");
+        return typeof binding?.slot === "string" && binding.slot !== "";
+      } catch {
+        return false;
+      }
+    },
+    startupTimeoutMs,
+    "the account slot did not open after accounts_add",
+  );
+  await waitFor(
+    () =>
+      page.evaluate(
+        () => typeof window.__TAURI_INTERNALS__?.invoke === "function",
+      ),
+    startupTimeoutMs,
+    "the main page did not come back after the account swap",
+  );
 }
 
 async function createAccount(page) {
@@ -640,6 +719,69 @@ async function invokeError(page, command, args = {}) {
     },
     { command, args },
   );
+}
+
+function assertBurstUpdates(updates, run) {
+  const burst = updates.filter((update) => update?.probe === "burst");
+  assert.equal(burst.length, 50, `${run}: the burst lost updates (${burst.length}/50)`);
+  burst.forEach((update, index) => {
+    assert.equal(update.index, index, `${run}: the burst arrived out of order at ${index}`);
+  });
+  return burst;
+}
+
+/// Connect to the host's proxy trap and require an immediate close. A reset is
+/// as good as a clean end: the host accepts and drops the socket synchronously.
+function probeProxyTrap(port) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: "127.0.0.1", port });
+    let settled = false;
+    const finish = (closed) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(closed);
+    };
+    const timer = setTimeout(() => finish(false), 2_000);
+    socket.on("connect", () => socket.resume());
+    socket.on("data", () => finish(false));
+    socket.on("end", () => {
+      clearTimeout(timer);
+      finish(true);
+    });
+    socket.on("close", () => {
+      clearTimeout(timer);
+      finish(true);
+    });
+    socket.on("error", (error) => {
+      clearTimeout(timer);
+      finish(error?.code === "ECONNRESET" || error?.code === "EPIPE");
+    });
+  });
+}
+
+/// Whether anything is listening on the trap port. Retries while the view's
+/// worker notices its stop flag and releases the listener.
+async function proxyPortAccepts(port) {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    const open = await new Promise((resolve) => {
+      const socket = net.connect({ host: "127.0.0.1", port });
+      socket.setTimeout(500);
+      socket.once("connect", () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once("timeout", () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once("error", () => resolve(false));
+    });
+    if (!open) return false;
+    await delay(50);
+  }
+  return true;
 }
 
 async function startSink() {

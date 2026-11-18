@@ -560,6 +560,8 @@ pub fn run() {
             webxdc::webxdc_e2e_open_hostile,
             #[cfg(all(windows, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_deliver_update,
+            #[cfg(all(windows, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_updates,
             commands::get_app_snapshot,
             state::mirror_spaces::scoped_mirror_spaces,
             state::mirror_spaces::scoped_set_mirror_space,

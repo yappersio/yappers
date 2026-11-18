@@ -235,7 +235,7 @@ mod tests {
         let storage = store.webxdc_storage();
         storage.save(ACCOUNT, "one", b"sealed").unwrap();
         let database = store.database();
-        let mut write = database.begin_write().unwrap();
+        let write = database.begin_write().unwrap();
         {
             let mut table = write.open_table(schema::WEBXDC_STORAGE).unwrap();
             table

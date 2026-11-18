@@ -162,6 +162,10 @@ mod tests {
             "canWrite: Boolean(initial.canWrite)",
             "Object.freeze(api)",
             "storageQuotaBytes",
+            "MAX_QUEUED_UPDATES",
+            "MAX_QUEUED_BYTES",
+            "SEND_SPACING_MS",
+            "webxdc sendUpdate queue is full",
         ] {
             assert!(WEBXDC_JS.contains(token), "the API must expose {token}");
         }

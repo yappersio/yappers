@@ -91,6 +91,8 @@ pub(crate) struct WebxdcStatus {
     pub(crate) heartbeats: u64,
     pub(crate) storage_bytes: usize,
     pub(crate) storage_error: bool,
+    pub(crate) proxy_port: Option<u16>,
+    pub(crate) proxy_connections: u64,
     pub(crate) data_dir_removed: Option<bool>,
     pub(crate) in_private: Option<bool>,
     pub(crate) page_loads: Vec<String>,
@@ -122,6 +124,8 @@ impl WebxdcStatus {
             heartbeats: 0,
             storage_bytes: 0,
             storage_error: false,
+            proxy_port: None,
+            proxy_connections: 0,
             data_dir_removed: None,
             in_private: None,
             page_loads: Vec::new(),
@@ -196,6 +200,8 @@ pub(crate) struct WebxdcOpenRequest {
     pub(crate) width: f64,
     pub(crate) height: f64,
     pub(crate) instance: String,
+    /// The instance record's random 32 bytes, hex; S3 stores it, S2 carries it.
+    pub(crate) salt: String,
     pub(crate) self_name: String,
     pub(crate) context: String,
     pub(crate) can_write: bool,
@@ -213,12 +219,13 @@ pub(crate) async fn webxdc_open(
     validate_rect(request.x, request.y, request.width, request.height)?;
     validate_instance(&request.instance)?;
     validate_self_name(&request.self_name)?;
+    let salt = validate_salt(&request.salt)?;
     let Some(context) = WebxdcContext::parse(&request.context) else {
         return Err(CommandError::from_code("webxdc_invalid_request"));
     };
     #[cfg(not(windows))]
     {
-        let _ = (app, state, request.bundle, request.can_write, context);
+        let _ = (app, state, request.bundle, request.can_write, context, salt);
         Err(CommandError::from_code("webxdc_unavailable"))
     }
     #[cfg(windows)]
@@ -232,6 +239,7 @@ pub(crate) async fn webxdc_open(
                 width: request.width,
                 height: request.height,
                 instance: request.instance,
+                salt,
                 self_name: request.self_name,
                 context,
                 can_write: request.can_write,
@@ -331,6 +339,17 @@ fn validate_instance(instance: &str) -> Result<(), CommandError> {
     }
 }
 
+/// The instance salt is exactly 32 bytes of lowercase hex; S3 fills it from the
+/// instance record.
+fn validate_salt(salt: &str) -> Result<[u8; 32], CommandError> {
+    let bytes = data_encoding::HEXLOWER
+        .decode(salt.as_bytes())
+        .ok()
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .ok_or_else(|| CommandError::from_code("webxdc_invalid_request"))?;
+    Ok(bytes)
+}
+
 fn validate_self_name(name: &str) -> Result<(), CommandError> {
     if name.len() <= 128 && !name.chars().any(char::is_control) {
         Ok(())
@@ -346,6 +365,7 @@ pub(crate) struct OpenInput {
     pub(crate) width: f64,
     pub(crate) height: f64,
     pub(crate) instance: String,
+    pub(crate) salt: [u8; 32],
     pub(crate) self_name: String,
     pub(crate) context: WebxdcContext,
     pub(crate) can_write: bool,
@@ -363,7 +383,7 @@ async fn open_impl(
         return Err(CommandError::from_code("webxdc_busy"));
     }
     let prepared = state
-        .webxdc_storage_open(&input.instance)
+        .webxdc_storage_open(&input.instance, &input.salt)
         .await
         .map_err(|error| {
             tracing::warn!(%error, "mini app storage could not be opened");
@@ -388,6 +408,11 @@ async fn open_impl(
 
 #[cfg(all(windows, feature = "runtime-e2e"))]
 const HOSTILE_XDC: &[u8] = include_bytes!("../../testdata/webxdc/hostile.xdc");
+
+/// The in-memory instance double's salt: S3 stores a real random one in the
+/// instance record, and every member of that instance holds it.
+#[cfg(all(windows, feature = "runtime-e2e"))]
+const PROBE_SALT: [u8; 32] = [0x5a; 32];
 
 #[cfg(all(windows, feature = "runtime-e2e"))]
 #[derive(Debug, serde::Deserialize)]
@@ -422,6 +447,7 @@ pub(crate) async fn webxdc_e2e_open_hostile(
             width: request.width,
             height: request.height,
             instance: request.instance,
+            salt: PROBE_SALT,
             self_name: "Hostile probe".to_owned(),
             context: WebxdcContext::Dm,
             can_write: true,
@@ -456,14 +482,25 @@ pub(crate) async fn webxdc_e2e_deliver_update(
         .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
         .map(hub_core::ids::AccountId::from_bytes)
         .ok_or_else(|| CommandError::from_code("webxdc_invalid_request"))?;
-    if device.len() > 64 || device.chars().any(char::is_control) {
-        return Err(CommandError::from_code("webxdc_invalid_request"));
-    }
+    let device = data_encoding::HEXLOWER
+        .decode(device.as_bytes())
+        .ok()
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .map(hub_core::ids::DeviceId::from_bytes)
+        .ok_or_else(|| CommandError::from_code("webxdc_invalid_request"))?;
     status_slot()
         .runner
-        .deliver(&app, sender, &device, sequence, payload)
+        .deliver(&app, sender, device, sequence, payload)
         .await
         .map_err(|_| CommandError::from_code("webxdc_not_open"))
+}
+
+/// The update payloads the memory double holds, in arrival order, so the probe
+/// can prove a burst arrives whole and in order.
+#[cfg(all(windows, feature = "runtime-e2e"))]
+#[tauri::command]
+pub(crate) fn webxdc_e2e_updates() -> Vec<serde_json::Value> {
+    status_slot().runner.update_payloads()
 }
 
 /// A runtime-e2e client needs its main page reachable over CDP, but its own
@@ -548,6 +585,23 @@ mod tests {
             "data:text/html,hi",
         ] {
             assert!(!is_xdc_url(refused), "{refused} must be refused");
+        }
+    }
+
+    #[test]
+    fn the_instance_salt_is_exactly_32_hex_bytes() {
+        assert_eq!(validate_salt(&"ab".repeat(32)).unwrap(), [0xab; 32]);
+        for invalid in [
+            String::new(),
+            "ab".to_owned(),
+            "ab".repeat(31),
+            "ab".repeat(33),
+            "zz".repeat(32),
+        ] {
+            assert!(
+                validate_salt(&invalid).is_err(),
+                "{invalid:?} must be refused"
+            );
         }
     }
 

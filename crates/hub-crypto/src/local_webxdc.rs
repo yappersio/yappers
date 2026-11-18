@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use hub_core::ids::AccountId;
+use hub_core::ids::{AccountId, DeviceId};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
 };
 
 const STORAGE_KEY_DOMAIN: &str = "hub.webxdc.storage-key.v1";
-const SELF_ADDRESS_KEY_DOMAIN: &str = "hub.webxdc.self-address-key.v1";
+const ADDRESS_KEY_DOMAIN: &str = "hub.webxdc.address-key.v1";
 const STORAGE_ROW_DOMAIN: &[u8] = b"hub.webxdc.storage-row.v1";
 const NONCE_BYTES: usize = 24;
 const TAG_BYTES: usize = hub_core::limits::PAYLOAD_AEAD_TAG_BYTES;
@@ -97,22 +97,51 @@ impl WebxdcStorageKey {
     }
 }
 
-/// The stable `selfAddr` a mini app sees: a keyed digest of the account and the
-/// instance, so the same instance keeps its address and two instances cannot
-/// be linked.
-pub fn webxdc_self_addr(
-    device: &DeviceKeyBundle,
-    account: AccountId,
-    instance: &str,
-) -> Result<String, WebxdcStorageError> {
-    validate_instance(instance)?;
-    let secret = device.encryption_key().recipient_secret().secret_bytes();
-    let key = Zeroizing::new(blake3::derive_key(SELF_ADDRESS_KEY_DOMAIN, &secret[..]));
-    let mut hasher = blake3::Hasher::new_keyed(&key);
-    hasher.update(account.as_bytes());
-    hasher.update(&[instance.len() as u8]);
-    hasher.update(instance.as_bytes());
-    Ok(data_encoding::HEXLOWER.encode(hasher.finalize().as_bytes()))
+/// The address key every member of one instance derives from the instance's
+/// random 32-byte salt. S3 stores the salt in the instance record; S2 takes it
+/// as a parameter. The same account has the same address on every member's
+/// device, and two instances with different salts are unlinkable.
+pub struct WebxdcAddressKey(Zeroizing<[u8; 32]>);
+
+impl fmt::Debug for WebxdcAddressKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("WebxdcAddressKey([REDACTED])")
+    }
+}
+
+impl Clone for WebxdcAddressKey {
+    fn clone(&self) -> Self {
+        Self(Zeroizing::new(*self.0))
+    }
+}
+
+impl WebxdcAddressKey {
+    /// Derive the instance's address key from the salt every member holds.
+    #[must_use]
+    pub fn for_instance_salt(salt: &[u8; 32]) -> Self {
+        Self(Zeroizing::new(blake3::derive_key(
+            ADDRESS_KEY_DOMAIN,
+            &salt[..],
+        )))
+    }
+
+    /// `addr(instance, account)`: a keyed BLAKE3 digest of the account id.
+    #[must_use]
+    pub fn account_addr(&self, account: AccountId) -> String {
+        self.digest(account.as_bytes())
+    }
+
+    /// The same keyed digest over the device id.
+    #[must_use]
+    pub fn device_addr(&self, device: DeviceId) -> String {
+        self.digest(device.as_bytes())
+    }
+
+    fn digest(&self, bytes: &[u8]) -> String {
+        let mut hasher = blake3::Hasher::new_keyed(&self.0);
+        hasher.update(bytes);
+        data_encoding::HEXLOWER.encode(hasher.finalize().as_bytes())
+    }
 }
 
 fn storage_aad(account: AccountId, instance: &str) -> Result<Vec<u8>, WebxdcStorageError> {
@@ -238,28 +267,41 @@ mod tests {
     }
 
     #[test]
-    fn self_addresses_are_stable_unlinkable_and_device_bound() {
-        let one = test_device(10);
-        let two = test_device(11);
+    fn the_same_account_gets_the_same_address_on_every_device() {
+        // The address key has no device input: two devices that hold the same
+        // instance salt compute the same account address.
+        let salt = [0x11; 32];
+        let one = WebxdcAddressKey::for_instance_salt(&salt);
+        let two = WebxdcAddressKey::for_instance_salt(&salt);
         let account = AccountId::from_bytes([7; 32]);
-        let address = webxdc_self_addr(&one, account, "instance-one").unwrap();
-        assert_eq!(address.len(), 64);
-        assert!(address.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        assert_eq!(
-            address,
-            webxdc_self_addr(&one, account, "instance-one").unwrap()
+        assert_eq!(one.account_addr(account), two.account_addr(account));
+        assert_eq!(one.account_addr(account).len(), 64);
+        assert!(
+            one.account_addr(account)
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
         );
         assert_ne!(
-            address,
-            webxdc_self_addr(&one, account, "instance-two").unwrap()
+            one.account_addr(account),
+            one.account_addr(AccountId::from_bytes([8; 32]))
         );
+        let device_one = DeviceId::from_bytes([0x21; 32]);
+        let device_two = DeviceId::from_bytes([0x22; 32]);
+        assert_ne!(one.device_addr(device_one), one.device_addr(device_two));
         assert_ne!(
-            address,
-            webxdc_self_addr(&one, AccountId::from_bytes([8; 32]), "instance-one").unwrap()
+            one.device_addr(device_one),
+            data_encoding::HEXLOWER.encode(device_one.as_bytes()),
+            "the page must never see the raw device id"
         );
-        assert_ne!(
-            address,
-            webxdc_self_addr(&two, account, "instance-one").unwrap()
-        );
+    }
+
+    #[test]
+    fn two_instances_with_different_salts_are_unlinkable() {
+        let account = AccountId::from_bytes([7; 32]);
+        let one = WebxdcAddressKey::for_instance_salt(&[0x11; 32]);
+        let two = WebxdcAddressKey::for_instance_salt(&[0x12; 32]);
+        assert_ne!(one.account_addr(account), two.account_addr(account));
+        let device = DeviceId::from_bytes([0x21; 32]);
+        assert_ne!(one.device_addr(device), two.device_addr(device));
     }
 }

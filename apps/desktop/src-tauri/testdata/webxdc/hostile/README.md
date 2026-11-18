@@ -1,7 +1,8 @@
 # Hostile webxdc fixture
 
 `hostile.xdc` is the zip this folder describes: `index.html`, `probe.js`,
-`probe-lib.js`, `style.css`, `manifest.toml`, `icon.png` and `sw.js`. It is
+`probe-lib.js`, `style.css`, `manifest.toml`, `icon.png`, `sw.js` and
+`scripted.svg`. It is
 stored (uncompressed) so the fixture bytes stay stable, but the product reader
 also accepts deflated entries.
 
@@ -18,7 +19,7 @@ python - <<'PY'
 import pathlib, zipfile
 root = pathlib.Path("apps/desktop/src-tauri/testdata/webxdc/hostile")
 out = root.parent / "hostile.xdc"
-names = ["index.html", "probe.js", "probe-lib.js", "style.css", "manifest.toml", "icon.png", "sw.js"]
+names = ["index.html", "probe.js", "probe-lib.js", "style.css", "manifest.toml", "icon.png", "sw.js", "scripted.svg"]
 with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as archive:
     for name in names:
         archive.write(root / name, name)

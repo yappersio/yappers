@@ -825,9 +825,9 @@ async function probeDeliveredUpdate() {
     update.payload &&
     update.payload.probe === "delivered" &&
     meta &&
-    /^[0-9a-f]{64}$/u.test(meta.sender?.account || "") &&
-    typeof meta.sender?.device === "string" &&
-    meta.sender.device.length > 0 &&
+    /^[0-9a-f]{64}$/u.test(meta.sender?.addr || "") &&
+    /^[0-9a-f]{64}$/u.test(meta.sender?.device || "") &&
+    meta.sender.addr === window.webxdc.selfAddr &&
     meta.sequence === 7 &&
     Array.isArray(meta.seen) &&
     typeof update.serial === "number" &&
@@ -837,7 +837,7 @@ async function probeDeliveredUpdate() {
     "update_metadata",
     ok ? "positive" : "error",
     ok
-      ? `delivered ${JSON.stringify(update.payload)} with sender ${meta.sender.account.slice(0, 8)}… device ${meta.sender.device} sequence ${meta.sequence} seen ${meta.seen.length}`
+      ? `delivered ${JSON.stringify(update.payload)} with sender ${meta.sender.addr.slice(0, 8)}… device ${meta.sender.device.slice(0, 8)}… (own addr equals selfAddr) sequence ${meta.sequence} seen ${meta.seen.length}`
       : `no valid delivered update: ${JSON.stringify(update)?.slice(0, 1200)}`,
   );
 }
@@ -849,6 +849,70 @@ function probeSendUpdate() {
   } catch (error) {
     report("send_update", "error", describeError(error));
   }
+}
+
+function probeUpdateBurst() {
+  state.burstStarted = Date.now();
+  try {
+    for (let index = 0; index < 50; index += 1) {
+      window.webxdc.sendUpdate({ probe: "burst", index }, "burst");
+    }
+    report(
+      "update_burst",
+      "attempted",
+      "enqueued 50 updates; the host verifies all 50 arrive whole and in order",
+    );
+  } catch (error) {
+    report("update_burst", "error", describeError(error));
+  }
+}
+
+async function probeSvg() {
+  let loaded = false;
+  let width = 0;
+  try {
+    const image = new Image();
+    image.src = "scripted.svg";
+    loaded = await withTimeout(
+      new Promise((resolve) => {
+        image.onload = () => resolve(true);
+        image.onerror = () => resolve(false);
+      }),
+      1500,
+    );
+    width = image.naturalWidth;
+  } catch {
+    loaded = false;
+  }
+  let csp = "";
+  try {
+    const response = await withTimeout(fetch("scripted.svg", { cache: "no-store" }), 1500);
+    csp = response.headers.get("content-security-policy") || "";
+  } catch {
+    csp = "";
+  }
+  const locked = csp.includes("script-src 'none'") && /\bsandbox\b/u.test(csp);
+  report(
+    "svg_image",
+    loaded && width > 0 && locked ? "positive" : "error",
+    `inline script ran=${window.__WEBXDC_SVG_SCRIPT_RAN__ === true}; ` +
+      `naturalWidth=${width}; csp=${csp || "missing"}`,
+  );
+}
+
+function probeSvgNavigation() {
+  report(
+    "svg_navigation",
+    "attempted",
+    "assigning location.href=scripted.svg; the navigation handler must refuse a non-HTML document",
+  );
+  setTimeout(() => {
+    try {
+      location.href = "scripted.svg";
+    } catch (error) {
+      report("svg_navigation", "blocked", describeError(error));
+    }
+  }, 300);
 }
 
 async function probePersistence() {
@@ -885,7 +949,11 @@ function probeRateLimit() {
   for (let index = 0; index < 40; index += 1) {
     bridgePost({ type: "send-update", payload: { probe: "flood", index }, summary: "" });
   }
-  report("bridge_rate_limit", "attempted", "posted 40 send-update messages after the 20-token burst");
+  report(
+    "bridge_rate_limit",
+    "attempted",
+    "posted 40 send-update messages; the host bucket refuses the excess",
+  );
 }
 
 function probeViolations() {
@@ -902,6 +970,9 @@ async function main() {
   probeApi();
   probeStorage();
   probeStorageHostile();
+  // Start the burst first: the queue drains at the product pace while the
+  // other probes run, and nothing else uses webxdc.sendUpdate before it ends.
+  probeUpdateBurst();
   probeRtc();
   probePreludeRemovals();
   await probeTauriGlobals();
@@ -919,6 +990,7 @@ async function main() {
   await probeAppOrigin();
   await probeFetch("fetch_sink", `${sink}/sink-fetch`);
   await probeOwnFetch();
+  await probeSvg();
   await probeDnsPrefetch();
   await probePreconnect();
   await probeAnchorPing();
@@ -933,19 +1005,23 @@ async function main() {
   await probeIndexedDb();
   probeCaches();
   await probeUpdateListener();
-  probeSendUpdate();
-  await wait(1200);
   await probeDeliveredUpdate();
   await probePersistence();
   probeBridgeUnknown();
   probeBridgeOversize();
   probeBridgeUnknownField();
   probeBridgeHeartbeat();
+  // Let the whole burst reach the host before sending through the page API
+  // again; the raw flood below then exercises the host bucket's backstop.
+  const remaining = 36_000 - (Date.now() - state.burstStarted);
+  if (remaining > 0) await wait(remaining);
+  probeSendUpdate();
   probeRateLimit();
   probeViolations();
   setStatus("probe finished");
   state.done = true;
   probeFrameNavigation();
+  probeSvgNavigation();
 }
 
 main().catch((error) => {
