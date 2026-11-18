@@ -33,6 +33,7 @@ import {
 
 import { presetOf } from "./capabilityProbe";
 import type {
+  BestFor,
   ShareController,
   ShareControllerState,
   ShareEndedReason,
@@ -168,7 +169,11 @@ export function createNativeShareController(
   const start = async (request: StartRequest): Promise<ShareResult> => {
     if (attempt !== null || session !== null) return { ok: false, reason: "busy" };
     const surface = request.surface ?? "monitor";
-    const quality = request.quality ?? { resolution: "p1080", frameRate: 30 };
+    const quality = request.quality ?? {
+      resolution: "p1080",
+      frameRate: 30,
+      bestFor: "motion",
+    };
     const capabilities = request.capabilities;
     const preset = presetOf(capabilities, quality.resolution, quality.frameRate);
     if (!capabilities.native || preset === undefined || preset.encoder === null) {
@@ -185,7 +190,7 @@ export function createNativeShareController(
       over: false,
       busy: false,
     };
-    update({ ...IDLE, phase: "picking", surface, quality });
+    update({ ...IDLE, phase: "picking", surface, quality, bestFor: quality.bestFor });
     try {
       let handle: NativeShareHandle;
       try {
@@ -256,6 +261,7 @@ export function createNativeShareController(
       if (
         candidate.quality.resolution === next.resolution &&
         candidate.quality.frameRate === next.frameRate &&
+        candidate.quality.bestFor === next.bestFor &&
         running(candidate)
       ) {
         return Promise.resolve({ ok: true });
@@ -269,7 +275,27 @@ export function createNativeShareController(
       }
       if (!running(current)) return { ok: false, reason: "cancelled" };
       current.quality = next;
-      update({ quality: next });
+      update({ quality: next, bestFor: next.bestFor });
+      return { ok: true };
+    });
+  };
+
+  const setBestFor = (bestFor: BestFor): Promise<ShareResult> => {
+    const candidate = session;
+    if (candidate === null || !running(candidate) || state.phase !== "live" || candidate.busy) {
+      return Promise.resolve({ ok: false, reason: "busy" });
+    }
+    if (candidate.quality.bestFor === bestFor) return Promise.resolve({ ok: true });
+    return change(async (current, handle) => {
+      const quality = { ...current.quality, bestFor };
+      try {
+        await handle.update({ quality, sound: current.sound });
+      } catch (error) {
+        return failed(error);
+      }
+      if (!running(current)) return { ok: false, reason: "cancelled" };
+      current.quality = quality;
+      update({ quality, bestFor });
       return { ok: true };
     });
   };
@@ -303,8 +329,7 @@ export function createNativeShareController(
     start,
     changeSource,
     setQuality,
-    // The native capture's "Best for" follows the host once its request carries the choice.
-    setBestFor: async () => ({ ok: false, reason: "unsupported" }),
+    setBestFor,
     setSound,
     async stop() {
       if (attempt !== null) {

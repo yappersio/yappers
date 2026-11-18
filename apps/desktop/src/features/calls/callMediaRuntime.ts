@@ -1,286 +1,265 @@
+// The call's media runtime (M6; design 4.7, 4.11): one owner for every call kind. It holds the
+// tiles the stage shows and the pictures this device chose, runs the pure selection policy
+// (`selectSubscriptions` in `callMediaModel.ts`) against the subscription registry
+// (`screenShare/mediaRegistry`), and keeps the camera's own consent lifetime.
+//
+//   const lease = callMediaRuntime.enter(session);
+//   callMediaRuntime.holdStage(session.requestKey, "classic");   // this host shows the call
+//   callMediaRuntime.setTiles(measuredTiles);
+//   callMediaRuntime.setPinned(mediaKeyOf(peer));
+//   await callMediaRuntime.watchScreen(peer);                    // Watch: the one screen
+//   await callMediaRuntime.stopScreen();
+//
+// Only visible tiles ask; the first announced screen opens on its own in every call kind (owner
+// rule: no Watch click to see a stream), and a second shows a Switch card. One screen is watched
+// per device. A tile hidden for ten seconds stops; a hidden window, a background app or the app
+// lock stops every subscription.
+// One host shows a call: the Canvas panel outranks the classic view, and the other host says
+// "Shown in the call panel".
+
 import { createCallCameraCapture } from "./callCameraCapture";
 import type { StreamPeer } from "../../bridge/screenShareBridge";
 import { cameraOn, startCamera, stopCamera } from "../screenShare/publishers";
-import { createCameraWatchController, REWATCH_JITTER_MS, watchController,
-  type WatchController, type WatchEndedReason } from "../screenShare/watchController";
+import { mediaRegistry, mediaKey, type MediaRegistry } from "../screenShare/watchController";
 import { callMessages } from "../../i18n/callMessages";
 import { toast } from "../../shared/ui/overlay/toast";
 import { watchEndedNotice, watchFailureText,
   type ScreenShareNotice } from "../screenShare/screenShareNotices";
 import type { MessageCatalog } from "../../i18n/types";
-import { cameraIntentStep, cameraPage, fullRetryDelay, mediaPeerKey, type CameraIntent,
-  type CallMediaSession, type CameraWatch, type CallMediaSnapshot } from "./callMediaModel";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import {
+  cameraIntentStep, healthStep, initialHealth, mediaPeerKey,
+  screenKey, selectSubscriptions, type CallMediaSession, type CallMediaSnapshot,
+  type HealthState, type SelectionResult, type VisibleTile, type WatchedScreen,
+} from "./callMediaModel";
 
-interface OwnedWatch extends CameraWatch {
-  active: boolean;
-  unsubscribe(): void;
-  /** The last wait before asking a full sharer again, while refusals follow each other. */
-  fullDelay: number | null;
-  retry?: ReturnType<typeof setTimeout>;
-}
-/** A watched screen that ended: its sharer's next screen within the minute is watched again. */
-interface Restart { peer: StreamPeer; old: string[]; until: number; at?: number }
+/** A tile hidden for this long is unsubscribed (design 4.7). */
+export const HIDDEN_GRACE_MS = 10_000;
+/** How often the runtime samples each subscription's health. */
+export const HEALTH_TICK_MS = 1_000;
+
+type StageHost = "classic" | "canvas";
+
 interface Dependencies {
-  camera(): WatchController;
-  screen: WatchController;
+  registry: MediaRegistry;
   start(current: () => boolean, call: { oneToOne: boolean }): Promise<boolean>;
   stop(): Promise<void>;
   /** This device's camera is being shared now, whoever ended it last. */
   cameraShared(): boolean;
   text(): MessageCatalog["screenShare"];
   notify(notice: ScreenShareNotice): void;
+  device(): "desktop" | "phone";
 }
 
+interface StageHold { requestKey: string; host: StageHost }
+
 export function createCallMediaRuntime(deps: Dependencies = {
-  camera: createCameraWatchController, screen: watchController,
-  start: (current, call) => startCamera(current, call), stop: stopCamera,
+  registry: mediaRegistry,
+  start: (current, call) => startCamera(current, call),
+  stop: stopCamera,
   cameraShared: () => cameraOn(),
   text: () => callMessages().screenShare,
   notify: ({ tone, title, key }) => void toast.show({ tone, title, dedupeKey: key }),
+  device: () => isMobileRuntime() ? "phone" : "desktop",
 }) {
   let session: CallMediaSession | null = null;
   let lease: object | null = null;
-  let intent: CameraIntent | null = null;
+  let intent: { callId: string; consumed: boolean } | null = null;
   let visible = false;
   let backgroundStopped = false;
-  const stageHolds = new Map<object, string>();
-  let receiveLimit = 1;
+  const stageHolds = new Map<object, StageHold>();
+  let tiles: VisibleTile[] = [];
+  let pinnedKey: string | null = null;
+  let watched: WatchedScreen | null = null;
+  const ignored = new Set<string>();
+  const health = new Map<string, HealthState>();
+  /** What this runtime has asked the registry for, and when a hidden one stops. */
+  const wanted = new Map<string, { askKey: string }>();
+  const announced = new Set<string>();
+  const stops = new Map<string, ReturnType<typeof setTimeout>>();
   let page = 0;
-  let screen: StreamPeer | null = null;
-  let screenOpened = false;
-  /** The generation the screen watch showed, so a stream announced before its end is new. */
-  let watched: string | null = null;
-  /** A 1:1 call's screen generation already opened on its own (#191). */
-  let autoWatched: string | null = null;
-  // A share that starts again within a minute keeps its viewers; `at` spreads their asks.
-  let restart: Restart | null = null;
-  let restartTimer: ReturnType<typeof setTimeout> | null = null;
-  let releaseScreen: (() => void) | null = null;
+  let pages = 1;
   let revision = 0;
   let work = Promise.resolve();
-  let retiring: Promise<unknown>[] = [];
-  let snapshot: CallMediaSnapshot = { mode: "cameras", page: 0, pages: 1, cameras: [] };
+  let healthTimer: ReturnType<typeof setInterval> | null = null;
+  let snapshot: CallMediaSnapshot = {
+    primary: false, page: 0, pages: 1, cameras: [], pinned: null, watchedScreen: null,
+    kind: "dm",
+  };
   const listeners = new Set<() => void>();
-  const watches = new Map<string, OwnedWatch>();
   const notify = () => { for (const listener of [...listeners]) listener(); };
   const subscribe = (listener: () => void) => {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   };
   const capture = createCallCameraCapture(deps, subscribe);
-  const stopWatch = (controller: WatchController) => {
-    const stopping = controller.stop();
-    return Promise.all([stopping, controller.drained()]);
-  };
 
-  const stopScreen = () => {
-    screenOpened = false;
-    return stopWatch(deps.screen);
-  };
-  const clearTimers = () => {
-    clearTimeout(restartTimer ?? undefined);
-    restartTimer = null;
-  };
+  const askKey = (encoding: number, maxTemporal: number, maxHeight: number) =>
+    `${encoding}:${maxTemporal}:${maxHeight}`;
 
   const authorized = (peer: StreamPeer) => session?.participants.some(
     candidate => mediaPeerKey(candidate) === mediaPeerKey(peer),
   ) === true;
-  const publish = () => {
-    snapshot = { ...snapshot, cameras: [...watches.values()].map(
-      ({ peer, generation, controller, reason, active }) => ({ peer, generation, controller,
-        reason: reason ?? (active || generation === null ? null : "unavailable" as const) }),
-    ) };
-    notify();
-  };
-  const retire = (watch: OwnedWatch) => {
-    clearTimeout(watch.retry);
-    watch.unsubscribe();
-    retiring.push(stopWatch(watch.controller));
+
+  const primaryHost = (requestKey: string): StageHost | null => {
+    let classic: StageHost | null = null;
+    for (const hold of stageHolds.values()) {
+      if (hold.requestKey !== requestKey) continue;
+      if (hold.host === "canvas") return "canvas";
+      classic = "classic";
+    }
+    return classic;
   };
 
-  function fail(watch: OwnedWatch, reason: WatchEndedReason) {
-    if (watches.get(mediaPeerKey(watch.peer)) !== watch || watch.reason !== null) return;
-    const repeated = reason === "full" && watch.fullDelay !== null;
-    watch.reason = reason;
-    watch.active = false;
-    retire(watch);
-    // Asks again while the camera stays wanted; retiring it (unwanted, call over) clears this.
-    if (reason === "full") {
-      watch.fullDelay = fullRetryDelay(watch.fullDelay);
-      watch.retry = setTimeout(() => {
-        if (watches.get(mediaPeerKey(watch.peer)) !== watch) return;
-        watch.reason = null;
-        openCameras();
-        publish();
-      }, watch.fullDelay);
-    }
-    if (!repeated && visible && session?.current()) {
-      const notice = watchEndedNotice(deps.text(), reason);
-      deps.notify({ ...notice,
-        key: `${notice.key}:${mediaPeerKey(watch.peer)}:${watch.generation}` });
-    }
-    sync();
-  }
+  const hostState = (requestKey: string | null, host: StageHost): "none" | "primary" | "secondary" => {
+    if (requestKey === null) return "none";
+    const primary = primaryHost(requestKey);
+    if (primary === null) return "none";
+    return primary === host ? "primary" : "secondary";
+  };
 
-  function observe(watch: OwnedWatch) {
-    const state = watch.controller.getState();
-    if (watch.reason !== null || watches.get(mediaPeerKey(watch.peer)) !== watch) return;
-    // Only a drawn picture proves admission: the handle opens before a sharer refuses as full.
-    if (state.playing) watch.fullDelay = null;
-    if (state.overloaded) {
-      receiveLimit = Math.max(1, receiveLimit - 1);
-      fail(watch, "decode_failed");
-    } else if (state.ended &&
-      !["stream_ended", "not_live", "app_locked"].includes(state.ended.reason)) {
-      fail(watch, state.ended.reason);
-    }
-  }
+  const clearHealth = () => {
+    if (healthTimer !== null) clearInterval(healthTimer);
+    healthTimer = null;
+    health.clear();
+  };
 
-  function openCameras() {
-    let room = receiveLimit - [...watches.values()].filter(watch => watch.active).length;
-    for (const watch of watches.values()) {
-      if (room === 0 || watch.active || watch.reason !== null || watch.generation === null)
-        continue;
-      room--;
-      watch.active = true;
-      watch.unsubscribe = watch.controller.subscribe(() => observe(watch));
-      void watch.controller.watch(watch.peer).then(result => {
-        if (!result.ok && result.reason !== "cancelled") {
-          fail(watch, result.code === "screen_share_decode_failed" ? "decode_failed" :
-            "unavailable");
-        }
-      }, () => fail(watch, "unavailable"));
+  const sampleHealth = () => {
+    if (session === null) return;
+    const at = Date.now();
+    let changed = false;
+    for (const [key, previous] of health) {
+      const state = deps.registry.getState(key);
+      const troubled = state.phase === "watching" &&
+        (state.notice === "catching_up" || state.overloaded === true);
+      const next = healthStep(previous, troubled, at);
+      if (next.lowered !== previous.lowered) changed = true;
+      health.set(key, next);
     }
-  }
+    if (changed) sync();
+  };
 
-  function observeScreen() {
-    const state = deps.screen.getState();
-    if (!screen) return;
-    if (state.phase === "watching") {
-      screenOpened = true;
-      watched = state.info?.generation ?? watched;
-    }
-    // A terminal screen returns to the selected camera page; only a new Watch may retry.
-    if (state.ended || (screenOpened && state.phase === "idle")) {
-      const reason = state.ended?.reason;
-      if (reason && visible && session?.current()) {
-        deps.notify(watchEndedNotice(deps.text(), reason));
-      }
-      restart = reason === "stream_ended" || reason === "not_live" ? { peer: screen,
-        old: watched !== null ? [watched] : screenGenerations(screen),
-        until: Date.now() + RESTART_WAIT_MS } : null;
-      screen = null;
-      screenOpened = false;
-      watched = null;
-      sync();
-    }
-  }
+  const startHealth = () => {
+    clearHealth();
+    healthTimer = setInterval(sampleHealth, HEALTH_TICK_MS);
+  };
 
-  function screenGenerations(peer: StreamPeer) {
-    return (session?.streams ?? []).filter(stream => stream.track === "screen" &&
-      mediaPeerKey(stream.sharer) === mediaPeerKey(peer)).map(stream => stream.info.generation);
-  }
+  /** The registry's state says a new watch ended; the person is told once, if it is news. */
+  const announceEnded = (keys: readonly string[]) => {
+    if (!visible || session === null || !session.current()) return;
+    for (const key of keys) {
+      const state = deps.registry.getState(key);
+      if (state.ended === null) continue;
+      const tag = `${key}:${state.ended.seq}`;
+      if (announced.has(tag)) continue;
+      announced.add(tag);
+      const notice = watchEndedNotice(deps.text(), state.ended.reason);
+      deps.notify({ ...notice, key: `${notice.key}:${tag}` });
+    }
+  };
 
-  /** `due` is the restart whose own timer runs this sync: it is due, however late or early. */
-  function sync(due: Restart | null = null) {
-    const mine = ++revision;
-    const now = Date.now();
-    // A new stream first seen late in the minute still gets its spread wait: the restart lives
-    // while a timer is pending and through the sync its own timer runs.
-    const back = screen === null && restart !== null &&
-      (now <= restart.until || restartTimer !== null || restart === due) ? restart : null;
-    restart = back;
-    if (back !== null && screenGenerations(back.peer).some(g => !back.old.includes(g))) {
-      // The viewers that lost the stream together do not all ask its sharer at once.
-      back.at ??= now + Math.floor(Math.random() * REWATCH_JITTER_MS);
-      if (now >= back.at || back === due) {
-        screen = back.peer;
-        restart = null;
-      } else {
-        // Cleared before its sync, so a stale timer's sync can arm the current restart's own.
-        restartTimer ??= setTimeout(() => { restartTimer = null; sync(back); }, back.at - now);
-      }
-    }
-    if (screen === null && restart === null && session?.autoWatchScreen === true) {
-      const stream = session.streams.find(candidate => candidate.track === "screen" &&
-        candidate.info.generation !== autoWatched);
-      if (stream) {
-        autoWatched = stream.info.generation;
-        screen = stream.sharer;
-        watched = null;
-      }
-    }
-    const shown = [...stageHolds.values()].includes(session?.requestKey ?? "");
-    const selectedScreen = screen;
-    if (selectedScreen && (!authorized(selectedScreen) || session?.streams.some(stream =>
-      mediaPeerKey(stream.sharer) === mediaPeerKey(selectedScreen) &&
-      stream.track === "camera"))) {
-      screen = null;
-    }
-    const selected = session === null ? { streams: [], page: 0, pages: 1 }
-      : cameraPage(session.streams, session.participants, session.cap, page,
-        session.cameraHints, session.self);
-    page = selected.page;
-    const cameras = visible && shown && session?.ready && session.current() && screen === null
-      ? selected.streams : [];
-    const wanted = new Map(cameras.map(stream => [mediaPeerKey(stream.sharer), stream]));
-    for (const [key, watch] of watches) {
-      const next = wanted.get(key);
-      if (next && (next.generation === watch.generation || watch.generation === null)) {
-        watch.generation = next.generation;
-        continue;
-      }
-      watches.delete(key);
-      retire(watch);
-    }
-    const showing = deps.screen.getState();
-    if ((showing.sharer !== null || showing.phase !== "idle") && (screen === null || !visible ||
-      !shown || !session?.ready || !session.current() || showing.sharer === null ||
-      mediaPeerKey(showing.sharer) !== mediaPeerKey(screen))) {
-      retiring.push(stopScreen());
-    }
-    snapshot = { ...snapshot, mode: screen === null ? "cameras" : "screen",
-      page, pages: selected.pages };
-    publish();
-    const stopping = retiring;
-    retiring = [];
-    work = work.then(async () => {
-      await Promise.all(stopping);
-      if (mine !== revision) return;
-      await receive(mine, shown, wanted);
-    }).catch(() => undefined);
-  }
-
-  async function receive(mine: number, shown: boolean,
-    wanted: ReadonlyMap<string, { sharer: StreamPeer; generation: string | null }>) {
-    if (mine !== revision || !visible || !shown || !session?.ready || !session.current()) return;
-    if (screen !== null) {
-      if (authorized(screen)) {
-        const result = await deps.screen.watch(screen);
-        if (!result.ok && result.reason !== "cancelled" && mine === revision) {
+  const applyWants = (selection: SelectionResult, immediate: boolean) => {
+    const selected = new Map(selection.wants.map(want => [want.key, want]));
+    for (const [key, want] of selected) {
+      const timer = stops.get(key);
+      if (timer !== undefined) { clearTimeout(timer); stops.delete(key); }
+      const asked = wanted.get(key);
+      const askKeyNow = askKey(want.ask.encoding, want.ask.maxTemporal, want.ask.maxHeight);
+      if (asked?.askKey === askKeyNow) continue;
+      wanted.set(key, { askKey: askKeyNow });
+      void deps.registry.want(key, want.ask).then((result) => {
+        if (!result.ok && result.reason === "backend" && selection.screen !== null &&
+          key === mediaKey(selection.screen.peer, "screen")) {
           const title = watchFailureText(deps.text(), result);
           if (title) deps.notify({ tone: "warning", title, key: "screen-watch-failed" });
-          screen = null;
-          sync();
         }
+      }).catch(() => undefined);
+    }
+    for (const key of [...wanted.keys()]) {
+      if (selected.has(key)) continue;
+      if (immediate) {
+        const timer = stops.get(key);
+        if (timer !== undefined) { clearTimeout(timer); stops.delete(key); }
+        wanted.delete(key);
+        void deps.registry.want(key, null).catch(() => undefined);
+        continue;
       }
+      if (stops.has(key)) continue;
+      stops.set(key, setTimeout(() => {
+        stops.delete(key);
+        if (wanted.get(key)?.askKey === undefined) return;
+        wanted.delete(key);
+        void deps.registry.want(key, null).catch(() => undefined);
+      }, HIDDEN_GRACE_MS));
+    }
+  };
+
+  const sync = () => {
+    const mine = ++revision;
+    const current = session;
+    const requestKey = current?.requestKey ?? null;
+    const host = hostState(requestKey, "classic");
+    const primary = requestKey !== null && primaryHost(requestKey) !== null;
+    const shown = current !== null && visible && current.ready && current.current() && primary;
+    const device = deps.device();
+    if (!shown || current === null) {
+      applyWants({
+        wants: [], page: 0, pages: 1, screen: watched, mainCount: 0,
+      }, true);
+      snapshot = {
+        primary: false, page: 0, pages: 1, cameras: [], pinned: null, watchedScreen: null,
+        kind: current?.kind ?? "dm",
+      };
+      notify();
       return;
     }
-    for (const [key, stream] of wanted) {
-      if (watches.has(key)) continue;
-      watches.set(key, { peer: stream.sharer, generation: stream.generation,
-        controller: deps.camera(), reason: null, active: false, unsubscribe: () => {},
-        fullDelay: null });
+    const lowered = new Map<string, boolean>();
+    for (const [key, state] of health) lowered.set(key, state.lowered);
+    const selection = selectSubscriptions({
+      self: current.self,
+      participants: current.participants,
+      streams: current.streams,
+      tiles,
+      pinned: pinnedKey,
+      watchedScreen: watched,
+      ignoredScreens: [...ignored],
+      device,
+      page,
+      health: lowered,
+    });
+    page = selection.page;
+    pages = selection.pages;
+    watched = selection.screen;
+    for (const want of selection.wants) {
+      if (!health.has(want.key)) health.set(want.key, initialHealth());
     }
-    openCameras();
-    publish();
-  }
+    applyWants(selection, false);
+    snapshot = {
+      primary: host === "primary",
+      page,
+      pages,
+      cameras: selection.wants.filter(want => want.track === "camera")
+        .map(want => want.key),
+      pinned: pinnedKey,
+      watchedScreen: watched === null ? null : mediaKey(watched.peer, "screen"),
+      kind: current.kind,
+    };
+    notify();
+    const stopping = [...wanted.keys()];
+    const mineNow = mine;
+    work = work.then(async () => {
+      if (mineNow !== revision) return;
+      // A watch that already ended while this sync ran is told, once.
+      announceEnded(stopping);
+    }).catch(() => undefined);
+  };
 
   function update(next: CallMediaSession) {
     const newlyGranted = next.granted &&
       (session?.requestKey !== next.requestKey || !session.granted);
+    const kindChanged = session?.kind !== next.kind;
     session = next;
-    receiveLimit = Math.min(receiveLimit, next.cap);
+    if (kindChanged) { watched = null; ignored.clear(); pinnedKey = null; }
     const waiting = intent?.callId === next.requestKey && !intent.consumed;
     const decision = cameraIntentStep(intent, { callId: next.requestKey, ready: next.ready,
       requested: next.requested, granted: next.granted && next.mayShare },
@@ -300,51 +279,64 @@ export function createCallMediaRuntime(deps: Dependencies = {
       (!visible || !next.ready || !next.mayShare || !next.current())) cancelCapture();
     sync();
   }
+
   function beginCapture() {
     const held = lease;
     capture.start(session!, () => held === lease && visible && session !== null &&
       session.ready && session.mayShare && session.current());
   }
+
   function cancelCapture(consume = true) {
     if (consume && intent !== null) intent = { ...intent, consumed: true };
     capture.stop();
   }
 
+  const stopWatching = () => {
+    if (watched === null) return;
+    ignored.add(screenKey(watched.peer, watched.generation));
+    const key = mediaKey(watched.peer, "screen");
+    watched = null;
+    wanted.delete(key);
+    const timer = stops.get(key);
+    if (timer !== undefined) { clearTimeout(timer); stops.delete(key); }
+    void deps.registry.want(key, null).catch(() => undefined);
+    sync();
+  };
+
   return {
     subscribe,
     getSnapshot: () => snapshot,
     enter(next: CallMediaSession) {
-      releaseScreen?.();
-      releaseScreen = deps.screen.subscribe(observeScreen);
-      clearTimers();
+      clearHealth();
       cancelCapture(session?.granted === true || capture.active());
-      for (const watch of watches.values()) retire(watch);
-      watches.clear();
-      retiring.push(stopScreen());
+      for (const timer of stops.values()) clearTimeout(timer);
+      stops.clear();
+      for (const key of wanted.keys()) void deps.registry.want(key, null).catch(() => undefined);
+      wanted.clear();
       backgroundStopped = false;
       const token = {};
       lease = token;
       page = 0;
-      receiveLimit = next.cap;
-      screen = null;
-      screenOpened = false;
-      restart = null;
-      autoWatched = null;
+      pinnedKey = null;
+      watched = null;
+      ignored.clear();
+      tiles = [];
       update(next);
+      startHealth();
       return {
         update(next: CallMediaSession) { if (lease === token) update(next); },
         release() {
           if (lease !== token) return;
-          releaseScreen?.();
-          releaseScreen = null;
-          clearTimers();
+          clearHealth();
           cancelCapture(session?.granted === true || capture.active());
+          for (const timer of stops.values()) clearTimeout(timer);
+          stops.clear();
+          for (const key of wanted.keys()) void deps.registry.want(key, null).catch(() => undefined);
+          wanted.clear();
           backgroundStopped = false;
           session = null;
           lease = null;
-          screen = null;
-          restart = null;
-          autoWatched = null;
+          tiles = [];
           sync();
         },
       };
@@ -362,37 +354,55 @@ export function createCallMediaRuntime(deps: Dependencies = {
       }
       sync();
     },
-    holdStage(requestKey: string) {
+    holdStage(requestKey: string, host: StageHost = "classic") {
       const token = {};
-      stageHolds.set(token, requestKey); sync();
+      stageHolds.set(token, { requestKey, host });
+      sync();
       return () => { stageHolds.delete(token); sync(); };
     },
-    setPage(next: number) { page = next; sync(); },
+    /** This host's standing: the Canvas panel outranks the classic view for one call. */
+    hostState,
+    setTiles(next: readonly VisibleTile[]) {
+      const same = tiles.length === next.length && tiles.every((tile, index) =>
+        tile.peer.accountId === next[index]?.peer.accountId &&
+        tile.peer.deviceId === next[index]?.peer.deviceId &&
+        tile.track === next[index]?.track &&
+        Math.abs(tile.height - (next[index]?.height ?? 0)) < 0.5);
+      if (same) return;
+      tiles = [...next];
+      sync();
+    },
+    setPinned(key: string | null) {
+      if (pinnedKey === key) return;
+      pinnedKey = key;
+      sync();
+    },
+    /** Escape or a second press: the enlarged picture returns to the grid, still live. */
+    clearFocus() {
+      if (pinnedKey === null) return;
+      pinnedKey = null;
+      sync();
+    },
+    setPage(next: number) {
+      page = Math.max(0, Math.trunc(next));
+      sync();
+    },
     async watchScreen(peer: StreamPeer) {
-      if (!authorized(peer)) return false;
-      // A share the call already selected (the 1:1 auto-watch, #191) is watched once: asking for
-      // the same screen again only waits for that watch, never starts a second one (#219 review).
-      const selected = screen !== null && mediaPeerKey(screen) === mediaPeerKey(peer) &&
-        deps.screen.getState().ended === null;
-      if (!selected) {
-        screenOpened = false;
-        screen = peer;
-        watched = null;
-        restart = null;
-        sync();
-      }
+      if (!authorized(peer) || session === null) return false;
+      const stream = session.streams.find(candidate => candidate.track === "screen" &&
+        mediaPeerKey(candidate.sharer) === mediaPeerKey(peer));
+      if (stream === undefined) return false;
+      watched = { peer: stream.sharer, generation: stream.info.generation };
+      ignored.delete(screenKey(stream.sharer, stream.info.generation));
+      pinnedKey = null;
+      sync();
       let pending: Promise<void>;
       do { pending = work; await pending; } while (pending !== work);
-      return screen !== null && mediaPeerKey(screen) === mediaPeerKey(peer) &&
-        deps.screen.getState().phase === "watching";
+      const state = deps.registry.getState(mediaKey(stream.sharer, "screen"));
+      return state.phase === "watching";
     },
-    showCameras() {
-      if (screen !== null && session?.autoWatchScreen === true) {
-        autoWatched = screenGenerations(screen)[0] ?? autoWatched;
-      }
-      screen = null;
-      restart = null;
-      sync();
+    stopScreen() {
+      stopWatching();
     },
     requestCamera(requestKey: string) {
       if (capture.active() || session?.requestKey !== requestKey || !session.granted) return;
@@ -406,11 +416,15 @@ export function createCallMediaRuntime(deps: Dependencies = {
         !session.available || !session.current()) return;
       beginCapture();
     },
+    /** The frame health signal a tile reports: skipped or late frames lower the picture first. */
+    reportTrouble(key: string, troubled: boolean) {
+      const previous = health.get(key) ?? initialHealth();
+      const next = healthStep(previous, troubled, Date.now());
+      health.set(key, next);
+      if (next.lowered !== previous.lowered) sync();
+    },
   };
 }
-
-/** How long after a watched screen ended the sharer's next screen is watched on its own. */
-export const RESTART_WAIT_MS = 60_000;
 
 export type CallMediaRuntime = ReturnType<typeof createCallMediaRuntime>;
 

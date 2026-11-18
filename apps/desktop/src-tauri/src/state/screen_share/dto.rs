@@ -7,12 +7,13 @@
 
 use hub_app::{
     CameraEncoding, EncoderTargets, LiveShare, LiveViewer, PeerVolume, RelaySettings,
-    ScreenShareState, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings,
-    SharerEvent, SharerNotice, StreamInfo, StreamPeer, StreamSettings, TrackKind, VideoDecoders,
-    ViewerNotice, WatchAsk, WatchEnd, WatchStatus,
+    ScreenShareState, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution,
+    ShareSettings, SharerEvent, SharerNotice, StreamInfo, StreamPeer, StreamSettings, TrackKind,
+    VideoDecoders, ViewerNotice, WatchAsk, WatchEnd, WatchStatus,
 };
 use hub_core::{
     ids::{AccountId, DeviceId},
+    video_media::StreamServing,
     wire::AudioCodecProfile,
 };
 use serde::{Deserialize, Serialize};
@@ -27,10 +28,20 @@ use super::ScreenShareErrorKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResolutionDto {
+    /// A camera's main encoding at 640 x 360; not a screen preset.
+    P360,
     P720,
     P1080,
     P1440,
     Source,
+}
+
+/// The screen's bitrate column: Smooth motion or Sharp text (`ShareBestFor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BestForDto {
+    Motion,
+    Text,
 }
 
 /// A video codec (`AudioCodecProfile`'s two video entries).
@@ -44,6 +55,7 @@ pub enum CodecDto {
 impl From<ResolutionDto> for ShareResolution {
     fn from(resolution: ResolutionDto) -> Self {
         match resolution {
+            ResolutionDto::P360 => Self::P360,
             ResolutionDto::P720 => Self::P720,
             ResolutionDto::P1080 => Self::P1080,
             ResolutionDto::P1440 => Self::P1440,
@@ -55,10 +67,29 @@ impl From<ResolutionDto> for ShareResolution {
 impl From<ShareResolution> for ResolutionDto {
     fn from(resolution: ShareResolution) -> Self {
         match resolution {
+            ShareResolution::P360 => Self::P360,
             ShareResolution::P720 => Self::P720,
             ShareResolution::P1080 => Self::P1080,
             ShareResolution::P1440 => Self::P1440,
             ShareResolution::Source => Self::Source,
+        }
+    }
+}
+
+impl From<BestForDto> for ShareBestFor {
+    fn from(best_for: BestForDto) -> Self {
+        match best_for {
+            BestForDto::Motion => Self::Motion,
+            BestForDto::Text => Self::Text,
+        }
+    }
+}
+
+impl From<ShareBestFor> for BestForDto {
+    fn from(best_for: ShareBestFor) -> Self {
+        match best_for {
+            ShareBestFor::Motion => Self::Motion,
+            ShareBestFor::Text => Self::Text,
         }
     }
 }
@@ -113,12 +144,14 @@ fn generation_text(generation: u64) -> String {
 
 // -- Requests --
 
-/// The Go Live modal's quality: a size preset and a frame rate (15, 30 or 60).
+/// The Go Live modal's quality: a size preset, a frame rate (15, 30 or 60)
+/// and the bitrate column.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShareQualityInput {
     resolution: ResolutionDto,
     frame_rate: u8,
+    best_for: BestForDto,
 }
 
 impl ShareQualityInput {
@@ -126,6 +159,7 @@ impl ShareQualityInput {
         Ok(ShareQuality {
             resolution: self.resolution.into(),
             frame_rate: frame_rate_of(self.frame_rate)?,
+            best_for: self.best_for.into(),
         })
     }
 }
@@ -168,26 +202,67 @@ pub struct StreamSettingsInput {
     height: u16,
     fps: u8,
     audio: bool,
+    /// A camera publishes its low encoding beside the main one.
+    low: bool,
 }
 
-/// The encoder a share runs on, as the page reports it for the log (test 0.0.1 #47): its codec
-/// string, whether it was asked to run in hardware, and whether it makes two temporal layers.
+/// One encoder of a share, for the log (test 0.0.1 #47): its WebCodecs
+/// codec string and the hardware answer.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EncoderEncodingInput {
+    id: u8,
+    codec_string: String,
+    hardware_asked: bool,
+    hardware_supported: bool,
+}
+
+/// Where a camera's frames are read (MD-13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraFramePathDto {
+    /// The encode worker's own `MediaStreamTrackProcessor`.
+    Worker,
+    /// The page's `MediaStreamTrackProcessor`.
+    Page,
+    /// The `requestVideoFrameCallback` fallback.
+    Video,
+}
+
+impl CameraFramePathDto {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Worker => "worker",
+            Self::Page => "page",
+            Self::Video => "video",
+        }
+    }
+}
+
+/// The encoders a share runs on and where its camera frames are read, as the
+/// page reports them for the log.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EncoderReportInput {
-    codec_string: String,
-    hardware: bool,
-    temporal_layers: bool,
+    encodings: Vec<EncoderEncodingInput>,
+    camera_frames: CameraFramePathDto,
 }
 
 impl EncoderReportInput {
-    /// Logs the encoder a share goes live on.
+    /// Logs each encoding a share goes live on, and the camera frame path.
     pub fn log(&self) {
+        for encoding in &self.encodings {
+            tracing::info!(
+                encoding = encoding.id,
+                codec = %encoding.codec_string,
+                hardware_asked = encoding.hardware_asked,
+                hardware_supported = encoding.hardware_supported,
+                "screen share: the page encodes"
+            );
+        }
         tracing::info!(
-            codec = %self.codec_string,
-            hardware = self.hardware,
-            temporal_layers = self.temporal_layers,
-            "screen share: the page encodes"
+            camera_frames = self.camera_frames.as_str(),
+            "screen share: camera frames"
         );
     }
 }
@@ -268,8 +343,7 @@ pub struct ShareSettingsInput {
 
 impl ShareSettingsInput {
     /// The settings as the share takes them for `track`; the share checks the
-    /// sizes. Every publication names one encoding here: M5 adds the camera's
-    /// low producer and turns `low` on with it.
+    /// sizes.
     pub(super) fn into_hub(self, track: TrackKind) -> Result<ShareSettings, DesktopStateError> {
         Ok(ShareSettings {
             quality: self.quality.into_hub()?,
@@ -280,9 +354,7 @@ impl ShareSettingsInput {
                 fps: self.stream.fps,
                 audio: self.stream.audio,
                 source: track,
-                // M4's page produces one encoding; M5 produces the camera's low
-                // one and turns this on with it.
-                low: false,
+                low: self.stream.low,
             },
         })
     }
@@ -380,8 +452,11 @@ pub struct ScreenSharePresetDto {
     /// upscaling.
     max_width: u16,
     max_height: u16,
-    /// The bitrate the preset aims for, in bits a second.
+    /// The bitrate the preset aims for in the Smooth motion column, in bits a
+    /// second.
     target_bps: u32,
+    /// The bitrate the preset aims for in the Sharp text column.
+    sharp_text_bps: u32,
     /// How many viewers this device's upload feeds directly at it.
     direct_viewers: u8,
 }
@@ -477,6 +552,7 @@ impl ScreenShareSettingsResponse {
                     let quality = ShareQuality {
                         resolution,
                         frame_rate,
+                        best_for: ShareBestFor::Motion,
                     };
                     let (max_width, max_height) = resolution.size_cap();
                     ScreenSharePresetDto {
@@ -485,6 +561,7 @@ impl ScreenShareSettingsResponse {
                         max_width,
                         max_height,
                         target_bps: quality.target_bps(),
+                        sharp_text_bps: quality.sharp_text_bps(),
                         direct_viewers: quality.direct_viewers(relay.upload_estimate_bps),
                     }
                 })
@@ -573,6 +650,7 @@ impl StreamInfoDto {
 struct ShareQualityDto {
     resolution: ResolutionDto,
     frame_rate: u8,
+    best_for: BestForDto,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -583,6 +661,8 @@ struct StreamSettingsDto {
     height: u16,
     fps: u8,
     audio: bool,
+    /// A camera publishes its low encoding beside the main one.
+    low: bool,
 }
 
 /// One viewer of this device's share, and where the relay tree placed it.
@@ -626,6 +706,7 @@ impl LiveShareDto {
             quality: ShareQualityDto {
                 resolution: quality.resolution.into(),
                 frame_rate: quality.frame_rate.fps(),
+                best_for: quality.best_for.into(),
             },
             stream: StreamSettingsDto {
                 codec: stream.codec.into(),
@@ -633,6 +714,7 @@ impl LiveShareDto {
                 height: stream.height,
                 fps: stream.fps,
                 audio: stream.audio,
+                low: stream.low,
             },
             viewers: live.viewers.iter().map(LiveViewerDto::of).collect(),
         })
@@ -796,6 +878,19 @@ pub struct MediaStatsInput {
     bitrate_bps: u32,
     keyframes: u32,
     dropped_frames: u32,
+    /// The capture's delivered size, when it reports one.
+    delivered_width: Option<u16>,
+    delivered_height: Option<u16>,
+    /// The size the encoding aims at.
+    asked_width: u16,
+    asked_height: u16,
+    /// Frames turned back by the encoder's queue, the page's pipeline and the
+    /// host.
+    dropped_encoder_queue: u32,
+    dropped_pipeline: u32,
+    dropped_host: u32,
+    /// The measured bitrate over the encoding's pixels a second.
+    bits_per_pixel: f32,
     received_fps: u16,
     decoded_fps: u16,
     delay_ms: u32,
@@ -806,6 +901,13 @@ pub struct MediaStatsInput {
 
 impl MediaStatsInput {
     pub(crate) fn validate(&self) -> Result<(), DesktopStateError> {
+        let delivered = match (self.delivered_width, self.delivered_height) {
+            (Some(width), Some(height)) => {
+                (1..=4_096).contains(&width) && (1..=4_096).contains(&height)
+            }
+            (None, None) => true,
+            _ => false,
+        };
         let bounded = self.encoding.is_none_or(|encoding| encoding < 2)
             && self.capture_fps <= 240
             && self.encode_fps <= 240
@@ -816,7 +918,15 @@ impl MediaStatsInput {
             && self.keyframes <= 1_000_000
             && self.dropped_frames <= 1_000_000
             && self.delay_ms <= 3_600_000
-            && self.frozen_ms <= 3_600_000;
+            && self.frozen_ms <= 3_600_000
+            && delivered
+            && (1..=4_096).contains(&self.asked_width)
+            && (1..=4_096).contains(&self.asked_height)
+            && self.dropped_encoder_queue <= 1_000_000
+            && self.dropped_pipeline <= 1_000_000
+            && self.dropped_host <= 1_000_000
+            && self.bits_per_pixel.is_finite()
+            && (0.0..=100.0).contains(&self.bits_per_pixel);
         if bounded {
             Ok(())
         } else {
@@ -837,6 +947,14 @@ impl MediaStatsInput {
             bitrate_bps = self.bitrate_bps,
             keyframes = self.keyframes,
             dropped_frames = self.dropped_frames,
+            delivered_width = self.delivered_width,
+            delivered_height = self.delivered_height,
+            asked_width = self.asked_width,
+            asked_height = self.asked_height,
+            dropped_encoder_queue = self.dropped_encoder_queue,
+            dropped_pipeline = self.dropped_pipeline,
+            dropped_host = self.dropped_host,
+            bits_per_pixel = self.bits_per_pixel,
             received_fps = self.received_fps,
             decoded_fps = self.decoded_fps,
             delay_ms = self.delay_ms,
@@ -1012,6 +1130,12 @@ pub enum ViewerEventDto {
     Info { info: StreamInfoDto },
     /// `reconnecting` or `catching_up`.
     Notice { notice: ViewerNoticeDto },
+    /// The publisher now serves this encoding, when it differs from the ask.
+    Serving {
+        generation: String,
+        encoding: Option<u8>,
+        reason: u16,
+    },
     /// The watch ended; the channel closes after it.
     Ended { reason: WatchEndDto },
 }
@@ -1052,6 +1176,14 @@ impl ViewerEventDto {
                 ViewerNotice::Reconnecting => ViewerNoticeDto::Reconnecting,
                 ViewerNotice::CatchingUp => ViewerNoticeDto::CatchingUp,
             },
+        }
+    }
+
+    pub(super) fn serving(serving: StreamServing) -> Self {
+        Self::Serving {
+            generation: generation_text(serving.generation),
+            encoding: serving.encoding,
+            reason: serving.reason,
         }
     }
 
@@ -1110,9 +1242,10 @@ mod tests {
 
     fn settings_input() -> serde_json::Value {
         json!({
-            "quality": { "resolution": "p1080", "frameRate": 30 },
+            "quality": { "resolution": "p1080", "frameRate": 30, "bestFor": "motion" },
             "stream": {
-                "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false
+                "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false,
+                "low": true
             }
         })
     }
@@ -1155,11 +1288,38 @@ mod tests {
     }
 
     #[test]
+    fn an_encoder_report_names_each_encoding_and_where_camera_frames_are_read() {
+        let input: EncoderReportInput = serde_json::from_value(json!({
+            "encodings": [
+                { "id": 0, "codecString": "avc1.64001f", "hardwareAsked": true, "hardwareSupported": true },
+                { "id": 1, "codecString": "avc1.64001e", "hardwareAsked": false, "hardwareSupported": false },
+            ],
+            "cameraFrames": "worker"
+        }))
+        .unwrap();
+        assert_eq!(input.encodings.len(), 2);
+        assert_eq!(input.encodings[1].id, 1);
+        assert_eq!(input.encodings[0].codec_string, "avc1.64001f");
+        assert!(input.encodings[0].hardware_supported);
+        assert!(!input.encodings[1].hardware_asked);
+        assert_eq!(input.camera_frames, CameraFramePathDto::Worker);
+        assert!(
+            serde_json::from_value::<EncoderReportInput>(json!({
+                "encodings": [],
+                "cameraFrames": "callbacks"
+            }))
+            .is_err(),
+            "a frame path outside the registry does not parse"
+        );
+    }
+
+    #[test]
     fn share_settings_read_as_the_share_takes_them() {
         let input: ShareSettingsInput = serde_json::from_value(settings_input()).unwrap();
         let settings = input.into_hub(TrackKind::CAMERA).unwrap();
         assert_eq!(settings.quality.resolution, ShareResolution::P1080);
         assert_eq!(settings.quality.frame_rate, ShareFrameRate::Fps30);
+        assert_eq!(settings.quality.best_for, ShareBestFor::Motion);
         assert_eq!(settings.stream.codec, AudioCodecProfile::H264_ANNEXB);
         assert_eq!(
             (settings.stream.width, settings.stream.height),
@@ -1167,12 +1327,14 @@ mod tests {
         );
         assert_eq!(settings.stream.fps, 30);
         assert!(!settings.stream.audio);
+        assert!(settings.stream.low);
         assert_eq!(settings.stream.source, TrackKind::CAMERA);
     }
 
     #[test]
     fn every_size_preset_and_codec_round_trips_by_name() {
         for (name, resolution) in [
+            ("p360", ShareResolution::P360),
             ("p720", ShareResolution::P720),
             ("p1080", ShareResolution::P1080),
             ("p1440", ShareResolution::P1440),
@@ -1180,6 +1342,14 @@ mod tests {
         ] {
             let dto: ResolutionDto = serde_json::from_value(json!(name)).unwrap();
             assert_eq!(ShareResolution::from(dto), resolution);
+            assert_eq!(serde_json::to_value(dto).unwrap(), json!(name));
+        }
+        for (name, best_for) in [
+            ("motion", ShareBestFor::Motion),
+            ("text", ShareBestFor::Text),
+        ] {
+            let dto: BestForDto = serde_json::from_value(json!(name)).unwrap();
+            assert_eq!(ShareBestFor::from(dto), best_for);
             assert_eq!(serde_json::to_value(dto).unwrap(), json!(name));
         }
         for (name, codec) in [
@@ -1311,7 +1481,7 @@ mod tests {
             value["presets"][4],
             json!({
                 "resolution": "p1080", "frameRate": 30, "maxWidth": 1920, "maxHeight": 1080,
-                "targetBps": 4_500_000, "directViewers": 1
+                "targetBps": 4_500_000, "sharpTextBps": 2_500_000, "directViewers": 1
             })
         );
         // The order: sizes ascending, each with 15, 30 and 60 fps.
@@ -1331,6 +1501,8 @@ mod tests {
         assert_eq!(order[11], ("source".to_owned(), 60));
         assert_eq!(value["presets"][11]["maxWidth"], json!(2_560));
         assert_eq!(value["presets"][11]["targetBps"], json!(10_000_000));
+        assert_eq!(value["presets"][11]["sharpTextBps"], json!(6_000_000));
+        assert_eq!(value["presets"][0]["sharpTextBps"], json!(900_000));
     }
 
     #[test]
@@ -1359,12 +1531,13 @@ mod tests {
         );
         assert_eq!(
             value["live"][0]["quality"],
-            json!({ "resolution": "p720", "frameRate": 15 })
+            json!({ "resolution": "p720", "frameRate": 15, "bestFor": "motion" })
         );
         assert_eq!(
             value["live"][0]["stream"],
             json!({
-                "codec": "vp8", "width": 1280, "height": 720, "fps": 15, "audio": true
+                "codec": "vp8", "width": 1280, "height": 720, "fps": 15, "audio": true,
+                "low": false
             })
         );
         assert_eq!(value["live"][0]["viewers"][0]["depth"], json!(2));
@@ -1403,6 +1576,7 @@ mod tests {
             quality: ShareQuality {
                 resolution: ShareResolution::P720,
                 frame_rate: ShareFrameRate::Fps15,
+                best_for: ShareBestFor::Motion,
             },
             stream: StreamSettings {
                 codec: AudioCodecProfile::VP8,
@@ -1479,6 +1653,36 @@ mod tests {
                 json!({ "type": "ended", "reason": word })
             );
         }
+    }
+
+    #[test]
+    fn a_serving_event_names_the_generation_encoding_and_reason() {
+        let serving = StreamServing {
+            generation: 7,
+            encoding: Some(1),
+            reason: StreamServing::UPLOAD,
+            ext: hub_core::codec::OpaqueExtensions::empty(),
+        };
+        assert_eq!(
+            serde_json::to_value(ViewerEventDto::serving(serving.clone())).unwrap(),
+            json!({
+                "type": "serving", "generation": "7", "encoding": 1,
+                "reason": StreamServing::UPLOAD
+            })
+        );
+        let paused = StreamServing {
+            generation: 7,
+            encoding: None,
+            reason: StreamServing::RELAY_BUDGET,
+            ext: hub_core::codec::OpaqueExtensions::empty(),
+        };
+        assert_eq!(
+            serde_json::to_value(ViewerEventDto::serving(paused)).unwrap(),
+            json!({
+                "type": "serving", "generation": "7", "encoding": null,
+                "reason": StreamServing::RELAY_BUDGET
+            })
+        );
     }
 
     #[test]

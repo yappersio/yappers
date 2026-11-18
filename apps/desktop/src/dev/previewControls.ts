@@ -73,12 +73,14 @@ export type PreviewStep =
   /** An app deep link, through the app's own parser and open-intent coordinator. */
   | { readonly kind: "open-intent"; readonly url: string }
   | { readonly kind: "assert-call-media"; readonly cameras: number; readonly page?: number;
-      readonly collapsed?: boolean; readonly dm?: boolean }
+      readonly collapsed?: boolean; readonly dm?: boolean; readonly screen?: boolean }
   | { readonly kind: "seed-group-controls" }
   | { readonly kind: "seed-call-media"; readonly cameras: number; readonly roster?: number;
       readonly ptt?: boolean; readonly group?: boolean; readonly dm?: boolean;
-      readonly joined?: boolean; readonly screen?: boolean }
+      readonly joined?: boolean; readonly screen?: boolean; readonly screens?: number;
+      readonly states?: readonly string[]; readonly screenState?: string }
   | { readonly kind: "seed-inbox"; readonly variant: string }
+  | { readonly kind: "resize-call-panel"; readonly width: number; readonly height: number }
   | { readonly kind: "scroll-inbox"; readonly fraction: number }
   | { readonly kind: "pairing-script"; readonly name: string }
   | { readonly kind: "portal-freeze"; readonly portalKind: PortalKind; readonly p: number };
@@ -282,6 +284,14 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         break;
       case "assert-inbox": break; // Browser assertions are owned by capture.mjs.
       case "seed-inbox": await seedInboxPreview(step.variant); break;
+      case "resize-call-panel": {
+        const panel = document.querySelector<HTMLElement>(".workspace-call-panel");
+        if (panel !== null) {
+          panel.style.width = `${step.width}px`;
+          panel.style.height = `${step.height}px`;
+        }
+        break;
+      }
       case "scroll-inbox": { const scroll = document.querySelector<HTMLElement>(".inbox-scroll"); if (scroll) scroll.scrollTop = scroll.scrollHeight * step.fraction; break; }
       case "assert-call-layout": {
         const strip = document.querySelector<HTMLElement>('[data-call-strip]');
@@ -305,6 +315,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         }
         if (strip) {
           const controls = [...strip.querySelectorAll<HTMLElement>('.call-strip-actions button')]
+            .filter(button => button.getClientRects().length > 0)
             .map(button => button.getBoundingClientRect());
           if (mobile && controls.some(r => r.width < 47.5 || r.height < 47.5)) {
             throw new Error("Call quick action below 48px");
@@ -318,6 +329,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
             '.call-strip-actions button:not([aria-disabled="true"]), ' +
             '.call-strip-auxiliary button:not([aria-disabled="true"]), ' +
             '.mobile-voice-ptt:not(:disabled)')) {
+            if (button.getClientRects().length === 0) continue;
             const rect = button.getBoundingClientRect();
             const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.bottom - 2);
             if (!button.contains(hit)) {
@@ -326,7 +338,8 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
           }
           const header = document.querySelector<HTMLElement>(".mobile-header");
           const title = strip.querySelector<HTMLElement>(".call-strip-label");
-          if (header && title && getComputedStyle(header).overflow === "visible" &&
+          if (header && title && title.getClientRects().length > 0 &&
+            getComputedStyle(header).overflow === "visible" &&
             [...header.querySelectorAll(".mobile-header-art svg")].some(art =>
               art.getBoundingClientRect().bottom > title.getBoundingClientRect().top + 1)) {
             throw new Error("Header artwork overlaps call strip title");
@@ -334,7 +347,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
           const composer = document.querySelector<HTMLElement>('[data-chat-surface] textarea');
           const gallery = document.querySelector<HTMLElement>(
             '[data-call-expansion][data-expanded="true"]');
-          if (composer && gallery &&
+          if (composer && gallery && composer.getClientRects().length > 0 &&
             gallery.getBoundingClientRect().bottom > composer.getBoundingClientRect().top + 1) {
             throw new Error("Call covers chat composer");
           }
@@ -348,8 +361,10 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         const surface = document.querySelector<HTMLElement>('[data-expanded="true"] .call-surface');
         if (surface) {
           const bounds = surface.getBoundingClientRect();
-          const tiles = surface.querySelectorAll<HTMLElement>(
-            '.hub-scope-voice-tile[data-video], .call-media-pager');
+          const scrolling = surface.hasAttribute("data-grid-scroll");
+          const focused = surface.hasAttribute("data-focus");
+          const tiles = surface.querySelectorAll<HTMLElement>(scrolling || focused
+            ? '.call-media-pager' : '.call-grid > .call-tile, .call-media-pager');
           for (const tile of tiles) {
             const rect = tile.getBoundingClientRect();
             if (rect.bottom > bounds.bottom + 1 || rect.right > bounds.right + 1) {
@@ -363,7 +378,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         const deadline = performance.now() + 15_000;
         while (true) {
           const count = document.querySelectorAll(
-            "[data-call-focus-card], [data-call-roster] > li, [data-call-rows] > li").length;
+            "[data-call-tile], [data-call-roster] > li, [data-call-rows] > li").length;
           if (count === step.count) break;
           if (performance.now() >= deadline) {
             throw new Error(`Roster ${count}, expected ${step.count}`);
@@ -380,15 +395,16 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         break;
       }
       case "assert-call-media": {
-        const cap = step.dm ? 1 : document.querySelector('[data-platform="mobile"]') ? 2 : 4;
+        const phone = document.querySelector('[data-platform="mobile"]') !== null;
+        const cap = step.dm ? 1 : phone ? 4 : 16;
         const expected = step.collapsed ? 0
           : Math.min(cap, Math.max(0, step.cameras - (step.page ?? 0) * cap));
         const deadline = performance.now() + 15_000;
         while (true) {
           const playing = document.querySelectorAll(
-            '.call-surface .hub-camera-peer[data-playing]').length;
+            '.call-surface .call-tile[data-kind="camera"][data-state="live"]').length;
           const watches = window.__HUB_PREVIEW__!.backend.screenShare.watchCount();
-          if (playing === expected && watches === expected) break;
+          if (playing === expected && watches === expected + (step.screen ? 1 : 0)) break;
           if (performance.now() >= deadline) {
             throw new Error(`Camera bound: ${playing} pictures / ${watches} watches, ` +
               `expected ${expected}`);
@@ -408,7 +424,8 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         }
         const seeded = await backend.invoke("preview_call_media", { cameras: step.cameras,
           groupId, joined: step.joined, dm: step.dm, roster: step.roster, ptt: step.ptt,
-          screen: step.screen,
+          screen: step.screen, screens: step.screens, states: step.states,
+          screenState: step.screenState,
         }) as { route: string };
         refreshGroups(); navigate(seeded.route);
         break;
