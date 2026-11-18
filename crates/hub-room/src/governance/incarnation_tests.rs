@@ -1,6 +1,8 @@
 //! Deep audit 2026-11-12 (H1, H2, M3, L3) and the adversarial review of the
 //! lagging-denial fix (G1, G3, G5): one incarnation model, judged by causal
 //! facts. Linked as a child of governance/tests.rs.
+use hub_core::room_scoped_control::RoomSpaceUpdatedAction;
+
 use super::*;
 
 /// MEMBER accepts two invites from two devices, neither acceptance having
@@ -718,4 +720,240 @@ fn unrelated_losses_are_not_checked_against_each_other() {
         large <= 5 * small.max(1),
         "cut checks grew from {small} to {large}"
     );
+}
+
+/// A Space rename by the owner: one write of the Space's name subject.
+fn rename(story: &mut SignedPermissionStory<'_>, name: &str) -> RoomOperationId {
+    story.control(
+        0,
+        None,
+        RoomScopedControlAction::space_updated(&RoomSpaceUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomName::new(name.to_string()).unwrap()),
+            description: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    )
+}
+
+/// A3 must-fix: a rejoin reaches its author's leave only through another
+/// author's record, which a peer pruned to a stub. The leave is on MEMBER's
+/// first device, the owner's replaceable name update after it is the only
+/// causal path from the rejoin to the leave, and the owner's next update
+/// dominates that record so it may be pruned. W2 derives every clock from
+/// the heads a record names, so the rejoin's `MEMBER` clock is its own dot
+/// alone and cannot reach the leave; its self-denial list must still be the
+/// one a peer that kept the record gives, under full stub clocks and under
+/// the head-only form. The kept dominating update derives its name clock
+/// from the pruned stub, so the stub's committed write clocks are
+/// load-bearing for the peer's verdicts, and the parent-union walk must
+/// still miss the leave the author index finds.
+#[test]
+fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 9621, member_bits());
+    let first = story.join(2);
+    // MEMBER leaves on its first device.
+    let scope = story.story.space();
+    let (_, previous) = story.story.next(2, &scope);
+    let mut roots = vec![first];
+    roots.extend(previous);
+    let cutoffs = story.story.exact_cutoffs(scope, &roots, MEMBER, None);
+    story.parents = Some(vec![first]);
+    let leave = story.control(
+        2,
+        None,
+        RoomScopedControlAction::denial(&RoomScopedDenialAction {
+            version: WireVersion::new(),
+            kind: RoomScopedDenialKind::MEMBER_LEFT,
+            subject_account_id: MEMBER,
+            grant_operation_id: Some(first),
+            cutoffs: BoundedVec::new(cutoffs).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    // Another author's replaceable record after the leave, and one that
+    // dominates it so it may be pruned to a stub.
+    story.parents = Some(vec![leave]);
+    let stale = rename(&mut story, "stale name");
+    let _fresh = rename(&mut story, "fresh name");
+    // The owner's other device invites MEMBER after the leave through the
+    // stale record, but names no Member head: only the invite's causal past
+    // decides it had seen the leave.
+    let invite_action = RoomScopedControlAction::target_invite_created(&RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: MEMBER,
+        invite_nonce: story.story.builder.nonce(),
+        expires_at_ms: default_room_target_invite_expiry(story.story.builder.clock()).unwrap(),
+        ext: Default::default(),
+    })
+    .unwrap();
+    let invite_decoded = invite_action.decode().unwrap();
+    let invite_place = story.story.next(1, &scope);
+    let mut invite_header = story
+        .evaluator
+        .draft_header(&crate::GovernanceDraft {
+            scope,
+            author_account_id: cast[1].account,
+            author_device_id: cast[1].key.device_id(),
+            author_device_generation: cast[1].key.generation(),
+            author_seq: invite_place.0,
+            action: &invite_decoded,
+        })
+        .unwrap();
+    let mut reads = invite_header.reads.into_inner();
+    for read in &mut reads {
+        if read.subject == SubjectKey::Member(MEMBER) {
+            read.seen = BoundedVec::new(Vec::new()).unwrap();
+        }
+    }
+    invite_header.reads = BoundedVec::new(reads).unwrap();
+    let mut invite_draft = story.story.builder.space_draft(&invite_action);
+    invite_draft.payload =
+        encode_canonical_body(&hub_core::room_scoped_governance::GovernanceRecord {
+            header: invite_header,
+            action: invite_action,
+        })
+        .unwrap();
+    let invite = story
+        .story
+        .sign(1, invite_draft, vec![stale], Some(invite_place));
+    let invite_operation = story.story.history().last().unwrap().clone();
+    story.evaluator.insert(vec![
+        GovernanceInput::from_operation(Arc::new(invite_operation)).unwrap(),
+    ]);
+    // MEMBER's other device rejoins through the invite alone; its Member
+    // clock is its own dot, so only the causal past through the stale record
+    // carries the leave.
+    let key = &cast[3];
+    let request = key
+        .key
+        .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            room_id: story.story.room(),
+            invite_operation_id: invite,
+            requester_account_id: key.account,
+            requester_device_id: key.key.device_id(),
+            requester_device_generation: key.key.generation(),
+            requester_manifest_id: key.manifest,
+            request_nonce: story.story.builder.nonce(),
+            requested_at_ms: story.story.builder.clock(),
+        })
+        .unwrap();
+    let action =
+        RoomScopedControlAction::target_invite_accepted(&RoomTargetInviteAcceptanceAction {
+            version: WireVersion::new(),
+            invite_operation_id: invite,
+            target_account_id: MEMBER,
+            request,
+            ext: Default::default(),
+        })
+        .unwrap();
+    let decoded = action.decode().unwrap();
+    let header = story
+        .evaluator
+        .draft_header(&crate::GovernanceDraft {
+            scope,
+            author_account_id: key.account,
+            author_device_id: key.key.device_id(),
+            author_device_generation: key.key.generation(),
+            author_seq: 1,
+            action: &decoded,
+        })
+        .unwrap();
+    let mut draft = story.story.builder.space_draft(&action);
+    draft.payload = encode_canonical_body(&hub_core::room_scoped_governance::GovernanceRecord {
+        header,
+        action,
+    })
+    .unwrap();
+    let rejoin = story.story.sign(3, draft, vec![invite], Some((1, None)));
+    let operation = story.story.history().last().unwrap().clone();
+    story.evaluator.insert(vec![
+        GovernanceInput::from_operation(Arc::new(operation)).unwrap(),
+    ]);
+    let inputs: Vec<GovernanceInput> = story
+        .story
+        .history()
+        .iter()
+        .cloned()
+        .map(|operation| GovernanceInput::from_operation(Arc::new(operation)).unwrap())
+        .collect();
+    let full = evaluate(&inputs);
+    let expected = verdict(&full, rejoin);
+    assert_eq!(
+        expected,
+        GovernanceVerdict::Effective,
+        "the leave allows the rejoin"
+    );
+    let (_, denials) = full.self_denials_of(rejoin).expect("the rejoin");
+    assert!(
+        denials.contains(&leave),
+        "the full graph misses the author's own leave"
+    );
+    let stale_stub = full
+        .stub(stale)
+        .expect("the stale name update is replaceable");
+    let kept: Vec<GovernanceInput> = inputs
+        .iter()
+        .filter(|input| input.operation.unsigned.operation_id != stale)
+        .cloned()
+        .collect();
+    let stubs = BTreeMap::from([(stale, stale_stub)]);
+    let mut head_only = stubs.clone();
+    crate::governance::retain_head_clocks(&mut head_only, &kept);
+    assert!(
+        !head_only[&stale].writes.is_empty(),
+        "the only stub is a head and keeps its clocks"
+    );
+    // The parent-union derivation the index replaces misses the leave
+    // through the stub; the index does not, and the verdicts agree.
+    {
+        let _old = crate::governance::without_self_denial_index();
+        let mut old = GovernanceEvaluator::new(story.story.room(), NOW_MS);
+        old.seed_stubs(stubs.clone());
+        let report = old.insert(kept.clone());
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        let (_, old_denials) = old.self_denials_of(rejoin).expect("the old rejoin");
+        assert!(
+            !old_denials.contains(&leave),
+            "the parent union walked through the stub"
+        );
+        assert_eq!(verdict(&old, rejoin), expected, "the old walk changed it");
+    }
+    for (name, stubs) in [("full", stubs), ("head-only", head_only)] {
+        let mut pruned = GovernanceEvaluator::new(story.story.room(), NOW_MS);
+        pruned.seed_stubs(stubs);
+        let report = pruned.insert(kept.clone());
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        for input in &inputs {
+            let id = input.operation.unsigned.operation_id;
+            if id == stale {
+                continue;
+            }
+            assert_eq!(
+                verdict(&pruned, id),
+                verdict(&full, id),
+                "the {name} pruned peer judges {id:?} differently"
+            );
+            assert_eq!(
+                pruned.self_denials_of(id),
+                full.self_denials_of(id),
+                "the {name} pruned peer carries another list for {id:?}"
+            );
+        }
+        assert_eq!(
+            verdict(&pruned, rejoin),
+            expected,
+            "the {name} pruned peer judges the rejoin differently"
+        );
+        assert_eq!(
+            pruned.self_denials_of(rejoin),
+            full.self_denials_of(rejoin),
+            "the {name} pruned peer carries another self-denial list"
+        );
+    }
 }
