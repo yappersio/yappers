@@ -1774,6 +1774,62 @@ mod tests {
     }
 
     #[test]
+    fn a_later_decision_replaces_the_earlier_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        store.put_dm_history_share_incoming(&incoming()).unwrap();
+        let mut approved_row = incoming();
+        approved_row.state = IncomingShareState::Approved;
+        approved_row.decided_at_ms = Some(100);
+        let approved = decision([3; 16], DmHistoryShareDecisionCode::APPROVED, 100);
+        let write = crate::durable_write(&store.database()).unwrap();
+        crate::dm_history_share::put_approval_in_write(
+            &write,
+            &DmHistoryShareApproval {
+                row: &approved_row,
+                decision: &approved,
+            },
+        )
+        .unwrap();
+        write.commit().unwrap();
+        let mut stopped_row = approved_row;
+        stopped_row.state = IncomingShareState::Stopped;
+        stopped_row.decided_at_ms = Some(300);
+        let stopped = decision([3; 16], DmHistoryShareDecisionCode::STOPPED, 300);
+        store
+            .stop_dm_history_share_request(&stopped_row, &stopped)
+            .unwrap();
+        assert_eq!(
+            store
+                .dm_history_share_incoming(account(1), account(2))
+                .unwrap()
+                .unwrap()
+                .state,
+            IncomingShareState::Stopped
+        );
+        let page = store
+            .message_archive()
+            .history_page(account(1), 0, 64, 1 << 20)
+            .unwrap();
+        let decisions = page
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                crate::MessageArchiveHistoryEntry::ShareDecision {
+                    decision: stored, ..
+                } => Some(stored),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(decisions.len(), 1, "one decision per contact");
+        assert_eq!(
+            decisions[0].decision,
+            DmHistoryShareDecisionCode::STOPPED,
+            "the newer decision is the stored one"
+        );
+    }
+
+    #[test]
     fn a_decision_updates_only_its_own_request() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
