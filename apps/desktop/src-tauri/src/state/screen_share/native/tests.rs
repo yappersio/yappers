@@ -630,7 +630,7 @@ fn with_platform(state: &DesktopState) -> Arc<FakePlatform> {
 fn start_input(surface: &str, sound: bool) -> NativeShareInput {
     serde_json::from_value(json!({
         "surface": surface,
-        "quality": { "resolution": "p1080", "frameRate": 30 },
+        "quality": { "resolution": "p1080", "frameRate": 30, "bestFor": "motion" },
         "sound": sound,
     }))
     .unwrap()
@@ -638,7 +638,7 @@ fn start_input(surface: &str, sound: bool) -> NativeShareInput {
 
 fn update_input() -> NativeUpdateInput {
     serde_json::from_value(json!({
-        "quality": { "resolution": "p720", "frameRate": 15 },
+        "quality": { "resolution": "p720", "frameRate": 15, "bestFor": "text" },
         "sound": false,
     }))
     .unwrap()

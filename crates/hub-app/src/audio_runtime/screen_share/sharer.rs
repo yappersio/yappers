@@ -1299,6 +1299,8 @@ impl ShareHub {
             .with_publication(track, |_, sharer| {
                 sharer.queue.retain(|queued| queued.viewer != viewer);
                 if !sharer.tree.contains(viewer) {
+                    sharer.wish.remove(&viewer);
+                    sharer.max_height.remove(&viewer);
                     return None;
                 }
                 let parent = sharer

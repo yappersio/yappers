@@ -17,9 +17,9 @@ fn open_state() -> (tempfile::TempDir, DesktopState) {
 
 fn settings_input() -> ShareSettingsInput {
     serde_json::from_value(json!({
-        "quality": { "resolution": "p1080", "frameRate": 30 },
+        "quality": { "resolution": "p1080", "frameRate": 30, "bestFor": "motion" },
         "stream": {
-            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false
+            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false, "low": false
         }
     }))
     .unwrap()
@@ -83,9 +83,9 @@ fn hold_track(state: &DesktopState, track: hub_app::TrackKind, generation: u64) 
 
 fn settings_with_sound() -> ShareSettingsInput {
     serde_json::from_value(json!({
-        "quality": { "resolution": "p1080", "frameRate": 30 },
+        "quality": { "resolution": "p1080", "frameRate": 30, "bestFor": "motion" },
         "stream": {
-            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": true
+            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": true, "low": false
         }
     }))
     .unwrap()
@@ -551,9 +551,9 @@ async fn a_locked_app_starts_neither_a_share_nor_a_watch_nor_a_capture() {
 async fn a_start_or_watch_with_a_malformed_request_is_refused_before_hub_app_hears_of_it() {
     let (_directory, state) = open_state();
     let mut input = json!({
-        "quality": { "resolution": "p1080", "frameRate": 24 },
+        "quality": { "resolution": "p1080", "frameRate": 24, "bestFor": "motion" },
         "stream": {
-            "codec": "vp8", "width": 1280, "height": 720, "fps": 24, "audio": false
+            "codec": "vp8", "width": 1280, "height": 720, "fps": 24, "audio": false, "low": false
         }
     });
     let odd_rate: ShareSettingsInput = serde_json::from_value(input.clone()).unwrap();
