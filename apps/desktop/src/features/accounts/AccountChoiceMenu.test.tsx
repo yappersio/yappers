@@ -20,6 +20,8 @@ function entry(overrides: Partial<AccountSlotEntry>): AccountSlotEntry {
     lastFailure: null,
     lastActiveAtMs: 1,
     pushWaiting: false,
+    autoOpen: false,
+    unreadCount: 0,
     ...overrides,
   };
 }

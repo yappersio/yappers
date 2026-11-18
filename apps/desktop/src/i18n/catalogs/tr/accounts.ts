@@ -59,6 +59,17 @@ export const accountsMessages = {
   onboarding: {
     back: (label: string): string => `${label} hesabına dön`,
   },
+  picker: {
+    title: "Bir hesap seç",
+    lead: "Bir hesapla başla. Diğerleri çevrimdışı kalır, geri döndüğünde yetişir.",
+    add: "Hesap ekle",
+    start: "Başlat",
+    autoOpen: "Bu hesapla başla",
+    autoOpenHint: "Yappers açıldığında bu hesap açılır.",
+    empty: "Bu cihazda henüz hesap yok.",
+    unread: (count: number): string => `${count} okunmamış`,
+    open: (label: string): string => `${label} hesabını başlat`,
+  },
   duplicate: "Bu hesap bu cihazda zaten var.",
   notice: {
     activity: (label: string): string => `Yeni hareket · ${label}`,

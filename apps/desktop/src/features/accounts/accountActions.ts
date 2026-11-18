@@ -7,6 +7,7 @@ import {
   accountsAdd,
   accountsRemove,
   accountsRename,
+  accountsSetAutoOpen,
   accountsSwitch,
   type AccountSlotEntry,
 } from "../../bridge/accountsBridge";
@@ -125,6 +126,22 @@ export async function addAccount(locale: Locale): Promise<void> {
     await accountsAdd();
   } catch (error) {
     endSwitching();
+    failureToast(locale, commandErrorCode(error));
+  }
+}
+
+/**
+ * Marks `entry` to open at the next start, or clears the mark. One slot carries it at most;
+ * the host clears the others and answers the new list.
+ */
+export async function setAccountAutoOpen(
+  entry: AccountSlotEntry,
+  enabled: boolean,
+  locale: Locale,
+): Promise<void> {
+  try {
+    applyAccounts(await accountsSetAutoOpen(entry.slot, enabled));
+  } catch (error) {
     failureToast(locale, commandErrorCode(error));
   }
 }

@@ -12,6 +12,7 @@ import {
   accountsList,
   accountsRemove,
   accountsRename,
+  accountsSetAutoOpen,
   accountsSwitch,
 } from "../bridge/accountsBridge";
 
@@ -19,7 +20,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const LOCAL = "a".repeat(64);
 
-function install(scenario: "accounts-one" | "accounts-two" | "accounts-five") {
+function install(scenario: "accounts-one" | "accounts-two" | "accounts-five" | "accounts-picker") {
   const host: PreviewHost = {
     emit: () => undefined,
     revision: () => 12,
@@ -39,6 +40,22 @@ describe("the preview accounts backend", () => {
   it("binds the page to the world's open slot", async () => {
     install("accounts-two");
     await expect(accountsBindUi()).resolves.toEqual({ slot: PREVIEW_SLOT, sessionId: "1" });
+  });
+
+  it("binds the picker with no slot and one checked auto-open row", async () => {
+    install("accounts-picker");
+    await expect(accountsBindUi()).resolves.toEqual({ slot: "", sessionId: "0" });
+    const rows = await accountsList();
+    expect(rows).toHaveLength(5);
+    expect(rows.filter((row) => row.active)).toHaveLength(0);
+    expect(rows.filter((row) => row.autoOpen)).toHaveLength(1);
+    expect(rows.filter((row) => row.unreadCount > 0)).toHaveLength(2);
+    const marked = rows.find((row) => row.autoOpen)!;
+    const other = rows.find((row) => !row.autoOpen)!;
+    await accountsSetAutoOpen(other.slot, true);
+    const changed = await accountsList();
+    expect(changed.filter((row) => row.autoOpen).map((row) => row.slot)).toEqual([other.slot]);
+    expect(changed.some((row) => row.slot === marked.slot && row.autoOpen)).toBe(false);
   });
 
   it("lists one, two and five rows, with the attention, waiting and setup states", async () => {

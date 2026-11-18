@@ -2,8 +2,6 @@
 // and the removal flow call (#156), over the preview world's rows. Mutations
 // change the list the next call reads.
 
-import { PREVIEW_SLOT } from "./ids.mjs";
-
 const LABEL_MAX_CHARS = 32;
 const CONTROL_CHARACTER = /\p{Cc}/u;
 
@@ -16,7 +14,9 @@ export function accountsHandlers(world) {
   return {
     accounts_bind_ui() {
       const active = world.accounts.find((entry) => entry.active);
-      return { slot: active?.slot ?? PREVIEW_SLOT, sessionId: "1" };
+      return active === undefined
+        ? { slot: "", sessionId: "0" }
+        : { slot: active.slot, sessionId: "1" };
     },
     accounts_list() {
       return list(world);
@@ -33,6 +33,8 @@ export function accountsHandlers(world) {
         lastFailure: null,
         lastActiveAtMs: null,
         pushWaiting: false,
+        autoOpen: false,
+        unreadCount: 0,
       });
       return null;
     },
@@ -51,6 +53,17 @@ export function accountsHandlers(world) {
       }
       entry.label = trimmed;
       return list(world);
+    },
+    accounts_set_auto_open({ slot, enabled }) {
+      const entry = find(slot);
+      if (entry === undefined) throw { code: "account_slot_unknown" };
+      for (const row of world.accounts) row.autoOpen = enabled && row.slot === slot;
+      return list(world);
+    },
+    accounts_report_unread({ count }) {
+      const active = world.accounts.find((entry) => entry.active);
+      if (active !== undefined) active.unreadCount = count;
+      return null;
     },
     accounts_remove({ slot }) {
       const entry = find(slot);

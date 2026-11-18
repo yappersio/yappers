@@ -92,7 +92,11 @@ const realDependencies: AccountBootDependencies = {
 export async function runAccountBoot(deps: AccountBootDependencies): Promise<AccountBootResult> {
   const binding = await deps.bind();
   if (binding.slot === "") {
+    // The picker or a root failure: there is no account scope to mirror, but the list still
+    // tells which slots are gone and their leftover storage is swept.
     deps.clearReloadGuard();
+    const entries = await deps.list().catch(() => null);
+    if (entries !== null) await deps.sweep(entries.map((entry) => entry.slot));
     return { binding, reloaded: false };
   }
   if (!deps.mirrorMatches(binding.slot)) {

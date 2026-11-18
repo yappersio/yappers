@@ -59,6 +59,17 @@ export const accountsMessages = {
   onboarding: {
     back: (label: string): string => `Back to ${label}`,
   },
+  picker: {
+    title: "Choose an account",
+    lead: "Start with one account. The others stay offline and catch up when you switch back.",
+    add: "Add account",
+    start: "Start",
+    autoOpen: "Start with this account",
+    autoOpenHint: "Opens this account as soon as Yappers starts.",
+    empty: "No accounts on this device yet.",
+    unread: (count: number): string => `${count} unread`,
+    open: (label: string): string => `Start ${label}`,
+  },
   duplicate: "This account is already on this device.",
   notice: {
     activity: (label: string): string => `New activity · ${label}`,

@@ -21,6 +21,8 @@ function row(overrides) {
     lastFailure: null,
     lastActiveAtMs: minutesAgo(0),
     pushWaiting: false,
+    autoOpen: false,
+    unreadCount: 0,
     ...overrides,
   };
 }
@@ -76,6 +78,16 @@ const FIVE = [
   }),
 ];
 
+const PICKER = FIVE.map((entry) => ({
+  ...entry,
+  active: false,
+  autoOpen: false,
+  unreadCount: 0,
+}));
+PICKER[1].unreadCount = 3;
+PICKER[1].autoOpen = true;
+PICKER[2].unreadCount = 12;
+
 const FAILED = (failure) => row({
   slot: PREVIEW_SLOT,
   label: "Deniz",
@@ -111,6 +123,7 @@ export function accountsFor(scenario) {
     return [ACTIVE, WORK_ROW];
   }
   if (scenario === "accounts-five" || scenario === "accounts-mobile-banner") return FIVE;
+  if (scenario === "accounts-picker") return PICKER;
   if (scenario === "accounts-duplicate") return [FAILED("account_duplicate_on_device"), WORK_ROW];
   if (scenario === "accounts-drain-timeout") return [FAILED("account_switch_drain_timeout"), WORK_ROW];
   if (scenario === "accounts-onboarding-added") return [ADDED_FROM, ADDED_EMPTY];
