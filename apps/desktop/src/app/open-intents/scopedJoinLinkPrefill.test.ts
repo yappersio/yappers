@@ -5,6 +5,7 @@ import { buildProductRoute, productLocationState } from "../router/routeDescript
 import {
   clearScopedJoinLinkPrefill,
   openScopedSpaceJoin,
+  readScopedJoinLinkHistory,
   readScopedJoinLinkPrefill,
   setScopedJoinLinkPrefill,
 } from "./scopedJoinLinkPrefill";
@@ -45,6 +46,14 @@ describe("ephemeral Space-join-link prefill", () => {
     setScopedJoinLinkPrefill("account-a", "yapinvite1:fixture");
     clearScopedJoinLinkPrefill("account-b");
     expect(readScopedJoinLinkPrefill("account-a")).toBe("yapinvite1:fixture");
+  });
+
+  it("carries the invitation card's history window with its link", () => {
+    openScopedSpaceJoin("account-a", "yapinvite1:fixture", navigateMock(), "last_7_days");
+    expect(readScopedJoinLinkHistory("account-a")).toBe("last_7_days");
+    setScopedJoinLinkPrefill("account-b", "yapjoin1:plain");
+    expect(readScopedJoinLinkHistory("account-b")).toBeNull();
+    expect(readScopedJoinLinkHistory("account-a")).toBeNull();
   });
 });
 

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { ScopedJoinPreviewStatus } from "../../bridge/linkPreviewBridge";
 import { enCatalog } from "../../i18n/catalogs/en";
+import { trCatalog } from "../../i18n/catalogs/tr";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 
@@ -40,6 +41,7 @@ interface DrawOptions {
   locale?: "en" | "tr";
   kind?: "invite" | "join";
   busy?: boolean;
+  showHistory?: boolean;
 }
 
 /** The card as markup. */
@@ -52,6 +54,7 @@ function draw(state: InviteCardState, options: DrawOptions = {}): string {
         busy={options.busy ?? false}
         nowMs={NOW}
         onAction={vi.fn()}
+        showHistory={options.showHistory ?? false}
       />
     </I18nProvider>,
   );
@@ -232,6 +235,19 @@ describe("the card as a group", () => {
     expect(arabic.attrs["dir"]).toBe("auto");
     expect(arabic.attrs["lang"]).toBeUndefined();
     expect(parts(named("\u{131}\u{15f}\u{131}k"), "title")[0]?.attrs["data-user-text"]).toBe("");
+  });
+
+  it("offers the join history line only where the card can join, in the reader's language", () => {
+    const en = draw(preview("open", true), { showHistory: true });
+    const history = parts(en, "history")[0]!;
+    expect(textContent(history)).toContain(enCatalog.scopedSpaces.joinHistoryLast30Days);
+    const checked = all(en, (node) => node.attrs.role === "radio" && node.attrs["aria-checked"] === "true");
+    expect(checked).toHaveLength(1);
+    expect(textContent(checked[0]!)).toBe(enCatalog.scopedSpaces.joinHistoryLast30Days);
+    const tr = draw(preview("open", true), { locale: "tr", showHistory: true });
+    expect(textContent(parts(tr, "history")[0]!)).toContain(trCatalog.scopedSpaces.joinHistoryLast30Days);
+    expect(parts(draw(preview("alreadyMember", true)), "history")).toHaveLength(0);
+    expect(parts(draw({ kind: "waiting" }), "history")).toHaveLength(0);
   });
 
   it("speaks Turkish when the reader does", () => {

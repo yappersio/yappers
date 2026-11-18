@@ -35,6 +35,9 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         5
     } else if rank == 38 {
         4
+    } else if rank == 39 {
+        // The owner, the fresh joiner and five bots chatting through the backfill.
+        7
     } else if matches!(rank, 32 | 34) {
         3
     } else if rank == 19 && base.activity_ms > 150_000 {
@@ -233,7 +236,7 @@ mod isolation_tests {
         let mut devices = std::collections::BTreeSet::new();
         for rank in (1..=13)
             .chain(16..=27)
-            .chain([30, 31, 32, 33, 34, 35, 36, 37, 38])
+            .chain([30, 31, 32, 33, 34, 35, 36, 37, 38, 39])
         {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
@@ -256,6 +259,15 @@ mod isolation_tests {
                     .unwrap();
             assert_eq!(args.coverage, [*rank]);
         }
+    }
+
+    #[test]
+    fn the_join_usable_name_is_rank_thirty_nine() {
+        use clap::Parser;
+        let args =
+            crate::orch::SwarmArgs::try_parse_from(["swarm", "--coverage", "join-usable"]).unwrap();
+        assert_eq!(args.coverage, [39]);
+        assert!(crate::orch::coverage::implements(39));
     }
     #[test]
     fn renewal_and_pairing_fixtures_have_the_required_devices() {
