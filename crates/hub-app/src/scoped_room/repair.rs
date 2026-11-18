@@ -3081,37 +3081,6 @@ impl Repairs {
             .map(|room| room.lock().stats)
             .unwrap_or_default()
     }
-
-    /// Read-only point observations for a controlled transport regression.
-    #[cfg(test)]
-    #[expect(
-        clippy::type_complexity,
-        reason = "Tests observe independent operation and chain abandonment windows together."
-    )]
-    pub(super) fn abandonment_for_test(
-        &self,
-        room_id: RoomId,
-        operation: RoomOperationId,
-        chain: [u8; LANE_CHAIN_KEY_BYTES],
-    ) -> (
-        Option<(Instant, BTreeSet<AccountId>)>,
-        Option<(Instant, BTreeSet<AccountId>)>,
-    ) {
-        let Some(room) = self.existing(room_id) else {
-            return (None, None);
-        };
-        let state = room.lock();
-        let observe = |key| {
-            state
-                .abandoned
-                .get(&key)
-                .map(|entry| (entry.since, entry.failed.clone()))
-        };
-        (
-            observe(RepairKey::Operation(operation)),
-            observe(RepairKey::Lane(chain)),
-        )
-    }
 }
 
 /// One session's registration with its room's repairs ([`Repairs::join`]),

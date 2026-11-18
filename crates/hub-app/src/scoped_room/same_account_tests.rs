@@ -807,6 +807,31 @@ fn shows_text(device: &Device, room_id: RoomId, channel_id: RoomChannelId, text:
     })
 }
 
+/// Every readable message text of `channel_id`, oldest first.
+fn readable_texts(device: &Device, room_id: RoomId, channel_id: RoomChannelId) -> Vec<String> {
+    let Ok(page) = device.app.scoped_rooms().messages(
+        &device.device,
+        room_id,
+        channel_id,
+        ScopedMessagePageRequest {
+            before: None,
+            limit: 50,
+        },
+    ) else {
+        return Vec::new();
+    };
+    page.messages
+        .iter()
+        .rev()
+        .filter_map(|view| match &view.content {
+            super::ScopedMessageContent::Available {
+                text: Some(text), ..
+            } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn lists_space(device: &Device, room_id: RoomId) -> bool {
     device
         .app
@@ -2657,9 +2682,13 @@ async fn make_cross_device_causal_dag() -> CrossDeviceDag {
     }
 }
 
-/// Exact cross-device pending release, independent of network re-request cooling.
+/// M3: a cross-device causal DAG is admitted at once -- a causal parent other
+/// than an operation's own previous operation never holds it -- while the
+/// parent's lane gap is still repaired and cooling unchanged. Only an
+/// operation whose own `previous_operation_id` is missing waits.
 #[tokio::test(start_paused = true)]
-async fn a_cross_device_causal_dag_releases_on_parent_arrival_while_parent_repair_is_cooling() {
+async fn a_cross_device_causal_dag_is_admitted_at_once_and_a_missing_previous_waits_while_repair_cools()
+ {
     use super::{admission::ScopedLaneGap, sync::WriterQueue};
     let CrossDeviceDag {
         d1,
@@ -2696,9 +2725,10 @@ async fn a_cross_device_causal_dag_releases_on_parent_arrival_while_parent_repai
     );
     assert_eq!(repairs.stats(room).given_up, 1);
 
-    let mut expected_pending = BTreeSet::new();
+    let mut admitted = BTreeSet::new();
+    let mut expected_originals = BTreeSet::new();
     for (holder, operations) in [(&d1, d1_operations), (&d2, d2_future)] {
-        expected_pending.extend(
+        expected_originals.extend(
             operations
                 .iter()
                 .map(|operation| operation.unsigned.operation_id),
@@ -2711,22 +2741,38 @@ async fn a_cross_device_causal_dag_releases_on_parent_arrival_while_parent_repai
             .unwrap();
         assert!(report.rejected.is_empty(), "{report:?}");
         assert!(
-            report.pending.iter().all(|pending| matches!(
-                pending.reason,
-                admission::ScopedAdmissionPendingReason::MissingReference { .. }
-            )),
-            "only causal references, not authority, may hold this DAG: {report:?}"
+            report.pending.is_empty(),
+            "M3: a causal parent other than the operation's own previous never holds this DAG: {report:?}"
         );
+        admitted.extend(report.admitted.iter().copied());
     }
-    let pending = reader.app.scoped_room_runtime.peek_pending(room);
-    for id in &expected_pending {
+    for id in &expected_originals {
         assert!(
-            pending
-                .iter()
-                .any(|entry| entry.operation.unsigned.operation_id == *id && entry.token.is_some()),
-            "every retained future original passed current authority/signature verification"
+            admitted.contains(id),
+            "the whole cross-device DAG is admitted before its causal parent arrives"
         );
     }
+    assert!(
+        reader
+            .app
+            .scoped_room_runtime
+            .peek_pending(room)
+            .iter()
+            .all(|entry| !expected_originals.contains(&entry.operation.unsigned.operation_id)),
+        "nothing of the DAG waits in the pending buffer"
+    );
+    for text in [
+        "d1 first",
+        "d1 second",
+        "d2 depends on d1",
+        "d1 depends on d2",
+    ] {
+        assert!(
+            shows_text(&reader, room, channel, text),
+            "{text} shows before the causal parent arrives"
+        );
+    }
+    assert!(!shows_text(&reader, room, channel, "d3 withheld parent"));
     session
         .want_lanes(reader.app.store(), &[&gap], |_| true, |_| false)
         .unwrap();
@@ -2739,32 +2785,109 @@ async fn a_cross_device_causal_dag_releases_on_parent_arrival_while_parent_repai
         causal_requests.len() <= 1,
         "fresh DAG evidence cannot reset an unrestricted repair budget"
     );
-    assert!(!shows_text(&reader, room, channel, "d2 depends on d1"));
-    assert!(!shows_text(&reader, room, channel, "d1 depends on d2"));
 
     // This is actual parent admission, not a new advertisement or timeout.
     let objects = dag_objects(&d3, std::slice::from_ref(&parent_original));
+    let parent = reader
+        .app
+        .scoped_rooms()
+        .admit_batch_from_peer(
+            room,
+            vec![parent_original.clone()],
+            objects,
+            d3.account_id(),
+        )
+        .unwrap();
+    assert_eq!(
+        parent.admitted,
+        vec![parent_original.unsigned.operation_id],
+        "the missing parent itself is admitted on arrival: {parent:?}"
+    );
+    assert_eq!(
+        readable_texts(&reader, room, channel),
+        [
+            "d2 before the gap",
+            "d3 withheld parent",
+            "d1 first",
+            "d1 second",
+            "d2 depends on d1",
+            "d1 depends on d2",
+        ],
+        "the view orders the late parent by its own position, before what was admitted without it"
+    );
+
+    // M3's boundary: an operation whose OWN previous is missing still waits,
+    // and the previous releases it.
+    let incarnation = space_state(&d2, room)
+        .channel_lane_basis(channel, d3.account_id())
+        .expect("d2 writes the channel under the account's membership lane");
+    let first_late = d2
+        .app
+        .scoped_rooms()
+        .send_text(&d2.device, room, channel, "d2 later first", test_now_ms())
+        .unwrap();
+    let second_late = d2
+        .app
+        .scoped_rooms()
+        .send_text(
+            &d2.device,
+            room,
+            channel,
+            "d2 later second",
+            test_now_ms() + 1,
+        )
+        .unwrap();
+    let lane = lane_operations(&d2, room, channel, d3.account_id(), incarnation);
+    let first_late = lane
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == first_late.operation_id)
+        .cloned()
+        .expect("the first later operation is held");
+    let second_late = lane
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == second_late.operation_id)
+        .cloned()
+        .expect("the second later operation is held");
+    let objects = dag_objects(&d2, std::slice::from_ref(&second_late));
+    let report = reader
+        .app
+        .scoped_rooms()
+        .admit_batch_from_peer(room, vec![second_late.clone()], objects, d3.account_id())
+        .unwrap();
+    assert!(report.admitted.is_empty(), "{report:?}");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(
+        report.pending.iter().any(|pending| {
+            pending.operation_id == second_late.unsigned.operation_id
+                && matches!(
+                    &pending.reason,
+                    admission::ScopedAdmissionPendingReason::MissingReference { missing }
+                        if missing
+                            .iter()
+                            .any(|(_, id)| *id == first_late.unsigned.operation_id)
+                )
+        }),
+        "an operation whose own previous_operation_id is missing still waits: {report:?}"
+    );
+    assert!(!shows_text(&reader, room, channel, "d2 later second"));
+
+    let objects = dag_objects(&d2, std::slice::from_ref(&first_late));
     let released = reader
         .app
         .scoped_rooms()
-        .admit_batch_from_peer(room, vec![parent_original], objects, d3.account_id())
+        .admit_batch_from_peer(room, vec![first_late.clone()], objects, d3.account_id())
         .unwrap();
-    for id in &expected_pending {
-        assert!(
-            released.admitted.contains(id),
-            "real parent arrival must wake the entire cross-device DAG immediately: {released:?}"
-        );
-    }
     assert!(
-        reader
-            .app
-            .scoped_room_runtime
-            .peek_pending(room)
-            .iter()
-            .all(|entry| !expected_pending.contains(&entry.operation.unsigned.operation_id))
+        released
+            .admitted
+            .contains(&first_late.unsigned.operation_id)
+            && released
+                .admitted
+                .contains(&second_late.unsigned.operation_id),
+        "the previous releases the waiting successor: {released:?}"
     );
-    assert!(shows_text(&reader, room, channel, "d2 depends on d1"));
-    assert!(shows_text(&reader, room, channel, "d1 depends on d2"));
+    assert!(shows_text(&reader, room, channel, "d2 later first"));
+    assert!(shows_text(&reader, room, channel, "d2 later second"));
     assert_eq!(
         index::index_rows(reader.app.store()).unwrap(),
         index::rebuild(&reader.app, room).unwrap()
@@ -2815,7 +2938,6 @@ impl tokio::io::AsyncRead for CatchupFrozenRecv {
 struct CatchupWireTrace {
     partial: std::collections::BTreeMap<(u64, u64, bool), Vec<u8>>,
     wants: Vec<Vec<RoomOperationId>>,
-    received: BTreeSet<RoomOperationId>,
 }
 
 impl CatchupWireTrace {
@@ -2855,20 +2977,6 @@ impl CatchupWireTrace {
                         assert!(self.wants.len() < 128, "bounded request budget");
                         self.wants.push(operation_ids.into_inner());
                     }
-                    RoomScopedFrameKind::OpsPush { ops, .. } if write.reader == reader_id => {
-                        self.received
-                            .extend(ops.as_slice().iter().map(|op| op.unsigned.operation_id));
-                    }
-                    RoomScopedFrameKind::GossipPush { entries, .. }
-                        if write.reader == reader_id =>
-                    {
-                        self.received.extend(
-                            entries
-                                .as_slice()
-                                .iter()
-                                .map(|entry| entry.operation.unsigned.operation_id),
-                        );
-                    }
                     _ => {}
                 }
             }
@@ -2877,10 +2985,12 @@ impl CatchupWireTrace {
     }
 }
 
-/// The actual DAG fetched through ordinary repair after a transient stalled
-/// authenticated transport. Parent is never imported by the test after healing.
+/// M3: the actual DAG is admitted at once over the authenticated wire, and the
+/// healed session still fetches its missing parent after a transient stalled
+/// transport. Parent is never imported by the test after healing.
 #[tokio::test(start_paused = true)]
-async fn a_healed_authenticated_session_repairs_the_cross_device_dag_before_recall() {
+async fn a_healed_authenticated_session_still_fetches_the_missing_cross_device_parent_before_recall()
+ {
     let dag = make_cross_device_causal_dag().await;
     let CrossDeviceDag {
         d1,
@@ -2895,17 +3005,12 @@ async fn a_healed_authenticated_session_repairs_the_cross_device_dag_before_reca
     } = dag;
     let parent_id = parent_original.unsigned.operation_id;
     let parent_scope = derive_room_scope_id(&parent_original.unsigned.id_body.scope).unwrap();
-    let body = &parent_original.unsigned.id_body;
-    let parent_chain = hub_store::lane_chain_key(
-        parent_scope,
-        body.author_device_id,
-        body.author_device_generation,
-    );
     // Only future originals are seeded onto the authenticated wire. The
     // actual foreign-device parent is never inserted by this test.
     let future: Vec<_> = d1_operations.into_iter().chain(d2_future).collect();
-    let expected_pending: BTreeSet<_> = future.iter().map(|op| op.unsigned.operation_id).collect();
-    assert!(!expected_pending.contains(&parent_id));
+    let expected_originals: BTreeSet<_> =
+        future.iter().map(|op| op.unsigned.operation_id).collect();
+    assert!(!expected_originals.contains(&parent_id));
     let repairs = reader.app.scoped_room_runtime.repairs();
     let trace = Arc::new(Mutex::new(CatchupWireTrace::default()));
     let trace_tap = Arc::clone(&trace);
@@ -2966,12 +3071,21 @@ async fn a_healed_authenticated_session_repairs_the_cross_device_dag_before_reca
     );
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let pending = reader.app.scoped_room_runtime.peek_pending(room);
-            if expected_pending.iter().all(|id| {
-                pending.iter().any(|entry| {
-                    entry.operation.unsigned.operation_id == *id && entry.token.is_some()
-                })
-            }) {
+            let retained = reader
+                .app
+                .scoped_room_runtime
+                .peek_pending(room)
+                .iter()
+                .any(|entry| expected_originals.contains(&entry.operation.unsigned.operation_id));
+            let shown = [
+                "d1 first",
+                "d1 second",
+                "d2 depends on d1",
+                "d1 depends on d2",
+            ]
+            .iter()
+            .all(|text| shows_text(&reader, room, channel, text));
+            if !retained && shown {
                 break;
             }
             assert!(!reader_session.is_finished() && !sender_session.is_finished());
@@ -2980,42 +3094,21 @@ async fn a_healed_authenticated_session_repairs_the_cross_device_dag_before_reca
     })
     .await
     .expect(
-        "production receiver retained every verified future original from the authenticated wire",
+        "production receiver admits every verified future original from the authenticated wire without its causal parent",
     );
-    for entry in reader
-        .app
-        .scoped_room_runtime
-        .peek_pending(room)
-        .iter()
-        .filter(|entry| expected_pending.contains(&entry.operation.unsigned.operation_id))
-    {
-        assert!(
-            entry.stale.is_none(),
-            "no authority wait in the transport fixture"
-        );
-    }
-    // Actual operation/range abandonment and failed account are observed by
-    // two point reads, rather than inferred from aggregate timeout counters.
-    let abandoned = tokio::time::timeout(Duration::from_secs(120), async {
-        loop {
-            let (operation, _) = repairs.abandonment_for_test(room, parent_id, parent_chain);
-            if let Some(record) = operation {
-                println!("exact_abandoned_want=operation parent={parent_id:?}");
-                break record;
-            }
-            assert!(
-                !reader_session.is_finished() && !sender_session.is_finished(),
-                "transport fixture closed before the intended request exhaustion"
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("the authenticated unread transport exhausts the actual missing-parent repair");
     assert!(
-        abandoned.1.contains(&d1.account_id()),
-        "the same writer account failed this exact repair"
+        reader
+            .app
+            .scoped_room_runtime
+            .peek_pending(room)
+            .iter()
+            .all(|entry| !expected_originals.contains(&entry.operation.unsigned.operation_id)),
+        "no future original waits on the causal parent"
     );
+    assert!(!shows_text(&reader, room, channel, "d3 withheld parent"));
+    // M3 leaves no pending operation naming the parent, so the stalled
+    // transport has nothing to exhaust: the parent is still absent here, and
+    // the healed session's ordinary catch-up must fetch it.
     assert!(
         reader
             .app
@@ -3024,23 +3117,10 @@ async fn a_healed_authenticated_session_repairs_the_cross_device_dag_before_reca
             .unwrap()
             .is_none()
     );
-    let wanted_parent = trace
-        .lock()
-        .unwrap()
-        .wants
-        .iter()
-        .filter(|ids| ids.contains(&parent_id))
-        .count();
-    assert!(
-        (2..=32).contains(&wanted_parent),
-        "real missing-parent request count={wanted_parent}"
-    );
     println!(
-        "before_heal requests={} wanted_parent={} given_up={} elapsed_since_abandon={:?}",
+        "before_heal requests={} given_up={}",
         repairs.stats(room).requests,
-        wanted_parent,
-        repairs.stats(room).given_up,
-        abandoned.0.elapsed()
+        repairs.stats(room).given_up
     );
     sender_link.close(0, b"controlled transient sync read failure");
     gate.release();
@@ -3052,7 +3132,8 @@ async fn a_healed_authenticated_session_repairs_the_cross_device_dag_before_reca
     let sessions = hand_session(&network, &reader, &d2, room).await;
     let recovered = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            if shows_text(&reader, room, channel, "d2 depends on d1")
+            if shows_text(&reader, room, channel, "d3 withheld parent")
+                && shows_text(&reader, room, channel, "d2 depends on d1")
                 && shows_text(&reader, room, channel, "d1 depends on d2")
             {
                 break;
@@ -3075,11 +3156,6 @@ async fn a_healed_authenticated_session_repairs_the_cross_device_dag_before_reca
         recovered_in,
         trace.lock().unwrap().wants
     );
-    assert!(abandoned.0.elapsed() < Duration::from_secs(300));
-    assert!(
-        trace.lock().unwrap().received.contains(&parent_id),
-        "actual parent bytes crossed the production sync transport"
-    );
     assert!(
         trace.lock().unwrap().wants.len() <= 64,
         "bounded total request budget across failure and healing"
@@ -3091,6 +3167,18 @@ async fn a_healed_authenticated_session_repairs_the_cross_device_dag_before_reca
             .room_scoped_durable_operation(parent_scope, parent_id)
             .unwrap()
             .is_some()
+    );
+    assert_eq!(
+        readable_texts(&reader, room, channel),
+        [
+            "d2 before the gap",
+            "d3 withheld parent",
+            "d1 first",
+            "d1 second",
+            "d2 depends on d1",
+            "d1 depends on d2",
+        ],
+        "the healed view orders the fetched parent before the content admitted without it"
     );
     assert_eq!(
         index::index_rows(reader.app.store()).unwrap(),
@@ -4748,16 +4836,18 @@ mod sibling_wake_tests;
 
 mod sibling_wake_gateway_tests;
 
-/// R2-C-01: a key that reaches a device only after its own-device sweep -- an
-/// old epoch's seal a slow history pull brought -- reaches its paired sibling
-/// from the batch that brought it, with no restart and no change of the
-/// account's devices. The sibling holds the later epoch from the owner, never
-/// the old one.
+/// R2-C-01, retargeted for 9420193d8: a sibling that arrives after the
+/// rotation holds no grant for any epoch, so its keys reach it only from the
+/// late own-device seal after the sweep. An earlier sibling holds the
+/// rotation's current root and reads the epoch before it through the history
+/// link.
 #[tokio::test(start_paused = true)]
-async fn a_key_arriving_after_the_own_device_sweep_reaches_the_sibling() {
+async fn a_late_key_after_the_own_device_sweep_reaches_the_sibling_and_the_history_link_opens_the_linked_epoch()
+ {
     let seed = fresh_seed();
     let owner = Device::create("r2c01-owner").await;
     let a1 = Device::import("r2c01-a1", &seed).await;
+    let early = Device::import("r2c01-early", &seed).await;
     let base = test_now_ms() - 60_000;
     let rooms = owner.app.scoped_rooms();
     let room_id = rooms
@@ -4771,7 +4861,7 @@ async fn a_key_arriving_after_the_own_device_sweep_reaches_the_sibling() {
         .expect("create channel");
     let (acceptance, _) = admit(&owner, &a1, room_id, base + 20);
     rooms
-        .grant_channel_access(
+        .grant_channel_access_with_history(
             &owner.device,
             room_id,
             channel_id,
@@ -4780,9 +4870,10 @@ async fn a_key_arriving_after_the_own_device_sweep_reaches_the_sibling() {
                 membership_operation_id: acceptance,
             },
             RoomChannelAccessMode::READ_WRITE,
+            Some(hub_core::room_permissions::RoomHistoryEntitlement::FROM_GRANT),
             base + 50,
         )
-        .expect("grant channel access");
+        .expect("grant channel access from the grant");
     send(
         &owner,
         room_id,
@@ -4790,13 +4881,19 @@ async fn a_key_arriving_after_the_own_device_sweep_reaches_the_sibling() {
         "before the rotation",
         base + 60,
     );
-    // The sibling pairs; the owner learns of it and rotates: the first epoch
-    // is history the sibling holds no key of.
-    let a2 = Device::import("r2c01-a2", &seed).await;
-    pair(&a1, &a2);
+    // The early sibling pairs and the owner learns of it: the rotation seals
+    // its new root to it, and that root's history link opens epoch 1.
+    pair(&a1, &early);
     register(&owner, &a1, room_id);
-    register(&a2, &owner, room_id);
+    register(&early, &owner, room_id);
     rotate(&owner, room_id, channel_id, base + 100);
+    send(
+        &owner,
+        room_id,
+        channel_id,
+        "after the rotation",
+        base + 110,
+    );
 
     // The first device holds the governance but not yet the owner's lane, so
     // its own-device sweep can seal its sibling nothing.
@@ -4816,9 +4913,47 @@ async fn a_key_arriving_after_the_own_device_sweep_reaches_the_sibling() {
             test_now_ms(),
         )
         .expect("sweep the own devices");
-    import_room(&owner, &a2, room_id, channel_id);
-    import_room(&a1, &a2, room_id, channel_id);
-    assert!(!shows_text(&a2, room_id, channel_id, "before the rotation"));
+    import_room(&owner, &early, room_id, channel_id);
+    import_room(&a1, &early, room_id, channel_id);
+    assert!(
+        shows_text(&early, room_id, channel_id, "before the rotation"),
+        "the rotation's history link opens the epoch before it after the sweep"
+    );
+    assert!(shows_text(
+        &early,
+        room_id,
+        channel_id,
+        "after the rotation"
+    ));
+
+    // The late sibling is paired after the rotation: no grant targets it, so
+    // the current root's key cannot reach it until the late seal.
+    let late = Device::import("r2c01-late", &seed).await;
+    pair(&a1, &late);
+    register(&late, &owner, room_id);
+    a1.app
+        .scoped_rooms()
+        .sweep_channels(
+            &a1.device,
+            room_id,
+            &own_devices(a1.account_id()),
+            test_now_ms(),
+        )
+        .expect("sweep again now the late sibling exists");
+    import_room(&owner, &late, room_id, channel_id);
+    import_room(&a1, &late, room_id, channel_id);
+    assert!(!shows_text(
+        &late,
+        room_id,
+        channel_id,
+        "before the rotation"
+    ));
+    assert!(!shows_text(
+        &late,
+        room_id,
+        channel_id,
+        "after the rotation"
+    ));
 
     // The owner's lane arrives late, with both epochs' keys for the first device.
     let mut admissions = a1.app.scoped_room_runtime.subscribe_live(room_id);
@@ -4828,6 +4963,7 @@ async fn a_key_arriving_after_the_own_device_sweep_reaches_the_sibling() {
         import_scope(&owner, &a1, room_id, lane);
     }
     assert!(shows_text(&a1, room_id, channel_id, "before the rotation"));
+    assert!(shows_text(&a1, room_id, channel_id, "after the rotation"));
     let mut sealed = BTreeSet::new();
     while let Ok(admission) = admissions.try_recv() {
         sealed.extend(own_seal_channels(&admission, a1.account_id()));
@@ -4837,8 +4973,12 @@ async fn a_key_arriving_after_the_own_device_sweep_reaches_the_sibling() {
         .scoped_rooms()
         .seal_own_devices(&a1.device, room_id, &sealed, test_now_ms())
         .expect("seal the late keys to the sibling");
-    import_room(&a1, &a2, room_id, channel_id);
-    assert!(shows_text(&a2, room_id, channel_id, "before the rotation"));
+    import_room(&a1, &late, room_id, channel_id);
+    assert!(
+        shows_text(&late, room_id, channel_id, "before the rotation"),
+        "the late seal carries the epoch's key to the sibling"
+    );
+    assert!(shows_text(&late, room_id, channel_id, "after the rotation"));
 }
 
 #[tokio::test]
