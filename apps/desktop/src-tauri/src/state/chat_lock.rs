@@ -83,6 +83,9 @@ struct State {
     account: Option<AccountId>,
     targets: BTreeSet<ChatLockTarget>,
     settings: ChatLockSettings,
+    /// The lock rows or settings could not be read. The guard refuses every chat until a later
+    /// read succeeds: a newer row version must never silently unlock.
+    read_failed: bool,
     session_open: bool,
     wrong_codes: u32,
     last_wrong_ms: u64,
@@ -98,6 +101,7 @@ impl State {
             account: None,
             targets: BTreeSet::new(),
             settings: ChatLockSettings::default(),
+            read_failed: false,
             session_open: false,
             wrong_codes: 0,
             last_wrong_ms: 0,
@@ -169,14 +173,23 @@ impl DesktopChatLock {
                     Ok(targets) => targets,
                     Err(error) => {
                         tracing::warn!(?error, "chat-lock rows read failed");
+                        state.read_failed = true;
                         return;
                     }
                 };
-                let settings = app.chat_lock_settings(account);
+                let settings = match app.chat_lock_settings(account) {
+                    Ok(settings) => settings,
+                    Err(error) => {
+                        tracing::warn!(?error, "chat-lock settings read failed");
+                        state.read_failed = true;
+                        return;
+                    }
+                };
                 *state = State {
                     account: Some(account),
                     targets,
                     settings,
+                    read_failed: false,
                     session_open: false,
                     wrong_codes: 0,
                     last_wrong_ms: 0,
@@ -198,7 +211,8 @@ impl DesktopChatLock {
     /// Whether `target` is locked for the current account.
     pub(crate) fn is_locked(&self, app: &HubApp, target: ChatLockTarget) -> bool {
         self.sync(app);
-        self.state().targets.contains(&target)
+        let state = self.state();
+        state.read_failed || state.targets.contains(&target)
     }
 
     /// Whether `target` is locked and the session closed, with one sync for the whole answer.
@@ -206,7 +220,7 @@ impl DesktopChatLock {
         self.sync(app);
         self.close_if_idle();
         let state = self.state();
-        state.targets.contains(&target) && !state.session_open
+        state.read_failed || state.targets.contains(&target) && !state.session_open
     }
 
     /// Every locked chat the guard refuses now; empty while the session is open. A list read

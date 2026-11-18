@@ -33,9 +33,6 @@ export const recoveryMessages = {
   startupKeystorePersistentTitle: "Your keychain keeps refusing",
   startupKeystorePersistentDetail:
     "The keychain refused several times, so Yappers can't read your device key. Unlock it and retry. Starting fresh keeps your old data aside.",
-  startupVersionTitle: "Update Yappers first",
-  startupVersionDetail:
-    "This data was written by a newer Yappers. Update the app to open it. If it still won't open, Start fresh moves the data aside; nothing is deleted.",
   startupNewerAppTitle: "Update Yappers first",
   startupNewerAppDetail: "A newer Yappers wrote this data. Update the app to open it.",
   startupWipeTitle: "Finish cleanup first",

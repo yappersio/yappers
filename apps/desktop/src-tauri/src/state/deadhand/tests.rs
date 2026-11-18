@@ -33,7 +33,20 @@ async fn password_state(directory: &Path) -> DesktopState {
 /// Three words of the account's recovery phrase, from this device's root
 /// vault, as the settings screen would ask for them.
 async fn words_proof(state: &DesktopState) -> DeadhandProofInput {
-    let root = state.app.unlock_local_root_platform_user().await.unwrap();
+    // An account created with an app password seals both vaults with it: the platform unlock
+    // cannot open the root, so the helper uses the password the test knows.
+    let root = match state.app.unlock_local_root_platform_user().await {
+        Ok(root) => root,
+        Err(hub_app::LocalRootUnlockError::AppPasswordRequired) => state
+            .app
+            .unlock_local_root_with_password(
+                hub_crypto::VaultPassword::new(PASSWORD),
+                hub_core::time::unix_now_ms_saturating(),
+            )
+            .await
+            .unwrap(),
+        Err(error) => panic!("root unlock failed: {error:?}"),
+    };
     let phrase = root.backup_words();
     root.lock();
     let words = phrase.split_whitespace().collect::<Vec<_>>();

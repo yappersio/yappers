@@ -137,8 +137,6 @@ function startupCopy(code: string, messages: MessageCatalog): { title: string; d
         title: text.startupKeystorePersistentTitle,
         detail: text.startupKeystorePersistentDetail,
       };
-    case "store_version_unreadable":
-      return { title: text.startupVersionTitle, detail: text.startupVersionDetail };
     case "store_needs_newer_app":
       return { title: text.startupNewerAppTitle, detail: text.startupNewerAppDetail };
     case "deadhand_wipe_unfinished":
@@ -162,7 +160,6 @@ const FRESH_START_CODES: ReadonlySet<string> = new Set([
   "store_corrupt",
   "pairing_journal_failed",
   "store_open_failed",
-  "store_version_unreadable",
   "keystore_unavailable_persistent",
 ]);
 
@@ -171,7 +168,6 @@ const FRESH_START_CODES: ReadonlySet<string> = new Set([
  * confirmation is preceded by one more warning, so Start fresh is never a single click here.
  */
 const SECOND_CONFIRMATION_CODES: ReadonlySet<string> = new Set([
-  "store_version_unreadable",
   "keystore_unavailable_persistent",
 ]);
 
@@ -201,7 +197,6 @@ export function ErrorState({ code, onRetry }: { code: string; onRetry(): void })
     "backend_unavailable",
     "keystore_unavailable",
     "keystore_unavailable_persistent",
-    "store_version_unreadable",
     "store_needs_newer_app",
     "deadhand_wipe_unfinished",
     "startup_fresh_start_unavailable",

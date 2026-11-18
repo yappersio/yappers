@@ -1345,6 +1345,9 @@ fn device_vault_failure(error: &hub_app::LocalDeviceUnlockError) -> Option<Deskt
         Unlock::Vault(Access::Vault(VaultError::UnlockFailed)) => {
             Some(DesktopStartupFailure::StoreCorrupt)
         }
+        Unlock::Vault(Access::Vault(VaultError::NeedsNewerApp(_))) => {
+            Some(DesktopStartupFailure::NewerAppRequired)
+        }
         Unlock::Vault(Access::Vault(
             VaultError::InvalidPayload
             | VaultError::InvalidRecord
@@ -1355,9 +1358,9 @@ fn device_vault_failure(error: &hub_app::LocalDeviceUnlockError) -> Option<Deskt
             | VaultError::ProtectorMismatch,
         )) => Some(DesktopStartupFailure::StoreCorrupt),
         Unlock::Store(error) | Unlock::Vault(Access::Store(error))
-            if error.failure_kind() == StoreFailureKind::VersionUnreadable =>
+            if error.failure_kind() == StoreFailureKind::NeedsNewerApp =>
         {
-            Some(DesktopStartupFailure::StoreVersionUnreadable)
+            Some(DesktopStartupFailure::NewerAppRequired)
         }
         Unlock::Store(error) | Unlock::Vault(Access::Store(error))
             if error.failure_kind() == StoreFailureKind::Corrupt =>
@@ -1448,9 +1451,6 @@ pub(crate) enum DesktopStartupFailure {
     /// too, so waiting for it to come back is no longer the only way forward: Start fresh is
     /// offered with stronger copy.
     KeystoreUnavailablePersistent,
-    /// A stored format-version field names a level this build does not read. That is a newer
-    /// app or a damaged field; Start fresh is offered behind a second confirmation (D9a).
-    StoreVersionUnreadable,
     /// A device pairing left a journal this start cannot finish.
     PairingJournal,
     /// Anything else that stopped the open.
@@ -1471,6 +1471,9 @@ impl DesktopStartupFailure {
                 }
             }
             DesktopOpenError::PairingRecovery(_) => Self::PairingJournal,
+            DesktopOpenError::Deadhand(hub_app::DeadhandError::NeedsNewerApp(_)) => {
+                Self::NewerAppRequired
+            }
             DesktopOpenError::Deadhand(_) => Self::WipeUnfinished,
             DesktopOpenError::AccountActivation(LocalAccountActivationError::Store(error)) => {
                 Self::from_store_error(error)
@@ -1486,7 +1489,6 @@ impl DesktopStartupFailure {
         match error.failure_kind() {
             StoreFailureKind::Schema => Self::SchemaResetRequired,
             StoreFailureKind::NeedsNewerApp => Self::NewerAppRequired,
-            StoreFailureKind::VersionUnreadable => Self::StoreVersionUnreadable,
             StoreFailureKind::Io => Self::StoreIo,
             StoreFailureKind::Busy => Self::StoreBusy,
             StoreFailureKind::DiskFull => Self::StoreDiskFull,
@@ -1506,7 +1508,6 @@ impl DesktopStartupFailure {
             Self::StoreCorrupt => "store_corrupt",
             Self::KeystoreUnavailable => "keystore_unavailable",
             Self::KeystoreUnavailablePersistent => "keystore_unavailable_persistent",
-            Self::StoreVersionUnreadable => "store_version_unreadable",
             Self::PairingJournal => "pairing_journal_failed",
             Self::StoreOpen => "store_open_failed",
         }
@@ -1515,18 +1516,16 @@ impl DesktopStartupFailure {
     /// Whether startup may offer to keep the data folder aside and recreate the store files.
     /// A stuck pairing journal belongs to a device that is still joining an account and holds no
     /// account of its own yet, so moving its folder aside loses nothing and is its only way out.
-    /// Data a newer app wrote is never moved aside: updating the app opens it. A version field
-    /// past this build's level is either such data or damage, so Start fresh is offered there
-    /// behind the UI's second confirmation (D9a). A keystore that refused is retried first (T1);
-    /// one that refused on several earlier starts offers Start fresh too (S1). A store file
-    /// another program holds and a full disk are Retry-only: their data is good.
+    /// Data a newer app wrote is never moved aside: updating the app opens it, including every
+    /// file version field. A keystore that refused is retried first (T1); one that refused on
+    /// several earlier starts offers Start fresh too (S1). A store file another program holds
+    /// and a full disk are Retry-only: their data is good.
     pub(crate) const fn allows_fresh_start(self) -> bool {
         matches!(
             self,
             Self::SchemaResetRequired
                 | Self::StoreIo
                 | Self::StoreCorrupt
-                | Self::StoreVersionUnreadable
                 | Self::PairingJournal
                 | Self::StoreOpen
                 | Self::KeystoreUnavailablePersistent
@@ -1535,12 +1534,12 @@ impl DesktopStartupFailure {
 
     /// S3/S1: whether the fresh start may wait for the next process (a marker and a restart)
     /// rather than moving the folder now. Only a failure found after the store opened while the
-    /// state is managed needs that wait: a damaged vault, an unreadable version field and a
-    /// keystore that stayed away all hold store handles.
+    /// state is managed needs that wait: a damaged vault and a keystore that stayed away both
+    /// hold store handles.
     pub(crate) const fn allows_managed_restart(self) -> bool {
         matches!(
             self,
-            Self::StoreCorrupt | Self::StoreVersionUnreadable | Self::KeystoreUnavailablePersistent
+            Self::StoreCorrupt | Self::KeystoreUnavailablePersistent
         )
     }
 }

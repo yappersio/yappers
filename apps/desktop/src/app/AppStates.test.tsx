@@ -35,7 +35,6 @@ describe("startup schema rejection", () => {
       "store_corrupt",
       "pairing_journal_failed",
       "store_open_failed",
-      "store_version_unreadable",
       "keystore_unavailable_persistent",
     ]) {
       const markup = startupError(code);
@@ -93,13 +92,6 @@ describe("startup schema rejection", () => {
     expect(markup).toContain("Your keychain keeps refusing");
     expect(markup).toContain("refused several times");
     expect(markup).toContain("Start fresh");
-    expect(markup).toContain('data-variant="danger"');
-  });
-
-  it("sends an unreadable version to an update first, with Start fresh still available", () => {
-    const markup = startupError("store_version_unreadable");
-    expect(markup).toContain("Update Yappers first");
-    expect(markup).toContain("moves the data aside; nothing is deleted");
     expect(markup).toContain('data-variant="danger"');
   });
 
