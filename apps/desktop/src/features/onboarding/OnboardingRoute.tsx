@@ -66,7 +66,10 @@ export function OnboardingRoute({
   useEffect(() => {
     void loadAccounts();
   }, []);
-  const returnEntry = addedAccountReturn(accounts.entries ?? [], currentSlot());
+  const returnSlot = currentSlot();
+  const returnEntry = returnSlot === null
+    ? null
+    : addedAccountReturn(accounts.entries ?? [], returnSlot);
   const returnLabel = returnEntry === null ? null : accountLabel(returnEntry, accountText);
   // A restart in the middle (a phone's permission changed in Settings) resumes where it was.
   const [resumed] = useState(() => {

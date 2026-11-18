@@ -51,14 +51,14 @@ export function MobileHome({ accountId, profile, contacts, backend, refreshState
   const state = productLocationState(accountId);
   const HomeHero = useMobileSlot("MobileHomeHero");
   const accountItems: HubMenuEntry[] = [
-    ...accountMenuItems({
+    ...((accounts.entries ?? []).length > 1 ? accountMenuItems({
       entries: accounts.entries ?? [],
       text: accountText,
       icon: (row, label, showState) => (
         <AccountAvatar entry={row} name={label} showState={showState} />
       ),
       onSelect: (row) => void switchToAccount(row, confirm, accountText, locale),
-    }),
+    }) : []),
     {
       id: "add-account",
       label: accountText.menu.add,
