@@ -81,6 +81,10 @@ export type PreviewStep =
       readonly states?: readonly string[]; readonly screenState?: string }
   | { readonly kind: "seed-inbox"; readonly variant: string }
   | { readonly kind: "resize-call-panel"; readonly width: number; readonly height: number }
+  | { readonly kind: "ensure-context-open" }
+  | { readonly kind: "ensure-context-closed" }
+  | { readonly kind: "ensure-call-chat"; readonly open: boolean }
+  | { readonly kind: "fold-call-chat" }
   | { readonly kind: "scroll-inbox"; readonly fraction: number }
   | { readonly kind: "pairing-script"; readonly name: string }
   | { readonly kind: "portal-freeze"; readonly portalKind: PortalKind; readonly p: number };
@@ -292,6 +296,59 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         }
         break;
       }
+      // Capture support: a second side column is the pack's (Members, the voice session, or the
+      // shell's Network), so open whichever this route offers before pressing it for room.
+      case "ensure-context-open": {
+        const context = document.querySelector<HTMLElement>(
+          '[data-scope="shell"][data-part="context"]');
+        if ((context?.getBoundingClientRect().width ?? 0) < 1) {
+          document.querySelector<HTMLElement>('[data-shell-part="context-toggle"]')?.click();
+        }
+        break;
+      }
+      case "ensure-context-closed": {
+        const context = document.querySelector<HTMLElement>(
+          '[data-scope="shell"][data-part="context"]');
+        if ((context?.getBoundingClientRect().width ?? 0) > 0) {
+          document.querySelector<HTMLElement>('[data-shell-part="context-toggle"]')?.click();
+        }
+        break;
+      }
+      case "ensure-call-chat": {
+        const key = document.querySelector<HTMLElement>('[data-call-part="chat"]');
+        if (key === null) throw new Error("previewControls.run: no call chat key");
+        if ((key.getAttribute("aria-pressed") === "true") === step.open) break;
+        if (key.getAttribute("aria-disabled") === "true") {
+          throw new Error("previewControls.run: the layout folded the call chat");
+        }
+        key.click();
+        break;
+      }
+      // The context column's own separator: widen it one step at a time (ArrowLeft) until the
+      // follow-up columns leave the chat under its readable 280, so the call folds it.
+      case "fold-call-chat": {
+        const deadline = performance.now() + 5_000;
+        for (;;) {
+          if (document.querySelector("[data-call-expansion][data-chat-auto-folded]") !== null) break;
+          const handle = document.querySelector<HTMLElement>(
+            '[data-scope="sheet"][data-part="resize-handle"]');
+          // A second column the shell floats (a voice session under its stage floor) takes no
+          // room from the call: the chat keeps its width, so there is nothing to fold.
+          if (handle === null) break;
+          handle.focus();
+          const before = Number(handle.getAttribute("aria-valuenow") ?? "0");
+          handle.dispatchEvent(new KeyboardEvent("keydown", {
+            key: "ArrowLeft", bubbles: true, cancelable: true,
+          }));
+          await new Promise(resolve => window.setTimeout(resolve, 30));
+          const after = Number(handle.getAttribute("aria-valuenow") ?? "0");
+          if (after <= before) throw new Error("previewControls.run: context column cannot widen");
+          if (performance.now() >= deadline) {
+            throw new Error("previewControls.run: the call chat never folded");
+          }
+        }
+        break;
+      }
       case "scroll-inbox": { const scroll = document.querySelector<HTMLElement>(".inbox-scroll"); if (scroll) scroll.scrollTop = scroll.scrollHeight * step.fraction; break; }
       case "assert-call-layout": {
         const strip = document.querySelector<HTMLElement>('[data-call-strip]');
@@ -369,6 +426,34 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
             const rect = tile.getBoundingClientRect();
             if (rect.bottom > bounds.bottom + 1 || rect.right > bounds.right + 1) {
               throw new Error("Camera tile or pager clipped");
+            }
+          }
+        }
+        // The call's Chat key: named with a tooltip on every desktop stage, stating whether the
+        // chat shows, and never leaving a chat under its readable 280 px.
+        const chatKey = document.querySelector<HTMLElement>('[data-call-part="chat"]');
+        if (chatKey !== null) {
+          if ((chatKey.getAttribute("aria-label") ?? "") === "" ||
+            !chatKey.hasAttribute("data-tooltip")) {
+            throw new Error("Call chat key must name itself and offer a tooltip");
+          }
+          const expansion = document.querySelector<HTMLElement>("[data-call-expansion]");
+          const autoFolded = expansion?.hasAttribute("data-chat-auto-folded") ?? false;
+          const pressed = chatKey.getAttribute("aria-pressed") === "true";
+          if (autoFolded && (pressed || chatKey.getAttribute("aria-disabled") !== "true")) {
+            throw new Error("Folded call chat must show the Chat key folded and disabled");
+          }
+          if (!autoFolded && chatKey.getAttribute("aria-disabled") === "true") {
+            throw new Error("Only a layout-folded call chat disables the Chat key");
+          }
+          const chat = document.querySelector<HTMLElement>(".call-chat-layout > .call-chat");
+          if (chat !== null) {
+            const shown = chat.getClientRects().length > 0;
+            if (pressed !== shown) {
+              throw new Error("Call chat key does not state whether the chat shows");
+            }
+            if (shown && chat.getBoundingClientRect().width < 279) {
+              throw new Error("Call chat is narrower than 280px");
             }
           }
         }

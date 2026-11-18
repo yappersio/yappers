@@ -10,7 +10,10 @@ import { useCallStrip, type CallStripModel } from "./useCallStrip";
 import { CallSummary } from "./CallStrip";
 import { CallCompactFace } from "./CallParticipant";
 import { CallStageBar } from "./CallStageBar";
-import { useCallChatOpen } from "./callPresentation";
+import { setCallChatOpen, useCallChatOpen } from "./callPresentation";
+import {
+  callChatColumn, effectiveCallChatOpen,
+} from "./callChatModel";
 import {
   callGridFit, callStageLayout, callStageTiles, stripColumnCount, tileFlipKey, tileHasPicture,
   type CallStageInput, type StagePerson,
@@ -53,11 +56,28 @@ export interface CallSurfaceProps {
 export function CallSurface({ forceExpanded = false, host = "classic", showPlaceBar = true,
   showChatToggle = true, compact = false, escapeDisabled = false }: CallSurfaceProps = {}) {
   const model = useCallStrip(), expanded = model !== null && (forceExpanded || model.expanded);
-  const chatOpen = useCallChatOpen(model?.key ?? "");
+  const storedChatOpen = useCallChatOpen();
   const [open, setOpen] = useState(false), [mounted, setMounted] = useState(expanded);
   // A call with any picture takes the larger share of the stage and the chat: the owner can fold
   // the chat away with the bar's key and give the call the whole width.
   const [picture, setPicture] = useState(false);
+  // The host's inline size is the room the stage and chat share; the chat folds by this width
+  // alone, so the reader's stored choice survives a narrow window and returns with the room.
+  const [layoutWidth, setLayoutWidth] = useState(0);
+  const expansion = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!expanded) return undefined;
+    const hostNode = expansion.current?.parentElement;
+    if (hostNode === null || hostNode === undefined) return undefined;
+    const read = () => setLayoutWidth(hostNode.clientWidth);
+    const observer = new ResizeObserver(read);
+    observer.observe(hostNode);
+    read();
+    return () => observer.disconnect();
+  }, [expanded, model?.key]);
+  const chatColumn = useMemo(() => callChatColumn(layoutWidth, picture),
+    [layoutWidth, picture]);
+  const chat = effectiveCallChatOpen(storedChatOpen, chatColumn);
   useEffect(() => {
     if (expanded) setMounted(true);
     const wait = expanded ? null : stageUnmountDelay(document.documentElement.dataset.hubMotion,
@@ -69,8 +89,9 @@ export function CallSurface({ forceExpanded = false, host = "classic", showPlace
   const standing = useCallMediaStage(model?.key ?? null, expanded, host);
   return model && <>
     {showPlaceBar && !isMobileRuntime() && <CallPlaceBar model={model} />}
-    <div className="call-expansion" data-call-expansion="" data-expanded={open}
-      data-chat={chatOpen ? "open" : "closed"}
+    <div ref={expansion} className="call-expansion" data-call-expansion="" data-expanded={open}
+      data-chat={chat.open ? "open" : "closed"}
+      data-chat-auto-folded={chat.autoFolded || undefined}
       data-picture={picture ? "" : undefined}
       inert={!expanded || undefined} aria-hidden={!expanded || undefined}
       onTransitionEnd={event => {
@@ -78,6 +99,8 @@ export function CallSurface({ forceExpanded = false, host = "classic", showPlace
       }}>
       <div className="call-expansion-inner">{mounted && <CallStage model={model} compact={compact}
         showChatToggle={showChatToggle} escapeDisabled={escapeDisabled}
+        chatOpen={chat.open} chatAutoFolded={chat.autoFolded}
+        onToggleChat={() => setCallChatOpen(!storedChatOpen)}
         onPicture={setPicture} secondary={standing === "secondary"} />}</div>
     </div>
   </>;
@@ -123,9 +146,11 @@ function useEscapeTo(active: boolean, back: () => void) {
  * camera cap, a focus slot with a strip when a tile is pinned or Watch enlarges a live screen, and
  * a phone's one-to-one picture with this device's small draggable tile.
  */
-function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, secondary }: {
+function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, secondary,
+  chatOpen, chatAutoFolded, onToggleChat }: {
   model: CallStripModel; compact: boolean; showChatToggle: boolean; escapeDisabled: boolean;
   onPicture(picture: boolean): void; secondary: boolean;
+  chatOpen: boolean; chatAutoFolded: boolean; onToggleChat(): void;
 }) {
   const { messages } = useI18n();
   const state = useCallMedia();
@@ -320,7 +345,8 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, 
     <div className="call-stage-kept" data-compact-hidden={(compact && !compactScreen) || undefined}>
       {stage}
     </div>
-    <CallStageBar model={model} showChatToggle={showChatToggle} />
+    <CallStageBar model={model} showChatToggle={showChatToggle} chatOpen={chatOpen}
+      chatAutoFolded={chatAutoFolded} onToggleChat={onToggleChat} />
   </>;
 }
 

@@ -873,8 +873,9 @@
     grid-template-columns:minmax(0,1fr) minmax(0,var(--call-chat-w,380px));
     grid-template-rows:auto minmax(0,1fr);
   }
-  /* A call with any picture gives the stage the larger share (66%), the chat at most 380 px; the
-   * bar's Chat key folds the chat away for the whole width. The Space, group and DM hosts share it. */
+  /* A call with any picture gives the stage the larger share (34% to the chat up to 380 px); when
+   * that is under a readable 280 px the column folds (`callChatModel.ts`). The bar's Chat key
+   * folds it away for the whole width. The Space, group and DM hosts share it. */
   .call-chat-layout:has(> .call-expansion[data-expanded="true"][data-picture]),
   .group-chat-stage:has(> .call-expansion[data-expanded="true"][data-picture]),
   .hub-scope-messages-surface.hub-part-root:has(
