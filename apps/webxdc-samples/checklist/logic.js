@@ -47,17 +47,19 @@ export function reduce(state, update) {
   if (!payload || payload.v !== VERSION || typeof payload.id !== "string") {
     return state;
   }
+  const id = payload.id.slice(0, 128);
+  if (!id) return state;
   const sender = updateSender(update);
   if (!sender.addr) return state;
   const version = {
     at: numberOrZero(payload.at),
     by: sender.addr,
-    op: stringOrEmpty(payload.op),
+    op: stringOrEmpty(payload.op).slice(0, 128),
   };
   if (!version.op) return state;
 
-  const item = state.items[payload.id] ?? {
-    id: payload.id,
+  const item = state.items[id] ?? {
+    id,
     text: "",
     add: null,
     check: null,
@@ -71,21 +73,25 @@ export function reduce(state, update) {
       next = {
         ...next,
         text,
-        add: { version, byName: sender.name },
+        add: { version, byName: sender.name.slice(0, 80) },
       };
     }
   } else if (payload.kind === "check" && typeof payload.checked === "boolean") {
     if (!item.check || compareVersion(version, item.check.version) > 0) {
       next = {
         ...next,
-        check: { version, checked: payload.checked, byName: sender.name },
+        check: {
+          version,
+          checked: payload.checked,
+          byName: sender.name.slice(0, 80),
+        },
       };
     }
   } else if (payload.kind === "remove") {
     if (!item.removed || compareVersion(version, item.removed.version) > 0) {
       next = {
         ...next,
-        removed: { version, byName: sender.name },
+        removed: { version, byName: sender.name.slice(0, 80) },
       };
     }
   } else {
@@ -93,7 +99,7 @@ export function reduce(state, update) {
   }
 
   if (next === item) return state;
-  return { ...state, items: { ...state.items, [payload.id]: next } };
+  return { ...state, items: { ...state.items, [id]: next } };
 }
 
 // Removed stays removed whatever the arrival order: a remove that arrives

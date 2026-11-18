@@ -69,7 +69,7 @@ export function reduce(state, update) {
   const sender = updateSender(update);
   if (!sender.addr) return state;
   const base = {
-    op: stringOrEmpty(payload.op),
+    op: stringOrEmpty(payload.op).slice(0, 128),
     at: numberOrZero(payload.at),
     by: sender.addr,
     byName: sender.name.slice(0, 80),
