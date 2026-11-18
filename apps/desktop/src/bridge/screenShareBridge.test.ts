@@ -303,6 +303,43 @@ describe("subscribing", () => {
     });
   });
 
+  it("delivers only records it can read, each as its own message", async () => {
+    invokeMock.mockResolvedValueOnce({ subscription: 3 });
+    const handlers = {
+      onInfo: vi.fn(),
+      onFrame: vi.fn(),
+      onNotice: vi.fn(),
+      onEnded: vi.fn(),
+    } satisfies WatchHandlers;
+    await subscribe(SHARER, "screen", DEFAULT_WATCH_WANT, ["h264_annexb"], handlers);
+    const frames = openFrames!;
+    const good = encodeFrameMessage(frameHeader(1), new Uint8Array([1, 2, 3]));
+    const bad = encodeFrameMessage(frameHeader(2), new Uint8Array([4]));
+    new Uint8Array(bad)[0] = 0; // a frame-message version this page does not know
+    frames.send(
+      encodeFrameBatch(8, [
+        { subscription: 3, message: good },
+        { subscription: 3, message: bad },
+      ]),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(handlers.onFrame).toHaveBeenCalledOnce();
+    const frame = handlers.onFrame.mock.calls[0]?.[0];
+    expect(frame?.message.byteLength).toBe(good.byteLength);
+    expect([...new Uint8Array(frame!.message, frame!.payloadOffset)]).toEqual([1, 2, 3]);
+    const asked = invokeMock.mock.calls.filter(
+      ([command]) => command === "screen_share_request_keyframe",
+    );
+    expect(asked).toHaveLength(1);
+    expect(asked[0]?.[1]).toEqual({ subscription: 3 });
+    const ack = invokeMock.mock.calls.find(([command]) => command === "screen_share_ack_frames");
+    expect(ack?.[1]).toEqual({
+      batch: 8,
+      queues: [{ subscription: 3, queued: 0, decoded: 1 }],
+    });
+  });
+
   it("reports a decoder queue in the next acknowledgement, and asks for a keyframe", async () => {
     invokeMock
       .mockResolvedValueOnce({ subscription: 3 })

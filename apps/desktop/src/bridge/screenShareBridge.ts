@@ -1309,12 +1309,16 @@ function receiveBatch(buffer: ArrayBuffer): void {
     const subscription = subscriptions.get(record.subscription);
     if (subscription === undefined) continue;
     inBatch.push(record.subscription);
-    const message = buffer.slice(record.messageOffset, record.messageOffset + record.messageLength);
-    const frame = readFrameMessage(message);
+    const frame = readFrameMessage(buffer, record.messageOffset, record.messageLength);
     if (frame === null) {
       requestSubscriptionKeyframe(record.subscription);
       continue;
     }
+    // The decoder moves each frame's own buffer to its worker
+    // (`streamDecoder.decode` transfers it), so a record must be a buffer of its own: a view over
+    // the batch would move the whole batch and detach it for the records after this one. The copy
+    // is made only once the record is known to hold a frame this page plays.
+    const message = buffer.slice(record.messageOffset, record.messageOffset + record.messageLength);
     deliverFrame(subscription, {
       ...frame.header,
       message,
