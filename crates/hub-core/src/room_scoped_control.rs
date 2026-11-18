@@ -4,6 +4,7 @@
 pub use crate::space_infrastructure::RoomSpaceInfrastructureSetAction;
 
 use crate::codec::canonical_body;
+pub use crate::room_app_controls::RoomChannelAppSetAction;
 pub use crate::room_join_link::{RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction};
 pub use crate::room_moderation_controls::{
     RoomChannelSlowModeSetAction, RoomContentPrunedAction, RoomMemberPurgedAction,
@@ -265,7 +266,11 @@ open_kind!(
     // Odd: it changes what counts.
     DEVICE_PAST_FIXED = 57,
     OWNERSHIP_ACCEPTED = 59,
-    OWNERSHIP_OFFER_CLOSED = 61
+    OWNERSHIP_OFFER_CLOSED = 61,
+    // Plan slice S1 (note 33 section 5): an app room's pin, one latest-state
+    // record per channel. Odd: it changes which app and state epoch its
+    // readers run, so a build that does not know it stops managing the Space.
+    CHANNEL_APP_SET = 63
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
 // word's start, for suffixed forms -- and what a match does: masks the
@@ -314,9 +319,11 @@ open_kind!(RoomSpaceCreatedKind, GENESIS = 1);
 open_kind!(RoomChannelCreatedKind, GENESIS = 1);
 // Plan milestone M12: what a channel carries, fixed by its CHANNEL_CREATED
 // and changed by no later operation. A text channel carries messages and
-// attachments, a voice channel live voice for the members who may read it;
+// attachments, a voice channel live voice for the members who may read it,
+// and an app room (plan slice S1) carries its pinned mini app's writer lanes
+// and, like a voice channel, a live session for the members who may read it;
 // who sees either follows its channel access (ADR 0055 owner decision 32).
-open_kind!(RoomChannelType, TEXT = 1, VOICE = 2);
+open_kind!(RoomChannelType, TEXT = 1, VOICE = 2, APP = 3);
 // Mirrors RoomChannelCreatedKind: a single variant today, room to add one
 // without breaking RoomCategoryCreatedAction's own wire shape.
 open_kind!(RoomCategoryCreatedKind, GENESIS = 1);
@@ -700,6 +707,8 @@ pub enum RoomScopedControlShapeError {
     InvalidCiphertextSize,
     #[error("channel update names no new name, topic or icon")]
     EmptyChannelUpdate,
+    #[error("channel app pin names no bundle or one past its compressed-size cap")]
+    InvalidChannelApp,
     #[error("governance checkpoint covers no chain or holds no state row")]
     EmptyCheckpoint,
     #[error("governance checkpoint names zero rules version")]

@@ -469,12 +469,12 @@ use hub_core::{
         RoomAdminAppointedAction, RoomAdminRemovedAction, RoomCategoryArchivedAction,
         RoomCategoryCreatedAction, RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction,
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAccessRevokedAction,
-        RoomChannelPlacementSetAction, RoomIconId, RoomMemberPurgedAction, RoomMessagePinnedAction,
-        RoomMessageUnpinnedAction, RoomObservedUnbanAction, RoomOwnershipAcceptedAction,
-        RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction, RoomRevocationCutoffAction,
-        RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction,
-        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoffs,
-        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy,
+        RoomChannelAppSetAction, RoomChannelPlacementSetAction, RoomIconId, RoomMemberPurgedAction,
+        RoomMessagePinnedAction, RoomMessageUnpinnedAction, RoomObservedUnbanAction,
+        RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction,
+        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
+        RoomScopedChainCutoffs, RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy,
         RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
         decode_room_scoped_control_action, validate_admin_removal_context,
         validate_category_created_context, validate_channel_access_revocation_context,
@@ -1150,6 +1150,9 @@ pub struct ScopedSpaceState {
     /// Each channel's pins with effect, live or ended, keyed by the pin's own
     /// operation id (ADR 0055 plan slice S41b).
     pins: BTreeMap<RoomChannelId, BTreeMap<RoomOperationId, ScopedPin>>,
+    /// Each channel's current app pin (plan slice S1): the latest admitted
+    /// `CHANNEL_APP_SET` with effect.
+    channel_apps: BTreeMap<RoomChannelId, (RoomOperationId, RoomChannelAppSetAction)>,
     /// Every message create with an admitted tombstone (ADR 0055 plan slice
     /// S21), keyed by the create's own operation id. Deletion is terminal --
     /// nothing in this reducer ever removes an entry once added -- and wins
@@ -1280,6 +1283,7 @@ impl ScopedSpaceState {
             group_link_revocations: BTreeMap::new(),
             archived: None,
             pins: BTreeMap::new(),
+            channel_apps: BTreeMap::new(),
             deleted_messages: BTreeSet::new(),
             message_edits: BTreeMap::new(),
             attachment_origins: BTreeMap::new(),
@@ -2113,6 +2117,18 @@ impl ScopedSpaceState {
             .map(|channel| channel.channel_type)
     }
 
+    /// The channel's current app pin (plan slice S1): the latest admitted
+    /// `CHANNEL_APP_SET` with effect and its record.
+    #[must_use]
+    pub fn channel_app(
+        &self,
+        channel_id: RoomChannelId,
+    ) -> Option<(RoomOperationId, &RoomChannelAppSetAction)> {
+        self.channel_apps
+            .get(&channel_id)
+            .map(|(operation_id, app)| (*operation_id, app))
+    }
+
     /// Whether the channel is deleted (ADR 0055 plan slice S41b): a
     /// `CHANNEL_ARCHIVED` of it is admitted, which nothing undoes. False for
     /// an unknown channel.
@@ -2133,15 +2149,18 @@ impl ScopedSpaceState {
     /// for a deleted channel or Space (ADR 0055 plan slice S41b), for an
     /// account that does not read the channel (a non-member, a removed or
     /// banned account, a member a private channel leaves out) and for one
-    /// without `join_voice`.
+    /// without `join_voice`. An app room's live session reuses this rule
+    /// (plan slice S1): `VOICE || APP`.
     #[must_use]
     pub fn voice_standing(
         &self,
         account_id: AccountId,
         channel_id: RoomChannelId,
     ) -> Option<ScopedVoiceStanding> {
-        if self.channel_type(channel_id)? != RoomChannelType::VOICE
-            || self.is_archived()
+        if !matches!(
+            self.channel_type(channel_id)?,
+            RoomChannelType::VOICE | RoomChannelType::APP
+        ) || self.is_archived()
             || self.is_channel_archived(channel_id)
         {
             return None;
@@ -3630,6 +3649,9 @@ fn authorize_governance(
             operation,
             ScopedRejectReason::SlowModePermissionDenied,
         ),
+        DecodedRoomScopedControlAction::ChannelAppSet(_) => {
+            authorize_channel_app_set(state, operation)
+        }
         DecodedRoomScopedControlAction::NewMemberWaitSet(_) => require_permission(
             state,
             operation,
@@ -4862,6 +4884,29 @@ fn authorize_channel_setting(
         return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
     }
     require_channel_permission(state, operation, RoomPermissions::MANAGE_CHANNELS, denied)
+}
+
+/// Pins an app room's mini app (plan slice S1) under the rule
+/// [`authorize_channel_setting`] gives a channel's settings, with
+/// `install_app` for `manage_channels`: the channel must exist, and the
+/// author needs the permission and access to it at its own position.
+fn authorize_channel_app_set(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    let standing = governance_standing(state, operation);
+    both(
+        standing.verdict_install_app(ScopedRejectReason::InstallAppPermissionDenied),
+        standing
+            .access
+            .verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied),
+    )
 }
 
 /// Approves a message the word filter holds (test round 1, T34) under the
@@ -8776,6 +8821,15 @@ fn apply_admitted_governance(
                 .and_then(|pins| pins.get_mut(&action.pin_operation_id));
             if let Some(pin) = pin {
                 pin.unpins.insert(operation_id);
+            }
+        }
+        // Plan slice S1: a plain overwrite, as every channel setting is; the
+        // latest admitted pin is the channel's current one.
+        DecodedRoomScopedControlAction::ChannelAppSet(action) => {
+            if let Some(channel_id) = body.scope.channel_id {
+                state
+                    .channel_apps
+                    .insert(channel_id, (operation_id, action));
             }
         }
         // Test round 1, T34: the word filter and its approvals change no

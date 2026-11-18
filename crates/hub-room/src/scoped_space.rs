@@ -639,6 +639,8 @@ pub enum ScopedRejectReason {
     PrunePermissionDenied,
     #[error("issuer lacks manage_channels permission for slow mode")]
     SlowModePermissionDenied,
+    #[error("issuer lacks install_app permission for an app-room pin")]
+    InstallAppPermissionDenied,
     #[error("issuer lacks manage_space permission for the new-member wait")]
     NewMemberWaitPermissionDenied,
     /// 6e E1: a link invite or revocation names no join link of this room
@@ -738,6 +740,7 @@ impl ScopedRejectReason {
                 | Self::PurgePermissionDenied
                 | Self::PrunePermissionDenied
                 | Self::SlowModePermissionDenied
+                | Self::InstallAppPermissionDenied
                 | Self::NewMemberWaitPermissionDenied
         )
     }

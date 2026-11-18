@@ -109,6 +109,31 @@ const OWNER_MANIFEST: ManifestId = ManifestId::from_bytes([11; 32]);
 const MEMBER_MANIFEST: ManifestId = ManifestId::from_bytes([21; 32]);
 const THIRD_MANIFEST: ManifestId = ManifestId::from_bytes([41; 32]);
 
+/// Plan slice S1's authority: `install_app` grants an app pin, and
+/// `manage_space` implies it, in the fold's own standing.
+#[test]
+fn manage_space_implies_install_app_in_the_fold() {
+    use crate::scoped_space::judge::{ChannelAccess, Standing};
+    let denied = ScopedRejectReason::InstallAppPermissionDenied;
+    let standing = |mask| Standing {
+        kept: Some(mask),
+        reach: Some(mask),
+        had: Some(mask),
+        lost: ScopedRejectReason::AfterDenialCutoff,
+        access: ChannelAccess::NONE,
+    };
+    for mask in [RoomPermissions::INSTALL_APP, RoomPermissions::MANAGE_SPACE] {
+        assert_eq!(
+            standing(mask).verdict_install_app(denied),
+            ScopedAuthorization::Admit
+        );
+    }
+    assert_eq!(
+        standing(RoomPermissions::MANAGE_CHANNELS).verdict_install_app(denied),
+        ScopedAuthorization::Reject(denied)
+    );
+}
+
 /// Seeds the property test below runs, and the random steps each of its
 /// histories takes after the Space's genesis.
 const MIXED_SEEDS: u64 = 40;

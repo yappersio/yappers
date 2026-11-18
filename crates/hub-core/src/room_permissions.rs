@@ -48,6 +48,10 @@ impl RoomPermissions {
     /// (the Space mirror). A Space-level permission no channel override
     /// reaches; MANAGE_SPACE grants the same (see [`Self::grants_mirror`]).
     pub const MIRROR_SPACE: Self = Self(1 << 18);
+    /// Pin an app room's mini-app bundle and state epoch (plan slice S1).
+    /// The owner and an Admin hold it as they hold every bit, and
+    /// MANAGE_SPACE grants it. A channel override cannot set or clear it.
+    pub const INSTALL_APP: Self = Self(1 << 19);
     pub const GROUP_MEMBER_BASE: Self = Self::VIEW_CHANNEL
         .union(Self::SEND_MESSAGE)
         .union(Self::JOIN_VOICE)
@@ -66,7 +70,7 @@ impl RoomPermissions {
         .union(Self::STREAM);
 
     /// Every permission this build knows.
-    pub const ALL_ASSIGNABLE: Self = Self(0x7ffff);
+    pub const ALL_ASSIGNABLE: Self = Self(0xfffff);
 
     /// Any mask, unknown bits included.
     #[must_use]

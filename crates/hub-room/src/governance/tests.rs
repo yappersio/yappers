@@ -34,7 +34,9 @@ use hub_core::{
     bounded::BoundedVec,
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     codec::{decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, ChainRef, ManifestId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{
+        AccountId, ChainRef, CiphertextBlobHash, ManifestId, RoomChannelId, RoomId, RoomOperationId,
+    },
     room::RoomName,
     room_category::derive_room_category_id,
     room_channel::RoomChannelName,
@@ -46,18 +48,19 @@ use hub_core::{
         ChannelKeyBundleCommitment, ChannelKeyEpochAnnouncementAction, ChannelKeyEpochExtensions,
         ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction as Action,
         RoomAdminAppointedAction, RoomAdminRemovedAction, RoomChannelAccessGrantedAction,
-        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelArchivedAction,
-        RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelSlowModeSetAction,
-        RoomChannelType, RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId,
-        RoomMemberPurgedAction, RoomNewMemberWaitSetAction, RoomOwnershipAcceptedAction,
-        RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction, RoomRevocationCutoffAction,
-        RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction,
-        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
-        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
-        RoomScopedGenesisIdBody, RoomSpaceArchivedAction, RoomSpaceCreatedAction,
-        RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
-        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
-        default_room_target_invite_expiry, derive_room_scoped_room_id, derive_space_key_line_id,
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAppSetAction,
+        RoomChannelArchivedAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
+        RoomChannelSlowModeSetAction, RoomChannelType, RoomChannelUpdatedAction,
+        RoomContentPrunedAction, RoomIconId, RoomMemberPurgedAction, RoomNewMemberWaitSetAction,
+        RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction,
+        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
+        RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
+        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomSpaceArchivedAction,
+        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
+        decode_room_scoped_control_action, default_room_target_invite_expiry,
+        derive_room_scoped_room_id, derive_space_key_line_id,
     },
     room_scoped_governance::{
         GovernanceHeader, RoomScopedChainRefIdBody, SpaceField, SubjectClock, SubjectKey,
@@ -2738,6 +2741,19 @@ impl<'a> Story<'a> {
             },
         };
         let control = RoomScopedControlAction::channel_updated(&action).unwrap();
+        self.channel_record(author, channel, &control, parents)
+    }
+
+    /// Plan slice S1: `author`'s pin of `app` in `channel`.
+    fn set_channel_app(
+        &mut self,
+        author: usize,
+        channel: RoomChannelId,
+        app: RoomChannelAppSetAction,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let control = RoomScopedControlAction::channel_app_set(&app).unwrap();
         self.channel_record(author, channel, &control, parents)
     }
 
@@ -8770,6 +8786,10 @@ fn the_scale_fixtures_keep_their_verdicts() {
     let concurrent = concurrent_checkpoints_fixture(80);
     let mut concurrent_inputs = concurrent.before;
     concurrent_inputs.push(GovernanceInput::from_operation(Arc::new(concurrent.above)).unwrap());
+    // Plan slice S1: the two checkpoint fixtures' pins moved because their
+    // ids bind the state root, whose owner MEMBER row now commits
+    // INSTALL_APP. The 20-member control, which has no checkpoint, did not
+    // move, so no verdict of a non-checkpoint record changed.
     for (name, inputs, expected) in [
         (
             "20-member truncated clocks",
@@ -8779,12 +8799,12 @@ fn the_scale_fixtures_keep_their_verdicts() {
         (
             "12 checkpoints",
             &chain,
-            "63c68dbbd1bf4cbec92e7569773411b7abccd435422c9f779b5a10c0b58a25ac",
+            "13c8e70cf2726f4466be652e19373bcad99386d00555396fb377a38c641e2853",
         ),
         (
             "80 concurrent checkpoints",
             &concurrent_inputs,
-            "8422966965fead588976e370eb804f80cb834326bf8414d347ed1ff3f797c3db",
+            "b53c543357b923102b4d75976d8b87fed594692a60a114213832cd056c2c1f97",
         ),
     ] {
         let fingerprint = verdict_fingerprint(inputs);
@@ -12630,4 +12650,113 @@ fn a_joiner_from_a_checkpoint_reads_the_chat() {
         .expect("the checkpoint names the chat");
     assert_eq!(row[1..33], *voice.as_bytes());
     assert_eq!(row[33..65], *text.as_bytes());
+}
+
+// ---- Plan slice S1: app rooms -------------------------------------------
+
+/// An app-room pin naming the bundle hash `bundle`, state epoch `epoch` and
+/// compressed `size`.
+fn app_pin(bundle: u8, epoch: u32, size: u64) -> RoomChannelAppSetAction {
+    RoomChannelAppSetAction {
+        version: WireVersion::new(),
+        bundle: CiphertextBlobHash::from_bytes([bundle; 32]),
+        size,
+        state_epoch: epoch,
+        name: RoomChannelName::new("Game".to_owned()).unwrap(),
+        icon_hash: None,
+        ext: Default::default(),
+    }
+}
+
+/// A role granting `install_app` is within the owner's reach (the note's
+/// verify item), a member without the bit is refused, and the bit lets it pin
+/// an app room.
+#[test]
+fn an_app_pin_needs_install_app_and_the_owners_reach_includes_it() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 230, RoomPermissions::NONE);
+    let (member_incarnation, _) = join_both(&mut story);
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Member {
+            account_id: MEMBER,
+            membership_operation_id: member_incarnation,
+        },
+        vec![creation],
+    );
+    let refused = story.set_channel_app(2, channel, app_pin(1, 1, 1_000), vec![grant]);
+    let role = story.define_role(0, RoomPermissions::INSTALL_APP, vec![]);
+    let assign = story.assign(0, role, MEMBER, member_incarnation, vec![role]);
+    let owner = story.set_channel_app(0, channel, app_pin(2, 2, 2_000), vec![creation]);
+    let mut evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, refused),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::InstallAppPermissionDenied
+        ))
+    );
+    for (name, effective) in [("role", role), ("assign", assign), ("owner", owner)] {
+        assert_eq!(
+            verdict(&evaluator, effective),
+            GovernanceVerdict::Effective,
+            "{name}"
+        );
+    }
+    let state = evaluator.current_state();
+    assert!(
+        state
+            .permission_of(MEMBER)
+            .is_some_and(|mask| mask.contains(RoomPermissions::INSTALL_APP)),
+        "the role's install_app bit reaches its holder"
+    );
+    assert_eq!(
+        state.channel_app(channel).map(|(id, _)| id),
+        Some(owner),
+        "the latest effective pin is current"
+    );
+}
+
+/// The pin is one latest-state row in the channel's checkpoint: the row
+/// carries its hash, size, epoch, name and icon flag, and adding it changes
+/// the state root without adding any per-record growth elsewhere.
+#[test]
+fn the_app_pin_is_one_latest_state_row_in_the_channel_checkpoint() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 231, member_bits());
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let before = evaluate(&story.inputs())
+        .checkpoint_digest_at(super::channel_scope(story.room(), channel), &[creation])
+        .expect("a checkpoint digest over the channel's creation");
+    let first = story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![creation]);
+    let mut pinned = app_pin(2, 7, 2_000);
+    pinned.icon_hash = Some(CiphertextBlobHash::from_bytes([9; 32]));
+    let second = story.set_channel_app(0, channel, pinned.clone(), vec![first]);
+    let mut evaluator = evaluate(&story.inputs());
+    let after = evaluator
+        .checkpoint_digest_at(
+            super::channel_scope(story.room(), channel),
+            &[creation, first, second],
+        )
+        .expect("a checkpoint digest over the channel's pin");
+    assert_eq!(after.state_rows, before.state_rows + 1);
+    assert_ne!(after.state_root, before.state_root);
+    let state = evaluator.current_state();
+    let rows = state.canonical_checkpoint_state_entries(Some(channel));
+    let app_rows: Vec<_> = rows.iter().filter(|row| row.first() == Some(&44)).collect();
+    assert_eq!(app_rows.len(), 1);
+    let mut expected = vec![44];
+    expected.extend_from_slice(channel.as_bytes());
+    expected.extend_from_slice(second.as_bytes());
+    expected.extend_from_slice(pinned.bundle.as_bytes());
+    expected.extend_from_slice(&pinned.size.to_be_bytes());
+    expected.extend_from_slice(&pinned.state_epoch.to_be_bytes());
+    let name = pinned.name.as_str().as_bytes();
+    expected.extend_from_slice(&(name.len() as u32).to_be_bytes());
+    expected.extend_from_slice(name);
+    expected.push(1);
+    expected.extend_from_slice(pinned.icon_hash.unwrap().as_bytes());
+    assert_eq!(app_rows[0].as_slice(), expected.as_slice());
+    assert_eq!(state.channel_app(channel).map(|(id, _)| id), Some(second));
 }

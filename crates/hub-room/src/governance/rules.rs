@@ -301,6 +301,24 @@ impl Standing {
             reject(denied)
         }
     }
+
+    /// Plan slice S1: `install_app`, which `manage_space` implies. A mask
+    /// holding either grants the pin.
+    fn verdict_install_app(&self, denied: ScopedRejectReason) -> GovernanceVerdict {
+        let grants = |mask: RoomPermissions| {
+            mask.contains(RoomPermissions::INSTALL_APP)
+                || mask.contains(RoomPermissions::MANAGE_SPACE)
+        };
+        if self.kept.is_some_and(grants) {
+            GovernanceVerdict::Effective
+        } else if self.reach.is_some_and(grants) {
+            GovernanceVerdict::Held
+        } else if self.had.is_some_and(grants) {
+            no_effect(self.lost)
+        } else {
+            reject(denied)
+        }
+    }
 }
 
 /// The records a record's header names as its author's rights beyond its
@@ -2608,6 +2626,22 @@ impl<'a> Ctx<'a> {
         ))
     }
 
+    /// [`Ctx::require_channel`] for an app pin: `install_app`, or
+    /// `manage_space` implying it (plan slice S1).
+    fn require_channel_install_app(
+        &self,
+        node: NodeId,
+        denied: ScopedRejectReason,
+    ) -> Judged<GovernanceVerdict> {
+        let standing = self.standing(node)?;
+        Ok(both(
+            standing.verdict_install_app(denied),
+            standing
+                .access
+                .verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied),
+        ))
+    }
+
     /// `manage_roles`, then every bit of `bits` at the record.
     fn require_grant(&self, node: NodeId, bits: RoomPermissions) -> Judged<GovernanceVerdict> {
         let standing = self.standing(node)?;
@@ -3273,6 +3307,7 @@ impl<'a> Ctx<'a> {
             Action::ChannelSlowModeSet(_) => {
                 self.channel_setting(node, Reason::SlowModePermissionDenied)
             }
+            Action::ChannelAppSet(_) => self.channel_install_app(node),
             Action::NewMemberWaitSet(_) => self.require(
                 node,
                 RoomPermissions::MANAGE_SPACE,
@@ -4368,11 +4403,32 @@ impl<'a> Ctx<'a> {
         node: NodeId,
         denied: ScopedRejectReason,
     ) -> Judged<GovernanceVerdict> {
+        self.channel_action(node, RoomPermissions::MANAGE_CHANNELS, denied)
+    }
+
+    /// A record about one channel: the channel exists, its author reads it,
+    /// and the author holds `needed` there.
+    fn channel_action(
+        &self,
+        node: NodeId,
+        needed: RoomPermissions,
+        denied: ScopedRejectReason,
+    ) -> Judged<GovernanceVerdict> {
         let Some(channel) = self.record(node).channel() else {
             return Ok(reject(ScopedRejectReason::InvalidPayload));
         };
         self.channel_exists(channel)?;
-        self.require_channel(node, RoomPermissions::MANAGE_CHANNELS, denied)
+        self.require_channel(node, needed, denied)
+    }
+
+    /// [`Ctx::channel_action`] for an app pin, whose permission
+    /// `manage_space` also gives.
+    fn channel_install_app(&self, node: NodeId) -> Judged<GovernanceVerdict> {
+        let Some(channel) = self.record(node).channel() else {
+            return Ok(reject(ScopedRejectReason::InvalidPayload));
+        };
+        self.channel_exists(channel)?;
+        self.require_channel_install_app(node, ScopedRejectReason::InstallAppPermissionDenied)
     }
 
     /// A pin (today's `authorize_message_pinned`): one that had seen a live
@@ -5567,5 +5623,34 @@ impl super::GovernanceEvaluator {
             ctx.checkpoints_seen(node, checkpoint.previous, previous)
         };
         Some((seen.not_latest, seen.own_base, seen.effective_base))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plan slice S1's authority: `install_app` grants an app pin, and
+    /// `manage_space` implies it.
+    #[test]
+    fn manage_space_implies_install_app() {
+        let denied = ScopedRejectReason::InstallAppPermissionDenied;
+        let standing = |mask| {
+            Standing::settled(
+                Some(mask),
+                Some(mask),
+                ScopedRejectReason::AfterDenialCutoff,
+            )
+        };
+        for mask in [RoomPermissions::INSTALL_APP, RoomPermissions::MANAGE_SPACE] {
+            assert_eq!(
+                standing(mask).verdict_install_app(denied),
+                GovernanceVerdict::Effective
+            );
+        }
+        assert_eq!(
+            standing(RoomPermissions::MANAGE_CHANNELS).verdict_install_app(denied),
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(denied))
+        );
     }
 }

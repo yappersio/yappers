@@ -880,6 +880,26 @@ impl Standing {
             ScopedAuthorization::Reject(denied)
         }
     }
+
+    /// Plan slice S1: `install_app`, which `manage_space` implies. A mask
+    /// holding either grants the pin.
+    pub(super) fn verdict_install_app(&self, denied: ScopedRejectReason) -> ScopedAuthorization {
+        let grants = |mask: RoomPermissions| {
+            mask.contains(RoomPermissions::INSTALL_APP)
+                || mask.contains(RoomPermissions::MANAGE_SPACE)
+        };
+        if self.kept.is_some_and(grants) {
+            ScopedAuthorization::Admit
+        } else if self.reach.is_some_and(grants) {
+            ScopedAuthorization::Pending {
+                missing: Vec::new(),
+            }
+        } else if self.had.is_some_and(grants) {
+            ScopedAuthorization::NoEffect(self.lost)
+        } else {
+            ScopedAuthorization::Reject(denied)
+        }
+    }
 }
 
 /// One role assignment or Admin appointment and the losses that take from

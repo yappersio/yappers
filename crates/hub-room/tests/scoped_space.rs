@@ -41,19 +41,19 @@ use hub_core::{
         RoomAdminRemovedAction, RoomCategoryArchivedAction, RoomCategoryCreatedAction,
         RoomCategoryCreatedKind, RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction,
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAccessRevokedAction,
-        RoomChannelArchivedAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
-        RoomChannelPlacementSetAction, RoomChannelType, RoomChannelUpdatedAction,
-        RoomMessagePinnedAction, RoomMessageUnpinnedAction, RoomObservedUnbanAction,
-        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
-        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
-        RoomScopedChainCutoff, RoomScopedChainCutoffs, RoomScopedControlAction,
-        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
-        RoomScopedJoinPolicy, RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey,
-        RoomSpaceArchivedAction, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
-        RoomSpaceCreatedKind, RoomSpaceHistoryPolicySetAction, RoomSpaceJoinPolicySetAction,
-        RoomSpaceUpdatedAction, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
-        RoomTargetInviteCancellationAction, default_room_target_invite_expiry,
-        derive_room_scoped_room_id,
+        RoomChannelAppSetAction, RoomChannelArchivedAction, RoomChannelCreatedAction,
+        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType,
+        RoomChannelUpdatedAction, RoomMessagePinnedAction, RoomMessageUnpinnedAction,
+        RoomObservedUnbanAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
+        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedChainCutoffs,
+        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
+        RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomScopedSpaceAvatarKey, RoomSpaceArchivedAction, RoomSpaceAvatarSetAction,
+        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomSpaceHistoryPolicySetAction,
+        RoomSpaceJoinPolicySetAction, RoomSpaceUpdatedAction, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
+        default_room_target_invite_expiry, derive_room_scoped_room_id,
     },
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::{
@@ -10893,6 +10893,83 @@ fn voice_standing_follows_channel_access() {
         Some(RoomChannelType::TEXT)
     );
     assert_eq!(state.voice_standing(OWNER, text.channel), None);
+}
+
+/// Plan slice S1: gen1 folds an app room as a real channel -- its writer
+/// lanes carry messages like a text channel's, and its live session uses the
+/// voice standing `VOICE || APP`, while it is never a text channel's typing
+/// surface.
+#[test]
+fn an_app_room_carries_text_lanes_and_voice_standing() {
+    let fixture = build_typed_channel_space(member_permissions(voice_bits()), RoomChannelType::APP);
+    let space = &fixture.space;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let member_grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let open = opened_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        fixture.channel,
+        member_accept_id,
+        1,
+        None,
+        [52; 32],
+        1_060,
+    );
+    let message = fixture.message(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        Some(&open),
+        62,
+        1_065,
+    );
+    let message_id = message.unsigned.operation_id;
+    let app = RoomChannelAppSetAction {
+        version: WireVersion::new(),
+        bundle: CiphertextBlobHash::from_bytes([5; 32]),
+        size: 1_000,
+        state_epoch: 1,
+        name: RoomChannelName::new("Game".to_owned()).unwrap(),
+        icon_hash: None,
+        ext: Default::default(),
+    };
+    let pin = fixture.owner_channel_control(
+        &RoomScopedControlAction::channel_app_set(&app).unwrap(),
+        &fixture.epoch_op,
+        1_070,
+    );
+    let pin_id = pin.unsigned.operation_id;
+    let ops = fixture.with(&[&member_grant, &open, &message, &pin]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(
+        state.channel_type(fixture.channel),
+        Some(RoomChannelType::APP)
+    );
+    assert!(state.is_effective(open.unsigned.operation_id));
+    assert!(state.is_effective(message_id));
+    assert!(state.is_effective(pin_id));
+    assert_eq!(
+        state.channel_app(fixture.channel).map(|(id, _)| id),
+        Some(pin_id)
+    );
+    assert_eq!(
+        state.voice_standing(OWNER, fixture.channel),
+        Some(ScopedVoiceStanding::Speak)
+    );
+    assert_eq!(
+        state.voice_standing(MEMBER, fixture.channel),
+        Some(ScopedVoiceStanding::Speak)
+    );
+    assert!(!state.typing_standing(MEMBER, fixture.channel));
 }
 
 /// Joining needs `join_voice` and speaking `speak` beside read-write access
