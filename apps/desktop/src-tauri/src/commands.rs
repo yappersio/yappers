@@ -417,13 +417,6 @@ pub struct DesktopBuildProvenance {
 
 #[tauri::command]
 pub fn get_desktop_build_provenance() -> DesktopBuildProvenance {
-    // The sandbox spike uses this harmless command as a canary: the harness
-    // deletes the marker after the host's call, so a marker written later can
-    // only come from the sandboxed frame. A product build compiles this out.
-    #[cfg(feature = "webxdc-spike")]
-    if let Some(path) = std::env::var_os("HUB_WEBXDC_SPIKE_COMMAND_MARKER") {
-        let _ = std::fs::write(path, b"get_desktop_build_provenance executed\n");
-    }
     let features = env!("HUB_DESKTOP_BUILD_FEATURES")
         .split(',')
         .filter(|feature| !feature.is_empty())

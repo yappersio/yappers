@@ -130,6 +130,7 @@ pub async fn accounts_list(app: AppHandle) -> Result<AccountSlotsResponse, Comma
 /// A new empty slot, then the swap into it; the page lands in onboarding.
 #[tauri::command]
 pub async fn accounts_add(app: AppHandle) -> Result<(), CommandError> {
+    crate::webxdc::close_for_account_change(&app).await;
     app.state::<AccountHost>().add_account(&app).await
 }
 
@@ -141,6 +142,7 @@ pub async fn accounts_switch(
     app: AppHandle,
 ) -> Result<(), CommandError> {
     let slot = parse_slot(&slot)?;
+    crate::webxdc::close_for_account_change(&app).await;
     app.state::<AccountHost>()
         .swap_to(&app, slot, force.unwrap_or(false))
         .await
@@ -169,6 +171,9 @@ pub async fn accounts_remove(
 ) -> Result<Option<AccountSlotsResponse>, CommandError> {
     let slot = parse_slot(&slot)?;
     let host = app.state::<AccountHost>();
+    if host.current_slot().as_ref() == Some(&slot) {
+        crate::webxdc::close_for_account_change(&app).await;
+    }
     let removed_active = host
         .remove_account(&app, slot, force.unwrap_or(false))
         .await?;

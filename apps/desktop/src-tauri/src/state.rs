@@ -355,6 +355,8 @@ mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;
 pub(crate) mod settings_file;
+#[cfg(windows)]
+pub(crate) mod webxdc;
 use push_settings::DesktopPushSettings;
 pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;

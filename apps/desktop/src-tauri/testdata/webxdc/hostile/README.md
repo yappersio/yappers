@@ -1,23 +1,21 @@
 # Hostile webxdc fixture
 
 `hostile.xdc` is the zip this folder describes: `index.html`, `probe.js`,
-`probe-lib.js`, `style.css`, `manifest.toml`, `icon.png` and `sw.js`, all
-**stored** (uncompressed) because the desktop build uses `zip` with
-`default-features = false`.
+`probe-lib.js`, `style.css`, `manifest.toml`, `icon.png` and `sw.js`. It is
+stored (uncompressed) so the fixture bytes stay stable, but the product reader
+also accepts deflated entries.
 
-`probe.js` tries every escape listed in note 33 section 8.4 and reports each
-outcome to the host over wry's `window.ipc.postMessage` bridge, with the three
-closed kinds `result`, `done` and `storage`. The app runs in a raw
-`wry::WebView` child that Tauri never builds; the host page
-(`apps/desktop/src/dev/webxdcSpike/host.ts`) only places and hides that native
-view. The probes `tauri_invoke`, `main_ipc`, `main_dom` and the zero-connection
-sink are the gates.
+`probe.js` runs the S0b escape probes and the S2 product probes. It writes every
+result into `window.__WEBXDC_PROBE__`; the off-screen harness
+(`apps/desktop/e2e/webxdc-probe.mjs`) reads it over CDP. The app runs in the
+product raw `wry::WebView` child, and the only messages it sends are the
+product bridge's `send-update`, `storage` and `heartbeat`.
 
 Rebuild the `.xdc` after editing a source file:
 
 ```powershell
 python - <<'PY'
-import base64, pathlib, zipfile
+import pathlib, zipfile
 root = pathlib.Path("apps/desktop/src-tauri/testdata/webxdc/hostile")
 out = root.parent / "hostile.xdc"
 names = ["index.html", "probe.js", "probe-lib.js", "style.css", "manifest.toml", "icon.png", "sw.js"]
@@ -27,5 +25,5 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as archive:
 PY
 ```
 
-Keep the order above: the unit test reads `index.html`, `probe.js` and
+Keep the order above: the Rust unit test reads `index.html`, `probe.js` and
 `icon.png` from the generated archive.

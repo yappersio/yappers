@@ -38,7 +38,7 @@
     "test:deep-links-runtime": "node e2e/deep-links-runtime-smoke.mjs",
     "test:staging-mailbox": "node e2e/staging-mailbox-smoke.mjs",
     "test:notifications-runtime": "node e2e/runtime/smoke-scope-check.mjs && node e2e/notifications-runtime-smoke.mjs",
-    "test:webxdc-spike": "node e2e/webxdc-spike-smoke.mjs",
+    "test:webxdc-probe": "node e2e/webxdc-probe.mjs",
     "test:regression-runtime": "node e2e/regression-runtime.mjs"
   },
   "dependencies": {

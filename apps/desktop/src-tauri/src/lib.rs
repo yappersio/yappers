@@ -118,11 +118,7 @@ mod voice_audio;
 mod voice_idle;
 mod webview_environment;
 mod webview_profile;
-#[cfg(all(
-    feature = "webxdc-spike",
-    not(any(target_os = "android", target_os = "ios"))
-))]
-mod webxdc_spike;
+mod webxdc;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_bounds;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -343,32 +339,11 @@ pub fn run() {
             window.visible = true;
         }
     }
-    // The sandbox spike replaces the app page with its own host page. Only the
-    // test-only feature reaches this arm; a product build keeps index.html.
-    #[cfg(all(
-        feature = "webxdc-spike",
-        not(any(target_os = "android", target_os = "ios"))
-    ))]
-    for window in &mut context.config_mut().app.windows {
-        if window.label == window_lifecycle::MAIN_WINDOW_LABEL {
-            window.url = tauri::WebviewUrl::App("webxdc-spike.html".into());
-            // The harness needs CDP on the main page. It goes into this
-            // window's own arguments rather than the process-wide
-            // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS variable, which would also
-            // reach the raw app view's separate WebView2 environment.
-            if let Ok(port) = std::env::var("HUB_WEBXDC_SPIKE_MAIN_CDP_PORT") {
-                let arguments = window
-                    .additional_browser_args
-                    .get_or_insert_with(String::new);
-                arguments.push_str(&format!(" --remote-debugging-port={port} --lang=en-US"));
-            }
-            // Same reason for the profile: WEBVIEW2_USER_DATA_FOLDER would
-            // also capture the raw app view's own WebView2 environment.
-            if let Some(directory) = std::env::var_os("HUB_WEBXDC_SPIKE_MAIN_DATA_DIR") {
-                window.data_directory = Some(std::path::PathBuf::from(directory));
-            }
-        }
-    }
+    // A runtime-e2e client needs its main page reachable over CDP without the
+    // process-wide WebView2 variables that would also reach the raw app view's
+    // separate environment.
+    #[cfg(all(windows, feature = "runtime-e2e"))]
+    webxdc::configure_e2e_main_window(&mut context);
     // Before any window exists, including the installer-splash path's deferred main window.
     #[cfg(all(
         feature = "runtime-e2e",
@@ -573,14 +548,16 @@ pub fn run() {
             salvage_commands::list_old_data,
             salvage_commands::delete_old_data,
             commands::get_desktop_build_provenance,
-            #[cfg(all(feature = "webxdc-spike", not(any(target_os = "android", target_os = "ios"))))]
-            webxdc_spike::webxdc_spike_open,
-            #[cfg(all(feature = "webxdc-spike", not(any(target_os = "android", target_os = "ios"))))]
-            webxdc_spike::webxdc_spike_set_visible,
-            #[cfg(all(feature = "webxdc-spike", not(any(target_os = "android", target_os = "ios"))))]
-            webxdc_spike::webxdc_spike_close,
-            #[cfg(all(feature = "webxdc-spike", not(any(target_os = "android", target_os = "ios"))))]
-            webxdc_spike::webxdc_spike_report,
+            webxdc::webxdc_platform_status,
+            webxdc::webxdc_open,
+            webxdc::webxdc_close,
+            webxdc::webxdc_set_visible,
+            webxdc::webxdc_status,
+            webxdc::webxdc_forget_instance,
+            #[cfg(all(windows, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_open_hostile,
+            #[cfg(all(windows, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_deliver_update,
             commands::get_app_snapshot,
             state::mirror_spaces::scoped_mirror_spaces,
             state::mirror_spaces::scoped_set_mirror_space,

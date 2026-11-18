@@ -168,6 +168,10 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "sync_status",
     "update_configuration",
     "voice_devices_changed",
+    "webxdc_close",
+    "webxdc_platform_status",
+    "webxdc_set_visible",
+    "webxdc_status",
 ];
 
 /// Kept for the exhaustive split; the guard itself only reads the allow list.
@@ -458,10 +462,10 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "update_content_resource_settings",
     "update_profile",
     "use_default_server",
-    "webxdc_spike_close",
-    "webxdc_spike_open",
-    "webxdc_spike_report",
-    "webxdc_spike_set_visible",
+    "webxdc_e2e_deliver_update",
+    "webxdc_e2e_open_hostile",
+    "webxdc_forget_instance",
+    "webxdc_open",
 ];
 
 /// `handler` behind the lock guard.

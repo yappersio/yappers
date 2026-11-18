@@ -1,0 +1,183 @@
+//! The mini app's JavaScript surface: the dynamic prelude, which removes the
+//! capabilities the CSP and the engine block cannot reach, and the static
+//! `webxdc.js` the handler serves (note 33, S2).
+
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
+use crate::state::webxdc::WEBXDC_STORAGE_QUOTA_BYTES;
+
+/// The host's API, compiled into the binary and served at `webxdc.js`.
+pub(crate) const WEBXDC_JS: &str = include_str!("webxdc.js");
+
+/// Everything the prelude and `webxdc.js` know before the first app line runs.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InitialData {
+    pub(crate) self_addr: String,
+    pub(crate) self_name: String,
+    pub(crate) context: String,
+    pub(crate) can_write: bool,
+    pub(crate) local: BTreeMap<String, String>,
+    pub(crate) updates: Vec<serde_json::Value>,
+    pub(crate) storage_quota_bytes: usize,
+}
+
+impl InitialData {
+    pub(crate) fn new(
+        self_addr: String,
+        self_name: String,
+        context: String,
+        can_write: bool,
+        local: BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            self_addr,
+            self_name,
+            context,
+            can_write,
+            local,
+            updates: Vec::new(),
+            storage_quota_bytes: WEBXDC_STORAGE_QUOTA_BYTES,
+        }
+    }
+}
+
+/// The prelude that runs before any app script. It removes constructors and
+/// storage the engine offers, then leaves the host's data for `webxdc.js`.
+/// `document.cookie` is denied too: only the encrypted shim may keep state.
+pub(crate) fn prelude(initial: &InitialData) -> String {
+    let data = json_for_script(initial);
+    format!(
+        r#"(function () {{
+  'use strict';
+  function deny(name, target) {{
+    var holders = [target];
+    var proto = Object.getPrototypeOf(target);
+    if (proto !== null && proto !== undefined) holders.push(proto);
+    for (var index = 0; index < holders.length; index += 1) {{
+      try {{
+        Object.defineProperty(holders[index], name, {{
+          configurable: false,
+          enumerable: false,
+          get: function () {{ return undefined; }},
+          set: function () {{}}
+        }});
+      }} catch (_) {{
+        try {{ holders[index][name] = undefined; }} catch (_) {{}}
+      }}
+    }}
+  }}
+  deny('RTCPeerConnection', window);
+  deny('webkitRTCPeerConnection', window);
+  deny('WebSocket', window);
+  deny('webkitWebSocket', window);
+  deny('WebTransport', window);
+  deny('EventSource', window);
+  deny('indexedDB', window);
+  deny('caches', window);
+  try {{ deny('serviceWorker', navigator); }} catch (_) {{}}
+  try {{ deny('sendBeacon', navigator); }} catch (_) {{}}
+  try {{ deny('storage', navigator); }} catch (_) {{}}
+  try {{
+    Object.defineProperty(Document.prototype, 'cookie', {{
+      configurable: true,
+      get: function () {{ return ''; }},
+      set: function () {{}}
+    }});
+  }} catch (_) {{}}
+  window.__WEBXDC_INITIAL__ = {data};
+}})();
+"#
+    )
+}
+
+/// Serialize a value for an inline classic script: `<` and `>` cannot close
+/// the script element, and the two Unicode line separators are invalid in a
+/// JavaScript string literal in older engines.
+pub(crate) fn json_for_script<T: Serialize>(value: &T) -> String {
+    let json = serde_json::to_string(value).expect("the webxdc prelude serializes");
+    json.replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn initial() -> InitialData {
+        InitialData::new(
+            "a".repeat(64),
+            "Probe </script><script>alert(1)</script>".to_owned(),
+            "dm".to_owned(),
+            true,
+            BTreeMap::from([("seed".to_owned(), "</script>".to_owned())]),
+        )
+    }
+
+    #[test]
+    fn the_prelude_denies_the_unreachable_capabilities_before_app_scripts() {
+        let prelude = prelude(&initial());
+        for name in [
+            "RTCPeerConnection",
+            "webkitRTCPeerConnection",
+            "WebSocket",
+            "WebTransport",
+            "EventSource",
+            "indexedDB",
+            "caches",
+            "serviceWorker",
+            "sendBeacon",
+            "cookie",
+        ] {
+            assert!(prelude.contains(name), "the prelude must deny {name}");
+        }
+        assert!(prelude.contains("window.__WEBXDC_INITIAL__ ="));
+        assert!(
+            prelude.contains("holders.push(proto)"),
+            "a deny must cover the prototype as well"
+        );
+        assert!(
+            !prelude.contains("</script>"),
+            "the data must not close the tag"
+        );
+        assert!(prelude.contains("\\u003c/script\\u003e"));
+    }
+
+    #[test]
+    fn the_api_has_the_standard_surface_and_the_read_only_extension() {
+        for token in [
+            "selfAddr",
+            "selfName",
+            "sendUpdate",
+            "setUpdateListener",
+            "sendUpdateInterval: 1000",
+            "sendUpdateMaxSize: 16000",
+            "api: 1",
+            "context: initial.context",
+            "canWrite: Boolean(initial.canWrite)",
+            "Object.freeze(api)",
+            "storageQuotaBytes",
+        ] {
+            assert!(WEBXDC_JS.contains(token), "the API must expose {token}");
+        }
+        assert!(
+            !WEBXDC_JS.contains("joinRealtimeChannel"),
+            "realtime is not part of S2"
+        );
+        assert!(
+            !WEBXDC_JS.contains("localhost") && !WEBXDC_JS.contains("http"),
+            "the API must not name a network origin"
+        );
+    }
+
+    #[test]
+    fn script_json_escapes_every_markup_break() {
+        let escaped = json_for_script(&"</script>&\u{2028}".to_owned());
+        assert_eq!(escaped, "\"\\u003c/script\\u003e\\u0026\\u2028\"");
+    }
+}

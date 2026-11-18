@@ -16,9 +16,6 @@ custom-protocol = ["tauri/custom-protocol"]
 webdriver = ["runtime-e2e", "dep:tauri-plugin-wdio-webdriver"]
 # Unsigned local runtime harnesses only; build.rs refuses product/signing builds.
 runtime-e2e = ["hub-net/swarm-hooks"]
-# Test-only webxdc sandbox spike (`src/webxdc_spike.rs`); it rides on the
-# runtime-e2e guard and no product build turns it on.
-webxdc-spike = ["runtime-e2e"]
 # Headless access for the bot swarm test harness (`apps/yappers-swarm`,
 # `src/swarm_hooks.rs`), with hub-app's modified-client switches for its
 # spammer bots (off until a bot sets them); no product build turns it on.
@@ -62,15 +59,12 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 zeroize.workspace = true
 blake3.workspace = true
-# Log archive writing only; stored ZIP entries need no compression features.
-# 9.x for RUSTSEC-2026-0367/0368/0369/0429 (extraction bugs; we never extract).
-zip = { version = "=9.0.0", default-features = false }
+# Log archive writing and mini app reading; deflate is needed because real
+# `.xdc` bundles are usually deflated, not stored. 9.x for
+# RUSTSEC-2026-0367/0368/0369/0429 (extraction bugs; we never extract).
+zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-# The webxdc spike's raw child webview (note 33 section 8.3). This is the exact
-# version Tauri already locks, with only the custom-protocol feature the `xdc`
-# scheme needs; no other crate is added.
-wry = { version = "=0.55.1", default-features = false, features = ["protocol"] }
 minisign-verify = "=0.2.5"
 # No "zip" feature: our updater artifacts are never zipped (Windows stages its
 # own installer), and that feature pulls zip 4 with its extraction advisories.
@@ -102,6 +96,10 @@ ndk-context = "=0.1.1"
 rustls = { version = "=0.23.46", default-features = false, features = ["ring"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# The raw child webview the mini app runner builds with Tauri absent (note 33
+# section 8.3): the exact version Tauri already locks, with only the custom
+# protocol feature the `xdc` scheme needs; no other crate is added.
+wry = { version = "=0.55.1", default-features = false, features = ["protocol"] }
 # WebView2's browser accelerator keys off in release builds (owner decision
 # D17); the versions Tauri's runtime already uses. Windows only: macOS and
 # Linux have no WebView2, and window_lifecycle.rs uses them under the same cfg.

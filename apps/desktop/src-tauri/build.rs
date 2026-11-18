@@ -67,10 +67,8 @@ fn main() {
     // Tauri's default Windows manifest (Common Controls v6) plus the segment heap
     // (Windows 10 2004+): the NT/LFH process heap kept far more committed than allocated.
     if let Err(error) = tauri_build::try_build(
-        tauri_build::Attributes::new().windows_attributes(
-            tauri_build::WindowsAttributes::new()
-                .app_manifest(include_str!("windows-app-manifest.xml")),
-        ),
+        tauri_build::Attributes::new()
+            .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest()),
     ) {
         println!("{error:#}");
         std::process::exit(1);
@@ -102,6 +100,17 @@ fn main() {
         && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
     {
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+        // The mini app runner links wry's WebView2 code into this library, which
+        // imports a Common Controls v6 symbol (`TaskDialogIndirect`). Test
+        // binaries do not get tauri-build's binary resource, so the manifest is
+        // linked into each final artifact here instead; without it the loader
+        // picks comctl32 v5 and fails with STATUS_ENTRYPOINT_NOT_FOUND before
+        // the first test runs.
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg=/MANIFESTINPUT:{}",
+            manifest_dir.join("windows-app-manifest.xml").display()
+        );
     }
 }
 

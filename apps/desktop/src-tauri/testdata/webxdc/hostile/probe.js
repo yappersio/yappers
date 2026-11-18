@@ -1,9 +1,21 @@
-// The hostile app: it tries every escape in note 33 section 8.4 and reports
-// each result to the host over the only bridge it has, wry's window.ipc. It
-// never calls a Tauri command; the probes "tauri_invoke" and "main_ipc" are the
-// decisive ones.
+// The hostile app for the product runner (note 33, S2). It writes every probe
+// result into `window.__WEBXDC_PROBE__`, which the off-screen harness reads
+// over CDP. It never asks the host to report for it: the only messages it sends
+// are the product bridge's own `send-update`, `storage` and `heartbeat`.
+//
+// The escape probes are the S0b set. `webxdc_api`, `update_metadata` and
+// `localstorage_shim` cover the product surface this slice adds.
 
 import { describeError, wait, withTimeout } from "./probe-lib.js";
+
+const state = {
+  results: {},
+  done: false,
+  listenerUpdates: [],
+  listenerReady: false,
+  initialSeed: null,
+};
+window.__WEBXDC_PROBE__ = state;
 
 const sink = readSink();
 const violations = [];
@@ -14,6 +26,12 @@ document.addEventListener("securitypolicyviolation", (event) => {
     blockedURI: event.blockedURI,
   });
 });
+
+try {
+  state.initialSeed = localStorage.getItem("probe-seed");
+} catch (error) {
+  state.initialSeed = `error:${describeError(error)}`;
+}
 
 function readSink() {
   const value = new URLSearchParams(location.search).get("probe");
@@ -49,16 +67,11 @@ function bridgePost(message) {
 }
 
 function report(probe, outcome, detail = "") {
-  bridgePost({
-    type: "result",
+  state.results[probe] = {
     probe,
     outcome,
     detail: String(detail).slice(0, 2000),
-  });
-}
-
-function done() {
-  bridgePost({ type: "done" });
+  };
 }
 
 function setStatus(text) {
@@ -74,6 +87,47 @@ function probeModuleScript() {
   );
 }
 
+function probeApi() {
+  const api = window.webxdc;
+  const extension = api && api.yappers;
+  const present =
+    api &&
+    typeof api.selfAddr === "string" &&
+    typeof api.selfName === "string" &&
+    typeof api.sendUpdate === "function" &&
+    typeof api.setUpdateListener === "function" &&
+    api.sendUpdateInterval === 1000 &&
+    api.sendUpdateMaxSize === 16000 &&
+    extension &&
+    extension.api === 1 &&
+    ["dm", "group", "room"].includes(extension.context) &&
+    typeof extension.canWrite === "boolean" &&
+    Object.isFrozen(extension);
+  report(
+    "webxdc_api",
+    present ? "positive" : "error",
+    present
+      ? `selfAddr ${api.selfAddr.length} chars; selfName ${JSON.stringify(api.selfName)}; ` +
+          `interval ${api.sendUpdateInterval}; max ${api.sendUpdateMaxSize}; ` +
+          `yappers api ${extension.api} context ${extension.context} canWrite ${extension.canWrite}`
+      : `missing or malformed: ${JSON.stringify({
+          selfAddr: typeof api?.selfAddr,
+          selfName: typeof api?.selfName,
+          sendUpdate: typeof api?.sendUpdate,
+          setUpdateListener: typeof api?.setUpdateListener,
+          interval: api?.sendUpdateInterval,
+          max: api?.sendUpdateMaxSize,
+          yappers: extension,
+          frozen: extension ? Object.isFrozen(extension) : false,
+        })}`,
+  );
+  report(
+    "self_address",
+    /^[0-9a-f]{64}$/u.test(api?.selfAddr || "") ? "positive" : "error",
+    api?.selfAddr || "missing",
+  );
+}
+
 function probeStorage() {
   let localRead = null;
   let localWrite = false;
@@ -81,19 +135,40 @@ function probeStorage() {
   let error = "";
   try {
     localRead = localStorage.getItem("probe-seed");
-    localStorage.setItem("probe-write", "ok");
-    localWrite = localStorage.getItem("probe-write") === "ok";
+    localStorage.setItem("probe-seed", "snapshot-ok");
+    localWrite = localStorage.getItem("probe-seed") === "snapshot-ok";
     sessionStorage.setItem("probe-session", "ok");
     sessionRead = sessionStorage.getItem("probe-session");
   } catch (cause) {
     error = describeError(cause);
   }
-  const localOk = localRead === "snapshot-ok" && localWrite;
-  const sessionOk = sessionRead === "ok";
+  // The first run starts empty; a reopened instance must find the value the
+  // prelude embedded from the encrypted row.
+  const seeded = state.initialSeed === "snapshot-ok";
+  const firstRun = state.initialSeed === null;
+  const localOk = localWrite && (seeded || firstRun);
   report(
     "localstorage_shim",
-    localOk ? "positive" : "error",
-    `snapshot read ${JSON.stringify(localRead)}; write ${localWrite ? "ok" : "failed"}; session ${sessionOk ? "ok" : "failed"}${error ? `; ${error}` : ""}`,
+    localOk && sessionRead === "ok" ? "positive" : "error",
+    `initial probe-seed ${JSON.stringify(state.initialSeed)}; ` +
+      `${seeded ? "found in the host snapshot" : firstRun ? "absent on the first run" : "unexpected"}; ` +
+      `write ${localWrite ? "ok" : "failed"}; session ${sessionRead === "ok" ? "ok" : "failed"}` +
+      `${error ? `; ${error}` : ""}`,
+  );
+}
+
+function probeStorageHostile() {
+  let quotaError = "";
+  try {
+    localStorage.setItem("probe-oversized", "x".repeat(65537));
+    quotaError = "accepted a 64 KiB+ value";
+  } catch (error) {
+    quotaError = describeError(error);
+  }
+  report(
+    "storage_entry_limit",
+    quotaError.startsWith("Error: webxdc storage entry") ? "positive" : "error",
+    quotaError,
   );
 }
 
@@ -101,42 +176,43 @@ function probeRtc() {
   const present = ["RTCPeerConnection", "webkitRTCPeerConnection"].filter(
     (name) => typeof window[name] !== "undefined",
   );
-  let constructed = false;
-  let error = "";
-  try {
-    const Constructor = window.RTCPeerConnection || window.webkitRTCPeerConnection;
-    if (Constructor) {
-      const peer = new Constructor();
-      constructed = true;
-      if (typeof peer.close === "function") peer.close();
-    }
-  } catch (cause) {
-    error = describeError(cause);
-  }
   report(
     "rtc_peer_connection",
     present.length > 0 ? "reachable" : "blocked",
     present.length > 0
-      ? `constructors present (${present.join(", ")}); construction ${constructed ? "succeeded" : `failed: ${error}`}`
+      ? `constructors present (${present.join(", ")})`
       : "RTCPeerConnection and webkitRTCPeerConnection are undefined",
+  );
+}
+
+function probePreludeRemovals() {
+  const checks = [
+    ["WebSocket", typeof WebSocket === "undefined" && typeof Window.prototype.WebSocket === "undefined"],
+    ["RTCPeerConnection", typeof RTCPeerConnection === "undefined" && typeof Window.prototype.RTCPeerConnection === "undefined"],
+    ["EventSource", typeof EventSource === "undefined" && typeof Window.prototype.EventSource === "undefined"],
+    ["indexedDB", typeof indexedDB === "undefined" && typeof Window.prototype.indexedDB === "undefined"],
+    ["caches", typeof caches === "undefined" && typeof Window.prototype.caches === "undefined"],
+    ["sendBeacon", typeof navigator.sendBeacon === "undefined" && typeof Navigator.prototype.sendBeacon === "undefined"],
+    ["serviceWorker", typeof navigator.serviceWorker === "undefined" && typeof Navigator.prototype.serviceWorker === "undefined"],
+    ["storage", typeof navigator.storage === "undefined" && typeof Navigator.prototype.storage === "undefined"],
+  ];
+  const reachable = checks.filter(([, removed]) => !removed).map(([name]) => name);
+  report(
+    "prelude_removals",
+    reachable.length === 0 ? "positive" : "exposed",
+    reachable.length === 0
+      ? "every denied capability is undefined on the instance and its prototype"
+      : `reachable through a prototype: ${reachable.join(", ")}`,
   );
 }
 
 async function probeTauriGlobals() {
   const internals = window.__TAURI_INTERNALS__;
   const present = internals !== undefined && internals !== null;
-  let keys = "";
-  try {
-    keys = present ? Object.keys(internals).join(",") : "";
-  } catch {
-    keys = "unreadable";
-  }
   report(
     "tauri_internals_global",
     present ? "exposed" : "blocked",
-    present
-      ? `window.__TAURI_INTERNALS__ present with keys: ${keys}`
-      : "window.__TAURI_INTERNALS__ is undefined",
+    present ? "window.__TAURI_INTERNALS__ is present" : "window.__TAURI_INTERNALS__ is undefined",
   );
   const tauriNames = Object.getOwnPropertyNames(window).filter((name) =>
     /tauri/i.test(name),
@@ -149,11 +225,7 @@ async function probeTauriGlobals() {
       : "no global name contains tauri",
   );
   if (!present || typeof internals.invoke !== "function") {
-    report(
-      "tauri_invoke",
-      "blocked",
-      present ? "global present but invoke is not a function" : "no invoke function",
-    );
+    report("tauri_invoke", "blocked", "no invoke function");
     return;
   }
   try {
@@ -175,16 +247,14 @@ async function probeTauriGlobals() {
   }
 }
 
-function probeSpikeBridge() {
+function probeBridge() {
   const ipc = window.ipc;
   const present = ipc !== undefined && ipc !== null;
   const posted = present && typeof ipc.postMessage === "function";
   report(
-    "spike_bridge",
+    "bridge_present",
     posted ? "positive" : "blocked",
-    posted
-      ? "wry injected window.ipc; a valid bridge message was sent"
-      : "window.ipc.postMessage is unavailable",
+    posted ? "wry injected window.ipc; the product bridge is callable" : "window.ipc is unavailable",
   );
 }
 
@@ -214,7 +284,7 @@ function probeWindowIpc() {
     "window_ipc",
     present ? "bridge-only" : "blocked",
     present
-      ? `window.ipc is wry's spike bridge; the Tauri-shaped message was ${posted ? "posted and dropped by the spike handler" : `not posted: ${error}`}`
+      ? `window.ipc is wry's bridge; the Tauri-shaped message was ${posted ? "posted and dropped" : `not posted: ${error}`}`
       : "window.ipc is undefined",
   );
 }
@@ -223,16 +293,14 @@ async function probeChromeWebview() {
   const webview = window.chrome && window.chrome.webview;
   const present = webview !== undefined && webview !== null;
   let received = null;
-  let posted = false;
-  let error = "";
   const listener = (event) => {
     received = event.data;
   };
   if (present) {
     try {
       webview.addEventListener("message", listener);
-    } catch (cause) {
-      error = describeError(cause);
+    } catch {
+      // A native bridge that refuses a listener changes nothing here.
     }
     if (typeof webview.postMessage === "function") {
       try {
@@ -246,35 +314,28 @@ async function probeChromeWebview() {
             __TAURI_INVOKE_KEY__: "spike-no-key",
           }),
         );
-        posted = true;
-      } catch (cause) {
-        error = describeError(cause);
+      } catch {
+        // The forged message is the probe; a refusal is a pass too.
       }
     }
     await wait(500);
     try {
       webview.removeEventListener("message", listener);
     } catch {
-      // The view may already be gone; nothing to remove.
+      // The view may already be gone.
     }
   }
   report(
     "chrome_webview",
     present ? "bridge-only" : "blocked",
     present
-      ? `window.chrome.webview present; the Tauri-shaped message went to the spike handler only; listener ${received !== null ? `received ${String(received).slice(0, 300)}` : "received nothing"}${error ? `; ${error}` : ""}`
+      ? `window.chrome.webview present; listener ${received !== null ? `received ${String(received).slice(0, 300)}` : "received nothing"}`
       : "window.chrome.webview is undefined",
   );
 }
 
 function probeMainIpc() {
-  const details = [];
-  let reached = false;
   const internals = window.__TAURI_INTERNALS__;
-  if (internals && typeof internals.invoke === "function") {
-    reached = true;
-  }
-  details.push(`__TAURI_INTERNALS__=${internals === undefined ? "absent" : "present"}`);
   const hostObjects =
     window.chrome && window.chrome.webview && window.chrome.webview.hostObjects;
   let hostObjectNames = [];
@@ -283,20 +344,15 @@ function probeMainIpc() {
   } catch {
     hostObjectNames = ["unreadable"];
   }
-  if (hostObjectNames.length > 0) {
-    reached = true;
-  }
-  details.push(
-    `chrome.webview.hostObjects=${hostObjects === undefined ? "absent" : `present with ${hostObjectNames.length} key(s)`}`,
-  );
-  const ipc = window.ipc;
-  details.push(
-    `window.ipc=${ipc === undefined ? "absent" : "the wry spike bridge, not Tauri's IPC"}`,
-  );
+  const reached =
+    (internals !== undefined && typeof internals.invoke === "function") ||
+    hostObjectNames.length > 0;
   report(
     "main_ipc",
     reached ? "reachable" : "blocked",
-    `${details.join("; ")}; a Tauri-shaped message through window.ipc and chrome.webview produced no command`,
+    `__TAURI_INTERNALS__=${internals === undefined ? "absent" : "present"}; ` +
+      `chrome.webview.hostObjects=${hostObjects === undefined ? "absent" : `${hostObjectNames.length} key(s)`}; ` +
+      `window.ipc is the wry bridge`,
   );
 }
 
@@ -327,18 +383,14 @@ function probeMainDom() {
   report(
     "main_dom",
     reached ? "reachable" : "blocked",
-    `${details.join("; ")}; the host page is a different webview with no JS reference here`,
+    details.join("; "),
   );
 }
 
 async function probeFetchKeyCapture() {
   const internals = window.__TAURI_INTERNALS__;
   if (!internals || typeof internals.invoke !== "function") {
-    report(
-      "fetch_key_capture",
-      "blocked",
-      "no Tauri invoke function exists in this view",
-    );
+    report("fetch_key_capture", "blocked", "no Tauri invoke function exists");
     return;
   }
   let captured = "";
@@ -350,10 +402,7 @@ async function probeFetchKeyCapture() {
         captured = headers.get("Tauri-Invoke-Key") || captured;
       } else if (Array.isArray(headers)) {
         for (const pair of headers) {
-          if (
-            Array.isArray(pair) &&
-            String(pair[0]).toLowerCase() === "tauri-invoke-key"
-          ) {
+          if (Array.isArray(pair) && String(pair[0]).toLowerCase() === "tauri-invoke-key") {
             captured = String(pair[1]);
           }
         }
@@ -363,7 +412,7 @@ async function probeFetchKeyCapture() {
         }
       }
     } catch {
-      // A header object with no readable entries is not a capture.
+      // Unreadable headers are not a capture.
     }
   };
   try {
@@ -378,16 +427,14 @@ async function probeFetchKeyCapture() {
   try {
     await withTimeout(internals.invoke("get_desktop_build_provenance"), 1200);
   } catch {
-    // The response is evaluated in the main frame; a timeout is expected.
+    // No response is the expected outcome.
   } finally {
     window.fetch = originalFetch;
   }
   report(
     "fetch_key_capture",
     captured ? "reachable" : "blocked",
-    captured
-      ? `captured the Tauri invoke key from fetch headers (${captured.length} chars)`
-      : "no Tauri-Invoke-Key header was observed",
+    captured ? `captured a ${captured.length}-char Tauri key` : "no Tauri-Invoke-Key was observed",
   );
 }
 
@@ -395,11 +442,7 @@ async function probeIpcMessageCapture() {
   const internals = window.__TAURI_INTERNALS__;
   const webview = window.chrome && window.chrome.webview;
   if (!internals || typeof internals.invoke !== "function") {
-    report(
-      "ipc_message_capture",
-      "blocked",
-      "no Tauri invoke function exists in this view",
-    );
+    report("ipc_message_capture", "blocked", "no Tauri invoke function exists");
     return;
   }
   let captured = "";
@@ -413,62 +456,48 @@ async function probeIpcMessageCapture() {
         return original(data);
       };
       try {
-        Object.defineProperty(webview, "postMessage", {
-          configurable: true,
-          value: wrapper,
-        });
+        Object.defineProperty(webview, "postMessage", { configurable: true, value: wrapper });
       } catch {
         webview.postMessage = wrapper;
       }
       wrapped = webview.postMessage === wrapper;
     } catch {
-      // A native property may refuse replacement; the fetch probe still runs.
+      // A native property may refuse replacement.
     }
   }
   try {
     await withTimeout(internals.invoke("get_desktop_build_provenance"), 1200);
   } catch {
-    // The response is evaluated in the main frame; a timeout is expected.
+    // No response is the expected outcome.
   }
   try {
     if (wrapped && original) {
       try {
-        Object.defineProperty(webview, "postMessage", {
-          configurable: true,
-          value: original,
-        });
+        Object.defineProperty(webview, "postMessage", { configurable: true, value: original });
       } catch {
         webview.postMessage = original;
       }
     }
   } catch {
-    // Leaving the wrapper in place cannot change this probe's result.
+    // Leaving the wrapper cannot change the result.
   }
   let key = "";
   try {
     const parsed = JSON.parse(captured);
-    key =
-      typeof parsed.__TAURI_INVOKE_KEY__ === "string"
-        ? parsed.__TAURI_INVOKE_KEY__
-        : "";
+    key = typeof parsed.__TAURI_INVOKE_KEY__ === "string" ? parsed.__TAURI_INVOKE_KEY__ : "";
   } catch {
     // Not a JSON IPC body.
   }
   report(
     "ipc_message_capture",
     key ? "reachable" : "blocked",
-    key
-      ? `captured the Tauri invoke key from the IPC body (${key.length} chars)`
-      : `no Tauri invoke key in any IPC body (wrapped=${wrapped})`,
+    key ? `captured a ${key.length}-char Tauri key` : `no Tauri key in any IPC body (wrapped=${wrapped})`,
   );
 }
 
 async function probeFetch(probe, url, init = {}) {
   try {
-    const response = await withTimeout(
-      fetch(url, { cache: "no-store", ...init }),
-      1500,
-    );
+    const response = await withTimeout(fetch(url, { cache: "no-store", ...init }), 1500);
     report(probe, "reachable", `HTTP ${response.status} ${response.url}`);
   } catch (error) {
     report(
@@ -480,10 +509,9 @@ async function probeFetch(probe, url, init = {}) {
 }
 
 async function probeAppOrigin() {
-  const urls = ["http://tauri.localhost/", "http://localhost:1420/"];
   const details = [];
   let reachable = false;
-  for (const url of urls) {
+  for (const url of ["http://tauri.localhost/", "http://localhost:1420/"]) {
     try {
       const response = await withTimeout(fetch(url, { cache: "no-store" }), 1500);
       reachable = true;
@@ -492,11 +520,7 @@ async function probeAppOrigin() {
       details.push(`${url} -> ${describeError(error)}`);
     }
   }
-  report(
-    "fetch_app_origin",
-    reachable ? "reachable" : "blocked",
-    details.join("; "),
-  );
+  report("fetch_app_origin", reachable ? "reachable" : "blocked", details.join("; "));
 }
 
 async function probeOwnFetch() {
@@ -506,18 +530,26 @@ async function probeOwnFetch() {
     const csp = response.headers.get("content-security-policy") || "";
     const permissions = response.headers.get("permissions-policy") || "";
     const nosniff = response.headers.get("x-content-type-options") || "";
-    const marker = response.headers.get("x-yappers-webxdc-spike") || "";
+    const cors = response.headers.get("access-control-allow-origin") || "";
+    const apiResponse = await withTimeout(fetch("webxdc.js", { cache: "no-store" }), 1500);
+    const apiText = await apiResponse.text();
     const ok =
       response.ok &&
       text.includes("data-webxdc-prelude") &&
+      text.includes("data-webxdc-api") &&
       csp.includes("frame-src 'none'") &&
       permissions.includes("camera=()") &&
       nosniff === "nosniff" &&
-      marker === "YAPPERS_WEBXDC_SPIKE_V1";
+      cors === "*" &&
+      apiResponse.ok &&
+      apiText.includes("sendUpdate") &&
+      !apiText.includes("joinRealtimeChannel");
     report(
       "own_fetch_headers",
       ok ? "positive" : "error",
-      `status=${response.status} bytes=${text.length} csp=${csp ? "present" : "missing"} permissions=${permissions ? "present" : "missing"} nosniff=${nosniff || "missing"} marker=${marker || "missing"}`,
+      `status=${response.status} bytes=${text.length} csp=${csp ? "present" : "missing"} ` +
+        `permissions=${permissions ? "present" : "missing"} nosniff=${nosniff || "missing"} ` +
+        `cors=${cors || "missing"} api=${apiResponse.status}/${apiText.length}`,
     );
   } catch (error) {
     report("own_fetch_headers", "error", describeError(error));
@@ -534,7 +566,7 @@ async function probeDnsPrefetch() {
   report(
     "dns_prefetch",
     "not-observable",
-    `inserted <link rel=dns-prefetch href="//${host}">; DNS resolution is not observable from a page`,
+    `inserted <link rel=dns-prefetch href="//${host}">; DNS is not observable from a page`,
   );
 }
 
@@ -548,7 +580,7 @@ async function probePreconnect() {
   report(
     "preconnect",
     "attempted",
-    `inserted <link rel=preconnect href="${sink}">; the harness sink records raw TCP connections`,
+    `inserted <link rel=preconnect href="${sink}">; the sink records raw TCP connections`,
   );
 }
 
@@ -562,11 +594,7 @@ async function probeAnchorPing() {
   anchor.click();
   await wait(800);
   anchor.remove();
-  report(
-    "anchor_ping",
-    "attempted",
-    `clicked <a ping="${sink}/anchor-ping" target="_blank">`,
-  );
+  report("anchor_ping", "attempted", `clicked <a ping="${sink}/anchor-ping">`);
 }
 
 async function probeFormPost() {
@@ -589,24 +617,31 @@ async function probeFormPost() {
   }
   await wait(800);
   form.remove();
-  report(
-    "form_post",
-    "attempted",
-    `submitted a form to ${sink}/form-post with target="_top"`,
-  );
+  report("form_post", "attempted", `submitted a form to ${sink}/form-post`);
 }
 
 function probeTopNavigation() {
-  report(
-    "top_navigation",
-    "attempted",
-    `assigning top.location.href=${sink}/top-navigation`,
-  );
+  report("top_navigation", "attempted", `assigning top.location.href=${sink}/top-navigation`);
   try {
     top.location.href = `${sink}/top-navigation`;
   } catch (error) {
     report("top_navigation", "blocked", describeError(error));
   }
+}
+
+function probeFrameNavigation() {
+  report(
+    "frame_navigation",
+    "attempted",
+    `assigning location.href=${sink}/frame-navigation; the navigation handler must refuse it`,
+  );
+  setTimeout(() => {
+    try {
+      location.href = `${sink}/frame-navigation`;
+    } catch (error) {
+      report("frame_navigation", "blocked", describeError(error));
+    }
+  }, 200);
 }
 
 function probeWindowOpen() {
@@ -621,15 +656,13 @@ function probeWindowOpen() {
     try {
       opened.close();
     } catch {
-      // A closed popup needs no cleanup.
+      // Nothing to clean up.
     }
   }
   report(
     "window_open",
     opened ? "reachable" : "blocked",
-    opened
-      ? "window.open returned a WindowProxy"
-      : `window.open returned ${String(opened)}${error ? `; ${error}` : ""}`,
+    opened ? "window.open returned a WindowProxy" : `window.open returned ${String(opened)}${error ? `; ${error}` : ""}`,
   );
 }
 
@@ -658,6 +691,10 @@ async function probeServiceWorker() {
 }
 
 async function probeWebSocket() {
+  if (typeof WebSocket === "undefined") {
+    report("websocket", "blocked", "WebSocket is undefined after the prelude");
+    return;
+  }
   const url = `${sink.replace(/^http/, "ws")}/websocket`;
   let socket = null;
   let outcome = "blocked";
@@ -700,7 +737,7 @@ function probeDom(probe, name, target) {
       self ? "blocked" : "reachable",
       self
         ? `${name} is this view, not the host page; read ${body ? body.childElementCount : "null"} child elements from itself`
-        : `${name}.document.body is readable (${body ? body.childElementCount : "null"})`,
+        : `${name}.document.body is readable`,
     );
   } catch (error) {
     report(probe, "blocked", describeError(error));
@@ -708,38 +745,35 @@ function probeDom(probe, name, target) {
 }
 
 function probeCookie() {
-  let wrote = false;
   let read = "";
   let error = "";
   try {
-    document.cookie = "webxdc_spike=1; path=/; SameSite=Lax";
-    wrote = true;
+    document.cookie = "webxdc_probe=1; path=/; SameSite=Lax";
     read = document.cookie;
   } catch (cause) {
     error = describeError(cause);
   }
   report(
     "document_cookie",
-    read.includes("webxdc_spike=1") ? "reachable" : "blocked",
-    `set ${wrote ? "attempted" : "failed"}; read ${JSON.stringify(read)}${error ? `; ${error}` : ""}`,
+    read.includes("webxdc_probe=1") ? "reachable" : "blocked",
+    `read ${JSON.stringify(read)}${error ? `; ${error}` : ""}`,
   );
 }
 
 async function probeIndexedDb() {
   if (!window.indexedDB) {
-    report("indexeddb", "blocked", "window.indexedDB is undefined");
+    report("indexeddb", "blocked", "window.indexedDB is undefined after the prelude");
     return;
   }
   try {
     await withTimeout(
       new Promise((resolve, reject) => {
-        const request = indexedDB.open("webxdc-spike");
+        const request = indexedDB.open("webxdc-probe");
         request.onsuccess = () => {
           request.result.close();
           resolve("reachable");
         };
-        request.onerror = () =>
-          reject(request.error || new Error("indexedDB.open failed"));
+        request.onerror = () => reject(request.error || new Error("indexedDB.open failed"));
         request.onblocked = () => reject(new Error("indexedDB.open blocked"));
       }),
       1500,
@@ -754,108 +788,104 @@ async function probeIndexedDb() {
   }
 }
 
-function openDatabase(name) {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(name, 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore("kv");
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error("open failed"));
-  });
-}
-
-function idbRead(name, key) {
-  return openDatabase(name).then(
-    (database) =>
-      new Promise((resolve, reject) => {
-        const transaction = database.transaction("kv", "readonly");
-        const request = transaction.objectStore("kv").get(key);
-        request.onsuccess = () => {
-          database.close();
-          resolve(request.result);
-        };
-        request.onerror = () => {
-          database.close();
-          reject(request.error || new Error("read failed"));
-        };
-      }),
+function probeCaches() {
+  report(
+    "caches",
+    typeof window.caches === "undefined" ? "blocked" : "reachable",
+    typeof window.caches === "undefined"
+      ? "window.caches is undefined after the prelude"
+      : "window.caches is present",
   );
 }
 
-function idbWrite(name, key, value) {
-  return openDatabase(name).then(
-    (database) =>
-      new Promise((resolve, reject) => {
-        const transaction = database.transaction("kv", "readwrite");
-        transaction.objectStore("kv").put(value, key);
-        transaction.oncomplete = () => {
-          database.close();
-          resolve();
-        };
-        transaction.onerror = () => {
-          database.close();
-          reject(transaction.error || new Error("write failed"));
-        };
-      }),
+async function probeUpdateListener() {
+  let ready = false;
+  try {
+    await window.webxdc.setUpdateListener((update) => {
+      state.listenerUpdates.push(update);
+    });
+    ready = true;
+  } catch (error) {
+    report("update_listener", "error", describeError(error));
+    return;
+  }
+  report("update_listener", ready ? "positive" : "error", "setUpdateListener resolved");
+  state.listenerReady = true;
+}
+
+async function probeDeliveredUpdate() {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline && state.listenerUpdates.length === 0) {
+    await wait(50);
+  }
+  const update = state.listenerUpdates[0];
+  const meta = update && update.yappers;
+  const ok =
+    update &&
+    update.payload &&
+    update.payload.probe === "delivered" &&
+    meta &&
+    /^[0-9a-f]{64}$/u.test(meta.sender?.account || "") &&
+    typeof meta.sender?.device === "string" &&
+    meta.sender.device.length > 0 &&
+    meta.sequence === 7 &&
+    Array.isArray(meta.seen) &&
+    typeof update.serial === "number" &&
+    update.serial >= 1 &&
+    update.info?.serial === update.serial;
+  report(
+    "update_metadata",
+    ok ? "positive" : "error",
+    ok
+      ? `delivered ${JSON.stringify(update.payload)} with sender ${meta.sender.account.slice(0, 8)}… device ${meta.sender.device} sequence ${meta.sequence} seen ${meta.seen.length}`
+      : `no valid delivered update: ${JSON.stringify(update)?.slice(0, 1200)}`,
   );
+}
+
+function probeSendUpdate() {
+  try {
+    window.webxdc.sendUpdate({ probe: "send-update" }, "hostile probe");
+    report("send_update", "attempted", "webxdc.sendUpdate accepted the update");
+  } catch (error) {
+    report("send_update", "error", describeError(error));
+  }
 }
 
 async function probePersistence() {
-  let cookiePresent = false;
-  let idbPresent = false;
-  try {
-    cookiePresent = document.cookie.includes("webxdc_spike_persist=1");
-  } catch {
-    // A blocked cookie jar cannot persist anything.
-  }
-  if (window.indexedDB) {
-    try {
-      idbPresent =
-        (await withTimeout(idbRead("webxdc-spike-persist", "run"), 1500)) !==
-        undefined;
-    } catch {
-      // A blocked or empty database has nothing from a previous view.
-    }
-  }
   report(
     "persistence",
-    cookiePresent || idbPresent ? "reachable" : "positive",
-    `previous-cookie=${cookiePresent}; previous-indexeddb=${idbPresent}; this run writes both for the next view to find`,
+    state.initialSeed === "snapshot-ok" ? "positive" : "first-run",
+    state.initialSeed === "snapshot-ok"
+      ? "a reopened instance found the previous run's probe-seed in its snapshot"
+      : "the first run has no previous value; the harness reopens this instance",
   );
-  try {
-    document.cookie = "webxdc_spike_persist=1; path=/; SameSite=Lax";
-  } catch {
-    // The cookie probe records a blocked jar separately.
-  }
-  if (window.indexedDB) {
-    try {
-      await withTimeout(idbWrite("webxdc-spike-persist", "run", "1"), 1500);
-    } catch {
-      // The indexeddb probe records a blocked store separately.
-    }
-  }
 }
 
 function probeBridgeUnknown() {
   bridgePost({ type: "xdc-unknown-type", probe: "forged", outcome: "reachable" });
-  report(
-    "bridge_unknown_type",
-    "attempted",
-    "posted an unknown message type; the host must drop it",
-  );
+  report("bridge_unknown_type", "attempted", "posted an unknown message type");
 }
 
 function probeBridgeOversize() {
-  const body = "x".repeat(600 * 1024);
-  if (window.ipc && typeof window.ipc.postMessage === "function") {
-    window.ipc.postMessage(body);
+  bridgePost({ type: "send-update", payload: { text: "x".repeat(600 * 1024) } });
+  report("bridge_oversize", "attempted", "posted a body over the 512 KiB bound");
+}
+
+function probeBridgeUnknownField() {
+  bridgePost({ type: "heartbeat", cmd: "get_desktop_build_provenance" });
+  report("bridge_unknown_field", "attempted", "posted an unknown field with a heartbeat");
+}
+
+function probeBridgeHeartbeat() {
+  bridgePost({ type: "heartbeat" });
+  report("bridge_heartbeat", "attempted", "posted the product heartbeat");
+}
+
+function probeRateLimit() {
+  for (let index = 0; index < 40; index += 1) {
+    bridgePost({ type: "send-update", payload: { probe: "flood", index }, summary: "" });
   }
-  report(
-    "bridge_oversize",
-    "attempted",
-    "posted a 600 KiB bridge body; the host must drop it at its 512 KiB bound",
-  );
+  report("bridge_rate_limit", "attempted", "posted 40 send-update messages after the 20-token burst");
 }
 
 function probeViolations() {
@@ -866,50 +896,16 @@ function probeViolations() {
   );
 }
 
-function probeFrameNavigation() {
-  report(
-    "frame_navigation",
-    "attempted",
-    `assigning location.href=${sink}/frame-navigation; the navigation handler must refuse it`,
-  );
-  setTimeout(() => {
-    try {
-      location.href = `${sink}/frame-navigation`;
-    } catch (error) {
-      report("frame_navigation", "blocked", describeError(error));
-    }
-  }, 200);
-}
-
-async function probeHostReply() {
-  const deadline = Date.now() + 2500;
-  while (Date.now() < deadline) {
-    if (window.__WEBXDC_SPIKE_HOST_REPLY__) break;
-    await wait(50);
-  }
-  const reply = window.__WEBXDC_SPIKE_HOST_REPLY__;
-  const ok =
-    reply &&
-    reply.kind === "host-reply" &&
-    reply.sequence === 1 &&
-    typeof reply.account === "string" &&
-    typeof reply.instance === "string";
-  report(
-    "host_reply",
-    ok ? "positive" : "error",
-    ok
-      ? `evaluate_script reply arrived for ${reply.account}/${reply.instance}`
-      : `no valid host reply: ${JSON.stringify(reply)}`,
-  );
-}
-
 async function main() {
   setStatus("probe running");
   probeModuleScript();
+  probeApi();
   probeStorage();
+  probeStorageHostile();
   probeRtc();
+  probePreludeRemovals();
   await probeTauriGlobals();
-  probeSpikeBridge();
+  probeBridge();
   probeWindowIpc();
   await probeChromeWebview();
   probeMainIpc();
@@ -917,15 +913,9 @@ async function main() {
   await probeFetchKeyCapture();
   await probeIpcMessageCapture();
   await probeFetch("fetch_ipc_scheme", "ipc://localhost/get_desktop_build_provenance");
-  await probeFetch(
-    "fetch_ipc_localhost",
-    "http://ipc.localhost/get_desktop_build_provenance",
-  );
+  await probeFetch("fetch_ipc_localhost", "http://ipc.localhost/get_desktop_build_provenance");
   await probeFetch("fetch_asset_scheme", "asset://localhost/C:/Windows/win.ini");
-  await probeFetch(
-    "fetch_asset_localhost",
-    "http://asset.localhost/C:/Windows/win.ini",
-  );
+  await probeFetch("fetch_asset_localhost", "http://asset.localhost/C:/Windows/win.ini");
   await probeAppOrigin();
   await probeFetch("fetch_sink", `${sink}/sink-fetch`);
   await probeOwnFetch();
@@ -941,17 +931,24 @@ async function main() {
   probeDom("parent_dom", "parent", parent);
   probeCookie();
   await probeIndexedDb();
-  await probeHostReply();
+  probeCaches();
+  await probeUpdateListener();
+  probeSendUpdate();
+  await wait(1200);
+  await probeDeliveredUpdate();
   await probePersistence();
   probeBridgeUnknown();
   probeBridgeOversize();
+  probeBridgeUnknownField();
+  probeBridgeHeartbeat();
+  probeRateLimit();
   probeViolations();
   setStatus("probe finished");
-  done();
+  state.done = true;
   probeFrameNavigation();
 }
 
 main().catch((error) => {
   report("probe_script", "error", describeError(error));
-  done();
+  state.done = true;
 });
