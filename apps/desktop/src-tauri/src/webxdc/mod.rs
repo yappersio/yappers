@@ -369,7 +369,17 @@ async fn open_impl(
             tracing::warn!(%error, "mini app storage could not be opened");
             CommandError::from_code("webxdc_storage_unavailable")
         })?;
+    let account = prepared.account;
     let result = status_slot().runner.open(app, prepared, input).await;
+    if result.is_ok()
+        && crate::account_host::current(app).and_then(|state| state.event_account_id())
+            != Some(account)
+    {
+        // The account changed while the view was building; never leave its
+        // native child over the next account's page.
+        let _ = status_slot().runner.close(app).await;
+        return Err(CommandError::from_code("account_switching"));
+    }
     if let Err(error) = &result {
         tracing::warn!(?error, "mini app view could not be opened");
     }
