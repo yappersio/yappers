@@ -168,6 +168,46 @@ export const VOICE_SCENARIOS = [
     { kind: "click-target", selector: '[data-call-part="chat"]' },
     { kind: "wait", ms: 500 },
   ] },
+  // M6 round 3: the chat beside a live screen and cameras. Open and closed keep the Space sidebar;
+  // folded keeps both side columns and lets the 34% split fall under 280 (widening the second
+  // column where this viewport's split still fits it).
+  { id: "call-media-chat-open", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "wait-for", selector: LIVE_CAMERA },
+    { kind: "ensure-context-closed" },
+    { kind: "wait", ms: 300 },
+    { kind: "ensure-call-chat", open: true },
+    { kind: "wait", ms: 300 },
+  ] },
+  // The open chat beside both side columns, where this viewport's 34% share still reaches 280.
+  { id: "call-media-chat-open-both", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "wait-for", selector: LIVE_CAMERA },
+    { kind: "ensure-context-open" },
+    { kind: "wait", ms: 500 },
+  ] },
+  { id: "call-media-chat-closed", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "wait-for", selector: LIVE_CAMERA },
+    { kind: "ensure-context-closed" },
+    { kind: "wait", ms: 300 },
+    { kind: "ensure-call-chat", open: true },
+    { kind: "ensure-call-chat", open: false },
+    { kind: "ensure-context-open" },
+    { kind: "wait", ms: 400 },
+  ] },
+  { id: "call-media-chat-folded", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "wait-for", selector: LIVE_CAMERA },
+    { kind: "ensure-context-open" },
+    { kind: "wait", ms: 400 },
+    { kind: "fold-call-chat" },
+    { kind: "wait", ms: 300 },
+  ] },
   // The Canvas panel (one floating call panel per Canvas) and the classic host it outranks.
   { id: "call-media-canvas", world: "workspaces-three", route: "/workspaces", steps: [
     { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
