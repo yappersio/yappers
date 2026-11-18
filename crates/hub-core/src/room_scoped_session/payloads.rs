@@ -469,6 +469,27 @@ pub type RoomScopedViewers = BoundedVec<AccountId, ROOM_SCOPED_SESSION_VIEWERS>;
 /// [`RoomScopedFrameKind::ObjectHave`] names.
 pub type RoomScopedObjectHaves = BoundedVec<ContentId, ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS>;
 
+/// Soundboard: one sound a device holds and the content id its clip blob has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RoomScopedSoundHaveEntry {
+    pub sound_id: RoomOperationId,
+    pub content_id: ContentId,
+}
+
+impl RoomScopedSoundHaveEntry {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        if all_zero(self.sound_id.as_bytes()) || all_zero(self.content_id.as_bytes()) {
+            return Err(RoomScopedSessionShapeError::InvalidSelector);
+        }
+        Ok(())
+    }
+}
+
+/// Soundboard: the sounds one [`RoomScopedFrameKind::SoundHave`] names,
+/// strictly ascending by sound id.
+pub type RoomScopedSoundHaves =
+    BoundedVec<RoomScopedSoundHaveEntry, ROOM_SCOPED_SESSION_SOUND_HAVE_SOUNDS>;
+
 /// P-PRESENCE-SCALE section 3: one account whose card a
 /// [`RoomScopedFrameKind::MemberCardsRequest`] asks for, the manifest
 /// generation of the card the asker holds (0 for none), its profile revision

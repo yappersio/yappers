@@ -3257,6 +3257,9 @@ async fn handle_inbound_frame(
             holders.received(topic, objects.into_inner());
             Ok(LoopControl::Continue)
         }
+        // A sound-holder notice is a hint for the sound pack fetch, which
+        // arrives with the soundboard slice; the session continues.
+        RoomScopedFrameKind::SoundHave { .. } => Ok(LoopControl::Continue),
         // P-KEY-BUNDLE: the parts this device holds of a bundle, as its
         // sealer or a custodian; a part not held is not sent.
         RoomScopedFrameKind::KeyBundleFetch { hash, parts } => {

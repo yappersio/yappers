@@ -550,6 +550,11 @@ fn spawn_space_link_tasks(
                         tracing::debug!(tag, "space voice link: the peer knows no such control");
                         continue;
                     }
+                    // A soundboard play is a call-wide control the voice
+                    // session takes: this carrier slice forwards nothing into
+                    // the media path, so it is skipped until the play path
+                    // consumes it.
+                    Ok(VoiceLinkControl::Soundboard(_play)) => continue,
                     Err(error) => {
                         report_failure(&events, id, error).await;
                         return;

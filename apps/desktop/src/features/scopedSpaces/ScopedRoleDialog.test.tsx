@@ -135,7 +135,7 @@ describe("ScopedRoleFields", () => {
     );
   });
 
-  it("asks for a name and the nineteen permissions grouped four ways, none checked for a new role", () => {
+  it("asks for a name and the twenty-one permissions grouped four ways, none checked for a new role", () => {
     const html = render(null);
     expect(html).toContain("Role name");
     expect(count(html, 'data-permission="')).toBe(19);

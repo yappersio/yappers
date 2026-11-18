@@ -588,8 +588,8 @@ async fn an_unknown_control_tag_is_answered_unsupported_and_the_link_goes_on() {
     );
     initiator.finish().await;
     let bob = bob.unwrap();
-    // Tag 12 with a body this build cannot read, then a heartbeat.
-    write_body(&mut initiator.send, &[0x01, 0x0c, 0x2a, 0x07]).await;
+    // Tag 13 with a body this build cannot read, then a heartbeat.
+    write_body(&mut initiator.send, &[0x01, 0x0d, 0x2a, 0x07]).await;
     initiator
         .write_frame(VoiceLinkFrameKind::Heartbeat { sequence: 1 })
         .await;
@@ -602,7 +602,7 @@ async fn an_unknown_control_tag_is_answered_unsupported_and_the_link_goes_on() {
         decode_canonical_body::<VoiceLinkFrame>(&answer)
             .unwrap()
             .kind,
-        VoiceLinkFrameKind::Unsupported { tag: 12 }
+        VoiceLinkFrameKind::Unsupported { tag: 13 }
     );
     initiator.transport.close(0, b"");
 }
@@ -654,8 +654,8 @@ async fn a_known_frame_holding_an_unknown_part_is_skipped_and_the_link_goes_on()
     });
     critical.extend_from_slice(&[3, 5, 1, 0]);
     write_body(&mut initiator.send, &critical).await;
-    // A frame tag 12 this build does not know, then a heartbeat.
-    write_body(&mut initiator.send, &[0x01, 0x0c]).await;
+    // A frame tag 13 this build does not know, then a heartbeat.
+    write_body(&mut initiator.send, &[0x01, 0x0d]).await;
     initiator
         .write_frame(VoiceLinkFrameKind::Heartbeat { sequence: 1 })
         .await;
@@ -669,7 +669,7 @@ async fn a_known_frame_holding_an_unknown_part_is_skipped_and_the_link_goes_on()
         decode_canonical_body::<VoiceLinkFrame>(&answer)
             .unwrap()
             .kind,
-        VoiceLinkFrameKind::Unsupported { tag: 12 }
+        VoiceLinkFrameKind::Unsupported { tag: 13 }
     );
     initiator.transport.close(0, b"");
 }

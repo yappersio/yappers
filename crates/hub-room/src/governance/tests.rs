@@ -9460,12 +9460,12 @@ fn the_scale_fixtures_keep_their_verdicts() {
         (
             "12 checkpoints",
             &chain,
-            "4e9e6a74814d7c7cefb0dbee8038943e68569fb6491082e162c6069af7839762",
+            "757bd26a9d848da3e8f925ba317bf535dd6faa3db5a4af845c961c7b20d8ae42",
         ),
         (
             "80 concurrent checkpoints",
             &concurrent_inputs,
-            "1569661ec8c0e6b7b7f26e1a573d0b15eea8d8053c3906352aed55f512f8d3e8",
+            "bc80ffb12f73d5bcdf02be0b5fc288c827b9dca026b7aab2d4e8dde2c60f1148",
         ),
     ] {
         let fingerprint = verdict_fingerprint(inputs);

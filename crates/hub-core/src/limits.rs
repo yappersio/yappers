@@ -515,6 +515,49 @@ const _: () = assert!(
     ROOM_ROLE_UPDATED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "the largest role action must fit the scoped control body budget"
 );
+// --- Soundboard: a Space's per-sound governance records (2026-11-18). ---
+/// Live sounds one Space's pack holds; a flood bound, never a cap on what a
+/// member may keep in other Spaces or in favourites.
+pub const SPACE_SOUND_PACK_MAX: usize = 48;
+/// Shortest accepted clip: an accidental tap is refused.
+pub const SOUND_CLIP_MIN_MS: u16 = 100;
+/// Longest accepted clip.
+pub const SOUND_CLIP_MAX_MS: u16 = 5_000;
+/// Largest encoded Ogg Opus clip accepted.
+pub const SOUND_CLIP_MAX_BYTES: u32 = 262_144;
+/// Largest source file the upload path reads before decoding.
+pub const SOUND_CLIP_MAX_SOURCE_BYTES: u64 = 33_554_432;
+/// Longest sound display name in UTF-8 bytes.
+pub const ROOM_SOUND_NAME_BYTES: usize = 128;
+/// Longest sound emoji in UTF-8 bytes: one visible grapheme.
+pub const ROOM_SOUND_EMOJI_BYTES: usize = 16;
+/// Exact maximum canonical `RoomSoundClipRef`: V1 byte + open format code +
+/// 32-byte blob hash + five-byte encoded-byte varint + three-byte duration
+/// varint = 42.
+pub const ROOM_SOUND_CLIP_REF_BYTES: usize = 1 + 1 + 32 + 5 + 3;
+/// Exact maximum canonical `SPACE_SOUND_ADDED` body: V1 byte + bounded name
+/// (two-byte length prefix, `ROOM_SOUND_NAME_BYTES` being 128) + optional
+/// emoji (Option tag, one-byte prefix, 16 bytes) + the clip reference = 191.
+pub const ROOM_SPACE_SOUND_ADDED_ACTION_BYTES: usize =
+    1 + (2 + ROOM_SOUND_NAME_BYTES) + (1 + 1 + ROOM_SOUND_EMOJI_BYTES) + ROOM_SOUND_CLIP_REF_BYTES;
+/// Exact maximum canonical `SPACE_SOUND_UPDATED` body: V1 byte + 32-byte
+/// sound id + the same bounded name and emoji = 181.
+pub const ROOM_SPACE_SOUND_UPDATED_ACTION_BYTES: usize =
+    1 + 32 + (2 + ROOM_SOUND_NAME_BYTES) + (1 + 1 + ROOM_SOUND_EMOJI_BYTES);
+/// Exact canonical `SPACE_SOUND_REMOVED` body: V1 byte + 32-byte sound id.
+pub const ROOM_SPACE_SOUND_REMOVED_ACTION_BYTES: usize = 1 + 32;
+const _: () = assert!(
+    ROOM_SOUND_NAME_BYTES == 128,
+    "a sound name's length prefix must stay two Postcard varint bytes"
+);
+const _: () = assert!(
+    ROOM_SOUND_EMOJI_BYTES < 128,
+    "a sound emoji's length prefix must stay one Postcard varint byte"
+);
+const _: () = assert!(
+    ROOM_SPACE_SOUND_ADDED_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "a sound pack record must fit the scoped control body budget"
+);
 /// Exact maximum canonical `CHANNEL_ACCESS_GRANTED` body (ADR 0055 plan slice
 /// S34c, owner decision 32): V1 byte + the grantee's closed tag byte and its
 /// largest payload, a member's 32-byte account and 32-byte membership
@@ -1267,6 +1310,17 @@ const _: () = assert!(
     ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS < 1 << 7,
     "a full object list's length prefix must be exactly one Postcard varint byte"
 );
+/// Soundboard: a `SoundHave` notice names at most this many sounds.
+pub const ROOM_SCOPED_SESSION_SOUND_HAVE_SOUNDS: usize = 16;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_SOUND_HAVE_SOUNDS < 1 << 7,
+    "a full sound list's length prefix must be exactly one Postcard varint byte"
+);
+/// Exact maximum canonical `SoundHave` frame: V1 byte + tag byte + 32-byte
+/// Space topic + one-byte length prefix + 16 (32-byte sound id + 32-byte
+/// content id) pairs = 1,059.
+pub const ROOM_SCOPED_SESSION_SOUND_HAVE_FRAME_BYTES: usize =
+    1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_SOUND_HAVE_SOUNDS * (32 + 32);
 /// Exact maximum canonical `ObjectHave` frame: V1 byte + tag byte + 32-byte
 /// channel topic + one-byte length prefix + 16 content ids = 547.
 pub const ROOM_SCOPED_SESSION_OBJECT_HAVE_FRAME_BYTES: usize =
@@ -1280,6 +1334,7 @@ const _: () = assert!(
         && ROOM_SCOPED_SESSION_PRESENCE_QUERY_ANSWER_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
         && ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
         && ROOM_SCOPED_SESSION_OBJECT_HAVE_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_SOUND_HAVE_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
         && ROOM_SCOPED_SESSION_VIEWING_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
         && ROOM_SCOPED_SESSION_VIEWERS_QUERY_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
         && ROOM_SCOPED_SESSION_VIEWERS_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
@@ -1417,6 +1472,30 @@ pub const VOICE_LINK_PROOF_BYTES: usize = 1 + VOICE_LINK_PROOF_UNSIGNED_BYTES + 
 /// Maximum canonical `VoiceLinkReady` core: V1 byte + 32-byte transcript
 /// digest = 33, plus the 1,024-byte frame extension region.
 pub const VOICE_LINK_READY_BYTES: usize = 1 + 32 + crate::limits::FRAME_EXTENSION_BYTES;
+/// Soundboard: the extension region cap of a `SoundboardPlay`. Even fields
+/// only in this round, so an older reader keeps them.
+pub const SOUNDBOARD_PLAY_EXTENSION_BYTES: usize = 128;
+/// Exact maximum canonical `SoundboardPlayUnsigned` core: V1 byte + the scope
+/// (code byte, a Space's 32-byte room and 32-byte channel, a direct call's
+/// 16-byte session) + 32-byte sender account and device + five-byte device
+/// generation + 16-byte run id + ten-byte sequence and creation time + the
+/// pack reference (code byte and 32-byte room) + the sound reference (code
+/// byte, three-byte default id, 32-byte Space operation id) = 256, plus
+/// [`SOUNDBOARD_PLAY_EXTENSION_BYTES`].
+pub const SOUNDBOARD_PLAY_UNSIGNED_BYTES: usize = 1
+    + (1 + 32 + 32 + 16)
+    + 32
+    + 32
+    + 5
+    + 16
+    + 10
+    + 10
+    + (1 + 32)
+    + (1 + 3 + 32)
+    + SOUNDBOARD_PLAY_EXTENSION_BYTES;
+/// Exact maximum canonical `SoundboardPlay`: V1 byte + its unsigned body +
+/// 64-byte device signature = 449.
+pub const SOUNDBOARD_PLAY_BYTES: usize = 1 + SOUNDBOARD_PLAY_UNSIGNED_BYTES + 64;
 /// Exact maximum canonical `VoiceLinkFrame`: V1 byte + tag byte + the largest
 /// kind's body, a stream control carrying a maximal stream info = 1,085. A
 /// video key carrying one maximal signed media key grant
@@ -1429,6 +1508,10 @@ pub const VOICE_LINK_FRAME_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
 const _: () = assert!(
     1 + 1 + 10 + VOICE_LINK_FRAME_EXTENSION_BYTES <= VOICE_LINK_FRAME_BYTES,
     "a forward attachment with a full region must fit the voice link frame budget"
+);
+const _: () = assert!(
+    1 + 1 + SOUNDBOARD_PLAY_BYTES <= VOICE_LINK_FRAME_BYTES,
+    "a soundboard play must fit the voice link frame budget"
 );
 const _: () = assert!(
     VOICE_LINK_HELLO_BYTES <= AUDIO_SESSION_BODY_BYTES

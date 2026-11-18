@@ -67,6 +67,7 @@ use crate::{
         VOICE_LINK_READY_BYTES, VOICE_LINK_TRANSCRIPT_BYTES,
     },
     message::MessageType,
+    soundboard::SoundboardPlay,
     video_media::StreamControl,
     voice_state::VoiceJoinId,
     wire::{
@@ -572,6 +573,9 @@ pub enum VoiceLinkFrameKind {
     /// Tag 11: the sender's link-level video key for its direction of the
     /// link, used by every video lane this device sends on it.
     VideoKey(SignedMediaKeyGrant),
+    /// Tag 12: one sender-signed soundboard play. Every listener decodes the
+    /// clip locally; a forwarder may relay the play but never change it.
+    Soundboard(SoundboardPlay),
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded frame carries it and no build
@@ -583,6 +587,8 @@ pub enum VoiceLinkFrameKind {
 const UNSUPPORTED_TAG: u16 = 10;
 /// The tag of [`VoiceLinkFrameKind::VideoKey`].
 const VIDEO_KEY_TAG: u16 = 11;
+/// The tag of [`VoiceLinkFrameKind::Soundboard`].
+const SOUNDBOARD_TAG: u16 = 12;
 
 impl VoiceLinkFrameKind {
     pub fn validate_shape(&self) -> Result<(), VoiceLinkShapeError> {
@@ -620,6 +626,9 @@ impl VoiceLinkFrameKind {
             Self::VideoKey(grant) => grant
                 .validate_shape()
                 .map_err(|_| VoiceLinkShapeError::InvalidMediaKeyGrant),
+            Self::Soundboard(play) => play
+                .validate_shape()
+                .map_err(|_| VoiceLinkShapeError::InvalidSoundboardPlay),
             Self::Forward(control) => {
                 if control.generation() == 0 {
                     return Err(VoiceLinkShapeError::ZeroForwardGeneration);
@@ -628,7 +637,7 @@ impl VoiceLinkFrameKind {
             }
             // Only a tag this build does not know gets the answer.
             Self::Unsupported { tag } => {
-                if (1..=VIDEO_KEY_TAG).contains(tag) {
+                if (1..=SOUNDBOARD_TAG).contains(tag) {
                     return Err(VoiceLinkShapeError::InvalidUnsupportedTag);
                 }
                 Ok(())
@@ -700,6 +709,11 @@ impl Serialize for VoiceLinkFrameKind {
             Self::VideoKey(grant) => {
                 tuple.serialize_element(&VIDEO_KEY_TAG)?;
                 tuple.serialize_element(grant)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::Soundboard(play) => {
+                tuple.serialize_element(&SOUNDBOARD_TAG)?;
+                tuple.serialize_element(play)?;
                 tuple.serialize_element(&())?;
             }
             Self::Unknown { tag } => {
@@ -821,6 +835,15 @@ impl<'de> Deserialize<'de> for VoiceLinkFrameKind {
                             .next_element::<()>()?
                             .ok_or_else(|| de::Error::invalid_length(2, &self))?;
                         VoiceLinkFrameKind::VideoKey(grant)
+                    }
+                    SOUNDBOARD_TAG => {
+                        let play = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        VoiceLinkFrameKind::Soundboard(play)
                     }
                     // Not this build's to read past: the frame stops here,
                     // and the codec reports it unknown.
@@ -981,6 +1004,8 @@ pub enum VoiceLinkShapeError {
     ZeroSignature,
     #[error("voice link media key grant is malformed")]
     InvalidMediaKeyGrant,
+    #[error("voice link soundboard play is malformed")]
+    InvalidSoundboardPlay,
     #[error("voice link media key grant does not key this link in the sender's direction")]
     MediaKeyGrantMismatch,
     #[error("voice link receiver report is outside its bounds")]
@@ -1012,6 +1037,9 @@ impl VoiceLinkFrameKind {
                 crate::codec::validate_nested_body(nested_field_0)?;
             }
             Self::Stream(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            Self::Soundboard(nested_field_0) => {
                 crate::codec::validate_nested_body(nested_field_0)?;
             }
             _ => {}
