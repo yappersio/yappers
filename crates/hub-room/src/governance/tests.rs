@@ -2048,7 +2048,7 @@ fn derived_frontier_is_deterministic() {
                 maxima.sort_unstable();
             }
             // A loss of one subject keeps only the chains its rules read by
-            // chain (`Graph::derive_reduced_frontier`); each one it keeps is
+            // chain (`Graph::reduce_frontier`); each one it keeps is
             // exact.
             let kept: BTreeMap<ChainRef, Vec<RoomOperationId>> = expected
                 .iter()
@@ -4247,7 +4247,7 @@ fn concurrent_revocation_cuts_self_assignment_and_held_role_update() {
 
 /// A role assignment to the kicked member that another owner device signed
 /// without seeing the kick lies on a chain the kick's reduced frontier
-/// (`Graph::derive_reduced_frontier`) does not keep: it is judged exactly as
+/// (`Graph::reduce_frontier`) does not keep: it is judged exactly as
 /// with the whole frontier and as the fold judges it, and the kicked member
 /// holds nothing.
 #[test]
@@ -7672,8 +7672,7 @@ fn measure_checkpoint_stub_scan_cost_over_replaceable_history() {
     let _no_stub_cross_check = crate::governance::without_stub_cross_check();
     let _no_coverage_cross_check = crate::governance::without_coverage_cross_check();
     let _no_frontier_cross_check = crate::governance::without_frontier_cross_check();
-    let _no_stub_eligibility_cross_check =
-        crate::governance::without_stub_eligibility_cross_check();
+    let _no_stub_delta_cross_check = crate::governance::without_stub_delta_cross_check();
     for checkpoints in [10_usize, 20, 40, 80] {
         let fixture_started = std::time::Instant::now();
         let (inputs, ids) = checkpoint_life_with_role_updates(checkpoints);

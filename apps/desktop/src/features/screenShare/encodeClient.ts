@@ -1,10 +1,15 @@
-// The page's side of the encode worker (T13, SS4): the requests it takes, and the frames and the
-// failure it reports. The share controller drives it; a test stands in for the worker. Where the
-// webview transfers streams (Chromium), the capture stream itself moves to the worker, so its
-// frames never touch the page's thread; elsewhere (WKWebView) one frame crosses per worker pull
-// (`frameChannel.ts`).
+// The page's side of the encode worker (T13, SS4): the requests it takes, and the frame batches and
+// failures it reports. The publisher drives it; a test stands in for the worker.
+//
+// Where the webview transfers streams (Chromium), the capture stream itself moves to the worker,
+// so its frames never touch the page's thread. Elsewhere (WKWebView) one frame crosses per worker
+// pull (`frameChannel.ts`), or, for a camera where the worker has a `MediaStreamTrackProcessor`,
+// the camera track itself moves to the worker and is read there (M5, MD-13).
 
+import { readFrameBatch } from "../../bridge/screenShareFrame";
 import type {
+  EncodeChunkInfo,
+  EncodeEncodingStats,
   EncodeRequest,
   EncodeResponse,
   EncodeStart,
@@ -12,27 +17,36 @@ import type {
 } from "./encodeRuntime";
 import { sendFrameSource } from "./frameChannel";
 
-/** Where the worker reads frames from: the capture stream itself, or a port that pulls them. */
-export type EncodeFrameInput = { readable: ReadableStream<VideoFrame> } | { port: MessagePort };
+/** Where the worker reads frames from: a stream, a port that pulls them, or a camera track. */
+export type EncodeFrameInput =
+  | { readable: ReadableStream<VideoFrame> }
+  | { port: MessagePort }
+  | { cameraTrack: MediaStreamTrack };
 
-export type EncodeWorkerRequest = Exclude<EncodeRequest, { type: "start" | "source" }>
+export type EncodeWorkerRequest =
+  | Exclude<EncodeRequest, { type: "start" | "source" }>
   | ({ type: "start" } & EncodeFrameInput & Omit<EncodeStart, "readable">)
-  | ({ type: "source" } & EncodeFrameInput);
+  | ({ type: "source" } & EncodeFrameInput)
+  | { type: "probe" };
 
-/** One encoded frame, as a frame message (`bridge/screenShareFrame.ts`) ready to push. */
-export interface EncodedFrame {
-  message: ArrayBuffer;
-  keyframe: boolean;
-  sequence: number;
-  /** The encoding this frame belongs to: `0` main, `1` a camera's low one. */
-  encoding: number;
+/** One batch of encoded frames, as the worker posted it: an M4 frame batch. */
+export interface EncodedBatch {
+  batch: ArrayBuffer;
+  frames: readonly EncodeChunkInfo[];
+  stats: readonly EncodeEncodingStats[];
 }
 
 export interface EncodeHandlers {
-  /** An encoded frame, in order. */
-  onFrame(frame: EncodedFrame): void;
+  /** The frames the encoders produced since the previous batch, in order. */
+  onBatch(batch: EncodedBatch): void;
   /** The encoder or the capture failed; the worker has stopped. */
   onError(message: string): void;
+}
+
+/** What the worker can do, probed once. */
+export interface EncodeWorkerCapabilities {
+  /** The worker's own `MediaStreamTrackProcessor`: WebKit's camera capture path (MD-13). */
+  trackProcessor: boolean;
 }
 
 /** What the client needs of a worker. */
@@ -44,13 +58,15 @@ export interface EncodeWorkerLike {
 }
 
 export interface EncodeClient {
-  /** Starts encoding demand-driven frames over a transferable port. */
-  start(input: EncodeStart): void;
-  /** A new capture track: its frames replace the old ones', and the next frame is a keyframe. */
-  replaceSource(readable: ReadableStream<VideoFrame>): void;
+  /** Starts encoding the capture's frames. */
+  start(input: Omit<EncodeStart, "readable"> & EncodeFrameInput): void;
+  /** A new capture source: its frames replace the old ones', and every encoding's next is a keyframe. */
+  replaceSource(input: EncodeFrameInput): void;
   setTargets(targets: EncodeTargets): void;
-  /** Encodes the next frame as a keyframe. */
-  requestKeyframe(): void;
+  /** Encodes the next frame of `encoding` as a keyframe. */
+  requestKeyframe(encoding: number): void;
+  /** What the worker has, probed once. */
+  workerCapabilities(): Promise<EncodeWorkerCapabilities>;
   /** Stops the worker; no handler is called afterwards. */
   stop(): void;
 }
@@ -90,36 +106,54 @@ export function createEncodeClient(
   const worker = createWorker();
   let stopped = false;
   let source: ReturnType<typeof sendFrameSource> | undefined;
-  const moveSource = (readable: ReadableStream<VideoFrame>, request: Omit<EncodeStart, "readable"> | null) => {
+  let capabilities: EncodeWorkerCapabilities | null = null;
+  let probing: Promise<EncodeWorkerCapabilities> | null = null;
+  let probeAnswer: ((answer: EncodeWorkerCapabilities) => void) | null = null;
+
+  const moveSource = (
+    input: EncodeFrameInput,
+    request: Omit<EncodeStart, "readable"> | null,
+  ) => {
     source?.cancel();
     source = undefined;
     const kind = request === null
       ? { type: "source" as const }
       : { type: "start" as const, ...request };
-    if (moveStreams) {
-      worker.postMessage({ ...kind, readable }, [readable as unknown as Transferable]);
+    if ("cameraTrack" in input) {
+      worker.postMessage({ ...kind, ...input }, [input.cameraTrack as unknown as Transferable]);
       return;
     }
-    const pulled = sendFrameSource(readable);
-    source = pulled;
-    try {
-      worker.postMessage({ ...kind, port: pulled.port }, [pulled.port]);
-    } catch (error) {
-      pulled.cancel();
-      pulled.port.close();
-      throw error;
+    if ("readable" in input) {
+      if (moveStreams) {
+        worker.postMessage(
+          { ...kind, readable: input.readable },
+          [input.readable as unknown as Transferable],
+        );
+        return;
+      }
+      const pulled = sendFrameSource(input.readable);
+      source = pulled;
+      try {
+        worker.postMessage({ ...kind, port: pulled.port }, [pulled.port]);
+      } catch (error) {
+        pulled.cancel();
+        pulled.port.close();
+        throw error;
+      }
+      return;
     }
+    worker.postMessage({ ...kind, port: input.port }, [input.port]);
   };
+
   worker.onmessage = (event) => {
     if (stopped) return;
     const response = event.data;
-    if (response.type === "chunk") {
-      handlers.onFrame({
-        message: response.message,
-        keyframe: response.keyframe,
-        sequence: response.sequence,
-        encoding: response.encoding,
-      });
+    if (response.type === "chunks") {
+      handlers.onBatch({ batch: response.batch, frames: response.frames, stats: response.stats });
+    } else if (response.type === "probe") {
+      capabilities = { trackProcessor: response.trackProcessor };
+      probeAnswer?.(capabilities);
+      probeAnswer = null;
     } else {
       handlers.onError(response.message);
     }
@@ -127,19 +161,35 @@ export function createEncodeClient(
   worker.onerror = (event) => {
     if (!stopped) handlers.onError(event.message || "the encode worker failed");
   };
+
   return {
     start(input) {
-      const { readable, ...settings } = input;
-      moveSource(readable, settings);
+      const settings = { ...input } as Record<string, unknown>;
+      delete settings.readable;
+      delete settings.port;
+      delete settings.cameraTrack;
+      moveSource(input, settings as unknown as Omit<EncodeStart, "readable">);
     },
-    replaceSource(readable) {
-      moveSource(readable, null);
+    replaceSource(input) {
+      moveSource(input, null);
     },
     setTargets(targets) {
       worker.postMessage({ type: "targets", ...targets });
     },
-    requestKeyframe() {
-      worker.postMessage({ type: "keyframe" });
+    requestKeyframe(encoding) {
+      worker.postMessage({ type: "keyframe", encoding });
+    },
+    workerCapabilities() {
+      if (capabilities !== null) return Promise.resolve(capabilities);
+      if (probing !== null) return probing;
+      probing = new Promise<EncodeWorkerCapabilities>((resolve) => {
+        probeAnswer = (answer) => {
+          probing = null;
+          resolve(answer);
+        };
+        worker.postMessage({ type: "probe" });
+      });
+      return probing;
     },
     stop() {
       if (stopped) return;
@@ -149,4 +199,13 @@ export function createEncodeClient(
       finally { worker.terminate(); }
     },
   };
+}
+
+/** The individual frame messages of an encoded batch, for a bridge that has no batch entry. */
+export function splitBatchMessages(batch: ArrayBuffer): ArrayBuffer[] {
+  const read = readFrameBatch(batch);
+  if (read === null) return [];
+  return read.records.map((record) =>
+    batch.slice(record.messageOffset, record.messageOffset + record.messageLength),
+  );
 }

@@ -22,13 +22,15 @@ import {
 import type { ScreenShareSettings } from "../../bridge/screenShareBridge";
 
 import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
-import type { ShareSurface } from "./shareController";
+import type { BestFor, ShareSurface } from "./shareController";
 
 export const SHARE_SURFACES: readonly ShareSurface[] = ["monitor", "window"];
 
 export interface GoLiveChoice {
   surface: ShareSurface;
   quality: ShareQuality;
+  /** Smooth motion (games, video) or sharp text (documents, code). */
+  bestFor: BestFor;
   /** Include the sound the system plays. */
   sound: boolean;
 }
@@ -38,6 +40,18 @@ export const DEFAULT_QUALITY: ShareQuality = { resolution: "p1080", frameRate: 3
 
 /** A stream carries its sound unless the person turned it off. */
 export const DEFAULT_SOUND = true;
+
+export const BEST_FOR_VALUES: readonly BestFor[] = ["motion", "text"];
+
+/**
+ * The Best for choice a frame rate implies: Smooth motion at 60 fps, Sharp text at 15, and at
+ * 30 fps the last choice (Smooth motion the first time).
+ */
+export function bestForForFrameRate(frameRate: ShareFrameRate, last: BestFor | null): BestFor {
+  if (frameRate === 60) return "motion";
+  if (frameRate === 15) return "text";
+  return last ?? "motion";
+}
 
 /** Privacy mode starts lower: every viewer is reached through a relay. */
 export const PRIVACY_DEFAULT_QUALITY: ShareQuality = { resolution: "p720", frameRate: 30 };
@@ -156,11 +170,15 @@ export function initialChoice(
   saved: GoLiveChoice | null,
   offered: readonly PresetCapability[],
   privacyMode: boolean,
-): { surface: ShareSurface; quality: ShareQuality | null; sound: boolean } {
+): { surface: ShareSurface; quality: ShareQuality | null; bestFor: BestFor; sound: boolean } {
   const wanted = saved?.quality ?? (privacyMode ? PRIVACY_DEFAULT_QUALITY : DEFAULT_QUALITY);
+  const quality = nearestQuality(offered, wanted);
   return {
     surface: saved?.surface ?? "monitor",
-    quality: nearestQuality(offered, wanted),
+    quality,
+    bestFor:
+      saved?.bestFor ??
+      bestForForFrameRate(quality?.frameRate ?? wanted.frameRate, null),
     sound: saved?.sound ?? DEFAULT_SOUND,
   };
 }
@@ -187,9 +205,13 @@ function isFrameRate(value: unknown): value is ShareFrameRate {
   return SHARE_FRAME_RATES.includes(value as ShareFrameRate);
 }
 
+function isBestFor(value: unknown): value is BestFor {
+  return BEST_FOR_VALUES.includes(value as BestFor);
+}
+
 /**
  * The choice kept on this device; `null` when none is kept or what is kept is not a choice. A
- * choice kept without a word on sound has the default.
+ * stored choice without a valid `bestFor` is invalid (no reading of the old shape).
  */
 export function readGoLiveChoice(storage: ChoiceStorage | null): GoLiveChoice | null {
   if (storage === null) return null;
@@ -198,11 +220,19 @@ export function readGoLiveChoice(storage: ChoiceStorage | null): GoLiveChoice | 
     if (raw === null) return null;
     const value: unknown = JSON.parse(raw);
     if (typeof value !== "object" || value === null) return null;
-    const { surface, resolution, frameRate, sound } = value as Record<string, unknown>;
-    if (!isSurface(surface) || !isResolution(resolution) || !isFrameRate(frameRate)) return null;
+    const { surface, resolution, frameRate, bestFor, sound } = value as Record<string, unknown>;
+    if (
+      !isSurface(surface) ||
+      !isResolution(resolution) ||
+      !isFrameRate(frameRate) ||
+      !isBestFor(bestFor)
+    ) {
+      return null;
+    }
     return {
       surface,
       quality: { resolution, frameRate },
+      bestFor,
       sound: typeof sound === "boolean" ? sound : DEFAULT_SOUND,
     };
   } catch {
@@ -220,6 +250,7 @@ export function writeGoLiveChoice(storage: ChoiceStorage | null, choice: GoLiveC
         surface: choice.surface,
         resolution: choice.quality.resolution,
         frameRate: choice.quality.frameRate,
+        bestFor: choice.bestFor,
         sound: choice.sound,
       }),
     );

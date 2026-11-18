@@ -156,13 +156,14 @@ fn measure_checkpoint_life_with_leaves() {
     let _no_stub = crate::governance::without_stub_cross_check();
     let _no_coverage = crate::governance::without_coverage_cross_check();
     let _no_frontier = crate::governance::without_frontier_cross_check();
-    let _no_stub_eligibility = crate::governance::without_stub_eligibility_cross_check();
+    let _no_stub_delta = crate::governance::without_stub_delta_cross_check();
     let _no_live = crate::governance::without_live_digest_cross_check();
     let _no_self = crate::governance::without_self_denial_cross_check();
     let _no_self_index = crate::governance::without_self_denial_index();
     let _no_frontier_index = crate::governance::without_frontier_index();
     let _no_frontier_index_check = crate::governance::without_frontier_index_cross_check();
     let _no_reduced = crate::governance::without_reduced_frontier_cross_check();
+    let _no_newest = crate::governance::without_newest_loss_cross_check();
     for checkpoints in [10_usize, 20, 40] {
         let fixture_started = Instant::now();
         let (inputs, ids) = checkpoint_life_with_leaves(checkpoints);

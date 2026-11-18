@@ -11,6 +11,16 @@ use hub_core::{
 
 use super::*;
 
+/// The G0 measurement's scale factors: `1`, `2`, `4` (512, 1,024, 2,048
+/// records), or one of them from `HUB_GROWTH_SCALE` so a run measures a size
+/// in a fresh process instead of on the heap the previous size left.
+fn measurement_scales() -> Vec<usize> {
+    std::env::var("HUB_GROWTH_SCALE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map_or_else(|| vec![1, 2, 4], |scale| vec![scale])
+}
+
 /// Live checkpoints on a history of `checkpoints` rounds of 256 records: the
 /// insert time of each checkpoint, in order, and how many digests came from
 /// the live state and from a fresh replay.
@@ -468,6 +478,31 @@ fn channel_history(
     (story.inputs(), checkpoint_ids, records)
 }
 
+// A3/P1: the leave fixture takes both fast paths -- a later leave builds its
+// frontier from an earlier leave's whole past frontier, and a record whose
+// parents add no new loss shares their list -- while the cross-checks keep
+// both equal to the old walks on every build.
+#[test]
+fn the_leave_fixture_uses_the_newest_loss_and_frontier_bases() {
+    let (inputs, _) = leave_history(256, 16);
+    let evaluator = evaluate(&inputs);
+    let measured = evaluator.measurements();
+    assert!(
+        measured.loss_frontier_bases >= 15,
+        "the later leaves did not use the earlier whole frontiers: {} bases",
+        measured.loss_frontier_bases
+    );
+    assert!(
+        measured.newest_loss_merges >= 16,
+        "the leaves did not merge their newest losses: {} merges",
+        measured.newest_loss_merges
+    );
+    assert!(
+        measured.newest_loss_shares > 0,
+        "no record shared its parents' newest losses"
+    );
+}
+
 // A3: the author filter, not every author's past list.
 #[test]
 fn a_record_does_not_carry_another_authors_self_leave() {
@@ -587,6 +622,49 @@ fn the_trim_index_is_the_derived_set() {
     );
 }
 
+// W1b: the stub delta's growth on the readiness replaceable-history fixture.
+#[test]
+#[ignore = "opt-in W1b measurement: signs H/2H/4H replaceable histories and sums the stub delta"]
+fn measure_stub_delta_growth() {
+    let _no_live_cross = crate::governance::without_live_digest_cross_check();
+    let _no_digest_cross = crate::governance::without_digest_cross_check();
+    let _no_coverage_cross = crate::governance::without_coverage_cross_check();
+    let _no_frontier_cross = crate::governance::without_frontier_cross_check();
+    let _no_stub_cross = crate::governance::without_stub_cross_check();
+    let _no_stub_delta = crate::governance::without_stub_delta_cross_check();
+    let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
+    let mut previous: Option<(u32, f64, f64)> = None;
+    for checkpoints in [4_usize, 8, 16] {
+        let (inputs, ids) = checkpoint_life_with_role_updates(checkpoints);
+        let started = Instant::now();
+        let evaluator = evaluate(&inputs);
+        let elapsed = started.elapsed();
+        let measured = evaluator.measurements();
+        let entries: u32 = ids
+            .iter()
+            .filter_map(|id| evaluator.checkpoint_digest(*id))
+            .map(|digest| digest.stub_count)
+            .sum();
+        let stub_nanos = measured.digest_stubs_nanos + measured.digest_stub_commit_nanos;
+        let entries_growth = previous
+            .map(|(old, _, _)| entries as f64 / f64::from(old.max(1)))
+            .unwrap_or(1.0);
+        let stub_growth = previous
+            .map(|(_, _, old)| millis(stub_nanos) / old.max(0.001))
+            .unwrap_or(1.0);
+        eprintln!(
+            "W1b stubs at {checkpoints} checkpoints ({} records): total {elapsed:?}, {entries} stub \
+             entries ({entries_growth:.2}x), stub term {:.1} ms ({stub_growth:.2}x); {} digests, {} \
+             fresh builds",
+            inputs.len(),
+            millis(stub_nanos),
+            measured.digest_replays,
+            measured.digest_fresh_builds
+        );
+        previous = Some((entries, millis(stub_nanos), millis(stub_nanos)));
+    }
+}
+
 #[test]
 #[ignore = "opt-in G0 measurement: signs H/2H/4H histories for B6, B7, A3 and A4/A5"]
 fn measure_growth_paths() {
@@ -597,15 +675,16 @@ fn measure_growth_paths() {
     let _no_coverage_cross = crate::governance::without_coverage_cross_check();
     let _no_stub_cross = crate::governance::without_stub_cross_check();
     let _no_frontier_cross = crate::governance::without_frontier_cross_check();
-    let _no_stub_eligibility = crate::governance::without_stub_eligibility_cross_check();
+    let _no_stub_delta = crate::governance::without_stub_delta_cross_check();
     let _no_reduced = crate::governance::without_reduced_frontier_cross_check();
+    let _no_newest = crate::governance::without_newest_loss_cross_check();
     let millis = |times: &[Duration]| {
         times
             .iter()
             .map(|time| time.as_secs_f64() * 1_000.0)
             .sum::<f64>()
     };
-    for scale in [1_usize, 2, 4] {
+    for scale in measurement_scales() {
         let checkpoints = 2 * scale;
         let records = 256 * checkpoints;
 
@@ -756,5 +835,62 @@ fn measure_growth_paths() {
             after.2,
             after.1
         );
+    }
+}
+
+/// The A3 growth split by caller: `make_present`'s steps and the ancestry
+/// visits of each step, at 512 / 1,024 / 2,048 records.
+#[test]
+#[ignore = "opt-in A3 measurement: make-present time and ancestry visits by caller"]
+fn measure_a3_make_present_split() {
+    let _no_live_cross = crate::governance::without_live_digest_cross_check();
+    let _no_self_cross = crate::governance::without_self_denial_cross_check();
+    let _no_frontier_index_cross = crate::governance::without_frontier_index_cross_check();
+    let _no_digest_cross = crate::governance::without_digest_cross_check();
+    let _no_coverage_cross = crate::governance::without_coverage_cross_check();
+    let _no_stub_cross = crate::governance::without_stub_cross_check();
+    let _no_frontier_cross = crate::governance::without_frontier_cross_check();
+    let _no_stub_eligibility = crate::governance::without_stub_eligibility_cross_check();
+    let _no_reduced = crate::governance::without_reduced_frontier_cross_check();
+    let _no_newest = crate::governance::without_newest_loss_cross_check();
+    let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
+    for scale in measurement_scales() {
+        let records = 512 * scale;
+        let leaves = records / 16;
+        let (inputs, _) = leave_history(records, leaves);
+        let evaluator = evaluate(&inputs);
+        let measured = evaluator.measurements();
+        let steps = evaluator.make_present_nanos_by_step();
+        let sites = evaluator.ancestry_visits_by_site();
+        let kinds = evaluator.judgment_kinds();
+        let accept = kinds
+            .get("TargetInviteAccepted")
+            .copied()
+            .unwrap_or_default();
+        eprintln!(
+            "G0 A3 split at {records} records ({leaves} leaves): make present {:.1} ms; \
+             judgment {:.1} ms; accept {} judgments {:.1} ms; ancestry visits {}; newest losses \
+             shared {} merged {}; loss frontier builds {} visits {} bases {} full walks {}",
+            millis(measured.settle_present_nanos),
+            millis(measured.judgment_nanos),
+            accept.0,
+            millis(accept.1),
+            measured.ancestry_walk_visits,
+            measured.newest_loss_shares,
+            measured.newest_loss_merges,
+            measured.loss_frontier_builds,
+            measured.loss_frontier_visits,
+            measured.loss_frontier_bases,
+            measured.loss_frontier_full_walks
+        );
+        for (step, nanos) in &steps {
+            eprintln!(
+                "G0 A3 make-present step at {records} records: {step}: {:.1} ms",
+                millis(*nanos)
+            );
+        }
+        for (site, visits) in &sites {
+            eprintln!("G0 A3 ancestry at {records} records: {site}: {visits} visits");
+        }
     }
 }
