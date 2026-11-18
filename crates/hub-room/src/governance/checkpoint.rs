@@ -472,6 +472,8 @@ fn measure_coverage(graph: &Graph, node: NodeId) -> Coverage {
 /// coverage when `keep` and it met no stub.
 fn measure_coverage_full(graph: &Graph, node: NodeId, keep: bool) -> Coverage {
     #[cfg(test)]
+    let _site = super::graph::ancestry_site("coverage");
+    #[cfg(test)]
     let started = std::time::Instant::now();
     #[cfg(test)]
     graph
@@ -605,6 +607,8 @@ pub(super) struct KeptCoverage {
 /// the records `node`'s walk added: `None` when this graph holds a stub, no
 /// measurement for the scope, or the kept checkpoint is not in `node`'s past.
 fn incremental_coverage(graph: &Graph, node: NodeId) -> Option<(Coverage, BTreeSet<NodeId>)> {
+    #[cfg(test)]
+    let _site = super::graph::ancestry_site("coverage");
     if !graph.stubs.is_empty() {
         return None;
     }
@@ -836,6 +840,8 @@ pub(super) fn coverage_of(
     node: NodeId,
     action: &RoomGovernanceCheckpointAction,
 ) -> Coverage {
+    #[cfg(test)]
+    let _site = super::graph::ancestry_site("coverage");
     if let Some(coverage) = graph.nodes[node].coverage.get() {
         return coverage.clone();
     }
