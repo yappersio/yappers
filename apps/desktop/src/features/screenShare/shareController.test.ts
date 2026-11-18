@@ -131,7 +131,7 @@ class FakeStream {
   }
 }
 
-function fakeEncoder() {
+function fakeEncoder(workerTrackProcessor = false) {
   const calls: Array<{ call: string; argument?: unknown }> = [];
   let handlers!: EncodeHandlers;
   const client: EncodeClient = {
@@ -140,7 +140,7 @@ function fakeEncoder() {
     replaceSource: (input) => void calls.push({ call: "replaceSource", argument: input }),
     setTargets: (targets) => void calls.push({ call: "setTargets", argument: targets }),
     requestKeyframe: (encoding) => void calls.push({ call: "requestKeyframe", argument: encoding }),
-    workerCapabilities: async () => ({ trackProcessor: false }),
+    workerCapabilities: async () => ({ trackProcessor: workerTrackProcessor }),
     stop: () => void calls.push({ call: "stop" }),
   };
   return {
@@ -204,6 +204,7 @@ function harness(options: {
   track?: MediaTrack;
   publishesCameraLow?: boolean;
   dual?: boolean;
+  workerTrackProcessor?: boolean;
 } = {}) {
   const pick = picker();
   const order: string[] = [];
@@ -253,7 +254,7 @@ function harness(options: {
     getUserMedia: (constraints) => getUserMedia(constraints),
     readFrames: vi.fn((track) => ({ track }) as unknown as ReadableStream<VideoFrame>),
     createEncoder: (given) => {
-      const encoder = fakeEncoder();
+      const encoder = fakeEncoder(options.workerTrackProcessor === true);
       encoder.bind(given);
       if (options.encoderStartError) encoder.client.start = () => { throw options.encoderStartError; };
       encoders.push(encoder);
@@ -1313,6 +1314,30 @@ describe("the camera", () => {
     const [start] = h.encoder().named("start") as Array<{ encodings: Array<Record<string, unknown>> }>;
     expect(start?.encodings).toHaveLength(1);
     expect(start?.encodings[0]).toMatchObject({ size: { width: 1_280, height: 720 }, fps: 30 });
+  });
+
+  it("reads a camera's frames in the encode worker where it has a track processor", async () => {
+    const h = harness({ caps: cameraCaps(), track: "camera", workerTrackProcessor: true });
+    const track = new FakeTrack({ width: 1_280, height: 720 });
+    const started = h.controller.start({ capabilities: h.caps });
+    await tick();
+    h.pick.answers.at(-1)?.resolve(new FakeStream(track));
+    expect(await started).toEqual({ ok: true });
+    const [start] = h.encoder().named("start") as Array<Record<string, unknown>>;
+    expect(start?.cameraTrack).toBe(track);
+    expect(start).not.toHaveProperty("readable");
+  });
+
+  it("falls back to the page's frames where the worker has no track processor", async () => {
+    const h = harness({ caps: cameraCaps(), track: "camera" });
+    const track = new FakeTrack({ width: 1_280, height: 720 });
+    const started = h.controller.start({ capabilities: h.caps });
+    await tick();
+    h.pick.answers.at(-1)?.resolve(new FakeStream(track));
+    expect(await started).toEqual({ ok: true });
+    const [start] = h.encoder().named("start") as Array<Record<string, unknown>>;
+    expect(start?.readable).toEqual({ track });
+    expect(start).not.toHaveProperty("cameraTrack");
   });
 
   it("publishes beside the screen, in either order, and one failing leaves the other", async () => {

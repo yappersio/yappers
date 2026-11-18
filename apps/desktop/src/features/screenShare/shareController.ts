@@ -58,7 +58,7 @@ import {
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { cameraCapture } from "./cameraCapture";
-import { cameraFrames } from "./cameraFrames";
+import { cameraFrames, selectCameraFramePath } from "./cameraFrames";
 import {
   CAMERA_SMALL_SIZE,
   presetOf,
@@ -71,6 +71,7 @@ import {
   createEncodeClient,
   splitBatchMessages,
   type EncodeClient,
+  type EncodeFrameInput,
   type EncodeHandlers,
 } from "./encodeClient";
 import type { EncodeEncoding, EncodeTargets } from "./encodeRuntime";
@@ -530,6 +531,25 @@ export function createPublisher(
     );
   };
 
+  /** Where a camera's frames are read (MD-13); a screen's frames are the capture's stream. */
+  const frameInput = async (
+    encoder: EncodeClient,
+    capturedTrack: MediaStreamTrack,
+  ): Promise<EncodeFrameInput> => {
+    if (!capture.camera) return { readable: dependencies.readFrames(capturedTrack) };
+    const capabilities = await encoder
+      .workerCapabilities()
+      .catch(() => ({ trackProcessor: false }));
+    const path = selectCameraFramePath({
+      workerTrackProcessor: capabilities.trackProcessor,
+      pageTrackProcessor: trackProcessorConstructor() !== undefined,
+    });
+    console.info(`screen share: camera frames read by ${path}`);
+    return path === "worker"
+      ? { cameraTrack: capturedTrack }
+      : { readable: dependencies.readFrames(capturedTrack) };
+  };
+
   const handlersOf = (candidate: Session): SharerHandlers => ({
     onTargets: (targets) => onTargets(candidate, targets),
     onKeyframeWanted: (encoding) => {
@@ -676,8 +696,9 @@ export function createPublisher(
           onFailed: () => void teardown(candidate, "encoder_failed", true),
         },
       );
+      const input = await frameInput(encoder, candidate.track);
       encoder.start({
-        readable: dependencies.readFrames(candidate.track),
+        ...input,
         encodings: candidate.plans,
         generation: BigInt(handle.generation),
         track,
@@ -791,7 +812,9 @@ export function createPublisher(
       listenForEnd(candidate, captured.track);
       candidate.sourceSize = captured.size;
       candidate.facing = captured.facing;
-      candidate.encoder.replaceSource({ readable: dependencies.readFrames(captured.track) });
+      candidate.encoder.replaceSource(
+        await frameInput(candidate.encoder, captured.track),
+      );
       const cap = capture.cap(candidate.preset, candidate.camera ? captured.size : null);
       const size = capture.encodeSize(captured.size, cap);
       const resized = size.width !== candidate.size.width || size.height !== candidate.size.height;
