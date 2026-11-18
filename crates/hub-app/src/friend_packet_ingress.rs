@@ -438,6 +438,7 @@ impl FriendPacketIngress {
                     // or waits for it.
                     SupportedFriendPacketContent::DirectMessage
                     | SupportedFriendPacketContent::DirectMessageAttachments
+                    | SupportedFriendPacketContent::DirectMessageGif
                     | SupportedFriendPacketContent::DirectMessageEdit
                     | SupportedFriendPacketContent::DirectMessageDelete
                     | SupportedFriendPacketContent::DirectMessageReaction

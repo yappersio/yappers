@@ -17,8 +17,9 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage,
-        DirectMessageAttachments, DirectMessageDelete, DirectMessageEdit, DirectMessagePin,
+        DIRECT_MESSAGE_GIF_CONTENT_TYPE, DIRECT_MESSAGE_PIN_CONTENT_TYPE,
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage, DirectMessageAttachments,
+        DirectMessageDelete, DirectMessageEdit, DirectMessageGif, DirectMessagePin,
         DirectMessageReaction,
     },
     ids::{AccountId, DeliveryId, PacketId},
@@ -1200,6 +1201,19 @@ fn archive_body<'plaintext>(
                 reply_to: attachments.reply_to,
                 kind: ArchivedMessageBody::Attachments,
                 attachments: attachment_refs(&attachments),
+            }
+        }
+        DIRECT_MESSAGE_GIF_CONTENT_TYPE => {
+            let gif = decode_canonical_body::<DirectMessageGif>(plaintext)
+                .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+            if gif.reply_to == Some(delivery_id) {
+                return Err(MessageArchiveStoreError::InvalidPlaintext);
+            }
+            ArchiveBody {
+                sealed: Cow::Borrowed(plaintext),
+                reply_to: gif.reply_to,
+                kind: ArchivedMessageBody::Gif,
+                attachments: Vec::new(),
             }
         }
         _ => return Err(MessageArchiveStoreError::InvalidEnvelope),

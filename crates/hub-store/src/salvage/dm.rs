@@ -630,6 +630,9 @@ fn message_entry(
     let content_type = match message.body() {
         crate::ArchivedMessageBody::Text => DIRECT_MESSAGE_CONTENT_TYPE,
         crate::ArchivedMessageBody::Attachments => DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+        crate::ArchivedMessageBody::Gif => {
+            hub_core::direct_message::DIRECT_MESSAGE_GIF_CONTENT_TYPE
+        }
     };
     Ok(DecodedDmHistoryEntry::Message(DmHistoryMessage {
         direction: match message.direction() {

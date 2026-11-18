@@ -1,8 +1,9 @@
 use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
-    ConversationAroundPage, ConversationHistoryPage, ConversationMessage, ConversationPlaceholder,
-    ConversationReply, ConversationReplyState, MessageHistoryError,
+    ConversationAroundPage, ConversationExpression, ConversationGif, ConversationHistoryPage,
+    ConversationMessage, ConversationPlaceholder, ConversationReply, ConversationReplyState,
+    MessageHistoryError,
 };
 use hub_crypto::{LocalMessageDirection, OsEntropy};
 use serde::Serialize;
@@ -74,7 +75,16 @@ impl ConversationPageResponse {
     pub(crate) fn newest_unread_incoming(&self) -> Option<(u64, &str)> {
         self.unread_incoming()
             .max_by_key(|message| message.admitted_at_ms)
-            .map(|message| (message.admitted_at_ms, message.text.as_str()))
+            .map(|message| {
+                // A GIF or an invalid GIF has no text; a notice never carries
+                // the third-party GIPHY title.
+                let text = if message.gif.is_some() || message.gif_invalid {
+                    "GIF"
+                } else {
+                    message.text.as_str()
+                };
+                (message.admitted_at_ms, text)
+            })
     }
 
     /// How many unread incoming DMs of the page reached this device from `from_ms` on: the
@@ -152,6 +162,11 @@ struct ConversationMessageSnapshot {
     unreadable: bool,
     reply_to: Option<ConversationReplySnapshot>,
     attachments: Vec<DmAttachmentSnapshot>,
+    /// The GIPHY reference when this DM is a GIF, null otherwise.
+    gif: Option<ConversationGifSnapshot>,
+    /// A GIF reference that does not validate: "GIF unavailable", no image.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    gif_invalid: bool,
     reactions: Vec<ConversationReactionSnapshot>,
     /// #142: whether the shared register pins this DM; sent only when true.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -201,6 +216,40 @@ struct ConversationReplySnapshot {
     author_account_id: Option<String>,
     excerpt: Option<String>,
     mentions_reader: bool,
+    /// `gif` or `sticker`: the UI localizes the quoted line.
+    expression: Option<ConversationExpressionSnapshot>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ConversationExpressionSnapshot {
+    Gif,
+    Sticker,
+}
+
+/// One validated GIPHY reference, as the webview shows it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationGifSnapshot {
+    id: String,
+    title: String,
+    animated_url: String,
+    still_url: String,
+    width: u16,
+    height: u16,
+}
+
+impl From<ConversationGif> for ConversationGifSnapshot {
+    fn from(gif: ConversationGif) -> Self {
+        Self {
+            id: gif.id,
+            title: gif.title,
+            animated_url: gif.animated_url,
+            still_url: gif.still_url,
+            width: gif.width,
+            height: gif.height,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -874,6 +923,8 @@ impl ConversationMessageSnapshot {
                 pinned_by_me: None,
                 friend_copy: message.friend_copy,
                 attachments: Vec::new(),
+                gif: None,
+                gif_invalid: false,
             };
         }
         Self {
@@ -908,6 +959,8 @@ impl ConversationMessageSnapshot {
                 .into_iter()
                 .map(|attachment| DmAttachmentSnapshot::new(attachment, transfers))
                 .collect(),
+            gif: message.gif.map(ConversationGifSnapshot::from),
+            gif_invalid: message.gif_invalid,
         }
     }
 }
@@ -915,6 +968,7 @@ impl ConversationMessageSnapshot {
 impl From<ConversationReply> for ConversationReplySnapshot {
     fn from(reply: ConversationReply) -> Self {
         let delivery_id = encode_id(reply.delivery_id.as_bytes());
+        let expression = reply.expression.map(ConversationExpressionSnapshot::from);
         match reply.state {
             ConversationReplyState::Available {
                 author_account_id,
@@ -926,6 +980,7 @@ impl From<ConversationReply> for ConversationReplySnapshot {
                 author_account_id: Some(encode_id(author_account_id.as_bytes())),
                 excerpt: Some(excerpt),
                 mentions_reader,
+                expression,
             },
             ConversationReplyState::Missing => Self {
                 delivery_id,
@@ -933,7 +988,17 @@ impl From<ConversationReply> for ConversationReplySnapshot {
                 author_account_id: None,
                 excerpt: None,
                 mentions_reader: false,
+                expression,
             },
+        }
+    }
+}
+
+impl From<ConversationExpression> for ConversationExpressionSnapshot {
+    fn from(expression: ConversationExpression) -> Self {
+        match expression {
+            ConversationExpression::Gif => Self::Gif,
+            ConversationExpression::Sticker => Self::Sticker,
         }
     }
 }
@@ -981,6 +1046,8 @@ mod tests {
             unreadable: false,
             reply_to,
             attachments: Vec::new(),
+            gif: None,
+            gif_invalid: false,
             reactions: Vec::new(),
             pinned: false,
             pinned_at_ms: 0,
@@ -1155,6 +1222,7 @@ mod tests {
                 excerpt: "lunch?".to_owned(),
                 mentions_reader: true,
             },
+            expression: None,
         }));
         assert_eq!(
             available["replyTo"],
@@ -1164,17 +1232,58 @@ mod tests {
                 "authorAccountId": encode_id(&[6; 32]),
                 "excerpt": "lunch?",
                 "mentionsReader": true,
+                "expression": null,
             })
         );
 
         let missing = snapshot(Some(ConversationReply {
             delivery_id: DeliveryId::from_bytes([5; 16]),
             state: ConversationReplyState::Missing,
+            expression: None,
         }));
         assert_eq!(missing["replyTo"]["state"], "missing");
         assert!(missing["replyTo"]["authorAccountId"].is_null());
         assert!(missing["replyTo"]["excerpt"].is_null());
         assert_eq!(missing["replyTo"]["mentionsReader"], false);
+        assert!(missing["replyTo"]["expression"].is_null());
+    }
+
+    /// A GIF DM crosses the snapshot with its validated reference and a
+    /// reply to it names the localized expression instead of a title.
+    #[test]
+    fn a_gif_message_snapshot_carries_its_reference_and_localized_expression() {
+        let mut gif = message(Some(ConversationReply {
+            delivery_id: DeliveryId::from_bytes([5; 16]),
+            state: ConversationReplyState::Available {
+                author_account_id: AccountId::from_bytes([6; 32]),
+                excerpt: String::new(),
+                mentions_reader: false,
+            },
+            expression: Some(ConversationExpression::Gif),
+        }));
+        gif.text = String::new();
+        gif.gif = Some(ConversationGif {
+            id: "abc123".to_owned(),
+            title: "A waving crab".to_owned(),
+            animated_url: "https://media.giphy.com/media/abc123/giphy.gif".to_owned(),
+            still_url: "https://media.giphy.com/media/abc123/giphy_s.gif".to_owned(),
+            width: 480,
+            height: 270,
+        });
+        let snapshot = serde_json::to_value(ConversationMessageSnapshot::new(
+            gif,
+            &DmAttachmentTransfers::default(),
+            AccountId::from_bytes([8; 32]),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(snapshot["text"], "");
+        assert_eq!(snapshot["gif"]["id"], "abc123");
+        assert_eq!(
+            snapshot["gif"]["animatedUrl"],
+            "https://media.giphy.com/media/abc123/giphy.gif"
+        );
+        assert_eq!(snapshot["replyTo"]["expression"], "gif");
     }
 
     /// Test round 1, T29h: a DM's files cross the snapshot with their state,
@@ -1190,6 +1299,7 @@ mod tests {
                 excerpt: "MARKER reply".to_owned(),
                 mentions_reader: true,
             },
+            expression: None,
         }));
         message.text = "MARKER message".to_owned();
         message.attachments = vec![ConversationAttachment {

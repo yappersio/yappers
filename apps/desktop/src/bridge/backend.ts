@@ -489,6 +489,18 @@ export interface ConversationReplySnapshot {
   authorAccountId: string | null;
   excerpt: string | null;
   mentionsReader: boolean;
+  /** The answered expression to localize, `null` for an ordinary reply. */
+  expression: "gif" | "sticker" | null;
+}
+
+/** One validated GIPHY reference a GIF DM carries. */
+export interface ConversationGifSnapshot {
+  id: string;
+  title: string;
+  animatedUrl: string;
+  stillUrl: string;
+  width: number;
+  height: number;
 }
 
 export interface ConversationReactionSnapshot {
@@ -520,6 +532,10 @@ export interface ConversationMessageSnapshot {
   replyTo: ConversationReplySnapshot | null;
   /** The files the DM carries (test round 1, T29h), empty for one that carries none. */
   attachments: DmAttachmentSnapshot[];
+  /** The GIPHY reference when this DM is a GIF, `null` otherwise. */
+  gif: ConversationGifSnapshot | null;
+  /** A GIF reference that does not validate: show "GIF unavailable", never an image. */
+  gifInvalid?: boolean;
   /** Present participant winners; pending local rows omit these. */
   reactions?: readonly ConversationReactionSnapshot[];
   /** #142: the shared pin register pins this DM (absent when false). */

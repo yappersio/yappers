@@ -64,6 +64,97 @@ async fn delete_draft_cancels_own_pending_dm_only() {
     );
 }
 
+/// A GIF DM opens with its validated reference, no text and no files; a
+/// reply to it quotes the localized GIF marker, never the GIPHY title.
+#[tokio::test]
+async fn a_gif_dm_opens_with_its_reference_and_replies_quote_gif() {
+    let fixture = Fixture::new().await;
+    fixture
+        .receive_from(
+            &fixture.peer,
+            DIRECT_MESSAGE_GIF_CONTENT_TYPE,
+            &gif_body(None),
+            71,
+            3_000,
+        )
+        .await;
+    let messages = conversation(&fixture);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text, "");
+    assert!(messages[0].attachments.is_empty());
+    assert!(!messages[0].gif_invalid);
+    let gif = messages[0].gif.as_ref().unwrap();
+    assert_eq!(gif.id, "abc123");
+    assert_eq!(gif.title, "A waving crab");
+    assert_eq!(gif.width, 480);
+    assert_eq!(gif.height, 270);
+
+    let target = messages[0].delivery_id;
+    let draft = fixture
+        .app
+        .message_history()
+        .direct_message(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            "nice",
+            Some(target),
+        )
+        .unwrap();
+    fixture.send_outgoing_as(draft.content_type.as_str(), &draft.payload, 3_100, 141);
+    let messages = conversation(&fixture);
+    let reply = messages[0].reply_to.as_ref().unwrap();
+    assert_eq!(reply.expression, Some(hub_app::ConversationExpression::Gif));
+    assert_eq!(
+        reply.state,
+        ConversationReplyState::Available {
+            author_account_id: fixture.peer_account_id(),
+            excerpt: String::new(),
+            mentions_reader: false,
+        }
+    );
+}
+
+/// A hostile GIF URL decodes but never renders: the row is "GIF
+/// unavailable", and a reply to it still quotes the localized marker.
+#[tokio::test]
+async fn an_invalid_gif_dm_is_marked_instead_of_rendering() {
+    let fixture = Fixture::new().await;
+    let mut invalid = gif(None);
+    invalid.gif.animated_url =
+        postcard::from_bytes(&postcard::to_allocvec("https://evil.test/x.gif").unwrap()).unwrap();
+    let body = encode_canonical_body(&invalid).unwrap();
+    fixture
+        .receive_from(
+            &fixture.peer,
+            DIRECT_MESSAGE_GIF_CONTENT_TYPE,
+            &body,
+            72,
+            3_000,
+        )
+        .await;
+    let messages = conversation(&fixture);
+    assert!(messages[0].gif.is_none());
+    assert!(messages[0].gif_invalid);
+    assert_eq!(messages[0].text, "");
+
+    let draft = fixture
+        .app
+        .message_history()
+        .direct_message(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            "what was that",
+            Some(messages[0].delivery_id),
+        )
+        .unwrap();
+    fixture.send_outgoing_as(draft.content_type.as_str(), &draft.payload, 3_100, 142);
+    let messages = conversation(&fixture);
+    assert_eq!(
+        messages[0].reply_to.as_ref().unwrap().expression,
+        Some(hub_app::ConversationExpression::Gif)
+    );
+}
+
 #[tokio::test]
 async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
     let fixture = Fixture::new().await;
@@ -93,6 +184,7 @@ async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
                 excerpt: "lunch?".to_owned(),
                 mentions_reader: false,
             },
+            expression: None,
         })
     );
     assert_eq!(messages[1].reply_to, None);
@@ -123,6 +215,7 @@ async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
         Some(ConversationReply {
             delivery_id: DeliveryId::from_bytes([0x77; 16]),
             state: ConversationReplyState::Missing,
+            expression: None,
         })
     );
     assert_eq!(messages[1].text, "see you");
@@ -135,6 +228,7 @@ async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
                 excerpt: "on my way".to_owned(),
                 mentions_reader: true,
             },
+            expression: None,
         })
     );
 }

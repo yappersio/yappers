@@ -7,14 +7,16 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage,
-        DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
-        DirectMessageDelete, DirectMessageEdit, DirectMessageReaction, DirectMessageText,
+        DIRECT_MESSAGE_GIF_CONTENT_TYPE, DIRECT_MESSAGE_PIN_CONTENT_TYPE,
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage, DirectMessageAttachment,
+        DirectMessageAttachments, DirectMessageAttachmentsText, DirectMessageDelete,
+        DirectMessageEdit, DirectMessageGif, DirectMessageReaction, DirectMessageText,
     },
     dm_history::{
         DecodedDmHistoryEntry, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt, DmHistoryEntry,
         DmHistoryMessage, DmHistoryPin, DmHistoryReaction, DmHistoryRead,
     },
+    giphy::GiphyGif,
     ids::{AccountId, ContentId, DeliveryId, DeviceId, PacketId},
     packet::PacketEnvelope,
     wire::{ActivityDirection, ContentType, ContentTypeError, WireVersion},
@@ -44,6 +46,7 @@ pub(crate) fn is_direct_message_packet(envelope: &PacketEnvelope) -> bool {
             envelope.content_type.as_str(),
             DIRECT_MESSAGE_CONTENT_TYPE
                 | DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
+                | DIRECT_MESSAGE_GIF_CONTENT_TYPE
                 | DIRECT_MESSAGE_EDIT_CONTENT_TYPE
                 | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
                 | DIRECT_MESSAGE_REACTION_CONTENT_TYPE
@@ -97,6 +100,12 @@ pub struct ConversationMessage {
     /// The files the DM carries (test round 1, T29h), in the order its
     /// sender picked them; empty for a DM that carries none.
     pub attachments: Vec<ConversationAttachment>,
+    /// The GIPHY reference a GIF DM carries, `None` for every other DM and
+    /// for a GIF whose reference does not validate.
+    pub gif: Option<ConversationGif>,
+    /// A GIF reference that does not validate: the row shows "GIF
+    /// unavailable" and never an image or a URL.
+    pub gif_invalid: bool,
     pub reactions: Vec<ConversationReaction>,
     /// #142: whether the shared pin register says this DM is pinned.
     pub pinned: bool,
@@ -138,6 +147,39 @@ pub struct ConversationAttachment {
     pub available: bool,
 }
 
+/// One validated GIPHY reference a DM GIF carries: plain display strings, no
+/// key and no bytes. The title is third-party text and is never linkified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationGif {
+    pub id: String,
+    pub title: String,
+    pub animated_url: String,
+    pub still_url: String,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl From<GiphyGif> for ConversationGif {
+    fn from(gif: GiphyGif) -> Self {
+        Self {
+            id: gif.id.as_str().to_owned(),
+            title: gif.title.as_str().to_owned(),
+            animated_url: gif.animated_url.as_str().to_owned(),
+            still_url: gif.still_url.as_str().to_owned(),
+            width: gif.width,
+            height: gif.height,
+        }
+    }
+}
+
+/// What an expression reply quotes instead of a third-party title: the UI
+/// localizes `GIF` and `Sticker`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConversationExpression {
+    Gif,
+    Sticker,
+}
+
 /// One file or link shared in a DM conversation (test round 1, T23), with
 /// the DM that shares it: `delivery_id` is the id its conversation message
 /// carries, which [`MessageHistoryUseCases::page_around`] jumps to.
@@ -169,16 +211,27 @@ pub struct DirectMessageSharedContentPage {
 pub(crate) struct OpenedDirectMessage {
     pub(crate) text: String,
     pub(crate) attachments: Vec<DirectMessageAttachment>,
+    pub(crate) gif: Option<ConversationGif>,
+    pub(crate) gif_invalid: bool,
 }
 
 impl OpenedDirectMessage {
     /// What a reply to this DM quotes: its text, or for a DM that carries
-    /// files and says nothing, its first file's name.
+    /// files and says nothing, its first file's name. A GIF quotes nothing
+    /// here; [`Self::reply_expression`] names it.
     fn excerpt_source(&self) -> &str {
+        if self.gif.is_some() || self.gif_invalid {
+            return "";
+        }
         match self.attachments.first() {
             Some(attachment) if self.text.trim().is_empty() => attachment.file_name.as_str(),
             _ => &self.text,
         }
+    }
+
+    /// The expression a reply to this DM quotes, when it is one.
+    fn reply_expression(&self) -> Option<ConversationExpression> {
+        (self.gif.is_some() || self.gif_invalid).then_some(ConversationExpression::Gif)
     }
 }
 
@@ -191,6 +244,9 @@ pub struct ConversationReply {
     /// carries.
     pub delivery_id: DeliveryId,
     pub state: ConversationReplyState,
+    /// `Some` when the answered DM is an expression: the reply strip shows
+    /// the localized word instead of a third-party title.
+    pub expression: Option<ConversationExpression>,
 }
 
 /// Whether a reply's target is at hand (test round 1, T20): archived here,
@@ -717,6 +773,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         let content_type = match message.body() {
             ArchivedMessageBody::Text => DIRECT_MESSAGE_CONTENT_TYPE,
             ArchivedMessageBody::Attachments => DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+            ArchivedMessageBody::Gif => DIRECT_MESSAGE_GIF_CONTENT_TYPE,
         };
         let body = open_local_message_body(device, &binding, message.sealed())?;
         let entry = DmHistoryMessage {
@@ -1036,13 +1093,24 @@ impl<'app> MessageHistoryUseCases<'app> {
         if wrong_device && opened.iter().all(|(_, body, _)| body.is_none()) {
             return Err(MessageArchiveStoreError::WrongDevice.into());
         }
-        let mut targets: BTreeMap<DeliveryId, (LocalMessageDirection, String)> = opened
+        let mut targets: BTreeMap<
+            DeliveryId,
+            (
+                LocalMessageDirection,
+                String,
+                Option<ConversationExpression>,
+            ),
+        > = opened
             .iter()
             .filter_map(|(message, body, _)| {
                 body.as_ref().map(|body| {
                     (
                         message.delivery_id(),
-                        (message.direction(), body.excerpt_source().to_owned()),
+                        (
+                            message.direction(),
+                            body.excerpt_source().to_owned(),
+                            body.reply_expression(),
+                        ),
                     )
                 })
             })
@@ -1053,6 +1121,8 @@ impl<'app> MessageHistoryUseCases<'app> {
             let body = body.unwrap_or(OpenedDirectMessage {
                 text: String::new(),
                 attachments: Vec::new(),
+                gif: None,
+                gif_invalid: false,
             });
             let reply_to = match message.reply_to() {
                 Some(target) => Some(self.resolve_reply(
@@ -1085,6 +1155,8 @@ impl<'app> MessageHistoryUseCases<'app> {
                     .iter()
                     .map(|attachment| conversation_attachment(self.app, attachment))
                     .collect(),
+                gif: body.gif,
+                gif_invalid: body.gif_invalid,
                 text: body.text,
                 unreadable,
                 edited_at_ms,
@@ -1120,7 +1192,14 @@ impl<'app> MessageHistoryUseCases<'app> {
         peer: AccountId,
         reply: &ArchivedMessage,
         target: DeliveryId,
-        known: &mut BTreeMap<DeliveryId, (LocalMessageDirection, String)>,
+        known: &mut BTreeMap<
+            DeliveryId,
+            (
+                LocalMessageDirection,
+                String,
+                Option<ConversationExpression>,
+            ),
+        >,
     ) -> Result<ConversationReply, MessageHistoryError> {
         if let std::collections::btree_map::Entry::Vacant(entry) = known.entry(target) {
             let archived = self
@@ -1133,6 +1212,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 return Ok(ConversationReply {
                     delivery_id: target,
                     state: ConversationReplyState::Missing,
+                    expression: None,
                 });
             };
             let edit = self
@@ -1144,11 +1224,16 @@ impl<'app> MessageHistoryUseCases<'app> {
                 return Ok(ConversationReply {
                     delivery_id: target,
                     state: ConversationReplyState::Missing,
+                    expression: None,
                 });
             };
-            entry.insert((archived.direction(), body.excerpt_source().to_owned()));
+            entry.insert((
+                archived.direction(),
+                body.excerpt_source().to_owned(),
+                body.reply_expression(),
+            ));
         }
-        let (direction, text) = &known[&target];
+        let (direction, text, expression) = &known[&target];
         let author_account_id = match direction {
             LocalMessageDirection::Outgoing => local_account,
             LocalMessageDirection::Incoming => peer,
@@ -1161,6 +1246,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 mentions_reader: *direction == LocalMessageDirection::Outgoing
                     && reply.direction() == LocalMessageDirection::Incoming,
             },
+            expression: *expression,
         })
     }
 }
@@ -1244,12 +1330,26 @@ pub(crate) fn open_archived(
                 .text
                 .into_inner(),
             attachments: Vec::new(),
+            gif: None,
+            gif_invalid: false,
         },
         ArchivedMessageBody::Attachments => {
             let body = decode_canonical_body::<DirectMessageAttachments>(&body)?;
             OpenedDirectMessage {
                 text: body.text.into_inner(),
                 attachments: body.attachments.into_inner(),
+                gif: None,
+                gif_invalid: false,
+            }
+        }
+        ArchivedMessageBody::Gif => {
+            let body = decode_canonical_body::<DirectMessageGif>(&body)?;
+            let valid = body.gif.validate().is_ok();
+            OpenedDirectMessage {
+                text: String::new(),
+                attachments: Vec::new(),
+                gif: valid.then(|| body.gif.into()),
+                gif_invalid: !valid,
             }
         }
     })
