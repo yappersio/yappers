@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge";
 import {
-  callStageLayout, callStageTiles, screenTileState, tileFlipKey,
+  callGridFit, callStageLayout, callStageTiles, screenTileState, stripColumnCount,
+  tileFlipKey, tileHasPicture,
   type CallStageInput, type StageMedia, type StagePerson,
 } from "./callStageModel";
 import type { MediaEntryState } from "../screenShare/watchController";
@@ -42,7 +43,6 @@ function input(overrides: Partial<CallStageInput> = {}): CallStageInput {
     watchedScreen: null,
     pinned: null,
     visibleCameras: new Set(["1:d:camera", "2:d:camera"]),
-    kind: "dm",
     device: "desktop",
     page: 0,
     pages: 1,
@@ -102,19 +102,22 @@ describe("every tile state of the design's table", () => {
 });
 
 describe("layouts", () => {
-  it("is a grid when nothing is watched or pinned", () => {
+  it("is a grid with the open screen as its own live tile, not a Watch gate", () => {
+    const key = "2:d:screen";
     const source = input({ streams: [camera(AIKO), screen(KENJI)],
+      watchedScreen: key, media: new Map([[key, media(key, "screen")]]),
       people: [person(SELF, "You", true), person(AIKO, "Aiko"), person(KENJI, "Kenji")] });
     const layout = callStageLayout(source, callStageTiles(source));
     expect(layout.mode).toBe("grid");
     expect(layout.grid).toHaveLength(4);
     expect(layout.grid.filter(tile => tile.kind === "camera")).toHaveLength(3);
+    expect(layout.grid.find(tile => tile.kind === "screen")?.state).toBe("screen-watched");
     expect(layout.focused).toBeNull();
   });
 
-  it("focuses a watched screen and keeps every camera in the strip", () => {
+  it("enlarges a watched screen on its Watch and keeps every camera in the strip", () => {
     const source = input({ streams: [camera(AIKO), screen(KENJI)],
-      watchedScreen: "2:d:screen",
+      watchedScreen: "2:d:screen", pinned: "2:d:screen",
       people: [person(SELF, "You", true), person(AIKO, "Aiko"), person(KENJI, "Kenji")] });
     const layout = callStageLayout(source, callStageTiles(source));
     expect(layout.mode).toBe("focus");
@@ -123,12 +126,22 @@ describe("layouts", () => {
     expect(layout.strip.some(tile => tile.id === "1:d:camera")).toBe(true);
   });
 
-  it("focuses a pinned camera, and a watched screen wins over the pin", () => {
+  it("focuses a pinned camera, and a screen card (not open) never takes the slot", () => {
     const pinned = input({ streams: [camera(AIKO), screen(KENJI)], pinned: "1:d:camera",
       people: [person(SELF, "You", true), person(AIKO, "Aiko"), person(KENJI, "Kenji")] });
     expect(callStageLayout(pinned, callStageTiles(pinned)).focused?.id).toBe("1:d:camera");
-    const both = { ...pinned, watchedScreen: "2:d:screen" };
-    expect(callStageLayout(both, callStageTiles(both)).focused?.id).toBe("2:d:screen");
+    const card = { ...pinned, pinned: "2:d:screen" };
+    expect(callStageLayout(card, callStageTiles(card)).focused).toBeNull();
+  });
+
+  it("marks a second live screen as Switch, and the first as the picture", () => {
+    const key = "1:d:screen";
+    const source = input({ streams: [screen(AIKO, "1"), screen(KENJI, "2")],
+      watchedScreen: key, media: new Map([[key, media(key, "screen")]]),
+      people: [person(SELF, "You", true), person(AIKO, "Aiko"), person(KENJI, "Kenji")] });
+    const tiles = callStageTiles(source);
+    expect(tiles.find(tile => tile.id === "1:d:screen")?.state).toBe("screen-watched");
+    expect(tiles.find(tile => tile.id === "2:d:screen")?.alternate).toBe(true);
   });
 
   it("gives a phone's one-to-one call the peer big and this device small", () => {
@@ -147,6 +160,64 @@ describe("layouts", () => {
     expect(layout.big?.id).toBe("1:d:screen");
     expect(layout.small.map(tile => tile.id)).toContain("1:d:camera");
   });
+
+});
+
+describe("the grid's 16:9 fit", () => {
+  it("takes the count with the largest tiles that still fit the box", () => {
+    expect(callGridFit(5, 436, 540)).toEqual({ columns: 2, rows: 3, scroll: false });
+    expect(callGridFit(1, 900, 600)).toEqual({ columns: 1, rows: 1, scroll: false });
+    expect(callGridFit(4, 900, 600)).toEqual({ columns: 2, rows: 2, scroll: false });
+  });
+
+  it("never leaves a portrait strip: a tall narrow box stacks fewer, larger tiles", () => {
+    const narrow = callGridFit(5, 180, 600);
+    expect(narrow.columns).toBe(1);
+    expect(narrow.rows).toBe(5);
+  });
+
+  it("scrolls rather than shrinking a full call to unreadable strips", () => {
+    const fit = callGridFit(16, 130, 200);
+    expect(fit.scroll).toBe(true);
+    expect(fit.columns).toBe(1);
+  });
+
+  it("has a stable answer before the first measurement", () => {
+    expect(callGridFit(1, 0, 0).columns).toBe(1);
+    expect(callGridFit(4, 0, 0).columns).toBe(2);
+    expect(callGridFit(9, 0, 0).columns).toBe(3);
+    expect(callGridFit(0, 0, 0)).toEqual({ columns: 1, rows: 0, scroll: false });
+  });
+});
+
+describe("the strip's whole tiles", () => {
+  it("shows three whole tiles in a nudge-wide stage and two in a phone's", () => {
+    expect(stripColumnCount(360)).toBe(3);
+    expect(stripColumnCount(341)).toBe(2);
+    expect(stripColumnCount(286)).toBe(2);
+  });
+
+  it("never makes a tile under 110 px or over 220 px", () => {
+    for (const width of [220, 286, 341, 360, 500, 700, 1000]) {
+      const columns = stripColumnCount(width);
+      const tile = (width - (columns - 1) * 12) / columns;
+      expect(tile).toBeGreaterThanOrEqual(110);
+      expect(tile).toBeLessThanOrEqual(220);
+    }
+  });
+});
+
+it("knows which tiles show a picture for the chat split", () => {
+  expect(tileHasPicture({ state: "live" })).toBe(true);
+  expect(tileHasPicture({ state: "screen-watched" })).toBe(true);
+  expect(tileHasPicture({ state: "own-camera" })).toBe(true);
+  expect(tileHasPicture({ state: "own-screen" })).toBe(true);
+  expect(tileHasPicture({ state: "reconnecting" })).toBe(true);
+  expect(tileHasPicture({ state: "camera-off" })).toBe(false);
+  expect(tileHasPicture({ state: "connecting" })).toBe(false);
+  expect(tileHasPicture({ state: "paused" })).toBe(false);
+  expect(tileHasPicture({ state: "cannot-play" })).toBe(false);
+  expect(tileHasPicture({ state: "screen-not-watched" })).toBe(false);
 });
 
 it("keeps a tile's FLIP key stable when it moves between the grid and the focus slot", () => {

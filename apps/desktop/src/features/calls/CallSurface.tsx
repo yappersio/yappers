@@ -1,3 +1,4 @@
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
@@ -7,12 +8,11 @@ import { useCallMedia, useCallMediaStage } from "./useCallMedia";
 import { callMediaRuntime } from "./callMediaRuntime";
 import { useCallStrip, type CallStripModel } from "./useCallStrip";
 import { CallSummary } from "./CallStrip";
-import { CALL_GRID_MAX, callColumns } from "./callPeopleModel";
 import { CallCompactFace } from "./CallParticipant";
 import { CallStageBar } from "./CallStageBar";
 import { useCallChatOpen } from "./callPresentation";
 import {
-  callStageLayout, callStageTiles, tileFlipKey,
+  callGridFit, callStageLayout, callStageTiles, stripColumnCount, tileFlipKey, tileHasPicture,
   type CallStageInput, type StagePerson,
 } from "./callStageModel";
 import { CallTileView } from "./CallTile";
@@ -55,6 +55,9 @@ export function CallSurface({ forceExpanded = false, host = "classic", showPlace
   const model = useCallStrip(), expanded = model !== null && (forceExpanded || model.expanded);
   const chatOpen = useCallChatOpen(model?.key ?? "");
   const [open, setOpen] = useState(false), [mounted, setMounted] = useState(expanded);
+  // A call with any picture takes the larger share of the stage and the chat: the owner can fold
+  // the chat away with the bar's key and give the call the whole width.
+  const [picture, setPicture] = useState(false);
   useEffect(() => {
     if (expanded) setMounted(true);
     const wait = expanded ? null : stageUnmountDelay(document.documentElement.dataset.hubMotion,
@@ -68,13 +71,14 @@ export function CallSurface({ forceExpanded = false, host = "classic", showPlace
     {showPlaceBar && !isMobileRuntime() && <CallPlaceBar model={model} />}
     <div className="call-expansion" data-call-expansion="" data-expanded={open}
       data-chat={chatOpen ? "open" : "closed"}
+      data-picture={picture ? "" : undefined}
       inert={!expanded || undefined} aria-hidden={!expanded || undefined}
       onTransitionEnd={event => {
         if (!expanded && event.target === event.currentTarget.firstElementChild) setMounted(false);
       }}>
       <div className="call-expansion-inner">{mounted && <CallStage model={model} compact={compact}
         showChatToggle={showChatToggle} escapeDisabled={escapeDisabled}
-        secondary={standing === "secondary"} />}</div>
+        onPicture={setPicture} secondary={standing === "secondary"} />}</div>
     </div>
   </>;
 }
@@ -115,13 +119,13 @@ function useEscapeTo(active: boolean, back: () => void) {
 /**
  * The call's stage: one shared surface for a direct call, a group and a Space voice channel, in
  * the classic view and in the Canvas call panel. The pure model (`callStageModel.ts`) names every
- * tile and its state; this component lays them out: a grid that pages past the device's camera
- * cap, a focus slot with a strip when a screen is watched or a tile pinned, and a phone's
- * one-to-one picture with this device's small draggable tile.
+ * tile and its state; this component lays them out: a 16:9 grid that pages past the device's
+ * camera cap, a focus slot with a strip when a tile is pinned or Watch enlarges a live screen, and
+ * a phone's one-to-one picture with this device's small draggable tile.
  */
-function CallStage({ model, compact, showChatToggle, escapeDisabled, secondary }: {
+function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, secondary }: {
   model: CallStripModel; compact: boolean; showChatToggle: boolean; escapeDisabled: boolean;
-  secondary: boolean;
+  onPicture(picture: boolean): void; secondary: boolean;
 }) {
   const { messages } = useI18n();
   const state = useCallMedia();
@@ -159,21 +163,38 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, secondary }
     watchedScreen: state.watchedScreen,
     pinned: state.pinned,
     visibleCameras: new Set(state.cameras ?? []),
-    kind: state.kind,
     device: mobile ? "phone" : "desktop",
     page: state.page,
     pages: state.pages,
   }), [people, streams, media, camera.on, ownScreen, state.watchedScreen, state.pinned,
-    state.kind, state.cameras, mobile, state.page, state.pages]);
+    state.cameras, mobile, state.page, state.pages]);
   const tiles = useMemo(() => callStageTiles(input), [input]);
   const layout = useMemo(() => callStageLayout(input, tiles), [input, tiles]);
+  const [gridNode, setGridNode] = useState<HTMLUListElement | null>(null);
+  const [stripNode, setStripNode] = useState<HTMLUListElement | null>(null);
+  const gridBox = useBoxSize(gridNode);
+  const fit = useMemo(() => callGridFit(layout.grid.length, gridBox.width, gridBox.height),
+    [layout.grid.length, gridBox.width, gridBox.height]);
+  const stripEdges = useStripOverflow(stripNode);
+  const stripBox = useBoxSize(stripNode);
+  const stripColumns = stripColumnCount(stripBox.width);
+  // A compact Canvas panel has no room for a grid beside a live screen: the open screen fills it.
+  const compactScreenTile = compact
+    ? layout.tiles.find(tile => tile.state === "screen-watched") ?? null : null;
+  const focusTile = layout.focused ??
+    (compactScreenTile === null ? null : { ...compactScreenTile, focused: true });
+  const stripTiles = focusTile === null ? []
+    : focusTile === layout.focused ? layout.strip
+      : layout.tiles.filter(tile => tile.id !== focusTile.id);
   const signature = `${model.key}:${layout.mode}:${state.page}:${state.pinned ?? ""}:` +
-    `${state.watchedScreen ?? ""}:${tiles.length}:${layout.focused?.id ?? ""}`;
+    `${state.watchedScreen ?? ""}:${tiles.length}:${focusTile?.id ?? ""}:${fit.columns}`;
   const surface = useRef<HTMLDivElement>(null);
   const tilesRef = useRef(tiles);
   tilesRef.current = tiles;
   useFlip(surface, signature);
   useEscapeTo(!escapeDisabled && layout.focused !== null, () => callMediaRuntime.clearFocus());
+  const picture = layout.tiles.some(tileHasPicture);
+  useEffect(() => { onPicture(picture); }, [picture, onPicture]);
 
   // Every rendered camera tile reports its measured height; selection turns it into low/main.
   useLayoutEffect(() => {
@@ -205,7 +226,7 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, secondary }
   const pin = (tileId: string) => {
     callMediaRuntime.setPinned(state.pinned === tileId ? null : tileId);
   };
-  const compactScreen = compact && layout.focused?.kind === "screen";
+  const compactScreen = compact && focusTile?.kind === "screen";
   const offPage = tiles.filter(tile => tile.offPage);
   const offPageList = offPage.length === 0 ? null : (
     <ul className="call-offpage" aria-hidden="true">
@@ -232,26 +253,52 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, secondary }
       {canSwap && <PipDrag surface={surface} pipKey={smallTiles[0]?.id ?? ""}
         onTap={() => setSwapped(value => !value)} />}
     </div>
-  ) : layout.focused !== null ? (
+  ) : focusTile !== null ? (
     <div ref={surface} className="call-surface" data-mobile={mobile || undefined}
       data-focus="" data-compact-screen={compactScreen || undefined}>
       <div className="call-focus">
-        <CallTileView tile={layout.focused} onPin={() => pin(layout.focused!.id)} />
+        <div className="call-focus-frame">
+          <CallTileView tile={focusTile} onPin={() => pin(focusTile.id)} />
+        </div>
       </div>
       <div className="call-others">
-        <ul data-call-roster="" className="call-strip-list"
-          aria-label={messages.voice.callPeople(model.people.length)}>
-          {layout.strip.map(tile => <CallTileView key={tile.id} tile={tile} onPin={() => pin(tile.id)} />)}
-        </ul>
+        <div className="call-strip-frame">
+          <ul ref={setStripNode} data-call-roster="" className="call-strip-list"
+            tabIndex={0} aria-label={messages.voice.callPeople(model.people.length)}
+            style={{ "--call-strip-cols": stripColumns } as CSSProperties}
+            data-overflow-start={stripEdges.start || undefined}
+            data-overflow-end={stripEdges.end || undefined}
+            onKeyDown={event => {
+              const delta = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1
+                : event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : 0;
+              if (delta === 0) return;
+              event.preventDefault();
+              scrollByTile(event.currentTarget, delta);
+            }}>
+            {stripTiles.map(tile => <CallTileView key={tile.id} tile={tile}
+              onPin={() => pin(tile.id)} />)}
+          </ul>
+          {stripEdges.start && <button type="button" className="call-strip-step" data-side="start"
+            aria-label={messages.voice.previousCameras}
+            onClick={() => { if (stripNode !== null) scrollByTile(stripNode, -1); }}>
+            <ChevronLeft size={16} aria-hidden="true" />
+          </button>}
+          {stripEdges.end && <button type="button" className="call-strip-step" data-side="end"
+            aria-label={messages.voice.nextCameras}
+            onClick={() => { if (stripNode !== null) scrollByTile(stripNode, 1); }}>
+            <ChevronRight size={16} aria-hidden="true" />
+          </button>}
+        </div>
         {offPageList}
         <CallCameraPager />
       </div>
     </div>
   ) : (
     <div ref={surface} className="call-surface" data-mobile={mobile || undefined}
-      data-grid-scroll={(layout.grid.length > CALL_GRID_MAX) || undefined}
-      style={{ "--call-cols": callColumns(layout.grid.length) } as CSSProperties}>
-      {layout.grid.length > 0 && <ul data-call-roster="" className="call-grid"
+      data-grid-scroll={fit.scroll || undefined}
+      style={{ "--call-cols": fit.columns } as CSSProperties}>
+      {layout.grid.length > 0 && <ul ref={setGridNode} data-call-roster="" className="call-grid"
+        data-scroll={fit.scroll || undefined}
         aria-label={messages.voice.callPeople(model.people.length)}>
         {layout.grid.map(tile => <CallTileView key={tile.id} tile={tile} onPin={() => pin(tile.id)} />)}
       </ul>}
@@ -275,6 +322,63 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, secondary }
     </div>
     <CallStageBar model={model} showChatToggle={showChatToggle} />
   </>;
+}
+
+/** The box a measured element lays out in; `0 x 0` before its first measure. */
+function useBoxSize(node: HTMLElement | null) {
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    if (node === null) return undefined;
+    const read = () => {
+      const next = { width: node.clientWidth, height: node.clientHeight };
+      setSize(previous => previous.width === next.width && previous.height === next.height
+        ? previous : next);
+    };
+    const observer = new ResizeObserver(read);
+    observer.observe(node);
+    read();
+    return () => observer.disconnect();
+  }, [node]);
+  return size;
+}
+
+/**
+ * Which ends of a strip overflow, for its edge fades: it follows a resize (a panel grows, the
+ * narrow stage stacks the strip) and its own scrolling, and goes quiet at the end it reached.
+ */
+function useStripOverflow(node: HTMLElement | null) {
+  const [edges, setEdges] = useState({ start: false, end: false });
+  useEffect(() => {
+    if (node === null) return undefined;
+    const update = () => {
+      const horizontal = node.scrollWidth > node.clientWidth + 1;
+      const position = horizontal ? node.scrollLeft : node.scrollTop;
+      const extent = horizontal ? node.clientWidth : node.clientHeight;
+      const total = horizontal ? node.scrollWidth : node.scrollHeight;
+      const next = { start: position > 1, end: position + extent < total - 1 };
+      setEdges(previous => previous.start === next.start && previous.end === next.end
+        ? previous : next);
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    node.addEventListener("scroll", update, { passive: true });
+    update();
+    return () => {
+      observer.disconnect();
+      node.removeEventListener("scroll", update);
+    };
+  }, [node]);
+  return edges;
+}
+
+/** One tile left or right, keeping the strip on whole tiles (scroll-snap does the rest). */
+function scrollByTile(node: HTMLElement, delta: number) {
+  const horizontal = node.scrollWidth > node.clientWidth + 1;
+  const tile = node.firstElementChild as HTMLElement | null;
+  const extent = (horizontal ? tile?.offsetWidth : tile?.offsetHeight) ?? 160;
+  const gap = parseFloat(getComputedStyle(node).columnGap) || 8;
+  const step = extent + gap;
+  node.scrollBy({ left: horizontal ? delta * step : 0, top: horizontal ? 0 : delta * step });
 }
 
 /** More cameras than this device receives at once: their pages. */

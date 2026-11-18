@@ -57,6 +57,7 @@ export const voiceMessages = {
   // The call stage's tiles and cards (M6).
   screenOf: (name: string) => `${name}'s screen`,
   watch: "Watch",
+  switchStream: "Switch",
   ownScreen: "You're sharing your screen",
   screenPaused: "Video paused to keep the call smooth",
   cannotPlay: "This device can't play this video",

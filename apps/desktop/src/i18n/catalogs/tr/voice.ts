@@ -44,6 +44,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   // The call stage's tiles and cards (M6).
   screenOf: (name: string) => `${name} ekranı`,
   watch: "İzle",
+  switchStream: "Değiştir",
   ownScreen: "Ekranını paylaşıyorsun",
   screenPaused: "Arama akıcı kalsın diye video duraklatıldı",
   cannotPlay: "Bu cihaz bu videoyu oynatamıyor",

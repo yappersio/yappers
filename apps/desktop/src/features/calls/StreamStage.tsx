@@ -171,6 +171,7 @@ export function WatchedScreenStage({ peer, name, onStopWatching }: {
     pinned: false,
     focused: true,
     sound: state.info?.sound === true,
+    alternate: false,
     media: key,
     offPage: false,
   };

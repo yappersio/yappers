@@ -234,15 +234,16 @@
   .call-stage-kept { display:flex; flex:1 1 auto; flex-direction:column; min-block-size:0; }
   .call-stage-kept[data-compact-hidden] { display:none; }
   .call-surface {
-    --voice-pitch:160px;
     --voice-gap:var(--hub-space-3);
+    /* The floating call bar owns this strip at the stage's foot: no tile or pager ends under it. */
+    --call-bar-reserve:calc(58px + 2 * var(--hub-space-2));
     position:relative;
     display:grid;
     grid-template-columns:minmax(0,1fr);
     grid-template-rows:minmax(0,1fr);
     min-block-size:0;
     overflow:hidden;
-    padding-block:var(--hub-space-2);
+    padding-block:var(--hub-space-2) var(--call-bar-reserve);
     padding-inline:var(--voice-room-inset,var(--hub-space-2))
       var(--voice-room-inset-end,var(--voice-room-inset,var(--hub-space-2)));
   }
@@ -250,28 +251,18 @@
     flex:1 1 auto;
   }
   .call-surface[data-mobile] {
-    --voice-pitch:calc((100% - var(--voice-gap)) / 2);
-    padding-block-end:calc(58px + 3 * var(--hub-space-2));
     border-block-end:1px solid var(--hub-line-default);
   }
   /*
-   * The grid: one, two, two by two, three by three, then the same three columns scroll. Every
-   * cell is the same size, with or without a camera; a watched screen fills the big slot.
+   * The grid: tiles keep a 16:9 box at every count and size (`callGridFit`), centered in the
+   * room the bar leaves; a count too tall for the box scrolls in whole tiles.
    */
-  .call-others {
-    display:grid;
-    grid-template-columns:minmax(0,1fr);
-    grid-template-rows:minmax(0,1fr) auto;
-    min-inline-size:0;
-    min-block-size:0;
-    row-gap:var(--hub-space-2);
-  }
   .call-grid {
     display:grid;
     grid-template-columns:repeat(var(--call-cols,2),minmax(0,1fr));
-    grid-auto-rows:minmax(0,1fr);
+    grid-auto-rows:auto;
     gap:var(--hub-space-2);
-    align-content:stretch;
+    align-content:center;
     inline-size:100%;
     block-size:100%;
     min-block-size:0;
@@ -279,96 +270,192 @@
     padding:0;
     list-style:none;
   }
-  .call-surface[data-grid-scroll] {
-    grid-template-rows:minmax(0,1fr) auto;
-    overflow:hidden;
-    overscroll-behavior-block:contain;
-  }
-  .call-surface[data-grid-scroll] .call-others {
-    grid-template-rows:auto auto;
-  }
-  .call-surface[data-grid-scroll] .call-grid {
-    block-size:100%;
+  .call-grid[data-scroll] {
+    align-content:start;
     overflow-y:auto;
     overscroll-behavior-block:contain;
-    grid-auto-rows:minmax(clamp(112px,24vh,240px),auto);
   }
-  /* A camera or screen tile fills its cell; the picture covers it, the avatar card keeps the same size. */
+  .call-grid[data-scroll]::-webkit-scrollbar { inline-size:6px; }
+  .call-grid[data-scroll]::-webkit-scrollbar-thumb {
+    border-radius:var(--hub-radius-pill);
+    background:var(--hub-line-strong);
+  }
+  .call-grid[data-scroll] > .call-tile {
+    scroll-snap-align:start;
+  }
+  .call-grid[data-scroll] { scroll-snap-type:y proximity; }
+  /* A camera or screen tile keeps its 16:9 box; the picture covers it, the avatar fills it. */
   .call-grid > .call-tile {
     inline-size:auto;
     block-size:auto;
     min-inline-size:0;
     min-block-size:0;
-  }
-  /* A watched screen fills the room between the edges; only its letterbox shows black. */
-  .call-surface[data-focus] .call-focus > .call-tile {
-    inline-size:100%;
-    block-size:100%;
+    aspect-ratio:16 / 9;
   }
   .call-surface[data-focus] {
+    grid-template-columns:minmax(0,1fr);
     grid-template-rows:minmax(0,1fr) auto;
     align-content:stretch;
     overflow:hidden;
-    /* The floating bar owns the bottom strip: the picture and the strip end above it. */
-    padding-block-end:calc(58px + 2 * var(--hub-space-2));
-  }
-  .call-surface[data-focus]:not([data-mobile]) {
-    grid-template-columns:minmax(0,1fr) var(--voice-pitch);
-    grid-template-rows:minmax(0,1fr);
-    column-gap:var(--hub-space-2);
+    row-gap:var(--hub-space-2);
   }
   .call-focus {
     display:grid;
+    place-items:center;
     min-block-size:0;
     min-inline-size:0;
+    /* The enlarged tile takes the largest 16:9 box that fits, never a taller letterbox. */
+    container-type:size;
   }
-  /* The others beside an enlarged picture: the same cards in one column (a row on a phone). */
+  .call-focus-frame {
+    display:grid;
+    inline-size:min(100cqi,calc(100cqb * 16 / 9));
+    aspect-ratio:16 / 9;
+    min-inline-size:0;
+    min-block-size:0;
+  }
+  .call-focus-frame > .call-tile {
+    inline-size:100%;
+    block-size:100%;
+  }
+  /* The others: one column beside a wide picture, a scrolling row below a narrow one. */
+  .call-others {
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:auto auto;
+    min-inline-size:0;
+    min-block-size:0;
+    row-gap:var(--hub-space-2);
+  }
+  .call-strip-frame {
+    position:relative;
+    display:grid;
+    min-inline-size:0;
+    min-block-size:0;
+  }
+  /* The strip's scroll steps: a visible affordance on the edge with more cameras, and a press
+   * moves exactly one whole tile. */
+  .call-strip-step {
+    position:absolute;
+    z-index:var(--hub-layer-local-overlay);
+    inset-block-start:50%;
+    transform:translateY(-50%);
+    display:grid;
+    place-items:center;
+    inline-size:28px;
+    block-size:28px;
+    padding:0;
+    border:var(--hub-line-width) solid var(--hub-line-default);
+    border-radius:var(--hub-radius-pill);
+    background:var(--hub-surface-overlay);
+    box-shadow:var(--hub-shadow-float);
+    color:var(--hub-text-body);
+    cursor:pointer;
+  }
+  .call-strip-step[data-side="start"] { inset-inline-start:var(--hub-space-1); }
+  .call-strip-step[data-side="end"] { inset-inline-end:var(--hub-space-1); }
+  .call-strip-step:focus-visible {
+    outline:var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+    outline-offset:2px;
+  }
   .call-strip-list {
-    display:flex;
-    flex-direction:column;
+    display:grid;
+    grid-auto-flow:column;
+    /* Whole tiles only: `stripColumnCount` keeps each between 110 and 220 px, so a camera is
+     * never cut mid-way and a scroll lands on whole tiles. */
+    grid-auto-columns:calc(
+      (100% - (var(--call-strip-cols,3) - 1) * var(--voice-gap)) / var(--call-strip-cols,3));
     gap:var(--voice-gap);
+    justify-content:start;
     margin:0;
     padding:0;
     list-style:none;
     min-block-size:0;
+    overflow-x:auto;
+    overflow-y:hidden;
+    overscroll-behavior-inline:contain;
+    scroll-snap-type:x mandatory;
+  }
+  .call-strip-list::-webkit-scrollbar { block-size:6px; }
+  .call-strip-list::-webkit-scrollbar-track {
+    border-radius:var(--hub-radius-pill);
+    background:var(--hub-line-subtle);
+  }
+  .call-strip-list::-webkit-scrollbar-thumb {
+    border-radius:var(--hub-radius-pill);
+    background:var(--hub-line-strong);
   }
   .call-strip-list > .call-tile {
     flex:none;
-    inline-size:var(--voice-pitch);
+    inline-size:auto;
+    block-size:auto;
     aspect-ratio:16 / 9;
+    scroll-snap-align:start;
   }
-  .call-surface[data-focus]:not([data-mobile]) .call-others {
-    overflow-y:auto;
-    overscroll-behavior-block:contain;
+  /* The overflow itself is the affordance: an edge fade that follows the strip's scroll. */
+  .call-strip-list[data-overflow-end] {
+    mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 28px),transparent 100%);
   }
-  .call-surface[data-mobile] .call-strip-list {
-    flex-direction:row;
-    overflow-x:auto;
-    overscroll-behavior-inline:contain;
+  .call-strip-list[data-overflow-start] {
+    mask-image:linear-gradient(to right,transparent 0,#000 28px,#000 100%);
   }
-  .call-surface[data-mobile] .call-strip-list > .call-tile {
-    flex:none;
-    inline-size:var(--voice-pitch);
+  .call-strip-list[data-overflow-start][data-overflow-end] {
+    mask-image:linear-gradient(to right,transparent 0,#000 28px,
+      #000 calc(100% - 28px),transparent 100%);
   }
-  /* A narrow stage (a small window) keeps the strip below the picture, as a phone does. */
-  @container call-stage (max-width:560px) {
+  .call-surface[data-focus] .call-strip-list:focus-visible {
+    outline:var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+    outline-offset:calc(-1 * var(--hub-focus-width));
+  }
+  /* A stage wide enough for the strip beside the picture: one readable column, scrolling when
+   * more cameras than the stage holds; every tile is whole (scroll-snap) and every one reachable. */
+  @container call-stage (min-width:1001px) {
     .call-surface[data-focus]:not([data-mobile]) {
-      grid-template-columns:minmax(0,1fr);
-      grid-template-rows:minmax(0,1fr) auto;
+      --voice-pitch:clamp(160px,16cqi,200px);
+      grid-template-columns:minmax(0,1fr) var(--voice-pitch);
+      grid-template-rows:minmax(0,1fr);
+      column-gap:var(--hub-space-2);
+      row-gap:0;
     }
     .call-surface[data-focus]:not([data-mobile]) .call-others {
-      overflow-y:visible;
+      grid-template-rows:minmax(0,1fr) auto;
     }
-    .call-surface .call-strip-list {
-      flex-direction:row;
-      overflow-x:auto;
-      overscroll-behavior-inline:contain;
+    .call-surface[data-focus]:not([data-mobile]) .call-strip-list {
+      display:flex;
+      flex-direction:column;
+      overflow-x:hidden;
+      overflow-y:auto;
+      scroll-snap-type:y mandatory;
+      scrollbar-gutter:stable;
     }
-    .call-surface .call-strip-list > .call-tile {
-      flex:none;
-      inline-size:var(--voice-pitch);
+    .call-surface[data-focus]:not([data-mobile]) .call-strip-list > .call-tile {
+      inline-size:100%;
+    }
+    .call-surface[data-focus]:not([data-mobile]) .call-strip-step {
+      inset-block-start:auto;
+      inset-inline-start:50%;
+      transform:translateX(-50%);
+    }
+    .call-surface[data-focus]:not([data-mobile]) .call-strip-step[data-side="start"] {
+      inset-block-start:var(--hub-space-1);
+    }
+    .call-surface[data-focus]:not([data-mobile]) .call-strip-step[data-side="end"] {
+      inset-block-end:var(--hub-space-1);
+      inset-inline-end:auto;
+    }
+    .call-surface[data-focus]:not([data-mobile]) .call-strip-list[data-overflow-end] {
+      mask-image:linear-gradient(to bottom,#000 0,#000 calc(100% - 28px),transparent 100%);
+    }
+    .call-surface[data-focus]:not([data-mobile]) .call-strip-list[data-overflow-start] {
+      mask-image:linear-gradient(to bottom,transparent 0,#000 28px,#000 100%);
+    }
+    .call-surface[data-focus]:not([data-mobile])
+      .call-strip-list[data-overflow-start][data-overflow-end] {
+      mask-image:linear-gradient(to bottom,transparent 0,#000 28px,
+        #000 calc(100% - 28px),transparent 100%);
     }
   }
+
   /*
    * A direct call on a phone: the other person's picture on the whole stage, this device's in a
    * small card in a corner. The card is moved with a transform only, so a drag never lays the
@@ -486,10 +573,6 @@
     justify-content:center;
     gap:var(--hub-space-3);
   }
-  /* The floating call bar owns the bottom strip: the pager sits above it, not under it. */
-  .call-surface:has(> .call-media-pager) {
-    padding-block-end:calc(58px + 2 * var(--hub-space-2));
-  }
   /*
    * One call tile (M6, design 4.12): every camera and screen, in every state. The picture or the
    * avatar fills the tile; the name and marks sit on the tile's own readable surface, never on the
@@ -560,6 +643,16 @@
     block-size:100%;
     min-block-size:0;
   }
+  /* An announced screen that waits (a second live one, or one this device stopped) is a live card. */
+  .call-tile-card {
+    align-content:center;
+    gap:var(--hub-space-1);
+    color:var(--hub-text-secondary);
+  }
+  .call-tile-card-live {
+    color:var(--hub-positive-ink);
+    font:var(--hub-type-caption);
+  }
   .call-tile-over {
     position:absolute;
     inset:0;
@@ -576,6 +669,7 @@
   }
   .call-tile-label {
     position:absolute;
+    z-index:var(--hub-layer-local-overlay);
     inset-inline-start:var(--hub-space-2);
     inset-block-end:var(--hub-space-2);
     display:flex;
@@ -588,7 +682,8 @@
     color:var(--hub-text-body);
     background:var(--hub-surface-overlay);
     font:var(--hub-type-caption);
-    pointer-events:none;
+    /* The name's own tooltip needs the pointer; the pin face sits above the rest of the tile. */
+    pointer-events:auto;
   }
   .call-tile-name {
     min-inline-size:0;
@@ -634,6 +729,26 @@
     inset-inline-start:var(--hub-space-2);
     justify-content:space-between;
     flex-wrap:wrap;
+  }
+  /* A live screen card's Watch or Switch sits at the top edge, clear of the name at the bottom. */
+  .call-tile-watch[data-card] {
+    inset-block-start:var(--hub-space-2);
+    inset-block-end:auto;
+  }
+  /* A live screen in the grid keeps Watch where the tile's top edge is free: it enlarges the
+   * same stage (a FLIP), never a gate to the picture. */
+  .call-tile-watch-focus {
+    position:absolute;
+    z-index:var(--hub-layer-local-overlay);
+    inset-block-start:var(--hub-space-2);
+    inset-inline-end:var(--hub-space-2);
+    display:flex;
+    align-items:center;
+    gap:var(--hub-space-1);
+    max-inline-size:calc(100% - 2 * var(--hub-space-2));
+    padding:var(--hub-space-0-5);
+    border-radius:var(--hub-radius-pill);
+    background:var(--hub-surface-overlay);
   }
   .call-tile[data-pulse] .call-tile-watch {
     animation:call-watch-pulse var(--hub-motion-fixed-180) var(--hub-ease-standard) infinite alternate;
@@ -703,15 +818,20 @@
     color:var(--hub-text-secondary);
     font:var(--hub-type-body);
   }
-  /* A compact Canvas panel with a watched screen: the picture fills the panel. */
+  /* A compact Canvas panel with a watched screen: the 16:9 picture fills the room above the bar. */
   .call-surface[data-compact-screen] {
-    padding:0;
+    padding-block:0 var(--call-bar-reserve);
+    padding-inline:0;
   }
   .call-surface[data-compact-screen] .call-others {
     display:none;
   }
   .call-surface[data-compact-screen] .call-focus {
     block-size:100%;
+  }
+  /* The panel's own bar is enough at that size; the tile's controls would cover the little picture. */
+  .call-surface[data-compact-screen] .call-tile-bar {
+    display:none;
   }
   @media (prefers-reduced-motion:reduce) {
     .call-tile[data-pulse] .call-tile-watch,
@@ -752,6 +872,14 @@
     display:grid;
     grid-template-columns:minmax(0,1fr) minmax(0,var(--call-chat-w,380px));
     grid-template-rows:auto minmax(0,1fr);
+  }
+  /* A call with any picture gives the stage the larger share (66%), the chat at most 380 px; the
+   * bar's Chat key folds the chat away for the whole width. The Space, group and DM hosts share it. */
+  .call-chat-layout:has(> .call-expansion[data-expanded="true"][data-picture]),
+  .group-chat-stage:has(> .call-expansion[data-expanded="true"][data-picture]),
+  .hub-scope-messages-surface.hub-part-root:has(
+    > .call-expansion[data-expanded="true"][data-picture]) {
+    --call-chat-w:min(380px,34%);
   }
   .call-chat-layout:has(> .call-expansion[data-expanded="true"]) > .call-place-bar {
     grid-column:1 / -1;

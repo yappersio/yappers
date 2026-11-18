@@ -26,16 +26,6 @@ export function callPeople(
 }
 const NO_LINKS: ReadonlyMap<string, VoicePeerLink> = new Map();
 
-/**
- * A group call's grid: one, two, then two by two, then three by three before it scrolls.
- */
-export function callColumns(count: number): 1 | 2 | 3 {
-  return count <= 1 ? 1 : count <= 4 ? 2 : 3;
-}
-
-/** Past a 3 by 3 grid the stage scrolls instead of shrinking every tile. */
-export const CALL_GRID_MAX = 9;
-
 export function callPersonSpeaks(
   person: VoiceTileModel, scope: CallScope,
   scoped: ScopedVoiceSpeakers, dm: readonly string[],

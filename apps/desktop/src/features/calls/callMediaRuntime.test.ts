@@ -116,7 +116,7 @@ it("asks low for a short tile and main for a tall one", async () => {
   f.lease.release();
 });
 
-it("opens a DM's screen on its own and a Space's only when watched", async () => {
+it("opens a DM's and a Space's screen on its own, with no Watch gate", async () => {
   const dm = fixture({ kind: "dm", participants: [SELF, AIKO], streams: [screen(AIKO)] });
   await settle();
   expect(dm.wants.some(({ key, ask }) => key === "1:d:screen" && ask !== null)).toBe(true);
@@ -124,9 +124,8 @@ it("opens a DM's screen on its own and a Space's only when watched", async () =>
 
   const space = fixture({ kind: "space", streams: [screen(AIKO)] });
   await settle();
-  expect(space.wants.some(({ key }) => key === "1:d:screen")).toBe(false);
-  expect(await space.runtime.watchScreen(AIKO)).toBe(true);
   expect(space.wants.some(({ key, ask }) => key === "1:d:screen" && ask !== null)).toBe(true);
+  expect(await space.runtime.watchScreen(AIKO)).toBe(true);
   space.runtime.stopScreen();
   expect(space.wants.at(-1)).toEqual({ key: "1:d:screen", ask: null });
   space.lease.release();
@@ -141,6 +140,18 @@ it("keeps the first of two screens and switches on Watch", async () => {
   expect(await f.runtime.watchScreen(KENJI)).toBe(true);
   expect(f.wants.filter(({ key, ask }) => key.endsWith(":screen") && ask !== null)
     .map(({ key }) => key)).toContain("2:d:screen");
+  f.lease.release();
+});
+
+it("only unpins on Escape, keeping the open screen's subscription", async () => {
+  const f = fixture({ streams: [screen(AIKO)] });
+  await settle();
+  f.runtime.setPinned("1:d:screen");
+  await settle();
+  expect(f.runtime.getSnapshot().pinned).toBe("1:d:screen");
+  f.runtime.clearFocus();
+  expect(f.runtime.getSnapshot().pinned).toBeNull();
+  expect(f.wants.filter(({ key, ask }) => key === "1:d:screen" && ask !== null)).toHaveLength(1);
   f.lease.release();
 });
 

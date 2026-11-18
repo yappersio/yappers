@@ -17,7 +17,6 @@ function stream(sharer: StreamPeer, track: "camera" | "screen", generation = "7"
 
 function input(overrides: Partial<SelectSubscriptionsInput> = {}): SelectSubscriptionsInput {
   return {
-    kind: "group",
     participants: [peer(0), peer(1), peer(2)],
     streams: [],
     tiles: [],
@@ -125,7 +124,6 @@ describe("which tiles subscribe", () => {
 
 describe("screens that open on their own", () => {
   const two = input({
-    kind: "dm",
     participants: [peer(0), peer(1)],
     streams: [stream(peer(1), "screen")],
   });
@@ -133,36 +131,36 @@ describe("screens that open on their own", () => {
   it("opens a DM's screen at once", () => {
     const selection = selectSubscriptions(two);
     expect(selection.screen).toEqual({ peer: peer(1), generation: "7" });
-    expect(selection.autoScreen).toBe(true);
     expect(selection.wants.find((want) => want.track === "screen")?.ask)
       .toEqual({ encoding: 0, maxTemporal: 1, maxHeight: 720 });
   });
 
-  it("opens a small group's screen at once, and keeps it when the group grows past four", () => {
-    const small = selectSubscriptions(input({
-      kind: "group", participants: [peer(0), peer(1), peer(2), peer(3)],
+  it("opens a Space's screen at once too, with no Watch gate", () => {
+    const selection = selectSubscriptions(input({
+      participants: [peer(0), peer(1), peer(2), peer(3), peer(4), peer(5)],
       streams: [stream(peer(1), "screen")],
     }));
-    expect(small.autoScreen).toBe(true);
+    expect(selection.screen).toEqual({ peer: peer(1), generation: "7" });
+    expect(selection.wants.some((want) => want.track === "screen")).toBe(true);
+  });
+
+  it("keeps the watched screen when the group grows or another is announced", () => {
+    const first = selectSubscriptions(input({
+      participants: [peer(0), peer(1), peer(2), peer(3)],
+      streams: [stream(peer(1), "screen")],
+    }));
     const grown = selectSubscriptions(input({
-      kind: "group", participants: [peer(0), peer(1), peer(2), peer(3), peer(4)],
-      streams: [stream(peer(1), "screen")], watchedScreen: small.screen,
+      participants: [peer(0), peer(1), peer(2), peer(3), peer(4)],
+      streams: [stream(peer(1), "screen"), stream(peer(4), "screen")],
+      watchedScreen: first.screen,
     }));
-    expect(grown.screen).toEqual(small.screen);
-    expect(grown.autoScreen).toBe(false);
+    expect(grown.screen).toEqual(first.screen);
+    expect(grown.wants.filter((want) => want.track === "screen")).toHaveLength(1);
   });
 
-  it("never opens a Space screen on its own", () => {
+  it("opens the first of two live screens; the second stays a Switch card", () => {
     const selection = selectSubscriptions(input({
-      kind: "space", streams: [stream(peer(1), "screen")],
-    }));
-    expect(selection.screen).toBeNull();
-    expect(selection.wants.some((want) => want.track === "screen")).toBe(false);
-  });
-
-  it("opens the first of two live screens and leaves the second to Watch", () => {
-    const selection = selectSubscriptions(input({
-      kind: "dm", participants: [peer(0), peer(1), peer(2)],
+      participants: [peer(0), peer(1), peer(2)],
       streams: [stream(peer(1), "screen", "1"), stream(peer(2), "screen", "2")],
     }));
     expect(selection.screen).toEqual({ peer: peer(1), generation: "1" });
@@ -171,12 +169,12 @@ describe("screens that open on their own", () => {
 
   it("does not reopen a screen this device stopped, but opens its next share", () => {
     const stopped = selectSubscriptions(input({
-      kind: "dm", participants: [peer(0), peer(1)],
+      participants: [peer(0), peer(1)],
       streams: [stream(peer(1), "screen", "1")], ignoredScreens: ["1:d:1"],
     }));
     expect(stopped.screen).toBeNull();
     const restarted = selectSubscriptions(input({
-      kind: "dm", participants: [peer(0), peer(1)],
+      participants: [peer(0), peer(1)],
       streams: [stream(peer(1), "screen", "2")], ignoredScreens: ["1:d:1"],
     }));
     expect(restarted.screen).toEqual({ peer: peer(1), generation: "2" });
@@ -184,7 +182,7 @@ describe("screens that open on their own", () => {
 
   it("keeps a watched screen and lowers it to T0 when the viewer is in trouble", () => {
     const selection = selectSubscriptions(input({
-      kind: "space", streams: [stream(peer(1), "screen")],
+      streams: [stream(peer(1), "screen")],
       watchedScreen: { peer: peer(1), generation: "7" },
       health: new Map([["1:d:screen", true]]),
     }));

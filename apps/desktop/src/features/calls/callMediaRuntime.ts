@@ -10,9 +10,10 @@
 //   await callMediaRuntime.watchScreen(peer);                    // Watch: the one screen
 //   await callMediaRuntime.stopScreen();
 //
-// Only visible tiles ask; a screen opens on its own in a DM and a group of at most four, and waits
-// for Watch in a Space (coordinator decision 4). One screen is watched per device. A tile hidden for
-// ten seconds stops; a hidden window, a background app or the app lock stops every subscription.
+// Only visible tiles ask; the first announced screen opens on its own in every call kind (owner
+// rule: no Watch click to see a stream), and a second shows a Switch card. One screen is watched
+// per device. A tile hidden for ten seconds stops; a hidden window, a background app or the app
+// lock stops every subscription.
 // One host shows a call: the Canvas panel outranks the classic view, and the other host says
 // "Shown in the call panel".
 
@@ -203,7 +204,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
     const device = deps.device();
     if (!shown || current === null) {
       applyWants({
-        wants: [], page: 0, pages: 1, screen: watched, autoScreen: false, mainCount: 0,
+        wants: [], page: 0, pages: 1, screen: watched, mainCount: 0,
       }, true);
       snapshot = {
         primary: false, page: 0, pages: 1, cameras: [], pinned: null, watchedScreen: null,
@@ -215,7 +216,6 @@ export function createCallMediaRuntime(deps: Dependencies = {
     const lowered = new Map<string, boolean>();
     for (const [key, state] of health) lowered.set(key, state.lowered);
     const selection = selectSubscriptions({
-      kind: current.kind,
       self: current.self,
       participants: current.participants,
       streams: current.streams,
@@ -377,9 +377,9 @@ export function createCallMediaRuntime(deps: Dependencies = {
       pinnedKey = key;
       sync();
     },
-    /** Escape or a second press: a watched screen goes, else the pin. */
+    /** Escape or a second press: the enlarged picture returns to the grid, still live. */
     clearFocus() {
-      if (watched !== null) { stopWatching(); return; }
+      if (pinnedKey === null) return;
       pinnedKey = null;
       sync();
     },

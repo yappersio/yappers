@@ -91,7 +91,8 @@
   :root:not([data-mobile-runtime])
     .group-chat-stage:has(> .call-expansion[data-expanded="true"]) {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, var(--hub-layout-aside-w));
+    grid-template-columns:
+      minmax(0, 1fr) minmax(0, var(--call-chat-w, var(--hub-layout-aside-w)));
     grid-template-rows: auto minmax(0, 1fr);
   }
   :root:not([data-mobile-runtime])

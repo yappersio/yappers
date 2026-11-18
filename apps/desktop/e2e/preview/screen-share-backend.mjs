@@ -518,10 +518,13 @@ export function screenShareBackend(context, options = {}) {
         person: `camera-${i}`, source: "camera", portrait: i === 1,
         state: (args.states ?? [])[i] ?? "live",
       }));
-      if (args.screen) {
-        const source = channel.participants.find(person => !person.video && person.accountId !== context.localAccountId());
-        script.streamers.push({ peer: { accountId: source.accountId, deviceId: source.deviceId }, spaceId: id, channelId: channel.channelId,
-          person: "screen", source: "screen", portrait: false, state: args.screenState ?? "live" });
+      const screens = channel.participants
+        .filter(person => !person.video && person.accountId !== context.localAccountId())
+        .slice(0, args.screens ?? (args.screen ? 1 : 0));
+      for (const [index, source] of screens.entries()) {
+        script.streamers.push({ peer: { accountId: source.accountId, deviceId: source.deviceId },
+          spaceId: id, channelId: channel.channelId, person: `screen-${index}`,
+          source: "screen", portrait: false, state: args.screenState ?? "live" });
       }
       context.invalidate(scope.channel(id, channel.channelId), scope.space(id));
       context.emit("scoped-voice-changed", { kind: "state" }); changed();

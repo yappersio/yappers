@@ -9,9 +9,12 @@ const TOKYO_LOUNGE_ROUTE = `/spaces/${spaceId("tokyo")}/channels/${channelId("to
 
 /** The live camera pictures in the call stage. */
 const LIVE_CAMERA = '.call-surface .call-tile[data-kind="camera"][data-state="live"]';
+const LIVE_SCREEN = '.call-surface .call-tile[data-kind="screen"][data-state="screen-watched"]';
 const FOCUS_SCREEN = '.call-surface[data-focus] .call-focus .call-tile[data-kind="screen"]';
 const FOCUS_CAMERA = '.call-surface[data-focus] .call-focus .call-tile[data-kind="camera"]';
-const WATCH_CARD = '.call-tile[data-state="screen-not-watched"] [data-call-part="watch"]';
+/** A live screen in the grid enlarges on Watch; a second live screen switches on Switch. */
+const SCREEN_WATCH = `${LIVE_SCREEN} [data-call-part="watch"]`;
+const SECOND_SCREEN = '.call-tile[data-state="screen-not-watched"] [data-call-part="switch"]';
 const OWN_CAMERA = '.call-surface .call-tile[data-state="own-camera"] .hub-camera-self';
 
 export const VOICE_SCENARIOS = [
@@ -114,16 +117,18 @@ export const VOICE_SCENARIOS = [
     { kind: "click", role: "button", nameKey: "screenShare.cameraOn" },
     { kind: "wait-for", selector: OWN_CAMERA }, { kind: "wait", ms: 600 },
   ] },
-  // The Space Watch card: a screen waits for an explicit Watch, then focuses with the cameras in
-  // the strip (acceptance: a watched screen never replaces the cameras).
-  { id: "call-media-watch-card", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
-    { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
-    { kind: "wait-for", selector: WATCH_CARD },
+  // No Watch gate: the Space's screen opens at once, and Watch only enlarges it (acceptance: a
+  // watched screen never replaces the cameras). A second live screen is a live Switch card.
+  { id: "call-media-second-screen", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 2, roster: 5, screens: 2 },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "wait-for", selector: SECOND_SCREEN },
   ] },
   { id: "call-media-screen-focus", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
     { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
-    { kind: "wait-for", selector: WATCH_CARD },
-    { kind: "click-target", selector: WATCH_CARD },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "wait-for", selector: LIVE_CAMERA },
+    { kind: "click-target", selector: SCREEN_WATCH },
     { kind: "wait-for", selector: FOCUS_SCREEN },
     { kind: "wait-for", selector: LIVE_CAMERA },
   ] },
@@ -133,44 +138,49 @@ export const VOICE_SCENARIOS = [
     { kind: "click-target", selector: `${LIVE_CAMERA} [data-call-part="pin"]` },
     { kind: "wait-for", selector: FOCUS_CAMERA },
   ] },
-  // The owner's acceptance shot: a 5-person call with 3 cameras and 1 screen, unfocused, focused
-  // and mid-transition (the 250 ms FLIP).
+  // The owner's acceptance shot: a 5-person call with 3 cameras and 1 screen, unfocused (the
+  // screen live in its grid tile, no click), focused (Watch), and mid-transition (the 250 ms FLIP).
   { id: "call-media-five-unfocused", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
     { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
-    { kind: "wait-for", selector: WATCH_CARD },
-    { kind: "click-target", selector: WATCH_CARD },
-    { kind: "wait-for", selector: FOCUS_SCREEN },
-    { kind: "click-target", selector: '.call-tile[data-kind="screen"][data-state="screen-watched"] [data-call-part="stop-watching"]' },
-    { kind: "wait-for", selector: WATCH_CARD },
+    { kind: "wait-for", selector: LIVE_SCREEN },
     { kind: "wait-for", selector: LIVE_CAMERA },
     { kind: "wait", ms: 400 },
   ] },
   { id: "call-media-five-focused", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
     { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
-    { kind: "wait-for", selector: WATCH_CARD },
-    { kind: "click-target", selector: WATCH_CARD },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "click-target", selector: SCREEN_WATCH },
     { kind: "wait-for", selector: FOCUS_SCREEN },
     { kind: "wait-for", selector: LIVE_CAMERA },
   ] },
   { id: "call-media-five-mid-transition", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
     { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
-    { kind: "wait-for", selector: WATCH_CARD },
-    { kind: "click-target", selector: WATCH_CARD },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "click-target", selector: SCREEN_WATCH },
     { kind: "wait", ms: 90 },
+  ] },
+  // The chat folded away: the whole stage width, so the camera strip stands beside the picture.
+  { id: "call-media-five-focus-wide", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "click-target", selector: SCREEN_WATCH },
+    { kind: "wait-for", selector: FOCUS_SCREEN },
+    { kind: "click-target", selector: '[data-call-part="chat"]' },
+    { kind: "wait", ms: 500 },
   ] },
   // The Canvas panel (one floating call panel per Canvas) and the classic host it outranks.
   { id: "call-media-canvas", world: "workspaces-three", route: "/workspaces", steps: [
     { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
-    { kind: "wait-for", selector: WATCH_CARD },
-    { kind: "click-target", selector: WATCH_CARD },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "click-target", selector: SCREEN_WATCH },
     { kind: "wait-for", selector: FOCUS_SCREEN },
     { kind: "navigate", route: "/workspaces" },
     { kind: "wait-for", selector: ".workspace-call-panel .call-tile" },
   ] },
   { id: "call-media-canvas-compact", world: "workspaces-three", route: "/workspaces", steps: [
     { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
-    { kind: "wait-for", selector: WATCH_CARD },
-    { kind: "click-target", selector: WATCH_CARD },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "click-target", selector: SCREEN_WATCH },
     { kind: "navigate", route: "/workspaces" },
     { kind: "wait-for", selector: ".workspace-call-panel .call-tile" },
     { kind: "resize-call-panel", width: 300, height: 210 },
@@ -178,8 +188,8 @@ export const VOICE_SCENARIOS = [
   ] },
   { id: "call-media-canvas-shown-elsewhere", world: "workspaces-three", route: "/workspaces", steps: [
     { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
-    { kind: "wait-for", selector: WATCH_CARD },
-    { kind: "click-target", selector: WATCH_CARD },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "click-target", selector: SCREEN_WATCH },
     { kind: "navigate", route: "/workspaces" },
     { kind: "wait-for", selector: ".workspace-call-panel .call-tile" },
     { kind: "wait-for", selector: '[data-workspace-window="window-1"] .workspace-voice [role="status"]' },

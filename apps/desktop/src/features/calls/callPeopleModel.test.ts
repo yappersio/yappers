@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { ScopedVoiceParticipant, ScopedVoiceSpeakers } from "../../bridge/scopedVoiceBridge";
 import type { AnnouncedStream } from "../../bridge/screenShareBridge";
-import { callColumns, callPeople, callPersonSpeaks, type CallScope } from "./callPeopleModel";
+import { callPeople, callPersonSpeaks, type CallScope } from "./callPeopleModel";
 
 function people(count: number) {
   const peers: ScopedVoiceParticipant[] = Array.from({ length: count }, (_, i) => ({
@@ -30,16 +30,6 @@ it("keeps every person in the call, with the camera mark only on the camera a pe
   expect(tiles[2]?.live).toBe(true);
   expect(tiles[3]?.video).toBe(false);
   expect(tiles[3]?.live).toBe(false);
-});
-
-it("lays the grid out as one, two, two by two, then three by three", () => {
-  expect(callColumns(1)).toBe(1);
-  expect(callColumns(2)).toBe(2);
-  expect(callColumns(3)).toBe(2);
-  expect(callColumns(4)).toBe(2);
-  expect(callColumns(5)).toBe(3);
-  expect(callColumns(9)).toBe(3);
-  expect(callColumns(26)).toBe(3);
 });
 
 it("selects speaking per peer", () => {

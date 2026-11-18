@@ -1,11 +1,11 @@
 // The call's media model (M6; design 4.7): pure functions over what the call announces, which
 // tiles are visible and how large, and how each subscription is doing. One policy for DM, group
 // and Space calls: only visible tiles subscribe, a short camera tile asks for `low`, the device's
-// caps decide how many pictures a page holds and how many are `main`, and a screen opens on its
-// own in a DM and a small group.
+// caps decide how many pictures a page holds and how many are `main`, and the first announced
+// screen opens on its own in every call kind (owner rule: no Watch click to see a stream).
 //
 //   const selection = selectSubscriptions({
-//     kind: "group", participants, streams, tiles, pinned, watchedScreen, ignoredScreens,
+//     participants, streams, tiles, pinned, watchedScreen, ignoredScreens,
 //     device: "desktop", page: 0, health,
 //   });
 //   for (const want of selection.wants) mediaRegistry.want(want.key, want.ask);
@@ -40,7 +40,7 @@ export const fullRetryDelay = (previous: number | null): number =>
 
 export const mediaPeerKey = (peer: StreamPeer): string => `${peer.accountId}:${peer.deviceId}`;
 
-/** How a call's screens open: a direct call and a small group open the first one on their own. */
+/** A call's kind: it names the session and the one-to-one shape; every kind opens a screen. */
 export type CallKind = "dm" | "group" | "space";
 
 /** The device's tile caps (coordinator decision 2). */
@@ -81,7 +81,6 @@ export interface WatchedScreen {
 }
 
 export interface SelectSubscriptionsInput {
-  kind: CallKind;
   self?: StreamPeer;
   participants: readonly StreamPeer[];
   streams: readonly AnnouncedStream[];
@@ -117,8 +116,6 @@ export interface SelectionResult {
   pages: number;
   /** The screen this device watches after the decision. */
   screen: WatchedScreen | null;
-  /** The first screen opened without a click, for the runtime's own bookkeeping. */
-  autoScreen: boolean;
   mainCount: number;
 }
 
@@ -133,11 +130,6 @@ function cameraKey(peer: StreamPeer): string {
 
 function samePeer(left: StreamPeer, right: StreamPeer): boolean {
   return left.accountId === right.accountId && left.deviceId === right.deviceId;
-}
-
-/** Whether an announced screen may open without a click: a DM or a group of at most 4. */
-export function autoWatchAllowed(kind: CallKind, participantCount: number): boolean {
-  return kind === "dm" || (kind === "group" && participantCount <= 4);
 }
 
 /** A camera's ask for its tile: `low` below 300 px or when it is not one of the `main` ones. */
@@ -222,7 +214,8 @@ export function selectSubscriptions(input: SelectSubscriptionsInput): SelectionR
   });
 
   // One watched screen per device. A watched one is kept while it is live; otherwise the first
-  // one opens in a DM or a small group, unless this device stopped that very share.
+  // one opens at once in every call kind, unless this device stopped that very share. A second
+  // live screen stays a card with Switch (owner rule: Watch never gates seeing a stream).
   const ignored = new Set(input.ignoredScreens);
   const liveScreen = (screen: WatchedScreen | null): AnnouncedStream | null => {
     if (screen === null) return null;
@@ -230,13 +223,9 @@ export function selectSubscriptions(input: SelectSubscriptionsInput): SelectionR
       stream.info.generation === screen.generation) ?? null;
   };
   let watched = liveScreen(input.watchedScreen);
-  let autoScreen = false;
-  if (watched === null && autoWatchAllowed(input.kind, input.participants.length)) {
-    const first = screens.find((stream) => !ignored.has(screenKey(stream.sharer, stream.info.generation)));
-    if (first !== undefined) {
-      watched = first;
-      autoScreen = true;
-    }
+  if (watched === null) {
+    watched = screens.find((stream) =>
+      !ignored.has(screenKey(stream.sharer, stream.info.generation))) ?? null;
   }
   const screen = watched === null
     ? null : { peer: watched.sharer, generation: watched.info.generation };
@@ -256,7 +245,6 @@ export function selectSubscriptions(input: SelectSubscriptionsInput): SelectionR
     page,
     pages,
     screen,
-    autoScreen,
     mainCount: mainSet.size,
   };
 }
@@ -328,7 +316,7 @@ export interface CallMediaSnapshot {
   pages: number;
   /** The media keys of the camera tiles on the page the viewer watches. */
   cameras: readonly string[];
-  /** The pinned camera's media key, or the watched screen won. */
+  /** The focused tile's media key: a pinned camera or an enlarged screen. */
   pinned: string | null;
   /** The media key of the screen this device watches, `null` in none. */
   watchedScreen: string | null;

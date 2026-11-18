@@ -5,8 +5,9 @@
 // A remote picture's canvas is the registry's kept element for its media key, so a tile that moves
 // between the grid, the focus slot, a page and another host never re-attaches the stream (#189).
 // The name and marks sit on the tile's own scrim, never on the raw video or backdrop. A screen
-// that is announced but not watched is a card with Watch; its gentle pulse is opacity only and
-// stops once the share was opened once.
+// opens on its own, so its tile is the picture with Watch only enlarging it; a second live screen
+// is a Switch card, and a share this device stopped is a card with Watch. The card's gentle pulse
+// is opacity only and stops once the share was opened once.
 
 import { Eye, Maximize2, Minimize2, Pause, ScreenShare, VideoOff, BarChart3 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -77,7 +78,9 @@ function TileLabel({ tile, name }: { tile: CallTile; name: string }) {
   const cannot = tile.state === "cannot-play";
   return (
     <span className="call-tile-label" data-part="label">
-      <span className="call-tile-name" data-truncate="" data-user-text="">{name}</span>
+      <HubTooltip kind="truncation" content={name}>
+        <span className="call-tile-name" data-truncate="" data-user-text="">{name}</span>
+      </HubTooltip>
       {paused && (
         <HubTooltip content={text.screenPaused}>
           <span className="call-tile-mark" data-mark="paused" role="img"
@@ -176,8 +179,12 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
   const text = messages.screenShare;
   const voice = messages.voice;
   const screenWatched = tile.state === "screen-watched";
-  const { fullscreen, toggle } = useFullscreenStage(screenWatched);
+  const { fullscreen, toggle } = useFullscreenStage(screenWatched && tile.focused);
   const [pulse, setPulse] = useState(() => tile.kind === "screen" && !opened.has(tile.id));
+  // A screen that opened on its own counts as seen: a later card for it does not pulse.
+  useEffect(() => {
+    if (tile.state === "screen-watched") opened.add(tile.id);
+  }, [tile.state, tile.id]);
   const share = useShareState(screenPublisher);
   const screenStream = tile.state === "own-screen" ? share.preview : null;
   const picture = (() => {
@@ -210,8 +217,9 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
             size="stage" stage standalone={false} />
         </span>;
       case "screen-not-watched":
-        return <span className="call-tile-avatar">
+        return <span className="call-tile-avatar call-tile-card">
           <ScreenShare size={28} aria-hidden="true" />
+          <span className="call-tile-card-live">{voice.live}</span>
         </span>;
     }
   })();
@@ -222,7 +230,8 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
     <li className="call-tile" data-kind={tile.kind} data-state={tile.state}
       data-local={tile.peer === null ? "" : undefined}
       data-size={size}
-      data-pulse={pulse ? "" : undefined}
+      data-pulse={pulse && tile.state === "screen-not-watched" && !tile.alternate &&
+        !opened.has(tile.id) ? "" : undefined}
       data-offpage={tile.offPage ? "" : undefined}
       data-fullscreen={fullscreen ? "" : undefined}
       data-pinned={tile.pinned ? "" : undefined}
@@ -230,14 +239,22 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
       <div className="call-tile-body" data-part="video">{picture}</div>
       {spinner && <span className="call-tile-spinner"><HubSpinner size={24} /></span>}
       {tile.state === "screen-not-watched" && tile.peer !== null && (
-        <div className="call-tile-watch">
+        <div className="call-tile-watch" data-card="">
           <HubButton size="sm" icon={<Eye size={15} aria-hidden="true" />}
-            data-call-part="watch"
+            data-call-part={tile.alternate ? "switch" : "watch"}
             onClick={() => {
               opened.add(tile.id);
               setPulse(false);
               void callMediaRuntime.watchScreen(tile.peer!);
             }}>
+            {tile.alternate ? voice.switchStream : voice.watch}
+          </HubButton>
+        </div>
+      )}
+      {tile.state === "screen-watched" && !tile.focused && (
+        <div className="call-tile-watch-focus" data-part="watch-focus">
+          <HubButton size="sm" icon={<Eye size={15} aria-hidden="true" />}
+            data-call-part="watch" onClick={onPin}>
             {voice.watch}
           </HubButton>
         </div>
@@ -251,7 +268,7 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
           </HubButton>
         </div>
       )}
-      {screenWatched && (
+      {screenWatched && tile.focused && (
         <div className="call-tile-bar" data-part="bar">
           {tile.sound && <StreamVolumeControl />}
           {tile.key !== null && <ViewerStats mediaKey={tile.key} />}
@@ -277,15 +294,17 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
         </div>
       )}
       {(tile.state === "live" || tile.state === "paused" || tile.state === "camera-off" ||
-        tile.state === "cannot-play" || tile.state === "screen-not-watched") &&
+        tile.state === "cannot-play") &&
         tile.peer !== null && (
         <button type="button" className="call-tile-pin" data-call-part="pin"
-          aria-pressed={tile.pinned} aria-label={messages.voice.cameraFocus(tile.name)}
+          aria-pressed={tile.pinned}
+          aria-label={tile.pinned ? messages.voice.cameraUnfocus(tile.name)
+            : messages.voice.cameraFocus(tile.name)}
           onClick={onPin} />
       )}
       {screenWatched && (
         <button type="button" className="call-tile-pin" data-call-part="pin"
-          aria-pressed={tile.focused} aria-label={text.fullScreen}
+          aria-pressed={tile.focused} aria-label={voice.watch}
           onClick={onPin} />
       )}
     </li>
