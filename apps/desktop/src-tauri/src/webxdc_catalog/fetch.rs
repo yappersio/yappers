@@ -23,6 +23,10 @@ const CATALOG_HOSTS: &[&str] = &[
     "objects.githubusercontent.com",
 ];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// GitHub redirects a release URL to its asset host. Each hop is checked
+/// before it is requested, so a compromised redirect cannot leak a request to
+/// an arbitrary host.
+const MAX_REDIRECTS: usize = 5;
 
 /// Fetch and verify the catalog. The pinned key is checked before any socket is
 /// opened, so an unconfigured build leaks nothing.
@@ -66,6 +70,7 @@ fn client() -> Result<Client, CatalogError> {
         .tls_backend_preconfigured(tls)
         .timeout(REQUEST_TIMEOUT)
         .user_agent(concat!("Yappers/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| CatalogError::Offline)
 }
@@ -80,21 +85,47 @@ async fn get_bytes(
     cap: usize,
     allow: fn(&Url) -> bool,
 ) -> Result<Vec<u8>, CatalogError> {
-    let parsed = Url::parse(url).map_err(|_| CatalogError::WrongHost)?;
-    if !allow(&parsed) {
+    let mut current = Url::parse(url).map_err(|_| CatalogError::WrongHost)?;
+    if !allow(&current) {
         return Err(CatalogError::WrongHost);
     }
-    let response = client
-        .get(parsed)
-        .send()
-        .await
-        .map_err(|_| CatalogError::Offline)?
-        .error_for_status()
-        .map_err(|_| CatalogError::Offline)?;
-    if !allow(response.url()) {
+    for _ in 0..=MAX_REDIRECTS {
+        let response = client
+            .get(current.clone())
+            .send()
+            .await
+            .map_err(|_| CatalogError::Offline)?;
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok());
+            current = checked_redirect(&current, location, allow)?;
+            continue;
+        }
+        if !response.status().is_success() {
+            return Err(CatalogError::Offline);
+        }
+        if !allow(response.url()) {
+            return Err(CatalogError::WrongHost);
+        }
+        return read_bounded(response, cap).await;
+    }
+    Err(CatalogError::Offline)
+}
+
+fn checked_redirect(
+    current: &Url,
+    location: Option<&str>,
+    allow: fn(&Url) -> bool,
+) -> Result<Url, CatalogError> {
+    let next = current
+        .join(location.ok_or(CatalogError::Offline)?)
+        .map_err(|_| CatalogError::WrongHost)?;
+    if !allow(&next) {
         return Err(CatalogError::WrongHost);
     }
-    read_bounded(response, cap).await
+    Ok(next)
 }
 
 /// Keep at most `cap` body bytes. A longer `Content-Length` is refused before
@@ -161,6 +192,37 @@ mod tests {
         assert_eq!(
             check_download(bytes, &wrong_hash),
             Err(CatalogError::HashMismatch)
+        );
+    }
+
+    #[test]
+    fn a_redirect_is_checked_before_it_is_requested() {
+        let github = Url::parse("https://github.com/o/r/releases/download/v1/a.xdc").unwrap();
+        let objects = checked_redirect(
+            &github,
+            Some("https://objects.githubusercontent.com/x"),
+            format::is_release_asset,
+        )
+        .unwrap();
+        assert_eq!(objects.host_str(), Some("objects.githubusercontent.com"));
+        let relative = checked_redirect(
+            &github,
+            Some("/o/r/releases/download/v2/b.xdc"),
+            format::is_release_asset,
+        )
+        .unwrap();
+        assert_eq!(relative.host_str(), Some("github.com"));
+        assert_eq!(
+            checked_redirect(
+                &github,
+                Some("https://example.com/x"),
+                format::is_release_asset
+            ),
+            Err(CatalogError::WrongHost)
+        );
+        assert_eq!(
+            checked_redirect(&github, None, format::is_release_asset),
+            Err(CatalogError::Offline)
         );
     }
 
