@@ -48,6 +48,10 @@ impl RoomPermissions {
     /// (the Space mirror). A Space-level permission no channel override
     /// reaches; MANAGE_SPACE grants the same (see [`Self::grants_mirror`]).
     pub const MIRROR_SPACE: Self = Self(1 << 18);
+    /// Add or remove items of the Space sticker pack inside its hidden
+    /// expressions channel. Bits 19, 20 and 21 belong to unmerged lanes, so
+    /// this lane takes 22. Space-wide; no channel override reaches it.
+    pub const MANAGE_EXPRESSIONS: Self = Self(1 << 22);
     pub const GROUP_MEMBER_BASE: Self = Self::VIEW_CHANNEL
         .union(Self::SEND_MESSAGE)
         .union(Self::JOIN_VOICE)
@@ -65,8 +69,9 @@ impl RoomPermissions {
         .union(Self::PIN_MESSAGES)
         .union(Self::STREAM);
 
-    /// Every permission this build knows.
-    pub const ALL_ASSIGNABLE: Self = Self(0x7ffff);
+    /// Every permission this build knows: bits 0-18 and 22. Bits 19, 20 and
+    /// 21 belong to unmerged lanes; the coordinator unions the masks at merge.
+    pub const ALL_ASSIGNABLE: Self = Self(0x47ffff);
 
     /// Any mask, unknown bits included.
     #[must_use]

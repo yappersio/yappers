@@ -2800,6 +2800,26 @@ fn channel_created_carries_an_optional_icon_of_icon_id_shape() {
     assert!(decode_canonical_body::<RoomChannelCreatedAction>(&long).is_err());
 }
 
+/// The expressions marker is an even field 2 with a zero-length value, so an
+/// older reader keeps it as an unknown field and sees an ordinary channel.
+#[test]
+fn channel_created_carries_the_even_expressions_marker() {
+    let mut marked = channel_created(RoomChannelType::TEXT, "general");
+    marked.ext.expressions = Some(());
+    let encoded = encode_canonical_body(&marked).unwrap();
+    assert!(encoded.ends_with(&[0x02, 0x02, 0x00]));
+    assert_eq!(
+        decode_canonical_body::<RoomChannelCreatedAction>(&encoded).unwrap(),
+        marked
+    );
+    let plain = encode_canonical_body(&channel_created(RoomChannelType::TEXT, "general")).unwrap();
+    assert_eq!(&encoded[..encoded.len() - 3], plain.as_slice());
+
+    let unknown =
+        postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[0x02, 0x02, 0x00]).unwrap();
+    assert_eq!(unknown.unknown.iter().next(), Some((2, &[][..])));
+}
+
 #[test]
 fn channel_created_rejects_unknown_channel_type_codes() {
     assert_eq!(RoomChannelType::TEXT.code(), 1);
@@ -2898,6 +2918,36 @@ fn space_updated(name: &str) -> RoomSpaceUpdatedAction {
         description: None,
         ext: Default::default(),
     }
+}
+
+/// A rating-only update is a meaningful Space update, and an unknown rating
+/// code is kept on the wire but reads as the `pg-13` default.
+#[test]
+fn space_updated_accepts_a_rating_only_change() {
+    let mut rating_only = RoomSpaceUpdatedAction {
+        version: WireVersion::new(),
+        name: None,
+        description: None,
+        ext: Default::default(),
+    };
+    rating_only.ext.giphy_rating = Some(hub_core::giphy::GiphyRating::G);
+    assert_eq!(rating_only.validate_shape(), Ok(()));
+    let encoded = encode_canonical_body(&rating_only).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomSpaceUpdatedAction>(&encoded).unwrap(),
+        rating_only
+    );
+
+    let mut unknown = rating_only.clone();
+    unknown.ext.giphy_rating =
+        Some(postcard::from_bytes(&postcard::to_allocvec(&9_u16).unwrap()).unwrap());
+    let encoded = encode_canonical_body(&unknown).unwrap();
+    let decoded = decode_canonical_body::<RoomSpaceUpdatedAction>(&encoded).unwrap();
+    assert_eq!(decoded, unknown);
+    assert_eq!(
+        decoded.ext.giphy_rating.unwrap().effective(),
+        hub_core::giphy::GiphyRating::PG_13
+    );
 }
 
 fn channel_archived() -> RoomChannelArchivedAction {

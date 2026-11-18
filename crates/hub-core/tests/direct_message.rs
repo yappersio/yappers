@@ -168,14 +168,18 @@ fn attachment(marker: u8) -> DirectMessageAttachment {
 
 /// A region of exactly `encoded_len` bytes, its length prefix included,
 /// holding one field `field` this build does not know.
-fn region(encoded_len: usize, field: u8) -> hub_core::codec::OpaqueExtensions {
+fn region_bytes(encoded_len: usize, field: u8) -> Vec<u8> {
     let entries = encoded_len - 2;
     let value = entries - 1 - 2;
     assert!((128..1 << 14).contains(&entries) && (128..1 << 14).contains(&value));
     let mut raw = vec![(entries as u8) | 0x80, (entries >> 7) as u8, field];
     raw.extend_from_slice(&[(value as u8) | 0x80, (value >> 7) as u8]);
     raw.resize(raw.len() + value, 0x5a);
-    postcard::from_bytes(&raw).unwrap()
+    raw
+}
+
+fn region(encoded_len: usize, field: u8) -> hub_core::codec::OpaqueExtensions {
+    postcard::from_bytes(&region_bytes(encoded_len, field)).unwrap()
 }
 
 fn attachments(
@@ -260,17 +264,19 @@ fn attachment_regions_keep_ignorable_fields_and_refuse_critical_or_oversized_one
         value
     );
 
-    let mut over = attachment(1);
-    over.ext = region(DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES + 1, 100);
-    assert!(encode_canonical_body(&attachments(None, "", vec![over])).is_err());
+    let mut over = attachments(None, "", vec![attachment(1)]);
+    over.ext = postcard::from_bytes(&region_bytes(
+        hub_core::limits::FRAME_EXTENSION_BYTES + 1,
+        100,
+    ))
+    .unwrap();
+    assert!(encode_canonical_body(&over).is_err());
 
-    let mut critical = attachment(1);
+    let mut critical = attachments(None, "", vec![attachment(1)]);
     critical.ext = postcard::from_bytes(&[3, 3, 1, 0xa5]).unwrap();
-    let raw = postcard::to_allocvec(&attachments(None, "", vec![critical])).unwrap();
-    // The body's own empty region is its last byte, which canonical bytes omit.
-    let raw = &raw[..raw.len() - 1];
+    let raw = postcard::to_allocvec(&critical).unwrap();
     assert!(matches!(
-        decode_canonical_body::<DirectMessageAttachments>(raw),
+        decode_canonical_body::<DirectMessageAttachments>(&raw),
         Err(hub_core::codec::CanonicalWireError::Unknown(_))
     ));
 }
@@ -552,6 +558,75 @@ fn edit_and_delete_reject_unknown_version_and_trailing_or_truncated_bytes() {
         for end in 0..raw.len() {
             assert!(!decodes(&raw[..end]));
         }
+    }
+}
+
+fn gif() -> hub_core::giphy::GiphyGif {
+    hub_core::giphy::GiphyGif {
+        id: hub_core::giphy::GiphyGifId::parse("abc123").unwrap(),
+        title: hub_core::giphy::GiphyTitle::sanitized("A waving crab"),
+        animated_url: hub_core::giphy::GiphyMediaUrl::parse(
+            "https://media.giphy.com/media/abc123/giphy.gif",
+        )
+        .unwrap(),
+        still_url: hub_core::giphy::GiphyMediaUrl::parse(
+            "https://media.giphy.com/media/abc123/giphy_s.gif",
+        )
+        .unwrap(),
+        width: 480,
+        height: 270,
+    }
+}
+
+fn gif_message(target: Option<u8>) -> DirectMessageGif {
+    DirectMessageGif {
+        version: WireVersion::new(),
+        reply_to: target.map(|target| DeliveryId::from_bytes([target; 16])),
+        gif: gif(),
+        ext: Default::default(),
+    }
+}
+
+/// A DM GIF keeps the dotted content type, matches its golden bytes, and the
+/// largest body stays inside the DM body bound.
+#[test]
+fn gif_matches_golden_bytes_and_round_trips() {
+    assert_eq!(
+        DIRECT_MESSAGE_GIF_CONTENT_TYPE,
+        "application/vnd.hub.direct-message.gif.v1"
+    );
+    for (name, value) in [
+        ("gif.plain", gif_message(None)),
+        ("gif.reply", gif_message(Some(5))),
+    ] {
+        let encoded = encode_canonical_body(&value).unwrap();
+        assert_eq!(encoded, vector(name), "{name}");
+        assert_eq!(
+            decode_canonical_body::<DirectMessageGif>(&encoded).unwrap(),
+            value
+        );
+    }
+    let maximum = gif_message(Some(9));
+    assert!(encode_canonical_body(&maximum).unwrap().len() <= DIRECT_MESSAGE_GIF_BYTES);
+}
+
+#[test]
+fn gif_rejects_a_zero_reply_target() {
+    assert_eq!(
+        gif_message(Some(0)).validate_shape(),
+        Err(DirectMessageError::InvalidTarget)
+    );
+    assert!(encode_canonical_body(&gif_message(Some(0))).is_err());
+}
+
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_direct_message_gif_vectors() {
+    for (name, value) in [
+        ("gif.plain", gif_message(None)),
+        ("gif.reply", gif_message(Some(5))),
+    ] {
+        println!("{name}={}", hex(&encode_canonical_body(&value).unwrap()));
     }
 }
 

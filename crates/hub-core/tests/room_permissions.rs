@@ -6,7 +6,7 @@ use hub_core::{
 
 #[test]
 fn permission_registry_matches_fixed_bit_and_byte_vectors() {
-    let vectors: [(RoomPermissions, u64, &[u8]); 22] = [
+    let vectors: [(RoomPermissions, u64, &[u8]); 23] = [
         (RoomPermissions::NONE, 0, &[0]),
         (RoomPermissions::VIEW_CHANNEL, 1, &[1]),
         (RoomPermissions::SEND_MESSAGE, 2, &[2]),
@@ -28,7 +28,16 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
         (RoomPermissions::STREAM, 65536, &[0x80, 0x80, 4]),
         (RoomPermissions::EDIT_INFO, 131072, &[0x80, 0x80, 8]),
         (RoomPermissions::MIRROR_SPACE, 262144, &[0x80, 0x80, 16]),
-        (RoomPermissions::ALL_ASSIGNABLE, 524287, &[0xff, 0xff, 31]),
+        (
+            RoomPermissions::MANAGE_EXPRESSIONS,
+            4_194_304,
+            &[0x80, 0x80, 0x80, 2],
+        ),
+        (
+            RoomPermissions::ALL_ASSIGNABLE,
+            4_718_591,
+            &[0xff, 0xff, 0x9f, 2],
+        ),
     ];
     for (permission, bits, encoded) in vectors {
         assert_eq!(permission.bits(), bits);

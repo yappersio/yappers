@@ -450,6 +450,10 @@ pub const KEY_BUNDLE_CHUNK_BYTES: usize =
 /// plan slice S33a): a maximum u64 Postcard varint. A mask keeps the bits a
 /// newer build sets (P-FORWARD-COMPAT D8), so they count in full.
 pub const ROOM_PERMISSIONS_MASK_BYTES: usize = 10;
+/// The most live items one Space sticker pack lists. A flood and storage
+/// bound on a shared asset (120 * 512 KiB = 60 MiB), not a cap on a member's
+/// personal pack, which has none. The add path refuses the 121st.
+pub const SPACE_EXPRESSIONS_MAX_ITEMS: usize = 120;
 /// Bound on the id of an icon of the app's built-in set, kebab-case ASCII:
 /// a role's badge or a channel's icon (test round 1, T10).
 pub const ROOM_ICON_ID_BYTES: usize = 48;
