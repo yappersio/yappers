@@ -67,6 +67,10 @@ blake3.workspace = true
 zip = { version = "=9.0.0", default-features = false }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# The webxdc spike's raw child webview (note 33 section 8.3). This is the exact
+# version Tauri already locks, with only the custom-protocol feature the `xdc`
+# scheme needs; no other crate is added.
+wry = { version = "=0.55.1", default-features = false, features = ["protocol"] }
 minisign-verify = "=0.2.5"
 # No "zip" feature: our updater artifacts are never zipped (Windows stages its
 # own installer), and that feature pulls zip 4 with its extraction advisories.

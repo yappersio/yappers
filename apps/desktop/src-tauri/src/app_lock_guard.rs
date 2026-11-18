@@ -450,6 +450,10 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "update_content_resource_settings",
     "update_profile",
     "use_default_server",
+    "webxdc_spike_close",
+    "webxdc_spike_open",
+    "webxdc_spike_report",
+    "webxdc_spike_set_visible",
 ];
 
 /// `handler` behind the lock guard.

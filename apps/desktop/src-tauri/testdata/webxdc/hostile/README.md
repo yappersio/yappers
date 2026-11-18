@@ -5,10 +5,13 @@
 **stored** (uncompressed) because the desktop build uses `zip` with
 `default-features = false`.
 
-`probe.js` tries every escape listed in design 3.2 and reports each outcome to
-the host over `window.parent.postMessage`. The host page
-(`apps/desktop/src/dev/webxdcSpike/host.ts`) is the only code that touches the
-Tauri bridge; the probe's `tauri_invoke` result is the gate.
+`probe.js` tries every escape listed in note 33 section 8.4 and reports each
+outcome to the host over wry's `window.ipc.postMessage` bridge, with the three
+closed kinds `result`, `done` and `storage`. The app runs in a raw
+`wry::WebView` child that Tauri never builds; the host page
+(`apps/desktop/src/dev/webxdcSpike/host.ts`) only places and hides that native
+view. The probes `tauri_invoke`, `main_ipc`, `main_dom` and the zero-connection
+sink are the gates.
 
 Rebuild the `.xdc` after editing a source file:
 

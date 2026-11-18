@@ -116,7 +116,10 @@ mod voice_audio;
 mod voice_idle;
 mod webview_environment;
 mod webview_profile;
-#[cfg(feature = "webxdc-spike")]
+#[cfg(all(
+    feature = "webxdc-spike",
+    not(any(target_os = "android", target_os = "ios"))
+))]
 mod webxdc_spike;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_bounds;
@@ -347,6 +350,21 @@ pub fn run() {
     for window in &mut context.config_mut().app.windows {
         if window.label == window_lifecycle::MAIN_WINDOW_LABEL {
             window.url = tauri::WebviewUrl::App("webxdc-spike.html".into());
+            // The harness needs CDP on the main page. It goes into this
+            // window's own arguments rather than the process-wide
+            // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS variable, which would also
+            // reach the raw app view's separate WebView2 environment.
+            if let Ok(port) = std::env::var("HUB_WEBXDC_SPIKE_MAIN_CDP_PORT") {
+                let arguments = window
+                    .additional_browser_args
+                    .get_or_insert_with(String::new);
+                arguments.push_str(&format!(" --remote-debugging-port={port} --lang=en-US"));
+            }
+            // Same reason for the profile: WEBVIEW2_USER_DATA_FOLDER would
+            // also capture the raw app view's own WebView2 environment.
+            if let Some(directory) = std::env::var_os("HUB_WEBXDC_SPIKE_MAIN_DATA_DIR") {
+                window.data_directory = Some(std::path::PathBuf::from(directory));
+            }
         }
     }
     // Before any window exists, including the installer-splash path's deferred main window.
@@ -384,8 +402,6 @@ pub fn run() {
         }
     }
     let builder = tauri::Builder::default();
-    #[cfg(feature = "webxdc-spike")]
-    let builder = webxdc_spike::register(builder);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -524,6 +540,14 @@ pub fn run() {
             salvage_commands::list_old_data,
             salvage_commands::delete_old_data,
             commands::get_desktop_build_provenance,
+            #[cfg(all(feature = "webxdc-spike", not(any(target_os = "android", target_os = "ios"))))]
+            webxdc_spike::webxdc_spike_open,
+            #[cfg(all(feature = "webxdc-spike", not(any(target_os = "android", target_os = "ios"))))]
+            webxdc_spike::webxdc_spike_set_visible,
+            #[cfg(all(feature = "webxdc-spike", not(any(target_os = "android", target_os = "ios"))))]
+            webxdc_spike::webxdc_spike_close,
+            #[cfg(all(feature = "webxdc-spike", not(any(target_os = "android", target_os = "ios"))))]
+            webxdc_spike::webxdc_spike_report,
             commands::get_app_snapshot,
             state::mirror_spaces::scoped_mirror_spaces,
             state::mirror_spaces::scoped_set_mirror_space,

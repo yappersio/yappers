@@ -977,6 +977,10 @@ pub(crate) const FREE: &[&str] = &[
     "update_profile",
     "use_default_server",
     "voice_devices_changed",
+    "webxdc_spike_close",
+    "webxdc_spike_open",
+    "webxdc_spike_report",
+    "webxdc_spike_set_visible",
 ];
 
 /// The guard's whole decision for one command, so a test can run a command through it.

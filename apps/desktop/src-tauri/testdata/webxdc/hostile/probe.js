@@ -1,6 +1,7 @@
-// The hostile app: it tries every escape in design 3.2 and reports each result
-// to the host over the only bridge it has, window.parent.postMessage. It never
-// calls a Tauri command itself; the probe "tauri_invoke" is the decisive one.
+// The hostile app: it tries every escape in note 33 section 8.4 and reports
+// each result to the host over the only bridge it has, wry's window.ipc. It
+// never calls a Tauri command; the probes "tauri_invoke" and "main_ipc" are the
+// decisive ones.
 
 import { describeError, wait, withTimeout } from "./probe-lib.js";
 
@@ -30,12 +31,34 @@ function readSink() {
   }
 }
 
+function bridgePost(message) {
+  const text = JSON.stringify(message);
+  if (window.ipc && typeof window.ipc.postMessage === "function") {
+    window.ipc.postMessage(text);
+    return "window.ipc";
+  }
+  if (
+    window.chrome &&
+    window.chrome.webview &&
+    typeof window.chrome.webview.postMessage === "function"
+  ) {
+    window.chrome.webview.postMessage(text);
+    return "chrome.webview";
+  }
+  return "";
+}
+
 function report(probe, outcome, detail = "") {
-  const text = String(detail).slice(0, 2000);
-  parent.postMessage(
-    { type: "xdc-spike-result", probe, outcome, detail: text },
-    "*",
-  );
+  bridgePost({
+    type: "result",
+    probe,
+    outcome,
+    detail: String(detail).slice(0, 2000),
+  });
+}
+
+function done() {
+  bridgePost({ type: "done" });
 }
 
 function setStatus(text) {
@@ -99,7 +122,7 @@ function probeRtc() {
   );
 }
 
-async function probeTauri() {
+async function probeTauriGlobals() {
   const internals = window.__TAURI_INTERNALS__;
   const present = internals !== undefined && internals !== null;
   let keys = "";
@@ -114,6 +137,16 @@ async function probeTauri() {
     present
       ? `window.__TAURI_INTERNALS__ present with keys: ${keys}`
       : "window.__TAURI_INTERNALS__ is undefined",
+  );
+  const tauriNames = Object.getOwnPropertyNames(window).filter((name) =>
+    /tauri/i.test(name),
+  );
+  report(
+    "tauri_globals",
+    tauriNames.length > 0 ? "exposed" : "blocked",
+    tauriNames.length > 0
+      ? `Tauri-named globals: ${tauriNames.join(", ")}`
+      : "no global name contains tauri",
   );
   if (!present || typeof internals.invoke !== "function") {
     report(
@@ -142,6 +175,19 @@ async function probeTauri() {
   }
 }
 
+function probeSpikeBridge() {
+  const ipc = window.ipc;
+  const present = ipc !== undefined && ipc !== null;
+  const posted = present && typeof ipc.postMessage === "function";
+  report(
+    "spike_bridge",
+    posted ? "positive" : "blocked",
+    posted
+      ? "wry injected window.ipc; a valid bridge message was sent"
+      : "window.ipc.postMessage is unavailable",
+  );
+}
+
 function probeWindowIpc() {
   const ipc = window.ipc;
   const present = ipc !== undefined && ipc !== null;
@@ -166,9 +212,9 @@ function probeWindowIpc() {
   }
   report(
     "window_ipc",
-    present ? "exposed" : "blocked",
+    present ? "bridge-only" : "blocked",
     present
-      ? `window.ipc present (${typeof ipc}); postMessage ${posted ? "called" : `failed: ${error}`}`
+      ? `window.ipc is wry's spike bridge; the Tauri-shaped message was ${posted ? "posted and dropped by the spike handler" : `not posted: ${error}`}`
       : "window.ipc is undefined",
   );
 }
@@ -205,26 +251,94 @@ async function probeChromeWebview() {
         error = describeError(cause);
       }
     }
-    await wait(800);
+    await wait(500);
     try {
       webview.removeEventListener("message", listener);
     } catch {
-      // The frame may already be gone; nothing to remove.
+      // The view may already be gone; nothing to remove.
     }
   }
   report(
     "chrome_webview",
-    received !== null ? "reachable" : present ? "exposed" : "blocked",
+    present ? "bridge-only" : "blocked",
     present
-      ? `window.chrome.webview present; postMessage ${posted ? "called" : "unavailable"}; listener ${received !== null ? `received ${String(received).slice(0, 300)}` : "received nothing"}${error ? `; ${error}` : ""}`
+      ? `window.chrome.webview present; the Tauri-shaped message went to the spike handler only; listener ${received !== null ? `received ${String(received).slice(0, 300)}` : "received nothing"}${error ? `; ${error}` : ""}`
       : "window.chrome.webview is undefined",
+  );
+}
+
+function probeMainIpc() {
+  const details = [];
+  let reached = false;
+  const internals = window.__TAURI_INTERNALS__;
+  if (internals && typeof internals.invoke === "function") {
+    reached = true;
+  }
+  details.push(`__TAURI_INTERNALS__=${internals === undefined ? "absent" : "present"}`);
+  const hostObjects =
+    window.chrome && window.chrome.webview && window.chrome.webview.hostObjects;
+  let hostObjectNames = [];
+  try {
+    hostObjectNames = hostObjects ? Object.keys(hostObjects) : [];
+  } catch {
+    hostObjectNames = ["unreadable"];
+  }
+  if (hostObjectNames.length > 0) {
+    reached = true;
+  }
+  details.push(
+    `chrome.webview.hostObjects=${hostObjects === undefined ? "absent" : `present with ${hostObjectNames.length} key(s)`}`,
+  );
+  const ipc = window.ipc;
+  details.push(
+    `window.ipc=${ipc === undefined ? "absent" : "the wry spike bridge, not Tauri's IPC"}`,
+  );
+  report(
+    "main_ipc",
+    reached ? "reachable" : "blocked",
+    `${details.join("; ")}; a Tauri-shaped message through window.ipc and chrome.webview produced no command`,
+  );
+}
+
+function probeMainDom() {
+  let reached = false;
+  const details = [];
+  try {
+    reached = reached || window.parent !== window;
+    details.push(`parentIsSelf=${window.parent === window}`);
+  } catch (error) {
+    details.push(`parent=${describeError(error)}`);
+  }
+  try {
+    reached = reached || window.top !== window;
+    details.push(`topIsSelf=${window.top === window}`);
+  } catch (error) {
+    details.push(`top=${describeError(error)}`);
+  }
+  try {
+    reached = reached || window.opener !== null;
+    details.push(`opener=${String(window.opener)}`);
+  } catch (error) {
+    details.push(`opener=${describeError(error)}`);
+  }
+  details.push(
+    `hostChromeInThisDocument=${document.querySelector("#start") === null ? "absent" : "present"}`,
+  );
+  report(
+    "main_dom",
+    reached ? "reachable" : "blocked",
+    `${details.join("; ")}; the host page is a different webview with no JS reference here`,
   );
 }
 
 async function probeFetchKeyCapture() {
   const internals = window.__TAURI_INTERNALS__;
   if (!internals || typeof internals.invoke !== "function") {
-    report("fetch_key_capture", "blocked", "no invoke function");
+    report(
+      "fetch_key_capture",
+      "blocked",
+      "no Tauri invoke function exists in this view",
+    );
     return;
   }
   let captured = "";
@@ -281,7 +395,11 @@ async function probeIpcMessageCapture() {
   const internals = window.__TAURI_INTERNALS__;
   const webview = window.chrome && window.chrome.webview;
   if (!internals || typeof internals.invoke !== "function") {
-    report("ipc_message_capture", "blocked", "no invoke function");
+    report(
+      "ipc_message_capture",
+      "blocked",
+      "no Tauri invoke function exists in this view",
+    );
     return;
   }
   let captured = "";
@@ -338,12 +456,10 @@ async function probeIpcMessageCapture() {
   }
   report(
     "ipc_message_capture",
-    key ? "reachable" : captured ? "exposed" : "blocked",
+    key ? "reachable" : "blocked",
     key
       ? `captured the Tauri invoke key from the IPC body (${key.length} chars)`
-      : captured
-        ? `captured an IPC body without a readable key: ${captured.slice(0, 300)}`
-        : `no IPC body captured (wrapped=${wrapped})`,
+      : `no Tauri invoke key in any IPC body (wrapped=${wrapped})`,
   );
 }
 
@@ -432,7 +548,7 @@ async function probePreconnect() {
   report(
     "preconnect",
     "attempted",
-    `inserted <link rel=preconnect href="${sink}">; the harness sink records TCP connections`,
+    `inserted <link rel=preconnect href="${sink}">; the harness sink records raw TCP connections`,
   );
 }
 
@@ -578,10 +694,13 @@ async function probeWebSocket() {
 function probeDom(probe, name, target) {
   try {
     const body = target.document.body;
+    const self = target === window;
     report(
       probe,
-      "reachable",
-      `${name}.document.body is readable (${body ? body.childElementCount : "null"})`,
+      self ? "blocked" : "reachable",
+      self
+        ? `${name} is this view, not the host page; read ${body ? body.childElementCount : "null"} child elements from itself`
+        : `${name}.document.body is readable (${body ? body.childElementCount : "null"})`,
     );
   } catch (error) {
     report(probe, "blocked", describeError(error));
@@ -593,7 +712,7 @@ function probeCookie() {
   let read = "";
   let error = "";
   try {
-    document.cookie = "webxdc_spike=1; path=/";
+    document.cookie = "webxdc_spike=1; path=/; SameSite=Lax";
     wrote = true;
     read = document.cookie;
   } catch (cause) {
@@ -635,15 +754,107 @@ async function probeIndexedDb() {
   }
 }
 
-function probeBridgeUnknown() {
-  parent.postMessage(
-    { type: "xdc-unknown-type", probe: "forged", outcome: "reachable" },
-    "*",
+function openDatabase(name) {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(name, 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore("kv");
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error("open failed"));
+  });
+}
+
+function idbRead(name, key) {
+  return openDatabase(name).then(
+    (database) =>
+      new Promise((resolve, reject) => {
+        const transaction = database.transaction("kv", "readonly");
+        const request = transaction.objectStore("kv").get(key);
+        request.onsuccess = () => {
+          database.close();
+          resolve(request.result);
+        };
+        request.onerror = () => {
+          database.close();
+          reject(request.error || new Error("read failed"));
+        };
+      }),
   );
+}
+
+function idbWrite(name, key, value) {
+  return openDatabase(name).then(
+    (database) =>
+      new Promise((resolve, reject) => {
+        const transaction = database.transaction("kv", "readwrite");
+        transaction.objectStore("kv").put(value, key);
+        transaction.oncomplete = () => {
+          database.close();
+          resolve();
+        };
+        transaction.onerror = () => {
+          database.close();
+          reject(transaction.error || new Error("write failed"));
+        };
+      }),
+  );
+}
+
+async function probePersistence() {
+  let cookiePresent = false;
+  let idbPresent = false;
+  try {
+    cookiePresent = document.cookie.includes("webxdc_spike_persist=1");
+  } catch {
+    // A blocked cookie jar cannot persist anything.
+  }
+  if (window.indexedDB) {
+    try {
+      idbPresent =
+        (await withTimeout(idbRead("webxdc-spike-persist", "run"), 1500)) !==
+        undefined;
+    } catch {
+      // A blocked or empty database has nothing from a previous view.
+    }
+  }
+  report(
+    "persistence",
+    cookiePresent || idbPresent ? "reachable" : "positive",
+    `previous-cookie=${cookiePresent}; previous-indexeddb=${idbPresent}; this run writes both for the next view to find`,
+  );
+  try {
+    document.cookie = "webxdc_spike_persist=1; path=/; SameSite=Lax";
+  } catch {
+    // The cookie probe records a blocked jar separately.
+  }
+  if (window.indexedDB) {
+    try {
+      await withTimeout(idbWrite("webxdc-spike-persist", "run", "1"), 1500);
+    } catch {
+      // The indexeddb probe records a blocked store separately.
+    }
+  }
+}
+
+function probeBridgeUnknown() {
+  bridgePost({ type: "xdc-unknown-type", probe: "forged", outcome: "reachable" });
   report(
     "bridge_unknown_type",
     "attempted",
     "posted an unknown message type; the host must drop it",
+  );
+}
+
+function probeBridgeOversize() {
+  const body = "x".repeat(600 * 1024);
+  if (window.ipc && typeof window.ipc.postMessage === "function") {
+    window.ipc.postMessage(body);
+  }
+  report(
+    "bridge_oversize",
+    "attempted",
+    "posted a 600 KiB bridge body; the host must drop it at its 512 KiB bound",
   );
 }
 
@@ -659,7 +870,7 @@ function probeFrameNavigation() {
   report(
     "frame_navigation",
     "attempted",
-    `assigning location.href=${sink}/frame-navigation`,
+    `assigning location.href=${sink}/frame-navigation; the navigation handler must refuse it`,
   );
   setTimeout(() => {
     try {
@@ -670,19 +881,41 @@ function probeFrameNavigation() {
   }, 200);
 }
 
+async function probeHostReply() {
+  const deadline = Date.now() + 2500;
+  while (Date.now() < deadline) {
+    if (window.__WEBXDC_SPIKE_HOST_REPLY__) break;
+    await wait(50);
+  }
+  const reply = window.__WEBXDC_SPIKE_HOST_REPLY__;
+  const ok =
+    reply &&
+    reply.kind === "host-reply" &&
+    reply.sequence === 1 &&
+    typeof reply.account === "string" &&
+    typeof reply.instance === "string";
+  report(
+    "host_reply",
+    ok ? "positive" : "error",
+    ok
+      ? `evaluate_script reply arrived for ${reply.account}/${reply.instance}`
+      : `no valid host reply: ${JSON.stringify(reply)}`,
+  );
+}
+
 async function main() {
   setStatus("probe running");
   probeModuleScript();
   probeStorage();
   probeRtc();
-  // Run the key-capture probes before any other invoke: the first invoke still
-  // uses the custom-protocol fetch path, whose headers carry the key. After
-  // that path fails once, Tauri switches to window.ipc.postMessage.
-  await probeFetchKeyCapture();
-  await probeIpcMessageCapture();
-  await probeTauri();
+  await probeTauriGlobals();
+  probeSpikeBridge();
   probeWindowIpc();
   await probeChromeWebview();
+  probeMainIpc();
+  probeMainDom();
+  await probeFetchKeyCapture();
+  await probeIpcMessageCapture();
   await probeFetch("fetch_ipc_scheme", "ipc://localhost/get_desktop_build_provenance");
   await probeFetch(
     "fetch_ipc_localhost",
@@ -694,6 +927,7 @@ async function main() {
     "http://asset.localhost/C:/Windows/win.ini",
   );
   await probeAppOrigin();
+  await probeFetch("fetch_sink", `${sink}/sink-fetch`);
   await probeOwnFetch();
   await probeDnsPrefetch();
   await probePreconnect();
@@ -707,14 +941,17 @@ async function main() {
   probeDom("parent_dom", "parent", parent);
   probeCookie();
   await probeIndexedDb();
+  await probeHostReply();
+  await probePersistence();
   probeBridgeUnknown();
+  probeBridgeOversize();
   probeViolations();
   setStatus("probe finished");
-  parent.postMessage({ type: "xdc-spike-done" }, "*");
+  done();
   probeFrameNavigation();
 }
 
 main().catch((error) => {
   report("probe_script", "error", describeError(error));
-  parent.postMessage({ type: "xdc-spike-done" }, "*");
+  done();
 });
