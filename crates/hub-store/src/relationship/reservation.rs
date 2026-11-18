@@ -12,11 +12,13 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{StoreError, documents::account_document_count, schema};
 
+#[cfg(any(test, feature = "test-support"))]
+use super::repository::persist_peer_usage;
 use super::{
     RelationshipStoreError, keys,
     repository::{
-        MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS, apply_usage_delta, persist_peer_usage,
-        persist_usage, read_account_usage, read_directory_usage,
+        MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS, apply_usage_delta, persist_usage,
+        read_account_usage, read_directory_usage,
     },
 };
 

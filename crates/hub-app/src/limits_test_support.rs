@@ -79,8 +79,10 @@ fn contacts_inner(
     let mut checkpoint = app
         .store()
         .account_views()
-        .load_current_checkpoint(local)
+        .current_view(local)
         .unwrap()
+        .unwrap()
+        .materialize_checkpoint()
         .unwrap();
     checkpoint.snapshot.id_body.contacts = BoundedVec::new(
         peer_accounts

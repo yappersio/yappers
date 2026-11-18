@@ -13,10 +13,10 @@ pub(super) fn initial_peer_governance_summaries(
     app: &HubApp,
     authority: &crate::CurrentManifestAuthority,
 ) -> Result<PeerGovernanceSummaries, DeviceCatalogError> {
-    let Some(checkpoint) = app
+    let Some(view) = app
         .store()
         .account_views()
-        .load_current_checkpoint(authority.manifest().id_body.account_id)?
+        .current_view(authority.manifest().id_body.account_id)?
     else {
         let Some(prepared) =
             crate::account_view_publication::prepare_checkpoint_candidate_with_peer_governance(
@@ -32,26 +32,44 @@ pub(super) fn initial_peer_governance_summaries(
         }
         return Ok(summaries);
     };
-    if checkpoint.snapshot.id_body.manifest != *authority.manifest() {
+    if view.manifest() != authority.manifest() {
         return Err(DeviceCatalogError::AuthorityChanged);
     }
-    manifest_and_summaries_from_checkpoint(app, &checkpoint).map(|(_, summaries)| summaries)
+    manifest_and_summaries_from_view(app, &view).map(|(_, summaries)| summaries)
 }
 
-pub(super) fn current_checkpoint_or_rebuild(
+pub(super) fn current_view_or_rebuild(
     app: &HubApp,
     account_id: AccountId,
-) -> Result<hub_core::account_view::AccountViewCheckpoint, DeviceCatalogError> {
-    if let Some(checkpoint) = app
-        .store()
-        .account_views()
-        .load_current_checkpoint(account_id)?
-    {
-        return Ok(checkpoint);
+) -> Result<Arc<hub_store::CurrentAccountView>, DeviceCatalogError> {
+    if let Some(view) = app.store().account_views().current_view(account_id)? {
+        return Ok(Arc::new(view));
     }
     Ok(crate::account_view_publication::retry_view_publication(
-        || app.rebuild_account_view(account_id),
+        || app.current_view(account_id),
     )?)
+}
+
+pub(crate) fn manifest_and_summaries_from_view(
+    app: &HubApp,
+    view: &hub_store::CurrentAccountView,
+) -> Result<(hub_core::manifest::DeviceManifest, PeerGovernanceSummaries), DeviceCatalogError> {
+    // R-1: a retired peer's document is no longer listed, so its governance summary is not
+    // either.
+    let retired: BTreeSet<AccountId> = app
+        .store()
+        .relationships()
+        .retired_peers(view.account_id())?
+        .into_iter()
+        .collect();
+    let summaries = view
+        .peers()
+        .values()
+        .filter_map(|row| row.peer_governance.as_ref())
+        .filter(|frontier| !retired.contains(&frontier.peer_account))
+        .map(|frontier| peer_governance_summary(app, frontier))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((view.manifest().clone(), BoundedVec::new(summaries)?))
 }
 
 pub(crate) fn manifest_and_summaries_from_checkpoint(
@@ -80,29 +98,14 @@ pub(crate) fn manifest_and_summaries_from_checkpoint(
     ))
 }
 
-pub(super) fn accepted_contacts(
-    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
-) -> BTreeSet<AccountId> {
-    checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
-        .map(|contact| contact.peer_account)
-        .collect()
+pub(super) fn accepted_contacts(view: &hub_store::CurrentAccountView) -> BTreeSet<AccountId> {
+    view.accepted_contacts().collect()
 }
 
 pub(super) fn pending_inbound_contacts(
-    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    view: &hub_store::CurrentAccountView,
 ) -> BTreeSet<AccountId> {
-    checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
+    view.contacts()
         .filter(|contact| contact.is_pending_inbound())
         .map(|contact| contact.peer_account)
         .collect()

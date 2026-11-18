@@ -26,7 +26,7 @@ fn listed_spaces(app: &HubApp) -> BTreeSet<RoomId> {
 }
 
 fn friends_of(app: &HubApp, account: AccountId) -> BTreeSet<AccountId> {
-    app.current_account_view(account)
+    app.current_checkpoint(account)
         .unwrap()
         .snapshot
         .id_body

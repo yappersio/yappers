@@ -587,14 +587,10 @@ mod tests {
         assert!(snapshot.snapshot().id_body.contacts.is_empty());
 
         // CAP1: exercise the real aggregate fold and canonical checkpoint
-        // encoder at the old maximum and a realistic3000-peer projection.
-        // The third legal projection crosses12MiB but still fits16MiB, proving
-        // that the admission budget is stricter than the frozen body ceiling.
-        for (peer_count, heads_per_pair, expected_admission) in [
-            (1024usize, 64usize, true),
-            (3000, 12, true),
-            (3000, 32, false),
-        ] {
+        // encoder at the old maximum and a realistic 3000-peer projection.
+        // P-2: the byte ceilings no longer admit or refuse a relationship;
+        // the count limits bind, and the encoder still bounds the body.
+        for (peer_count, heads_per_pair) in [(1024usize, 64usize), (3000, 12), (3000, 32)] {
             use hub_core::{
                 bounded::BoundedVec,
                 codec::encode_canonical_body,
@@ -697,7 +693,8 @@ mod tests {
             }
             documents.sort_by_key(|document| document.document_id);
             let built = build_account_view(&base, &relationships, [0; 32]).unwrap();
-            assert_eq!(built.live_friend_slots(), peer_count);
+            assert_eq!(built.live_friend_slots(), peer_count,);
+            assert!(peer_count <= hub_core::limits::MAX_RELATIONSHIP_PEERS);
             let frontier = AccountEvidenceFrontier {
                 version: WireVersion::new(),
                 account_id,
@@ -716,16 +713,7 @@ mod tests {
                     .unwrap()
                     .len()
             );
-            assert_eq!(
-                hub_core::account_view::relationship_growth_fits_encoding(validated.checkpoint()),
-                expected_admission
-            );
             assert!(bytes.len() < hub_core::limits::ACCOUNT_VIEW_SNAPSHOT_BYTES);
-            if expected_admission {
-                assert!(bytes.len() < hub_core::limits::RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES);
-            } else {
-                assert!(bytes.len() >= hub_core::limits::RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES);
-            }
         }
     }
 }

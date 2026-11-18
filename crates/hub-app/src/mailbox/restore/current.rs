@@ -133,25 +133,18 @@ fn metadata(
     manifest: &DeviceManifest,
 ) -> Result<RecoveryMetadata, AuthorityPublishError> {
     let account = state.account;
-    let checkpoint = store
+    let view = store
         .account_views()
-        .load_current_checkpoint(account)
+        .current_view(account)
         .map_err(|_| MailboxError::PendingAuthority)?
         .ok_or(MailboxError::PendingAuthority)?;
     let mut contacts = Vec::new();
-    for contact in checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .filter(|contact| {
-            matches!(
-                contact.state,
-                ContactState::ACCEPTED | ContactState::PENDING
-            )
-        })
-    {
+    for contact in view.contacts().filter(|contact| {
+        matches!(
+            contact.state,
+            ContactState::ACCEPTED | ContactState::PENDING
+        )
+    }) {
         let discovery = store
             .mailbox()
             .request_discovery(account, contact.peer_account)?

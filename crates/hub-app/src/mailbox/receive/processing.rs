@@ -259,19 +259,10 @@ fn accepted_contact(store: &hub_store::Store, account: AccountId, peer: AccountI
     match views.accepted_contact_status(account, peer) {
         Ok(Some(value)) => value,
         Ok(None) => views
-            .load_current_checkpoint(account)
+            .current_contact(account, peer)
             .ok()
             .flatten()
-            .is_some_and(|checkpoint| {
-                let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
-                contacts
-                    .binary_search_by_key(&peer, |contact| contact.peer_account)
-                    .is_ok_and(|index| {
-                        contacts.get(index).is_some_and(|contact| {
-                            contact.state == hub_core::wire::ContactState::ACCEPTED
-                        })
-                    })
-            }),
+            .is_some_and(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED),
         Err(_) => false,
     }
 }

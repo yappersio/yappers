@@ -185,7 +185,7 @@ async fn large_account_starts_server_and_recovers_verified_friend_receipt() {
     let checkpoint = receiver_app
         .store()
         .account_views()
-        .load_current_checkpoint(receiver_account)
+        .materialize_current_checkpoint(receiver_account)
         .unwrap()
         .unwrap();
     assert!(

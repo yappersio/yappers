@@ -217,30 +217,12 @@ fn plan_recovery(
     {
         return Planned::Stop;
     }
-    let Ok(view) = app.current_account_view(local) else {
+    let Ok(view) = app.current_view(local) else {
         return Planned::Retry;
     };
-    let operation = view
-        .snapshot
-        .id_body
-        .profile
-        .as_ref()
-        .map(|profile| profile.operation_id);
-    let revision = view
-        .snapshot
-        .id_body
-        .profile
-        .as_ref()
-        .map_or(0, |profile| profile.revision);
-    let accepted: std::collections::BTreeSet<_> = view
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .filter(|contact| contact.state == ContactState::ACCEPTED)
-        .map(|contact| contact.peer_account)
-        .collect();
+    let operation = view.profile().map(|profile| profile.operation_id);
+    let revision = view.profile().map_or(0, |profile| profile.revision);
+    let accepted: std::collections::BTreeSet<_> = view.accepted_contacts().collect();
     if accepted != state.accepted {
         state.accepted = accepted.clone();
         state.next_retention = None;

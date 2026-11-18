@@ -209,7 +209,7 @@ impl DeviceSyncHandler {
                 && account_view_rebuild_needed(self.app.as_ref(), account_id, report)
                     .unwrap_or(true)
             {
-                rebuilt = self.app.rebuild_account_view(account_id).ok();
+                rebuilt = self.app.current_view(account_id).ok();
             }
             match core_invalidation {
                 Some(invalidation) => {
@@ -773,7 +773,7 @@ async fn run_responder_turns(
     session: &mut ActiveSyncSession,
     limits: ProtocolLimits,
     rebuild: Option<(&HubApp, hub_core::ids::AccountId)>,
-    rebuilt: &mut Option<hub_core::account_view::AccountViewCheckpoint>,
+    rebuilt: &mut Option<std::sync::Arc<hub_store::CurrentAccountView>>,
     report: &mut DeviceSyncReport,
 ) -> Result<(), DeviceSyncNetworkError> {
     loop {
@@ -784,7 +784,7 @@ async fn run_responder_turns(
                 && remote_close
                 && account_view_rebuild_needed(app, account_id, report)?;
             if should_rebuild_on_final_responder_close(local_close, remote_close, rebuild_needed) {
-                *rebuilt = Some(app.rebuild_account_view(account_id)?);
+                *rebuilt = Some(app.current_view(account_id)?);
             }
         }
         write_record(stream, &record, limits, report).await?;
@@ -840,7 +840,7 @@ fn account_view_rebuild_needed(
         || app
             .store()
             .account_views()
-            .load_current_checkpoint(account_id)?
+            .current_view(account_id)?
             .is_none())
 }
 
@@ -1321,7 +1321,7 @@ impl SelectedDocument {
 
 struct SyncInvalidationBaseline {
     applied_document: DeviceSyncAppliedDocument,
-    checkpoint: Option<hub_core::account_view::AccountViewCheckpoint>,
+    view: Option<std::sync::Arc<hub_store::CurrentAccountView>>,
     /// ADR 0055 plan slice S37f: the local account's Space directory before
     /// an account-core sync, left records included, which the checkpoint
     /// does not show; `None` for any other document, or when it could not
@@ -1366,7 +1366,7 @@ impl ConnectionInvalidation {
                     );
                 }
             }
-            let rebuilt = match app.rebuild_account_view(*account_id) {
+            let rebuilt = match app.current_view(*account_id) {
                 Ok(rebuilt) => rebuilt,
                 Err(error) => {
                     if first_error.is_none() {
@@ -1377,10 +1377,7 @@ impl ConnectionInvalidation {
             };
             let baseline = SyncInvalidationBaseline {
                 applied_document: DeviceSyncAppliedDocument::Relationship,
-                checkpoint: account
-                    .baseline
-                    .take()
-                    .and_then(|baseline| baseline.checkpoint),
+                view: account.baseline.take().and_then(|baseline| baseline.view),
                 directory: None,
             };
             let peers: Vec<_> = account.relationship_peers.iter().copied().collect();
@@ -1410,10 +1407,11 @@ impl SyncInvalidationBaseline {
             .flatten();
         Ok(Self {
             applied_document,
-            checkpoint: app
+            view: app
                 .store()
                 .account_views()
-                .load_current_checkpoint(descriptor.account_id())?,
+                .current_view(descriptor.account_id())?
+                .map(std::sync::Arc::new),
             directory,
         })
     }
@@ -1424,7 +1422,7 @@ impl SyncInvalidationBaseline {
         self,
         app: &HubApp,
         account_id: AccountId,
-        rebuilt: Option<hub_core::account_view::AccountViewCheckpoint>,
+        rebuilt: Option<std::sync::Arc<hub_store::CurrentAccountView>>,
         peers: &[AccountId],
         report: &mut DeviceSyncReport,
     ) -> Result<(), DeviceSyncNetworkError> {
@@ -1435,19 +1433,16 @@ impl SyncInvalidationBaseline {
         report.applied_document = Some(self.applied_document);
         let rebuilt = match rebuilt {
             Some(rebuilt) => rebuilt,
-            None => app.rebuild_account_view(account_id)?,
+            None => app.current_view(account_id)?,
         };
         // ADR 0055 plan slice S37f: a changed Space directory changes the
         // Space list too -- a Space a sibling joined, left or is fetching.
-        // Its left records count, which the checkpoint does not show: a
-        // joined and a left record of one incarnation arriving together
-        // change no live entry, yet hide the Space.
-        let live_changed = self.checkpoint.as_ref().map_or_else(
-            || !rebuilt.snapshot.id_body.space_directory.is_empty(),
-            |checkpoint| {
-                checkpoint.snapshot.id_body.space_directory
-                    != rebuilt.snapshot.id_body.space_directory
-            },
+        // Its left records count, which the view does not show: a joined and a
+        // left record of one incarnation arriving together change no live
+        // entry, yet hide the Space.
+        let live_changed = self.view.as_ref().map_or_else(
+            || !rebuilt.space_directory().is_empty(),
+            |view| view.space_directory() != rebuilt.space_directory(),
         );
         let directory_changed = self.applied_document == DeviceSyncAppliedDocument::AccountCore
             && match (
@@ -1458,39 +1453,41 @@ impl SyncInvalidationBaseline {
                 _ => live_changed,
             };
         let (projection_changed, routes_changed) = match self.applied_document {
-            DeviceSyncAppliedDocument::AccountCore => self.checkpoint.as_ref().map_or_else(
+            DeviceSyncAppliedDocument::AccountCore => self.view.as_ref().map_or_else(
                 || {
-                    let contacts_changed = !rebuilt.snapshot.id_body.contacts.is_empty();
+                    let contacts_changed = !rebuilt.contacts().next().is_none();
                     (
-                        rebuilt.snapshot.id_body.profile.is_some()
-                            || !rebuilt.snapshot.id_body.space_directory.is_empty()
+                        rebuilt.profile().is_some()
+                            || !rebuilt.space_directory().is_empty()
                             || contacts_changed,
                         contacts_changed,
                     )
                 },
-                |checkpoint| {
-                    let contacts_changed =
-                        checkpoint.snapshot.id_body.contacts != rebuilt.snapshot.id_body.contacts;
+                |view| {
+                    let contacts_changed = view.contacts().ne(rebuilt.contacts());
                     (
-                        checkpoint.snapshot.id_body.profile != rebuilt.snapshot.id_body.profile
-                            || checkpoint.snapshot.id_body.space_directory
-                                != rebuilt.snapshot.id_body.space_directory
+                        view.profile() != rebuilt.profile()
+                            || view.space_directory() != rebuilt.space_directory()
                             || contacts_changed,
                         contacts_changed,
                     )
                 },
             ),
-            DeviceSyncAppliedDocument::Relationship => self.checkpoint.as_ref().map_or_else(
+            DeviceSyncAppliedDocument::Relationship => self.view.as_ref().map_or_else(
                 || {
-                    let changed = !rebuilt.snapshot.id_body.relationship_heads.is_empty()
-                        || !rebuilt.snapshot.id_body.contacts.is_empty();
+                    let changed = peers.iter().any(|peer| {
+                        rebuilt.peer(*peer).is_some_and(|row| {
+                            row.contact.is_some() || !row.relationship_heads.is_empty()
+                        })
+                    });
                     (changed, changed)
                 },
-                |checkpoint| {
-                    let changed = checkpoint.snapshot.id_body.relationship_heads
-                        != rebuilt.snapshot.id_body.relationship_heads
-                        || checkpoint.snapshot.id_body.contacts
-                            != rebuilt.snapshot.id_body.contacts;
+                |view| {
+                    let changed = peers.iter().any(|peer| {
+                        view.contact(*peer) != rebuilt.contact(*peer)
+                            || view.peer(*peer).map(|row| &row.relationship_heads)
+                                != rebuilt.peer(*peer).map(|row| &row.relationship_heads)
+                    });
                     (changed, changed)
                 },
             ),
@@ -1890,7 +1887,7 @@ mod tests {
         let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();
         let app = fixture.app.as_ref();
         let account = fixture.local.account_id();
-        let rebuilt = app.rebuild_account_view(account).unwrap();
+        let rebuilt = app.current_view(account).unwrap();
         let rebuilds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = Arc::clone(&rebuilds);
         crate::account_view_publication::set_rebuilt_view_pre_publish_hook_for_app(
@@ -1901,7 +1898,7 @@ mod tests {
         );
         let baseline = || SyncInvalidationBaseline {
             applied_document: DeviceSyncAppliedDocument::OtherAccount,
-            checkpoint: Some(rebuilt.clone()),
+            view: Some(Arc::clone(&rebuilt)),
             directory: None,
         };
         let mut report = DeviceSyncReport {
@@ -1909,9 +1906,10 @@ mod tests {
             ..DeviceSyncReport::default()
         };
         baseline()
-            .finalize(app, account, Some(rebuilt.clone()), &[], &mut report)
+            .finalize(app, account, Some(Arc::clone(&rebuilt)), &[], &mut report)
             .unwrap();
         assert_eq!(rebuilds.load(std::sync::atomic::Ordering::SeqCst), 0);
+        hub_store::touch_account_evidence_for_test(app.store(), account);
         baseline()
             .finalize(app, account, None, &[], &mut report)
             .unwrap();

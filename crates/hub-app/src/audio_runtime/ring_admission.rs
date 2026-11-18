@@ -253,12 +253,22 @@ fn refresh_local_authority(app: &HubApp, account_id: AccountId) {
     let before = app
         .store()
         .account_views()
-        .load_current_checkpoint(account_id)
+        .current_view(account_id)
         .ok()
-        .flatten();
+        .flatten()
+        .map(|view| view.state().view_root);
     match app.rebuild_account_view(account_id) {
         // Only a view that changed is news for the rest of the app.
-        Ok(after) if before.as_ref() != Some(&after) => {
+        Ok(_)
+            if before
+                != app
+                    .store()
+                    .account_views()
+                    .current_view(account_id)
+                    .ok()
+                    .flatten()
+                    .map(|view| view.state().view_root) =>
+        {
             app.notify_account_state_changed(account_id);
         }
         Ok(_) => {}
@@ -412,11 +422,11 @@ pub(super) fn load_ring_snapshot(
     peer_device: (DeviceId, u32),
 ) -> Result<RingSnapshot, RingLoadError<AdmissionError>> {
     let local = |error| RingLoadError::on(RingStale::Local, error);
-    let (local_checkpoint, local_manifest) =
+    let (local_view, local_manifest) =
         current_local_authority(app, local_account_id).map_err(local)?;
     // A caller who is not an accepted contact is refused, not stale: the view was just
     // read current, and rebuilding it for a stranger's ring would only amplify the ring.
-    require_accepted_contact(&local_checkpoint, peer_account_id).map_err(RingLoadError::refused)?;
+    require_accepted_contact(&local_view, peer_account_id).map_err(RingLoadError::refused)?;
     let local_entry = exact_active_device(
         &local_manifest,
         participant(
@@ -518,7 +528,7 @@ pub(crate) fn dm_call_current_authority(
     {
         return Err(Reason::AuthorityChanged);
     }
-    let (checkpoint, manifest) =
+    let (view, manifest) =
         current_local_authority(app, local_account_id).map_err(|_| Reason::AuthorityChanged)?;
     if app
         .account_block(local_account_id, peer_account_id)
@@ -527,7 +537,7 @@ pub(crate) fn dm_call_current_authority(
     {
         return Err(Reason::BlockedLocally);
     }
-    require_accepted_contact(&checkpoint, peer_account_id).map_err(|_| Reason::ContactEnded)?;
+    require_accepted_contact(&view, peer_account_id).map_err(|_| Reason::ContactEnded)?;
     let entry = exact_active_device(
         &manifest,
         participant(
@@ -556,9 +566,8 @@ pub(crate) fn dm_call_ring_targets(
         AdmissionError::Unavailable => RingTargetsError::Unavailable,
         AdmissionError::Changed => RingTargetsError::NotAContact,
     };
-    let (local_checkpoint, _) =
-        current_local_authority(app, local_account_id).map_err(targets_error)?;
-    require_accepted_contact(&local_checkpoint, peer_account_id).map_err(targets_error)?;
+    let (local_view, _) = current_local_authority(app, local_account_id).map_err(targets_error)?;
+    require_accepted_contact(&local_view, peer_account_id).map_err(targets_error)?;
     let authority = app
         .store()
         .peer_destinations()

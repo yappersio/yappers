@@ -316,7 +316,7 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
         .app_a
         .store()
         .account_views()
-        .load_current_checkpoint(account_id)
+        .materialize_current_checkpoint(account_id)
         .unwrap()
         .expect("first relationship sync publishes a current checkpoint");
     let relationship_peer_key = PeerSyncKey::new(
@@ -364,7 +364,7 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
             .app_a
             .store()
             .account_views()
-            .load_current_checkpoint(account_id)
+            .materialize_current_checkpoint(account_id)
             .unwrap(),
         Some(checkpoint_before_replay.clone())
     );
@@ -394,7 +394,7 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
     assert_eq!(
         reopened_a
             .account_views()
-            .load_current_checkpoint(account_id)
+            .materialize_current_checkpoint(account_id)
             .unwrap(),
         Some(checkpoint_before_replay)
     );

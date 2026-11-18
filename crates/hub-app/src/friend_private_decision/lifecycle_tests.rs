@@ -752,7 +752,7 @@ async fn failed_block_publication_releases_intent_for_fresh_real_retry() {
 /// The local account's contact of `peer` in `app`'s current account view,
 /// `None` when it has none.
 fn contact_state(app: &HubApp, local: AccountId, peer: AccountId) -> Option<ContactState> {
-    app.current_account_view(local)
+    app.current_checkpoint(local)
         .unwrap()
         .snapshot
         .id_body
@@ -835,7 +835,7 @@ async fn an_unblocked_person_can_be_sent_a_friend_request_again() {
         )
         .unwrap();
     assert_eq!(contact_state(app, local, peer), Some(ContactState::PENDING));
-    let checkpoint = app.current_account_view(local).unwrap();
+    let checkpoint = app.current_checkpoint(local).unwrap();
     let contact = checkpoint
         .snapshot
         .id_body

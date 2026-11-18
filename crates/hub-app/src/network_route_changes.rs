@@ -178,6 +178,19 @@ impl NetworkRouteChanges {
             .get(&local)
             .is_some_and(|changes| !changes.pending.is_empty())
     }
+
+    /// A plan that has just built every route from the current view has no peer left for a
+    /// full audit to discover; the change that raised the flag is already in those routes.
+    pub(crate) fn clear_unknown(&self, local: AccountId) {
+        if let Some(changes) = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&local)
+        {
+            changes.unknown = false;
+        }
+    }
 }
 
 impl crate::HubApp {

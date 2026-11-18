@@ -676,7 +676,7 @@ async fn a_space_peer_s_stored_governance_leaves_the_account_projection_whole() 
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(alice.account_id)
+            .materialize_current_checkpoint(alice.account_id)
             .unwrap()
             .is_some(),
         "a Space peer's governance left the stored view stale"
@@ -741,7 +741,7 @@ async fn a_send_right_after_an_evidence_write_waits_for_the_rebuilt_view() {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(alice.account_id)
+            .materialize_current_checkpoint(alice.account_id)
             .unwrap()
             .is_some()
     );
@@ -785,7 +785,7 @@ async fn a_view_read_whose_rebuild_meets_a_device_declaration_rebuilds_again() {
     );
     let refreshes = alice.app.account_view_refreshes_for_test();
 
-    alice.app.current_account_view(alice.account_id).unwrap();
+    alice.app.current_checkpoint(alice.account_id).unwrap();
     assert!(
         declarations.try_recv().unwrap().is_some(),
         "the declaration was written"
@@ -796,7 +796,7 @@ async fn a_view_read_whose_rebuild_meets_a_device_declaration_rebuilds_again() {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(alice.account_id)
+            .materialize_current_checkpoint(alice.account_id)
             .unwrap()
             .is_some()
     );
@@ -813,13 +813,13 @@ async fn a_reader_joining_a_rebuild_is_told_when_it_ends_instead_of_polling() {
     let refreshes = alice.app.account_view_refreshes_for_test();
 
     std::thread::scope(|scope| {
-        let rebuilder = scope.spawn(|| alice.app.current_account_view(alice.account_id).unwrap());
+        let rebuilder = scope.spawn(|| alice.app.current_view(alice.account_id).unwrap());
         rebuilding.recv().unwrap();
         let reads = alice.app.account_view_wait_reads_for_test();
         let waiter = scope.spawn(|| {
             alice
                 .app
-                .current_account_view_within(alice.account_id, std::time::Duration::from_secs(30))
+                .current_view_within(alice.account_id, std::time::Duration::from_secs(30))
                 .unwrap()
         });
         std::thread::sleep(std::time::Duration::from_millis(400));
@@ -856,7 +856,7 @@ async fn typing_never_waits_for_or_runs_an_account_view_rebuild() {
 
     let (rebuilding, release) = hold_next_rebuild(&alice.app);
     std::thread::scope(|scope| {
-        let rebuilder = scope.spawn(|| alice.app.current_account_view(alice.account_id).unwrap());
+        let rebuilder = scope.spawn(|| alice.app.current_view(alice.account_id).unwrap());
         rebuilding.recv().unwrap();
         let started = std::time::Instant::now();
         assert!(!alice.app.dm_typing_active(alice.account_id, bob.account_id));
@@ -882,7 +882,7 @@ async fn concurrent_readers_of_a_stale_view_share_one_rebuild() {
                 scope.spawn(|| {
                     alice
                         .app
-                        .current_account_view(alice.account_id)
+                        .current_checkpoint(alice.account_id)
                         .unwrap()
                         .snapshot
                         .id_body
@@ -949,7 +949,7 @@ fn invalidate_account_view(app: &HubApp, account_id: AccountId) {
     assert!(
         app.store()
             .account_views()
-            .load_current_checkpoint(account_id)
+            .materialize_current_checkpoint(account_id)
             .unwrap()
             .is_none()
     );
@@ -1159,6 +1159,7 @@ fn a_contact_whose_card_did_not_queue_backs_off_until_the_card_changes() {
 async fn ordinary_dm_authoring_uses_no_full_checkpoint_decode() {
     let Friends { alice, bob } = friends().await;
     hub_store::take_account_checkpoint_decodes_for_test();
+    let _ = crate::account_view_publication::take_full_peer_folds_for_test();
     alice
         .app
         .friend_packet_authoring()
@@ -1180,6 +1181,11 @@ async fn ordinary_dm_authoring_uses_no_full_checkpoint_decode() {
         )
         .unwrap();
     assert_eq!(hub_store::take_account_checkpoint_decodes_for_test(), 0);
+    assert_eq!(
+        crate::account_view_publication::take_full_peer_folds_for_test(),
+        0,
+        "a message must not rebuild every peer"
+    );
 }
 
 #[tokio::test]
@@ -1289,7 +1295,7 @@ async fn three_thousand_profile_recipients_resume_in_bounded_batches_without_che
         peers.iter().map(|(peer, _)| *peer).collect(),
     );
     let app = Arc::new(app);
-    let checkpoint = app.current_account_view(local).unwrap();
+    let checkpoint = app.current_checkpoint(local).unwrap();
     hub_store::reserve_relationship_peers_for_test(
         app.store(),
         local,
@@ -1498,7 +1504,7 @@ async fn evidence_written_during_every_rebuild_never_projects_the_account_withou
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(alice.account_id)
+            .materialize_current_checkpoint(alice.account_id)
             .unwrap()
             .is_some()
     );

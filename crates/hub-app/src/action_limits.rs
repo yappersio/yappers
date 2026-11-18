@@ -70,7 +70,6 @@ struct AccountSlots {
     facts: BTreeMap<RoomId, (u64, bool)>,
     pending_rooms: BTreeMap<RoomId, usize>,
     pending_friends: BTreeMap<AccountId, usize>,
-    retirement_after: Option<hub_core::ids::DocumentId>,
 }
 #[derive(Clone, Copy)]
 enum Target {
@@ -118,30 +117,6 @@ impl Drop for ActionReservation {
     }
 }
 impl ActionSlots {
-    pub(crate) fn retirement_cursor(
-        &self,
-        account: AccountId,
-    ) -> Option<hub_core::ids::DocumentId> {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .accounts
-            .get(&account)
-            .and_then(|slots| slots.retirement_after)
-    }
-    pub(crate) fn set_retirement_cursor(
-        &self,
-        account: AccountId,
-        after: Option<hub_core::ids::DocumentId>,
-    ) {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .accounts
-            .entry(account)
-            .or_default()
-            .retirement_after = after;
-    }
     pub(crate) fn reserve_eviction(
         self: &Arc<Self>,
         account: AccountId,

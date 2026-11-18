@@ -1,10 +1,12 @@
 //! Local growth admission is checked against a trusted current projection,
 //! then consumed under that same evidence revision in the publication write.
 use super::{RelationshipRepository, RelationshipStoreError};
-use crate::{UntrustedAccountViewEvidence, account_view::PreparedAccountEvidenceCas};
-use hub_core::{codec::encode_canonical_body, ids::AccountId, limits};
+use crate::{
+    CurrentAccountView, UntrustedAccountViewEvidence, account_view::PreparedAccountEvidenceCas,
+};
+use hub_core::{ids::AccountId, limits};
 use hub_viewbase::ValidatedAccountViewCheckpoint;
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableTable;
 
 // One publication can revive every legal selector of one pair. Reserve the
 // full pair and contact rather than trusting a caller's claimed head delta.
@@ -16,8 +18,6 @@ pub struct PreparedRelationshipGrowthAdmission {
     local_account: AccountId,
     peer_account: AccountId,
     evidence: PreparedAccountEvidenceCas,
-    snapshot_bytes: usize,
-    frontier_bytes: usize,
     ended_pair: bool,
 }
 #[derive(Clone, Debug)]
@@ -67,33 +67,18 @@ fn live_documents(
         .filter(|document_id| !retired.contains(document_id))
         .count()
 }
-impl PreparedRelationshipGrowthAdmission {
-    pub fn snapshot_bytes(&self) -> usize {
-        self.snapshot_bytes
-    }
-    pub fn frontier_bytes(&self) -> usize {
-        self.frontier_bytes
-    }
-}
 impl RelationshipRepository<'_> {
     /// Catalog reservations add only empty peer/frontier metadata. Actual lane
     /// and contact growth is guarded again when each document commits.
     pub fn prepare_catalog_growth_admission(
         &self,
         candidate: &UntrustedAccountViewEvidence,
-        validated: &ValidatedAccountViewCheckpoint,
         entries: &[hub_core::device_catalog::CatalogEntry],
     ) -> Result<PreparedRelationshipCatalogGrowthAdmission, RelationshipStoreError> {
         let local = candidate.account_id();
-        let checkpoint = validated.checkpoint();
-        if local != checkpoint.account_id
-            || candidate.evidence_token() != validated.evidence_token()
-            || candidate.publication().is_some()
-        {
+        if candidate.publication().is_some() {
             return Err(RelationshipStoreError::RetirementCasConflict);
         }
-        crate::account_view::validate_growth_candidate_shape(checkpoint, candidate)
-            .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
         let documents = catalog_documents(local, entries)?;
         let existing = candidate
             .reservations()
@@ -124,15 +109,6 @@ impl RelationshipRepository<'_> {
         )
         .saturating_add(new)
             > hub_core::device_catalog::MAX_CATALOG_ENTRIES
-            || encode_canonical_body(&checkpoint.snapshot)
-                .map_err(|_| RelationshipStoreError::SnapshotSizeQuota)?
-                .len()
-                >= limits::RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES
-            || encode_canonical_body(&checkpoint.frontier)
-                .map_err(|_| RelationshipStoreError::SnapshotSizeQuota)?
-                .len()
-                .saturating_add(new * 2048)
-                > limits::ACCOUNT_EVIDENCE_FRONTIER_BYTES
         {
             return Err(RelationshipStoreError::SnapshotSizeQuota);
         }
@@ -151,101 +127,61 @@ impl RelationshipRepository<'_> {
         validated: &ValidatedAccountViewCheckpoint,
         peer: AccountId,
     ) -> Result<PreparedRelationshipGrowthAdmission, RelationshipStoreError> {
+        let view = self
+            .store
+            .account_views()
+            .current_view(validated.checkpoint().account_id)
+            .map_err(|_| RelationshipStoreError::RetirementCasConflict)?
+            .ok_or(RelationshipStoreError::RetirementCasConflict)?;
         let evidence = self
             .store
             .account_views()
             .prepare_current_checkpoint_cas(receipt, validated)
             .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
-        let checkpoint = validated.checkpoint();
-        let read = self.store.database().begin_read()?;
-        let reservations =
-            super::reservation::account_snapshot_in_read(&read, checkpoint.account_id)?;
-        let retired_peers = reservations
-            .iter()
-            .filter(|row| row.retired)
-            .map(|row| row.descriptor.peer_account)
-            .collect::<std::collections::BTreeSet<_>>();
-        let retired_documents = reservations
-            .iter()
-            .filter(|row| row.retired)
-            .map(|row| row.document_id)
-            .collect::<std::collections::BTreeSet<_>>();
-        let already_live = checkpoint
-            .frontier
-            .peer_governance
-            .as_slice()
-            .iter()
-            .any(|item| item.peer_account == peer)
-            && !self.peer_is_retired(checkpoint.account_id, peer)?;
-        if !already_live
-            && self.usage(checkpoint.account_id)?.peer_reservation_count as usize
-                >= limits::MAX_RELATIONSHIP_PEERS
-        {
-            return Err(RelationshipStoreError::PeerQuotaExceeded);
-        }
-        let live_peers = checkpoint
-            .frontier
-            .peer_governance
-            .as_slice()
-            .iter()
-            .filter(|item| !retired_peers.contains(&item.peer_account))
-            .count();
-        let peer_already_live = checkpoint
-            .frontier
-            .peer_governance
-            .as_slice()
-            .iter()
-            .any(|item| item.peer_account == peer && !retired_peers.contains(&peer));
-        if peer == checkpoint.account_id
-            || !hub_core::account_view::relationship_growth_fits_encoding(checkpoint)
-            || (live_peers >= hub_core::device_catalog::MAX_CATALOG_PEERS && !peer_already_live)
+        let account = view.account_id();
+        let already_live = view.peer(peer).is_some();
+        if peer == account
+            || (!already_live
+                && view.state().live_friend_slots as usize >= limits::MAX_RELATIONSHIP_PEERS)
+            || (!already_live
+                && view.state().peer_count as usize >= hub_core::device_catalog::MAX_CATALOG_PEERS)
             || live_documents(
-                checkpoint
-                    .frontier
+                view.header()
                     .documents
                     .as_slice()
                     .iter()
-                    .map(|document| document.document_id),
-                &retired_documents,
+                    .map(|document| document.document_id)
+                    .chain(
+                        view.peers()
+                            .values()
+                            .filter_map(|row| row.document.as_ref())
+                            .map(|document| document.document_id),
+                    ),
+                &Default::default(),
             ) >= hub_core::device_catalog::MAX_CATALOG_ENTRIES
         {
             return Err(RelationshipStoreError::SnapshotSizeQuota);
         }
         Ok(PreparedRelationshipGrowthAdmission {
-            local_account: checkpoint.account_id,
+            local_account: account,
             peer_account: peer,
             evidence,
-            snapshot_bytes: encode_canonical_body(&checkpoint.snapshot)
-                .map_err(|_| RelationshipStoreError::SnapshotSizeQuota)?
-                .len(),
-            frontier_bytes: encode_canonical_body(&checkpoint.frontier)
-                .map_err(|_| RelationshipStoreError::SnapshotSizeQuota)?
-                .len(),
-            ended_pair: ended_pair(checkpoint, peer),
+            ended_pair: view.contact(peer).is_none_or(|contact| {
+                contact.state != hub_core::wire::ContactState::ACCEPTED
+                    && contact.state != hub_core::wire::ContactState::PENDING
+            }),
         })
     }
     pub fn prepare_growth_admission(
         &self,
         candidate: &UntrustedAccountViewEvidence,
-        validated: &ValidatedAccountViewCheckpoint,
+        view: Option<&CurrentAccountView>,
         peer: AccountId,
     ) -> Result<PreparedRelationshipGrowthAdmission, RelationshipStoreError> {
-        let checkpoint = validated.checkpoint();
-        if candidate.account_id() != checkpoint.account_id
-            || candidate.publication().is_some()
-            || candidate.evidence_token() != validated.evidence_token()
-            || peer == checkpoint.account_id
-        {
+        let account = candidate.account_id();
+        if candidate.publication().is_some() || peer == account {
             return Err(RelationshipStoreError::RetirementCasConflict);
         }
-        crate::account_view::validate_growth_candidate_shape(checkpoint, candidate)
-            .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
-        let snapshot_bytes = encode_canonical_body(&checkpoint.snapshot)
-            .map_err(|_| RelationshipStoreError::SnapshotSizeQuota)?
-            .len();
-        let frontier_bytes = encode_canonical_body(&checkpoint.frontier)
-            .map_err(|_| RelationshipStoreError::SnapshotSizeQuota)?
-            .len();
         let already_live = candidate
             .reservations()
             .iter()
@@ -260,8 +196,6 @@ impl RelationshipRepository<'_> {
         {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }
-        // Counts are necessary as well as bytes: existing retained evidence
-        // cannot be truncated to make a newly admitted pair encodable.
         let live_reservations = candidate
             .reservations()
             .iter()
@@ -273,12 +207,11 @@ impl RelationshipRepository<'_> {
             .filter(|row| row.retired)
             .map(|row| row.document_id)
             .collect();
-        if !hub_core::account_view::relationship_growth_fits_encoding(checkpoint)
-            || (live_reservations >= hub_core::device_catalog::MAX_CATALOG_PEERS
-                && !candidate
-                    .reservations()
-                    .iter()
-                    .any(|reservation| reservation.descriptor.peer_account == peer))
+        if (live_reservations >= hub_core::device_catalog::MAX_CATALOG_PEERS
+            && !candidate
+                .reservations()
+                .iter()
+                .any(|reservation| reservation.descriptor.peer_account == peer))
             || live_documents(
                 candidate
                     .documents()
@@ -290,15 +223,27 @@ impl RelationshipRepository<'_> {
             return Err(RelationshipStoreError::SnapshotSizeQuota);
         }
         Ok(PreparedRelationshipGrowthAdmission {
-            local_account: checkpoint.account_id,
+            local_account: account,
             peer_account: peer,
             evidence: candidate
                 .prepared_account_cas()
                 .ok_or(RelationshipStoreError::RetirementCasConflict)?
                 .clone(),
-            snapshot_bytes,
-            frontier_bytes,
-            ended_pair: ended_pair(checkpoint, peer),
+            ended_pair: view.map_or_else(
+                || {
+                    candidate
+                        .reservations()
+                        .iter()
+                        .find(|row| row.descriptor.peer_account == peer)
+                        .is_none_or(|row| row.retired)
+                },
+                |view| {
+                    view.contact(peer).is_none_or(|contact| {
+                        contact.state != hub_core::wire::ContactState::ACCEPTED
+                            && contact.state != hub_core::wire::ContactState::PENDING
+                    })
+                },
+            ),
         })
     }
 }
@@ -372,20 +317,6 @@ pub(super) fn require_growth_in_write(
         return Err(RelationshipStoreError::RetirementCasConflict);
     }
     Ok(())
-}
-
-fn ended_pair(checkpoint: &hub_core::account_view::AccountViewCheckpoint, peer: AccountId) -> bool {
-    checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .find(|contact| contact.peer_account == peer)
-        .is_none_or(|contact| {
-            contact.state != hub_core::wire::ContactState::ACCEPTED
-                && contact.state != hub_core::wire::ContactState::PENDING
-        })
 }
 
 #[cfg(test)]

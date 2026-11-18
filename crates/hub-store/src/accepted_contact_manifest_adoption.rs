@@ -1103,7 +1103,7 @@ mod tests {
             assert!(
                 store
                     .account_views()
-                    .load_current_checkpoint(local)
+                    .materialize_current_checkpoint(local)
                     .unwrap()
                     .is_none()
             );
@@ -1185,7 +1185,7 @@ mod tests {
         assert!(
             store
                 .account_views()
-                .load_current_checkpoint(local)
+                .materialize_current_checkpoint(local)
                 .unwrap()
                 .is_some()
         );
@@ -2364,7 +2364,7 @@ mod tests {
         assert!(
             store
                 .account_views()
-                .load_current_checkpoint(local)
+                .materialize_current_checkpoint(local)
                 .unwrap()
                 .is_some()
         );

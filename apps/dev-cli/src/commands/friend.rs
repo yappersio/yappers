@@ -235,7 +235,7 @@ fn pending(output: OutputMode) -> Result<(), FriendCommandError> {
     let contacts = app
         .store()
         .account_views()
-        .load_current_checkpoint(identity.account_id())?
+        .materialize_current_checkpoint(identity.account_id())?
         .map(|checkpoint| {
             checkpoint
                 .snapshot

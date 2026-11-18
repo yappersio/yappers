@@ -32,7 +32,7 @@ async fn relationship_receive_change_fences_only_exact_peer_and_real_retry() {
     // while the public friendship remains accepted after rebuilding the view.
     let account = fixture.local.account_id();
     let peer = fixture.peer.account_id();
-    let view = replica.current_account_view(account).unwrap();
+    let view = replica.current_checkpoint(account).unwrap();
     let selected = view
         .snapshot
         .id_body
@@ -173,7 +173,7 @@ async fn relationship_receive_change_fences_only_exact_peer_and_real_retry() {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(fixture.local.account_id())
+            .materialize_current_checkpoint(fixture.local.account_id())
             .unwrap()
             .is_none()
     );
@@ -262,7 +262,7 @@ async fn relationship_receive_change_fences_only_exact_peer_and_real_retry() {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(fixture.local.account_id())
+            .materialize_current_checkpoint(fixture.local.account_id())
             .unwrap()
             .is_some()
     );

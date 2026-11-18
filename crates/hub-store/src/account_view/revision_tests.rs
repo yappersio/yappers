@@ -197,10 +197,10 @@ fn revision(store: &Store, account: AccountId) -> u64 {
     account_evidence::revision_in_read(&read, account).unwrap()
 }
 
-fn current(store: &Store, account: AccountId) -> Option<AccountViewCheckpoint> {
+fn current(store: &Store, account: AccountId) -> Option<std::sync::Arc<AccountViewCheckpoint>> {
     store
         .account_views()
-        .load_current_checkpoint(account)
+        .materialize_current_checkpoint(account)
         .unwrap()
 }
 
@@ -366,7 +366,10 @@ fn current_checkpoint_is_read_without_loading_evidence() {
 
     let loads = evidence_loads_for_test();
     for _ in 0..100 {
-        assert_eq!(current(&store, identity.account), Some(checkpoint.clone()));
+        assert_eq!(
+            current(&store, identity.account),
+            Some(std::sync::Arc::new(checkpoint.clone()))
+        );
     }
     let read = store.database().begin_read().unwrap();
     prepare_current_accepted_contact_in_read(
@@ -481,7 +484,10 @@ fn space_member_governance_leaves_the_view_current() {
         .merge_verified_closure(identity.account, member.account, &member.operations)
         .unwrap();
     assert_eq!(revision(&store, identity.account), before);
-    assert_eq!(current(&store, identity.account), Some(checkpoint));
+    assert_eq!(
+        current(&store, identity.account),
+        Some(std::sync::Arc::new(checkpoint))
+    );
 }
 
 /// An Accepted contact of `peer` in `local`'s view.

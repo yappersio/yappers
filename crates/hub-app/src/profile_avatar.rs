@@ -68,24 +68,18 @@ impl HubApp {
             .ok_or(ProfileAvatarError::LocalIdentityUnavailable)?
             .account_id();
         if account_id == local_account {
-            let checkpoint = self.current_account_view(local_account)?;
-            let Some(profile) = checkpoint.snapshot.id_body.profile else {
+            let view = self.current_view(local_account)?;
+            let Some(profile) = view.profile() else {
                 return Ok(None);
             };
             return self
                 .profile_avatar_reference_for_operation(local_account, profile.operation_id)?
                 .ok_or(ProfileAvatarError::PhotoPending);
         }
-        let checkpoint = self.current_account_view(local_account)?;
-        if !checkpoint
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .any(|contact| {
-                contact.peer_account == account_id && contact.state == ContactState::ACCEPTED
-            })
+        let view = self.current_view(local_account)?;
+        if !view
+            .contact(account_id)
+            .is_some_and(|contact| contact.state == ContactState::ACCEPTED)
         {
             return Ok(None);
         }
@@ -107,10 +101,9 @@ impl HubApp {
             .local_identity()?
             .ok_or(ProfileAvatarError::LocalIdentityUnavailable)?;
         let local_account = identity.account_id();
-        let checkpoint = self.current_account_view(local_account)?;
-        let view = checkpoint.snapshot.id_body;
+        let view = self.current_view(local_account)?;
         if account_id == local_account {
-            let Some(profile) = view.profile else {
+            let Some(profile) = view.profile() else {
                 return Ok(None);
             };
             let reference = self
@@ -118,12 +111,7 @@ impl HubApp {
                 .ok_or(ProfileAvatarError::PhotoPending)?;
             return read_referenced_photo(self, account_id, reference);
         }
-        let Some(contact) = view
-            .contacts
-            .as_slice()
-            .iter()
-            .find(|contact| contact.peer_account == account_id)
-        else {
+        let Some(contact) = view.contact(account_id) else {
             return Ok(None);
         };
         if contact.state == ContactState::PENDING {

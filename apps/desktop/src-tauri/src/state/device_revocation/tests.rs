@@ -114,7 +114,7 @@ async fn sibling_root_signed_revoke_is_fresh_exact_local_status_and_one_notice_w
         .app
         .store()
         .account_views()
-        .load_current_checkpoint(context.identity.account_id())
+        .materialize_current_checkpoint(context.identity.account_id())
         .unwrap();
     // The loader intentionally returns None when governance has made the
     // materialized view stale. A successful activation/rebuild would make
@@ -138,7 +138,7 @@ async fn sibling_root_signed_revoke_is_fresh_exact_local_status_and_one_notice_w
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(context.identity.account_id())
+            .materialize_current_checkpoint(context.identity.account_id())
             .unwrap(),
         checkpoint,
         "the fresh revoke projection must not activate/rebuild an account view"

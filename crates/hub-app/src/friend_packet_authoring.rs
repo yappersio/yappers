@@ -886,8 +886,8 @@ pub(crate) fn require_accepted_contact(
         Some(false) => return Err(FriendPacketAuthoringError::ContactNotAccepted),
         None => {}
     }
-    let checkpoint = match views.load_current_checkpoint(local_account)? {
-        Some(checkpoint) => Some(checkpoint),
+    let view = match views.current_view(local_account)? {
+        Some(view) => Some(std::sync::Arc::new(view)),
         None if views
             .accepted_contact_since_published(local_account, peer_account)
             .map_err(hub_store::AccountViewCheckpointStoreError::Store)? =>
@@ -895,19 +895,12 @@ pub(crate) fn require_accepted_contact(
             return Ok(());
         }
         None if crate::account_view_publication::stored_account_view_only() => None,
-        None => app.current_account_view_within(local_account, ACCOUNT_VIEW_WAIT)?,
+        None => app.current_view_within(local_account, ACCOUNT_VIEW_WAIT)?,
     }
     .ok_or(FriendPacketAuthoringError::AccountViewUnavailable)?;
-    let accepted = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
-        .ok()
-        .is_some_and(|index| {
-            checkpoint.snapshot.id_body.contacts.as_slice()[index].state == ContactState::ACCEPTED
-        });
+    let accepted = view
+        .contact(peer_account)
+        .is_some_and(|contact| contact.state == ContactState::ACCEPTED);
     if accepted {
         Ok(())
     } else {

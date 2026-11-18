@@ -28,8 +28,8 @@ use hub_store::{
 };
 
 use crate::account_view_publication::{
-    assert_rows_match_oracle, take_account_folds_for_test, take_peer_reductions_for_test,
-    with_row_oracle_disabled,
+    assert_rows_match_oracle, take_account_folds_for_test, take_full_peer_folds_for_test,
+    take_peer_reductions_for_test, with_row_oracle_disabled,
 };
 use crate::profile_authoring::{ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate};
 
@@ -54,6 +54,9 @@ struct Row {
     request_bytes: usize,
     request_writes: u64,
     request_file_growth: u64,
+    block_ms: f64,
+    block_peers: usize,
+    block_folds: usize,
 }
 
 fn ms(start: Instant) -> f64 {
@@ -67,9 +70,9 @@ fn median(mut samples: Vec<f64>) -> f64 {
 
 fn reset_counters() {
     let _ = crate::account_view_publication::take_oracle_runs_for_test();
-    let _ = hub_store::take_patch_failures_for_test();
     let _ = take_peer_reductions_for_test();
     let _ = take_account_folds_for_test();
+    let _ = take_full_peer_folds_for_test();
     let _ = take_account_view_bytes_for_test();
     let _ = take_durable_writes_for_test();
 }
@@ -263,7 +266,7 @@ fn measure(size: usize) -> Row {
     reset_counters();
 
     let start = Instant::now();
-    with_row_oracle_disabled(|| fixture.app.current_account_view(local).unwrap());
+    with_row_oracle_disabled(|| fixture.app.current_view(local).unwrap());
     let full_rebuild_ms = ms(start);
     assert_rows_match_oracle(fixture.app.store(), local);
     assert_eq!(
@@ -271,7 +274,7 @@ fn measure(size: usize) -> Row {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(local)
+            .materialize_current_checkpoint(local)
             .unwrap()
             .unwrap()
             .snapshot
@@ -303,21 +306,26 @@ fn measure(size: usize) -> Row {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(local)
+            .current_view(local)
             .unwrap()
             .unwrap();
         whole_view.push(ms(start));
-        assert_eq!(view.snapshot.id_body.contacts.len(), size);
+        assert_eq!(view.contacts().count(), size);
     }
     let whole_view_ms = median(whole_view);
 
     reset_counters();
     edit_profile(&fixture, 10_000);
     let start = Instant::now();
-    with_row_oracle_disabled(|| fixture.app.current_account_view(local).unwrap());
+    with_row_oracle_disabled(|| fixture.app.current_view(local).unwrap());
     let profile_fold_ms = ms(start);
     let profile_peers = take_peer_reductions_for_test();
     let _ = take_account_folds_for_test();
+    assert_eq!(
+        take_full_peer_folds_for_test(),
+        0,
+        "a profile edit must not rebuild every peer"
+    );
     let _ = take_account_view_bytes_for_test();
     let _ = take_durable_writes_for_test();
     assert_rows_match_oracle(fixture.app.store(), local);
@@ -325,10 +333,15 @@ fn measure(size: usize) -> Row {
     reset_counters();
     join_space(&fixture, 20_000);
     let start = Instant::now();
-    with_row_oracle_disabled(|| fixture.app.current_account_view(local).unwrap());
+    with_row_oracle_disabled(|| fixture.app.current_view(local).unwrap());
     let space_fold_ms = ms(start);
     let space_peers = take_peer_reductions_for_test();
     let _ = take_account_folds_for_test();
+    assert_eq!(
+        take_full_peer_folds_for_test(),
+        0,
+        "a Space join must not rebuild every peer"
+    );
     let _ = take_account_view_bytes_for_test();
     let _ = take_durable_writes_for_test();
     assert_rows_match_oracle(fixture.app.store(), local);
@@ -340,20 +353,20 @@ fn measure(size: usize) -> Row {
     let request_commit_ms = ms(start);
     let _ = crate::account_view_publication::take_oracle_runs_for_test();
     let start = Instant::now();
-    with_row_oracle_disabled(|| fixture.app.current_account_view(local).unwrap());
+    with_row_oracle_disabled(|| fixture.app.current_view(local).unwrap());
     let request_refresh_ms = ms(start);
     assert_eq!(
         crate::account_view_publication::take_oracle_runs_for_test(),
         0,
         "a timed refresh must not run the oracle"
     );
-    assert_eq!(
-        hub_store::take_patch_failures_for_test(),
-        0,
-        "a peer-only publication must patch the cached checkpoint"
-    );
     let request_peers = take_peer_reductions_for_test();
     let request_folds = take_account_folds_for_test();
+    assert_eq!(
+        take_full_peer_folds_for_test(),
+        0,
+        "a friend request must not rebuild every peer"
+    );
     let request_bytes = take_account_view_bytes_for_test();
     let request_writes = take_durable_writes_for_test();
     let request_file_growth = db_file_bytes(&fixture).saturating_sub(file_before);
@@ -363,15 +376,27 @@ fn measure(size: usize) -> Row {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(local)
+            .current_view(local)
             .unwrap()
             .unwrap()
-            .snapshot
-            .id_body
-            .contacts
-            .len(),
+            .contacts()
+            .count(),
         size + 1
     );
+
+    reset_counters();
+    let start = Instant::now();
+    fixture
+        .app
+        .friend_private_decisions()
+        .block(fixture.device.as_ref(), first_peer, 30_000)
+        .unwrap();
+    with_row_oracle_disabled(|| fixture.app.current_view(local).unwrap());
+    let block_ms = ms(start);
+    let block_peers = take_peer_reductions_for_test();
+    let block_folds = take_full_peer_folds_for_test();
+    assert_eq!(block_folds, 0, "a block must not rebuild every peer");
+    assert_rows_match_oracle(fixture.app.store(), local);
 
     Row {
         size,
@@ -389,7 +414,34 @@ fn measure(size: usize) -> Row {
         request_bytes,
         request_writes,
         request_file_growth,
+        block_ms,
+        block_peers,
+        block_folds,
     }
+}
+
+/// The functional part of the gate: a profile edit and a Space join keep the header dependency,
+/// so neither rebuilds a peer.
+#[test]
+fn account_edits_do_not_rebuild_every_peer() {
+    let mut fixture = Fixture::new();
+    fixture.unrouted = true;
+    fixture.fixture_growth = true;
+    fixture
+        .app
+        .profile_card_asks
+        .paused
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let local = fixture.identity.account_id();
+    fixture.grow(8);
+    reset_counters();
+    edit_profile(&fixture, 10_000);
+    with_row_oracle_disabled(|| fixture.app.current_view(local).unwrap());
+    assert_eq!(take_full_peer_folds_for_test(), 0, "profile edit");
+    reset_counters();
+    join_space(&fixture, 20_000);
+    with_row_oracle_disabled(|| fixture.app.current_view(local).unwrap());
+    assert_eq!(take_full_peer_folds_for_test(), 0, "Space join");
 }
 
 /// The functional part of the gate: a received friend request reduces one peer and no account
@@ -406,24 +458,19 @@ fn one_friend_request_reduces_one_peer_and_no_account_fold() {
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let local = fixture.identity.account_id();
     fixture.grow(8);
-    with_row_oracle_disabled(|| fixture.app.current_account_view(local).unwrap());
+    with_row_oracle_disabled(|| fixture.app.current_checkpoint(local).unwrap());
     assert_rows_match_oracle(fixture.app.store(), local);
 
     reset_counters();
     receive_request(&mut fixture, 9);
-    let view = with_row_oracle_disabled(|| fixture.app.current_account_view(local).unwrap());
-    assert_eq!(view.snapshot.id_body.contacts.len(), 9);
+    let view = with_row_oracle_disabled(|| fixture.app.current_view(local).unwrap());
+    assert_eq!(view.contacts().count(), 9);
     assert_eq!(take_peer_reductions_for_test(), 1);
     assert_eq!(take_account_folds_for_test(), 0);
     assert_eq!(
         crate::account_view_publication::take_oracle_runs_for_test(),
         0,
         "a timed refresh must not run the oracle"
-    );
-    assert_eq!(
-        hub_store::take_patch_failures_for_test(),
-        0,
-        "a peer-only publication must patch the cached checkpoint"
     );
     assert_rows_match_oracle(fixture.app.store(), local);
 }
@@ -465,6 +512,15 @@ fn account_view_at_1000_2000_and_3000_friends_reports_per_peer_cost() {
             row.request_bytes,
             row.request_writes,
             row.request_file_growth,
+        );
+    }
+    println!();
+    println!("| friends | block ms | peers reduced | full peer folds |");
+    println!("| ---: | ---: | ---: | ---: |");
+    for row in &rows {
+        println!(
+            "| {} | {:.2} | {} | {} |",
+            row.size, row.block_ms, row.block_peers, row.block_folds,
         );
     }
 }

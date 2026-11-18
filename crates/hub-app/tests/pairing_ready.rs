@@ -221,7 +221,7 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
     assert!(
         app.store()
             .account_views()
-            .load_current_checkpoint(fixture.account_id())
+            .materialize_current_checkpoint(fixture.account_id())
             .unwrap()
             .is_none()
     );
@@ -565,7 +565,7 @@ fn invalid_manifest_refresh_commitment_leaves_ready_state_unchanged() {
     let before_checkpoint = app
         .store()
         .account_views()
-        .load_current_checkpoint(fixture.account_id())
+        .materialize_current_checkpoint(fixture.account_id())
         .unwrap();
     assert!(
         app.store()
@@ -606,7 +606,7 @@ fn invalid_manifest_refresh_commitment_leaves_ready_state_unchanged() {
     assert_eq!(
         app.store()
             .account_views()
-            .load_current_checkpoint(fixture.account_id())
+            .materialize_current_checkpoint(fixture.account_id())
             .unwrap(),
         before_checkpoint
     );
@@ -625,7 +625,7 @@ fn invalid_manifest_refresh_commitment_leaves_ready_state_unchanged() {
     assert!(
         app.store()
             .account_views()
-            .load_current_checkpoint(fixture.account_id())
+            .materialize_current_checkpoint(fixture.account_id())
             .unwrap()
             .is_some()
     );
@@ -1122,14 +1122,22 @@ fn exact_catalog_publishes_ready_and_only_enables_paired_writer() {
         ready.writer_authority,
         PairingWriterAuthority::Enabled(fixture.bundle.manifest.decode().unwrap().manifest_id)
     );
-    assert_eq!(ready.checkpoint_id, checkpoint.snapshot.view_id);
+    let view_root = app
+        .store()
+        .account_views()
+        .current_view(fixture.account_id())
+        .unwrap()
+        .unwrap()
+        .state()
+        .view_root;
+    assert_eq!(ready.view_root, view_root);
     drop(app);
 
     let app = HubApp::open(Some(directory.path())).unwrap();
     assert!(
         app.store()
             .account_views()
-            .load_current_checkpoint(fixture.account_id())
+            .materialize_current_checkpoint(fixture.account_id())
             .unwrap()
             .is_some()
     );
@@ -1201,7 +1209,7 @@ fn exact_catalog_publishes_ready_and_only_enables_paired_writer() {
         reopened
             .store()
             .account_views()
-            .load_current_checkpoint(fixture.account_id())
+            .materialize_current_checkpoint(fixture.account_id())
             .unwrap()
             .is_none()
     );
@@ -1254,7 +1262,7 @@ fn missing_document_head_keeps_writer_catching_up_without_checkpoint() {
     assert!(
         app.store()
             .account_views()
-            .load_current_checkpoint(fixture.account_id())
+            .materialize_current_checkpoint(fixture.account_id())
             .unwrap()
             .is_none()
     );

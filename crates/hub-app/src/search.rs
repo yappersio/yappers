@@ -62,17 +62,16 @@ impl<'app> ProfileSearchUseCases<'app> {
         {
             return Err(ProfileSearchError::LocalIdentityMismatch);
         }
-        let checkpoint = self.app.current_account_view(identity.account_id())?;
-        let profile = checkpoint
-            .snapshot
-            .id_body
-            .profile
+        let view = self.app.current_view(identity.account_id())?;
+        let profile = view
+            .profile()
+            .cloned()
             .ok_or(ProfileSearchError::ProfileUnavailable)?;
         let banner = self
             .app
             .profile_banner(identity.account_id(), profile.operation_id)?
             .ok_or(ProfileSearchError::ProfileUnavailable)?;
-        let manifest = checkpoint.snapshot.id_body.manifest;
+        let manifest = view.manifest().clone();
         let selected_reference = self
             .app
             .profile_avatar_reference_for_operation(identity.account_id(), profile.operation_id)?
@@ -171,15 +170,10 @@ fn current_visible_profile_accounts(
     app: &HubApp,
     local_account: AccountId,
 ) -> Result<BTreeSet<AccountId>, ProfileSearchError> {
-    let checkpoint = app.current_account_view(local_account)?;
+    let view = app.current_view(local_account)?;
     Ok(visible_profile_accounts(
         local_account,
-        checkpoint
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
+        view.contacts()
             .map(|contact| (contact.peer_account, contact.state)),
     ))
 }
@@ -209,16 +203,10 @@ fn require_accepted_contact(
     {
         return Ok(());
     }
-    let checkpoint = app.current_account_view(local_account)?;
-    let accepted = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .any(|contact| {
-            contact.peer_account == peer_account && contact.state == ContactState::ACCEPTED
-        });
+    let view = app.current_view(local_account)?;
+    let accepted = view
+        .contact(peer_account)
+        .is_some_and(|contact| contact.state == ContactState::ACCEPTED);
     if accepted {
         Ok(())
     } else {

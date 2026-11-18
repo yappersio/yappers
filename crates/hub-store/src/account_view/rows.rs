@@ -41,9 +41,9 @@ pub fn take_account_view_bytes_for_test() -> usize {
     VIEW_BYTES.with(|bytes| bytes.replace(0))
 }
 
-fn note_view_bytes(bytes: usize) {
+fn note_view_bytes(_bytes: usize) {
     #[cfg(any(test, feature = "test-support"))]
-    VIEW_BYTES.with(|total| total.set(total.get() + bytes));
+    VIEW_BYTES.with(|total| total.set(total.get() + _bytes));
 }
 
 /// The header and state row key: the account.
@@ -279,7 +279,7 @@ pub(crate) fn state_for_rows(
 /// that the header exists and no peer is dirty.
 pub(crate) fn materialize(
     header: &AccountViewHeader,
-    peers: &BTreeMap<AccountId, AccountViewPeerRow>,
+    peers: &std::collections::BTreeMap<AccountId, std::sync::Arc<AccountViewPeerRow>>,
 ) -> Result<AccountViewCheckpoint, StoreError> {
     let account_id = header.account_id;
     let mut documents = header.documents.as_slice().to_vec();

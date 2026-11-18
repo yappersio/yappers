@@ -291,31 +291,6 @@ pub fn derive_view_root(header_hash: &[u8; 32], peers_acc: &[u8; 32]) -> [u8; 32
     *hasher.finalize().as_bytes()
 }
 
-/// Conservative room for one complete legal pair, its contact and document.
-/// This is an encoding check only; the Store separately requires a trusted
-/// projection and checks its evidence revision in the admission transaction.
-pub fn relationship_growth_fits_encoding(checkpoint: &AccountViewCheckpoint) -> bool {
-    let snapshot_growth = 64 * crate::limits::TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES
-        + crate::limits::CONTACT_VIEW_BYTES
-        + 32;
-    let frontier_growth = crate::limits::DOCUMENT_SYNC_HEADS * 32 + 2 * 1024;
-    let Ok(snapshot) = crate::codec::encode_canonical_body(&checkpoint.snapshot) else {
-        return false;
-    };
-    let Ok(frontier) = crate::codec::encode_canonical_body(&checkpoint.frontier) else {
-        return false;
-    };
-    let Ok(all) = crate::codec::encode_canonical_body(checkpoint) else {
-        return false;
-    };
-    snapshot.len().saturating_add(snapshot_growth)
-        < crate::limits::RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES
-        && frontier.len().saturating_add(frontier_growth)
-            <= crate::limits::ACCOUNT_EVIDENCE_FRONTIER_BYTES
-        && all.len().saturating_add(snapshot_growth + frontier_growth)
-            <= crate::limits::ACCOUNT_VIEW_CHECKPOINT_BYTES
-}
-
 impl AccountViewIdBody {
     pub fn validate_shape(&self) -> Result<(), AccountViewError> {
         self.manifest

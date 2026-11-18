@@ -541,8 +541,10 @@ fn paired_contact_durable_state(
     let checkpoint = app
         .store()
         .account_views()
-        .load_current_checkpoint(local_account)
-        .ok()??;
+        .materialize_current_checkpoint(local_account)
+        .ok()??
+        .as_ref()
+        .clone();
     if !checkpoint_has_accepted_contact(&checkpoint, peer_account) {
         return None;
     }
@@ -1080,7 +1082,7 @@ async fn paired_contact_accept_phase(
             let checkpoint = app
                 .store()
                 .account_views()
-                .load_current_checkpoint(local)
+                .materialize_current_checkpoint(local)
                 .map_err(|_| "accept_checkpoint")?
                 .ok_or("accept_checkpoint_missing")?;
             if !checkpoint_has_accepted_contact(&checkpoint, peer) {
@@ -1608,7 +1610,7 @@ async fn forced_live_failure_persists_receipt_marker_and_governance_before_reope
         reopened
             .store()
             .account_views()
-            .load_current_checkpoint(receiver_account)
+            .materialize_current_checkpoint(receiver_account)
             .unwrap()
             .is_some()
     );
@@ -1763,10 +1765,10 @@ async fn startup_retries_changed_account_view_candidate_after_profile_write() {
         .app
         .store()
         .account_views()
-        .load_current_checkpoint(account_id)
+        .materialize_current_checkpoint(account_id)
         .unwrap()
         .unwrap();
-    let profile = checkpoint.snapshot.id_body.profile.unwrap();
+    let profile = checkpoint.snapshot.id_body.profile.clone().unwrap();
     assert_eq!(profile.display_name.as_str(), "Startup race");
     assert_eq!(profile.about.unwrap().as_str(), "fresh state");
 
@@ -2778,9 +2780,9 @@ async fn accepting_without_latest_authority_is_retryable_and_preserves_the_pendi
         assert_eq!(
             store
                 .account_views()
-                .load_current_checkpoint(local)
+                .materialize_current_checkpoint(local)
                 .unwrap(),
-            Some(checkpoint.clone())
+            Some(std::sync::Arc::new(checkpoint.clone()))
         );
     }
     source.shutdown().await.unwrap();

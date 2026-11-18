@@ -146,19 +146,12 @@ fn due_rows(
     now: u64,
     restart: bool,
 ) -> Result<Vec<(PendingBackupFriend, Option<ContactState>)>, ResyncError> {
-    let view = app.current_account_view(local)?;
+    let view = app.current_view(local)?;
     let blocks = app.store().account_blocks(local)?;
     let mut due = Vec::new();
     for mut row in rows {
         let peer = row.contact.peer_account;
-        let state = view
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .find(|contact| contact.peer_account == peer)
-            .map(|contact| contact.state);
+        let state = view.contact(peer).map(|contact| contact.state);
         if matches!(state, Some(ContactState::BLOCKED | ContactState::IGNORED))
             || blocks.contains_key(&peer)
         {
@@ -227,11 +220,8 @@ async fn request(
         .ok_or("local card unavailable")?;
     let authority = app.current_manifest_authority(local)?;
     let name = app
-        .current_account_view(local)?
-        .snapshot
-        .id_body
-        .profile
-        .as_ref()
+        .current_view(local)?
+        .profile()
         .map(|profile| profile.display_name.as_str().to_owned())
         .unwrap_or_else(|| "Restored account".to_owned());
     let authored = app.friend_authoring().request(

@@ -138,8 +138,22 @@ impl HubApp {
         &self,
         account_id: AccountId,
     ) -> Result<Arc<ValidatedAccountViewCheckpoint>, RebuildAccountViewError> {
-        match self.rebuild_account_view_preparation(account_id) {
-            Ok(rebuilt) => Ok(rebuilt.checkpoint),
+        match self.current_view(account_id) {
+            Ok(_) => {
+                let checkpoint = self
+                    .store()
+                    .account_views()
+                    .materialize_current_checkpoint(account_id)?
+                    .ok_or(RebuildAccountViewError::Store(
+                        hub_store::AccountViewCheckpointStoreError::CandidateChanged,
+                    ))?;
+                let (validated, receipt) = self
+                    .store()
+                    .account_views()
+                    .validated_view_for_checkpoint((*checkpoint).clone())?;
+                self.remember_network_route_projection(Arc::clone(&validated), receipt);
+                Ok(validated)
+            }
             Err(error) => Ok(
                 crate::account_view_publication::prepare_account_view_for_reading(
                     self.store(),

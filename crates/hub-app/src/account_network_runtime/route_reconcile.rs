@@ -120,6 +120,10 @@ impl RouteReconcileBook {
         Ok(Some(found))
     }
     pub(super) fn seed(app: &HubApp, local: AccountId, routes: &mut AccountNetworkRoutes) -> Self {
+        // The routes were just built from the current view, and `known` below takes every
+        // contact: a full audit could discover no peer this plan does not already route. A
+        // header-change hint raised while building the view must not schedule that second pass.
+        app.network_route_changes.clear_unknown(local);
         let mut book = Self::default();
         book.local_manifest = Some(routes.authority_manifest_id);
         for route in &routes.delivery {
@@ -493,6 +497,12 @@ async fn reconcile_inner(
                 }
             };
             let Some(found) = found else {
+                // The contact ended; its ordinary route must not stand while the bounded
+                // removal scan still walks the pending prefix. The next pass installs the
+                // removal-only route once the scan finds it.
+                if contact.is_none() {
+                    runtime.route_reconcile.states.remove(&peer);
+                }
                 continue;
             };
             removal = found;

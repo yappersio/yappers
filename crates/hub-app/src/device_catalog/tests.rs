@@ -169,7 +169,7 @@ fn non_relationship_peer_closure_keeps_checkpoint_current() {
     let initial = app
         .store()
         .account_views()
-        .load_current_checkpoint(account_id)
+        .materialize_current_checkpoint(account_id)
         .unwrap()
         .unwrap();
 
@@ -196,13 +196,16 @@ fn non_relationship_peer_closure_keeps_checkpoint_current() {
     assert_eq!(
         app.store()
             .account_views()
-            .load_current_checkpoint(account_id)
+            .materialize_current_checkpoint(account_id)
             .unwrap(),
         Some(initial.clone())
     );
     assert_eq!(
-        current_checkpoint_or_rebuild(&app, account_id).unwrap(),
-        initial
+        current_view_or_rebuild(&app, account_id)
+            .unwrap()
+            .materialize_checkpoint()
+            .unwrap(),
+        (*initial).clone()
     );
     let authority = app.current_manifest_authority(account_id).unwrap();
     assert!(
@@ -311,12 +314,13 @@ async fn catalog_requests_are_authorized_first_and_only_a_signed_ahead_sibling_w
     let manifest = app
         .store()
         .account_views()
-        .load_current_checkpoint(account_id)
+        .materialize_current_checkpoint(account_id)
         .unwrap()
         .unwrap()
         .snapshot
         .id_body
-        .manifest;
+        .manifest
+        .clone();
     let endpoint = active_device(&manifest, device.device_id(), device.generation())
         .unwrap()
         .iroh_endpoint_id;
@@ -1140,12 +1144,13 @@ fn catalog_pages_omit_a_retired_peers_entry_and_summary() {
     let manifest = app
         .store()
         .account_views()
-        .load_current_checkpoint(account)
+        .materialize_current_checkpoint(account)
         .unwrap()
         .unwrap()
         .snapshot
         .id_body
-        .manifest;
+        .manifest
+        .clone();
     let device = fixture.local.device(0);
     let endpoint = active_device(&manifest, device.device_id(), device.generation())
         .unwrap()
@@ -1296,12 +1301,13 @@ fn a_known_catalog_id_is_answered_with_one_data_empty_page() {
     let manifest = app
         .store()
         .account_views()
-        .load_current_checkpoint(account)
+        .materialize_current_checkpoint(account)
         .unwrap()
         .unwrap()
         .snapshot
         .id_body
-        .manifest;
+        .manifest
+        .clone();
     let device = fixture.local.device(0);
     let ingress = DeviceCatalogIngress::new_with_manifest(
         Arc::clone(&app),
@@ -1344,12 +1350,13 @@ fn local_catalog_id_is_stable_and_matches_served_pages() {
     let manifest = app
         .store()
         .account_views()
-        .load_current_checkpoint(account)
+        .materialize_current_checkpoint(account)
         .unwrap()
         .unwrap()
         .snapshot
         .id_body
-        .manifest;
+        .manifest
+        .clone();
     let device = fixture.local.device(0);
     let ingress = DeviceCatalogIngress::new_with_manifest(
         Arc::clone(&app),

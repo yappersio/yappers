@@ -30,7 +30,7 @@ impl MailboxRepository<'_> {
         let Some(view) = self
             .store
             .account_views()
-            .load_current_checkpoint(account)
+            .current_view(account)
             .map_err(|error| match error {
                 crate::AccountViewCheckpointStoreError::Store(error) => MailboxError::from(error),
                 _ => MailboxError::StateChanged,
@@ -38,7 +38,7 @@ impl MailboxRepository<'_> {
         else {
             return Ok(ReceiveBindingRepair::default());
         };
-        let peers = view.snapshot.id_body.contacts.as_slice();
+        let peers = view.contacts().collect::<Vec<_>>();
         if peers.is_empty() || stores.is_empty() {
             return Ok(ReceiveBindingRepair::default());
         }

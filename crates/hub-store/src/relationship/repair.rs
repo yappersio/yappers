@@ -162,7 +162,7 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
         }
     }
     // Compute and validate every expected cache before changing a table.
-    let mut expected_index = BTreeMap::<Vec<u8>, AccountId>::new();
+    let mut expected_index = BTreeMap::<Vec<u8>, (AccountId, AccountId)>::new();
     let mut expected_reductions = BTreeMap::<Vec<u8>, (AccountId, Vec<u8>)>::new();
     for ((account, selector), events) in &lanes {
         for (event_id, event) in events {
@@ -174,7 +174,7 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
                     *event_id,
                 )
                 .to_vec(),
-                *account,
+                (*account, selector.peer_account),
             );
         }
         expected_reductions.insert(
@@ -189,16 +189,17 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
         );
     }
     let mut changed = false;
-    let mut affected_accounts = BTreeSet::new();
+    let mut affected_peers = BTreeSet::<(AccountId, AccountId)>::new();
+    let mut affected_accounts = BTreeSet::<AccountId>::new();
     {
         let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
-        for (key, account) in &expected_index {
+        for (key, (account, peer)) in &expected_index {
             if index
                 .get(key.as_slice())?
                 .is_none_or(|value| !value.value().is_empty())
             {
                 changed = true;
-                affected_accounts.insert(*account);
+                affected_peers.insert((*account, *peer));
             }
         }
         for entry in index.iter()? {
@@ -207,8 +208,11 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
                 changed = true;
                 // An orphan selector only identifies which unsigned projection to
                 // invalidate; it is never promoted to signed provenance.
-                if let Ok((account, _, _, _)) = keys::decode_lane_index_key(key.value()) {
-                    affected_accounts.insert(account);
+                match keys::decode_lane_index_key(key.value()) {
+                    Ok((account, selector, _, _)) => {
+                        affected_peers.insert((account, selector.peer_account));
+                    }
+                    Err(_) => {}
                 }
             }
         }
@@ -219,15 +223,19 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
                 .is_none_or(|value| value.value() != expected.as_slice())
             {
                 changed = true;
-                affected_accounts.insert(*account);
+                if let Ok((_, selector)) = keys::decode_lane_selector_key(key) {
+                    affected_peers.insert((*account, selector.peer_account));
+                } else {
+                    affected_accounts.insert(*account);
+                }
             }
         }
         for entry in reductions.iter()? {
             let (key, _) = entry?;
             if !expected_reductions.contains_key(key.value()) {
                 changed = true;
-                if let Ok((account, _)) = keys::decode_lane_selector_key(key.value()) {
-                    affected_accounts.insert(account);
+                if let Ok((account, selector)) = keys::decode_lane_selector_key(key.value()) {
+                    affected_peers.insert((account, selector.peer_account));
                 }
             }
         }
@@ -248,6 +256,9 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
         for (key, (_, value)) in &expected_reductions {
             reductions.insert(key.as_slice(), value.as_slice())?;
         }
+    }
+    for (account, peer_account) in affected_peers {
+        crate::account_evidence::touch_peer_in_write(&write, account, peer_account)?;
     }
     for account in affected_accounts {
         crate::account_evidence::touch_account_in_write(&write, account)?;

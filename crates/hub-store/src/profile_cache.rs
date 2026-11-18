@@ -6,7 +6,6 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::AccountId,
     profile_card::ProfileCard,
-    wire::ContactState,
 };
 use hub_crypto::{CryptographicallyVerifiedProfileCard, verify_profile_card};
 use hub_viewbase::ValidatedManifest;
@@ -384,20 +383,8 @@ fn visible_accounts(
     #[cfg(any(test, feature = "test-support"))]
     VISIBILITY_READS.with(|reads| reads.set(reads.get() + 1));
     let mut allowed = BTreeSet::from([local_account]);
-    if let Some(checkpoint) = store
-        .account_views()
-        .load_current_checkpoint(local_account)?
-    {
-        allowed.extend(
-            checkpoint
-                .snapshot
-                .id_body
-                .contacts
-                .as_slice()
-                .iter()
-                .filter(|contact| contact.state == ContactState::ACCEPTED)
-                .map(|contact| contact.peer_account),
-        );
+    if let Some(view) = store.account_views().current_view(local_account)? {
+        allowed.extend(view.accepted_contacts());
     }
     Ok(allowed)
 }

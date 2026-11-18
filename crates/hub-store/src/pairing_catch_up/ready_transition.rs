@@ -72,6 +72,13 @@ pub(crate) struct PreparedPairingReadyTransition {
     _seal: Seal,
 }
 
+impl PreparedPairingReadyTransition {
+    /// P-2: the row-set root this transition commits, the device-local pairing-ready identity.
+    pub(crate) fn view_root(&self) -> [u8; 32] {
+        self.state.view_root
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Seal;
 
@@ -114,11 +121,6 @@ pub(crate) fn prepare_in_read(
     validate_catalog_manifests_in_read(read, prepared.catalog.manifest_refs.as_slice())?;
 
     let hub_cards = prepare_hub_card_batch(read, account_id, checkpoint, &prepared)?;
-    let ready = validate_ready_checkpoint(checkpoint, &manifest, &prepared)?;
-    let next_bootstrap = ready_bootstrap(&bootstrap, ready)?;
-    let ready_bytes = crate::pairing_bootstrap::encode_bootstrap_value(&next_bootstrap)?;
-    let bootstrap = state::prepare_mutation_in_read(read, account_id, Some(ready_bytes.clone()))?;
-
     let local_dep = crate::account_view::rows::local_dep(
         candidate.governance_frontier(),
         candidate.manifests(),
@@ -128,6 +130,10 @@ pub(crate) fn prepare_in_read(
     let previous = crate::account_view::rows::read_state(read, account_id)?;
     let state =
         crate::account_view::rows::state_for_publication(previous.as_ref(), &header, &peers);
+    let ready = validate_ready_checkpoint(checkpoint, &manifest, &prepared, state.view_root)?;
+    let next_bootstrap = ready_bootstrap(&bootstrap, ready)?;
+    let ready_bytes = crate::pairing_bootstrap::encode_bootstrap_value(&next_bootstrap)?;
+    let bootstrap = state::prepare_mutation_in_read(read, account_id, Some(ready_bytes.clone()))?;
     let catalog_id = derive_catalog_id(&prepared.catalog)
         .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?;
     let catalog_identity = serialized_digest(&prepared.catalog)?;
@@ -399,7 +405,7 @@ fn hash_ready(hasher: &mut blake3::Hasher, ready: PairingReadyState) {
             hasher.update(&[0]);
         }
     }
-    hasher.update(ready.checkpoint_id.as_bytes());
+    hasher.update(&ready.view_root);
     hasher.update(ready.writer_device_id.as_bytes());
     hasher.update(&ready.writer_device_generation.to_be_bytes());
     hasher.update(ready.responder_device_id.as_bytes());

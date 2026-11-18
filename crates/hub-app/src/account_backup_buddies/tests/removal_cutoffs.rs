@@ -6,7 +6,7 @@ use hub_core::{ids::RelationshipEventId, wire::ContactState};
 
 fn accepted(app: &HubApp, peer: AccountId) -> bool {
     let local = app.store().local_identity().unwrap().unwrap().account_id();
-    app.current_account_view(local)
+    app.current_checkpoint(local)
         .unwrap()
         .snapshot
         .id_body

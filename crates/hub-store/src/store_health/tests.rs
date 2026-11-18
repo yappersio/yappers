@@ -744,7 +744,7 @@ fn a_corrupt_account_view_checkpoint_is_dropped_for_a_rebuild() {
     assert!(
         store
             .account_views()
-            .load_current_checkpoint(account)
+            .materialize_current_checkpoint(account)
             .is_err()
     );
     drop(store);
@@ -759,7 +759,7 @@ fn a_corrupt_account_view_checkpoint_is_dropped_for_a_rebuild() {
     assert!(
         store
             .account_views()
-            .load_current_checkpoint(account)
+            .materialize_current_checkpoint(account)
             .unwrap()
             .is_none()
     );

@@ -159,7 +159,7 @@ fn rewrite_core_without_publishing(device: &Device) {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(device.account_id())
+            .materialize_current_checkpoint(device.account_id())
             .unwrap()
             .is_none()
     );

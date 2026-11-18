@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 mod peer_context_cache;
 pub use peer_context_cache::{PeerContextCache, ValidatedPeerContext};
@@ -10,9 +13,9 @@ pub use peer_context_cache::{
 mod fold;
 pub use fold::AccountViewFold;
 pub use fold::HeaderPatch;
+mod current;
+pub use current::CurrentAccountView;
 pub(crate) mod rows;
-#[cfg(any(test, feature = "test-support"))]
-pub use fold::take_patch_failures_for_test;
 #[cfg(any(test, feature = "test-support"))]
 pub use rows::take_account_view_bytes_for_test;
 
@@ -236,7 +239,7 @@ pub struct AccountViewRefreshState {
     pub state: AccountViewState,
     pub header: Option<AccountViewHeader>,
     pub dirty: Vec<(AccountId, u64)>,
-    pub peers: BTreeMap<AccountId, AccountViewPeerRow>,
+    pub peers: Arc<BTreeMap<AccountId, Arc<AccountViewPeerRow>>>,
 }
 
 /// P-2: one peer row a refresh publishes, and the dirty mark it saw when it loaded the evidence.
@@ -655,7 +658,9 @@ pub struct AccountViewRepository<'store> {
 /// One durable read-snapshot for product account and device projection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CurrentAccountProjectionSource {
-    pub checkpoint: Option<AccountViewCheckpoint>,
+    pub view: Option<CurrentAccountView>,
+    /// A read-only fold outside the published rows, when no stored view is current.
+    pub checkpoint: Option<Arc<AccountViewCheckpoint>>,
     pub governance_frontier: Vec<GovernanceOpId>,
     pub governance_operations: Vec<GovernanceEnvelope>,
 }
@@ -932,7 +937,8 @@ impl<'store> AccountViewRepository<'store> {
         Ok(read
             .open_table(schema::ACCOUNT_VIEW_HEADER)?
             .get(receipt.account_id().as_bytes().as_slice())?
-            .is_some())
+            .is_some()
+            && rows::state_or_empty(&read, receipt.account_id())?.view_root == receipt.view_root())
     }
 
     pub(crate) fn prepare_current_checkpoint_cas(
@@ -1008,17 +1014,34 @@ impl<'store> AccountViewRepository<'store> {
         load_evidence_in_read(&read, account_id, None)
     }
 
-    /// Complete current evidence for size admission while a staged inbound
-    /// publication holds a gate. This candidate cannot publish a checkpoint,
-    /// retire a pair, authorize accepted ingress or a revoke ceremony.
-    pub fn load_growth_candidate(
+    /// A read-only candidate: the complete evidence for a fold that publishes nothing, so a
+    /// relationship publication's gate does not refuse it.
+    pub fn load_read_candidate(
         &self,
-        account: AccountId,
-        sync_peer: Option<AccountId>,
+        account_id: AccountId,
     ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
         let read = self.store.database().begin_read()?;
         note_evidence_load();
-        load_evidence_in_read_inner(&read, account, None, sync_peer, true, EvidenceScope::Full)
+        load_evidence_in_read_inner(&read, account_id, None, None, true, EvidenceScope::Full)
+    }
+
+    /// The growth-only candidate a staged relationship publication admits against: the account
+    /// half plus `peer_account`'s evidence, allowed while its own publication gate is open.
+    pub fn load_relationship_growth_candidate(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
+        let read = self.store.database().begin_read()?;
+        note_evidence_load();
+        load_evidence_in_read_inner(
+            &read,
+            account_id,
+            None,
+            Some(peer_account),
+            true,
+            EvidenceScope::Full,
+        )
     }
 
     /// The checkpoint candidate a sibling's relationship document with `peer_account` is
@@ -1175,14 +1198,60 @@ impl<'store> AccountViewRepository<'store> {
             .retain_peers(local_account, present);
     }
 
-    pub fn load_current_checkpoint(
+    /// P-2: the account's current view as the fold holds it: the header row exists and no peer
+    /// is dirty. Three `Arc` clones, no checkpoint materialisation.
+    pub fn current_view(
         &self,
         account_id: AccountId,
-    ) -> Result<
-        Option<hub_core::account_view::AccountViewCheckpoint>,
-        AccountViewCheckpointStoreError,
-    > {
-        Ok(self.load_current_projection_source(account_id)?.checkpoint)
+    ) -> Result<Option<CurrentAccountView>, AccountViewCheckpointStoreError> {
+        let read = self.store.database().begin_read()?;
+        let state = rows::state_or_empty(&read, account_id)?;
+        if !rows::dirty_peers(&read, account_id)?.is_empty() {
+            return Ok(None);
+        }
+        drop(read);
+        let fold = self
+            .store
+            .account_view_fold
+            .snapshot(&self.store.database(), account_id)?;
+        if !fold.valid || fold.state != state {
+            return Ok(None);
+        }
+        let Some(header) = fold.header else {
+            return Ok(None);
+        };
+        Ok(Some(CurrentAccountView::new(
+            fold.state,
+            header,
+            fold.peers,
+            fold.checkpoint,
+        )))
+    }
+
+    /// The canonical checkpoint shape of the current view, materialised on demand and cached
+    /// per view revision. Only callers that need the whole body use this.
+    pub fn materialize_current_checkpoint(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Option<Arc<AccountViewCheckpoint>>, AccountViewCheckpointStoreError> {
+        let Some(view) = self.current_view(account_id)? else {
+            return Ok(None);
+        };
+        if let Some(checkpoint) = view.cached_checkpoint() {
+            return Ok(Some(checkpoint));
+        }
+        let checkpoint = Arc::new(
+            view.materialize_checkpoint()
+                .map_err(AccountViewCheckpointStoreError::Store)?,
+        );
+        #[cfg(any(test, feature = "test-support"))]
+        CHECKPOINT_DECODES.with(|count| count.set(count.get() + 1));
+        self.store.account_view_fold.cache_checkpoint(
+            account_id,
+            view.state(),
+            Arc::clone(&checkpoint),
+        );
+        Ok(Some(checkpoint))
     }
 
     pub fn load_current_projection_source(
@@ -1190,10 +1259,11 @@ impl<'store> AccountViewRepository<'store> {
         account_id: AccountId,
     ) -> Result<CurrentAccountProjectionSource, AccountViewCheckpointStoreError> {
         let read = self.store.database().begin_read()?;
-        let checkpoint = self.current_checkpoint_in_read(&read, account_id)?;
+        let view = self.current_view(account_id)?;
         let governance = governance::snapshot_in_read(&read, account_id)?;
-        let Some(checkpoint) = checkpoint else {
+        let Some(view) = view else {
             return Ok(CurrentAccountProjectionSource {
+                view: None,
                 checkpoint: None,
                 governance_frontier: governance.frontier,
                 governance_operations: governance.operations,
@@ -1203,9 +1273,10 @@ impl<'store> AccountViewRepository<'store> {
         // (`account_evidence`), so the evidence is neither loaded nor hashed here.
         #[cfg(test)]
         check_evidence_oracle(self.store, &read, account_id);
-        let current = checkpoint.frontier.governance_heads.as_slice() == governance.frontier;
+        let current = view.header().governance_heads.as_slice() == governance.frontier;
         Ok(CurrentAccountProjectionSource {
-            checkpoint: current.then_some(checkpoint),
+            view: current.then_some(view),
+            checkpoint: None,
             governance_frontier: governance.frontier,
             governance_operations: governance.operations,
         })
@@ -1228,57 +1299,9 @@ impl<'store> AccountViewRepository<'store> {
         account_id: AccountId,
         peer_account: AccountId,
     ) -> Result<Option<hub_core::view::ContactView>, AccountViewCheckpointStoreError> {
-        let read = self.store.database().begin_read()?;
-        if rows::read_header(&read, account_id)?.is_none()
-            || rows::read_dirty_mark(&read, account_id, peer_account)?.is_some()
-        {
-            return Ok(None);
-        }
-        Ok(rows::read_peer_row(&read, account_id, peer_account)?.and_then(|row| row.contact))
-    }
-
-    /// The account's current checkpoint, materialised from the rows when the header exists and
-    /// no peer is dirty.
-    fn current_checkpoint_in_read(
-        &self,
-        read: &redb::ReadTransaction,
-        account_id: AccountId,
-    ) -> Result<Option<AccountViewCheckpoint>, AccountViewCheckpointStoreError> {
-        let Some(header) = rows::read_header(read, account_id)? else {
-            return Ok(None);
-        };
-        if !rows::dirty_peers(read, account_id)?.is_empty() {
-            return Ok(None);
-        }
-        let state = rows::state_or_empty(read, account_id)?;
-        let fold = self
-            .store
-            .account_view_fold
-            .snapshot(&self.store.database(), account_id)?;
-        if fold.valid && fold.state == state {
-            if let Some(checkpoint) = &fold.checkpoint {
-                return Ok(Some(checkpoint.as_ref().clone()));
-            }
-            let peers = fold
-                .peers
-                .iter()
-                .map(|(peer, row)| (*peer, row.as_ref().clone()))
-                .collect::<BTreeMap<_, _>>();
-            let checkpoint = rows::materialize(&header, &peers)
-                .map_err(AccountViewCheckpointStoreError::Store)?;
-            self.store.account_view_fold.cache_checkpoint(
-                account_id,
-                &state,
-                std::sync::Arc::new(checkpoint.clone()),
-            );
-            return Ok(Some(checkpoint));
-        }
-        let peers = rows::peer_map(read, account_id)?;
-        #[cfg(any(test, feature = "test-support"))]
-        CHECKPOINT_DECODES.with(|count| count.set(count.get() + 1));
-        rows::materialize(&header, &peers)
-            .map(Some)
-            .map_err(AccountViewCheckpointStoreError::Store)
+        Ok(self
+            .current_view(account_id)?
+            .and_then(|view| view.contact(peer_account).cloned()))
     }
 
     /// P-2: the validated shape of a current materialised checkpoint, with a fresh process
@@ -1326,7 +1349,7 @@ impl<'store> AccountViewRepository<'store> {
             live_friend_slots += usize::from(row.is_live_friend_slot());
         };
         if fold.valid && fold.state == state {
-            for (peer, row) in &fold.peers {
+            for (peer, row) in fold.peers.iter() {
                 visit(peer, row);
             }
         } else {
@@ -1355,7 +1378,7 @@ impl<'store> AccountViewRepository<'store> {
             .account_view_publications
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let receipt = provenance.prepare(revision, &validated)?;
+        let receipt = provenance.prepare(revision, state.view_root, &validated)?;
         provenance.committed(receipt.clone());
         drop(provenance);
         Ok((validated, receipt))
@@ -1400,11 +1423,13 @@ impl<'store> AccountViewRepository<'store> {
             .snapshot(&self.store.database(), account_id)?;
         let peers = if fold.valid && fold.state == state {
             fold.peers
-                .iter()
-                .map(|(peer, row)| (*peer, row.as_ref().clone()))
-                .collect()
         } else {
-            rows::peer_map(&read, account_id)?
+            Arc::new(
+                rows::peer_map(&read, account_id)?
+                    .into_iter()
+                    .map(|(peer, row)| (peer, Arc::new(row)))
+                    .collect(),
+            )
         };
         Ok(AccountViewRefreshState {
             state,
@@ -1466,17 +1491,19 @@ impl<'store> AccountViewRepository<'store> {
             rows::clear_dirty(&write, account_id, peer.peer_account)?;
             published.push((peer.peer_account, peer.row.clone()));
         }
-        crate::account_blocks::replace_unrelated_in_write(
-            &write,
-            account_id,
-            &write_rows.reserved_peers,
-            &write_rows.unrelated_blocks,
-        )?;
-        crate::account_blocks::record_intervals_in_write(
-            &write,
-            account_id,
-            &write_rows.unrelated_intervals,
-        )?;
+        if header_rebuilt {
+            crate::account_blocks::replace_unrelated_in_write(
+                &write,
+                account_id,
+                &write_rows.reserved_peers,
+                &write_rows.unrelated_blocks,
+            )?;
+            crate::account_blocks::record_intervals_in_write(
+                &write,
+                account_id,
+                &write_rows.unrelated_intervals,
+            )?;
+        }
         if !header_published && published.is_empty() {
             // Nothing this refresh built could publish; the caller reads the rows again.
             return Ok(None);
@@ -1599,7 +1626,7 @@ impl<'store> AccountViewRepository<'store> {
         // candidate of the account is stale; the rows written after them are current.
         let published = self.write_view_rows_in_write(&write, candidate, validated)?;
         let revision = crate::account_evidence::revision_in_write(&write, candidate.account_id)?;
-        let receipt = provenance.prepare(revision, validated)?;
+        let receipt = provenance.prepare(revision, published.state.view_root, validated)?;
         write.commit()?;
         provenance.committed(receipt.clone());
         drop(provenance);
@@ -1657,7 +1684,7 @@ impl<'store> AccountViewRepository<'store> {
         }
         let published = self.write_view_rows_in_write(&write, candidate, validated)?;
         let revision = crate::account_evidence::revision_in_write(&write, candidate.account_id)?;
-        let receipt = provenance.prepare(revision, validated)?;
+        let receipt = provenance.prepare(revision, published.state.view_root, validated)?;
         write.commit()?;
         provenance.committed(receipt.clone());
         drop(provenance);
@@ -1723,7 +1750,7 @@ impl<'store> AccountViewRepository<'store> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::pairing_catch_up::apply_ready_transition_in_write(&write, &prepared)?;
         let revision = crate::account_evidence::revision_in_write(&write, candidate.account_id)?;
-        let receipt = provenance.prepare(revision, validated)?;
+        let receipt = provenance.prepare(revision, prepared.view_root(), validated)?;
         write.commit()?;
         provenance.committed(receipt.clone());
         drop(provenance);
@@ -3160,9 +3187,9 @@ mod audit_tests {
         assert_eq!(
             store
                 .account_views()
-                .load_current_checkpoint(fixture.account)
+                .materialize_current_checkpoint(fixture.account)
                 .unwrap(),
-            Some(fixture.checkpoint)
+            Some(std::sync::Arc::new(fixture.checkpoint))
         );
         let read = store.database().begin_read().unwrap();
         assert!(

@@ -319,12 +319,10 @@ impl<'app> PairingApprovalUseCases<'app> {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(account_id)
+            .current_header(account_id)
             .ok()
             .flatten()
-            .is_none_or(|checkpoint| {
-                checkpoint.frontier.governance_heads.as_slice() != governance_heads
-            });
+            .is_none_or(|header| header.governance_heads.as_slice() != governance_heads);
         let authority_refresh_degraded = self
             .app
             .rebuild_current_account_authority(account_id)

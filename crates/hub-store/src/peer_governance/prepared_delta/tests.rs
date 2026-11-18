@@ -701,7 +701,7 @@ fn exact_replay_preserves_current_checkpoint_but_advance_invalidates_it() {
     let header_before = header_bytes(&store, local).unwrap();
     let current_before = store
         .account_views()
-        .load_current_checkpoint(local)
+        .materialize_current_checkpoint(local)
         .unwrap()
         .unwrap();
     let exact = prepare(&store, local, fixture.peer_account(), Some(&base), &base).unwrap();
@@ -713,7 +713,7 @@ fn exact_replay_preserves_current_checkpoint_but_advance_invalidates_it() {
     assert_eq!(
         store
             .account_views()
-            .load_current_checkpoint(local)
+            .materialize_current_checkpoint(local)
             .unwrap(),
         Some(current_before)
     );
@@ -742,7 +742,7 @@ fn exact_replay_preserves_current_checkpoint_but_advance_invalidates_it() {
     assert_eq!(
         store
             .account_views()
-            .load_current_checkpoint(local)
+            .materialize_current_checkpoint(local)
             .unwrap(),
         None
     );
@@ -824,7 +824,7 @@ fn non_relationship_peer_advance_keeps_current_checkpoint() {
     assert!(
         store
             .account_views()
-            .load_current_checkpoint(local)
+            .materialize_current_checkpoint(local)
             .unwrap()
             .is_some()
     );

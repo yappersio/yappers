@@ -922,42 +922,64 @@ async fn blocked_peer_reconciliation_keeps_only_its_owned_removal_route_until_se
 #[tokio::test]
 async fn newer_block_during_awaited_install_keeps_a_follow_up_and_cannot_publish_stale_endpoint_state()
  {
+    tokio::time::timeout(std::time::Duration::from_secs(180), async {
+        let mut fixture = Fixture::new();
+        fixture.grow(1);
+        let local = fixture.identity.account_id();
+        let peer = fixture.peers[0].root.account_id();
+        let (mut runtime, mailbox) = start_fixture(&fixture).await;
+        fixture.app.notify_network_route_peer_changed(local, peer);
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        runtime.route_reconcile.before_install = Some((entered_tx, release_rx));
+        let app = Arc::clone(&fixture.app);
+        let device = Arc::clone(&fixture.device);
+        let mutation = tokio::spawn(async move {
+            entered_rx.await.unwrap();
+            app.friend_private_decisions()
+                .block(&device, peer, now_ms().unwrap())
+                .unwrap();
+            release_tx.send(()).unwrap();
+        });
+        runtime.reconcile_routes().await.unwrap();
+        mutation.await.unwrap();
+        assert!(fixture.app.network_route_changes.has_pending(local));
+        assert!(
+            !runtime.route_reconcile.states.contains_key(&peer),
+            "old completion must not be installed into fingerprint cache"
+        );
+        runtime.reconcile_routes().await.unwrap();
+        // AP-1: the owed removal is written; the pass its change wakes keeps only its route, never
+        // an ordinary one.
+        runtime.reconcile_routes().await.unwrap();
+        assert!(
+            runtime.route_reconcile.states[&peer]
+                .route
+                .as_ref()
+                .unwrap()
+                .owns_removals_only()
+        );
+        runtime.shutdown().await.unwrap();
+        mailbox.close().await;
+    })
+    .await
+    .expect("a newer block during the awaited install finishes");
+}
+
+/// A start builds every contact's route from the current view. The change hint that build raises
+/// must not schedule a second, full audit over those same routes: the audit would make a later
+/// peer hint look like an unchanged route and never reach the install under test above.
+#[tokio::test]
+async fn a_start_does_not_audit_the_routes_it_just_built() {
     let mut fixture = Fixture::new();
     fixture.grow(1);
     let local = fixture.identity.account_id();
-    let peer = fixture.peers[0].root.account_id();
-    let (mut runtime, mailbox) = start_fixture(&fixture).await;
-    fixture.app.notify_network_route_peer_changed(local, peer);
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-    runtime.route_reconcile.before_install = Some((entered_tx, release_rx));
-    let app = Arc::clone(&fixture.app);
-    let device = Arc::clone(&fixture.device);
-    let mutation = tokio::spawn(async move {
-        entered_rx.await.unwrap();
-        app.friend_private_decisions()
-            .block(&device, peer, now_ms().unwrap())
-            .unwrap();
-        release_tx.send(()).unwrap();
-    });
-    runtime.reconcile_routes().await.unwrap();
-    mutation.await.unwrap();
-    assert!(fixture.app.network_route_changes.has_pending(local));
+    let (runtime, mailbox) = start_fixture(&fixture).await;
     assert!(
-        !runtime.route_reconcile.states.contains_key(&peer),
-        "old completion must not be installed into fingerprint cache"
+        runtime.route_reconcile.states.is_empty(),
+        "the start must not install routes in a second audit pass"
     );
-    runtime.reconcile_routes().await.unwrap();
-    // AP-1: the owed removal is written; the pass its change wakes keeps only its route, never
-    // an ordinary one.
-    runtime.reconcile_routes().await.unwrap();
-    assert!(
-        runtime.route_reconcile.states[&peer]
-            .route
-            .as_ref()
-            .unwrap()
-            .owns_removals_only()
-    );
+    assert!(!fixture.app.network_route_changes.has_pending(local));
     runtime.shutdown().await.unwrap();
     mailbox.close().await;
 }

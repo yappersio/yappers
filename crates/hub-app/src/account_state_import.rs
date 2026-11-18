@@ -505,7 +505,7 @@ impl HubApp {
             left_out = ?left_out,
             "backup: adopted; records and lanes left out, by reason"
         );
-        let restored = self.current_account_view(owner)?;
+        let restored = self.current_view(owner)?.materialize_checkpoint()?;
         let (contacts, contacts_waiting, contacts_failed) = self.restore_backup_contact_list(
             root,
             identity,

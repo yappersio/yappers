@@ -363,7 +363,7 @@ async fn persisted_missing_governance_completes_once_governance_arrives() {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(staged.local_account)
+            .materialize_current_checkpoint(staged.local_account)
             .unwrap()
             .is_some()
     );

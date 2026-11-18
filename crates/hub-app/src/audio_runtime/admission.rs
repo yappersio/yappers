@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use hub_core::{
-    account_view::AccountViewCheckpoint,
     audio::{AUDIO_ACCEPT_CONTENT_TYPE, AudioAccept, AudioScopeKind},
     audio_session::{
         AudioSessionHello, AudioSessionParameters, AudioSessionParticipantBinding,
@@ -106,10 +105,10 @@ pub(super) fn load_snapshot(
         return Err(AdmissionError::Changed);
     }
 
-    let (local_checkpoint, local_manifest) = current_local_authority(app, local_account_id)?;
+    let (local_view, local_manifest) = current_local_authority(app, local_account_id)?;
 
     let peer_account_id = peer_account(record.context, local_role);
-    require_scope_authority(&local_checkpoint, &record, peer_account_id)?;
+    require_scope_authority(&local_view, &record, peer_account_id)?;
     let peer_manifest = app
         .store()
         .hub_cards()
@@ -151,15 +150,21 @@ pub(super) fn load_snapshot(
 pub(crate) fn current_local_authority(
     app: &HubApp,
     local_account_id: AccountId,
-) -> Result<(AccountViewCheckpoint, DeviceManifest), AdmissionError> {
-    let local_checkpoint =
-        app.current_account_view(local_account_id)
-            .map_err(|error| match error {
-                crate::RebuildAccountViewError::Store(_) => AdmissionError::Unavailable,
-                crate::RebuildAccountViewError::Prepare(_)
-                | crate::RebuildAccountViewError::Authority(_) => AdmissionError::Changed,
-            })?;
-    let local_manifest = local_checkpoint.snapshot.id_body.manifest.clone();
+) -> Result<
+    (
+        std::sync::Arc<hub_store::CurrentAccountView>,
+        DeviceManifest,
+    ),
+    AdmissionError,
+> {
+    let local_view = app
+        .current_view(local_account_id)
+        .map_err(|error| match error {
+            crate::RebuildAccountViewError::Store(_) => AdmissionError::Unavailable,
+            crate::RebuildAccountViewError::Prepare(_)
+            | crate::RebuildAccountViewError::Authority(_) => AdmissionError::Changed,
+        })?;
+    let local_manifest = local_view.manifest().clone();
     let trusted_local = app
         .store()
         .manifests()
@@ -176,30 +181,28 @@ pub(crate) fn current_local_authority(
     {
         return Err(AdmissionError::Changed);
     }
-    Ok((local_checkpoint, local_manifest))
+    Ok((local_view, local_manifest))
 }
 
 fn require_scope_authority(
-    local_checkpoint: &AccountViewCheckpoint,
+    local_view: &hub_store::CurrentAccountView,
     record: &AudioSessionRecord,
     peer_account_id: AccountId,
 ) -> Result<(), AdmissionError> {
     match record.context.scope.kind {
-        AudioScopeKind::DIRECT => require_accepted_contact(local_checkpoint, peer_account_id),
+        AudioScopeKind::DIRECT => require_accepted_contact(local_view, peer_account_id),
         _ => Err(AdmissionError::Changed),
     }
 }
 
 /// `peer_account_id` is an accepted contact in the local account view.
 pub(super) fn require_accepted_contact(
-    local_checkpoint: &AccountViewCheckpoint,
+    local_view: &hub_store::CurrentAccountView,
     peer_account_id: AccountId,
 ) -> Result<(), AdmissionError> {
-    let contacts = local_checkpoint.snapshot.id_body.contacts.as_slice();
-    let accepted = contacts
-        .binary_search_by_key(&peer_account_id, |contact| contact.peer_account)
-        .ok()
-        .is_some_and(|index| contacts[index].state == ContactState::ACCEPTED);
+    let accepted = local_view
+        .contact(peer_account_id)
+        .is_some_and(|contact| contact.state == ContactState::ACCEPTED);
     if accepted {
         Ok(())
     } else {

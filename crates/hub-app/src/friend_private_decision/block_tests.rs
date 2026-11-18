@@ -678,7 +678,7 @@ async fn a_space_member_who_is_no_contact_can_be_blocked_and_unblocked() {
     assert!(contact.profile.is_none());
     assert!(blocked_accounts_for_tests(&alice.app).contains(&carol.account_id));
     // P-NO-CAPS D2: the block takes no contact entry, only its row of the block index.
-    let view = alice.app.current_account_view(alice.account_id).unwrap();
+    let view = alice.app.current_checkpoint(alice.account_id).unwrap();
     assert!(
         view.snapshot
             .id_body
@@ -1257,7 +1257,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(alice.account_id)
+            .materialize_current_checkpoint(alice.account_id)
             .unwrap()
             .is_some()
     );
@@ -1290,7 +1290,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(alice.account_id)
+            .materialize_current_checkpoint(alice.account_id)
             .unwrap()
             .is_none(),
         "durable evidence invalidation fails closed; the nudge never publishes a permission checkpoint"
@@ -1363,7 +1363,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(alice.account_id)
+            .materialize_current_checkpoint(alice.account_id)
             .unwrap()
             .is_none()
     );
@@ -2280,7 +2280,7 @@ async fn a_published_friend_stands_through_other_peers_evidence_until_removed() 
                 .app
                 .store()
                 .account_views()
-                .load_current_checkpoint(alice.account_id)
+                .materialize_current_checkpoint(alice.account_id)
                 .unwrap()
                 .is_none(),
             "Carol's evidence left the view stale"
@@ -2437,7 +2437,7 @@ async fn a_dm_to_a_friend_is_sent_through_a_burst_of_other_peers_evidence() {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(alice.account_id)
+            .materialize_current_checkpoint(alice.account_id)
             .unwrap()
             .is_none(),
         "the burst still keeps any view from publishing"

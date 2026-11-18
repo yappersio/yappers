@@ -48,8 +48,8 @@ use pages::*;
 pub use summaries::PeerGovernanceRefreshRequirement;
 use summaries::*;
 pub(crate) use summaries::{
-    holds_every_target, local_holds_peer_target, manifest_and_summaries_from_checkpoint,
-    manifest_and_summaries_from_prepared,
+    holds_every_target, local_holds_peer_target, manifest_and_summaries_from_prepared,
+    manifest_and_summaries_from_view,
 };
 
 use summary_targets::SummaryTarget;
@@ -113,8 +113,8 @@ pub(crate) fn local_catalog_id(
     app: &HubApp,
     account: AccountId,
 ) -> Result<hub_core::ids::CatalogId, DeviceCatalogError> {
-    let checkpoint = current_checkpoint_or_rebuild(app, account)?;
-    Ok(catalog_parts(app, &checkpoint)?.catalog_id)
+    let view = current_view_or_rebuild(app, account)?;
+    Ok(catalog_parts(app, &view)?.catalog_id)
 }
 
 /// The account-core entries of `entries`, newest generation first.
@@ -189,15 +189,15 @@ impl DeviceCatalogIngress {
         request: &CatalogRequest,
         manifest_authority: &ManifestAuthorityCarrier,
         authority_pages: &[ManifestAuthorityPage],
-    ) -> Result<hub_core::account_view::AccountViewCheckpoint, DeviceCatalogError> {
+    ) -> Result<Arc<hub_store::CurrentAccountView>, DeviceCatalogError> {
         let unsigned = &request.unsigned;
         if unsigned.account_id != self.local_manifest.id_body.account_id
             || unsigned.initiator_endpoint_id != peer.endpoint_id()
         {
             return Err(DeviceCatalogError::Unauthorized);
         }
-        let checkpoint = current_checkpoint_or_rebuild(&self.app, unsigned.account_id)?;
-        let current_manifest = &checkpoint.snapshot.id_body.manifest;
+        let view = current_view_or_rebuild(&self.app, unsigned.account_id)?;
+        let current_manifest = view.manifest();
         if unsigned.account_id != current_manifest.id_body.account_id {
             return Err(DeviceCatalogError::Unauthorized);
         }
@@ -232,7 +232,7 @@ impl DeviceCatalogIngress {
             return Err(DeviceCatalogError::Unauthorized);
         }
         verify_catalog_request_signature(requester.signing_public_key, request)?;
-        Ok(checkpoint)
+        Ok(view)
     }
 
     fn pages(
@@ -248,8 +248,8 @@ impl DeviceCatalogIngress {
             .store()
             .governance()
             .persisted_frontier_token(unsigned.account_id)?;
-        let checkpoint = self.authorize(peer, request, manifest_authority, authority_pages)?;
-        let parts = catalog_parts(&self.app, &checkpoint)?;
+        let view = self.authorize(peer, request, manifest_authority, authority_pages)?;
+        let parts = catalog_parts(&self.app, &view)?;
         // P-1: a requester that already holds this catalog id gets one data-empty page with that
         // id; anything else gets the full catalog. The id is recomputed for every request.
         let mut pages = if request.unsigned.ext.known_catalog_id == Some(parts.catalog_id) {
@@ -501,12 +501,12 @@ impl DeviceCatalogIngress {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(unsigned.account_id)
+            .current_view(unsigned.account_id)
             .ok()
             .flatten()
-            .is_some_and(|checkpoint| {
+            .is_some_and(|view| {
                 active_device(
-                    &checkpoint.snapshot.id_body.manifest,
+                    view.manifest(),
                     unsigned.requester_device_id,
                     unsigned.requester_device_generation,
                 )

@@ -148,7 +148,7 @@ impl HubApp {
         let baseline = self
             .store
             .account_views()
-            .load_current_checkpoint(unsigned.requester_account)
+            .current_view(unsigned.requester_account)
             .ok()
             .flatten();
         let durable = self.store.adopt_accepted_contact_manifest(
@@ -203,8 +203,9 @@ impl HubApp {
                 });
             }
         };
-        let projection_changed = baseline.is_none_or(|checkpoint| {
-            checkpoint.snapshot.id_body.contacts != rebuilt.snapshot.id_body.contacts
+        let projection_changed = baseline.is_none_or(|view| {
+            view.contacts()
+                .ne(rebuilt.snapshot.id_body.contacts.as_slice().iter())
         });
         if durable.changed() || projection_changed {
             self.notify_account_state_changed(unsigned.requester_account);
@@ -323,7 +324,7 @@ impl HubApp {
         let baseline = self
             .store
             .account_views()
-            .load_current_checkpoint(unsigned.requester_account)
+            .current_view(unsigned.requester_account)
             .ok()
             .flatten();
         let durable = self
@@ -347,9 +348,8 @@ impl HubApp {
                 });
             }
         };
-        let projection_changed = baseline.is_none_or(|checkpoint| {
-            checkpoint.snapshot.id_body.manifest != rebuilt.snapshot.id_body.manifest
-        });
+        let projection_changed =
+            baseline.is_none_or(|view| view.manifest() != &rebuilt.snapshot.id_body.manifest);
         if durable.changed || projection_changed {
             self.notify_account_state_changed(unsigned.requester_account);
         }

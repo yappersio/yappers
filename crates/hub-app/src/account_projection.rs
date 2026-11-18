@@ -110,7 +110,7 @@ impl HubApp {
     pub fn project_account(
         &self,
         account_id: AccountId,
-        now_ms: u64,
+        _now_ms: u64,
     ) -> Result<AccountProjection, AccountProjectionError> {
         let identity = self
             .store()
@@ -120,13 +120,13 @@ impl HubApp {
             return Err(AccountProjectionError::AccountMismatch);
         }
         let source = self.current_projection_source(account_id)?;
-        self.project_account_from_checkpoint(account_id, now_ms, source.checkpoint.as_ref())
+        self.project_account_from_source(account_id, &source)
     }
 
     pub fn project_ready_account(
         &self,
         account_id: AccountId,
-        now_ms: u64,
+        _now_ms: u64,
     ) -> Result<ReadyAccountProjection, AccountProjectionError> {
         let identity = self
             .store()
@@ -144,8 +144,7 @@ impl HubApp {
                 &source.governance_operations,
             )
             .map_err(|error| AccountProjectionError::Device(Box::new(error)))?;
-        let account =
-            self.project_account_from_checkpoint(account_id, now_ms, source.checkpoint.as_ref())?;
+        let account = self.project_account_from_source(account_id, &source)?;
         if account
             .manifest_id
             .is_some_and(|manifest_id| manifest_id != devices.manifest_id)
@@ -195,7 +194,7 @@ impl HubApp {
             .store()
             .account_views()
             .load_current_projection_source(account_id)?;
-        let rebuilt = if source.checkpoint.is_some() {
+        let rebuilt = if source.view.is_some() || source.checkpoint.is_some() {
             Some(source)
         } else {
             self.rebuilt_projection_source(account_id)?
@@ -238,18 +237,19 @@ impl HubApp {
         if FAIL_PROJECTION_VIEWS.get() {
             return Ok(None);
         }
-        match self.current_account_view(account_id) {
-            Ok(checkpoint) => {
+        match self.current_view(account_id) {
+            Ok(view) => {
                 let source = self
                     .store()
                     .account_views()
                     .load_current_projection_source(account_id)?;
-                if source.checkpoint.is_some() {
+                if source.view.is_some() {
                     return Ok(Some(source));
                 }
-                if checkpoint.frontier.governance_heads.as_slice() == source.governance_frontier {
+                if view.header().governance_heads.as_slice() == source.governance_frontier {
                     return Ok(Some(CurrentAccountProjectionSource {
-                        checkpoint: Some(checkpoint),
+                        view: Some((*view).clone()),
+                        checkpoint: None,
                         ..source
                     }));
                 }
@@ -267,7 +267,8 @@ impl HubApp {
             authority.as_deref(),
         ) {
             Ok(read) => Ok(Some(CurrentAccountProjectionSource {
-                checkpoint: Some(read.checkpoint.checkpoint().clone()),
+                view: None,
+                checkpoint: Some(Arc::new(read.checkpoint.checkpoint().clone())),
                 governance_frontier: read.evidence.governance_frontier().to_vec(),
                 governance_operations: read.evidence.governance().to_vec(),
             })),
@@ -281,6 +282,29 @@ impl HubApp {
         }
     }
 
+    /// Projects the current source, preferring the row view over a read-only checkpoint.
+    pub(crate) fn project_account_from_source(
+        &self,
+        account_id: AccountId,
+        source: &CurrentAccountProjectionSource,
+    ) -> Result<AccountProjection, AccountProjectionError> {
+        match (&source.view, &source.checkpoint) {
+            (Some(view), _) => self.project_account_from_parts(
+                account_id,
+                view.profile(),
+                Some(view.manifest().manifest_id),
+                view.contacts(),
+            ),
+            (None, Some(checkpoint)) => self.project_account_from_parts(
+                account_id,
+                checkpoint.snapshot.id_body.profile.as_ref(),
+                Some(checkpoint.snapshot.id_body.manifest.manifest_id),
+                checkpoint.snapshot.id_body.contacts.as_slice().iter(),
+            ),
+            (None, None) => self.project_account_from_parts(account_id, None, None, [].iter()),
+        }
+    }
+
     pub(crate) fn project_account_from_checkpoint(
         &self,
         account_id: AccountId,
@@ -288,6 +312,24 @@ impl HubApp {
         checkpoint: Option<&hub_core::account_view::AccountViewCheckpoint>,
     ) -> Result<AccountProjection, AccountProjectionError> {
         let Some(checkpoint) = checkpoint else {
+            return self.project_account_from_parts(account_id, None, None, [].iter());
+        };
+        self.project_account_from_parts(
+            account_id,
+            checkpoint.snapshot.id_body.profile.as_ref(),
+            Some(checkpoint.snapshot.id_body.manifest.manifest_id),
+            checkpoint.snapshot.id_body.contacts.as_slice().iter(),
+        )
+    }
+
+    fn project_account_from_parts<'a>(
+        &self,
+        account_id: AccountId,
+        view_profile: Option<&'a ProfileView>,
+        manifest_id: Option<ManifestId>,
+        view_contacts: impl Iterator<Item = &'a ContactView>,
+    ) -> Result<AccountProjection, AccountProjectionError> {
+        if manifest_id.is_none() {
             return Ok(AccountProjection {
                 manifest_id: None,
                 profile: None,
@@ -297,9 +339,10 @@ impl HubApp {
                     .map(|code| code.encode()),
                 contacts: Vec::new(),
             });
-        };
+        }
 
-        let profile = checkpoint.snapshot.id_body.profile.as_ref().map(|profile| {
+        let contacts = view_contacts.collect::<Vec<_>>();
+        let profile = view_profile.map(|profile| {
             let avatar = self
                 .profile_avatar_reference_for_operation(account_id, profile.operation_id)
                 .ok()
@@ -314,12 +357,9 @@ impl HubApp {
         // G7-02: every accepted contact's card in one read, not one checkpoint load each.
         let mut accepted_profiles = self.store().profile_cache().get_many(
             account_id,
-            checkpoint
-                .snapshot
-                .id_body
-                .contacts
-                .as_slice()
+            contacts
                 .iter()
+                .copied()
                 .filter(|contact| contact.state == ContactState::ACCEPTED)
                 .map(|contact| contact.peer_account),
         )?;
@@ -330,12 +370,9 @@ impl HubApp {
             .map(|(peer, display_name)| (peer, last_known_profile(display_name)))
             .collect::<std::collections::BTreeMap<_, _>>();
         let named = last_known.keys().copied().collect::<Vec<_>>();
-        let contacts = checkpoint
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
+        let contacts = contacts
             .iter()
+            .copied()
             .map(|contact| {
                 let state = contact_state(contact.state)?;
                 let profile = if state == AccountContactState::Accepted {
@@ -466,7 +503,7 @@ impl HubApp {
         let contacts = contacts.into_values().collect();
 
         Ok(AccountProjection {
-            manifest_id: Some(checkpoint.snapshot.id_body.manifest.manifest_id),
+            manifest_id,
             profile,
             friend_code: self
                 .short_codes()

@@ -153,6 +153,40 @@ pub(crate) fn stored_account_view_only() -> bool {
     STORED_ACCOUNT_VIEW_ONLY.get()
 }
 
+/// What one committed refresh changed, for the native route hints: a header rebuild can move
+/// every peer's routes; a peer publication names exactly the peers that moved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AccountViewRowsChange {
+    HeaderChanged,
+    PeersChanged(Vec<AccountId>),
+}
+
+impl AccountViewRowsChange {
+    fn from_parts(header_changed: bool, peers: Vec<AccountId>) -> Self {
+        if header_changed {
+            Self::HeaderChanged
+        } else {
+            Self::PeersChanged(peers)
+        }
+    }
+}
+
+impl HubApp {
+    /// Reports one committed row publication to the route hints, per peer.
+    fn report_view_rows_change(&self, account_id: AccountId, change: AccountViewRowsChange) {
+        match change {
+            AccountViewRowsChange::HeaderChanged => {
+                self.network_route_changes.unknown(account_id);
+            }
+            AccountViewRowsChange::PeersChanged(peers) => {
+                for peer in peers {
+                    self.network_route_changes.peer(account_id, peer);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) struct PreparedAccountViewPublication {
     pub(crate) evidence: UntrustedAccountViewEvidence,
     pub(crate) checkpoint: Arc<ValidatedAccountViewCheckpoint>,
@@ -264,13 +298,42 @@ impl HubApp {
             .map_err(Into::into)
     }
 
+    /// P-2: the account-only preparation a friend action or profile write needs. It never reads
+    /// or reduces a relationship peer.
+    pub(crate) fn prepare_account_authoring(
+        &self,
+        account_id: AccountId,
+    ) -> Result<peer_reduction::AccountAuthoring, RebuildAccountViewError> {
+        let evidence = self
+            .store()
+            .account_views()
+            .load_account_evidence_in_read(account_id)
+            .map_err(|error| {
+                RebuildAccountViewError::Prepare(Box::new(AccountViewPublicationError::Store(
+                    error,
+                )))
+            })?;
+        let authority = self.cached_current_authority(account_id)?;
+        let part =
+            peer_reduction::prepare_account_part(account_id, evidence, authority.as_deref())?;
+        Ok(peer_reduction::AccountAuthoring { part })
+    }
+
     pub fn rebuild_account_view(
         &self,
         account_id: AccountId,
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
         for _ in 0..VIEW_PUBLICATION_ATTEMPTS {
             run_rebuilt_view_pre_publish_hook(self, account_id);
-            if let Some(checkpoint) = peer_reduction::refresh_account_view(self, account_id)? {
+            if let Some(view) = peer_reduction::refresh_account_view(self, account_id)? {
+                let checkpoint = view.materialize_checkpoint().map_err(|error| {
+                    RebuildAccountViewError::Store(AccountViewCheckpointStoreError::Store(error))
+                })?;
+                let (validated, receipt) = self
+                    .store()
+                    .account_views()
+                    .validated_view_for_checkpoint(checkpoint.clone())?;
+                self.remember_network_route_projection(validated, receipt);
                 return Ok(checkpoint);
             }
         }
@@ -279,37 +342,21 @@ impl HubApp {
         ))
     }
 
-    /// Return the same rebuilt/published preparation for snapshot-bound authoring.
-    /// A caller runs it again when its publication loses ([`lost_view_publication`]).
-    pub(crate) fn rebuild_account_view_preparation(
-        &self,
-        account_id: AccountId,
-    ) -> Result<PreparedAccountViewPublication, RebuildAccountViewError> {
-        let prepared = self.prepare_rebuilt_account_view(account_id)?;
-        run_rebuilt_view_pre_publish_hook(self, account_id);
-        self.publish_rebuilt_account_view(prepared)
-    }
-
     /// Plan slice S47: `account_id`'s view as it stands now -- the stored
-    /// checkpoint while it matches the current evidence, else one rebuilt and
-    /// published here. Evidence moves without a rebuild whenever a
-    /// relationship peer's governance is stored (a Space member's or a
-    /// stranger's leaves the view current, R-SYNC-4), so a reader that
-    /// presents the account -- its projection, its contacts, its own profile
-    /// -- reads it through this rather than through the stored checkpoint
-    /// alone. Concurrent readers of a stale view share one
-    /// rebuild: each waits behind the account's gate, and every one after the
-    /// first finds the view the first published.
-    pub(crate) fn current_account_view(
+    /// view while it matches the current evidence, else one refreshed here.
+    /// Evidence moves without a rebuild whenever a relationship peer's
+    /// governance is stored (a Space member's or a stranger's leaves the view
+    /// current, R-SYNC-4), so a reader that presents the account -- its
+    /// projection, its contacts, its own profile -- reads it through this.
+    /// Concurrent readers of a stale view share one refresh: each waits behind
+    /// the account's gate, and every one after the first finds the view the
+    /// first published.
+    pub(crate) fn current_view(
         &self,
         account_id: AccountId,
-    ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
-        if let Some(checkpoint) = self
-            .store()
-            .account_views()
-            .load_current_checkpoint(account_id)?
-        {
-            return Ok(checkpoint);
+    ) -> Result<Arc<hub_store::CurrentAccountView>, RebuildAccountViewError> {
+        if let Some(view) = self.stored_current_view(account_id)? {
+            return Ok(view);
         }
         // R-DESK-1: waiting for another reader's rebuild, and rebuilding, block
         // on the store; from async code they run without holding a worker.
@@ -318,69 +365,95 @@ impl HubApp {
             loop {
                 if let Some(_claim) = refresh.try_claim() {
                     // A rebuild that ended just now may have published it.
-                    if let Some(checkpoint) = self.stored_current_view(account_id)? {
-                        return Ok(checkpoint);
+                    if let Some(view) = self.stored_current_view(account_id)? {
+                        return Ok(view);
                     }
                     #[cfg(test)]
                     self.account_view_refresh_count
                         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                    return retry_view_publication(|| self.rebuild_account_view(account_id));
+                    return retry_view_publication(|| self.rebuild_current_view(account_id));
                 }
                 refresh.wait_idle();
-                if let Some(checkpoint) = self.stored_current_view_after_wait(account_id)? {
-                    return Ok(checkpoint);
+                if let Some(view) = self.stored_current_view_after_wait(account_id)? {
+                    return Ok(view);
                 }
             }
         })
     }
 
-    /// SW-19: [`Self::current_account_view`] with bounded waiting to join
+    /// [`Self::current_view`]'s rebuild step: the per-peer refresh, never a whole checkpoint.
+    fn rebuild_current_view(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Arc<hub_store::CurrentAccountView>, RebuildAccountViewError> {
+        for _ in 0..VIEW_PUBLICATION_ATTEMPTS {
+            run_rebuilt_view_pre_publish_hook(self, account_id);
+            if let Some(view) = peer_reduction::refresh_account_view(self, account_id)? {
+                return Ok(view);
+            }
+        }
+        Err(RebuildAccountViewError::Store(
+            AccountViewCheckpointStoreError::CandidateChanged,
+        ))
+    }
+
+    /// An explicit whole-body read for callers that need the checkpoint shape (backup, export,
+    /// tests). Readers take [`Self::current_view`] instead.
+    #[cfg(test)]
+    pub(crate) fn current_checkpoint(
+        &self,
+        account_id: AccountId,
+    ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
+        self.current_view(account_id)?;
+        let checkpoint = self
+            .store()
+            .account_views()
+            .materialize_current_checkpoint(account_id)?
+            .ok_or(RebuildAccountViewError::Store(
+                AccountViewCheckpointStoreError::CandidateChanged,
+            ))?;
+        Ok((*checkpoint).clone())
+    }
+
+    /// SW-19: [`Self::current_view`] with bounded waiting to join
     /// another reader's rebuild: the stored view while it is current, else the
     /// one rebuild it joins or runs. It waits at most `bound` for another
     /// reader's rebuild, told when that one ends, and answers `None` when the
     /// view is still not current then or its rebuild failed. Its own
     /// synchronous rebuild may exceed `bound`. Never the stale view: the
     /// evidence that made it stale may be a block or an unfriend.
-    pub(crate) fn current_account_view_within(
+    pub(crate) fn current_view_within(
         &self,
         account_id: AccountId,
         bound: Duration,
-    ) -> Result<
-        Option<hub_core::account_view::AccountViewCheckpoint>,
-        AccountViewCheckpointStoreError,
-    > {
-        self.current_account_view_until(account_id, Instant::now() + bound)
+    ) -> Result<Option<Arc<hub_store::CurrentAccountView>>, AccountViewCheckpointStoreError> {
+        self.current_view_until(account_id, Instant::now() + bound)
     }
 
-    /// [`Self::current_account_view_within`] waiting until `deadline`.
-    fn current_account_view_until(
+    /// [`Self::current_view_within`] waiting until `deadline`.
+    fn current_view_until(
         &self,
         account_id: AccountId,
         deadline: Instant,
-    ) -> Result<
-        Option<hub_core::account_view::AccountViewCheckpoint>,
-        AccountViewCheckpointStoreError,
-    > {
-        if let Some(checkpoint) = self.stored_current_view(account_id)? {
-            return Ok(Some(checkpoint));
+    ) -> Result<Option<Arc<hub_store::CurrentAccountView>>, AccountViewCheckpointStoreError> {
+        if let Some(view) = self.stored_current_view(account_id)? {
+            return Ok(Some(view));
         }
         crate::run_store_work(|| {
             let refresh = self.account_view_refresh(account_id);
             loop {
                 if let Some(_claim) = refresh.try_claim() {
-                    if let Some(checkpoint) = self.stored_current_view(account_id)? {
-                        return Ok(Some(checkpoint));
+                    if let Some(view) = self.stored_current_view(account_id)? {
+                        return Ok(Some(view));
                     }
                     #[cfg(test)]
                     self.account_view_refresh_count
                         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                    return Ok(
-                        retry_view_publication(|| self.rebuild_account_view(account_id)).ok(),
-                    );
+                    return Ok(self.rebuild_current_view(account_id).ok());
                 }
                 let idle = refresh.wait_idle_until(deadline);
-                if let Some(checkpoint) = self.stored_current_view_after_wait(account_id)? {
-                    return Ok(Some(checkpoint));
+                if let Some(view) = self.stored_current_view_after_wait(account_id)? {
+                    return Ok(Some(view));
                 }
                 if !idle {
                     return Ok(None);
@@ -396,10 +469,7 @@ impl HubApp {
     /// ends and waiting until `deadline` at most, or runs. Whether the view is
     /// current. Call it with that lock released.
     pub fn await_current_account_view(&self, account_id: AccountId, deadline: Instant) -> bool {
-        matches!(
-            self.current_account_view_until(account_id, deadline),
-            Ok(Some(_))
-        )
+        matches!(self.current_view_until(account_id, deadline), Ok(Some(_)))
     }
 
     /// The account's view gate ([`AccountViewRefresh`]).
@@ -417,13 +487,12 @@ impl HubApp {
     fn stored_current_view(
         &self,
         account_id: AccountId,
-    ) -> Result<
-        Option<hub_core::account_view::AccountViewCheckpoint>,
-        AccountViewCheckpointStoreError,
-    > {
-        self.store()
+    ) -> Result<Option<Arc<hub_store::CurrentAccountView>>, AccountViewCheckpointStoreError> {
+        Ok(self
+            .store()
             .account_views()
-            .load_current_checkpoint(account_id)
+            .current_view(account_id)?
+            .map(Arc::new))
     }
 
     /// [`Self::stored_current_view`], read again after another reader's
@@ -431,10 +500,7 @@ impl HubApp {
     fn stored_current_view_after_wait(
         &self,
         account_id: AccountId,
-    ) -> Result<
-        Option<hub_core::account_view::AccountViewCheckpoint>,
-        AccountViewCheckpointStoreError,
-    > {
+    ) -> Result<Option<Arc<hub_store::CurrentAccountView>>, AccountViewCheckpointStoreError> {
         #[cfg(test)]
         self.account_view_wait_reads
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -479,80 +545,13 @@ impl HubApp {
     /// Publishes a rebuilt checkpoint and returns its preparation.
     fn publish_rebuilt_account_view(
         &self,
-        mut prepared: PreparedAccountViewPublication,
+        prepared: PreparedAccountViewPublication,
     ) -> Result<PreparedAccountViewPublication, RebuildAccountViewError> {
         let receipt = self
             .store()
             .account_views()
             .publish_rebuilt_checkpoint_with_receipt(&prepared.evidence, &prepared.checkpoint)?;
         self.remember_network_route_projection(Arc::clone(&prepared.checkpoint), receipt);
-        // Derived CF2-lite flags follow a successful trusted publication. At
-        // most 64 rows are examined, with a persistent in-process cursor. A
-        // changed batch invalidates that publication, so refresh once without
-        // recursively running another maintenance batch.
-        let reservations = prepared.evidence.reservations();
-        let account = prepared.evidence.account_id();
-        let after = self.action_slots.retirement_cursor(account);
-        let start = after.map_or(0, |after| {
-            reservations.partition_point(|row| row.document_id <= after)
-        });
-        let end = start.saturating_add(64).min(reservations.len());
-        let selected = &reservations[start..end];
-        let next_cursor = if end < reservations.len() {
-            selected.last().map(|row| row.document_id)
-        } else {
-            None
-        };
-        let peers = selected
-            .iter()
-            .filter(|row| {
-                row.retired
-                    != prepared
-                        .checkpoint
-                        .retirements()
-                        .contains_key(&row.descriptor.peer_account)
-            })
-            .map(|row| row.descriptor.peer_account)
-            .collect::<Vec<_>>();
-        if !peers.is_empty() {
-            let proofs = self
-                .store()
-                .relationships()
-                .prepare_retirement_batch(&prepared.evidence, &prepared.checkpoint, &peers)
-                .map_err(|error| {
-                    AccountViewPublicationError::Store(AccountViewEvidenceStoreError::Relationship(
-                        error,
-                    ))
-                })?;
-            let outcomes = self
-                .store()
-                .relationships()
-                .apply_retirement_batch(&proofs)
-                .map_err(|error| {
-                    AccountViewPublicationError::Store(AccountViewEvidenceStoreError::Relationship(
-                        error,
-                    ))
-                })?;
-            if outcomes.iter().any(|(_, outcome)| {
-                matches!(
-                    outcome,
-                    hub_store::RelationshipRetirementOutcome::Applied
-                        | hub_store::RelationshipRetirementOutcome::Reactivated
-                )
-            }) {
-                prepared = self.prepare_rebuilt_account_view(account)?;
-                let receipt = self
-                    .store()
-                    .account_views()
-                    .publish_rebuilt_checkpoint_with_receipt(
-                        &prepared.evidence,
-                        &prepared.checkpoint,
-                    )?;
-                self.remember_network_route_projection(Arc::clone(&prepared.checkpoint), receipt);
-            }
-        }
-        self.action_slots
-            .set_retirement_cursor(account, next_cursor);
         self.remember_profile_banner(&prepared.base);
         Ok(prepared)
     }
@@ -649,9 +648,12 @@ impl HubApp {
     }
 }
 
+pub(crate) use peer_reduction::AccountAuthoring;
 mod peer_reduction;
 #[cfg(test)]
-pub(crate) use peer_reduction::{take_account_folds_for_test, take_peer_reductions_for_test};
+pub(crate) use peer_reduction::{
+    take_account_folds_for_test, take_full_peer_folds_for_test, take_peer_reductions_for_test,
+};
 
 #[cfg(test)]
 #[path = "account_view_publication/peer_context_cache_tests.rs"]
@@ -708,12 +710,15 @@ pub(crate) fn assert_rows_match_oracle(store: &Store, account_id: AccountId) {
     let Ok(oracle) = prepare_rebuilt_account_view(store, account_id) else {
         return;
     };
-    let Ok(rows) = store.account_views().load_current_checkpoint(account_id) else {
+    let Ok(rows) = store
+        .account_views()
+        .materialize_current_checkpoint(account_id)
+    else {
         return;
     };
     assert_eq!(
-        rows,
-        Some(oracle.checkpoint.checkpoint().clone()),
+        rows.as_deref(),
+        Some(oracle.checkpoint.checkpoint()),
         "account-view rows differ from the monolithic rebuild"
     );
 }
@@ -762,20 +767,6 @@ pub(crate) fn prepare_rebuilt_account_view(
     prepare_rebuilt_account_view_with_authority(store, account_id, None)
 }
 
-/// A staging gate forbids ordinary checkpoint publication, but growth admission
-/// still needs the complete signed current evidence. This preparation is used
-/// only to produce the Store's CAS-bound size proof, never to publish a view.
-pub(crate) fn prepare_growth_account_view(
-    store: &Store,
-    account_id: AccountId,
-    peer: Option<AccountId>,
-) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
-    let evidence = store
-        .account_views()
-        .load_growth_candidate(account_id, peer)?;
-    prepare_account_view_from_evidence(store, evidence, false, None)
-}
-
 pub(crate) fn prepare_rebuilt_account_view_with_authority(
     store: &Store,
     account_id: AccountId,
@@ -797,19 +788,15 @@ pub(crate) fn prepare_rebuilt_account_view_with_authority(
 
 /// SW-23: the account's current view for a read-only fold -- the Space
 /// directory -- which publishes nothing. A relationship publication in
-/// flight holds a publication gate until its own view is published, and the
-/// gate refuses every ordinary checkpoint candidate meanwhile
-/// ([`prepare_rebuilt_account_view_with_authority`]); a read must not wait
-/// on it, so this folds the same complete evidence the growth candidate
-/// carries ([`prepare_growth_account_view`]), which can never be published.
+/// flight holds a publication gate until its own view is published; a read
+/// must not wait on it, so this folds the complete current evidence without
+/// publishing.
 pub(crate) fn prepare_account_view_for_reading(
     store: &Store,
     account_id: AccountId,
     authority: Option<&crate::CurrentManifestAuthority>,
 ) -> Result<PreparedAccountViewPublication, AccountViewPublicationError> {
-    let evidence = store
-        .account_views()
-        .load_growth_candidate(account_id, None)?;
+    let evidence = store.account_views().load_read_candidate(account_id)?;
     let authority = match authority {
         Some(authority) => {
             let durable_frontier = store.governance().persisted_frontier_token(account_id)?;
@@ -1879,9 +1866,10 @@ mod relationship_peer_scope_tests {
         assert_eq!(
             app.store()
                 .account_views()
-                .load_current_checkpoint(account_id)
-                .unwrap(),
-            Some(rebuilt)
+                .materialize_current_checkpoint(account_id)
+                .unwrap()
+                .as_deref(),
+            Some(&rebuilt)
         );
     }
 }

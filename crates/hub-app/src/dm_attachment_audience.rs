@@ -449,14 +449,14 @@ impl DmServeContext {
         {
             return Err(());
         }
-        let checkpoint = self
+        let view = self
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(self.account)
+            .current_view(self.account)
             .map_err(|_| ())?
             .ok_or(())?;
-        let manifest = &checkpoint.snapshot.id_body.manifest;
+        let manifest = view.manifest();
         let local_frontier = self
             .app
             .store()
@@ -491,15 +491,9 @@ impl DmServeContext {
             }
             None
         } else {
-            if !checkpoint
-                .snapshot
-                .id_body
-                .contacts
-                .as_slice()
-                .iter()
-                .any(|contact| {
-                    contact.peer_account == requester && contact.state == ContactState::ACCEPTED
-                })
+            if !view
+                .contact(requester)
+                .is_some_and(|contact| contact.state == ContactState::ACCEPTED)
             {
                 return Err(());
             }

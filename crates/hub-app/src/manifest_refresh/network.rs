@@ -148,12 +148,12 @@ impl ManifestRefreshIngress {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(unsigned.requester_account)
+            .current_view(unsigned.requester_account)
             .ok()
             .flatten()
-            .is_some_and(|checkpoint| {
+            .is_some_and(|view| {
                 active_device(
-                    &checkpoint.snapshot.id_body.manifest,
+                    view.manifest(),
                     unsigned.requester_device_id,
                     unsigned.requester_device_generation,
                 )
@@ -647,22 +647,10 @@ fn require_accepted_contact(
     local_account: hub_core::ids::AccountId,
     peer_account: hub_core::ids::AccountId,
 ) -> Result<ContactView, ManifestRefreshNetworkError> {
-    let checkpoint = match app
-        .store()
-        .account_views()
-        .load_current_checkpoint(local_account)?
-    {
-        Some(checkpoint) => checkpoint,
-        None => app.rebuild_account_view(local_account)?,
-    };
-    let contact = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
-        .ok()
-        .map(|index| checkpoint.snapshot.id_body.contacts.as_slice()[index].clone())
+    let view = app.current_view(local_account)?;
+    let contact = view
+        .contact(peer_account)
+        .cloned()
         .filter(|contact| contact.state == ContactState::ACCEPTED)
         .ok_or(ManifestRefreshNetworkError::Unauthorized)?;
     Ok(contact)
@@ -1558,7 +1546,7 @@ mod tests {
                 .app
                 .store()
                 .account_views()
-                .load_current_checkpoint(fixture.request.unsigned.responder_account)
+                .materialize_current_checkpoint(fixture.request.unsigned.responder_account)
                 .unwrap()
                 .is_some()
         );

@@ -1,7 +1,7 @@
 use hub_core::{
     codec::decode_canonical_body,
     governance::DeviceAuthorizedPayload,
-    ids::{AccountId, AccountViewCheckpointId, CatalogId, DeviceId, ManifestId},
+    ids::{AccountId, CatalogId, DeviceId, ManifestId},
     manifest::DeviceManifest,
     pairing_bootstrap::PairingBootstrapBundle,
 };
@@ -33,7 +33,8 @@ pub struct PairingReadyState {
     pub catalog_id: CatalogId,
     pub ready_manifest_id: ManifestId,
     pub writer_authority: PairingWriterAuthority,
-    pub checkpoint_id: AccountViewCheckpointId,
+    /// P-2: the row-set root the ready transition checked, device-local.
+    pub view_root: [u8; 32],
     pub writer_device_id: DeviceId,
     pub writer_device_generation: u32,
     pub responder_device_id: DeviceId,
@@ -493,7 +494,7 @@ pub(super) fn validate_ready_state(
             .writer_authority
             .manifest_id()
             .is_some_and(|manifest_id| all_zero(manifest_id.as_bytes()))
-        || all_zero(ready.checkpoint_id.as_bytes())
+        || all_zero(ready.view_root.as_slice())
         || all_zero(ready.writer_device_id.as_bytes())
         || all_zero(ready.responder_device_id.as_bytes())
         || ready.writer_device_id == ready.responder_device_id
@@ -517,7 +518,7 @@ pub(super) fn encode_ready_state(encoded: &mut Vec<u8>, ready: &PairingReadyStat
             encoded.extend_from_slice(&[0; ManifestId::BYTE_LEN]);
         }
     }
-    encoded.extend_from_slice(ready.checkpoint_id.as_bytes());
+    encoded.extend_from_slice(&ready.view_root);
     encoded.extend_from_slice(ready.writer_device_id.as_bytes());
     encoded.extend_from_slice(&ready.writer_device_generation.to_be_bytes());
     encoded.extend_from_slice(ready.responder_device_id.as_bytes());
@@ -538,9 +539,7 @@ pub(super) fn decode_ready_state(
             encoded[32..64].try_into().expect("fixed manifest id"),
         ),
         writer_authority: decode_writer_authority(encoded[64], &encoded[65..97])?,
-        checkpoint_id: AccountViewCheckpointId::from_bytes(
-            encoded[97..129].try_into().expect("fixed checkpoint id"),
-        ),
+        view_root: encoded[97..129].try_into().expect("fixed view root"),
         writer_device_id: DeviceId::from_bytes(
             encoded[129..161]
                 .try_into()
@@ -614,7 +613,7 @@ mod tests {
             catalog_id: CatalogId::from_bytes([1; 32]),
             ready_manifest_id: ManifestId::from_bytes([2; 32]),
             writer_authority: PairingWriterAuthority::Enabled(ManifestId::from_bytes([3; 32])),
-            checkpoint_id: AccountViewCheckpointId::from_bytes([4; 32]),
+            view_root: [4; 32],
             writer_device_id: DeviceId::from_bytes([5; 32]),
             writer_device_generation: 6,
             responder_device_id: DeviceId::from_bytes([7; 32]),
@@ -629,7 +628,7 @@ mod tests {
             &encoded[65..97],
             ready.writer_authority.manifest_id().unwrap().as_bytes()
         );
-        assert_eq!(&encoded[97..129], ready.checkpoint_id.as_bytes());
+        assert_eq!(&encoded[97..129], &ready.view_root);
         assert_eq!(&encoded[129..161], ready.writer_device_id.as_bytes());
         assert_eq!(&encoded[161..165], &6_u32.to_be_bytes());
         assert_eq!(&encoded[165..197], ready.responder_device_id.as_bytes());
