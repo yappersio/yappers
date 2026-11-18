@@ -1,0 +1,873 @@
+//! The `.xdc` handler (note 33, S2): an in-memory zip with its guards, plus the
+//! sandbox headers, the prelude and the host's `webxdc.js`. Nothing is ever
+//! unpacked to disk, and a request can only name one exact normalized entry.
+
+use std::{
+    collections::BTreeMap,
+    io::{Cursor, Read},
+    path::Path,
+};
+
+use wry::http::{Method, Request, Response, StatusCode, Uri, header};
+use zip::ZipArchive;
+
+use crate::webxdc::js;
+
+/// Note 33 section 2.1: 10 MB compressed, 30 MB unpacked, 500 entries.
+pub(crate) const MAX_ENTRIES: usize = 500;
+pub(crate) const MAX_ARCHIVE_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const MAX_ENTRY_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_TOTAL_BYTES: u64 = 30 * 1024 * 1024;
+const MAX_NAME_BYTES: usize = 200;
+
+/// The scheme wry serves this view from; Tauri never registers it.
+pub(crate) const SCHEME: &str = "xdc";
+
+/// The handler is addressed as `xdc://localhost` on macOS/Linux and as
+/// `http://xdc.localhost` on Windows. The response CSP names both so one
+/// document works on every engine the runner may later support.
+const XDC_ORIGINS: &str = "xdc://localhost http://xdc.localhost";
+
+const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), \
+display-capture=(), clipboard-read=(), usb=(), serial=(), hid=(), payment=(), \
+accelerometer=(), gyroscope=(), magnetometer=()";
+
+/// One verified mini app: entry names are normalized and every entry is read
+/// into memory before anything is served.
+#[derive(Debug)]
+pub(crate) struct XdcArchive {
+    entries: BTreeMap<String, Vec<u8>>,
+    initial: js::InitialData,
+}
+
+impl XdcArchive {
+    /// Parse and verify a `.xdc` zip. The directory is checked completely before
+    /// any entry is inflated.
+    pub(crate) fn load(bytes: &[u8], initial: js::InitialData) -> Result<Self, XdcError> {
+        if bytes.len() > MAX_ARCHIVE_BYTES {
+            return Err(XdcError::ArchiveTooLarge);
+        }
+        let mut archive = ZipArchive::new(Cursor::new(bytes))
+            .map_err(|error| XdcError::Zip(error.to_string()))?;
+        if archive.len() > MAX_ENTRIES {
+            return Err(XdcError::TooManyEntries);
+        }
+        let mut entries = BTreeMap::new();
+        let mut total = 0_u64;
+        for index in 0..archive.len() {
+            let mut file = archive
+                .by_index(index)
+                .map_err(|error| XdcError::Zip(error.to_string()))?;
+            if file.encrypted() {
+                return Err(XdcError::Encrypted);
+            }
+            let raw_name = file
+                .name()
+                .map_err(|error| XdcError::Zip(error.to_string()))?
+                .into_owned();
+            let directory = file.is_dir() || raw_name.ends_with('/');
+            let name = normalize_entry_name(if directory {
+                raw_name.trim_end_matches('/')
+            } else {
+                &raw_name
+            })?;
+            if directory {
+                continue;
+            }
+            if let Some(mode) = file.unix_mode() {
+                let kind = mode & 0o170000;
+                if kind == 0o120000 {
+                    return Err(XdcError::Symlink { entry: name });
+                }
+                if kind != 0 && kind != 0o100000 {
+                    return Err(XdcError::NotRegular { entry: name });
+                }
+            }
+            if file.size() > MAX_ENTRY_BYTES {
+                return Err(XdcError::EntryTooLarge { entry: name });
+            }
+            // Read through a hard cap even if the central directory lied about
+            // the inflated size, so a bomb cannot allocate past the bound.
+            let mut data = Vec::with_capacity(file.size().min(MAX_ENTRY_BYTES) as usize);
+            file.by_ref()
+                .take(MAX_ENTRY_BYTES + 1)
+                .read_to_end(&mut data)
+                .map_err(|error| XdcError::Zip(error.to_string()))?;
+            if data.len() as u64 > MAX_ENTRY_BYTES {
+                return Err(XdcError::EntryTooLarge { entry: name });
+            }
+            total = total
+                .checked_add(data.len() as u64)
+                .ok_or(XdcError::TotalTooLarge)?;
+            if total > MAX_TOTAL_BYTES {
+                return Err(XdcError::TotalTooLarge);
+            }
+            if entries.insert(name.clone(), data).is_some() {
+                return Err(XdcError::Duplicate { entry: name });
+            }
+        }
+        if !entries.contains_key("index.html") {
+            return Err(XdcError::MissingIndex);
+        }
+        Ok(Self { entries, initial })
+    }
+
+    /// The manifest line the host chrome shows, read as plain clipped text.
+    pub(crate) fn manifest_name(&self) -> Option<String> {
+        let manifest = self.entries.get("manifest.toml")?;
+        let text = std::str::from_utf8(manifest).ok()?;
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(value) = line.strip_prefix("name") {
+                let value = value.trim_start().strip_prefix('=')?.trim();
+                let value = value.strip_prefix('"')?.strip_suffix('"')?;
+                return Some(value.chars().take(80).collect());
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum XdcError {
+    #[error("the mini app zip could not be read: {0}")]
+    Zip(String),
+    #[error("the mini app archive exceeds the size limit")]
+    ArchiveTooLarge,
+    #[error("the mini app has too many entries")]
+    TooManyEntries,
+    #[error("the mini app entry {entry:?} exceeds the per-entry size limit")]
+    EntryTooLarge { entry: String },
+    #[error("the mini app exceeds the total uncompressed size limit")]
+    TotalTooLarge,
+    #[error("the mini app entry path {path:?} is not allowed")]
+    InvalidPath { path: String },
+    #[error("the mini app entry {entry:?} is a symlink")]
+    Symlink { entry: String },
+    #[error("the mini app entry {entry:?} is not a regular file")]
+    NotRegular { entry: String },
+    #[error("the mini app entry {entry:?} is duplicated")]
+    Duplicate { entry: String },
+    #[error("the mini app has no index.html")]
+    MissingIndex,
+    #[error("the mini app entry is encrypted")]
+    Encrypted,
+}
+
+/// Serve one request from the verified archive. `webxdc.js` is the host's own
+/// file, never the archive's.
+pub(crate) fn serve(archive: &XdcArchive, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+    if request.method() == Method::OPTIONS {
+        return response(
+            StatusCode::NO_CONTENT,
+            "text/plain; charset=utf-8",
+            Vec::new(),
+        );
+    }
+    if request.method() != Method::GET && request.method() != Method::HEAD {
+        return response(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "text/plain; charset=utf-8",
+            b"method not allowed".to_vec(),
+        );
+    }
+    let path = request.uri().path().trim_start_matches('/');
+    let path = if path.is_empty() { "index.html" } else { path };
+    let Some(decoded) = percent_decode(path) else {
+        return not_found();
+    };
+    let Ok(name) = normalize_entry_name(&decoded) else {
+        return not_found();
+    };
+    let (content_type, body) = if name == "webxdc.js" {
+        (
+            "text/javascript; charset=utf-8",
+            js::WEBXDC_JS.as_bytes().to_vec(),
+        )
+    } else {
+        let Some(bytes) = archive.entries.get(&name) else {
+            return not_found();
+        };
+        let content_type = content_type(&name);
+        let body = if content_type.starts_with("text/html") {
+            match with_prelude(bytes, &js::prelude(&archive.initial)) {
+                Some(body) => body,
+                None => {
+                    return response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "text/plain; charset=utf-8",
+                        b"the mini app page is not UTF-8".to_vec(),
+                    );
+                }
+            }
+        } else {
+            bytes.clone()
+        };
+        (content_type, body)
+    };
+    let body = if request.method() == Method::HEAD {
+        Vec::new()
+    } else {
+        body
+    };
+    match document_security_policy(content_type) {
+        Some(policy) => response_with_csp(StatusCode::OK, content_type, body, policy),
+        None => response(StatusCode::OK, content_type, body),
+    }
+}
+
+/// Whether a top-level navigation may load `url`: the blank document or an
+/// archive entry the browser renders as HTML. A scripted SVG (or any other
+/// document-capable type) therefore cannot become a document without the
+/// prelude.
+pub(crate) fn navigable(archive: &XdcArchive, url: &str) -> bool {
+    if url == "about:blank" {
+        return true;
+    }
+    if !crate::webxdc::is_xdc_url(url) {
+        return false;
+    }
+    let Ok(uri) = url.parse::<Uri>() else {
+        return false;
+    };
+    let path = uri.path().trim_start_matches('/');
+    let path = if path.is_empty() { "index.html" } else { path };
+    let Some(decoded) = percent_decode(path) else {
+        return false;
+    };
+    let Ok(name) = normalize_entry_name(&decoded) else {
+        return false;
+    };
+    archive.entries.contains_key(&name) && content_type(&name).starts_with("text/html")
+}
+
+/// A non-HTML document gets no script at all and an opaque sandbox; an `<img>`
+/// still renders, but navigating to it can never run its inline script.
+fn document_security_policy(content_type: &str) -> Option<&'static str> {
+    match content_type {
+        "image/svg+xml" | "application/pdf" => Some(
+            "default-src 'none'; script-src 'none'; style-src 'none'; \
+img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox",
+        ),
+        _ => None,
+    }
+}
+
+pub(crate) fn response(status: StatusCode, content_type: &str, body: Vec<u8>) -> Response<Vec<u8>> {
+    response_with_csp(status, content_type, body, &content_security_policy())
+}
+
+fn response_with_csp(
+    status: StatusCode,
+    content_type: &str,
+    body: Vec<u8>,
+    content_security_policy: &str,
+) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::X_FRAME_OPTIONS, "DENY")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "*")
+        .header(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            "Content-Security-Policy, Permissions-Policy, X-Content-Type-Options",
+        )
+        .header("Content-Security-Policy", content_security_policy)
+        .header("Permissions-Policy", PERMISSIONS_POLICY)
+        .body(body)
+        .expect("static webxdc response headers")
+}
+
+fn content_security_policy() -> String {
+    format!(
+        "default-src {XDC_ORIGINS}; \
+script-src {XDC_ORIGINS} 'unsafe-inline' 'unsafe-eval' blob:; \
+style-src {XDC_ORIGINS} 'unsafe-inline' blob:; \
+img-src {XDC_ORIGINS} data: blob:; \
+media-src {XDC_ORIGINS} data: blob:; \
+font-src {XDC_ORIGINS} data: blob:; \
+connect-src {XDC_ORIGINS} data: blob:; \
+frame-src 'none'; child-src 'none'; object-src 'none'; \
+worker-src {XDC_ORIGINS} blob:; \
+form-action 'none'; base-uri 'none'; manifest-src 'none'"
+    )
+}
+
+fn not_found() -> Response<Vec<u8>> {
+    response(
+        StatusCode::NOT_FOUND,
+        "text/plain; charset=utf-8",
+        b"not found".to_vec(),
+    )
+}
+
+/// Decode the request path before the archive lookup. Invalid escapes are a
+/// miss, never a second interpretation of the same path.
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = hex_value(*bytes.get(index + 1)?)?;
+            let low = hex_value(*bytes.get(index + 2)?)?;
+            decoded.push(high * 16 + low);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Normalize one zip entry name: no absolute paths, no drive letters, no
+/// backslashes, no NUL/control characters and no `..` component. `.` and empty
+/// components disappear, so `a//./b` and `a/b` name the same entry.
+pub(crate) fn normalize_entry_name(name: &str) -> Result<String, XdcError> {
+    if name.is_empty() || name.len() > MAX_NAME_BYTES {
+        return Err(XdcError::InvalidPath {
+            path: name.to_owned(),
+        });
+    }
+    if name.starts_with('/') || name.contains('\\') || name.contains(':') {
+        return Err(XdcError::InvalidPath {
+            path: name.to_owned(),
+        });
+    }
+    let mut parts = Vec::new();
+    for part in name.split('/') {
+        match part {
+            "" | "." => continue,
+            ".." => {
+                return Err(XdcError::InvalidPath {
+                    path: name.to_owned(),
+                });
+            }
+            _ => {
+                if part.chars().any(char::is_control) {
+                    return Err(XdcError::InvalidPath {
+                        path: name.to_owned(),
+                    });
+                }
+                parts.push(part);
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(XdcError::InvalidPath {
+            path: name.to_owned(),
+        });
+    }
+    Ok(parts.join("/"))
+}
+
+pub(crate) fn content_type(name: &str) -> &'static str {
+    match Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("html") | Some("htm") => "text/html; charset=utf-8",
+        Some("js") | Some("mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json",
+        Some("toml") => "text/plain; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("ico") => "image/x-icon",
+        Some("txt") | Some("md") => "text/plain; charset=utf-8",
+        Some("woff") => "font/woff",
+        Some("woff2") => "font/woff2",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg") => "audio/ogg",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("pdf") => "application/pdf",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Put the prelude and the host API before the document's own scripts. The
+/// prelude data is JSON escaped for a script; the API is a relative classic
+/// script, so module scripts still see it first. The insertion goes right
+/// after the doctype (or at byte zero) so even a script placed before `<head>`
+/// runs after the prelude, and a page that is not UTF-8 is refused rather than
+/// served without its sandbox.
+fn with_prelude(html: &[u8], prelude: &str) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(html).ok()?;
+    let tag = format!(
+        "<script data-webxdc-prelude>{prelude}</script>\
+<script data-webxdc-api src=\"webxdc.js\"></script>"
+    );
+    let lower = text.to_ascii_lowercase();
+    let doctype_end = lower
+        .find("<!doctype")
+        .and_then(|start| lower[start..].find('>').map(|end| start + end + 1));
+    let insert_at = doctype_end.unwrap_or(0);
+    let mut output = String::with_capacity(text.len() + tag.len());
+    output.push_str(&text[..insert_at]);
+    output.push_str(&tag);
+    output.push_str(&text[insert_at..]);
+    Some(output.into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+    fn initial() -> js::InitialData {
+        js::InitialData::new(
+            "a".repeat(64),
+            "Probe".to_owned(),
+            "dm".to_owned(),
+            true,
+            BTreeMap::from([("probe-seed".to_owned(), "snapshot-ok".to_owned())]),
+        )
+    }
+
+    fn zip_with(entries: &[(&str, &[u8], Option<u32>)]) -> Vec<u8> {
+        zip_with_method(entries, CompressionMethod::Stored)
+    }
+
+    fn zip_with_method(
+        entries: &[(&str, &[u8], Option<u32>)],
+        method: CompressionMethod,
+    ) -> Vec<u8> {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data, mode) in entries {
+            let mut options = SimpleFileOptions::default().compression_method(method);
+            if let Some(mode) = mode {
+                options = options
+                    .system(zip::System::Unix)
+                    .external_attributes(*mode << 16);
+            }
+            writer.start_file(*name, options).expect("test zip entry");
+            writer.write_all(data).expect("test zip data");
+        }
+        writer.finish().expect("test zip finish").into_inner()
+    }
+
+    fn archive(entries: &[(&str, &[u8], Option<u32>)]) -> XdcArchive {
+        XdcArchive::load(&zip_with(entries), initial()).expect("test archive parses")
+    }
+
+    #[test]
+    fn every_entry_is_served_with_the_sandbox_headers() {
+        let archive = archive(&[
+            (
+                "index.html",
+                b"<!doctype html><head></head><body>ok</body>",
+                None,
+            ),
+            ("app.js", b"console.log(1)", None),
+        ]);
+        let request = Request::builder()
+            .uri("http://xdc.localhost/index.html")
+            .body(Vec::new())
+            .expect("request");
+        let response = serve(&archive, request);
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers().clone();
+        let body = String::from_utf8(response.into_body()).expect("utf-8 html");
+        let prelude = body.find("data-webxdc-prelude").expect("prelude present");
+        let api = body.find("data-webxdc-api").expect("api present");
+        let app = body.find("<body>ok").expect("app body present");
+        assert!(
+            prelude < api && api < app,
+            "prelude and API precede the app"
+        );
+        let csp = headers
+            .get("content-security-policy")
+            .expect("csp header")
+            .to_str()
+            .expect("csp text");
+        for directive in [
+            "default-src xdc://localhost http://xdc.localhost",
+            "frame-src 'none'",
+            "child-src 'none'",
+            "object-src 'none'",
+            "form-action 'none'",
+            "base-uri 'none'",
+            "worker-src xdc://localhost http://xdc.localhost blob:",
+        ] {
+            assert!(csp.contains(directive), "missing {directive}");
+        }
+        let permissions = headers
+            .get("permissions-policy")
+            .expect("permissions header")
+            .to_str()
+            .expect("permissions text");
+        assert!(permissions.contains("camera=()"));
+        assert_eq!(
+            headers
+                .get("x-content-type-options")
+                .and_then(|value| value.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            headers
+                .get("access-control-allow-origin")
+                .and_then(|value| value.to_str().ok()),
+            Some("*")
+        );
+    }
+
+    #[test]
+    fn only_html_entries_may_be_navigated_to() {
+        let archive = archive(&[
+            ("index.html", b"<!doctype html><body>ok", None),
+            ("frame.html", b"<!doctype html><body>frame", None),
+            ("app.js", b"console.log(1)", None),
+            (
+                "icon.svg",
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+                None,
+            ),
+            ("paper.pdf", b"%PDF-1.4", None),
+        ]);
+        for allowed in [
+            "about:blank",
+            "http://xdc.localhost/",
+            "http://xdc.localhost/index.html?probe=x",
+            "http://xdc.localhost/frame.html#top",
+            "xdc://localhost/frame.html",
+        ] {
+            assert!(navigable(&archive, allowed), "{allowed} must be allowed");
+        }
+        for refused in [
+            "http://xdc.localhost/app.js",
+            "http://xdc.localhost/icon.svg",
+            "http://xdc.localhost/paper.pdf",
+            "http://xdc.localhost/missing.html",
+            "http://xdc.localhost/../index.html",
+            "http://127.0.0.1:9/",
+            "data:text/html,hi",
+        ] {
+            assert!(!navigable(&archive, refused), "{refused} must be refused");
+        }
+    }
+
+    #[test]
+    fn non_html_documents_are_served_without_scripts() {
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>window.x=1</script></svg>";
+        let archive = archive(&[
+            ("index.html", b"<!doctype html><body>ok", None),
+            ("icon.svg", svg, None),
+            ("paper.pdf", b"%PDF-1.4", None),
+        ]);
+        for (name, expected) in [("icon.svg", &svg[..]), ("paper.pdf", &b"%PDF-1.4"[..])] {
+            let request = Request::builder()
+                .uri(format!("http://xdc.localhost/{name}"))
+                .body(Vec::new())
+                .expect("request");
+            let response = serve(&archive, request);
+            assert_eq!(response.status(), StatusCode::OK);
+            let csp = response
+                .headers()
+                .get("content-security-policy")
+                .and_then(|value| value.to_str().ok())
+                .expect("document csp")
+                .to_owned();
+            assert!(
+                csp.contains("script-src 'none'"),
+                "{name} must forbid scripts"
+            );
+            assert!(csp.contains("sandbox"), "{name} must be sandboxed");
+            assert_eq!(
+                response.into_body().as_slice(),
+                expected,
+                "{name} bytes unchanged"
+            );
+        }
+        let request = Request::builder()
+            .uri("http://xdc.localhost/index.html")
+            .body(Vec::new())
+            .expect("request");
+        let csp = serve(&archive, request)
+            .headers()
+            .get("content-security-policy")
+            .and_then(|value| value.to_str().ok())
+            .expect("html csp")
+            .to_owned();
+        assert!(
+            !csp.contains("sandbox"),
+            "the app page itself must keep its origin and scripts"
+        );
+    }
+
+    #[test]
+    fn the_host_api_wins_over_an_archive_entry_of_the_same_name() {
+        let archive = archive(&[
+            ("index.html", b"<html><body>ok</body></html>", None),
+            ("webxdc.js", b"window.forged = true;", None),
+        ]);
+        let request = Request::builder()
+            .uri("http://xdc.localhost/webxdc.js")
+            .body(Vec::new())
+            .expect("request");
+        let body = String::from_utf8(serve(&archive, request).into_body()).expect("utf-8 js");
+        assert!(body.contains("sendUpdate"));
+        assert!(!body.contains("window.forged"));
+    }
+
+    #[test]
+    fn the_hostile_fixture_loads_all_its_entries() {
+        let archive = XdcArchive::load(
+            include_bytes!("../../testdata/webxdc/hostile.xdc"),
+            initial(),
+        )
+        .expect("fixture parses");
+        for name in [
+            "index.html",
+            "probe.js",
+            "probe-lib.js",
+            "style.css",
+            "manifest.toml",
+            "icon.png",
+            "sw.js",
+        ] {
+            assert!(archive.entries.contains_key(name), "{name} is served");
+        }
+        assert!(
+            archive
+                .entries
+                .get("index.html")
+                .unwrap()
+                .starts_with(b"<!doctype html>")
+        );
+    }
+
+    #[test]
+    fn a_deflated_entry_is_read() {
+        let bytes = zip_with_method(
+            &[(
+                "index.html",
+                b"<!doctype html><html><body>deflated</body></html>",
+                None,
+            )],
+            CompressionMethod::Deflated,
+        );
+        let archive = XdcArchive::load(&bytes, initial()).expect("deflated archive parses");
+        assert_eq!(
+            archive.entries.get("index.html").map(Vec::as_slice),
+            Some(&b"<!doctype html><html><body>deflated</body></html>"[..])
+        );
+    }
+
+    #[test]
+    fn the_prelude_runs_before_a_script_placed_before_head() {
+        let archive = archive(&[(
+            "index.html",
+            b"<!doctype html><script>window.appScriptRan=1</script><head></head><body>ok</body>",
+            None,
+        )]);
+        let request = Request::builder()
+            .uri("http://xdc.localhost/index.html")
+            .body(Vec::new())
+            .expect("request");
+        let body = String::from_utf8(serve(&archive, request).into_body()).expect("utf-8 html");
+        assert!(
+            body.find("data-webxdc-prelude").unwrap()
+                < body.find("<script>window.appScriptRan").unwrap(),
+            "the prelude must precede every app script"
+        );
+    }
+
+    #[test]
+    fn a_non_utf8_html_page_is_refused_instead_of_served_without_the_prelude() {
+        let archive = archive(&[(
+            "index.html",
+            &[0xff, 0xfe, b'<', b'h', b't', b'm', b'l', b'>'],
+            None,
+        )]);
+        let request = Request::builder()
+            .uri("http://xdc.localhost/index.html")
+            .body(Vec::new())
+            .expect("request");
+        assert_eq!(
+            serve(&archive, request).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    #[test]
+    fn a_parent_segment_is_rejected_on_load() {
+        let bytes = zip_with(&[("index.html", b"ok", None), ("../escape.js", b"x", None)]);
+        assert!(matches!(
+            XdcArchive::load(&bytes, initial()),
+            Err(XdcError::InvalidPath { .. })
+        ));
+    }
+
+    #[test]
+    fn an_absolute_or_backslash_path_is_rejected_on_load() {
+        for name in ["/index.html", "dir\\index.html", "C:index.html"] {
+            let bytes = zip_with(&[("index.html", b"ok", None), (name, b"x", None)]);
+            assert!(
+                matches!(
+                    XdcArchive::load(&bytes, initial()),
+                    Err(XdcError::InvalidPath { .. })
+                ),
+                "{name} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn a_symlink_entry_is_rejected_on_load() {
+        let bytes = zip_with(&[
+            ("index.html", b"ok", None),
+            ("link", b"index.html", Some(0o120777)),
+        ]);
+        assert!(matches!(
+            XdcArchive::load(&bytes, initial()),
+            Err(XdcError::Symlink { .. })
+        ));
+    }
+
+    #[test]
+    fn too_many_entries_are_rejected_on_load() {
+        let names: Vec<String> = (0..=MAX_ENTRIES)
+            .map(|index| format!("f{index}.js"))
+            .collect();
+        let entries: Vec<(&str, &[u8], Option<u32>)> = names
+            .iter()
+            .map(|name| (name.as_str(), &b"x"[..], None))
+            .collect();
+        assert!(matches!(
+            XdcArchive::load(&zip_with(&entries), initial()),
+            Err(XdcError::TooManyEntries)
+        ));
+    }
+
+    #[test]
+    fn an_oversized_entry_is_rejected_on_load() {
+        let big = vec![0_u8; (MAX_ENTRY_BYTES + 1) as usize];
+        let bytes = zip_with(&[("index.html", b"ok", None), ("big.bin", &big, None)]);
+        assert!(matches!(
+            XdcArchive::load(&bytes, initial()),
+            Err(XdcError::EntryTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn an_oversized_total_is_rejected_on_load() {
+        let chunk = vec![0_u8; 8 * 1024 * 1024];
+        let mut entries = vec![("index.html", &b"ok"[..], None)];
+        for index in 0..4 {
+            let name = Box::leak(format!("f{index}.bin").into_boxed_str());
+            entries.push((name, chunk.as_slice(), None));
+        }
+        let bytes = zip_with_method(&entries, CompressionMethod::Deflated);
+        assert!(
+            bytes.len() < MAX_ARCHIVE_BYTES,
+            "the compressed archive must stay under the compressed cap"
+        );
+        assert!(matches!(
+            XdcArchive::load(&bytes, initial()),
+            Err(XdcError::TotalTooLarge)
+        ));
+    }
+
+    #[test]
+    fn an_archive_without_index_is_rejected_on_load() {
+        assert!(matches!(
+            XdcArchive::load(&zip_with(&[("app.js", b"x", None)]), initial()),
+            Err(XdcError::MissingIndex)
+        ));
+    }
+
+    #[test]
+    fn paths_are_normalized_before_lookup() {
+        assert_eq!(
+            normalize_entry_name("a//./b.js").expect("normal path"),
+            "a/b.js"
+        );
+        for name in ["", ".", "..", "../a", "a/../b", "/a", "a\\b", "a:b"] {
+            assert!(
+                normalize_entry_name(name).is_err(),
+                "{name:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn percent_decoding_is_strict() {
+        assert_eq!(percent_decode("probe%2Ejs").as_deref(), Some("probe.js"));
+        assert_eq!(percent_decode("bad%2"), None);
+        assert_eq!(percent_decode("bad%zz"), None);
+    }
+
+    #[test]
+    fn a_request_cannot_reach_outside_the_archive() {
+        let archive = archive(&[("index.html", b"ok", None)]);
+        for uri in [
+            "http://xdc.localhost/../index.html",
+            "http://xdc.localhost/%2e%2e/index.html",
+            "http://xdc.localhost/..%2findex.html",
+        ] {
+            let request = Request::builder()
+                .uri(uri)
+                .body(Vec::new())
+                .expect("request");
+            assert_eq!(
+                serve(&archive, request).status(),
+                StatusCode::NOT_FOUND,
+                "{uri}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_head_request_has_no_body() {
+        let archive = archive(&[("index.html", b"ok", None)]);
+        let request = Request::builder()
+            .method(Method::HEAD)
+            .uri("http://xdc.localhost/index.html")
+            .body(Vec::new())
+            .expect("request");
+        assert!(serve(&archive, request).into_body().is_empty());
+    }
+
+    #[test]
+    fn a_missing_entry_is_a_404() {
+        let archive = archive(&[("index.html", b"ok", None)]);
+        let request = Request::builder()
+            .uri("http://xdc.localhost/missing.html")
+            .body(Vec::new())
+            .expect("request");
+        assert_eq!(serve(&archive, request).status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn the_manifest_name_is_plain_clipped_text() {
+        let archive = archive(&[
+            ("index.html", b"ok", None),
+            ("manifest.toml", b"name = \"A <b>app</b>\"\n", None),
+        ]);
+        assert_eq!(archive.manifest_name().as_deref(), Some("A <b>app</b>"));
+    }
+}

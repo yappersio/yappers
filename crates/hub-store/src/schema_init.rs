@@ -347,6 +347,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_OWED_ROTATIONS)?;
     write.open_table(schema::ROOM_SCOPED_PENDING_LEAVES)?;
     write.open_table(schema::ROOM_SCOPED_DELETION_ROOMS)?;
+    write.open_table(schema::WEBXDC_STORAGE)?;
     write.open_table(schema::ROOM_SCOPED_SEAL_HOLDERS)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_STATES)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_REACTORS)?;

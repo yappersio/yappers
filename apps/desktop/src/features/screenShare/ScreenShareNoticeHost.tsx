@@ -7,7 +7,7 @@ import { useAppLockCovers } from "../lock/appLockStore";
 
 import { createNoticeDesk, type NoticeDesk, type ScreenShareNotice } from "./screenShareNotices";
 import { screenPublisher } from "./publishers";
-import { watchController } from "./watchController";
+import { mediaRegistry } from "./watchController";
 
 function showNotice(notice: ScreenShareNotice): void {
   const label = notice.openSettings;
@@ -47,12 +47,13 @@ export function ScreenShareNoticeHost(): null {
       text: () => textRef.current,
       show: showNotice,
       locked: () => lockedRef.current,
-      stageShown: () => watchController.stageShown(),
+      stageShown: () => mediaRegistry.states().some(state =>
+        state.phase !== "idle" || (state.ended !== null && state.ended.showStage !== false)),
     });
     deskRef.current = desk;
-    const observe = () => desk.observe(screenPublisher.getState(), watchController.getState());
+    const observe = () => desk.observe(screenPublisher.getState(), mediaRegistry.states());
     observe();
-    const stops = [screenPublisher.subscribe(observe), watchController.subscribe(observe)];
+    const stops = [screenPublisher.subscribe(observe), mediaRegistry.subscribe(observe)];
     return () => {
       for (const stop of stops) stop();
       deskRef.current = null;

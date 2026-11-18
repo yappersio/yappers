@@ -20,13 +20,11 @@ import { fetchScopedVoiceParticipants } from "../../scopedSpaces/scopedVoicePart
 import { scopedVoiceParticipantsKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
 import { VOICE_STAGE_ROW, voiceStageCrowd, type VoiceTileModel } from "../../scopedSpaces/voiceStageModel";
 import { streamers, streamersKey, peerKey } from "../../screenShare/streamersStore";
-import { watchStageShown } from "../../screenShare/watchController";
 import type { StreamPeer } from "../../../bridge/screenShareBridge";
-import { callMediaRuntime } from "../../calls/callMediaRuntime";
-import { useActiveCallOwner, useCallMediaStage } from "../../calls/useCallMedia";
-import { callRequestKey } from "../../calls/activeCallOwner";
-import { useWatchState } from "../../screenShare/useScreenShare";
-import { StreamStage } from "../../calls/StreamStage";
+import { useActiveCallOwner, useCallMedia } from "../../calls/useCallMedia";
+import { mediaKey, mediaRegistry } from "../../screenShare/watchController";
+import { useMediaEntryState } from "../../screenShare/useScreenShare";
+import { WatchedScreenStage } from "../../calls/StreamStage";
 import { showCanvasCallPanel } from "../state/canvasCallPanel";
 
 export function WorkspaceVoiceContent(props: WorkspaceSourceContentProps) {
@@ -120,48 +118,51 @@ function ShareBody({ accountId, source, contacts, spaceId, channelId }: Workspac
     { accountId, name: localName, youLabel: messages.scopedSpaces.authorYou }, contacts);
   const call = useScopedVoiceStore(state => state.voice?.channel);
   const owner = useActiveCallOwner();
+  const inCall = call?.spaceId === spaceId && call.channelId === channelId;
   const inThisCall = owner?.kind === "scoped" && owner.channel.spaceId === spaceId &&
     owner.channel.channelId === channelId;
   const [request, setRequest] = useState<StreamPeer | null>(null);
   const entry = useStore(streamers.store, state => state.entries[streamersKey(spaceId, channelId)]);
-  const watch = useWatchState();
+  const media = useCallMedia();
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { void streamers.fetch(spaceId, channelId); }, [spaceId, channelId]);
   const peers = entry?.streamers ?? [];
   const selected = source.kind === "share" ? source.streamId : undefined;
-  const watched = watch.sharer ?? watch.ended?.sharer;
-  const matches = watched !== undefined && watched !== null && (selected ? peerKey(watched) === selected : peers.some(peer => peerKey(peer) === peerKey(watched)));
-  // The call's media owns the watch; this window holds the call's stage while it asks or shows.
-  const inCall = call?.spaceId === spaceId && call.channelId === channelId;
-  useCallMediaStage(inCall ? callRequestKey(accountId, call) : null,
-    request !== null || (matches && watchStageShown(watch)));
+  const requestState = useMediaEntryState(request ?? { accountId: "", deviceId: "" }, "screen");
   useEffect(() => {
-    if (request === null) return;
-    // A later Watch replaces this one; only the latest answer speaks.
-    let latest = true;
-    void callMediaRuntime.watchScreen(request).then(ok => {
-      if (!latest) return;
-      setRequest(null);
-      if (!ok) {
-        setError(tr ? "Paylaşım açılamadı. Görüşmeye katılıp yeniden dene."
-          : "Could not open the share. Join the call and try again.");
-      }
-    });
-    return () => { latest = false; };
-  }, [request]);
-  if (matches && watchStageShown(watch)) {
-    // The call panel is the one persistent host for the call's picture (#189). A share window on
-    // the same Canvas must not take the watched canvas from it, visible or hidden.
-    if (inThisCall) {
-      return <div className="workspace-voice">
-        <p role="status">{messages.screenShare.watchingInCall}</p>
-        <HubButton size="sm" onClick={() => { showCanvasCallPanel(); }}>{messages.calls.showCall}</HubButton>
-      </div>;
-    }
-    return <StreamStage name={nameOf(watched.accountId)} />;
-  }
+    if (request === null) return undefined;
+    const key = mediaKey(request, "screen");
+    void mediaRegistry.want(key, { encoding: 0, maxTemporal: 1, maxHeight: 720 }).then(result => {
+      if (!result.ok && result.reason === "backend") setError(messages.screenShare.watchFailure(result.code));
+    }).catch(() => undefined);
+    return () => { if (!inCall) void mediaRegistry.want(key, null); };
+  }, [request, inCall, messages]);
+  const callWatched = media.watchedScreen === null ? null : (() => {
+    const parts = media.watchedScreen.split(":");
+    return parts.length < 3 ? null : { accountId: parts[0]!, deviceId: parts[1]! };
+  })();
+  const matches = (peer: StreamPeer | null) => peer !== null &&
+    (selected ? peerKey(peer) === selected : peers.some(candidate => peerKey(candidate) === peerKey(peer)));
   if (entry === undefined || entry.status === "loading") return <SourceUnavailable loading />;
   if (entry.status === "error" && peers.length === 0) return <SourceUnavailable onRetry={() => void streamers.fetch(spaceId, channelId)} />;
+  if (inThisCall && matches(callWatched)) {
+    // The call panel is the one persistent host for the call's picture (#189). A share window on
+    // the same Canvas must not take the watched canvas from it, visible or hidden.
+    return <div className="workspace-voice">
+      <p role="status">{messages.screenShare.watchingInCall}</p>
+      <HubButton size="sm" onClick={() => { showCanvasCallPanel(); }}>{messages.calls.showCall}</HubButton>
+    </div>;
+  }
+  const watchedPeer = callWatched ?? (requestState.phase !== "idle" ? request : null);
+  if (watchedPeer !== null && matches(watchedPeer)) {
+    return <div className="workspace-voice">
+      <WatchedScreenStage peer={watchedPeer} name={nameOf(watchedPeer.accountId)}
+        onStopWatching={() => {
+          setRequest(null);
+          void mediaRegistry.want(mediaKey(watchedPeer, "screen"), null);
+        }} />
+    </div>;
+  }
   const choices = selected ? peers.filter(peer => peerKey(peer) === selected) : peers;
   return <div className="workspace-voice">{error && <p role="alert">{error}</p>}{choices.length === 0 ? <p role="status">{selected ? (tr ? "Ekran paylaşımı sona erdi." : "Screen share ended.") : (tr ? "Şu anda ekran paylaşan yok." : "No one is sharing their screen.")}</p> : choices.map(peer => <HubButton key={peerKey(peer)} onClick={() => { setError(null); setRequest(peer); }}>{nameOf(peer.accountId)} · {tr ? "İzle" : "Watch"}</HubButton>)}</div>;
 }

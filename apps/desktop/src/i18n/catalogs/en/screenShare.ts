@@ -6,7 +6,7 @@ import { commandErrorMessage } from "../../commandErrors";
 // (`calls.askStopStreamAndMove`): they belong to the one-call rules.
 
 import type { ShareEndedReason } from "../../../features/screenShare/shareController";
-import type { WatchEndedReason } from "../../../features/screenShare/watchController";
+import type { MediaEndedReason } from "../../../features/screenShare/watchController";
 import type { ShareNotice, ViewerNotice } from "../../../bridge/screenShareBridge";
 
 export const screenShareMessages = {
@@ -60,8 +60,10 @@ export const screenShareMessages = {
   window: "Window",
   windowDescription: "Just one app's window",
   resolution: "Resolution",
-  resolutionName: (resolution: "p720" | "p1080" | "p1440" | "source") => {
+  resolutionName: (resolution: "p360" | "p720" | "p1080" | "p1440" | "source") => {
     switch (resolution) {
+      case "p360":
+        return "360p";
       case "p720":
         return "720p";
       case "p1080":
@@ -141,7 +143,6 @@ export const screenShareMessages = {
   openStage: "Open the stream",
 
   // The stream stage.
-  stageLabel: (name: string) => `${name}'s screen`,
   stageMeta: (width: number, height: number, frameRate: number) =>
     `${width} × ${height} · ${frameRate} fps`,
   viewportLabel: (name: string) => `The shared screen of ${name}`,
@@ -162,7 +163,7 @@ export const screenShareMessages = {
         return "Poor connection: catching up";
     }
   },
-  watchEnded: (reason: WatchEndedReason): string => commandErrorMessage("en", "screen_watch_" + reason, "screenShare.watchEnded"),
+  watchEnded: (reason: MediaEndedReason): string => commandErrorMessage("en", "screen_watch_" + reason, "screenShare.watchEnded"),
   watchFailure: (code: string): string => commandErrorMessage("en", code, "screenShare.watchFailure"),
   streamEndedBeforeWatch: "The stream ended before you could watch",
 
@@ -172,14 +173,10 @@ export const screenShareMessages = {
   cameraOff: "Turn camera off",
   flipCamera: "Flip camera",
   selfCameraLabel: "Your camera",
-  peerCameraLabel: (name: string) => `${name}'s camera`,
-  cameraFull: "Camera full",
-  cameraUnavailable: "Camera unavailable",
   cameraDenied: "Camera access denied",
   cameraFailed: "The camera couldn't start",
   cameraNotAllowed: "You can't turn on a camera here",
   cameraBackground: "Camera turned off in the background",
-  cameraStoppedForScreen: "Camera turned off: it can't run with screen share",
 
   // Settings > Voice.
   helpRelay: "Help relay calls and streams",

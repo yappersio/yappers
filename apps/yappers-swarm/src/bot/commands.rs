@@ -73,6 +73,22 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "coverage_push_buckets" => crate::push::buckets::run()
             .await
             .map_err(|e| CmdError::new("push_buckets", e)),
+        // S7/S8's join probe: reset before the measured join, read after it.
+        "coverage_join_probe" => {
+            if a.bool_or("reset", false) {
+                swarm_hooks::reset_join_probe();
+            }
+            let probe = swarm_hooks::join_probe();
+            Ok(json!({
+                "governanceClosedMs": probe.governance_closed_ms,
+                "firstMessageMs": probe.first_message_ms,
+                "firstMessageFromHistory": probe.first_message_from_history,
+                "firstLiveMessageMs": probe.first_live_message_ms,
+                "pageSeedTimesMs": probe.page_seed_times_ms,
+                "bytesAtFirstScreen": probe.bytes_at_first_screen,
+                "passDoneMs": probe.pass_done_ms,
+            }))
+        }
         "info" => info(bot).await,
         "privacy" => {
             if let Some(choice) = args.get("choice") {

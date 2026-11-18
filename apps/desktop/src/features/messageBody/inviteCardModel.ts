@@ -15,7 +15,7 @@
 //   plain        previews are off: the card says only what kind of link it is, and Join goes
 //                to the join screen, which does the asking
 
-import type { ScopedJoinPreview } from "../../bridge/linkPreviewBridge";
+import type { ScopedJoinHistoryPolicy, ScopedJoinPreview } from "../../bridge/linkPreviewBridge";
 
 export type InviteCardState =
   | { kind: "plain" }
@@ -49,6 +49,8 @@ export interface InviteCardFacts {
   expiresAtMs: number | null;
   /** Joining sends a request that a moderator answers. */
   approval: boolean;
+  /** `fromGrant` hides the join history line; null when the answer did not say. */
+  historyPolicy: ScopedJoinHistoryPolicy | null;
   spaceId: string | null;
   /** What the card's button does; null when nothing can be done. */
   action: InviteCardAction | null;
@@ -63,6 +65,7 @@ const NO_DETAILS = {
   inviter: null,
   expiresAtMs: null,
   approval: false,
+  historyPolicy: null,
   spaceId: null,
 } as const;
 
@@ -85,6 +88,7 @@ export function inviteCardFacts(state: InviteCardState, unnamed: (spaceId: strin
         inviter: details?.inviterName ?? null,
         expiresAtMs: details?.expiresAtMs ?? null,
         approval: details?.admission === "approval",
+        historyPolicy: details?.historyPolicy ?? null,
         spaceId: preview.spaceId,
         actionDisabled: false,
       };

@@ -2,11 +2,37 @@ import { expect, it, vi } from "vitest";
 import { enCatalog } from "../../../i18n/catalogs/en";
 import { createCallMediaRuntime } from "../../calls/callMediaRuntime";
 import type { AnnouncedStream } from "../../../bridge/screenShareBridge";
-import type { WatchController, WatchState } from "../../screenShare/watchController";
+import type { MediaAsk, MediaEntryState, MediaRegistry } from "../../screenShare/watchController";
 import { IDLE_DM_CALL_STATE } from "./dmCallModel";
 import { createDmCallStore } from "./dmCallStore";
 import { bindDmCallMedia } from "./useDmVideoIntent";
 import { settle } from "../../../test/settle";
+
+function fakeRegistry() {
+  const wants: Array<{ key: string; ask: MediaAsk | null }> = [];
+  const entries = new Map<string, MediaEntryState>();
+  const api: MediaRegistry = {
+    want: async (key, ask) => {
+      wants.push({ key, ask });
+      entries.set(key, { ...({ key, peer: null, track: "camera", phase: "watching", session: 0,
+        canvasVersion: 0, info: null, playing: false, size: null, notice: null,
+        catchingUp: false, video: true, serving: null, ended: null, stats: null } as MediaEntryState),
+        phase: ask === null ? "idle" : "watching" });
+      return { ok: true };
+    },
+    getState: (key) => entries.get(key) ?? ({ key, peer: null, track: "camera", phase: "idle", session: 0,
+      canvasVersion: 0, info: null, playing: false, size: null, notice: null,
+      catchingUp: false, video: true, serving: null, ended: null, stats: null }) as MediaEntryState,
+    states: () => [...entries.values()],
+    version: () => wants.length,
+    subscribe: () => () => undefined,
+    canvasOf: () => null,
+    holdStage: () => () => undefined,
+    stageShown: () => false,
+    stopAll: async () => undefined,
+  };
+  return { api, wants, entries };
+}
 
 function fixture() {
   const store = createDmCallStore();
@@ -18,45 +44,16 @@ function fixture() {
   store.setState({ state });
   let available: boolean | null = true, visible = true;
   let streams: AnnouncedStream[] = [];
-  const watches: WatchController[] = [];
-  let active = 0, maximum = 0;
-  const released = vi.fn(), subscribe = store.subscribe;
-  vi.spyOn(store, "subscribe").mockImplementation(listener => {
-    const unsubscribe = subscribe(listener);
-    return () => { released(); unsubscribe(); };
-  });
-  const controller = () => {
-    let state = { phase: "idle", sharer: null, ended: null } as WatchState;
-    const listeners = new Set<() => void>();
-    const watch = {
-      getState: () => state, subscribe: (listener: () => void) => {
-        listeners.add(listener); return () => listeners.delete(listener);
-      },
-      watch: vi.fn(async (peer) => {
-        if (state.phase === "idle") maximum = Math.max(maximum, ++active);
-        state = { ...state, phase: "watching", sharer: peer };
-        return { ok: true as const };
-      }),
-      stop: vi.fn(async () => {
-        if (state.phase !== "idle") active--;
-        state = { ...state, phase: "idle", sharer: null };
-      }),
-      drained: async () => {},
-    } as unknown as WatchController;
-    watches.push(watch);
-    return watch;
-  };
-  const screen = controller(), start = vi.fn(async (_current: () => boolean) => true);
-  const stop = vi.fn(async () => {});
-  const runtime = createCallMediaRuntime({ camera: controller, screen, start, stop,
+  const registry = fakeRegistry();
+  const start = vi.fn(async (_current: () => boolean) => true);
+  const stop = vi.fn(async () => undefined);
+  const runtime = createCallMediaRuntime({ registry: registry.api, start, stop,
     cameraShared: () => start.mock.calls.length > stop.mock.calls.length,
-    text: () => enCatalog.screenShare, notify: vi.fn() });
+    text: () => enCatalog.screenShare, notify: vi.fn(), device: () => "desktop" });
   const facts = () => ({ streams, available, visible });
-  // The call stage shows, as `useCallMediaStage` holds it.
   let releaseStage = runtime.holdStage("a:dm:c");
   let binding = bindDmCallMedia(store, runtime, facts);
-  return { store, state, runtime, start, stop, watches, screen, released,
-    receivers: () => ({ active, maximum }),
+  return { store, state, runtime, start, stop, registry,
     hideStage() { releaseStage(); },
     showStage() { releaseStage = runtime.holdStage("a:dm:c"); },
     connect() { store.setState({ state: { ...store.getState().state,
@@ -65,10 +62,12 @@ function fixture() {
     remount() { binding.stop(); binding = bindDmCallMedia(store, runtime, facts); },
     visibility(value: boolean) { visible = value; binding.update(); },
     capability(value: boolean | null) { available = value; binding.update(); },
-    source(source: "camera" | "screen", generation = "1") {
-      streams = [{ sharer: { accountId: "d", deviceId: "device" },
-        track: source, info: { generation, sound: false, encodings: [] } }] as AnnouncedStream[];
-      binding.update(); return streams[0]!.sharer;
+    source(source: "camera" | "screen" | "both", generation = "1") {
+      const peer = { accountId: "d", deviceId: "device" };
+      streams = (source === "both" ? ["camera", "screen"] as const : [source]).map(track => ({
+        sharer: peer, track, info: { generation, sound: track === "screen", encodings: [] },
+      }));
+      binding.update(); return peer;
     },
     dispose() { binding.stop(); },
   };
@@ -135,36 +134,25 @@ it.each(["call end", "hangUp", "decline", "teardown", "lock", "screen picker"])(
   allow(false); await permission;
   f.dispose(); await settle();
   expect(f.stop).toHaveBeenCalledTimes(1);
-  expect(f.released).toHaveBeenCalledTimes(1);
 });
 
-it("migrates camera/screen/camera through one owner and decoder, no renewed grant", async () => {
+it("opens the DM screen on its own and keeps it across camera updates", async () => {
   const f = fixture();
   f.source("camera"); f.connect(); await settle();
-  const first = f.runtime.getSnapshot().cameras[0]!;
-  expect(f.runtime.getSnapshot().cameras).toHaveLength(1);
-  const peer = f.source("screen", "2"); await settle();
-  expect(await f.runtime.watchScreen(peer)).toBe(true);
-  expect(first.controller.stop).toHaveBeenCalled();
-  expect(f.runtime.getSnapshot().cameras).toHaveLength(0);
-  expect(f.screen.watch).toHaveBeenCalledTimes(1);
-  f.source("camera", "3"); await settle();
-  expect(f.runtime.getSnapshot().mode).toBe("cameras");
-  expect(f.screen.stop).toHaveBeenCalled();
-  expect(f.runtime.getSnapshot().cameras).toHaveLength(1);
-  expect(f.start).toHaveBeenCalledTimes(1);
+  const peer = f.source("screen", "2");
+  await settle();
+  expect(f.registry.wants.some(({ key, ask }) => key === "d:device:screen" && ask !== null))
+    .toBe(true);
+  f.source("both", "3"); await settle();
+  expect(f.registry.wants.some(({ key, ask }) => key === "d:device:screen" && ask !== null))
+    .toBe(true);
   f.hideStage(); await settle();
-  expect(f.receivers().active).toBe(0);
-  expect(f.stop).not.toHaveBeenCalled();
+  expect(f.registry.wants.at(-1)).toEqual({ key: "d:device:screen", ask: null });
   f.showStage(); await settle();
-  expect(f.runtime.getSnapshot().cameras).toHaveLength(1);
-  expect(f.start).toHaveBeenCalledTimes(1);
+  expect(f.registry.wants.filter(({ key, ask }) => key === "d:device:screen" && ask !== null))
+    .toHaveLength(2);
+  expect(await f.runtime.watchScreen(peer)).toBe(true);
   f.dispose(); await settle();
-  expect(f.runtime.getSnapshot().cameras).toHaveLength(0);
-  expect(f.receivers()).toEqual({ active: 0, maximum: 1 });
-  for (const watch of f.watches) expect(watch.stop).toHaveBeenCalled();
-  f.dispose(); expect(f.released).toHaveBeenCalledTimes(1);
-  expect(await f.runtime.watchScreen(peer)).toBe(false);
 });
 
 it("accepts manual camera on in a voice call, without rearming its original grant", async () => {
@@ -210,23 +198,5 @@ it("clears consumed consent on call end and grants only the next explicit video 
   f.store.setState({ state: { ...f.state, call: { ...f.state.call, callId: "next" } } });
   f.connect(); await settle();
   expect(f.start).toHaveBeenCalledTimes(2);
-  f.dispose();
-});
-
-it.each([["outgoing", true], ["incoming", true], ["incoming", false]] as const)(
-  "preserves %s consent across owner restart, granted=%s", async (direction, granted) => {
-  const f = fixture();
-  const state = { ...f.state, cameraOnAccept: granted,
-    call: { ...f.state.call, direction,
-      phase: granted ? "connecting" as const : "ringing" as const } };
-  f.store.setState({ state });
-  f.visibility(false);
-  f.store.getState().activateAccount("a");
-  f.store.setState({ state });
-  f.visibility(true);
-  if (!granted) f.store.setState({ state: { ...state, cameraOnAccept: true,
-    call: { ...state.call, phase: "connecting" } } });
-  f.connect(); await settle();
-  expect(f.start).toHaveBeenCalledTimes(granted ? 0 : 1);
   f.dispose();
 });

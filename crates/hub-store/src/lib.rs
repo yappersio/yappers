@@ -236,6 +236,7 @@ mod store_health;
 #[cfg(feature = "swarm-hooks")]
 pub mod swarm_hooks;
 mod vault;
+mod webxdc_storage;
 
 pub use accepted_contact_manifest_adoption::{
     AcceptedContactExactRouteAdoption, AcceptedContactExactRouteOutcome,
@@ -453,6 +454,10 @@ pub use store_health::{
 pub use vault::{
     VaultAccessError, VaultKey, VaultRepository, VaultSnapshot, read_vault_records,
     remove_vault_directory,
+};
+pub use webxdc_storage::{
+    MAX_WEBXDC_INSTANCE_BYTES, MAX_WEBXDC_STORAGE_ROW_BYTES, WebxdcStorageRepository,
+    WebxdcStorageStoreError,
 };
 
 pub use account_restore::{

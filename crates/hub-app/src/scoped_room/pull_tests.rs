@@ -7966,6 +7966,98 @@ async fn joiner_shows_the_newest_message_after_two_pages() {
     );
 }
 
+/// S8: everything chosen at a join runs the newest-first pass from the
+/// epoch, so the newest message of a 60-day channel shows within two pages
+/// while ordinary sync would serve the whole channel oldest first; the pass
+/// still ends with the channel reading as on its full-history device.
+#[tokio::test(start_paused = true)]
+async fn an_all_join_shows_the_newest_message_first_and_ends_with_the_full_history() {
+    let owner = TestAccount::create("s8-owner").await;
+    let member = TestAccount::create("s8-member").await;
+    let (room_id, channel_id) = history_over_days(&owner, &[&member], 60, 30);
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::AllNewestFirst,
+            60 * DAY_MS,
+        )
+        .unwrap();
+    assert!(
+        member
+            .app
+            .store()
+            .room_scoped_history_window(room_id)
+            .unwrap()
+            .windowed(),
+        "the join's everything counts as windowed"
+    );
+    let book = member.app.scoped_room_runtime.history_backfill();
+    book.show(room_id, Some(channel_id)).unwrap();
+    book.join_ran(
+        &member.app,
+        room_id,
+        owner.account_id(),
+        owner.device.device_id(),
+        owner.device.generation(),
+        tokio::time::Instant::now(),
+    );
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    let mut pages = 0u32;
+    let mut first_shown = None;
+    let mut first_bytes = 0usize;
+    for _ in 0..400 {
+        let Ok(request) = requests.try_recv() else {
+            break;
+        };
+        let RoomScopedFrameKind::HistoryPull(pull) = queue.written_for_test(request).kind else {
+            panic!("a bound request");
+        };
+        let page = served_page(&owner, &member, room_id, pull);
+        let bytes = history_page_bytes(&page);
+        assert!(reader.receive(&member.app, room_id, &queue, page).unwrap());
+        pages += 1;
+        if first_shown.is_none()
+            && has_message_text(&member, room_id, channel_id, "day 59 message 29")
+        {
+            first_shown = Some(pages);
+            first_bytes = bytes;
+        }
+        let done = member
+            .app
+            .store()
+            .room_scoped_backfill_cursor(room_id, channel_id)
+            .unwrap()
+            .is_some_and(|cursor| cursor.done);
+        if done {
+            break;
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+        reader.drive(&member.app, room_id, &queue).unwrap();
+    }
+    let first_shown = first_shown.expect("the newest message shows");
+    println!("AFTER S8 first_page={first_shown} first_bytes={first_bytes} pages={pages}");
+    assert!(
+        first_shown <= 2,
+        "the newest message took {first_shown} pages"
+    );
+    let held = all_message_texts(&member, room_id, channel_id);
+    assert!(
+        held.iter().any(|text| text == "day 0 message 0"),
+        "the pass ends with the oldest message"
+    );
+    assert_eq!(
+        held,
+        all_message_texts(&owner, room_id, channel_id),
+        "the channel reads as on its full-history device"
+    );
+}
+
 /// T2 (S4): the walk arrives newest first: each page's lowest seed time is
 /// strictly below the one before, and after each page every message of the
 /// channel anchored after that cursor is held.
@@ -8568,7 +8660,10 @@ async fn invite_and_group_joins_store_the_default_window() {
         .store()
         .put_room_scoped_history_window(
             room_id,
-            hub_store::RoomScopedHistoryWindow::at(hub_store::RoomScopedHistoryChoice::All, 900),
+            hub_store::RoomScopedHistoryWindow::at(
+                hub_store::RoomScopedHistoryChoice::AllNewestFirst,
+                900,
+            ),
         )
         .unwrap();
     invite_and_join(&owner, &member, room_id, 1_100);
@@ -8596,7 +8691,7 @@ async fn invite_and_group_joins_store_the_default_window() {
             .unwrap()
             .unwrap()
             .choice,
-        hub_store::RoomScopedHistoryChoice::All,
+        hub_store::RoomScopedHistoryChoice::AllNewestFirst,
         "a choice written before the join wins"
     );
 }

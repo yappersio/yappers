@@ -57,16 +57,6 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
   color: var(--hub-text-primary);
 }
 
-.hub-scope-lock.hub-part-loading {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--hub-space-3);
-  padding: var(--hub-space-5);
-  border-radius: var(--hub-radius-panel);
-  background: var(--hub-surface-raised);
-}
-
 /* ------------------------------------------------------------------------
  * The screen: one card in the stage's content box. The calls float above it, out of flow, so a
  * ring arriving never moves the card.

@@ -42,6 +42,63 @@ export const MESSAGES_SCENARIOS = [
       { kind: "wait", ms: 400 },
     ],
   },
+  // S7: the join history line on the invitation card and in the join preview.
+  {
+    id: "join-history-card",
+    world: "message-body",
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="message-group"]:has-text("A private one:")' },
+      { kind: "wait-for", selector: '[data-scope="messages-invite"][data-tone="plain"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
+    id: "join-history-card-window",
+    world: "message-body",
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="message-group"]:has-text("With a window:")' },
+      { kind: "wait-for", selector: '[data-scope="messages-invite"][data-tone="open"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
+    id: "join-history-card-from-grant",
+    world: "message-body",
+    steps: [
+      { kind: "scroll-target", selector: '[data-scope="message-group"]:has-text("From the join on:")' },
+      { kind: "wait-for", selector: '[data-scope="messages-invite"][data-tone="open"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
+    id: "join-history-dialog",
+    world: "default",
+    route: "/spaces",
+    steps: [
+      {
+        kind: "open-intent",
+        url: "yappers://spaces/join?link=yapinvite1%3AOPENkamakuratrip0001AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      },
+      { kind: "wait-for", selector: '[data-scope="space-join"][data-part="preview-copy"] strong' },
+      // Segments on a wide stage, one select on a narrow one.
+      { kind: "wait-for", selector: '[data-scope="space-join"] :is([data-scope="segmented"], [data-scope="select"])' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
+    id: "join-history-dialog-from-grant",
+    world: "default",
+    route: "/spaces",
+    steps: [
+      {
+        kind: "open-intent",
+        url: "yappers://spaces/join?link=yapinvite1%3AOPENFROMGRANTkamakuratrip0008HHHH",
+      },
+      { kind: "wait-for", selector: '[data-scope="space-join"][data-part="preview-copy"] strong' },
+      // No history line: the policy holds a joiner from its grant.
+      { kind: "wait", ms: 400 },
+    ],
+  },
   { id: "notifications-layout", world: "default", route: "/spaces", steps: [
     ...inboxOpen, ...inboxMenu,
     { kind: "hover-target", selector: "[data-inbox-item]" },

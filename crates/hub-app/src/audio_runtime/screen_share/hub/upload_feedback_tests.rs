@@ -1,10 +1,10 @@
 //! Component integration through actual ShareHub authoring/assignment/control paths.
 //! No transport delivery/capacity proof is inferred from these control-only carriers.
-use super::super::SharerEvent;
 use super::super::carrier::{CarrierError, CarrierFuture, FrameLane};
 use super::super::frame::ShareFrame;
 use super::super::sender::LaneKey;
 use super::super::viewer::WatchRequest;
+use super::super::{ShareBestFor, SharerEvent};
 use super::*;
 use hub_core::{
     ids::{AudioSessionId, RoomChannelId, RoomId},
@@ -447,6 +447,7 @@ async fn upload_capacity_shrink_detaches_old_root_ownership_and_reparents_the_in
                 quality: ShareQuality {
                     resolution: ShareResolution::P1080,
                     frame_rate: ShareFrameRate::Fps30,
+                    best_for: ShareBestFor::Motion,
                 },
                 stream: StreamSettings {
                     codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
@@ -1180,6 +1181,7 @@ async fn camera_budget_order_is_main_then_low_then_tree_then_full() {
             quality: ShareQuality {
                 resolution: ShareResolution::P1080,
                 frame_rate: ShareFrameRate::Fps30,
+                best_for: ShareBestFor::Motion,
             },
             stream: StreamSettings {
                 codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
@@ -1198,7 +1200,7 @@ async fn camera_budget_order_is_main_then_low_then_tree_then_full() {
         encoding: Some(0),
         max_temporal: 0,
         decoders: VideoDecoders::H264_ANNEXB,
-        max_height: 0,
+        max_height: 720,
         ext: Default::default(),
     };
     // Two main lanes fit the upload; the next six land at the root lowered
@@ -1308,6 +1310,7 @@ async fn a_camera_main_viewer_never_offers_relay_places() {
             quality: ShareQuality {
                 resolution: ShareResolution::P1080,
                 frame_rate: ShareFrameRate::Fps30,
+                best_for: ShareBestFor::Motion,
             },
             stream: StreamSettings {
                 codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
@@ -1326,7 +1329,7 @@ async fn a_camera_main_viewer_never_offers_relay_places() {
         encoding: Some(0),
         max_temporal: 0,
         decoders: VideoDecoders::H264_ANNEXB,
-        max_height: 0,
+        max_height: 720,
         ext: Default::default(),
     };
     for peer in &peers[..3] {
@@ -1375,6 +1378,7 @@ async fn a_joining_viewer_of_a_large_audience_waits_for_the_next_keyframe() {
             quality: ShareQuality {
                 resolution: ShareResolution::P1080,
                 frame_rate: ShareFrameRate::Fps30,
+                best_for: ShareBestFor::Motion,
             },
             stream: StreamSettings {
                 codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
@@ -1391,7 +1395,7 @@ async fn a_joining_viewer_of_a_large_audience_waits_for_the_next_keyframe() {
         encoding: Some(0),
         max_temporal: 0,
         decoders: VideoDecoders::H264_ANNEXB,
-        max_height: 0,
+        max_height: 720,
         ext: Default::default(),
     };
     let mut hub = hub();
@@ -1449,6 +1453,7 @@ async fn an_encoding_switch_starts_at_a_keyframe_and_stops_the_old_encoding() {
             quality: ShareQuality {
                 resolution: ShareResolution::P1080,
                 frame_rate: ShareFrameRate::Fps30,
+                best_for: ShareBestFor::Motion,
             },
             stream: StreamSettings {
                 codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
@@ -1467,7 +1472,7 @@ async fn an_encoding_switch_starts_at_a_keyframe_and_stops_the_old_encoding() {
         encoding: Some(encoding),
         max_temporal: 0,
         decoders: VideoDecoders::H264_ANNEXB,
-        max_height: 0,
+        max_height: 720,
         ext: Default::default(),
     };
     hub.sharer_watch(peer.peer.peer, TrackKind::CAMERA, subscribe(0));
@@ -1605,6 +1610,7 @@ async fn camera_budget_order_lowers_one_viewer_to_low_before_full() {
         quality: ShareQuality {
             resolution: ShareResolution::P1080,
             frame_rate: ShareFrameRate::Fps30,
+            best_for: ShareBestFor::Motion,
         },
         stream: StreamSettings {
             codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
@@ -1622,7 +1628,7 @@ async fn camera_budget_order_lowers_one_viewer_to_low_before_full() {
         encoding: Some(0),
         max_temporal: 0,
         decoders: VideoDecoders::H264_ANNEXB,
-        max_height: 0,
+        max_height: 720,
         ext: Default::default(),
     };
     for peer in &peers {

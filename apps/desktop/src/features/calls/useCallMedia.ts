@@ -5,7 +5,7 @@ import { screenShareStore } from "../screenShare/screenShareStore";
 import { currentSessions } from "../../state/session/currentSession";
 import { dmCallStore, useDmCallStore } from "../messages/calls/dmCallStore";
 import { scopedVoiceStore, useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { callMediaRuntime, type CallMediaRuntime } from "./callMediaRuntime";
 import type { CallMediaSession, CallMediaSnapshot } from "./callMediaModel";
 
@@ -34,9 +34,18 @@ export function callMediaVisible(account: string | null): boolean {
 }
 
 /** Stage visibility changes reception, never camera consent or the call's lifetime. */
-export function useCallMediaStage(requestKey: string | null, shown: boolean): void {
-  useEffect(() => requestKey && shown ? callMediaRuntime.holdStage(requestKey) : undefined,
-    [requestKey, shown]);
+export function useCallMediaStage(
+  requestKey: string | null,
+  shown: boolean,
+  host: "classic" | "canvas" = "classic",
+): "none" | "primary" | "secondary" {
+  const [state, setState] = useState<"none" | "primary" | "secondary">("none");
+  useEffect(() => {
+    const release = requestKey && shown ? callMediaRuntime.holdStage(requestKey, host) : null;
+    setState(callMediaRuntime.hostState(requestKey, host));
+    return () => { release?.(); setState("none"); };
+  }, [requestKey, shown, host]);
+  return state;
 }
 
 /** Owners supply facts; this binding alone replaces and releases their runtime leases. */

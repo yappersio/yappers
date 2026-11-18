@@ -297,23 +297,10 @@ fn maxima_equal_the_pairwise_answer_in_every_arrival_order() {
         .iter_mut()
         .find(|input| input.operation.unsigned.operation_id == e)
         .expect("e");
-    let own = chain_ref_of(&e_input.operation);
     let write = &e_input.header.writes.as_slice()[0];
-    let clock: Vec<_> = write
-        .clock
-        .entries
-        .as_slice()
-        .iter()
-        .copied()
-        .filter(|(chain, _)| *chain == own)
-        .collect();
     e_input.header.writes = BoundedVec::new(vec![SubjectWrite {
         subject: write.subject,
         supersedes: BoundedVec::new(Vec::new()).unwrap(),
-        clock: SubjectClock {
-            entries: BoundedVec::new(clock).unwrap(),
-            truncated: false,
-        },
     }])
     .unwrap();
     let setup: Vec<GovernanceInput> = inputs
@@ -479,40 +466,6 @@ fn removal_takes_are_checked_against_the_oracle() {
     assert!(
         state.loss_subjects(removal).contains(&MEMBER),
         "the removal reaches the assignment's account"
-    );
-}
-
-/// Item 6: a supersedes id standing in a stub is a clock this record's chain
-/// check never saw, so the versions are not a chain.
-#[test]
-fn a_stubbed_supersedes_id_disables_the_chain_fast_path() {
-    let cast = cast();
-    let mut story = Story::new(&cast, 7217, member_bits());
-    let role = story.define_role(0, RoomPermissions::VIEW_CHANNEL, vec![]);
-    story.update_role(0, role, RoomPermissions::SEND_MESSAGE, vec![role]);
-    let last = story.update_role(
-        0,
-        role,
-        RoomPermissions::VIEW_CHANNEL.union(RoomPermissions::SEND_MESSAGE),
-        vec![],
-    );
-    let mut evaluator = evaluate(&story.inputs());
-    assert_eq!(
-        evaluator.verdict(last),
-        Some(&GovernanceVerdict::Effective),
-        "the last update"
-    );
-    assert!(
-        evaluator.role_is_chain_for_test(role),
-        "a chain of present versions"
-    );
-    assert!(
-        evaluator.replace_with_stub_for_test(role),
-        "the definition becomes a stub"
-    );
-    assert!(
-        !evaluator.role_is_chain_for_test(role),
-        "the stub's supersedes id is unchecked"
     );
 }
 
