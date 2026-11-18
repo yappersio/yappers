@@ -120,7 +120,11 @@ fn changed_exact_evidence_or_current_peer_authority_aborts_semantic_replay_witho
                 .unwrap();
             f.store.mailbox().install_control_authority(update).unwrap();
         } else {
-            case.evidence.format_level = hub_core::FORMAT_LEVEL - 1;
+            // FORMAT_LEVEL 1 leaves only the level-0 floor below it, so setting the level
+            // alone no longer changes the encoded row. Also change the immutable horizon,
+            // or this case would replay identical bytes instead of proving the CAS.
+            case.evidence.format_level = hub_core::FORMAT_LEVEL.saturating_sub(1);
+            case.evidence.not_after += 1;
             retain_old(&f, &case);
         }
         assert!(matches!(

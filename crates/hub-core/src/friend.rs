@@ -86,7 +86,13 @@ impl FriendDecisionBody {
 }
 
 impl FriendPacketBody {
+    /// A packet-level kind this build does not know is valid carrier data (P-FORWARD-COMPAT):
+    /// the receive path parks it as opaque content and receipts it, so only its structural
+    /// packet shape is checked here. Every known kind keeps its exact role and payload class.
     pub fn validate_immutable_shape(&self) -> Result<(), FriendCarrierError> {
+        if !self.packet.kind.is_known() {
+            return validate_opaque_sender_packet(self.version, &self.packet);
+        }
         let payload_class = if is_audio_control_content_type(self.packet.content_type.as_str()) {
             PayloadClass::SESSION_CONTROL
         } else {
@@ -150,6 +156,23 @@ fn validate_sender_packet(
         || packet.schema_version != 1
         || expected_content_type.is_some_and(|expected| packet.content_type.as_str() != expected)
     {
+        return Err(FriendCarrierError::PacketRoleMismatch);
+    }
+    Ok(())
+}
+
+/// The structural checks for a friend packet whose packet-level kind this build does not know:
+/// its integrity still holds, and the carrier version and schema are the ones every build reads.
+/// Its key-wrap suite must be known or the payload cannot be opened and parked.
+fn validate_opaque_sender_packet(
+    version: WireVersion,
+    packet: &PacketEnvelope,
+) -> Result<(), FriendCarrierError> {
+    packet.validate_integrity().map_err(|error| match error {
+        PacketShapeError::Unknown(code) => FriendCarrierError::Unknown(code),
+        _ => FriendCarrierError::InvalidPacket,
+    })?;
+    if version != WireVersion::new() || packet.schema_version != 1 {
         return Err(FriendCarrierError::PacketRoleMismatch);
     }
     Ok(())

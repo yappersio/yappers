@@ -2393,8 +2393,8 @@ async fn unknown_history_page_parks_sealed_bytes_and_replays_once_its_kind_is_kn
     let sealed = SealedLocalHistory::decode(&rows[0].bytes).unwrap();
     assert_eq!(sealed.open(&fixture.devices[0]).unwrap(), unknown);
     assert!(sealed.open(&fixture.devices[1]).is_err());
-    // Simulate the real FORMAT1 -> FORMAT2 seam: the now-known kind six was
-    // encrypted by an older reader. No new kind or wire id is invented.
+    // Simulate the real level seam: the now-known kind six was encrypted by a
+    // reader one level below this build. No new kind or wire id is invented.
     let target = fixture.message(0, 117, LocalMessageDirection::Outgoing);
     let known = DmHistoryEntry::encode(
         2,
@@ -2418,7 +2418,7 @@ async fn unknown_history_page_parks_sealed_bytes_and_replays_once_its_kind_is_kn
         scope,
         &known,
         5000,
-        1,
+        hub_core::FORMAT_LEVEL.saturating_sub(1),
         &mut Entropy(221),
     )
     .unwrap();
@@ -2431,7 +2431,7 @@ async fn unknown_history_page_parks_sealed_bytes_and_replays_once_its_kind_is_kn
         LocalHistoryScope { seq: 3, ..scope },
         &legacy_unknown,
         5001,
-        1,
+        hub_core::FORMAT_LEVEL.saturating_sub(1),
         &mut Entropy(222),
     )
     .unwrap();
@@ -2622,7 +2622,7 @@ async fn unknown_sibling_message_type_parks_and_replays_once_the_build_knows_it(
         scope,
         &known,
         5_000,
-        1,
+        hub_core::FORMAT_LEVEL.saturating_sub(1),
         &mut Entropy(0x9d),
     )
     .unwrap();
@@ -2709,7 +2709,7 @@ async fn parked_history_refused_source_and_changed_device_preserve_original_and_
         scope,
         &entry,
         5000,
-        1,
+        hub_core::FORMAT_LEVEL.saturating_sub(1),
         &mut Entropy(222),
     )
     .unwrap();
@@ -2821,7 +2821,7 @@ async fn parked_history_owned_replay_cancellation_joins_held_delete_lock_without
         scope,
         &entry,
         5000,
-        1,
+        hub_core::FORMAT_LEVEL.saturating_sub(1),
         &mut Entropy(223),
     )
     .unwrap();
@@ -2972,7 +2972,7 @@ async fn parked_unknown_final_writer_rejects_real_revocation_or_identity_replace
             scope,
             &entry,
             5000,
-            1,
+            hub_core::FORMAT_LEVEL.saturating_sub(1),
             &mut Entropy(224),
         )
         .unwrap();
@@ -2999,7 +2999,7 @@ async fn parked_unknown_final_writer_rejects_real_revocation_or_identity_replace
             LocalHistoryScope { seq: 2, ..scope },
             &entry,
             5001,
-            2,
+            hub_core::FORMAT_LEVEL,
             &mut Entropy(225),
         )
         .unwrap();
@@ -3170,7 +3170,7 @@ async fn parked_history_revoked_or_corrupt_oldest_does_not_block_current_sibling
                 },
                 &entry,
                 at,
-                1,
+                hub_core::FORMAT_LEVEL.saturating_sub(1),
                 &mut Entropy(marker),
             )
             .unwrap();
@@ -3266,7 +3266,7 @@ async fn parked_history_revoked_or_corrupt_oldest_does_not_block_current_sibling
                     .parked_unknown(ParkedUnknownCategory::DirectMessageHistory, peer)
                     .unwrap(),
                 vec![originals[0].clone()],
-                "refused/corrupt original and FORMAT1 survive; independent current row settles"
+                "refused/corrupt original and its format survive; independent current row settles"
             );
             for (source, log) in [
                 (devices[1].device_id(), old_log),
@@ -3346,7 +3346,7 @@ async fn parked_history_committed_change_notifies_even_when_source_changes_befor
             },
             &entry,
             5000,
-            1,
+            hub_core::FORMAT_LEVEL.saturating_sub(1),
             &mut Entropy(233),
         )
         .unwrap();
