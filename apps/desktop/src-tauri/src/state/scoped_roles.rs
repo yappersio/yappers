@@ -527,7 +527,7 @@ mod tests {
     use crate::state::ScopedErrorKind;
 
     /// Every permission name, in the order the bridge carries them.
-    const ALL_PERMISSIONS: [&str; 19] = [
+    const ALL_PERMISSIONS: [&str; 21] = [
         "add_reactions",
         "attach_files",
         "ban",
@@ -538,6 +538,7 @@ mod tests {
         "kick",
         "manage_channels",
         "manage_roles",
+        "manage_sounds",
         "manage_space",
         "mirror_space",
         "moderate_messages",
@@ -546,6 +547,7 @@ mod tests {
         "speak",
         "stream",
         "unban",
+        "use_soundboard",
         "view_channel",
     ];
 
