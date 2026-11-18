@@ -352,6 +352,27 @@
   text-transform: var(--hub-type-section-label-case);
 }
 
+/* A narrow window (375 px, a phone-sized one at 320): the label sits above its row, so the
+   segmented options are not truncated. */
+@media (max-width: 30rem) {
+  .hub-scope-quality-fields.hub-part-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--hub-space-2);
+  }
+}
+
+/* A phone-sized window at 320 px: tighter segments so four resolutions and both Best for
+   labels still read whole. */
+@media (max-width: 22.5rem) {
+  .hub-scope-quality-fields .hub-scope-segmented.hub-part-item {
+    padding-inline: var(--hub-space-1);
+  }
+
+  .hub-scope-quality-fields .hub-scope-segmented.hub-part-item-label {
+    font-size: 0.8125rem;
+  }
+}
+
 .hub-scope-go-live.hub-part-estimate {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -967,6 +988,40 @@
 .hub-scope-stream-stage[data-fullscreen] {
   border-radius: 0;
   box-shadow: none;
+}
+
+/* The live share's Stats popover (M5): one block per encoding, numbers only. */
+.hub-scope-share-stats.hub-part-body {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+.hub-scope-share-stats.hub-part-encoding {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+.hub-scope-share-stats.hub-part-title {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-section-label);
+  font-stretch: var(--hub-type-section-label-stretch);
+  letter-spacing: var(--hub-type-section-label-tracking);
+  text-transform: var(--hub-type-section-label-case);
+}
+
+.hub-scope-share-stats.hub-part-row,
+.hub-scope-share-stats.hub-part-empty {
+  margin: 0;
+  color: var(--hub-text-body);
+  font: var(--hub-type-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.hub-scope-share-stats.hub-part-empty {
+  color: var(--hub-text-secondary);
 }
 
 /* Settings > Voice. */

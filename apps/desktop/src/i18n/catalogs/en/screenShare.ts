@@ -36,6 +36,18 @@ export const screenShareMessages = {
   viewersEmpty: "Nobody yet. Others in the call can tap Watch.",
   viewersClose: "Close the list of viewers",
   watchingInCall: "Watching in the call",
+  stats: "Stats",
+  statsClose: "Close the stats",
+  statsEmpty: "No numbers yet; they arrive every 10 seconds.",
+  statsUnknown: "—",
+  statsEncoding: (encoding: number) => (encoding === 0 ? "Main" : "Low"),
+  statsCapture: (fps: number, delivered: string, asked: string) =>
+    `Capture ${fps} fps · ${delivered} (asked ${asked})`,
+  statsEncode: (fps: number, ms: string) => `Encode ${fps} fps · ${ms} ms`,
+  statsBitrate: (mbit: string, bpp: string) => `Bitrate ${mbit} Mbit/s · ${bpp} bpp`,
+  statsKeyframes: (count: number) => `Keyframes ${count}`,
+  statsDropped: (total: number, encoder: number, pipeline: number, host: number) =>
+    `Dropped ${total} (encoder ${encoder}, pipeline ${pipeline}, host ${host})`,
 
   // The Go Live modal.
   goLiveTitle: "Go live",
@@ -62,6 +74,9 @@ export const screenShareMessages = {
   },
   frameRate: "Frame rate",
   frameRateName: (frameRate: number) => `${frameRate} fps`,
+  bestFor: "Best for",
+  smoothMotion: "Smooth motion",
+  sharpText: "Sharp text",
   directViewers: (count: number) =>
     count === 1
       ? "Your connection feeds 1 viewer directly at this quality."

@@ -64,10 +64,9 @@ describe("fitSize", () => {
 });
 
 describe("contentHintFor", () => {
-  it("keeps text sharp below 60 fps and favours motion at 60", () => {
-    expect(contentHintFor(15)).toBe("detail");
-    expect(contentHintFor(30)).toBe("detail");
-    expect(contentHintFor(60)).toBe("motion");
+  it("follows the Best for choice", () => {
+    expect(contentHintFor("motion")).toBe("motion");
+    expect(contentHintFor("text")).toBe("detail");
   });
 });
 
@@ -128,6 +127,11 @@ describe("the codec configurations", () => {
       hardwareAcceleration: "prefer-hardware",
       avc: { format: "annexb" },
     });
+  });
+
+  it("takes the bitrate mode from Best for: constant for motion, variable for text", () => {
+    expect(encoderConfig(h264, size, 30, 2_500_000, "motion").bitrateMode).toBe("constant");
+    expect(encoderConfig(h264, size, 30, 2_500_000, "text").bitrateMode).toBe("variable");
   });
 
   it("gives VP8 no H.264 options", () => {

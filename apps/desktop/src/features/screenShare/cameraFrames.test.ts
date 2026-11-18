@@ -1,5 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cameraFrames } from "./cameraFrames";
+import { cameraFrames, selectCameraFramePath } from "./cameraFrames";
+
+describe("the camera frame path", () => {
+  it("prefers the worker's own track processor, then the page's, then the video fallback", () => {
+    expect(
+      selectCameraFramePath({ workerTrackProcessor: true, pageTrackProcessor: true }),
+    ).toBe("worker");
+    expect(
+      selectCameraFramePath({ workerTrackProcessor: false, pageTrackProcessor: true }),
+    ).toBe("page");
+    expect(
+      selectCameraFramePath({ workerTrackProcessor: false, pageTrackProcessor: false }),
+    ).toBe("video");
+  });
+});
+
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 function setup(play = Promise.resolve()) {

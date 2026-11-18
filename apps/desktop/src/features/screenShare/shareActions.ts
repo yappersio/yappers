@@ -15,7 +15,7 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { callMessages } from "../../i18n/callMessages";
 
 import { screenPublisher } from "./publishers";
-import type { ShareController, ShareResult } from "./shareController";
+import type { BestFor, ShareController, ShareResult } from "./shareController";
 
 type Text = MessageCatalog["screenShare"];
 
@@ -88,6 +88,18 @@ export async function changeShareSound(
   const result = await dependencies.share.setSound(on);
   if (!result.ok && (result.reason === "unsupported" || result.reason === "backend")) {
     dependencies.notify({ tone: "warning", title: dependencies.text().soundFailed });
+  }
+  return result;
+}
+
+/** Smooth motion or sharp text on a live share: an update, never a restart. */
+export async function changeShareBestFor(
+  bestFor: BestFor,
+  dependencies: ShareActionDependencies = productionDependencies,
+): Promise<ShareResult> {
+  const result = await dependencies.share.setBestFor(bestFor);
+  if (!result.ok && (result.reason === "unsupported" || result.reason === "backend")) {
+    dependencies.notify({ tone: "warning", title: dependencies.text().qualityFailed });
   }
   return result;
 }
