@@ -469,9 +469,25 @@ fn schedule_save(scope: &BridgeScope) {
     let key = Arc::clone(&scope.key);
     let account = scope.account;
     let instance = scope.instance.clone();
-    tauri::async_runtime::spawn(async move {
+    let task = async move {
         save_worker(&save, &bridge, state, key, account, instance).await;
-    });
+    };
+    // An account task: it starts through the account's runtime, so an account
+    // switch aborts it and the drain never waits on its `DesktopState` handle.
+    match scope.app.as_ref().and_then(account_host::current_runtime) {
+        Some(runtime) => runtime.spawn("webxdc-storage-save", task),
+        #[cfg(test)]
+        None => {
+            // The bridge's pure unit tests run without an app or account host.
+            tokio::spawn(task);
+        }
+        #[cfg(not(test))]
+        None => {
+            // No open account: nothing may write its store; allow a later retry.
+            drop(task);
+            scope.save.pending.store(false, Ordering::SeqCst);
+        }
+    }
 }
 
 /// The one save task. `saved` is the last generation that reached the row.
