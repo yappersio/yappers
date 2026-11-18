@@ -325,4 +325,3 @@ describe("acknowledged durable cancellation", () => {
     expect(calls).toEqual([]);
   });
 });
-
