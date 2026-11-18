@@ -142,6 +142,7 @@ mod scoped_attachment_reference_page;
 pub use room_scoped_index::{
     ANCHOR_TIMES_KEY_BYTES, ANCHOR_TIMES_VALUE_BYTES, ATTACHMENT_REFS_KEY_BYTES,
     DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES, LANE_CHAIN_KEY_BYTES, OBJECTLESS_KEY_BYTES,
+    POLL_DEFINITIONS_KEY_BYTES, POLL_ENDS_KEY_BYTES, POLL_TALLIES_KEY_BYTES, POLL_VOTES_KEY_BYTES,
     REACTION_CHIPS_KEY_BYTES, REACTION_STATES_KEY_BYTES, RoomScopedIndexDelta,
     RoomScopedIndexTable, anchor_times_key, anchor_times_value, attachment_refs_key,
     chain_positions_key, chain_touches_key, content_key, decrypt_queue_key, epoch_content_key,
@@ -149,7 +150,8 @@ pub use room_scoped_index::{
     gov_positions_key, gov_records_key, gov_stubs_key, held_chains_key, index_meta_key,
     key_grants_key, lane_chain_key, lanes_key, late_unread_key, late_unread_range,
     loss_snapshots_key, mentions_key, message_ids_key, message_payload_refs_key, messages_key,
-    objectless_key, reaction_chips_key, reaction_reactors_key, reaction_states_key, refusals_key,
+    objectless_key, poll_definitions_key, poll_ends_key, poll_tallies_key, poll_voters_key,
+    poll_votes_key, reaction_chips_key, reaction_reactors_key, reaction_states_key, refusals_key,
     seal_holders_key, seal_recipients_key, timeline_key, touches_key, unread_counters_key,
 };
 mod room_scoped_join_request;
@@ -315,10 +317,11 @@ pub use manifest_adoption::{
 };
 pub use message_archive::{
     ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
-    ArchivedMessageBody, ArchivedMessageOrigin, ArchivedPin, ArchivedReaction,
+    ArchivedMessageBody, ArchivedMessageOrigin, ArchivedPin, ArchivedPollDefinition,
+    ArchivedPollEnd, ArchivedPollTally, ArchivedPollVote, ArchivedReaction,
     AttachmentIndexBackfill, CopiedArchiveMessage, DM_SIBLING_CARRIER_MAX_INTENTS, DmPinCursor,
-    DmPinnedPage, DmSiblingCarrierIntent, DmSiblingCarrierSubject, MAX_DM_REACTION_EMOJI,
-    MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
+    DmPinnedPage, DmSiblingCarrierIntent, DmSiblingCarrierSubject, MAX_DM_POLL_VOTES,
+    MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
     MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
     MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
     PendingArchiveCleanupProgress, PinOutcome,

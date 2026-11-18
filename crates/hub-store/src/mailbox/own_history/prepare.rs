@@ -179,6 +179,27 @@ impl MailboxRepository<'_> {
                                         "own-history reaction author",
                                     ));
                                 }
+                                DecodedDmHistoryEntry::Poll(body)
+                                    if body.author != input.account =>
+                                {
+                                    return Err(MailboxError::InvalidInput(
+                                        "own-history poll author",
+                                    ));
+                                }
+                                DecodedDmHistoryEntry::PollVote(body)
+                                    if body.voter != input.account =>
+                                {
+                                    return Err(MailboxError::InvalidInput(
+                                        "own-history poll voter",
+                                    ));
+                                }
+                                DecodedDmHistoryEntry::PollEnd(body)
+                                    if body.author != input.account =>
+                                {
+                                    return Err(MailboxError::InvalidInput(
+                                        "own-history poll end author",
+                                    ));
+                                }
                                 _ => {}
                             }
                             Effect::History(Box::new(

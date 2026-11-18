@@ -266,6 +266,10 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MESSAGE_ARCHIVE_LOG_META)?;
     write.open_table(schema::MESSAGE_ARCHIVE_CURSORS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_POLLS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_POLL_VOTES)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_POLL_TALLIES)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_POLL_ENDS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_DM_PINNED_BY_TIME)?;
     write.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
@@ -346,6 +350,11 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_SEAL_HOLDERS)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_STATES)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_REACTORS)?;
+    write.open_table(schema::ROOM_SCOPED_POLL_DEFINITIONS)?;
+    write.open_table(schema::ROOM_SCOPED_POLL_VOTES)?;
+    write.open_table(schema::ROOM_SCOPED_POLL_VOTERS)?;
+    write.open_table(schema::ROOM_SCOPED_POLL_TALLIES)?;
+    write.open_table(schema::ROOM_SCOPED_POLL_ENDS)?;
     Ok(())
 }
 

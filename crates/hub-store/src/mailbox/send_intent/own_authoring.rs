@@ -178,6 +178,9 @@ fn prepare_draft(
         | MessageArchiveHistoryEntry::Reaction { history_seq, .. }
         | MessageArchiveHistoryEntry::Read { history_seq, .. }
         | MessageArchiveHistoryEntry::Pin { history_seq, .. }
+        | MessageArchiveHistoryEntry::Poll { history_seq, .. }
+        | MessageArchiveHistoryEntry::PollVote { history_seq, .. }
+        | MessageArchiveHistoryEntry::PollEnd { history_seq, .. }
         | MessageArchiveHistoryEntry::ShareDecision { history_seq, .. } => *history_seq,
     };
     if sequence != intent.history_seq {
@@ -208,6 +211,9 @@ fn prepare_draft(
         MessageArchiveHistoryEntry::Edit { edit, .. } => edit.target(),
         MessageArchiveHistoryEntry::Delete { target, .. } => *target,
         MessageArchiveHistoryEntry::Reaction { reaction, .. } => reaction.target(),
+        MessageArchiveHistoryEntry::Poll { definition, .. } => definition.target(),
+        MessageArchiveHistoryEntry::PollVote { vote, .. } => vote.target(),
+        MessageArchiveHistoryEntry::PollEnd { end, .. } => end.target(),
         MessageArchiveHistoryEntry::Read { .. }
         | MessageArchiveHistoryEntry::ShareDecision { .. } => intent.delivery_id,
         MessageArchiveHistoryEntry::Pin { target, .. } => *target,

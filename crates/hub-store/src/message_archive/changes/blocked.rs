@@ -12,6 +12,7 @@ pub(in crate::message_archive) fn remove_blocked_pending_in_write(
     for row in rows.rows {
         let at = match &row.pending {
             PendingChange::Reaction(r) => r.reacted_at_ms,
+            PendingChange::Poll(p) => p.signed_at_ms(),
             PendingChange::Edit(e) => e.edit.edited_at_ms,
             PendingChange::Delete(d) => d.deleted_at_ms,
         };

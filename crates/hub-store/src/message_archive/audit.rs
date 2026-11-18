@@ -209,9 +209,13 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
             meta.next_seq,
         )?;
     }
+    let poll_subjects = super::polls::audit_polls(&read).map_err(|error| match error {
+        MessageArchiveStoreError::InvalidRecord => corrupt("poll row is not valid target evidence"),
+        error => error,
+    })?;
     audit_log_counts(
         &log,
-        messages + changes + sibling_subjects + reactions.len()?,
+        messages + changes + sibling_subjects + reactions.len()? + poll_subjects,
         meta.next_seq,
     )?;
     audit_attachments(&read)?;
