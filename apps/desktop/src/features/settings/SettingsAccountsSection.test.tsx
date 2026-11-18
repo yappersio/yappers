@@ -63,6 +63,7 @@ describe("Settings › Accounts", () => {
     expect(html).toContain(enCatalog.accounts.remove.ok);
     expect(html).toContain(enCatalog.accounts.remove.inactive);
     expect(html.match(/data-scope="info-tip" data-part="trigger"/g)).toHaveLength(1);
+    expect(html.match(/data-part="avatar"[^>]*data-size="xl"/g)).toHaveLength(2);
   });
 
   it("shows the state a slot needs attention or is not set up", () => {

@@ -69,6 +69,7 @@ import type { VoiceContextMode } from "../../shared/theme/themePack";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { useSpaceArt } from "../../state/appearance/spaceArtStore";
@@ -974,7 +975,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     const canStream = channelCapabilities.stream && channel.mode !== "read_only";
     const onInvite = canInvite ? openInvite : null;
     stage = !active ? null : isMobileRuntime() ? (
-      <Suspense fallback={null}>
+      <Suspense fallback={<HubLoading size="panel" label={messages.common.loading} />}>
         <LazyMobileVoiceView accountId={accountId} spaceId={spaceId} channelId={channel.channelId}
           channelName={channel.name} canStream={canStream} onInvite={onInvite} call={call} />
       </Suspense>

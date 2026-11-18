@@ -16,6 +16,7 @@ const DETAILS = {
   inviterName: "Ada",
   admission: "invite",
   expiresAtMs: 1_800_000_000_000,
+  historyPolicy: "all",
 };
 const OPEN = {
   status: "open",
@@ -116,6 +117,16 @@ describe("the Space join preview", () => {
     await expect(scopedPreviewJoin("7K2P9-QXMAB")).resolves.toEqual(unreachableCode);
   });
 
+  it("reads all, fromGrant and an unstated history policy", async () => {
+    for (const historyPolicy of ["all", "fromGrant", null] as const) {
+      const preview = { ...OPEN, details: { ...DETAILS, historyPolicy } };
+      vi.mocked(invoke).mockResolvedValue(preview);
+      await expect(scopedPreviewJoin("yapinvite1:AAAA")).resolves.toMatchObject({
+        details: { historyPolicy },
+      });
+    }
+  });
+
   it("accepts an unnamed group's empty name", async () => {
     vi.mocked(invoke).mockResolvedValue({ ...OPEN, details: { ...DETAILS, spaceName: "" } });
     await expect(scopedPreviewJoin("yapinvite1:AAAA")).resolves.toMatchObject({ details: { spaceName: "" } });
@@ -131,6 +142,7 @@ describe("the Space join preview", () => {
       { ...OPEN, spaceId: "not an id" },
       { ...OPEN, details: { ...DETAILS, onlineCount: 13 } },
       { ...OPEN, details: { ...DETAILS, admission: "maybe" } },
+      { ...OPEN, details: { ...DETAILS, historyPolicy: "from_grant" } },
       { ...OPEN, details: { ...DETAILS, spaceName: 7 } },
       { ...OPEN, extra: 1 },
     ]) {
