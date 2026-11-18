@@ -19,7 +19,7 @@ import { toast } from "../shared/ui/overlay/toast";
 import { beginSwitching, endSwitching } from "../features/accounts/switchingStore";
 import { accountLabel } from "../features/accounts/accountActions";
 import { useMobileCopy } from "./mobileCopy";
-import { routedTapAccount } from "./routedPush";
+import { routedNoticeLabel, routedTapAccount } from "./routedPush";
 
 const POLL_MS = 15_000;
 
@@ -92,7 +92,9 @@ export function RoutedPushBanner() {
   }, []);
 
   if (notice === null) return null;
-  const label = accountLabel(notice, text);
+  // A routed notice names the local label only; a display name never reaches it.
+  const label = routedNoticeLabel(notice);
+  const line = label === null ? text.notice.other : text.notice.activity(label);
   return (
     <div data-scope="accounts" data-part="routed-banner" data-routed-push-banner=""
       role="status"
@@ -101,7 +103,7 @@ export function RoutedPushBanner() {
       <button type="button" className="mobile-routed-banner-open"
         onClick={() => void switchRef.current(notice)}
       >
-        {text.notice.activity(label)}
+        {line}
       </button>
       <button type="button" className="mobile-routed-banner-close"
         aria-label={copy.close}

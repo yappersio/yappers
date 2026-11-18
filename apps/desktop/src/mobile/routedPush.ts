@@ -10,3 +10,8 @@ export function routedTapAccount(entries: readonly AccountSlotEntry[]): AccountS
   const waiting = entries.filter((entry) => !entry.active && entry.pushWaiting);
   return waiting.length === 1 ? waiting[0] ?? null : null;
 }
+
+/** The local label a routed notice may name; a display name is not a notice label. */
+export function routedNoticeLabel(entry: AccountSlotEntry): string | null {
+  return entry.label === "" ? null : entry.label;
+}

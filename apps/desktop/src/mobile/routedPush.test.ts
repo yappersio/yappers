@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { AccountSlotEntry } from "../bridge/accountsBridge";
-import { routedTapAccount } from "./routedPush";
+import { routedNoticeLabel, routedTapAccount } from "./routedPush";
 
 function entry(overrides: Partial<AccountSlotEntry>): AccountSlotEntry {
   return {
@@ -35,5 +35,10 @@ describe("a routed push tap", () => {
       entry({ slot: "b".repeat(16), pushWaiting: true }),
       entry({ slot: "c".repeat(16), pushWaiting: true }),
     ])).toBeNull();
+  });
+
+  it("names a routed notice by its local label only, never a display name", () => {
+    expect(routedNoticeLabel(entry({ label: "Work", displayName: "Deniz Yılmaz" }))).toBe("Work");
+    expect(routedNoticeLabel(entry({ label: "", displayName: "Deniz Yılmaz" }))).toBeNull();
   });
 });
