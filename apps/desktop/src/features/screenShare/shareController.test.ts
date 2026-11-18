@@ -12,10 +12,11 @@ import type {
 
 import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
 import { cameraCapture } from "./cameraCapture";
-import type { EncodedFrame, EncodeClient, EncodeHandlers } from "./encodeClient";
+import type { EncodedBatch, EncodeClient, EncodeFrameInput, EncodeHandlers } from "./encodeClient";
 import type { EncodeStart } from "./encodeRuntime";
 import type { EncoderChoice } from "./screenSharePresets";
 import { MAX_REFUSED_FRAMES } from "./pushPipeline";
+import { encodeFrameBatch, encodeFrameMessage } from "../../bridge/screenShareFrame";
 import {
   createPublisher,
   STALE_END_GRACE_MS,
@@ -134,10 +135,12 @@ function fakeEncoder() {
   const calls: Array<{ call: string; argument?: unknown }> = [];
   let handlers!: EncodeHandlers;
   const client: EncodeClient = {
-    start: (input: EncodeStart) => void calls.push({ call: "start", argument: input }),
-    replaceSource: (readable) => void calls.push({ call: "replaceSource", argument: readable }),
+    start: (input: Omit<EncodeStart, "readable"> & EncodeFrameInput) =>
+      void calls.push({ call: "start", argument: input }),
+    replaceSource: (input) => void calls.push({ call: "replaceSource", argument: input }),
     setTargets: (targets) => void calls.push({ call: "setTargets", argument: targets }),
-    requestKeyframe: () => void calls.push({ call: "requestKeyframe" }),
+    requestKeyframe: (encoding) => void calls.push({ call: "requestKeyframe", argument: encoding }),
+    workerCapabilities: async () => ({ trackProcessor: false }),
     stop: () => void calls.push({ call: "stop" }),
   };
   return {
@@ -146,13 +149,31 @@ function fakeEncoder() {
     named: (call: string) =>
       calls.filter((each) => each.call === call).map((each) => each.argument),
     bind: (bound: EncodeHandlers) => void (handlers = bound),
-    emit: (frame: EncodedFrame) => handlers.onFrame(frame),
+    emit: (frame: EncodedBatch) => handlers.onBatch(frame),
     fail: (message = "encoder lost") => handlers.onError(message),
   };
 }
 
-function frame(sequence: number, keyframe = false): EncodedFrame {
-  return { message: new ArrayBuffer(sequence + 1), keyframe, sequence, encoding: 0 };
+function frame(sequence: number, keyframe = false, encoding = 0): EncodedBatch {
+  const message = encodeFrameMessage(
+    {
+      keyframe,
+      codec: "h264_annexb",
+      track: "screen",
+      encoding,
+      temporal: 0,
+      generation: 1n,
+      sequence,
+      timestampUs: sequence * 33_333,
+      captureUnixUs: 0,
+    },
+    new Uint8Array(sequence + 1),
+  );
+  return {
+    batch: encodeFrameBatch(0, [{ subscription: 0, message }]),
+    frames: [{ encoding, keyframe, sequence, bytes: sequence + 1 }],
+    stats: [],
+  };
 }
 
 /** A picker the test answers. */
@@ -373,15 +394,20 @@ describe("going live", () => {
   it("starts the encoder on the capture track's frames with the preset's bitrate", async () => {
     const h = harness();
     const { track } = await h.goLive();
-    const [start] = h.encoder().named("start") as EncodeStart[];
+    const [start] = h.encoder().named("start") as Array<
+      Omit<EncodeStart, "readable"> & EncodeFrameInput
+    >;
     expect(start).toMatchObject({
-      choice: H264,
-      size: { width: 1_920, height: 1_080 },
-      fps: 30,
-      bitrateBps: 2_500_000,
+      encodings: [{
+        id: 0,
+        choice: H264,
+        size: { width: 1_920, height: 1_080 },
+        fps: 30,
+        bitrateBps: 2_500_000,
+      }],
       generation: 18_446_744_073_709_551_615n,
     });
-    expect(start?.readable).toEqual({ track });
+    expect(start !== undefined && "readable" in start ? start.readable : null).toEqual({ track });
   });
 
   it("is refused at a quality no encoder takes, or where the device cannot capture", async () => {
@@ -561,8 +587,24 @@ describe("what the share tells its sharer", () => {
     h.handlers().onTargets(targetsOf({ bitrateBps: 1_000_000, fps: 15, resolution: "p720" }));
     const setTargets = h.encoder().named("setTargets");
     expect(setTargets).toEqual([
-      { bitrateBps: 2_125_000, fps: 30, size: { width: 1_920, height: 1_080 }, choice: H264 },
-      { bitrateBps: 1_000_000, fps: 15, size: { width: 1_280, height: 720 }, choice: H264 },
+      {
+        encoding: 0,
+        bitrateBps: 2_125_000,
+        fps: 30,
+        size: { width: 1_920, height: 1_080 },
+        choice: H264,
+        scale: false,
+        bestFor: "text",
+      },
+      {
+        encoding: 0,
+        bitrateBps: 1_000_000,
+        fps: 15,
+        size: { width: 1_280, height: 720 },
+        choice: H264,
+        scale: false,
+        bestFor: "text",
+      },
     ]);
     expect(h.controller.getState().encoding).toMatchObject({
       width: 1_280,
@@ -657,23 +699,23 @@ describe("what the share tells its sharer", () => {
 });
 
 describe("pushing frames", () => {
-  it("pushes everything that waits as one batch, in order", async () => {
+  it("pushes every batch it is handed, in order", async () => {
     const h = harness();
     await h.goLive();
     let release: (outcomes: ("accepted" | "dropped" | "stale")[]) => void = () => undefined;
     h.handle.push.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
     const [first, second, third] = [frame(1, true), frame(2), frame(3)];
-    h.encoder().emit(first as EncodedFrame);
-    h.encoder().emit(second as EncodedFrame);
-    h.encoder().emit(third as EncodedFrame);
+    h.encoder().emit(first);
+    h.encoder().emit(second);
+    h.encoder().emit(third);
     expect(h.handle.push).toHaveBeenCalledTimes(1);
-    expect(h.handle.push).toHaveBeenLastCalledWith([first.message]);
+    expect((h.handle.push.mock.calls[0]?.[0] as ArrayBuffer[])[0]?.byteLength).toBe(42);
     release(["accepted"]);
     await tick();
     const pushed = h.handle.push.mock.calls.map(([messages]) =>
       (messages as ArrayBuffer[]).map((message) => message.byteLength),
     );
-    expect(pushed).toEqual([[2], [3, 4]]);
+    expect(pushed).toEqual([[42], [43], [44]]);
   });
 
   it("waits for the backend's own end when the frames come back stale", async () => {
@@ -861,7 +903,7 @@ describe("changing the source", () => {
     h.pick.answers[1]?.resolve(new FakeStream(second));
     expect(await changing).toEqual({ ok: true });
 
-    expect(h.encoder().named("replaceSource")).toEqual([{ track: second }]);
+    expect(h.encoder().named("replaceSource")).toEqual([{ readable: { track: second } }]);
     expect(first.stopped).toBe(true);
     expect(second.stopped).toBe(false);
     expect(second.contentHint).toBe("detail");
@@ -959,10 +1001,13 @@ describe("changing the quality", () => {
     const result = await h.controller.setQuality(Q720_15);
     expect(result).toEqual({ ok: true });
     expect(h.encoder().named("setTargets").at(-1)).toEqual({
+      encoding: 0,
       bitrateBps: 1_500_000,
       fps: 15,
       size: { width: 1_280, height: 720 },
       choice: H264,
+      scale: false,
+      bestFor: "text",
     });
     expect(track.constraints.at(-1)).toEqual({
       width: { max: 1_280 },
@@ -1058,10 +1103,13 @@ describe("changing the quality", () => {
       code: "screen_share_invalid_settings",
     });
     expect(h.encoder().named("setTargets").at(-1)).toEqual({
+      encoding: 0,
       bitrateBps: 2_500_000,
       fps: 30,
       size: { width: 1_920, height: 1_080 },
       choice: H264,
+      scale: false,
+      bestFor: "text",
     });
     expect(h.controller.getState()).toMatchObject({
       quality: Q1080,
