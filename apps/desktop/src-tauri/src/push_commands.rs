@@ -277,15 +277,17 @@ pub(crate) async fn push_wake(
         2 => PushWakeClass::CALL,
         _ => return Err(DesktopStateError::InvalidPushToken.into()),
     };
-    match app
+    let route = app
         .state::<crate::account_host::AccountHost>()
-        .route_wake(tag.as_deref())
-    {
+        .route_wake(tag.as_deref());
+    crate::account_host::announce_push_wake(&app, &route);
+    match route {
         crate::account_host::WakeRoute::Handled => {}
         crate::account_host::WakeRoute::Dropped => {
             return Ok(hub_app::push_registration::PushWakeOutcome::default().into());
         }
-        crate::account_host::WakeRoute::ColdNotice | crate::account_host::WakeRoute::Routed(_) => {
+        crate::account_host::WakeRoute::ColdNotice
+        | crate::account_host::WakeRoute::Routed { .. } => {
             return Ok(hub_app::push_registration::PushWakeOutcome {
                 timed_out: true,
                 ..Default::default()

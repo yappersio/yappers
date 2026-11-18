@@ -208,8 +208,9 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     return tag
   }
   /// A routed wake for an inactive account: never opens or unlocks it. Only the local
-  /// label is shown; an unnamed slot gets generic text.
-  private func routedNotice(_ label: String, call: Bool, completion: @escaping () -> Void) {
+  /// label is shown; an unnamed slot gets generic text. The slot rides with the notice so
+  /// a tap can switch to exactly that account.
+  private func routedNotice(_ label: String, slot: String?, call: Bool, completion: @escaping () -> Void) {
     let content = UNMutableNotificationContent()
     if call {
       content.title = label.isEmpty
@@ -221,6 +222,9 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
         : String(format: NSLocalizedString("WAKE_ACTIVITY", comment: ""), label)
     }
     content.body = ""
+    if let slot, slot.count == 16, slot.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) {
+      content.userInfo = ["routedSlot": slot]
+    }
     UNUserNotificationCenter.current().add(
       UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { _ in completion() }
   }
@@ -249,7 +253,7 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
       guard self.calls[uuid] != nil else { return }
       if value["routed"] as? Bool == true {
         self.end(uuid, reason: .remoteEnded)
-        self.routedNotice(value["label"] as? String ?? "", call: true) {}
+        self.routedNotice(value["label"] as? String ?? "", slot: value["slot"] as? String, call: true) {}
         return
       }
       guard self.enabled, let call = value["incomingCall"] as? [String: Any], let id = call["callId"] as? String,
@@ -272,7 +276,7 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
       if let tag = self.routeTag(notification.request.content.userInfo) { wake["tag"] = tag }
       DispatchQueue.main.async { self.send(wake, seconds: 10) { [weak self] value in
         if value["routed"] as? Bool == true {
-          self?.routedNotice(value["label"] as? String ?? "", call: false) {}
+          self?.routedNotice(value["label"] as? String ?? "", slot: value["slot"] as? String, call: false) {}
         }
       } }
     } else if let delegate = previousNotifications,

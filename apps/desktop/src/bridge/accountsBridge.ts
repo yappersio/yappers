@@ -17,10 +17,14 @@ import {
   assertScopedId,
   exactKeys,
   record,
+  U32_MAX,
 } from "./scopedValidation";
 
 /** The app-level event the host sends as a switch begins. */
 export const ACCOUNTS_PHASE_EVENT = "accounts-phase";
+
+/** The app-level event a routed wake sends when it marks another slot waiting. */
+export const ACCOUNTS_PUSH_WAKE_EVENT = "accounts-push-wake";
 
 /** The phases `accounts-phase` names. */
 export const ACCOUNTS_PHASES = ["switching"] as const;
@@ -52,6 +56,10 @@ export interface AccountSlotEntry {
   lastActiveAtMs: number | null;
   /** Mobile: a routed wake arrived since the account was last open. */
   pushWaiting: boolean;
+  /** This slot opens at the next start without showing the picker. */
+  autoOpen: boolean;
+  /** New activity the host knows without opening the slot's store. */
+  unreadCount: number;
 }
 
 /** What `accounts_bind_ui` answers: the open slot and the session the page is bound to. */
@@ -102,6 +110,8 @@ export function parseAccountSlotEntry(value: unknown): AccountSlotEntry {
       "lastFailure",
       "lastActiveAtMs",
       "pushWaiting",
+      "autoOpen",
+      "unreadCount",
     ],
     "Account slot",
   );
@@ -121,6 +131,8 @@ export function parseAccountSlotEntry(value: unknown): AccountSlotEntry {
   }
   if (entry.lastActiveAtMs !== null) assertSafeCount(entry.lastActiveAtMs, "Account slot lastActiveAtMs");
   assertBoolean(entry.pushWaiting, "Account slot pushWaiting");
+  assertBoolean(entry.autoOpen, "Account slot autoOpen");
+  assertSafeCount(entry.unreadCount, "Account slot unreadCount", U32_MAX);
   return {
     slot: entry.slot,
     label: entry.label,
@@ -132,6 +144,8 @@ export function parseAccountSlotEntry(value: unknown): AccountSlotEntry {
     lastFailure,
     lastActiveAtMs: entry.lastActiveAtMs,
     pushWaiting: entry.pushWaiting,
+    autoOpen: entry.autoOpen,
+    unreadCount: entry.unreadCount,
   };
 }
 
@@ -145,6 +159,9 @@ export function parseAccountSlots(value: unknown): AccountSlotEntry[] {
   }
   if (accounts.filter((entry) => entry.active).length > 1) {
     throw new BridgeValidationError("Account slots active is invalid");
+  }
+  if (accounts.filter((entry) => entry.autoOpen).length > 1) {
+    throw new BridgeValidationError("Account slots autoOpen is invalid");
   }
   return accounts;
 }
@@ -212,6 +229,27 @@ export async function accountsRename(slot: string, label: string): Promise<Accou
 }
 
 /**
+ * Marks `slot` to open at the next start, or clears the mark. The host clears every other
+ * slot's mark when one is set, and answers the new list.
+ */
+export async function accountsSetAutoOpen(
+  slot: string,
+  enabled: boolean,
+): Promise<AccountSlotEntry[]> {
+  return invoke<unknown>("accounts_set_auto_open", { slot: slotArgument(slot), enabled }).then(
+    parseAccountSlots,
+  );
+}
+
+/** Records the open account's unread badge for the picker; the host keeps it in the registry. */
+export async function accountsReportUnread(count: number): Promise<void> {
+  assertSafeCount(count, "Accounts unread count", U32_MAX);
+  return invoke<unknown>("accounts_report_unread", { count }).then((value) =>
+    parseNothing(value, "Accounts report unread"),
+  );
+}
+
+/**
  * Removes `slot` from this device; `force` removes it although its notifications could not be
  * turned off. Answers the remaining accounts, or `null` when the open account was removed and
  * the page reloads.
@@ -235,5 +273,34 @@ function isAccountsPhase(value: unknown): value is AccountsPhase {
 export function listenForAccountsPhase(onPhase: (phase: AccountsPhase) => void): Promise<UnlistenFn> {
   return listen<unknown>(ACCOUNTS_PHASE_EVENT, (event) => {
     if (isAccountsPhase(event.payload)) onPhase(event.payload);
+  });
+}
+
+/** What a routed wake tells the page: the slot to switch to and the local label to show. */
+export interface AccountsPushWake {
+  slot: string;
+  label: string;
+}
+
+/** Parses `accounts-push-wake`; a malformed payload is ignored by the listener. */
+export function parseAccountsPushWake(value: unknown): AccountsPushWake | null {
+  try {
+    const wake = record(value, "Push wake");
+    exactKeys(wake, ["slot", "label"], "Push wake");
+    assertSlot(wake.slot, "Push wake slot");
+    assertLabel(wake.label, "Push wake label");
+    return { slot: wake.slot, label: wake.label };
+  } catch {
+    return null;
+  }
+}
+
+/** Hands on every well-formed `accounts-push-wake` event. */
+export function listenForAccountsPushWake(
+  onWake: (wake: AccountsPushWake) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(ACCOUNTS_PUSH_WAKE_EVENT, (event) => {
+    const wake = parseAccountsPushWake(event.payload);
+    if (wake !== null) onWake(wake);
   });
 }

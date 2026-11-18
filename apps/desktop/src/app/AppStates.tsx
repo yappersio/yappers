@@ -18,6 +18,7 @@ import {
 } from "../bridge/backend";
 import type { AccountSlotEntry } from "../bridge/accountsBridge";
 import { AccountChoiceMenu } from "../features/accounts/AccountChoiceMenu";
+import { AccountPicker } from "../features/accounts/AccountPicker";
 import { removeAccount, switchToAccount } from "../features/accounts/accountActions";
 import { loadAccounts, useAccounts } from "../features/accounts/accountsStore";
 import { safeDiagnosticCode } from "../features/feedback/feedbackModel";
@@ -65,6 +66,8 @@ export function AppContent({
     return <LoadingState />;
   }
   if (state.kind === "error") {
+    // A start with no single account to open shows the picker, not a failure screen.
+    if (state.code === "account_no_open") return <AccountPicker accounts={accounts} />;
     return <ErrorState key={state.code} code={state.code} onRetry={onRetry} accounts={accounts} />;
   }
   if (onboardingStage.kind !== "account_recovery") return null;

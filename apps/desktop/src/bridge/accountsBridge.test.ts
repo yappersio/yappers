@@ -4,14 +4,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ACCOUNTS_PHASE_EVENT,
+  ACCOUNTS_PUSH_WAKE_EVENT,
   accountsAdd,
   accountsAvatar,
   accountsBindUi,
   accountsList,
   accountsRemove,
   accountsRename,
+  accountsReportUnread,
+  accountsSetAutoOpen,
   accountsSwitch,
   listenForAccountsPhase,
+  listenForAccountsPushWake,
   parseAccountAvatar,
   parseAccountBinding,
   parseAccountSlotEntry,
@@ -39,6 +43,8 @@ function entry(overrides: Record<string, unknown> = {}): Record<string, unknown>
     lastFailure: null,
     lastActiveAtMs: 1_784_900_900_000,
     pushWaiting: false,
+    autoOpen: false,
+    unreadCount: 0,
     ...overrides,
   };
 }
@@ -72,7 +78,9 @@ describe("an account slot row", () => {
   });
 
   it.each([
-    ["a missing field", without("pushWaiting")],
+    ["a missing pushWaiting", without("pushWaiting")],
+    ["a missing autoOpen", without("autoOpen")],
+    ["a missing unreadCount", without("unreadCount")],
     ["an unknown field", entry({ unread: 3 })],
     ["an unknown state", entry({ state: "draining" })],
     ["a setup row with an account", entry({ state: "setup" })],
@@ -82,6 +90,9 @@ describe("an account slot row", () => {
     ["a failure that is not a code", entry({ lastFailure: "Store failed!" })],
     ["a negative time", entry({ lastActiveAtMs: -1 })],
     ["a flag that is not a boolean", entry({ active: "yes" })],
+    ["an auto-open flag that is not a boolean", entry({ autoOpen: "yes" })],
+    ["a negative unread count", entry({ unreadCount: -1 })],
+    ["an unread count past u32", entry({ unreadCount: 4_294_967_296 })],
     ["a display name that is not text", entry({ displayName: 7 })],
   ])("refuses %s", (_name, row) => {
     expect(() => parseAccountSlotEntry(row)).toThrow(BridgeValidationError);
@@ -100,9 +111,17 @@ describe("the account list", () => {
     expect(parseAccountSlots({ accounts: [entry({ active: false })] })).toHaveLength(1);
   });
 
-  it("refuses a repeated slot, two open accounts or an unknown field", () => {
+  it("refuses a repeated slot, two open accounts, two auto-open slots or an unknown field", () => {
     expect(() => parseAccountSlots({ accounts: [entry(), entry({ active: false })] })).toThrow(BridgeValidationError);
     expect(() => parseAccountSlots({ accounts: [entry(), entry({ slot: SLOT_B })] })).toThrow(BridgeValidationError);
+    expect(() =>
+      parseAccountSlots({
+        accounts: [
+          entry({ autoOpen: true }),
+          entry({ slot: SLOT_B, active: false, autoOpen: true }),
+        ],
+      }),
+    ).toThrow(BridgeValidationError);
     expect(() => parseAccountSlots({ accounts: [entry()], extra: true })).toThrow(BridgeValidationError);
   });
 });
@@ -166,6 +185,14 @@ describe("the account commands", () => {
     await expect(accountsRename(SLOT_B, "Home")).resolves.toHaveLength(2);
     expect(invoke).toHaveBeenLastCalledWith("accounts_rename", { slot: SLOT_B, label: "Home" });
 
+    vi.mocked(invoke).mockResolvedValueOnce(two);
+    await expect(accountsSetAutoOpen(SLOT_B, true)).resolves.toHaveLength(2);
+    expect(invoke).toHaveBeenLastCalledWith("accounts_set_auto_open", { slot: SLOT_B, enabled: true });
+
+    vi.mocked(invoke).mockResolvedValueOnce(null);
+    await expect(accountsReportUnread(7)).resolves.toBeUndefined();
+    expect(invoke).toHaveBeenLastCalledWith("accounts_report_unread", { count: 7 });
+
     vi.mocked(invoke).mockResolvedValueOnce({ accounts: [entry()] });
     await expect(accountsRemove(SLOT_B)).resolves.toHaveLength(1);
     expect(invoke).toHaveBeenLastCalledWith("accounts_remove", { slot: SLOT_B, force: false });
@@ -207,5 +234,26 @@ describe("the accounts-phase event", () => {
       (handler as (event: { payload: unknown }) => void)({ payload });
     }
     expect(phases).toEqual(["switching"]);
+  });
+});
+
+describe("the accounts-push-wake event", () => {
+  it("hands on the slot and the local label, and drops a malformed payload", async () => {
+    vi.mocked(listen).mockResolvedValue(() => undefined);
+    const wakes: unknown[] = [];
+    await listenForAccountsPushWake((wake) => wakes.push(wake));
+    const [event, handler] = vi.mocked(listen).mock.calls[0]!;
+    expect(event).toBe(ACCOUNTS_PUSH_WAKE_EVENT);
+    for (const payload of [
+      { slot: SLOT_B, label: "Work" },
+      { slot: "../x", label: "Work" },
+      { slot: SLOT_B, label: "x".repeat(33) },
+      { slot: SLOT_B },
+      { slot: SLOT_B, label: "Work", extra: true },
+      null,
+    ]) {
+      (handler as (event: { payload: unknown }) => void)({ payload });
+    }
+    expect(wakes).toEqual([{ slot: SLOT_B, label: "Work" }]);
   });
 });

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use hub_core::sync::LockExt;
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::account_slots::{AccountSlots, AccountSlotsError, SlotId};
@@ -66,6 +67,8 @@ enum Phase {
         slot: Option<SlotId>,
         failure: DesktopStartupFailure,
     },
+    /// Opening with no account: the page shows the startup picker until one is chosen.
+    Picker,
     /// Between teardown and the new open.
     Switching,
 }
@@ -331,13 +334,15 @@ impl AccountHost {
         matches!(&*self.read(), Phase::Failed { slot: None, .. })
     }
 
-    /// The slot the phase names, else the registry's active one.
+    /// The slot the phase names, else the registry's active one. The picker names none: its
+    /// rows are all inactive until one is chosen.
     pub(crate) fn current_slot(&self) -> Option<SlotId> {
         match &*self.read() {
             Phase::Ready(runtime) => Some(runtime.slot().clone()),
             Phase::Failed {
                 slot: Some(slot), ..
             } => Some(slot.clone()),
+            Phase::Picker => return None,
             Phase::Failed { slot: None, .. } | Phase::Opening | Phase::Switching => None,
         }
         .or_else(|| {
@@ -359,7 +364,7 @@ impl AccountHost {
     pub(crate) fn current_runtime(&self) -> Option<Arc<AccountRuntime>> {
         match &*self.read() {
             Phase::Ready(runtime) => Some(Arc::clone(runtime)),
-            Phase::Opening | Phase::Failed { .. } | Phase::Switching => None,
+            Phase::Opening | Phase::Failed { .. } | Phase::Picker | Phase::Switching => None,
         }
     }
 
@@ -377,20 +382,26 @@ impl AccountHost {
                 })
             }
             Phase::Failed { failure, .. } => Err(failure.code()),
+            Phase::Picker => Err("account_no_open"),
             Phase::Opening | Phase::Switching => Err("account_switching"),
         }
     }
 
-    /// Binds the loaded page to the current account; a failed slot binds with session 0.
+    /// Binds the loaded page to the current account; the picker and a failed slot bind with
+    /// no session. The picker binds no slot: every row is inert until one is chosen.
     pub(crate) fn bind_ui(&self) -> (String, u64) {
         let phase = self.read();
+        if matches!(&*phase, Phase::Picker) {
+            self.ui_session.store(0, Ordering::Release);
+            return (String::new(), 0);
+        }
         let (slot, session) = match &*phase {
             Phase::Ready(runtime) => (
                 Some(runtime.slot().clone()),
                 runtime.state.event_session_id(),
             ),
             Phase::Failed { slot, .. } => (slot.clone(), 0),
-            Phase::Opening | Phase::Switching => (None, 0),
+            Phase::Opening | Phase::Picker | Phase::Switching => (None, 0),
         };
         let slot = slot
             .or_else(|| {
@@ -471,6 +482,28 @@ impl AccountHost {
             .map_err(|error| CommandError::from_code(slot_error_code(&error)))?;
         slots
             .write_push_routes()
+            .map_err(|error| CommandError::from_code(slot_error_code(&error)))
+    }
+
+    /// Marks the one slot the next start opens directly, or clears the mark.
+    pub(crate) fn set_auto_open(&self, slot: &SlotId, enabled: bool) -> Result<(), CommandError> {
+        let mut slots = self.slots.lock_unpoisoned();
+        let slots = slots
+            .as_mut()
+            .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
+        slots
+            .set_auto_open(slot, enabled)
+            .map_err(|error| CommandError::from_code(slot_error_code(&error)))
+    }
+
+    /// Records the open account's unread badge, which the picker reads without its store.
+    pub(crate) fn record_unread(&self, slot: &SlotId, count: u32) -> Result<(), CommandError> {
+        let mut slots = self.slots.lock_unpoisoned();
+        let slots = slots
+            .as_mut()
+            .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
+        slots
+            .set_unread_count(slot, count)
             .map_err(|error| CommandError::from_code(slot_error_code(&error)))
     }
 
@@ -580,11 +613,12 @@ pub(crate) fn current_runtime<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Acco
 
 impl AccountHost {
     /// Opens the layout, sweeps every slot before any store opens, and answers the slot the
-    /// startup should open. A root failure is Retry only.
+    /// startup should open, or `None` when the page starts on the picker. A root failure is
+    /// Retry only.
     pub(crate) async fn prepare_startup(
         &self,
         now_ms: u64,
-    ) -> Result<SlotId, DesktopStartupFailure> {
+    ) -> Result<Option<SlotId>, DesktopStartupFailure> {
         // A panic or duress wipe that a kill interrupted before its slow part: every
         // remaining slot goes now, before any store opens. The root marker is checked
         // before a reopen, so no survivor is ever adopted while it exists.
@@ -645,11 +679,20 @@ impl AccountHost {
                 tracing::warn!(%error, "an unlisted account slot could not be wiped at start");
             }
         }
-        let mut slots = self.slots.lock_unpoisoned();
-        let slots = slots.as_mut().ok_or(DesktopStartupFailure::StoreIo)?;
-        slots
-            .finish_start_sweep(&wiped, now_ms)
-            .map_err(|error| root_failure(&error))
+        let startup_slot = {
+            let mut slots = self.slots.lock_unpoisoned();
+            let slots = slots.as_mut().ok_or(DesktopStartupFailure::StoreIo)?;
+            slots
+                .finish_start_sweep(&wiped, now_ms)
+                .map_err(|error| root_failure(&error))?;
+            slots.startup_slot()
+        };
+        if startup_slot.is_none() {
+            // No single choice: the page starts on the picker with every account closed.
+            self.ui_session.store(0, Ordering::Release);
+            *self.write() = Phase::Picker;
+        }
+        Ok(startup_slot)
     }
 
     /// Opens one slot's store, with the account's own directory.
@@ -758,15 +801,33 @@ impl AccountHost {
 
     async fn add_account_locked(&self, platform: &dyn SwapPlatform) -> Result<(), CommandError> {
         let now = hub_core::time::unix_now_ms_saturating();
+        let picker = self.current_runtime().is_none();
         let target = {
             let mut slots = self.slots.lock_unpoisoned();
             let slots = slots
                 .as_mut()
                 .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
-            let created = slots
-                .create_slot(now)
-                .map_err(|error| CommandError::from_code(slot_error_code(&error)))?;
-            SlotId::parse(&created.slot)
+            // On the picker an existing empty slot is the account being added: the first
+            // start's slot must not be orphaned by its own Add account button.
+            let reuse = if picker {
+                slots
+                    .accounts()
+                    .iter()
+                    .find(|entry| entry.account_id.is_none() && entry.last_failure.is_none())
+                    .map(|entry| entry.slot.clone())
+            } else {
+                None
+            };
+            let slot = match reuse {
+                Some(slot) => slot,
+                None => {
+                    slots
+                        .create_slot(now)
+                        .map_err(|error| CommandError::from_code(slot_error_code(&error)))?
+                        .slot
+                }
+            };
+            SlotId::parse(&slot)
                 .map_err(|error| CommandError::from_code(slot_error_code(&error)))?
         };
         self.swap_locked(target, false, platform).await.map(|_| ())
@@ -1284,23 +1345,30 @@ impl AccountHost {
     }
 
     /// Sends a wake to the account its tag names. The native bridge decides
-    /// what to show: handled, the ordinary cold notice, or the label of an
-    /// inactive account.
+    /// what to show: handled, the ordinary cold notice, or a routed notice for
+    /// another slot, which is marked waiting and counted without opening it.
     pub(crate) fn route_wake(&self, tag: Option<&str>) -> WakeRoute {
-        let Some(runtime) = self.current_runtime() else {
+        let runtime = self.current_runtime();
+        // Only the picker (no account by design) routes a wake with no runtime; a swap, an
+        // opening or a failed slot answers the ordinary cold notice, as a sealed key does.
+        if runtime.is_none() && !matches!(&*self.read(), Phase::Picker) {
             return WakeRoute::ColdNotice;
-        };
-        let active = runtime.slot();
-        let active_route = self
-            .slots
-            .lock_unpoisoned()
-            .as_ref()
-            .and_then(|slots| slots.entry(active).cloned())
-            .map(|entry| entry.push_route);
+        }
+        let active_route = runtime.as_ref().and_then(|runtime| {
+            self.slots
+                .lock_unpoisoned()
+                .as_ref()
+                .and_then(|slots| slots.entry(runtime.slot()).cloned())
+                .map(|entry| entry.push_route)
+        });
         let Some(tag) = tag else {
-            return WakeRoute::Handled;
+            return if runtime.is_some() {
+                WakeRoute::Handled
+            } else {
+                WakeRoute::ColdNotice
+            };
         };
-        if active_route.as_deref() == Some(tag) {
+        if runtime.is_some() && active_route.as_deref() == Some(tag) {
             return WakeRoute::Handled;
         }
         let routed = {
@@ -1319,12 +1387,15 @@ impl AccountHost {
             let Ok(slot) = SlotId::parse(&slot) else {
                 return WakeRoute::Dropped;
             };
-            if slots.set_push_waiting(&slot, true).is_err() {
+            if slots.mark_push_wake(&slot).is_err() {
                 return WakeRoute::Dropped;
             }
-            label
+            (label, slot)
         };
-        WakeRoute::Routed(routed)
+        WakeRoute::Routed {
+            label: routed.0,
+            slot: routed.1,
+        }
     }
 
     /// Records a routed wake's label for the native notice without opening the slot.
@@ -1458,14 +1529,21 @@ impl AccountHost {
     ) -> Result<SwapReport, CommandError> {
         // 1. Refuse or confirm.
         let Some(runtime) = self.current_runtime() else {
-            // A slot that failed to open has nothing to tear down; its error
-            // screen can still switch to another account.
-            let failed = match &*self.read() {
-                Phase::Failed {
-                    slot: Some(slot), ..
-                } => Some(slot.clone()),
-                _ => None,
+            // The picker has nothing to tear down: the chosen slot opens directly. A slot
+            // that failed still offers its error screen's other account.
+            let (failed, picker) = {
+                let phase = self.read();
+                match &*phase {
+                    Phase::Failed {
+                        slot: Some(slot), ..
+                    } => (Some(slot.clone()), false),
+                    Phase::Picker => (None, true),
+                    _ => (None, false),
+                }
             };
+            if picker {
+                return self.open_from_picker(target, platform).await;
+            }
             return match failed {
                 Some(old_slot) if old_slot != target => {
                     self.swap_from_failed(&old_slot, target, platform).await
@@ -1567,6 +1645,51 @@ impl AccountHost {
         self.step(SwapStep::TargetOpened);
         self.crash_point(8)?;
         // 9. Reload: the new page binds at step 10.
+        platform.reload_page(&target);
+        Ok(SwapReport {
+            drained: true,
+            restarted: false,
+            timed_out: false,
+        })
+    }
+
+    /// Opens a slot chosen on the startup picker: no old runtime to shut down or drain, but
+    /// the same registry commit, open and reload.
+    async fn open_from_picker(
+        &self,
+        target: SlotId,
+        platform: &dyn SwapPlatform,
+    ) -> Result<SwapReport, CommandError> {
+        {
+            let slots = self.slots.lock_unpoisoned();
+            let slots = slots
+                .as_ref()
+                .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
+            if slots.entry(&target).is_none() {
+                return Err(CommandError::from_code("account_slot_unknown"));
+            }
+        }
+        let now = hub_core::time::unix_now_ms_saturating();
+        let background = crate::ios_background_task::begin();
+        self.ui_session.store(0, Ordering::Release);
+        *self.write() = Phase::Switching;
+        platform.emit_switching();
+        self.step(SwapStep::UiGateClosed);
+        platform.clear_notifications();
+        crate::recovery_clipboard::clear_now();
+        self.step(SwapStep::EdgesEnded);
+        if let Err(error) = self.set_active(&target, now) {
+            tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
+            *self.write() = Phase::Picker;
+            return Err(CommandError::from_code("accounts_registry_write_failed"));
+        }
+        self.step(SwapStep::RegistryWritten);
+        self.step(SwapStep::TargetOpenStarted);
+        let resource_dir = platform.resource_dir();
+        self.open_target(&target, platform, resource_dir.as_deref())
+            .await;
+        drop(background);
+        self.step(SwapStep::TargetOpened);
         platform.reload_page(&target);
         Ok(SwapReport {
             drained: true,
@@ -1961,7 +2084,7 @@ impl AccountHost {
     pub(crate) async fn prepare_startup_for_test(
         &self,
         now_ms: u64,
-    ) -> Result<SlotId, DesktopStartupFailure> {
+    ) -> Result<Option<SlotId>, DesktopStartupFailure> {
         self.prepare_startup(now_ms).await
     }
 
@@ -2008,8 +2131,22 @@ impl AccountHost {
     }
 }
 
+/// The app-level event a routed wake sends the page, so it can refresh the list and show the
+/// waiting account without polling.
+pub(crate) const ACCOUNTS_PUSH_WAKE_EVENT: &str = "accounts-push-wake";
+
+/// What a routed wake tells the page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PushWakeEvent {
+    pub slot: String,
+    pub label: String,
+}
+
 /// Prefixes a native routed answer with a byte labels cannot contain.
 pub(crate) const ROUTED_WAKE_PREFIX: char = '\u{1}';
+/// Separates the label from the slot in a native routed answer; labels refuse control characters.
+pub(crate) const ROUTED_WAKE_SLOT_SEPARATOR: char = '\u{2}';
 
 /// Where a tagged wake belongs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2018,8 +2155,8 @@ pub(crate) enum WakeRoute {
     Handled,
     /// No account is open, or no tag: the native cold notice stands in.
     ColdNotice,
-    /// Another slot's tag: touch nothing, show its label.
-    Routed(String),
+    /// Another slot's tag: touch nothing, show its label and remember its slot.
+    Routed { label: String, slot: SlotId },
     /// No listing holds this tag: drop it silently.
     Dropped,
 }
@@ -2027,14 +2164,36 @@ pub(crate) enum WakeRoute {
 impl WakeRoute {
     /// The native bridge's answer: null means handled; an empty string is the ordinary cold
     /// notice; anything else is a routed notice, prefixed so an unnamed slot's empty label
-    /// stays distinct from the cold notice.
+    /// stays distinct from the cold notice and followed by the slot the tap opens.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub(crate) fn native_answer(&self) -> Option<String> {
         match self {
             Self::Handled | Self::Dropped => None,
             Self::ColdNotice => Some(String::new()),
-            Self::Routed(label) => Some(format!("{ROUTED_WAKE_PREFIX}{label}")),
+            Self::Routed { label, slot } => Some(format!(
+                "{ROUTED_WAKE_PREFIX}{label}{ROUTED_WAKE_SLOT_SEPARATOR}{}",
+                slot.as_str()
+            )),
         }
+    }
+}
+
+/// What a routed wake tells the page, if it names another slot.
+fn push_wake_event(route: &WakeRoute) -> Option<PushWakeEvent> {
+    match route {
+        WakeRoute::Routed { label, slot } => Some(PushWakeEvent {
+            slot: slot.as_str().to_owned(),
+            label: label.clone(),
+        }),
+        WakeRoute::Handled | WakeRoute::ColdNotice | WakeRoute::Dropped => None,
+    }
+}
+
+/// Tells the bound page that another slot is waiting; the event is app-level, so the picker
+/// hears it too.
+pub(crate) fn announce_push_wake<R: Runtime>(app: &AppHandle<R>, route: &WakeRoute) {
+    if let Some(event) = push_wake_event(route) {
+        let _ = app.emit(ACCOUNTS_PUSH_WAKE_EVENT, event);
     }
 }
 
@@ -2603,8 +2762,15 @@ mod tests {
         let before = directory_listing(&host.slot_dir(&b).unwrap());
         let routed = host.route_wake_for_test(Some(&route));
         let label = host.entry_for_test(&b).unwrap().label.clone();
-        assert_eq!(routed, WakeRoute::Routed(label));
+        assert_eq!(
+            routed,
+            WakeRoute::Routed {
+                label,
+                slot: b.clone()
+            }
+        );
         assert!(host.entry_for_test(&b).unwrap().push_waiting);
+        assert_eq!(host.entry_for_test(&b).unwrap().unread_count, 1);
         assert_eq!(directory_listing(&host.slot_dir(&b).unwrap()), before);
         assert_eq!(
             host.route_wake_for_test(Some(&"ff".repeat(8))),
@@ -2625,15 +2791,32 @@ mod tests {
         assert!(file.contains("\"label\":\"\""));
         assert_eq!(
             host.route_wake_for_test(Some(&route)),
-            WakeRoute::Routed(String::new())
+            WakeRoute::Routed {
+                label: String::new(),
+                slot: b.clone(),
+            }
         );
         assert_eq!(
-            WakeRoute::Routed(String::new()).native_answer(),
-            Some(ROUTED_WAKE_PREFIX.to_string())
+            WakeRoute::Routed {
+                label: String::new(),
+                slot: b.clone(),
+            }
+            .native_answer(),
+            Some(format!(
+                "{ROUTED_WAKE_PREFIX}{ROUTED_WAKE_SLOT_SEPARATOR}{}",
+                b.as_str()
+            ))
         );
         assert_eq!(
-            WakeRoute::Routed("Bea".to_owned()).native_answer(),
-            Some(format!("{ROUTED_WAKE_PREFIX}Bea"))
+            WakeRoute::Routed {
+                label: "Bea".to_owned(),
+                slot: b.clone(),
+            }
+            .native_answer(),
+            Some(format!(
+                "{ROUTED_WAKE_PREFIX}Bea{ROUTED_WAKE_SLOT_SEPARATOR}{}",
+                b.as_str()
+            ))
         );
         assert_eq!(WakeRoute::ColdNotice.native_answer(), Some(String::new()));
         assert_eq!(WakeRoute::Handled.native_answer(), None);
@@ -2710,10 +2893,20 @@ mod tests {
 
             let fresh = AccountHost::open(root.path(), 0);
             fresh.use_sync_open();
-            let opened = tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0))
+            tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0))
                 .unwrap_or_else(|failure| panic!("step {step}: {failure:?}"));
+            // Both slots are still empty here, so the start shows the picker; the registry
+            // names A before step 7 and B after it.
+            let active = fresh
+                .slots
+                .lock_unpoisoned()
+                .as_ref()
+                .expect("the rebuilt root opens")
+                .active()
+                .slot
+                .clone();
             let expected = if step < 7 { &a } else { &b };
-            assert_eq!(&opened, expected, "step {step}");
+            assert_eq!(active, expected.as_str(), "step {step}");
             // The registry parsed and names exactly one active slot.
             assert_eq!(fresh.entries().unwrap().len(), 2, "step {step}");
         }
@@ -2874,12 +3067,141 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_root_gets_one_slot_before_any_store_opens() {
+    fn a_fresh_root_gets_one_slot_and_starts_on_the_picker() {
         let root = tempfile::tempdir().unwrap();
         let host = AccountHost::open(root.path(), 7);
         let slot = tauri::async_runtime::block_on(host.prepare_startup_for_test(7)).unwrap();
-        assert!(host.slot_dir(&slot).unwrap().is_dir());
+        assert_eq!(slot, None, "an empty slot is no account to open");
         assert_eq!(host.entries().unwrap().len(), 1);
+        let setup = SlotId::parse(&host.entries().unwrap()[0].slot).unwrap();
+        assert!(host.slot_dir(&setup).unwrap().is_dir());
+        assert_eq!(host.bind_ui(), (String::new(), 0));
+        assert!(matches!(host.active(), Err("account_no_open")));
+    }
+
+    /// The owner's startup rule: one marked slot opens directly, else one account opens
+    /// directly, else the picker. The marker is unique.
+    #[test]
+    fn the_start_opens_the_marked_slot_else_the_only_account_else_the_picker() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let setup = slot(&host, 0);
+        host.record_for_test(&setup, Some(&"11".repeat(32)), Some("Ada"), None);
+        let opened = tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(opened, Some(setup.clone()));
+
+        let second = host.create_slot_for_test(0);
+        host.record_for_test(&second, Some(&"22".repeat(32)), Some("Bea"), None);
+        let opened = tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(opened, None, "two accounts with no marker show the picker");
+
+        host.set_auto_open(&second, true).unwrap();
+        assert!(!host.entry_for_test(&setup).unwrap().auto_open);
+        let opened = tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(opened, Some(second.clone()));
+
+        host.set_auto_open(&second, false).unwrap();
+        let opened = tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(opened, None, "clearing the marker brings the picker back");
+    }
+
+    /// From the picker the page binds no slot and `accounts_switch` opens exactly one.
+    #[test]
+    fn the_picker_switches_into_a_chosen_slot() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let a = slot(&host, 0);
+        host.record_for_test(&a, Some(&"11".repeat(32)), Some("Ada"), None);
+        let b = host.create_slot_for_test(0);
+        host.record_for_test(&b, Some(&"22".repeat(32)), Some("Bea"), None);
+        host.use_sync_open();
+        tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(host.bind_ui(), (String::new(), 0));
+        let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
+        let report = swap(&host, &b, &platform);
+        assert!(report.drained);
+        assert_eq!(host.current_slot(), Some(b.clone()));
+        let (slot, session) = host.bind_ui();
+        assert_eq!(slot, b.as_str());
+        assert_ne!(session, 0);
+        assert!(host.active().is_ok());
+    }
+
+    /// Adding an account on the picker reuses the first start's empty slot instead of
+    /// orphaning it.
+    #[test]
+    fn the_pickers_add_account_opens_the_waiting_empty_slot() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        host.use_sync_open();
+        tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        let setup = slot(&host, 0);
+        let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
+        tauri::async_runtime::block_on(host.add_account_locked(&platform)).unwrap();
+        assert_eq!(host.current_slot(), Some(setup));
+        assert_eq!(host.entries().unwrap().len(), 1);
+    }
+
+    /// A routed wake while the picker is up still marks that slot; a wake with no tag cannot
+    /// name an account and stays the ordinary cold notice.
+    #[test]
+    fn a_routed_wake_while_the_picker_is_up_marks_the_slot_and_adds_to_its_badge() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let a = slot(&host, 0);
+        host.record_for_test(&a, Some(&"11".repeat(32)), Some("Ada"), None);
+        let b = host.create_slot_for_test(0);
+        host.record_for_test(&b, Some(&"22".repeat(32)), Some("Bea"), None);
+        tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        let route = host.entry_for_test(&b).unwrap().push_route;
+        assert_eq!(
+            host.route_wake_for_test(Some(&route)),
+            WakeRoute::Routed {
+                label: String::new(),
+                slot: b.clone(),
+            }
+        );
+        assert!(host.entry_for_test(&b).unwrap().push_waiting);
+        assert_eq!(host.entry_for_test(&b).unwrap().unread_count, 1);
+        assert_eq!(host.route_wake_for_test(None), WakeRoute::ColdNotice);
+        // A failed root or a swap is no picker: the cold notice stands in.
+        host.fail(None, DesktopStartupFailure::StoreIo);
+        assert_eq!(
+            host.route_wake_for_test(Some(&route)),
+            WakeRoute::ColdNotice
+        );
+    }
+
+    /// The event the page hears names the slot and the local label only, and only a routed
+    /// wake announces one.
+    #[test]
+    fn the_push_wake_event_names_the_slot_and_the_local_label() {
+        let slot = SlotId::parse("0001020304050607").unwrap();
+        let event = push_wake_event(&WakeRoute::Routed {
+            label: "Work".to_owned(),
+            slot,
+        })
+        .expect("a routed wake announces");
+        let value = serde_json::to_value(event).unwrap();
+        assert_eq!(value["slot"], "0001020304050607");
+        assert_eq!(value["label"], "Work");
+        assert_eq!(push_wake_event(&WakeRoute::Handled), None);
+        assert_eq!(push_wake_event(&WakeRoute::ColdNotice), None);
+        assert_eq!(push_wake_event(&WakeRoute::Dropped), None);
+    }
+
+    /// The open account's reported badge lands in the registry and the picker reads it
+    /// without opening the store.
+    #[test]
+    fn a_reported_unread_badge_is_read_from_the_registry_after_a_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        let a = slot(&host, 0);
+        host.record_unread(&a, 9).unwrap();
+        assert_eq!(host.entry_for_test(&a).unwrap().unread_count, 9);
+        drop(host);
+        let reopened = AccountHost::open(root.path(), 0);
+        assert_eq!(reopened.entry_for_test(&a).unwrap().unread_count, 9);
     }
 
     #[test]
@@ -2967,11 +3289,13 @@ mod tests {
         let fresh = AccountHost::open(root.path(), 0);
         fresh.use_sync_open();
         let opened = tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(opened, None, "a fresh wiped slot holds no account yet");
         assert!(!a_dir.exists());
         assert!(!b_dir.exists());
         assert!(!c_dir.exists());
         assert_eq!(fresh.entries().unwrap().len(), 1);
-        assert_eq!(fresh.entries().unwrap()[0].slot, opened.as_str());
+        let fresh_slot = SlotId::parse(&fresh.entries().unwrap()[0].slot).unwrap();
+        assert!(fresh.slot_dir(&fresh_slot).unwrap().is_dir());
         assert!(root.path().join("accounts.json").is_file());
     }
 
@@ -3067,12 +3391,12 @@ mod tests {
         let fresh = AccountHost::open(root.path(), 0);
         fresh.use_sync_open();
         let opened = tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(opened, None);
         assert!(!a_dir.exists());
         assert!(!b_dir.exists());
         assert!(!c_dir.exists());
         assert!(!root.path().join(WHOLE_DEVICE_WIPE_FILE).exists());
         assert_eq!(fresh.entries().unwrap().len(), 1);
-        assert_eq!(fresh.entries().unwrap()[0].slot, opened.as_str());
     }
 
     /// Finding 1: a kill after the root marker and before the active slot's marker leaves
@@ -3144,10 +3468,10 @@ mod tests {
 
         drop(held);
         let opened = tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
+        assert_eq!(opened, None);
         assert!(!root.path().join(WHOLE_DEVICE_WIPE_FILE).exists());
         assert!(!fresh.slot_dir(&b).unwrap().exists());
         assert_eq!(fresh.entries().unwrap().len(), 1);
-        assert_eq!(fresh.entries().unwrap()[0].slot, opened.as_str());
     }
 
     /// A whole-device marker on a root with no slot yet stages the profile into the root
@@ -3299,7 +3623,8 @@ mod tests {
         drop(host);
         let fresh = AccountHost::open(root.path(), 0);
         let opened = tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
-        assert_eq!(opened, a);
+        assert_eq!(opened, None);
+        assert_eq!(fresh.entries().unwrap()[0].slot, a.as_str());
         assert!(!fresh.slot_dir(&b).unwrap().exists());
         assert!(fresh.entry_for_test(&b).is_none());
     }
