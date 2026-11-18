@@ -37,6 +37,7 @@ pub(super) fn upsert_in_write(
     account_id: AccountId,
     key: &[u8],
     next: &[u8],
+    peer_account: Option<AccountId>,
 ) -> Result<(), DocumentStoreError> {
     validate_record_shape(account_id, key, next)?;
     let previous = {
@@ -46,8 +47,7 @@ pub(super) fn upsert_in_write(
         previous
     };
     apply_change(write, account_id, previous.as_deref(), Some(next))?;
-    // Every document of the account is account-view evidence.
-    crate::account_evidence::touch_in_write(write, account_id)?;
+    touch_document_in_write(write, account_id, peer_account)?;
     Ok(())
 }
 
@@ -55,6 +55,7 @@ pub(super) fn remove_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
     key: &[u8],
+    peer_account: Option<AccountId>,
 ) -> Result<bool, DocumentStoreError> {
     let previous = {
         let mut documents = write.open_table(schema::DOCUMENTS)?;
@@ -69,7 +70,7 @@ pub(super) fn remove_in_write(
     };
     validate_record_shape(account_id, key, &previous)?;
     apply_change(write, account_id, Some(&previous), None)?;
-    crate::account_evidence::touch_in_write(write, account_id)?;
+    touch_document_in_write(write, account_id, peer_account)?;
     Ok(true)
 }
 
@@ -107,6 +108,21 @@ pub(super) fn decoded_in_read(
             Ok((state.revision, state.record_count, state.stored_bytes))
         })
         .transpose()
+}
+
+/// A relationship document is one peer's evidence; every other document is the account's own.
+fn touch_document_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    peer_account: Option<AccountId>,
+) -> Result<(), DocumentStoreError> {
+    match peer_account {
+        Some(peer) if peer != account_id => {
+            crate::account_evidence::touch_peer_in_write(write, account_id, peer)?;
+        }
+        _ => crate::account_evidence::touch_account_in_write(write, account_id)?,
+    }
+    Ok(())
 }
 
 fn apply_change(

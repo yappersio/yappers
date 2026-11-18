@@ -316,7 +316,7 @@ async fn a_same_revision_checkpoint_transition_cannot_recreate_departed_markers(
         .store()
         .room_scoped_read_hint_evidence(b.account_id())
         .unwrap();
-    assert!(!before.checkpoint_present);
+    assert!(!before.header_present);
     let position = hub_store::RoomScopedReadMarkerPosition::new(base + 100, source);
     b.app.rebuild_account_view(b.account_id()).unwrap();
     assert!(
@@ -332,7 +332,7 @@ async fn a_same_revision_checkpoint_transition_cannot_recreate_departed_markers(
         .room_scoped_read_hint_evidence(b.account_id())
         .unwrap();
     assert_eq!(before.revision, after.revision);
-    assert!(after.checkpoint_present);
+    assert!(after.header_present);
     assert_eq!(
         b.app
             .store()
@@ -358,7 +358,7 @@ async fn a_stable_verified_none_checkpoint_still_allows_active_manual_markers() 
         .store()
         .room_scoped_read_hint_evidence(b.account_id())
         .unwrap();
-    assert!(!before.checkpoint_present);
+    assert!(!before.header_present);
     let selected = b
         .app
         .scoped_rooms()

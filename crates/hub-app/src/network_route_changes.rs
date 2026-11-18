@@ -1,6 +1,6 @@
 //! Native route hints retain precise changed peers across coalesced UI wakes.
 
-use hub_core::ids::AccountId;
+use hub_core::{account_view::AccountViewCheckpoint, ids::AccountId};
 use hub_viewbase::ValidatedAccountViewCheckpoint;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -11,7 +11,9 @@ const MAX_DIRTY_PEERS: usize = 512;
 
 #[derive(Default)]
 struct Changes {
-    projection: Option<Arc<ValidatedAccountViewCheckpoint>>,
+    projection: Option<Arc<AccountViewCheckpoint>>,
+    /// The full validated view of the last whole publication, while it is the projection.
+    validated: Option<Arc<ValidatedAccountViewCheckpoint>>,
     receipt: Option<hub_store::PublishedAccountViewReceipt>,
     pending: BTreeSet<AccountId>,
     queue: VecDeque<AccountId>,
@@ -98,14 +100,12 @@ impl NetworkRouteChanges {
         {
             return;
         }
-        changes.projection = Some(projection);
+        changes.projection = Some(Arc::new(projection.checkpoint().clone()));
+        changes.validated = Some(projection);
         changes.receipt = Some(receipt);
     }
 
-    pub(crate) fn projection(
-        &self,
-        local: AccountId,
-    ) -> Option<Arc<ValidatedAccountViewCheckpoint>> {
+    pub(crate) fn projection(&self, local: AccountId) -> Option<Arc<AccountViewCheckpoint>> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -122,7 +122,7 @@ impl NetworkRouteChanges {
     )> {
         let accounts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let changes = accounts.get(&local)?;
-        Some((changes.projection.clone()?, changes.receipt.clone()?))
+        Some((changes.validated.clone()?, changes.receipt.clone()?))
     }
 
     pub(crate) fn drain(&self, local: AccountId, budget: usize) -> (Vec<AccountId>, bool, u64) {

@@ -1525,10 +1525,11 @@ mod tests {
             )
         };
 
-        assert!(matches!(
-            enqueue(&stranger_manifest, 60),
-            Err(OutboxStoreError::ContactNotAccepted)
-        ));
+        let stranger = enqueue(&stranger_manifest, 60);
+        assert!(
+            matches!(stranger, Err(OutboxStoreError::ContactNotAccepted)),
+            "{stranger:?}"
+        );
         assert_eq!(store.packet_activity().count(local_account).unwrap(), 0);
 
         let first = enqueue(&peer_manifest, 61).unwrap();

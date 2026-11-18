@@ -550,7 +550,7 @@ impl<'store> LocalSourceRepository<'store> {
             })
             .transpose()?;
         if matches!(outcome, SourceAppendOutcome::Inserted(_)) {
-            crate::account_evidence::touch_in_write(&write, body.account_id)?;
+            crate::account_evidence::touch_account_in_write(&write, body.account_id)?;
         }
         write.commit()?;
         Ok((outcome, document))
@@ -811,7 +811,7 @@ impl<'store> LocalSourceRepository<'store> {
             SourcePruneProgress { pruned, complete }
         };
         if progress.pruned > 0 {
-            crate::account_evidence::touch_in_write(&write, selector.account_id)?;
+            crate::account_evidence::touch_account_in_write(&write, selector.account_id)?;
         }
         write.commit()?;
         Ok(progress)

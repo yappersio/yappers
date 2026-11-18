@@ -6,7 +6,7 @@ use super::{
     codec::{decode_event, encode_reduction},
     keys, reduction,
     repository::{
-        MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY, persist_usage, read_account_usage,
+        MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY, persist_account_usage, read_account_usage,
         read_directory_usage, relationship_document,
     },
 };
@@ -129,7 +129,7 @@ fn rebuild_unloadable_documents(database: &redb::Database) -> Result<bool, Relat
             + bytes;
         usage.record_count = changes;
         usage.saved_document_bytes = bytes;
-        persist_usage(&write, &usage, &directory)?;
+        persist_account_usage(&write, &usage, &directory)?;
     }
     write.commit()?;
     Ok(true)
@@ -250,7 +250,7 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
         }
     }
     for account in affected_accounts {
-        crate::account_evidence::touch_in_write(&write, account)?;
+        crate::account_evidence::touch_account_in_write(&write, account)?;
     }
     write.commit()?;
     Ok(true)

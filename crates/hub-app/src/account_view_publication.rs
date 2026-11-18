@@ -268,11 +268,15 @@ impl HubApp {
         &self,
         account_id: AccountId,
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
-        Ok(self
-            .rebuild_account_view_preparation(account_id)?
-            .checkpoint
-            .checkpoint()
-            .clone())
+        for _ in 0..VIEW_PUBLICATION_ATTEMPTS {
+            run_rebuilt_view_pre_publish_hook(self, account_id);
+            if let Some(checkpoint) = peer_reduction::refresh_account_view(self, account_id)? {
+                return Ok(checkpoint);
+            }
+        }
+        Err(RebuildAccountViewError::Store(
+            AccountViewCheckpointStoreError::CandidateChanged,
+        ))
     }
 
     /// Return the same rebuilt/published preparation for snapshot-bound authoring.
@@ -645,6 +649,10 @@ impl HubApp {
     }
 }
 
+mod peer_reduction;
+#[cfg(test)]
+pub(crate) use peer_reduction::{take_account_folds_for_test, take_peer_reductions_for_test};
+
 #[cfg(test)]
 #[path = "account_view_publication/peer_context_cache_tests.rs"]
 mod peer_context_cache_tests;
@@ -662,6 +670,53 @@ fn run_rebuilt_view_pre_publish_hook(_app: &HubApp, _account_id: AccountId) {}
 /// that publication's compare-and-swap (`CandidateChanged`). Each write fails one attempt at
 /// most, as the next one loads it; the bound keeps a persistent conflict typed.
 pub(crate) const VIEW_PUBLICATION_ATTEMPTS: usize = 4;
+
+#[cfg(test)]
+static ROW_ORACLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+#[cfg(test)]
+static ORACLE_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Test-only: how many oracle assertions actually ran.
+#[cfg(test)]
+pub(crate) fn take_oracle_runs_for_test() -> usize {
+    ORACLE_RUNS.swap(0, std::sync::atomic::Ordering::AcqRel)
+}
+
+/// Runs `timed` without the per-publication oracle, for measurements that assert at phase ends.
+/// It is process-wide because a refresh may run on the store worker thread.
+#[cfg(test)]
+pub(crate) fn with_row_oracle_disabled<T>(timed: impl FnOnce() -> T) -> T {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ROW_ORACLE.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+    ROW_ORACLE.store(false, std::sync::atomic::Ordering::Release);
+    let _restore = Restore;
+    timed()
+}
+
+/// Asserts the published rows materialise exactly the monolithic rebuild. The oracle stays a
+/// test-only second implementation, so a row class that disagrees fails here.
+#[cfg(test)]
+pub(crate) fn assert_rows_match_oracle(store: &Store, account_id: AccountId) {
+    if !ROW_ORACLE.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    ORACLE_RUNS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    let Ok(oracle) = prepare_rebuilt_account_view(store, account_id) else {
+        return;
+    };
+    let Ok(rows) = store.account_views().load_current_checkpoint(account_id) else {
+        return;
+    };
+    assert_eq!(
+        rows,
+        Some(oracle.checkpoint.checkpoint().clone()),
+        "account-view rows differ from the monolithic rebuild"
+    );
+}
 
 /// Runs `rebuild`, which rebuilds and publishes an account view, again while its publication
 /// loses to another write of the account's evidence, at most [`VIEW_PUBLICATION_ATTEMPTS`]
@@ -876,6 +931,12 @@ fn prepare_account_view_from_evidence(
         .iter()
         .flat_map(SourceReduction::accepted)
         .collect::<Vec<_>>();
+    let policies_by_peer =
+        hub_viewbase::group_private_policies_by_peer(account_id, &accepted_source_operations);
+    let policy_digests = policies_by_peer
+        .iter()
+        .map(|(peer, policies)| (*peer, peer_policy_digest(policies)))
+        .collect::<BTreeMap<_, _>>();
     let peer_contexts = build_peer_contexts(store, account_id, evidence.peer_governance())?;
     let (relationships, unrelated_blocks, unrelated_intervals) = reduce_relationships(
         store,
@@ -885,6 +946,7 @@ fn prepare_account_view_from_evidence(
         local_manifests,
         &peer_contexts,
         &accepted_source_operations,
+        &policies_by_peer,
     )?;
     let built = build_account_view(&base, &relationships, evidence.evidence_token())?;
     let frontier =
@@ -895,6 +957,7 @@ fn prepare_account_view_from_evidence(
         unrelated_blocks,
         unrelated_intervals,
     )?
+    .with_policy_digests(policy_digests)
     .with_anchor_generation(
         applied_checkpoint
             .as_ref()
@@ -1176,6 +1239,15 @@ fn peer_context(
     })
 }
 
+fn peer_policy_digest(policies: &[&hub_viewbase::AcceptedSourceOperation]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.account-view-peer-policy.v1");
+    hasher.update(&(policies.len() as u64).to_be_bytes());
+    for policy in policies {
+        hasher.update(policy.operation().unsigned.operation_id.as_bytes());
+    }
+    *hasher.finalize().as_bytes()
+}
+
 fn build_manifest_catalog(
     account_id: AccountId,
     governance: &CompleteGovernance,
@@ -1406,6 +1478,10 @@ fn reduce_relationship_lanes(
     clippy::type_complexity,
     reason = "The pair projection returns contacts, retirement identities and block intervals together."
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The oracle binds the evidence, its account part, peer contexts and the policy grouping."
+)]
 fn reduce_relationships(
     store: &Store,
     local_account: AccountId,
@@ -1414,6 +1490,7 @@ fn reduce_relationships(
     local_manifests: &ManifestCatalog,
     peers: &BTreeMap<AccountId, std::sync::Arc<PeerContext>>,
     source_operations: &[&hub_viewbase::AcceptedSourceOperation],
+    policies_by_peer: &BTreeMap<AccountId, Vec<&hub_viewbase::AcceptedSourceOperation>>,
 ) -> Result<
     (
         Vec<AccountRelationshipView>,
@@ -1434,8 +1511,6 @@ fn reduce_relationships(
         })
         .collect::<BTreeMap<_, _>>();
     // VB-5: each policy is decoded once and each pair reduced over its own policies.
-    let policies_by_peer =
-        hub_viewbase::group_private_policies_by_peer(local_account, source_operations);
     let peer_policies = |peer_account: AccountId| {
         policies_by_peer
             .get(&peer_account)
@@ -1460,7 +1535,12 @@ fn reduce_relationships(
                 .cloned()
                 .collect::<Vec<_>>()
                 .into(),
-            evidence,
+            evidence.governance(),
+            evidence
+                .peer_governance()
+                .iter()
+                .find(|peer| peer.peer_account == peer_account)
+                .map_or(&[][..], |peer| peer.operations.as_slice()),
             local_governance,
             local_manifests,
             peers,

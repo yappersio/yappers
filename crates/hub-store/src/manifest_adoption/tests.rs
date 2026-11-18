@@ -715,7 +715,7 @@ fn empty_catalog(account_id: AccountId) -> CatalogIdBody {
 fn put_checkpoint_bytes(store: &Store, bytes: &[u8]) {
     let write = store.database().begin_write().unwrap();
     write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .open_table(schema::ACCOUNT_VIEW_HEADER)
         .unwrap()
         .insert(store_account_id(store).as_bytes().as_slice(), bytes)
         .unwrap();
@@ -725,7 +725,7 @@ fn put_checkpoint_bytes(store: &Store, bytes: &[u8]) {
 fn remove_checkpoint(store: &Store, account_id: AccountId) {
     let write = store.database().begin_write().unwrap();
     write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .open_table(schema::ACCOUNT_VIEW_HEADER)
         .unwrap()
         .remove(account_id.as_bytes().as_slice())
         .unwrap();
@@ -749,7 +749,7 @@ fn raw_state(store: &Store) -> RawState {
         pairing: raw_table(&read, schema::PAIRING_BOOTSTRAPS),
         routes: raw_table(&read, schema::LOCAL_HUB_CARDS),
         route_current: raw_table(&read, schema::HUB_CARD_CURRENT),
-        checkpoints: raw_table(&read, schema::ACCOUNT_VIEW_CHECKPOINTS),
+        checkpoints: raw_table(&read, schema::ACCOUNT_VIEW_HEADER),
     }
 }
 

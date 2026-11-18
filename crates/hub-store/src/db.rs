@@ -46,6 +46,8 @@ pub struct Store {
         Mutex<crate::account_view::publication_receipt::PublicationRegistry>,
     /// H8: each peer's validated governance context while its evidence is unchanged.
     pub(crate) peer_context_cache: crate::PeerContextCache,
+    /// P-2: the published header, per-peer rows and state, per account.
+    pub(crate) account_view_fold: crate::account_view::AccountViewFold,
     pub(crate) pairing_publications:
         Mutex<std::collections::BTreeSet<hub_core::ids::PairingSessionId>>,
     /// ADR 0055 plan slice PB-B: which relayed admissions have not reached
@@ -76,6 +78,11 @@ pub struct Store {
 }
 
 impl Store {
+    /// P-2: the process-local account-view fold, patched by every row publication.
+    pub fn account_view_fold(&self) -> &crate::account_view::AccountViewFold {
+        &self.account_view_fold
+    }
+
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
         Self::open_with_compaction(data_dir, None)
     }
@@ -148,6 +155,7 @@ impl Store {
             mirror_source_observer: Mutex::new(None),
             account_view_publications: Mutex::new(Default::default()),
             peer_context_cache: crate::PeerContextCache::default(),
+            account_view_fold: crate::account_view::AccountViewFold::default(),
             pairing_publications: Mutex::new(std::collections::BTreeSet::new()),
             relayed_durability: RelayedDurability::default(),
             room_scoped_delivery_buffer: Default::default(),

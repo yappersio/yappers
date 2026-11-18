@@ -204,7 +204,7 @@ mod tests {
         );
         let write = store.database().begin_write().unwrap();
         write
-            .open_table(crate::schema::ACCOUNT_VIEW_CHECKPOINTS)
+            .open_table(crate::schema::ACCOUNT_VIEW_HEADER)
             .unwrap()
             .remove(account.as_bytes().as_slice())
             .unwrap();
@@ -235,7 +235,7 @@ mod tests {
         }
         assert!(store.account_views().receipt_is_current(&second).unwrap());
         let write = store.database().begin_write().unwrap();
-        crate::account_evidence::touch_in_write(&write, account).unwrap();
+        crate::account_evidence::touch_account_in_write(&write, account).unwrap();
         write.commit().unwrap();
         assert!(!store.account_views().receipt_is_current(&second).unwrap());
         assert!(

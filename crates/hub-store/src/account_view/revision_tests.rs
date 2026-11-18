@@ -437,10 +437,33 @@ fn peer_manifest_write_bumps_only_a_relationship_peer() {
     store.manifests().put_trusted(&stranger.manifest()).unwrap();
     assert_eq!(revision(&store, identity.account), before);
     assert!(current(&store, identity.account).is_some());
+    {
+        let read = store.database().begin_read().unwrap();
+        assert!(
+            crate::account_view::rows::read_dirty_mark(&read, identity.account, stranger.account)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     store.manifests().put_trusted(&contact.manifest()).unwrap();
     assert!(revision(&store, identity.account) > before);
     assert!(current(&store, identity.account).is_none());
+    {
+        // The mailbox request anchor the view reduces is a peer manifest write: it marks only
+        // that peer dirty, and the header survives for the other peers.
+        let read = store.database().begin_read().unwrap();
+        assert!(
+            crate::account_view::rows::read_dirty_mark(&read, identity.account, contact.account)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            crate::account_view::rows::read_header(&read, identity.account)
+                .unwrap()
+                .is_some()
+        );
+    }
 }
 
 #[test]

@@ -449,15 +449,17 @@ pub use account_view::PeerContextCache;
 pub use account_view::take_account_checkpoint_decodes_for_test;
 pub use account_view::{
     AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
-    AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
-    AccountViewSourceChainEvidence, CurrentAccountProjectionSource,
-    PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError,
-    PreparedRevokeAccountEvidence, PublishedAccountViewReceipt, UntrustedAccountViewEvidence,
-    ValidatedPeerContext,
+    AccountViewPeerGovernanceEvidence, AccountViewRefreshOutcome, AccountViewRefreshState,
+    AccountViewRefreshWrite, AccountViewRelationshipReservation, AccountViewRepository,
+    AccountViewSourceChainEvidence, CurrentAccountProjectionSource, HeaderPatch,
+    PeerAccountViewEvidence, PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError,
+    PreparedRevokeAccountEvidence, PublishedAccountViewReceipt, RefreshedPeerRow,
+    UntrustedAccountViewEvidence, ValidatedPeerContext,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use account_view::{
     checkpoint_row_bytes, install_account_checkpoint_for_test, reserve_relationship_peers_for_test,
+    take_account_view_bytes_for_test, take_patch_failures_for_test,
     touch_account_evidence_for_test,
 };
 #[cfg(any(test, feature = "test-support"))]

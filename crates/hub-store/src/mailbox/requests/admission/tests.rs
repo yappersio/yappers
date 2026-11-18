@@ -231,7 +231,7 @@ fn stale_projection_aborts_before_any_document_or_handled_write() {
     let (f, event) = fixture();
     let prepared = prepare(&f, &event);
     let tx = crate::durable_write(&f.store.database()).unwrap();
-    crate::account_evidence::touch_in_write(&tx, event.account).unwrap();
+    crate::account_evidence::touch_account_in_write(&tx, event.account).unwrap();
     tx.commit().unwrap();
     let before = f.store.persisted_rows_fingerprint().unwrap();
     assert!(f.store.mailbox().commit_incoming_request(prepared).is_err());

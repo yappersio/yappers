@@ -12,11 +12,14 @@ use crate::{
     document::SyncDocumentDescriptor,
     domains::IdentifierDomain,
     governance::{ScopeIdBody, derive_scope_id},
-    ids::{AccountId, AccountViewCheckpointId, DocumentId, GovernanceOpId},
+    ids::{
+        AccountId, AccountViewCheckpointId, DocumentId, GovernanceOpId, OperationId,
+        RelationshipEventId,
+    },
     limits::{
         ACCOUNT_DOCUMENT_FRONTIERS_, ACCOUNT_EVIDENCE_FRONTIER_BYTES,
         ACCOUNT_VIEW_CHECKPOINT_BYTES, ACCOUNT_VIEW_SNAPSHOT_BYTES, GOVERNANCE_HEADS_PARENTS,
-        MAX_RELATIONSHIP_PEERS, TRUSTED_RELATIONSHIP_LANE_HEADS,
+        MAX_RELATIONSHIP_PEERS, MAX_RETAINED_RELATIONSHIP_PEERS, TRUSTED_RELATIONSHIP_LANE_HEADS,
     },
     manifest::DeviceManifest,
     peer_governance::PeerGovernanceFrontier,
@@ -24,7 +27,7 @@ use crate::{
         ContactView, ProfileView, SpaceDirectoryViews, TrustedRelationshipLaneHead,
         TrustedSourceHeads, validate_space_directory_views,
     },
-    wire::WireVersion,
+    wire::{ContactState, WireVersion},
 };
 
 pub type TrustedRelationshipLaneHeads =
@@ -86,6 +89,206 @@ pub struct AccountViewCheckpoint {
     pub account_id: AccountId,
     pub frontier: AccountEvidenceFrontier,
     pub snapshot: AccountViewSnapshot,
+}
+
+/// The per-account half of a per-peer account view (P-2): everything a peer row does not hold.
+///
+/// Device-local and never a wire body. [`Self::local_dep`] is the hash of the local governance
+/// heads and the trusted manifest-id set: every peer row is rebuilt when it moves, because lane
+/// validation and freezes read both.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountViewHeader {
+    pub version: WireVersion,
+    pub account_id: AccountId,
+    pub manifest: DeviceManifest,
+    pub source_heads: TrustedSourceHeads,
+    pub governance_heads: AccountGovernanceHeads,
+    pub profile: Option<ProfileView>,
+    pub space_directory: SpaceDirectoryViews,
+    /// The frontiers of the account's non-relationship documents, in document order.
+    pub documents: AccountDocumentFrontiers,
+    pub local_dep: [u8; 32],
+}
+
+/// The retirement frontier of one peer, bounded as [`crate::view::AccountReduction`] consumes it.
+pub type AccountViewRetirementFrontier = BoundedVec<RelationshipEventId, 32>;
+
+/// One peer's half of a per-peer account view (P-2): its contact, lane heads, relationship
+/// document frontier, peer-governance frontier, retirement and policy identity.
+///
+/// Device-local and never a wire body. `row_hash` covers every other field, and the state row's
+/// `peers_acc` sums the row hashes so a cold fold load can check the set it read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountViewPeerRow {
+    pub version: WireVersion,
+    pub account_id: AccountId,
+    pub peer_account: AccountId,
+    pub contact: Option<ContactView>,
+    pub relationship_heads: TrustedRelationshipLaneHeads,
+    pub document: Option<AccountDocumentFrontier>,
+    pub peer_governance: Option<PeerGovernanceFrontier>,
+    pub retired: Option<OperationId>,
+    pub retirement_frontier: AccountViewRetirementFrontier,
+    pub pending_inbound: bool,
+    pub policy_digest: [u8; 32],
+    pub row_hash: [u8; 32],
+}
+
+/// The body `row_hash` covers: [`AccountViewPeerRow`] without its own hash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct AccountViewPeerRowBody {
+    version: WireVersion,
+    account_id: AccountId,
+    peer_account: AccountId,
+    contact: Option<ContactView>,
+    relationship_heads: TrustedRelationshipLaneHeads,
+    document: Option<AccountDocumentFrontier>,
+    peer_governance: Option<PeerGovernanceFrontier>,
+    retired: Option<OperationId>,
+    retirement_frontier: AccountViewRetirementFrontier,
+    pending_inbound: bool,
+    policy_digest: [u8; 32],
+}
+
+impl AccountViewPeerRow {
+    /// The canonical body `row_hash` hashes, without the hash itself.
+    fn hash_body(&self) -> AccountViewPeerRowBody {
+        AccountViewPeerRowBody {
+            version: self.version,
+            account_id: self.account_id,
+            peer_account: self.peer_account,
+            contact: self.contact.clone(),
+            relationship_heads: self.relationship_heads.clone(),
+            document: self.document.clone(),
+            peer_governance: self.peer_governance.clone(),
+            retired: self.retired,
+            retirement_frontier: self.retirement_frontier.clone(),
+            pending_inbound: self.pending_inbound,
+            policy_digest: self.policy_digest,
+        }
+    }
+
+    /// Recomputes the row hash this row must carry.
+    #[must_use]
+    pub fn derive_row_hash(&self) -> [u8; 32] {
+        match encode_canonical_body(&self.hash_body()) {
+            Ok(bytes) => blake3::derive_key("hub.account-view-peer-row.v1", &bytes),
+            Err(_) => [u8::MAX; 32],
+        }
+    }
+
+    /// Whether this row is a live friend slot as [`AccountViewIdBody`] counts it.
+    #[must_use]
+    pub fn is_live_friend_slot(&self) -> bool {
+        if self.retired.is_some() {
+            return false;
+        }
+        self.contact.as_ref().is_some_and(|contact| {
+            contact.state == ContactState::ACCEPTED
+                || contact.state == ContactState::PENDING
+                    && contact
+                        .requested
+                        .as_ref()
+                        .is_some_and(|request| request.event_account == self.account_id)
+        })
+    }
+}
+
+/// One account's per-peer view state (P-2): the publication revision, the two touch counters,
+/// the counters the cross-peer limits read, and the root the rows materialise to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountViewState {
+    pub version: WireVersion,
+    pub account_id: AccountId,
+    /// Bumped by every committed row publication.
+    pub view_revision: u64,
+    /// Bumped only by an account-wide touch; the header's compare-and-swap.
+    pub account_touch: u64,
+    /// Bumped by every peer touch, so a cold fold knows its rows are stale.
+    pub dirty_sequence: u64,
+    pub contact_count: u32,
+    pub lane_head_count: u32,
+    pub live_friend_slots: u32,
+    pub pending_inbound_count: u32,
+    pub peer_count: u32,
+    pub header_hash: [u8; 32],
+    /// The header's `local_dep` the peer rows were built against.
+    pub local_dep: [u8; 32],
+    pub peers_acc: [u8; 32],
+    pub view_root: [u8; 32],
+}
+
+impl AccountViewState {
+    /// The state of an account with no published rows.
+    #[must_use]
+    pub fn empty(account_id: AccountId) -> Self {
+        Self {
+            version: WireVersion::new(),
+            account_id,
+            view_revision: 0,
+            account_touch: 0,
+            dirty_sequence: 0,
+            contact_count: 0,
+            lane_head_count: 0,
+            live_friend_slots: 0,
+            pending_inbound_count: 0,
+            peer_count: 0,
+            header_hash: [0; 32],
+            local_dep: [0; 32],
+            peers_acc: [0; 32],
+            view_root: derive_view_root(&[0; 32], &[0; 32]),
+        }
+    }
+}
+
+/// The header hash a [`AccountViewHeader`] names in the state row.
+#[must_use]
+pub fn derive_account_view_header_hash(header: &AccountViewHeader) -> [u8; 32] {
+    match encode_canonical_body(header) {
+        Ok(bytes) => blake3::derive_key("hub.account-view-header.v1", &bytes),
+        Err(_) => [u8::MAX; 32],
+    }
+}
+
+/// The wrapping 256-bit sum that lets a cold fold check the peer rows it read.
+#[must_use]
+pub fn wrapping_add_256(left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
+    let mut sum = [0_u8; 32];
+    let mut carry = 0_u16;
+    for index in (0..32).rev() {
+        let value = u16::from(left[index]) + u16::from(right[index]) + carry;
+        sum[index] = value as u8;
+        carry = value >> 8;
+    }
+    sum
+}
+
+/// [`wrapping_add_256`]'s inverse, for subtract-old add-new.
+#[must_use]
+pub fn wrapping_sub_256(left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
+    let mut difference = [0_u8; 32];
+    let mut borrow = 0_i16;
+    for index in (0..32).rev() {
+        let value = i16::from(left[index]) - i16::from(right[index]) - borrow;
+        if value < 0 {
+            difference[index] = (value + 256) as u8;
+            borrow = 1;
+        } else {
+            difference[index] = value as u8;
+            borrow = 0;
+        }
+    }
+    difference
+}
+
+/// The view root of a header hash and the peer-hash sum: what receipts and the pairing-ready row
+/// name in place of a whole-snapshot id.
+#[must_use]
+pub fn derive_view_root(header_hash: &[u8; 32], peers_acc: &[u8; 32]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.account-view-root.v1");
+    hasher.update(header_hash);
+    hasher.update(peers_acc);
+    *hasher.finalize().as_bytes()
 }
 
 /// Conservative room for one complete legal pair, its contact and document.
@@ -340,6 +543,133 @@ impl AccountViewCheckpoint {
     }
 }
 
+impl AccountViewHeader {
+    pub fn validate_shape(&self) -> Result<(), AccountViewError> {
+        self.manifest
+            .validate_integrity()
+            .map_err(|_| AccountViewError::InvalidManifest)?;
+        if self.manifest.id_body.account_id != self.account_id {
+            return Err(AccountViewError::AccountMismatch);
+        }
+        validate_source_heads(&self.source_heads)?;
+        if !strictly_sorted(self.governance_heads.as_slice()) {
+            return Err(AccountViewError::GovernanceHeadsNotSortedUnique);
+        }
+        if let Some(profile) = &self.profile {
+            profile
+                .validate_shape()
+                .map_err(|_| AccountViewError::InvalidProfile)?;
+        }
+        validate_space_directory_views(&self.space_directory)
+            .map_err(|_| AccountViewError::InvalidSpaceDirectory)?;
+        if !self
+            .documents
+            .as_slice()
+            .windows(2)
+            .all(|pair| pair[0].document_id < pair[1].document_id)
+        {
+            return Err(AccountViewError::DocumentsNotSortedUnique);
+        }
+        for document in self.documents.as_slice() {
+            if document.descriptor.relationship.is_some() {
+                return Err(AccountViewError::InvalidDocumentFrontier);
+            }
+            document.validate_shape(self.account_id)?;
+        }
+        Ok(())
+    }
+}
+
+impl AccountViewPeerRow {
+    pub fn validate_shape(&self) -> Result<(), AccountViewError> {
+        if self.account_id == self.peer_account {
+            return Err(AccountViewError::AccountMismatch);
+        }
+        if let Some(contact) = &self.contact {
+            if contact.peer_account != self.peer_account {
+                return Err(AccountViewError::AccountMismatch);
+            }
+            contact
+                .validate_shape()
+                .map_err(|_| AccountViewError::InvalidContact)?;
+            let requested_account = contact.requested.as_ref().map(|value| value.event_account);
+            let accepted_account = contact.accepted.as_ref().map(|value| value.event_account);
+            if requested_account
+                .is_some_and(|account| account != self.account_id && account != self.peer_account)
+                || accepted_account.is_some_and(|account| {
+                    account != self.account_id && account != self.peer_account
+                })
+                || accepted_account.is_some() && requested_account == accepted_account
+            {
+                return Err(AccountViewError::InvalidContactProvenance);
+            }
+        }
+        if !self
+            .relationship_heads
+            .as_slice()
+            .windows(2)
+            .all(|pair| relationship_selector(&pair[0]) < relationship_selector(&pair[1]))
+        {
+            return Err(AccountViewError::RelationshipHeadsNotSortedUnique);
+        }
+        for head in self.relationship_heads.as_slice() {
+            head.validate_shape()
+                .map_err(|_| AccountViewError::InvalidRelationshipHead)?;
+            let (owner, peer) = if head.event_account == self.account_id {
+                (head.event_account, head.peer_account)
+            } else {
+                (head.peer_account, head.event_account)
+            };
+            if owner != self.account_id || peer != self.peer_account {
+                return Err(AccountViewError::AccountMismatch);
+            }
+        }
+        if let Some(document) = &self.document {
+            let Some(descriptor) = document.descriptor.relationship.as_ref() else {
+                return Err(AccountViewError::InvalidDocumentFrontier);
+            };
+            if descriptor.owner_account != self.account_id
+                || descriptor.peer_account != self.peer_account
+            {
+                return Err(AccountViewError::AccountMismatch);
+            }
+            document.validate_shape(self.account_id)?;
+        }
+        if let Some(frontier) = &self.peer_governance
+            && (frontier.local_account != self.account_id
+                || frontier.peer_account != self.peer_account)
+        {
+            return Err(AccountViewError::AccountMismatch);
+        }
+        if !strictly_sorted(self.retirement_frontier.as_slice()) {
+            return Err(AccountViewError::RelationshipHeadsNotSortedUnique);
+        }
+        if self.row_hash != self.derive_row_hash() {
+            return Err(AccountViewError::PeerRowHashMismatch);
+        }
+        Ok(())
+    }
+}
+
+impl AccountViewState {
+    pub fn validate_shape(&self) -> Result<(), AccountViewError> {
+        let limit = u32::try_from(MAX_RELATIONSHIP_PEERS).unwrap_or(u32::MAX);
+        if self.contact_count > limit
+            || self.live_friend_slots > limit
+            || self.pending_inbound_count > limit
+            || self.peer_count > u32::try_from(MAX_RETAINED_RELATIONSHIP_PEERS).unwrap_or(u32::MAX)
+            || self.lane_head_count
+                > u32::try_from(TRUSTED_RELATIONSHIP_LANE_HEADS).unwrap_or(u32::MAX)
+        {
+            return Err(AccountViewError::InvalidStateCounters);
+        }
+        if self.view_root != derive_view_root(&self.header_hash, &self.peers_acc) {
+            return Err(AccountViewError::ViewRootMismatch);
+        }
+        Ok(())
+    }
+}
+
 pub fn derive_account_view_id(
     body: &AccountViewIdBody,
 ) -> Result<AccountViewCheckpointId, CanonicalWireError> {
@@ -421,6 +751,12 @@ pub enum AccountViewError {
     MissingPeerGovernance,
     #[error("snapshot relationship authority lacks document or peer evidence")]
     IncompleteRelationshipEvidence,
+    #[error("peer row hash does not match its body")]
+    PeerRowHashMismatch,
+    #[error("account-view state counters are outside their limits")]
+    InvalidStateCounters,
+    #[error("account-view view root does not match its header and peer sum")]
+    ViewRootMismatch,
     #[error("canonical account-view body encoding failed")]
     Encoding,
 }
@@ -468,4 +804,28 @@ canonical_body!(
     AccountViewCheckpoint::validate_integrity
     => |error| account_view_shape_error("invalid account-view-checkpoint-v1", error);
     nested = |value: &AccountViewCheckpoint| crate::codec::validate_nested_body(&value.snapshot)
+);
+canonical_body!(
+    AccountViewHeader,
+    "account-view-header-v1",
+    ACCOUNT_VIEW_SNAPSHOT_BYTES,
+    AccountViewHeader::validate_shape;
+    nested = |value: &AccountViewHeader| crate::codec::validate_nested_body(&value.manifest)
+);
+canonical_body!(
+    AccountViewPeerRowBody,
+    "account-view-peer-row-body-v1",
+    ACCOUNT_VIEW_SNAPSHOT_BYTES
+);
+canonical_body!(
+    AccountViewPeerRow,
+    "account-view-peer-row-v1",
+    ACCOUNT_VIEW_SNAPSHOT_BYTES,
+    AccountViewPeerRow::validate_shape
+);
+canonical_body!(
+    AccountViewState,
+    "account-view-state-v1",
+    ACCOUNT_VIEW_SNAPSHOT_BYTES,
+    AccountViewState::validate_shape
 );

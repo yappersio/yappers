@@ -171,6 +171,7 @@ pub(crate) fn include_in_write(
 pub(crate) fn apply_delta(
     write: &WriteTransaction,
     local: AccountId,
+    peer: AccountId,
     previous: Usage,
     next: Usage,
 ) -> Result<(), RelationshipStoreError> {
@@ -188,7 +189,7 @@ pub(crate) fn apply_delta(
     let mut account = repository::read_account_usage(write, local)?;
     let mut directory = repository::read_directory_usage(write)?;
     repository::apply_usage_delta(write, &mut account, &mut directory, count, bytes, false)?;
-    repository::persist_usage(write, &account, &directory)
+    repository::persist_peer_usage(write, &account, &directory, peer)
 }
 
 /// Counts current lane rows plus request document values under one writer snapshot.

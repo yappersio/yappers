@@ -15,8 +15,8 @@ use crate::{StoreError, documents::account_document_count, schema};
 use super::{
     RelationshipStoreError, keys,
     repository::{
-        MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS, apply_usage_delta, persist_usage,
-        read_account_usage, read_directory_usage,
+        MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS, apply_usage_delta, persist_peer_usage,
+        persist_usage, read_account_usage, read_directory_usage,
     },
 };
 
@@ -176,10 +176,12 @@ pub(crate) fn reserve_pairing_catalog_in_write(
 
     let mut account_usage = read_account_usage(write, local_account)?;
     let mut directory_usage = read_directory_usage(write)?;
+    let mut peers = Vec::new();
     let encoded = additions
         .into_iter()
         .map(|(document_id, descriptor)| {
             apply_usage_delta(write, &mut account_usage, &mut directory_usage, 0, 0, true)?;
+            peers.push(descriptor.peer_account);
             let reservation =
                 RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
             Ok((document_id, encode(&reservation)?))
@@ -194,7 +196,11 @@ pub(crate) fn reserve_pairing_catalog_in_write(
             )?;
         }
     }
-    persist_usage(write, &account_usage, &directory_usage)
+    persist_usage(write, &account_usage, &directory_usage)?;
+    for peer in peers {
+        crate::account_evidence::touch_peer_in_write(write, local_account, peer)?;
+    }
+    Ok(())
 }
 
 /// R-SYNC-6: reserves, beside the ones this device holds, every relationship of `local_account`
@@ -244,6 +250,7 @@ pub(crate) fn reserve_sibling_catalog_in_write(
     {
         return Err(RelationshipStoreError::SnapshotSizeQuota);
     }
+    let mut inserted_peers = Vec::new();
     {
         let mut reservations = write.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
         for (document_id, descriptor) in additions {
@@ -251,16 +258,22 @@ pub(crate) fn reserve_sibling_catalog_in_write(
             if apply_usage_delta(write, &mut account, &mut directory, 0, 0, true).is_err() {
                 break;
             }
+            let peer = descriptor.peer_account;
             let reservation =
                 RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
             reservations.insert(
                 keys::reservation_key(local_account, document_id).as_slice(),
                 encode(&reservation)?.as_slice(),
             )?;
+            inserted_peers.push(peer);
             (account_usage, directory_usage) = (account, directory);
         }
     }
-    persist_usage(write, &account_usage, &directory_usage)
+    persist_usage(write, &account_usage, &directory_usage)?;
+    for peer in inserted_peers {
+        crate::account_evidence::touch_peer_in_write(write, local_account, peer)?;
+    }
+    Ok(())
 }
 
 /// Whether `local_account` holds a relationship reservation for `peer_account`: what makes the
@@ -349,6 +362,7 @@ pub(crate) fn install_reserved_for_test(
         generation: 1,
     };
     let document_id = hub_core::document::derive_relationship_document_id(&descriptor).unwrap();
+    let peer_account = descriptor.peer_account;
     let reservation = RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
     let mut account_usage = read_account_usage(write, local_account).unwrap();
     let mut directory_usage = read_directory_usage(write).unwrap();
@@ -361,7 +375,7 @@ pub(crate) fn install_reserved_for_test(
             encode(&reservation).unwrap().as_slice(),
         )
         .unwrap();
-    persist_usage(write, &account_usage, &directory_usage).unwrap();
+    persist_peer_usage(write, &account_usage, &directory_usage, peer_account).unwrap();
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -384,7 +398,12 @@ pub(crate) fn install_materialized_for_test(
             encode(&reservation).unwrap().as_slice(),
         )
         .unwrap();
-    crate::account_evidence::touch_in_write(write, descriptor.owner_account).unwrap();
+    crate::account_evidence::touch_peer_in_write(
+        write,
+        descriptor.owner_account,
+        descriptor.peer_account,
+    )
+    .unwrap();
 }
 
 fn account_snapshot_from_table<T>(

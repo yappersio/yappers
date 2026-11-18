@@ -1098,9 +1098,14 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
             .all(|delivery| delivery.envelope.delivery_id < removal.envelope.delivery_id)
     );
     let projection = fixture.app.network_route_changes.projection(local).unwrap();
+    let validated = fixture
+        .app
+        .network_route_changes
+        .published(local)
+        .unwrap()
+        .0;
     assert!(
         !projection
-            .checkpoint()
             .snapshot
             .id_body
             .contacts
@@ -1113,7 +1118,7 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
         book.scan_removal(
             &fixture.app,
             &fixture.device,
-            &projection,
+            &validated,
             peer,
             now_ms().unwrap()
         )
@@ -1125,7 +1130,7 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
         book.scan_removal(
             &fixture.app,
             &fixture.device,
-            &projection,
+            &validated,
             peer,
             now_ms().unwrap()
         )
@@ -1249,7 +1254,12 @@ fn delayed_old_publication_cannot_replace_a_newer_route_projection_and_store_cha
             .unwrap()
     );
     assert!(Arc::ptr_eq(
-        &fixture.app.network_route_changes.projection(local).unwrap(),
+        &fixture
+            .app
+            .network_route_changes
+            .published(local)
+            .unwrap()
+            .0,
         &new
     ));
     fixture.app.rebuild_account_view(local).unwrap();

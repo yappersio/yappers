@@ -461,7 +461,11 @@ fn apply_prepared_accepted_contact_adoption_inner(
     let authority_adopted =
         governance_changed || hub_card_outcome != HubCardPutOutcome::AlreadyPresent;
     if governance_changed {
-        crate::account_evidence::touch_in_write(&write, prepared.local_account)?;
+        crate::account_evidence::touch_peer_in_write(
+            &write,
+            prepared.local_account,
+            prepared.peer_account,
+        )?;
     }
     crate::dm_history_share::record_first_seen_in_write(
         &write,
@@ -695,9 +699,6 @@ fn map_current_contact_error(
         }
         account_view::PreparedCurrentAcceptedContactError::AccountViewUnavailable => {
             AcceptedContactManifestAdoptionError::AccountViewUnavailable
-        }
-        account_view::PreparedCurrentAcceptedContactError::InvalidAccountView => {
-            AcceptedContactManifestAdoptionError::InvalidAccountView
         }
         account_view::PreparedCurrentAcceptedContactError::ContactNotAccepted => {
             AcceptedContactManifestAdoptionError::ContactNotAccepted
@@ -2046,7 +2047,7 @@ mod tests {
         )
         .unwrap();
         let write = store.database().begin_write().unwrap();
-        crate::account_evidence::touch_in_write(&write, local).unwrap();
+        crate::account_evidence::touch_account_in_write(&write, local).unwrap();
         write.commit().unwrap();
 
         assert!(matches!(
@@ -2158,7 +2159,8 @@ mod tests {
             true,
         )
         .unwrap();
-        crate::relationship::persist_usage(&write, &account_usage, &directory_usage).unwrap();
+        crate::relationship::persist_account_usage(&write, &account_usage, &directory_usage)
+            .unwrap();
         let requested = provenance(30, peer, peer_manifest);
         let accepted = (state == ContactState::ACCEPTED)
             .then(|| provenance(31, local, local_manifest.manifest_id));
@@ -2334,7 +2336,7 @@ mod tests {
             .unwrap()
             .insert(local.as_bytes().as_slice(), usage.as_slice())
             .unwrap();
-        crate::account_evidence::touch_in_write(&write, local).unwrap();
+        crate::account_evidence::touch_account_in_write(&write, local).unwrap();
         write.commit().unwrap();
     }
 

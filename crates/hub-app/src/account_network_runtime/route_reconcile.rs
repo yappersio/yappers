@@ -134,7 +134,6 @@ impl RouteReconcileBook {
         if let Some(projection) = app.network_route_changes.projection(local) {
             book.known.extend(
                 projection
-                    .checkpoint()
                     .snapshot
                     .id_body
                     .contacts
@@ -210,7 +209,7 @@ impl RouteReconcileBook {
             let projection = app.network_route_changes.projection(local);
             let contacts = projection
                 .as_ref()
-                .map(|projection| projection.checkpoint().snapshot.id_body.contacts.as_slice())
+                .map(|projection| projection.snapshot.id_body.contacts.as_slice())
                 .unwrap_or(&[]);
             use std::ops::Bound::{Excluded, Unbounded};
             while selected.len() < POINT_BUDGET {

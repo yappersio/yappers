@@ -343,6 +343,64 @@ pub(crate) fn replace_in_write(
     Ok(())
 }
 
+/// Replaces one peer's block row in `account_id`'s index: `Some` sets the standing block,
+/// `None` lifts it.
+pub(crate) fn replace_peer_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    peer_account: AccountId,
+    block: Option<OperationId>,
+) -> Result<(), StoreError> {
+    let mut table = write.open_table(schema::ACCOUNT_BLOCKS)?;
+    match block {
+        Some(block) => {
+            table.insert(
+                encode_key(account_id, peer_account).as_slice(),
+                block.as_bytes().as_slice(),
+            )?;
+        }
+        None => {
+            table.remove(encode_key(account_id, peer_account).as_slice())?;
+        }
+    }
+    Ok(())
+}
+
+/// Replaces the block rows of accounts with no relationship (`reserved`): the account part
+/// writes them without touching any peer row (P-2).
+pub(crate) fn replace_unrelated_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    reserved: &std::collections::BTreeSet<AccountId>,
+    blocks: &BTreeMap<AccountId, OperationId>,
+) -> Result<(), StoreError> {
+    let mut table = write.open_table(schema::ACCOUNT_BLOCKS)?;
+    let current = read_account(&table, account_id)?;
+    for (peer_account, block) in &current {
+        if !reserved.contains(peer_account) && blocks.get(peer_account) != Some(block) {
+            table.remove(encode_key(account_id, *peer_account).as_slice())?;
+        }
+    }
+    for (peer_account, block) in blocks {
+        if !reserved.contains(peer_account) && current.get(peer_account) != Some(block) {
+            table.insert(
+                encode_key(account_id, *peer_account).as_slice(),
+                block.as_bytes().as_slice(),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Every block of `account_id` in a caller's read snapshot.
+pub(crate) fn account_blocks_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+) -> Result<BTreeMap<AccountId, OperationId>, StoreError> {
+    let table = read.open_table(schema::ACCOUNT_BLOCKS)?;
+    read_account(&table, account_id)
+}
+
 fn read_account(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     account_id: AccountId,

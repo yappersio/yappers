@@ -740,7 +740,7 @@ fn a_corrupt_account_view_checkpoint_is_dropped_for_a_rebuild() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let account = hub_core::ids::AccountId::from_bytes([40; 32]);
-    insert_raw(&store, schema::ACCOUNT_VIEW_CHECKPOINTS, account.as_bytes());
+    insert_raw(&store, schema::ACCOUNT_VIEW_HEADER, account.as_bytes());
     assert!(
         store
             .account_views()
