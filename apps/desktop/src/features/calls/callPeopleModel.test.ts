@@ -1,8 +1,7 @@
 import { expect, it } from "vitest";
 import type { ScopedVoiceParticipant, ScopedVoiceSpeakers } from "../../bridge/scopedVoiceBridge";
-import type { CameraWatch } from "./callMediaModel";
-import { callColumns, callLayout, callOneToOne, callPeople, callPersonSpeaks,
-  type CallScope } from "./callPeopleModel";
+import type { AnnouncedStream } from "../../bridge/screenShareBridge";
+import { callColumns, callPeople, callPersonSpeaks, type CallScope } from "./callPeopleModel";
 
 function people(count: number) {
   const peers: ScopedVoiceParticipant[] = Array.from({ length: count }, (_, i) => ({
@@ -12,27 +11,25 @@ function people(count: number) {
   return callPeople(peers, true, person => person.displayName!, new Set(), []);
 }
 
-it("keeps every person in one grid, with a camera only on the cards that show one", () => {
-  const members = people(5);
-  const camera = { peer: { accountId: "1", deviceId: "device" },
-    generation: "1", reason: null } as CameraWatch;
-  const remote = callLayout(members, [camera], false, null);
-  expect(remote.cards.map(person => person.accountId)).toEqual(["0", "1", "2", "3", "4"]);
-  expect(remote.focused).toBeNull();
-  expect([...remote.watching.keys()]).toEqual([members[1]!.key]);
-});
-
-it("enlarges any person, camera or not, and keeps the others as a strip", () => {
-  const members = people(4);
-  const camera = { peer: { accountId: "1", deviceId: "device" },
-    generation: "1", reason: null } as CameraWatch;
-  const focused = callLayout(members, [camera], false, members[1]!.key);
-  expect(focused.focused?.accountId).toBe("1");
-  expect(focused.cards.map(person => person.accountId)).toEqual(["0", "2", "3"]);
-  const self = callLayout(members, [], true, members[0]!.key);
-  expect(self.focused?.accountId).toBe("0");
-  expect(callLayout(members, [], false, members[2]!.key).focused?.accountId).toBe("2");
-  expect(callLayout(members, [], false, null).cards).toHaveLength(4);
+it("keeps every person in the call, with the camera mark only on the camera a peer announced", () => {
+  const participants: ScopedVoiceParticipant[] = Array.from({ length: 5 }, (_, i) => ({
+    accountId: String(i), deviceId: "device", displayName: `Person ${i}`, isLocal: i === 0,
+    muted: false, deafened: false, video: false, blocked: false, link: null, sinceMs: i,
+  }));
+  const streams: AnnouncedStream[] = [
+    { sharer: { accountId: "1", deviceId: "device" }, track: "camera",
+      info: { generation: "1", sound: false, encodings: [] } },
+    { sharer: { accountId: "2", deviceId: "device" }, track: "screen",
+      info: { generation: "2", sound: true, encodings: [] } },
+  ];
+  const tiles = callPeople(participants, true, person => person.displayName!, new Set(), streams);
+  expect(tiles.map(person => person.accountId)).toEqual(["0", "1", "2", "3", "4"]);
+  expect(tiles[1]?.video).toBe(false);
+  expect(tiles[1]?.live).toBe(false);
+  expect(tiles[2]?.video).toBe(false);
+  expect(tiles[2]?.live).toBe(true);
+  expect(tiles[3]?.video).toBe(false);
+  expect(tiles[3]?.live).toBe(false);
 });
 
 it("lays the grid out as one, two, two by two, then three by three", () => {
@@ -43,13 +40,6 @@ it("lays the grid out as one, two, two by two, then three by three", () => {
   expect(callColumns(5)).toBe(3);
   expect(callColumns(9)).toBe(3);
   expect(callColumns(26)).toBe(3);
-});
-
-it("uses the big and small pictures for any two-person call without a watched screen", () => {
-  expect(callOneToOne(2, false)).toBe(true);
-  expect(callOneToOne(2, true)).toBe(false);
-  expect(callOneToOne(1, false)).toBe(false);
-  expect(callOneToOne(3, false)).toBe(false);
 });
 
 it("selects speaking per peer", () => {
