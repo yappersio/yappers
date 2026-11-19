@@ -19,6 +19,9 @@ export const LOCALE_KEY = "hub.locale.v1";
 /** The device's mobile haptic choice. */
 export const MOBILE_HAPTICS_KEY = "hub.mobile.haptics.v1";
 
+/** The device's "Match app icon to look" choice (mobile, default off). */
+export const APP_ICON_MATCH_KEY = "hub.app-icon-match.v1";
+
 /** The device's push-to-talk key: it names this machine's keyboard. */
 export const VOICE_SHORTCUT_KEY = "hub.voice.pushToTalkShortcut.v1";
 
@@ -30,7 +33,8 @@ export const MIRROR_RELOAD_KEY = "yappers.account-mirror-reload.v1";
 
 /** The keys that belong to the device rather than to an account. */
 export const DEVICE_KEYS = [
-  LOCALE_KEY, MOBILE_HAPTICS_KEY, VOICE_SHORTCUT_KEY, ACTIVE_SLOT_KEY, LOOK_SEED_KEY,
+  LOCALE_KEY, MOBILE_HAPTICS_KEY, APP_ICON_MATCH_KEY, VOICE_SHORTCUT_KEY, ACTIVE_SLOT_KEY,
+  LOOK_SEED_KEY,
 ] as const;
 
 /** One of the device keys. */
@@ -123,16 +127,17 @@ export function currentSlot(): string | null {
   return activeSlot;
 }
 
-/** Every key of `storage`, read safely. */
-function keysOf(storage: Storage): string[] {
+/** Every key of `storage`, read safely; `strict` lets an unreadable store refuse the caller. */
+function keysOf(storage: Storage, strict = false): string[] {
   const keys: string[] = [];
   try {
     for (let index = 0; index < storage.length; index += 1) {
       const key = storage.key(index);
       if (key !== null) keys.push(key);
     }
-  } catch {
-    // An unreadable store lists nothing.
+  } catch (error) {
+    // An unreadable store lists nothing, unless the caller cannot proceed without it.
+    if (strict) throw error;
   }
   return keys;
 }
@@ -242,13 +247,82 @@ export function accountDatabaseName(name: string): string {
   return `${name}@${activeSlot}`;
 }
 
+/** Databases this page opened, by name: a purge closes its own handles before it retries a delete. */
+const openedDatabases = new Map<string, Set<IDBDatabase>>();
+
+/** Remembers a database handle this page opened, so a later purge can close it. */
+function rememberDatabase(name: string, request: IDBOpenDBRequest): void {
+  try {
+    const databases = openedDatabases.get(name) ?? new Set<IDBDatabase>();
+    databases.add(request.result);
+    openedDatabases.set(name, databases);
+  } catch {
+    // A handle that cannot be read is not one this page can close.
+  }
+}
+
+/** Closes this page's own handles of `name`. */
+function closeOpenedDatabases(name: string): void {
+  for (const database of openedDatabases.get(name) ?? []) {
+    try {
+      database.close();
+    } catch {
+      // An already-closed handle stays closed; the retry waits for the other connections.
+    }
+  }
+  openedDatabases.delete(name);
+}
+
+/**
+ * Deletes one database, awaiting its request. A `blocked` request means a connection is
+ * still open: this page closes its own handles and retries once, and the request settles
+ * when the last connection lets go.
+ */
+function deleteDatabase(factory: IDBFactory, name: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let retried = false;
+    const attempt = () => {
+      let request: IDBOpenDBRequest;
+      try {
+        request = factory.deleteDatabase(name);
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      request.onblocked = () => {
+        closeOpenedDatabases(name);
+        if (retried) return;
+        retried = true;
+        attempt();
+      };
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error ?? new Error("indexeddb_delete_failed"));
+    };
+    attempt();
+  });
+}
+
 /**
  * Opens the open account's IndexedDB database called `name` at `version`;
  * `null` where the page has no IndexedDB. Throws before the first bind.
  */
 export function openAccountDatabase(name: string, version: number): IDBOpenDBRequest | null {
   const factory = rawIndexedDb();
-  return factory === null ? null : factory.open(accountDatabaseName(name), version);
+  if (factory === null) return null;
+  const database = accountDatabaseName(name);
+  const request = factory.open(database, version);
+  if (typeof request.addEventListener === "function") {
+    request.addEventListener("success", () => rememberDatabase(database, request));
+  }
+  return request;
+}
+
+/** Removes every `prefix` key of `storage`; a refusal reaches the caller. */
+function removePrefixed(storage: Storage | null, prefix: string): void {
+  if (storage === null) return;
+  for (const key of keysOf(storage, true)) {
+    if (key.startsWith(prefix)) storage.removeItem(key);
+  }
 }
 
 /** Removes every `a.<slot>.` key of a slot not in `known`; answers the slots it found. */
@@ -300,6 +374,30 @@ export async function sweepForeignSlots(knownSlots: readonly string[]): Promise<
       // The next sweep tries again.
     }
   }
+}
+
+/**
+ * Deletes everything this page stored for each slot in `slots`: its local and
+ * session keys and its IndexedDB databases. Every other slot and the device
+ * keys stay. Rejects when the browser refuses, so the caller can retry later.
+ */
+export async function purgeSlotStorage(slots: readonly string[]): Promise<void> {
+  const purged = new Set(slots.filter(isSlot));
+  if (purged.size === 0) return;
+  for (const slot of purged) {
+    const prefix = `a.${slot}.`;
+    removePrefixed(rawLocal(), prefix);
+    removePrefixed(rawSession(), prefix);
+  }
+  const factory = rawIndexedDb();
+  if (factory === null) return;
+  const deletions: Promise<void>[] = [];
+  for (const name of await accountDatabaseNames(factory, purged)) {
+    const slot = SLOT_DATABASE_PATTERN.exec(name)?.[1];
+    if (slot === undefined || !purged.has(slot)) continue;
+    deletions.push(deleteDatabase(factory, name));
+  }
+  await Promise.all(deletions);
 }
 
 /**

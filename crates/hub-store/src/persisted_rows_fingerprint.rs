@@ -211,7 +211,6 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "room_scoped_seal_holders",
     "room_scoped_seal_recipients",
     "room_scoped_touches",
-    "room_scoped_word_filter_admissions",
     "space_private_report_meta",
     "space_private_report_rates",
     "space_private_report_statuses",

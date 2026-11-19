@@ -265,15 +265,15 @@ fn a_revoked_wake_grant_retires_and_a_newer_active_returns() {
     assert_eq!(take(&f).len(), 1);
 }
 
-/// Item 9: a slot the frame cannot use is checked before either counter, so
-/// the good entry still spends the grant's one wake.
+/// Item 9: a slot the frame cannot use wakes nothing, but the attempt still
+/// spends its grant budget; the good entry in the same frame still wakes.
 #[test]
-fn a_dormant_slot_skips_its_entry_and_spends_no_budget() {
+fn a_dormant_slot_wakes_nothing_but_still_spends_its_grant_attempt() {
     let mut f = Fixture::new(2);
     register_slot(&f, 0, 71);
     register_slot(&f, 1, 72);
     let id = wake_id(&f);
-    install(&f, id, 1, GrantState::ACTIVE, 1, f.clock.wall_ms + 60_000);
+    install(&f, id, 1, GrantState::ACTIVE, 2, f.clock.wall_ms + 60_000);
     let mut slots = [f.slots[0], f.slots[1]];
     slots.sort();
     let key = schema::slot_key(f.allocation, slots[0]);
@@ -294,6 +294,43 @@ fn a_dormant_slot_skips_its_entry_and_spends_no_budget() {
     f.clock.wall_ms += 3_000;
     f.clock.monotonic_ms += 3_000;
     assert_eq!(take(&f).len(), 1, "the good slot still wakes");
+    let spent = f
+        .store
+        .space_wake(f.clock, &context(WAKER, 96), &request(&f, &[f.slots[0]]))
+        .unwrap()
+        .into_outcome();
+    assert_eq!(
+        spent.state,
+        PushState::RATE_LIMITED,
+        "the dormant attempt spent the grant budget"
+    );
+}
+
+/// The grant's attempt budget covers the work it asks the store to do, not only successful
+/// wakes: an absent slot still spends the grant's hourly token, so bad frames cannot keep the
+/// writer busy for free.
+#[test]
+fn an_absent_slot_still_spends_the_grant_attempt_budget() {
+    let mut f = Fixture::new(1);
+    register(&f);
+    let id = wake_id(&f);
+    install(&f, id, 1, GrantState::ACTIVE, 1, f.clock.wall_ms + 60_000);
+    let absent = SlotId::from_bytes([199; 16]);
+    let first = f
+        .store
+        .space_wake(f.clock, &context(WAKER, 94), &request(&f, &[absent]))
+        .unwrap()
+        .into_outcome();
+    assert_eq!(first.state, PushState::ACCEPTED);
+    let second = f
+        .store
+        .space_wake(f.clock, &context(WAKER, 95), &request(&f, &[f.slots[0]]))
+        .unwrap()
+        .into_outcome();
+    assert_eq!(second.state, PushState::RATE_LIMITED);
+    f.clock.wall_ms += 3_000;
+    f.clock.monotonic_ms += 3_000;
+    assert!(take(&f).is_empty());
 }
 
 /// M7: a grant at its own limit spends no allocation token, so another waker

@@ -1359,6 +1359,12 @@ async fn steady_space_delivers_live_messages_by_eager_push_alone() {
         .map(TestAccount::account_id)
         .collect();
     settle_session_graph(&runtimes, &accounts, room_id).await;
+    // The opening exchange continues past connectivity: a session that has
+    // not completed it catches up by pull, and those pulls would re-admit
+    // the live messages as extra "deliveries". Measure only a settled room.
+    for account in online {
+        await_room_exchanged(account, room_id).await;
+    }
 
     let owner_lane = lane_id(&owner, room_id, channel_id, owner.account_id());
     let warm_up = send(&owner, room_id, channel_id, "warm-up");
@@ -1381,8 +1387,8 @@ async fn steady_space_delivers_live_messages_by_eager_push_alone() {
     }
     let written = sync::take_written_frames();
     assert_eq!(
-        (written.wants, written.ops_pushes),
-        (0, 0),
+        (written.wants, written.ops_pushes, written.pulls),
+        (0, 0, 0),
         "live messages travelled by anti-entropy: {written:?}"
     );
 

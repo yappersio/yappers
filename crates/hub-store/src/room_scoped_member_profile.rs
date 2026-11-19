@@ -418,7 +418,11 @@ fn classify(
             RoomScopedMemberProfilePut::Stored
         }
         (std::cmp::Ordering::Equal, std::cmp::Ordering::Equal, std::cmp::Ordering::Greater) => {
-            RoomScopedMemberProfilePut::StoredInviteOnly
+            if card.display_name != held.display_name || card.ext.photo != held.ext.photo {
+                RoomScopedMemberProfilePut::Stored
+            } else {
+                RoomScopedMemberProfilePut::StoredInviteOnly
+            }
         }
         (std::cmp::Ordering::Equal, std::cmp::Ordering::Equal, std::cmp::Ordering::Equal) => {
             if encode_name(&RoomScopedMemberName::of(card))
@@ -1066,6 +1070,48 @@ mod tests {
         assert_eq!(
             store.room_scoped_member_cards(room, &[account]).unwrap(),
             vec![newer]
+        );
+    }
+
+    /// A same-revision card with a newer invite but another name or photo is a full store:
+    /// the shown name moves and the replaced photo is released.
+    #[test]
+    fn a_newer_invite_with_another_name_or_photo_is_stored_in_full() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([3; 32]);
+        let old_photo = MemberPhoto {
+            hash: CiphertextBlobHash::from_bytes([0x70; 32]),
+            bytes: 100,
+        };
+        let new_photo = MemberPhoto {
+            hash: CiphertextBlobHash::from_bytes([0x71; 32]),
+            bytes: 100,
+        };
+        let mut held = card_with_invite(1, 3, 5, 100);
+        held.unsigned.ext.photo = Some(old_photo);
+        store.put_room_scoped_member_profile(&held).unwrap();
+
+        let mut newer = card_with_invite(1, 3, 5, 200);
+        newer.unsigned.display_name = ProfileDisplayName::new("Grace".to_owned()).unwrap();
+        newer.unsigned.ext.photo = Some(new_photo);
+        let put = store.put_room_scoped_member_profiles(&[&newer]).unwrap();
+        assert_eq!(
+            put.outcomes[0].as_ref().unwrap(),
+            &RoomScopedMemberProfilePut::Stored
+        );
+        assert_eq!(put.replaced_photos, vec![(account, old_photo)]);
+        assert_eq!(names(&store, 1), vec![(account, "Grace".to_owned())]);
+        assert_eq!(
+            store
+                .room_scoped_member_cards(RoomId::from_bytes([1; 32]), &[account])
+                .unwrap(),
+            vec![newer]
+        );
+        assert!(
+            store
+                .room_scoped_member_photo_named(account, new_photo.hash)
+                .unwrap()
         );
     }
 

@@ -1245,6 +1245,40 @@ mod tolerant_frame_tests {
         assert_eq!(read.not_understood, vec![id(&critical_field())]);
     }
 
+    /// H1: a page whose `within` names an operation the tolerant read left
+    /// out drops the continuation with it; keeping it would name a position
+    /// this build cannot link and fail the whole page in validation.
+    #[test]
+    fn a_history_page_drops_a_within_that_names_a_left_out_operation() {
+        let unknown = critical_field();
+        let after = changed(|body| body.created_at_ms += 1);
+        let next = Some((2, id(&unknown)));
+        let within = Some((2, id(&unknown)));
+        let page = RoomScopedHistoryPage {
+            topic: topic(),
+            operations: RoomScopedOpsList::new(vec![unknown.clone(), after]).unwrap(),
+            objects: RoomScopedObjectBatch::new(vec![]).unwrap(),
+            next,
+            floors: BoundedVec::new(vec![]).unwrap(),
+            ext: RoomScopedHistoryExt {
+                request_nonce: Some([0x71; 16]),
+                within,
+                ..Default::default()
+            },
+        };
+        let read =
+            decode_room_scoped_frame(&frame(RoomScopedFrameKind::HistoryPage(page))).unwrap();
+        let RoomScopedFrameKind::HistoryPage(page) = read.frame.unwrap().kind else {
+            panic!("a history page");
+        };
+        assert_eq!(
+            page.ext.within, None,
+            "the left-out continuation is dropped"
+        );
+        assert_eq!(page.next, next, "the cursor still goes on past it");
+        assert_eq!(read.not_understood, vec![id(&unknown)]);
+    }
+
     #[test]
     fn malformed_frames_stay_refused_beside_unknown_operations() {
         let refused = |bytes: &[u8]| {

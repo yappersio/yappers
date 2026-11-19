@@ -37,8 +37,6 @@ use hub_core::{
     wire::WireVersion,
 };
 
-#[cfg(test)]
-use super::GovernanceInput;
 use super::{
     GovernanceEvaluator,
     graph::{Graph, NodeId},
@@ -97,95 +95,6 @@ pub struct GovernanceStub {
     /// a later head naming the stub joins these instead of walking the causal
     /// past for every dot the stub covered.
     pub(crate) writes: Vec<(SubjectKey, DerivedClock)>,
-}
-
-/// Keeps each subject's write clock on the stub that is still its head among
-/// `stubs`, and on any stub some kept record names for that subject: a later
-/// write must derive the same clock from a stub whether its peer kept the
-/// record or pruned it. A lagging record can name a stub another one
-/// dominates (the dominating record arrived after it), so a clock is only
-/// dropped when no kept record reads it. A later join names a head; a
-/// non-head stub no kept record names costs only its fixed fields.
-#[cfg(test)]
-pub(crate) fn retain_head_clocks(
-    stubs: &mut BTreeMap<RoomOperationId, GovernanceStub>,
-    kept: &[GovernanceInput],
-) {
-    let chains: BTreeMap<RoomOperationId, ChainRef> = stubs
-        .iter()
-        .filter_map(|(id, stub)| {
-            let chain = derive_room_scoped_chain_ref(&RoomScopedChainRefIdBody {
-                version: WireVersion::new(),
-                scope: stub.scope,
-                account_id: stub.account,
-                device_id: stub.device,
-                device_generation: stub.generation,
-            })
-            .ok()?;
-            Some((*id, chain))
-        })
-        .collect();
-    let mut dominated: BTreeMap<(SubjectId, RoomOperationId), bool> = BTreeMap::new();
-    for (id, stub) in stubs.iter() {
-        let Some(own) = chains.get(id) else {
-            continue;
-        };
-        for (subject, clock) in &stub.writes {
-            let subject = SubjectId::of(subject);
-            for (other_id, other) in stubs.iter() {
-                if other_id == id {
-                    continue;
-                }
-                let Some(other_chain) = chains.get(other_id) else {
-                    continue;
-                };
-                let Some((_, other_clock)) = other
-                    .writes
-                    .iter()
-                    .find(|(key, _)| SubjectId::of(key) == subject)
-                else {
-                    continue;
-                };
-                let other_holds = other_clock.get(own).is_some_and(|at| at >= stub.seq);
-                let own_holds = clock.get(other_chain).is_some_and(|at| at >= other.seq);
-                if other_holds && !own_holds {
-                    dominated.insert((subject, *id), true);
-                    break;
-                }
-            }
-        }
-    }
-    // Every subject head a kept record derives a clock from: its write's
-    // supersedes and its read's seen.
-    let mut read: BTreeSet<(SubjectId, RoomOperationId)> = BTreeSet::new();
-    for input in kept {
-        for write in input.header.writes.as_slice() {
-            let subject = SubjectId::of(&write.subject);
-            read.extend(
-                write
-                    .supersedes
-                    .as_slice()
-                    .iter()
-                    .map(|head| (subject, *head)),
-            );
-        }
-        for read_head in input.header.reads.as_slice() {
-            let subject = SubjectId::of(&read_head.subject);
-            read.extend(
-                read_head
-                    .seen
-                    .as_slice()
-                    .iter()
-                    .map(|head| (subject, *head)),
-            );
-        }
-    }
-    for (id, stub) in stubs.iter_mut() {
-        stub.writes.retain(|(subject, _)| {
-            let subject = SubjectId::of(subject);
-            !dominated.contains_key(&(subject, *id)) || read.contains(&(subject, *id))
-        });
-    }
 }
 
 impl GovernanceStub {

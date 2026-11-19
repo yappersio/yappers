@@ -2985,6 +2985,74 @@ async fn a_peer_declaring_sent_without_storing_anything_loses_its_pull_claim() {
     drop(honest);
 }
 
+/// C1: a want whose claim the session lost is not retried inside the same
+/// [`sync::PullProbe::advance`] call while another session wants the topic:
+/// the loop moves on (or ends) and the next tick retries the want, instead of
+/// re-inserting it and finding the same barred topic again forever.
+#[tokio::test(start_paused = true)]
+async fn a_barred_pull_want_does_not_loop_inside_advance_pulls() {
+    let member = TestAccount::create("c1-barred-want").await;
+    let rooms = member.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&member.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let channel_id = rooms
+        .create_channel(&member.device, room_id, "general", 1_010)
+        .expect("create channel");
+    let topic = channel_topic(room_id, channel_id);
+    let repairs = member.app.scoped_room_runtime.repairs();
+    let (queue, _frames) = sync::WriterQueue::new_for_test();
+    let (other_queue, _other_frames) = sync::WriterQueue::new_for_test();
+    let mut probe = sync::PullProbe::new(&member.app, room_id, &queue);
+    let other = repairs.join(
+        room_id,
+        AccountId::from_bytes([0x69; 32]),
+        &other_queue,
+        None,
+    );
+    // The probe takes the channel's claim, then loses it after four windows
+    // with nothing new stored; another session wants the topic meanwhile.
+    probe.want(topic, RoomScopedTopicPullPart::ALL);
+    probe
+        .advance(&member.app, room_id, &queue)
+        .expect("the pull claims the topic");
+    assert_eq!(probe.running().get(&topic), Some(&2));
+    other.set_pull_wants([topic]);
+    for _ in 0..4 {
+        probe.end(
+            &member.app,
+            room_id,
+            member.account_id(),
+            &member.device,
+            topic,
+            1,
+            false,
+        );
+        // A window asked for keeps the next one in flight, so every ended
+        // window counts as an idle one.
+        probe
+            .advance(&member.app, room_id, &queue)
+            .expect("the pull asks for its next window");
+    }
+    assert!(probe.running().is_empty(), "the idle pull lost its claim");
+    // A later event wants the topic again; the probe is barred while the
+    // other session wants it, and must return instead of spinning here.
+    probe.want(topic, RoomScopedTopicPullPart::ALL);
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let outcome = probe.advance(&member.app, room_id, &queue);
+        let _ = done.send(outcome.is_ok());
+    });
+    assert!(
+        finished
+            .recv_timeout(Duration::from_secs(2))
+            .is_ok_and(|ok| ok),
+        "a barred want is retried on the next tick, never inside this call"
+    );
+    drop(other);
+}
+
 /// SR-A1 (M1): a range asked for again, farther -- the peer lost what the
 /// first answer brought -- is answered again, whole, from the tip: what was
 /// sent is never taken for held there, only the requester's tip, which it
@@ -5039,6 +5107,390 @@ async fn drive_windowed_pass(
         reader.drive(&member.app, room_id, &queue).unwrap();
     }
     pages
+}
+
+/// H2: `within` belongs to a walk; a cursor poisoned with one under tails is
+/// read without it, so the next request cannot ask a responder for a
+/// within page under order 2 -- and a tails page carrying one is refused
+/// rather than persisted again.
+#[tokio::test(start_paused = true)]
+async fn a_tails_cursor_with_a_within_sends_none_and_refuses_a_within_page() {
+    let owner = TestAccount::create("h2-within-owner").await;
+    let member = TestAccount::create("h2-within-member").await;
+    let (room_id, channel_id) = history_over_days(&owner, &[&member], 2, 5);
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            5 * DAY_MS,
+        )
+        .unwrap();
+    let store = member.app.store();
+    let window = store.room_scoped_history_window(room_id).unwrap();
+    let position = (7_u64, RoomOperationId::from_bytes([0x42; 32]));
+    assert!(
+        store
+            .compare_and_put_room_scoped_backfill_cursor(
+                room_id,
+                channel_id,
+                window,
+                None,
+                hub_store::RoomScopedBackfillCursor {
+                    before: Some(position),
+                    within: Some(position),
+                    phase: hub_store::RoomScopedBackfillPhase::Tails,
+                    done: false,
+                    full: false,
+                },
+            )
+            .unwrap()
+    );
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    let pull = next_history_pull(&mut reader, &member, room_id, &queue, &mut requests).await;
+    assert_eq!(pull.ext.order, Some(2));
+    assert_eq!(
+        pull.ext.within, None,
+        "a tails request never carries a within continuation"
+    );
+    let mut page = served_page(&owner, &member, room_id, pull);
+    page.ext.within = Some((7, RoomOperationId::from_bytes([0x42; 32])));
+    assert!(
+        reader.receive(&member.app, room_id, &queue, page).is_err(),
+        "a tails page carrying a within continuation is a protocol error"
+    );
+}
+
+/// H1: a walk page whose read left out the lowest run keeps a `next` naming
+/// the left-out seed; the remaining runs still land instead of the session
+/// closing with "continuation is not the lowest seed".
+#[tokio::test(start_paused = true)]
+async fn a_walk_page_whose_lowest_run_was_left_out_lands() {
+    const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+    let owner = TestAccount::create("h1-unknown-owner").await;
+    let member = TestAccount::create("h1-unknown-member").await;
+    let second = TestAccount::create("h1-unknown-second").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[&owner, &member, &second], room_id);
+    let channel_id = rooms
+        .create_channel(&owner.device, room_id, "general", 1_010)
+        .expect("create channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, channel_id, 1_020)
+        .expect("open the owner's writer lane");
+    let mut at = 1_100;
+    for author in [&member, &second] {
+        let membership = invite_and_join(&owner, author, room_id, at);
+        rooms
+            .grant_channel_access(
+                &owner.device,
+                room_id,
+                channel_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id: author.account_id(),
+                    membership_operation_id: membership,
+                },
+                RoomChannelAccessMode::READ_WRITE,
+                at + 40,
+            )
+            .expect("grant the member the channel");
+        import_scope(
+            &owner,
+            author,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+        import_scope(
+            &owner,
+            author,
+            room_id,
+            lane_scope(&owner, room_id, channel_id, owner.account_id()),
+        );
+        author
+            .app
+            .scoped_rooms()
+            .ensure_writer_lane(&author.device, room_id, channel_id, 2 * DAY_MS + at)
+            .expect("open the member's writer lane");
+        at += 100;
+    }
+    // More operations than one walk page carries, so the page has a falling
+    // continuation below the oldest run.
+    for index in 0..40 {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("owner {index}"),
+                2 * DAY_MS + 1_000 + index,
+            )
+            .expect("the owner writes");
+    }
+    for index in 0..3 {
+        member
+            .app
+            .scoped_rooms()
+            .send_text(
+                &member.device,
+                room_id,
+                channel_id,
+                &format!("member {index}"),
+                2 * DAY_MS + 3_000 + index,
+            )
+            .expect("the member writes");
+        second
+            .app
+            .scoped_rooms()
+            .send_text(
+                &second.device,
+                room_id,
+                channel_id,
+                &format!("second {index}"),
+                2 * DAY_MS + 4_000 + index,
+            )
+            .expect("the second member writes");
+    }
+    for author in [&member, &second] {
+        import_scope(
+            author,
+            &owner,
+            room_id,
+            lane_scope(&owner, room_id, channel_id, author.account_id()),
+        );
+    }
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::AllNewestFirst,
+            2 * DAY_MS + 6_000,
+        )
+        .unwrap();
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    let pull = next_history_pull(&mut reader, &member, room_id, &queue, &mut requests).await;
+    assert_eq!(pull.ext.order, Some(1));
+    let page = served_page(&owner, &member, room_id, pull);
+    // The page reads as if the tolerant reader left out the oldest run: its
+    // operations and floor go, its seed stays in `next` and in the read's
+    // not-understood list. The oldest seed is the one whose operation has
+    // the lowest creation time, as validation compares it.
+    let floor_seed = |floor: &hub_core::room_scoped_session::RoomScopedHistoryFloor| {
+        page.operations
+            .as_slice()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == floor.operation_id)
+            .expect("a floor is in its page")
+            .unsigned
+            .id_body
+            .created_at_ms
+    };
+    assert!(
+        page.floors.len() >= 2,
+        "the page carries both authors' runs: {page:?}"
+    );
+    let seed = *page
+        .floors
+        .as_slice()
+        .iter()
+        .min_by_key(|floor| (floor_seed(floor), floor.operation_id))
+        .expect("a lowest floor");
+    // The run is the seed's whole link: the contiguous operations from the
+    // seed until the page's next chain.
+    let seed_at = page
+        .operations
+        .as_slice()
+        .iter()
+        .position(|operation| operation.unsigned.operation_id == seed.operation_id)
+        .expect("the seed is in its page");
+    let first = &page.operations.as_slice()[seed_at].unsigned.id_body;
+    let chain = (
+        first.scope,
+        first.author_device_id,
+        first.author_device_generation,
+    );
+    let dropped: BTreeSet<RoomOperationId> = page
+        .operations
+        .as_slice()
+        .iter()
+        .skip(seed_at)
+        .take_while(|operation| {
+            let body = &operation.unsigned.id_body;
+            (
+                body.scope,
+                body.author_device_id,
+                body.author_device_generation,
+            ) == chain
+        })
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    assert!(!dropped.is_empty());
+    let operations: Vec<_> = page
+        .operations
+        .as_slice()
+        .iter()
+        .filter(|operation| !dropped.contains(&operation.unsigned.operation_id))
+        .cloned()
+        .collect();
+    let floors: Vec<_> = page
+        .floors
+        .as_slice()
+        .iter()
+        .filter(|floor| floor.operation_id != seed.operation_id)
+        .copied()
+        .collect();
+    // The tolerant read keeps only the objects of the operations it kept.
+    let commitments: Vec<_> = operations
+        .iter()
+        .filter_map(|operation| {
+            decode_scoped_channel_publication(operation)
+                .ok()
+                .map(|publication| publication.commitment)
+        })
+        .collect();
+    let objects: Vec<_> = page
+        .objects
+        .as_slice()
+        .iter()
+        .filter(|object| commitments.contains(&object.commitment))
+        .cloned()
+        .collect();
+    let mut page = page;
+    page.operations = hub_core::bounded::BoundedVec::new(operations).unwrap();
+    page.objects = hub_core::room_scoped_session::RoomScopedObjectBatch::new(objects).unwrap();
+    page.floors = hub_core::bounded::BoundedVec::new(floors).unwrap();
+    assert!(
+        reader
+            .receive_with_not_understood(
+                &member.app,
+                room_id,
+                &queue,
+                page,
+                vec![seed.operation_id],
+            )
+            .unwrap(),
+        "the remaining runs land; the lower continuation is left out"
+    );
+}
+
+/// M5: a walk whose remaining anchors all lie below the responder's floor
+/// reads a bounded number of them and ends with a falling cursor, never an
+/// `ActionAdmissionUnavailable` that answers `Unsupported` and disables the
+/// session for every channel.
+#[tokio::test(start_paused = true)]
+async fn a_walk_below_the_responders_floor_ends_with_a_falling_cursor() {
+    const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+    let owner = TestAccount::create("m5-walk-owner").await;
+    let member = TestAccount::create("m5-walk-member").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[&owner, &member], room_id);
+    let channel_id = rooms
+        .create_channel(&owner.device, room_id, "general", 1_010)
+        .expect("create a channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, channel_id, 1_020)
+        .expect("open the owner's lane");
+    // A burst carrying several anchors, then one message the member's floor
+    // is pinned to: the member holds the anchors below it but serves from the
+    // floor up.
+    for index in 0..110 {
+        rooms
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("early {index}"),
+                1_100 + index,
+            )
+            .expect("the owner writes");
+    }
+    rooms
+        .send_text(
+            &owner.device,
+            room_id,
+            channel_id,
+            "day two",
+            2 * DAY_MS + 1_000,
+        )
+        .expect("the owner writes");
+    let membership = invite_and_join(&owner, &member, room_id, 1_100);
+    rooms
+        .grant_channel_access(
+            &owner.device,
+            room_id,
+            channel_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id(),
+                membership_operation_id: membership,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            1_140,
+        )
+        .expect("grant the member the channel");
+    let lane_body = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    import_scope(&owner, &member, room_id, lane_body);
+    let chain =
+        authoring::fetch_scope_operations(owner.app.store(), lane_body).expect("the owner's lane");
+    let seed = chain
+        .iter()
+        .find(|operation| operation.unsigned.id_body.created_at_ms == 2 * DAY_MS + 1_000)
+        .expect("the day two message");
+    let lane = derive_room_scope_id(&lane_body).unwrap();
+    member
+        .app
+        .store()
+        .set_room_scoped_lane_floor(
+            lane,
+            seed.unsigned.id_body.author_device_id,
+            seed.unsigned.id_body.author_device_generation,
+            hub_store::RoomScopedLaneFloor::at(seed),
+        )
+        .expect("pin the member's floor");
+    let before = (
+        seed.unsigned.id_body.created_at_ms,
+        seed.unsigned.operation_id,
+    );
+    let pull = RoomScopedHistoryPull {
+        topic: channel_topic(room_id, channel_id),
+        since_ms: 0,
+        before: Some(before),
+        max_ops: 32,
+        ext: RoomScopedHistoryExt {
+            request_nonce: Some([0x11; 16]),
+            order: Some(1),
+            ..Default::default()
+        },
+    };
+    let (operations, next) = sync::serve_history_walk_for_test(member.app.store(), &pull, 0, 32, 4)
+        .expect("the work bound ends the page, it does not refuse the pull");
+    assert_eq!(operations, 0, "every remaining anchor is below the floor");
+    let next = next.expect("the cursor falls to the lowest anchor inspected");
+    assert!(next < before, "the continuation strictly falls");
 }
 
 /// Puts `member`'s channel cursor at the tails phase, so the next request
@@ -8134,6 +8586,97 @@ async fn history_pages_arrive_newest_first() {
         start.elapsed().as_millis()
     );
     assert!(walked >= 2, "the walk went {walked} pages");
+}
+
+/// M7: a seal target refused because its author already has one is not
+/// marked as attempted; once that target is gone the next selection queues
+/// it, so a multi-channel join does not lose G7 for the second channel.
+#[tokio::test(start_paused = true)]
+async fn a_refused_seal_target_is_retried_by_the_next_selection() {
+    let owner = TestAccount::create("m7-seal-owner").await;
+    let member = TestAccount::create("m7-seal-member").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[&owner, &member], room_id);
+    let first = rooms
+        .create_channel(&owner.device, room_id, "first", 1_010)
+        .expect("create the first channel");
+    let second = rooms
+        .create_channel(&owner.device, room_id, "second", 1_020)
+        .expect("create the second channel");
+    for channel in [first, second] {
+        rooms
+            .ensure_writer_lane(&owner.device, room_id, channel, 1_030)
+            .expect("open the owner's writer lane");
+    }
+    let membership = invite_and_join(&owner, &member, room_id, 1_100);
+    for (index, channel) in [first, second].into_iter().enumerate() {
+        rooms
+            .grant_channel_access(
+                &owner.device,
+                room_id,
+                channel,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: membership,
+                },
+                RoomChannelAccessMode::READ_WRITE,
+                1_140 + index as u64 * 10,
+            )
+            .expect("grant the member the channel");
+        import_scope(
+            &owner,
+            &member,
+            room_id,
+            authoring::channel_scope(room_id, channel),
+        );
+    }
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            1_500,
+        )
+        .unwrap();
+    let book = member.app.scoped_room_runtime.history_backfill();
+    book.show(room_id, Some(first)).unwrap();
+    book.join_ran(
+        &member.app,
+        room_id,
+        owner.account_id(),
+        owner.device.device_id(),
+        owner.device.generation(),
+        tokio::time::Instant::now(),
+    );
+    assert!(
+        book.target_channels_for_test(room_id).contains(&first),
+        "the first channel's seal target is queued"
+    );
+    book.lane_source(&member.app, room_id, channel_topic(room_id, second))
+        .unwrap();
+    assert!(
+        !book.target_channels_for_test(room_id).contains(&second),
+        "the second target is refused while the owner already has one"
+    );
+    book.drop_queued_targets_for_test(room_id);
+    book.show(room_id, Some(second)).unwrap();
+    book.join_ran(
+        &member.app,
+        room_id,
+        owner.account_id(),
+        owner.device.device_id(),
+        owner.device.generation(),
+        tokio::time::Instant::now(),
+    );
+    assert!(
+        book.target_channels_for_test(room_id).contains(&second),
+        "a later join hint retries the refused channel"
+    );
 }
 
 /// T3 (S5): a joiner asks for the issuer's own chain first, so the key seal
