@@ -13,6 +13,8 @@ use hub_core::{
     },
 };
 
+mod crossed;
+
 fn lane_event(
     from: AccountId,
     to: AccountId,
