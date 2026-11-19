@@ -755,6 +755,8 @@ pub(crate) struct ScopedRoomRuntime {
     keys_wanted: Mutex<BTreeSet<(ChannelKeyEpochId, DeviceId, u32)>>,
     /// #51: see [`Self::reaction_outbox`].
     reaction_outbox: super::reaction_sync::ReactionOutbox,
+    /// Polls: see [`Self::poll_outbox`].
+    poll_outbox: super::poll_sync::PollOutbox,
     /// ADR 0055 plan slice S37f: see [`Self::removal_notices`].
     removal_notices: super::join::ScopedRemovalNotices,
     /// ADR 0055 plan slice S37d: per room, the operations an admission
@@ -2577,6 +2579,12 @@ impl ScopedRoomRuntime {
     /// (`super::reaction_sync`).
     pub(super) fn reaction_outbox(&self) -> &super::reaction_sync::ReactionOutbox {
         &self.reaction_outbox
+    }
+
+    /// Polls: the debounce, forward budget and wants of poll states
+    /// (`super::poll_sync`).
+    pub(super) fn poll_outbox(&self) -> &super::poll_sync::PollOutbox {
+        &self.poll_outbox
     }
 
     /// Review finding 2: whether this device has not yet asked for a key of

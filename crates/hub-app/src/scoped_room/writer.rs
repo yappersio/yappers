@@ -724,6 +724,8 @@ fn frame_touches(frame: &RoomScopedFrame, topics: &BTreeSet<RoomScopeId>) -> boo
         | RoomScopedFrameKind::ReportReceipt { topic, .. }
         | RoomScopedFrameKind::ReactionStates { topic, .. }
         | RoomScopedFrameKind::ReactionStatesWant { topic, .. }
+        | RoomScopedFrameKind::PollStates { topic, .. }
+        | RoomScopedFrameKind::PollStatesWant { topic, .. }
         | RoomScopedFrameKind::KeyWanted { topic, .. }
         | RoomScopedFrameKind::TopicPullEnd { topic, .. } => topics.contains(topic),
         RoomScopedFrameKind::TopicPull(pull) => topics.contains(&pull.topic),
@@ -1254,7 +1256,9 @@ impl WriterQueue {
             RoomScopedFrameKind::MemberProfiles { .. }
             | RoomScopedFrameKind::MemberCardsRequest { .. }
             | RoomScopedFrameKind::ReactionStates { .. }
-            | RoomScopedFrameKind::ReactionStatesWant { .. } => FrameClass::Repair,
+            | RoomScopedFrameKind::ReactionStatesWant { .. }
+            | RoomScopedFrameKind::PollStates { .. }
+            | RoomScopedFrameKind::PollStatesWant { .. } => FrameClass::Repair,
             _ => FrameClass::Ephemeral,
         };
         let queued = QueuedFrame::new(frame, class)?;
