@@ -1890,6 +1890,8 @@ impl AccountHost {
                 )
                 .await;
         }
+        // The old app holds its store's data-directory lock; the target must not share it.
+        drop(old_app);
         let resource_dir = platform.resource_dir();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.stop_light_runtime(&target).await;
@@ -2026,6 +2028,9 @@ impl AccountHost {
         }
         self.step(SwapStep::StateForgotten);
         self.crash_point(6)?;
+        // The old app holds the old store's data-directory lock. A failed commit reopens
+        // that slot below, so it must be gone by then; a successful commit opens another one.
+        drop(old_app);
         // 7. Commit the choice.
         if let Err(error) = self.set_active(&target, now) {
             tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
@@ -2176,6 +2181,8 @@ impl AccountHost {
         }
         self.step(SwapStep::StateForgotten);
         self.crash_point(6)?;
+        // The old app holds its store's data-directory lock; a failed commit reopens it.
+        drop(old_app);
         if let Err(error) = self.set_active(&target, now) {
             tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
             self.reopen_after_registry_failure(old_slot, platform).await;
@@ -4101,6 +4108,32 @@ mod tests {
         let (slot, session) = host.bind_ui();
         assert_eq!(slot, a.as_str());
         assert_ne!(session, 0, "the reloaded page binds a working session");
+        assert!(host.active().is_ok());
+    }
+
+    /// The light runtime of the target slot is still alive when the registry write fails. The
+    /// old account must reopen and bind beside it, not stay failed on its store's lock.
+    #[test]
+    fn a_failed_registry_write_reopens_the_old_account_beside_a_light_runtime() {
+        let (root, host, a, b) = two_slots();
+        let registry = root.path().join(crate::account_slots::ACCOUNTS_FILE);
+        std::fs::remove_file(&registry).unwrap();
+        std::fs::create_dir(&registry).unwrap();
+        tauri::async_runtime::block_on(async {
+            host.light.lock().await.insert(b.clone(), LightHandle::Fake);
+        });
+        let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
+        let error = tauri::async_runtime::block_on(host.swap_for_test(b.clone(), false, &platform))
+            .unwrap_err();
+        assert_eq!(error.code(), "accounts_registry_write_failed");
+        assert_eq!(host.current_slot().unwrap(), a);
+        let (slot, session) = host.bind_ui();
+        assert_eq!(slot, a.as_str());
+        assert_ne!(session, 0, "the reloaded page binds a working session");
+        assert!(
+            tauri::async_runtime::block_on(host.light_running_for_test(&b)),
+            "the target's light runtime still exists after the refused swap"
+        );
         assert!(host.active().is_ok());
     }
 
