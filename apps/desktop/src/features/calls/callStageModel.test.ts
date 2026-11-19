@@ -190,6 +190,23 @@ describe("the grid's 16:9 fit", () => {
   });
 });
 
+describe("the voice-only square fit", () => {
+  it("gives two people equal squares side by side in a landscape stage", () => {
+    expect(callGridFit(2, 660, 620, 8, 1)).toEqual({ columns: 2, rows: 1, scroll: false });
+  });
+
+  it("stacks them when the stage is tall and narrow", () => {
+    expect(callGridFit(2, 360, 900, 8, 1)).toEqual({ columns: 1, rows: 2, scroll: false });
+  });
+
+  it("keeps nine avatars in three equal rows when the box has the height", () => {
+    const fit = callGridFit(9, 478, 550, 8, 1);
+    expect(fit.columns).toBe(3);
+    expect(fit.rows).toBe(3);
+    expect(fit.scroll).toBe(false);
+  });
+});
+
 describe("the strip's whole tiles", () => {
   it("shows three whole tiles in a nudge-wide stage and two in a phone's", () => {
     expect(stripColumnCount(360)).toBe(3);
