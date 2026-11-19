@@ -500,13 +500,14 @@ pub(super) struct HistoryEntryTables {
     pins: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     read_watermarks: redb::ReadOnlyTable<&'static [u8], u64>,
     webxdc_updates: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
-    webxdc_key: hub_crypto::WebxdcStorageKey,
+    /// `None` when no device key is unlocked: only an app update row needs it.
+    webxdc_key: Option<hub_crypto::WebxdcStorageKey>,
 }
 
 impl HistoryEntryTables {
     pub(super) fn open(
         read: &redb::ReadTransaction,
-        webxdc_key: &hub_crypto::WebxdcStorageKey,
+        webxdc_key: Option<&hub_crypto::WebxdcStorageKey>,
     ) -> Result<Self, MessageArchiveStoreError> {
         let open = |table| read.open_table(table).map_err(StoreError::from);
         let open_u64 = |table| read.open_table(table).map_err(StoreError::from);
@@ -521,7 +522,7 @@ impl HistoryEntryTables {
             cleared: open(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
             read_watermarks: open_u64(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?,
             webxdc_updates: open(schema::WEBXDC_UPDATES)?,
-            webxdc_key: webxdc_key.clone(),
+            webxdc_key: webxdc_key.cloned(),
         })
     }
 
@@ -792,9 +793,15 @@ impl HistoryEntryTables {
                         "history log names a mini app update the store does not hold",
                     ),
                 )?;
+                let webxdc_key =
+                    self.webxdc_key
+                        .as_ref()
+                        .ok_or(MessageArchiveStoreError::Corrupt(
+                            "mini app update needs the device key",
+                        ))?;
                 let update = crate::webxdc_state::decode_update(
                     value.value(),
-                    &self.webxdc_key,
+                    webxdc_key,
                     account_id,
                     &instance,
                 )
@@ -1080,11 +1087,8 @@ impl MessageArchiveRepository<'_> {
             return Ok(page);
         }
         let log = read.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
-        let webxdc_key = self
-            .store
-            .webxdc_storage_key()
-            .map_err(MessageArchiveStoreError::Webxdc)?;
-        let tables = HistoryEntryTables::open(&read, &webxdc_key)?;
+        let webxdc_key = self.store.webxdc_storage_key().ok();
+        let tables = HistoryEntryTables::open(&read, webxdc_key.as_ref())?;
         let start = log_row_key(after_seq + 1);
         let end = log_row_key(u64::MAX);
         let mut consumed = after_seq;

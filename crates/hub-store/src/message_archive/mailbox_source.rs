@@ -15,7 +15,7 @@ use hub_core::ids::AccountId;
 
 pub(crate) fn current_history_source(
     read: &redb::ReadTransaction,
-    webxdc_key: &hub_crypto::WebxdcStorageKey,
+    webxdc_key: Option<&hub_crypto::WebxdcStorageKey>,
     account: AccountId,
     history_seq: u64,
     now_ms: u64,
