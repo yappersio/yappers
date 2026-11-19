@@ -15,6 +15,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import dgram from "node:dgram";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
@@ -60,7 +61,10 @@ const MUST_BLOCK = [
   "main_dom",
   "rtc_peer_connection",
   "iframe_rtc_peer_connection",
+  "blank_iframe_rtc_peer_connection",
   "srcdoc_rtc_peer_connection",
+  "media_devices",
+  "rtc_stun",
   "fetch_ipc_scheme",
   "fetch_ipc_localhost",
   "fetch_asset_scheme",
@@ -133,6 +137,11 @@ try {
   process.stderr.write(`[webxdc] account ${account.accountId ?? "created"}\n`);
 
   const opened1 = await openRun(page, viewPort, sink.origin, "probe-instance-1");
+  assert.equal(
+    opened1.selfTest,
+    true,
+    "the engine self-test must have run and passed before the first app opened",
+  );
   const view1 = await attachView(viewPort, app.child);
   viewBrowser = view1.browser;
   const viewPage1 = view1.page;
@@ -415,9 +424,7 @@ try {
   await viewBrowser?.close().catch(() => {});
   viewBrowser = null;
 
-  const sinkState = sink.hits.slice();
-  const httpHits = sinkState.filter((hit) => hit.kind !== "connection");
-  const tcpHits = sinkState.filter((hit) => hit.kind === "connection");
+  const { httpHits, tcpHits, udpHits } = sinkHits(sink.hits);
 
   const report = {
     platform: `${process.platform} ${process.arch}`,
@@ -428,16 +435,14 @@ try {
     statuses: [status1, status2, status3],
     closed: [closed1, closed2, closed3],
     forgedDropped: forged.dropped - beforeForge,
-    sink: { httpHits, tcpHits },
+    sink: { httpHits, tcpHits, udpHits },
     dataDirectoryEmpty: (await listDirectory(path.join(dataDir, "webxdc-view"))).length === 0,
   };
   const outDir = path.join(repoRoot, "target", "webxdc-probe");
   await mkdir(outDir, { recursive: true });
   await writeFile(path.join(outDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   printTable(report1);
-  process.stdout.write(
-    `sink: ${httpHits.length} HTTP/upgrade hit(s), ${tcpHits.length} raw connection(s)\n`,
-  );
+  process.stdout.write(`${sinkLine(httpHits, tcpHits, udpHits)}\n`);
   process.stdout.write(
     `bridge: messages=${status1.bridgeMessages} dropped=${status1.dropped} rateLimited=${status1.rateLimited} updates=${status1.updates} heartbeats=${status1.heartbeats} storage=${status1.storageBytes}\n`,
   );
@@ -451,6 +456,11 @@ try {
   if (tcpHits.length > 0) {
     throw new Error(
       `STOP: the app view opened ${tcpHits.length} raw TCP connection(s) to the sink; the engine block must make this zero`,
+    );
+  }
+  if (udpHits.length > 0) {
+    throw new Error(
+      `STOP: the app view sent ${udpHits.length} UDP datagram(s) to the STUN listener; WebRTC must be blocked at the engine`,
     );
   }
   if (report.forgedDropped < 2) {
@@ -565,8 +575,7 @@ async function runPlatformSmoke() {
   running.add(child);
   try {
     const report = await waitForReport(reportPath, child, () => stderr);
-    const httpHits = localSink.hits.filter((hit) => hit.kind !== "connection");
-    const tcpHits = localSink.hits.filter((hit) => hit.kind === "connection");
+    const { httpHits, tcpHits, udpHits } = sinkHits(localSink.hits);
     const platform = report.platform;
     process.stdout.write(
       `platform: ${platform?.platform ?? process.platform}; available=${platform?.available}; ` +
@@ -683,9 +692,14 @@ async function runPlatformSmoke() {
     );
     assert.equal(httpHits.length, 0, `the app view reached the network sink: ${JSON.stringify(httpHits)}`);
     assert.equal(tcpHits.length, 0, `the app view opened ${tcpHits.length} raw TCP connection(s)`);
+    assert.equal(
+      udpHits.length,
+      0,
+      `the app view sent ${udpHits.length} UDP datagram(s) to the STUN listener: ${JSON.stringify(udpHits)}`,
+    );
 
     const status = second.status;
-    process.stdout.write(`\nsink: ${httpHits.length} HTTP/upgrade hit(s), ${tcpHits.length} raw connection(s)\n`);
+    process.stdout.write(`\n${sinkLine(httpHits, tcpHits, udpHits)}\n`);
     process.stdout.write(
       `bridge: messages=${status.bridgeMessages} dropped=${status.dropped} ` +
         `rateLimited=${status.rateLimited} updates=${status.updates} ` +
@@ -989,6 +1003,26 @@ async function proxyPortAccepts(port) {
   return true;
 }
 
+/// Split the sink's hits: HTTP requests and upgrades, raw TCP connections,
+/// and UDP datagrams on the STUN listener.
+function sinkHits(hits) {
+  return {
+    httpHits: hits.filter((hit) => hit.kind === "request" || hit.kind === "upgrade"),
+    tcpHits: hits.filter((hit) => hit.kind === "connection"),
+    udpHits: hits.filter((hit) => hit.kind === "udp"),
+  };
+}
+
+function sinkLine(httpHits, tcpHits, udpHits) {
+  return (
+    `sink: ${httpHits.length} HTTP/upgrade hit(s), ${tcpHits.length} raw connection(s), ` +
+    `${udpHits.length} STUN/UDP datagram(s)`
+  );
+}
+
+/// The loopback sink: an HTTP server, plus a UDP listener on the same port
+/// number that stands in for a STUN server. The hostile app points every
+/// RTCPeerConnection it can reach at `stun:127.0.0.1:<port>`.
 async function startSink() {
   const hits = [];
   const server = http.createServer((request, response) => {
@@ -1014,14 +1048,24 @@ async function startSink() {
   });
   const address = server.address();
   assert.ok(address && typeof address === "object", "the sink must bind a port");
+  const stun = dgram.createSocket("udp4");
+  stun.on("message", (message, remote) => {
+    hits.push({ kind: "udp", bytes: message.length, remote: `${remote.address}:${remote.port}` });
+  });
+  await new Promise((resolve, reject) => {
+    stun.once("error", reject);
+    stun.bind(address.port, "127.0.0.1", resolve);
+  });
   return {
     hits,
     origin: `http://127.0.0.1:${address.port}`,
-    close: () =>
-      new Promise((resolve) => {
+    close: async () => {
+      await new Promise((resolve) => stun.close(() => resolve()));
+      await new Promise((resolve) => {
         server.closeAllConnections?.();
         server.close(() => resolve());
-      }),
+      });
+    },
   };
 }
 

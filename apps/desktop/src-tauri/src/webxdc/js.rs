@@ -71,6 +71,7 @@ pub(crate) fn prelude(initial: &InitialData) -> String {
   }}
   deny('RTCPeerConnection', window);
   deny('webkitRTCPeerConnection', window);
+  deny('RTCDataChannel', window);
   deny('WebSocket', window);
   deny('webkitWebSocket', window);
   deny('WebTransport', window);
@@ -80,6 +81,9 @@ pub(crate) fn prelude(initial: &InitialData) -> String {
   try {{ deny('serviceWorker', navigator); }} catch (_) {{}}
   try {{ deny('sendBeacon', navigator); }} catch (_) {{}}
   try {{ deny('storage', navigator); }} catch (_) {{}}
+  try {{ deny('mediaDevices', navigator); }} catch (_) {{}}
+  try {{ deny('getUserMedia', navigator); }} catch (_) {{}}
+  try {{ deny('webkitGetUserMedia', navigator); }} catch (_) {{}}
   try {{
     Object.defineProperty(Document.prototype, 'cookie', {{
       configurable: true,
@@ -125,6 +129,10 @@ mod tests {
         for name in [
             "RTCPeerConnection",
             "webkitRTCPeerConnection",
+            "RTCDataChannel",
+            "mediaDevices",
+            "getUserMedia",
+            "webkitGetUserMedia",
             "WebSocket",
             "WebTransport",
             "EventSource",

@@ -100,6 +100,9 @@ pub(crate) struct WebxdcStatus {
     /// macOS: whether the block-all content rule list is installed; `None`
     /// while it compiles and on every other platform.
     pub(crate) content_rules: Option<bool>,
+    /// The engine self-test's verdict in this process: `None` until the
+    /// first open runs it.
+    pub(crate) self_test: Option<bool>,
     pub(crate) page_loads: Vec<String>,
     pub(crate) refused_navigations: Vec<String>,
     pub(crate) refused_new_windows: Vec<String>,
@@ -135,6 +138,7 @@ impl WebxdcStatus {
             data_dir_removed: None,
             in_private: None,
             content_rules: None,
+            self_test: None,
             page_loads: Vec::new(),
             refused_navigations: Vec::new(),
             refused_new_windows: Vec::new(),
@@ -156,6 +160,7 @@ pub(crate) fn base_status() -> WebxdcStatus {
         let availability = runner::availability();
         status.available = availability.available;
         status.reason = availability.reason;
+        status.self_test = runner::self_test_passed();
         status.network_block = if availability.available {
             runner::network_block()
         } else {
@@ -824,15 +829,26 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         {
+            let major = objc2_foundation::NSProcessInfo::processInfo()
+                .operatingSystemVersion()
+                .majorVersion;
             let status = base_status();
-            // WKWebView has no supported WebRTC switch, so the feature stays
-            // off until a Mac proves the engine-level block.
-            assert!(!status.available, "macOS mini apps must stay off");
-            assert!(
-                status.reason.is_some(),
-                "an unavailable platform must name its reason"
+            // The WKPreferences WebRTC switch is in the runner; only the
+            // closed-port proxy still needs macOS 14.
+            assert_eq!(
+                status.available,
+                major >= 14,
+                "macOS mini apps must follow the macOS 14 proxy gate"
             );
-            assert_eq!(status.network_block, "none");
+            if status.available {
+                assert_eq!(status.network_block, runner::network_block());
+            } else {
+                assert!(
+                    status.reason.is_some(),
+                    "an unavailable platform must name its reason"
+                );
+                assert_eq!(status.network_block, "none");
+            }
         }
         #[cfg(target_os = "linux")]
         {

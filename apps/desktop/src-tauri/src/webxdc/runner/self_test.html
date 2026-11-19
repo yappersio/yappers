@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Mini app engine self-test</title>
+  </head>
+  <body>
+    <script>
+      // The host's engine self-test (webxdc/runner/self_test.rs). It runs in a
+      // throwaway view of the exact app configuration and reports, for the
+      // main frame, a src-less iframe and an about:blank iframe, whether each
+      // capability is "absent", "throws" or "usable". Every check is
+      // synchronous: an app reaches a new frame's realm in the same task.
+      (function () {
+        "use strict";
+
+        function constructorOutcome(scope, name) {
+          var value;
+          try {
+            value = scope[name];
+          } catch (_) {
+            return "throws";
+          }
+          if (value === undefined || value === null) return "absent";
+          try {
+            var made = new value();
+            try {
+              if (made && typeof made.close === "function") made.close();
+            } catch (_) {}
+            return "usable";
+          } catch (_) {
+            return "throws";
+          }
+        }
+
+        // An empty constraint set is rejected before any permission prompt,
+        // so a real getUserMedia answers with a promise and never asks.
+        function mediaOutcome(scope) {
+          var devices;
+          try {
+            devices = scope.navigator.mediaDevices;
+          } catch (_) {
+            return "throws";
+          }
+          if (devices === undefined || devices === null) return "absent";
+          var getUserMedia;
+          try {
+            getUserMedia = devices.getUserMedia;
+          } catch (_) {
+            return "throws";
+          }
+          if (typeof getUserMedia !== "function") return "absent";
+          try {
+            var pending = getUserMedia.call(devices, {});
+            if (pending && typeof pending.catch === "function") pending.catch(function () {});
+            return "usable";
+          } catch (_) {
+            return "throws";
+          }
+        }
+
+        function check(scope) {
+          return {
+            RTCPeerConnection: constructorOutcome(scope, "RTCPeerConnection"),
+            webkitRTCPeerConnection: constructorOutcome(scope, "webkitRTCPeerConnection"),
+            RTCDataChannel: constructorOutcome(scope, "RTCDataChannel"),
+            getUserMedia: mediaOutcome(scope),
+          };
+        }
+
+        function frame(src) {
+          var element = document.createElement("iframe");
+          if (src !== null) element.setAttribute("src", src);
+          document.body.appendChild(element);
+          var scope = element.contentWindow;
+          if (!scope) return undefined;
+          return check(scope);
+        }
+
+        var frames = { main: check(window) };
+        var srcless = frame(null);
+        if (srcless) frames.srcless = srcless;
+        var blank = frame("about:blank");
+        if (blank) frames.blank = blank;
+        window.ipc.postMessage(JSON.stringify({ type: "self-test", frames: frames }));
+      })();
+    </script>
+  </body>
+</html>
