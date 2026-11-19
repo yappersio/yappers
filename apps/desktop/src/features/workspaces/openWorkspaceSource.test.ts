@@ -36,4 +36,8 @@ describe("explicit source-to-Workspace handoff", () => {
     expect(workspaceSourceFromCommand({ kind: "open-person", accountId: "peer" })).toEqual({ kind: "dm", peerId: "peer" });
     expect(workspaceSourceFromCommand({ kind: "open-shortcuts" })).toBeNull();
   });
+  it("opens no canvas source for an app room this build cannot render", () => {
+    expect(workspaceSourceFromCommand({ kind: "open-channel", spaceId: "s", channelId: "c" }, "app")).toBeNull();
+    expect(workspaceSourceFromCommand({ kind: "open-channel", spaceId: "s", channelId: "c" }, "text")?.kind).toBe("channel");
+  });
 });
