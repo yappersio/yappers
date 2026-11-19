@@ -1455,7 +1455,7 @@ impl SyncInvalidationBaseline {
         let (projection_changed, routes_changed) = match self.applied_document {
             DeviceSyncAppliedDocument::AccountCore => self.view.as_ref().map_or_else(
                 || {
-                    let contacts_changed = !rebuilt.contacts().next().is_none();
+                    let contacts_changed = rebuilt.contacts().next().is_some();
                     (
                         rebuilt.profile().is_some()
                             || !rebuilt.space_directory().is_empty()

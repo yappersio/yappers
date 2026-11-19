@@ -491,9 +491,9 @@ impl DmServeContext {
             }
             None
         } else {
-            if !view
+            if view
                 .contact(requester)
-                .is_some_and(|contact| contact.state == ContactState::ACCEPTED)
+                .is_none_or(|contact| contact.state != ContactState::ACCEPTED)
             {
                 return Err(());
             }

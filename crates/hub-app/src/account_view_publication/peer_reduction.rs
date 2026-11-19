@@ -109,7 +109,7 @@ impl AccountAuthoring {
         use crate::sync::account_core_target::{AccountCoreAuthoringError, AccountCoreTarget};
         let account = self.part.account_id;
         let Some(checkpoint) = self.part.applied_checkpoint.as_ref() else {
-            return Ok(AccountCoreTarget::generation_one(account)?);
+            return AccountCoreTarget::generation_one(account);
         };
         let descriptor = crate::sync::AccountDocumentDescriptor::account_core_generation(
             account,

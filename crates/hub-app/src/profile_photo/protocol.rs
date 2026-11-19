@@ -60,9 +60,9 @@ pub(crate) fn participants(
             return Err(ProfilePhotoError::Unauthorized);
         }
         let view = app.current_view(local).map_err(state_error)?;
-        if !view
+        if view
             .contact(other)
-            .is_some_and(|contact| contact.state == ContactState::ACCEPTED)
+            .is_none_or(|contact| contact.state != ContactState::ACCEPTED)
         {
             return Err(ProfilePhotoError::Unauthorized);
         }

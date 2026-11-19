@@ -77,9 +77,9 @@ impl HubApp {
                 .ok_or(ProfileAvatarError::PhotoPending);
         }
         let view = self.current_view(local_account)?;
-        if !view
+        if view
             .contact(account_id)
-            .is_some_and(|contact| contact.state == ContactState::ACCEPTED)
+            .is_none_or(|contact| contact.state != ContactState::ACCEPTED)
         {
             return Ok(None);
         }

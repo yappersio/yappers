@@ -208,11 +208,8 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
                 changed = true;
                 // An orphan selector only identifies which unsigned projection to
                 // invalidate; it is never promoted to signed provenance.
-                match keys::decode_lane_index_key(key.value()) {
-                    Ok((account, selector, _, _)) => {
-                        affected_peers.insert((account, selector.peer_account));
-                    }
-                    Err(_) => {}
+                if let Ok((account, selector, _, _)) = keys::decode_lane_index_key(key.value()) {
+                    affected_peers.insert((account, selector.peer_account));
                 }
             }
         }
