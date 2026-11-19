@@ -459,7 +459,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     ),
     body,
     keyPendingTip && message.content.kind === "keyPending" ? keyPendingInfoTip(text) : undefined,
-    (attachment) => {
+    (attachment, fallback) => {
       const sticker = message.content.kind === "available" ? message.content.sticker : null;
       if (sticker === undefined || sticker === null) return null;
       return (
@@ -469,6 +469,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
           createOperationId={message.createOperationId}
           attachment={attachment}
           sticker={sticker}
+          fallback={fallback}
         />
       );
     },
@@ -658,7 +659,8 @@ export function rowContent(
   body: MessageBodyParts,
   /** The run's one (?), for a locked message that opens it (#168). */
   tip?: ReactNode,
-  renderSticker?: (attachment: ScopedAvailableAttachment) => ReactNode,
+  /** Draws a sticker; `fallback` is its ordinary attachment card, for a sticker that fails. */
+  renderSticker?: (attachment: ScopedAvailableAttachment, fallback: ReactNode) => ReactNode,
 ): MessageRowContent {
   const content = message.content;
   switch (content.kind) {
@@ -668,7 +670,7 @@ export function rowContent(
       const sticker = !gif && content.sticker !== undefined && content.sticker !== null
         && content.attachments.length === 1
         && content.attachments[0].state === "available"
-        ? renderSticker?.(content.attachments[0])
+        ? renderSticker?.(content.attachments[0], renderAttachment(content.attachments[0]))
         : undefined;
       const expression = gif || sticker !== undefined;
       return {

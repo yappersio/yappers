@@ -1,13 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
-import { previewScopedAttachment } from "../../bridge/scopedAttachmentsBridge";
+import { scopedStickerBytes } from "../../bridge/scopedExpressionsBridge";
 import type { ScopedMessageAttachment, ScopedMessageSticker } from "../../bridge/scopedMessageDto";
 
 /**
  * One received Space sticker (design slice D8): its cleaned attachment
  * bytes at most 160 px, the title as its alt text, and no file chrome. A
- * sticker this device has not downloaded, or one whose bytes do not load,
- * falls back to its ordinary attachment card (the caller keeps that view).
+ * sticker this device has not downloaded is the caller's attachment card;
+ * one whose bytes do not load or do not match its id shows `fallback`, the
+ * same card, never an empty row (review M1).
  */
 export function StickerMessageView({
   spaceId,
@@ -15,12 +16,14 @@ export function StickerMessageView({
   createOperationId,
   attachment,
   sticker,
+  fallback,
 }: {
   spaceId: string;
   channelId: string;
   createOperationId: string;
   attachment: ScopedMessageAttachment;
   sticker: ScopedMessageSticker;
+  fallback: ReactNode;
 }) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -30,10 +33,12 @@ export function StickerMessageView({
     if (!available) return undefined;
     let live = true;
     let created: string | null = null;
-    previewScopedAttachment(spaceId, channelId, createOperationId, attachment.originOperationId)
-      .then((buffer) => {
+    scopedStickerBytes(spaceId, channelId, createOperationId)
+      .then((bytes) => {
         if (!live) return;
-        created = URL.createObjectURL(new Blob([buffer], { type: "image/webp" }));
+        const copy = new ArrayBuffer(bytes.byteLength);
+        new Uint8Array(copy).set(bytes);
+        created = URL.createObjectURL(new Blob([copy], { type: "image/webp" }));
         setUrl(created);
       })
       .catch(() => {
@@ -45,7 +50,7 @@ export function StickerMessageView({
     };
   }, [available, spaceId, channelId, createOperationId, attachment.originOperationId]);
 
-  if (!available || failed) return null;
+  if (!available || failed) return <>{fallback}</>;
   if (url === null) {
     return (
       <div

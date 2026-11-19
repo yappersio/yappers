@@ -71,6 +71,22 @@ export function scopedSendSticker(
   });
 }
 
+/**
+ * One Space sticker message's WebP (review H2): the host refuses it unless its
+ * bytes hash to the marker's sticker id and fit its bounds.
+ */
+export function scopedStickerBytes(
+  spaceId: string,
+  channelId: string,
+  createOperationId: string,
+): Promise<Uint8Array> {
+  return invoke<number[]>("scoped_sticker_bytes", { spaceId, channelId, createOperationId })
+    .then((value) => {
+      if (!Array.isArray(value)) throw new BridgeValidationError("scoped_sticker_bytes");
+      return Uint8Array.from(value);
+    });
+}
+
 export function scopedExpressionsList(spaceId: string): Promise<ScopedExpressionsList> {
   return invoke<unknown>("scoped_expressions_list", { spaceId }).then(parseList);
 }
