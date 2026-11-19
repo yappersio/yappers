@@ -89,11 +89,10 @@ fn updater_gate_migration(write: &WriteTransaction) -> StoreResult<()> {
     Ok(())
 }
 
-/// The synthetic migration's marker row, ignored by the data fingerprint so the rows before and
-/// after the ladder can be compared exactly. The fingerprint module is test-support only, so a
-/// plain library build sees no use of this name.
-#[allow(dead_code)]
-pub(crate) const UPDATER_GATE_MIGRATION_KEY: &str = "updater_gate_synthetic_migration";
+/// The synthetic migration's marker row. The data fingerprint skips the whole `meta` table, so
+/// the user rows before and after the ladder compare exactly. The release-gate fixture writes it;
+/// the desktop fixture's diagnostic reads the same constant.
+pub const UPDATER_GATE_MIGRATION_KEY: &str = "updater_gate_synthetic_migration";
 
 /// The schema stamp a store's meta table holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

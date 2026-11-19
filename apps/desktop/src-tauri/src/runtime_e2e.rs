@@ -117,7 +117,7 @@ pub(crate) fn runtime_e2e_store_fingerprint(
             .persisted_data_table_names()
             .map_err(|_| unavailable())?,
         migration_marker: store
-            .diagnostic_meta_u64("updater_gate_synthetic_migration")
+            .diagnostic_meta_u64(hub_store::UPDATER_GATE_MIGRATION_KEY)
             .map_err(|_| unavailable())?,
         table_digests: store.persisted_table_digests().map_err(|_| unavailable())?,
     })

@@ -1,6 +1,5 @@
 //! Immutable diagnostic fingerprint of every persisted table row, not physical
 //! redb allocator/header bytes. No database handles, keys or values are exposed.
-use crate::schema_init::UPDATER_GATE_MIGRATION_KEY;
 use crate::{Store, StoreError};
 use redb::{
     Key, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
@@ -248,8 +247,8 @@ pub fn read_only_fingerprints(data_dir: &Path) -> Result<ReadOnlyFingerprints, S
         })?;
     let read = database.begin_read()?;
     Ok(ReadOnlyFingerprints {
-        full: fingerprint_read(&read, &[], &[])?,
-        data: fingerprint_read(&read, OPERATIONAL_TABLES, &[UPDATER_GATE_MIGRATION_KEY])?,
+        full: fingerprint_read(&read, &[])?,
+        data: fingerprint_read(&read, OPERATIONAL_TABLES)?,
         data_table_names: data_table_names_from(&read)?,
         table_digests: table_digests_from(&read)?,
     })
@@ -523,16 +522,16 @@ impl Store {
     /// Inventory/type mismatch is an error, never a partial "unchanged" result.
     pub fn persisted_rows_fingerprint(&self) -> Result<PersistedRowsFingerprint, StoreError> {
         let read = self.database().begin_read()?;
-        fingerprint_read(&read, &[], &[])
+        fingerprint_read(&read, &[])
     }
 
-    /// The same fingerprint over the user-data tables only: operational rows that a launch may
-    /// rewrite without user action are skipped, and so is the release-gate fixture's synthetic
-    /// migration marker. A release gate compares this across an update; the full fingerprint is
-    /// still recorded beside it.
+    /// The same fingerprint over the user-data tables only: operational tables that a launch may
+    /// rewrite without user action (including `meta`, where the fixture's migration marker lives)
+    /// are skipped. A release gate compares this across an update; the full fingerprint is still
+    /// recorded beside it.
     pub fn persisted_data_fingerprint(&self) -> Result<PersistedRowsFingerprint, StoreError> {
         let read = self.database().begin_read()?;
-        fingerprint_read(&read, OPERATIONAL_TABLES, &[UPDATER_GATE_MIGRATION_KEY])
+        fingerprint_read(&read, OPERATIONAL_TABLES)
     }
 
     /// One `meta` integer, for diagnostics that must name a specific marker row.
@@ -574,7 +573,7 @@ fn table_digests_from(read: &ReadTransaction) -> Result<BTreeMap<String, String>
     let mut digests = BTreeMap::new();
     for name in actual {
         let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
-        hash_named_table(read, &mut hasher, &name, &[])?;
+        hash_named_table(read, &mut hasher, &name)?;
         digests.insert(
             name,
             data_encoding::HEXLOWER.encode(hasher.finalize().as_bytes()),
@@ -586,7 +585,6 @@ fn table_digests_from(read: &ReadTransaction) -> Result<BTreeMap<String, String>
 fn fingerprint_read(
     read: &ReadTransaction,
     skip_tables: &[&str],
-    skip_meta_keys: &[&str],
 ) -> Result<PersistedRowsFingerprint, StoreError> {
     let actual: BTreeSet<String> = read
         .list_tables()?
@@ -603,7 +601,7 @@ fn fingerprint_read(
         if skip_tables.contains(&name.as_str()) {
             continue;
         }
-        let rows = hash_named_table(read, &mut hasher, name, skip_meta_keys)?;
+        let rows = hash_named_table(read, &mut hasher, name)?;
         row_count = row_count.checked_add(rows).ok_or(StoreError::Corrupt(
             "persisted-row fingerprint count overflow",
         ))?;
@@ -619,10 +617,9 @@ fn hash_named_table(
     read: &ReadTransaction,
     hasher: &mut blake3::Hasher,
     name: &str,
-    skip_meta_keys: &[&str],
 ) -> Result<u64, StoreError> {
     match name {
-        "meta" => hash_meta_table(read, hasher, name, skip_meta_keys),
+        "meta" => hash_table::<&str, u64>(read, hasher, name),
         "content_pin_usage" | "store_audit_state" => hash_table::<&str, u64>(read, hasher, name),
         "content_resource_policy" | "outbox_usage" => hash_table::<&str, &[u8]>(read, hasher, name),
         "account_evidence_revision"
@@ -677,35 +674,6 @@ fn hash_table<K: Key + 'static, V: Value + 'static>(
         return Err(StoreError::Corrupt(
             "persisted-row fingerprint row count differs",
         ));
-    }
-    Ok(count)
-}
-/// The `meta` table is `<&str, u64>`; `skip_keys` leaves the schema stamps and the fixture's
-/// synthetic migration marker out of the data fingerprint.
-fn hash_meta_table(
-    read: &ReadTransaction,
-    hasher: &mut blake3::Hasher,
-    name: &str,
-    skip_keys: &[&str],
-) -> Result<u64, StoreError> {
-    hash_bytes(hasher, name.as_bytes());
-    let table = read.open_table(TableDefinition::<&str, u64>::new(name))?;
-    let mut count = 0_u64;
-    let mut rows = Vec::new();
-    for row in table.iter()? {
-        let (key, value) = row?;
-        if skip_keys.contains(&key.value()) {
-            continue;
-        }
-        rows.push((key.value().as_bytes().to_vec(), value.value()));
-    }
-    hasher.update(&(rows.len() as u64).to_be_bytes());
-    for (key, value) in rows {
-        hash_bytes(hasher, &key);
-        hash_bytes(hasher, <u64 as Value>::as_bytes(&value).as_ref());
-        count = count.checked_add(1).ok_or(StoreError::Corrupt(
-            "persisted-row fingerprint count overflow",
-        ))?;
     }
     Ok(count)
 }
@@ -815,7 +783,8 @@ mod tests {
         );
     }
     #[test]
-    fn the_data_fingerprint_skips_operational_rows_and_the_migration_marker() {
+    fn the_data_fingerprint_skips_operational_tables() {
+        use crate::schema_init::UPDATER_GATE_MIGRATION_KEY;
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let before = store.persisted_data_fingerprint().unwrap();

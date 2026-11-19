@@ -444,7 +444,7 @@ pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
 pub use schema_init::initialize_with_migrations_for_test;
 pub use schema_init::{
     CURRENT_SCHEMA_VERSION, FIRST_SCHEMA_VERSION, MIN_READER_SCHEMA_VERSION, MigrationStep,
-    SHIPPED_SCHEMA_VERSIONS,
+    SHIPPED_SCHEMA_VERSIONS, UPDATER_GATE_MIGRATION_KEY,
 };
 pub use scoped_attachment_reference_page::{
     MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE, ScopedAttachmentReferenceCandidate,

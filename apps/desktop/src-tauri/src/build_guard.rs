@@ -1,6 +1,7 @@
-//! The build guard for harness-only features (runtime-e2e and swarm-hooks):
-//! neither may reach a signed, unmarked desktop build. `build.rs` includes
-//! this file; the unit tests below run with the library's tests.
+//! The build guard for harness-only features (runtime-e2e, swarm-hooks and
+//! updater-gate-fixture, whose store feature also requires a marker): none may
+//! reach a signed, unmarked desktop build. `build.rs` includes this file; the
+//! unit tests below run with the library's tests.
 
 /// Environment keys that name a signing identity or certificate.
 pub(crate) const RUNTIME_SIGNING_ENV: &[&str] = &[
