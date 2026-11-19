@@ -1032,9 +1032,7 @@ mod tests {
 
     #[test]
     fn the_view_url_is_the_xdc_document() {
-        let url = view_url_of(None);
-        assert!(url.starts_with(VIEW_ORIGIN), "{url}");
-        assert!(url.ends_with("/index.html"), "{url}");
+        assert_eq!(view_url_of(None), format!("{VIEW_ORIGIN}/index.html"));
     }
 
     fn view_url_of(probe: Option<&str>) -> String {

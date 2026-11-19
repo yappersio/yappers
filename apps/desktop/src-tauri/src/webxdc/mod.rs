@@ -673,19 +673,6 @@ pub(crate) fn platform_probe_script() -> Option<String> {
     )
 }
 
-/// Test support for the harness's platform assertion.
-#[cfg(test)]
-pub(crate) fn available_for_test() -> bool {
-    #[cfg(desktop)]
-    {
-        runner::availability().available
-    }
-    #[cfg(not(desktop))]
-    {
-        false
-    }
-}
-
 /// Close the running app view before the account changes: its bridge is bound
 /// to the account that is leaving, and its native child would otherwise stay
 /// on screen over the next account's page.
@@ -783,7 +770,7 @@ mod tests {
 
     #[test]
     fn the_platform_gate_matches_the_compiled_runner() {
-        let expected = if cfg!(windows) {
+        let expected_name = if cfg!(windows) {
             "windows"
         } else if cfg!(target_os = "macos") {
             "macos"
@@ -794,11 +781,53 @@ mod tests {
         } else {
             "ios"
         };
-        assert_eq!(platform_name(), expected);
-        #[cfg(desktop)]
-        assert_eq!(available_for_test(), runner::availability().available);
+        assert_eq!(platform_name(), expected_name);
+        #[cfg(windows)]
+        {
+            assert!(
+                base_status().available,
+                "the Windows runner is always available"
+            );
+            assert_eq!(base_status().network_block, runner::network_block());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_foundation::NSProcessInfo;
+
+            let major = NSProcessInfo::processInfo()
+                .operatingSystemVersion()
+                .majorVersion;
+            assert_eq!(
+                base_status().available,
+                major >= 14,
+                "macOS availability must follow the version gate"
+            );
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let backend = std::env::var("GDK_BACKEND").ok();
+            let display = std::env::var_os("DISPLAY").is_some();
+            let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+            let expected = match backend
+                .as_deref()
+                .and_then(|value| value.split(',').next())
+                .map(str::trim)
+            {
+                Some("x11") => true,
+                Some(_) => false,
+                None => display && !wayland,
+            };
+            assert_eq!(
+                base_status().available,
+                expected,
+                "Linux availability must follow the X11 session gate"
+            );
+        }
         #[cfg(not(desktop))]
-        assert!(!available_for_test());
+        assert!(
+            !base_status().available,
+            "a non-desktop build has no runner"
+        );
     }
 
     #[cfg(feature = "runtime-e2e")]
