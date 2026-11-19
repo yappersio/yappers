@@ -5,6 +5,7 @@ use super::super::{
     RoutePublicationReport, RoutePublicationRuntimeError, RoutePublicationTrigger,
 };
 use crate::backoff::capped_doubling;
+use crate::mailbox::authority::current::AuthorityPublishReport;
 use std::time::Duration;
 use tokio::{sync::oneshot, time::Instant};
 /// The failed publications of one route, by its digest.
@@ -99,4 +100,47 @@ pub(in crate::route_publication_runtime) fn refresh_deadline(expires_at_ms: u64)
 pub(in crate::route_publication_runtime) fn record_prepare_failure(attempts: &mut u8) -> bool {
     *attempts = attempts.saturating_add(1);
     *attempts < MAX_ROUTE_PUBLICATION_ATTEMPTS
+}
+
+/// Whether a finite turn may reset its failure budget. An unmergeable sibling authority is not
+/// progress: another turn must read it again under the same bounded backoff.
+pub(in crate::route_publication_runtime) fn publication_progressed(
+    report: &AuthorityPublishReport,
+) -> bool {
+    (report.pages > 0 || report.control_progress || report.owner_sync_needed)
+        && !report.union_pending
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(
+        pages: usize,
+        control_progress: bool,
+        owner_sync_needed: bool,
+        union_pending: bool,
+    ) -> AuthorityPublishReport {
+        AuthorityPublishReport {
+            stores: 1,
+            published: 1,
+            recovered: 1,
+            pages,
+            authority_pages: 0,
+            control_progress,
+            authority_changed: false,
+            owner_sync_needed,
+            union_pending,
+            stopped: Vec::new(),
+        }
+    }
+
+    /// A sibling authority this device cannot merge is a failed attempt, not progress: counting
+    /// it as progress skips the backoff and the attempt cap, so the turn repeats forever.
+    #[test]
+    fn a_pending_sibling_union_is_not_publication_progress() {
+        assert!(!publication_progressed(&report(0, false, false, true)));
+        assert!(!publication_progressed(&report(1, false, false, true)));
+        assert!(publication_progressed(&report(1, false, false, false)));
+    }
 }

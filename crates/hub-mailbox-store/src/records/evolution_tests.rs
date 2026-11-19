@@ -55,8 +55,7 @@ fn unknown_candidate_entry_does_not_block_other_expired_candidates() {
         wall_ms: fixture.clock.wall_ms + policy::DAY_MS,
         monotonic_ms: fixture.clock.monotonic_ms + policy::DAY_MS,
     };
-    let cleaned = fixture.store.cleanup_records(later).unwrap();
-    assert!(*cleaned.outcome() > 0);
+    fixture.store.cleanup_records(later).unwrap().into_outcome();
     let usage = fixture
         .store
         .read(|tx| counters::allocation_usage(tx, fixture.allocation))

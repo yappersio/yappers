@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::{
-    counters,
+    ClockSample, counters,
     group::tests::put,
     records::fixtures::{publication, publish},
     test_support::Fixture,
@@ -14,6 +14,8 @@ use hub_core::mailbox::{
     records::{MAX_RECORD_PAGE_BYTES, RecordKind},
     storage_types::{control_rows::ControlUsage, record_rows::RecordPointerRow, slots::SlotRecord},
 };
+
+const DAY_MS: u64 = 86_400_000;
 
 fn rich_fixture() -> Fixture {
     let f = Fixture::new(2);
@@ -69,6 +71,59 @@ fn semantic_verification_accepts_custody_retired_records_and_partial_candidates(
     let report = f.store.compact_stopped(&backup).unwrap();
     assert!(report.backup_message.exists());
     assert!(report.backup_ledger.exists());
+}
+
+#[test]
+fn an_abandoned_partial_candidate_remains_reconcilable() {
+    let f = Fixture::new(1);
+    let pages = vec![vec![1; 40]; 18];
+    let candidate = publication(&f, RecordKind::ACCOUNT_AUTHORITY, 1, 1, None, &pages);
+    f.store
+        .record_put(f.clock, &f.actors[0], &f.context(0, 43), &candidate[0])
+        .unwrap()
+        .into_outcome();
+    let later = ClockSample {
+        wall_ms: f.clock.wall_ms + DAY_MS,
+        monotonic_ms: f.clock.monotonic_ms + DAY_MS,
+    };
+    let next = publication(
+        &f,
+        RecordKind::ACCOUNT_AUTHORITY,
+        2,
+        2,
+        None,
+        &[vec![2; 40]],
+    );
+    assert!(matches!(
+        f.store
+            .record_put(later, &f.actors[0], &f.context(0, 44), &next[0]),
+        Err(StoreError::RetryLater)
+    ));
+    reconcile::verify(&f.store.db, &f.store.ledger, f.store.config()).unwrap();
+}
+
+#[test]
+fn cleanup_of_an_abandoned_partial_candidate_reclaims_its_exact_reservation() {
+    let f = Fixture::new(1);
+    let pages = vec![vec![1; 40]; 18];
+    let candidate = publication(&f, RecordKind::ACCOUNT_AUTHORITY, 1, 1, None, &pages);
+    f.store
+        .record_put(f.clock, &f.actors[0], &f.context(0, 45), &candidate[0])
+        .unwrap()
+        .into_outcome();
+    let later = ClockSample {
+        wall_ms: f.clock.wall_ms + DAY_MS,
+        monotonic_ms: f.clock.monotonic_ms + DAY_MS,
+    };
+    let cleaned = f.store.cleanup_records(later).unwrap();
+    assert_eq!(*cleaned.outcome(), 1);
+    let usage = f
+        .store
+        .read(|tx| counters::allocation_usage(tx, f.allocation))
+        .unwrap();
+    assert_eq!(usage.record_bytes, 0);
+    assert_eq!(usage.record_candidates, 0);
+    reconcile::verify(&f.store.db, &f.store.ledger, f.store.config()).unwrap();
 }
 
 #[test]

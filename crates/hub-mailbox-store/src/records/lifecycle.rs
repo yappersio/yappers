@@ -121,6 +121,7 @@ impl Store {
         let key = schema::record_key(allocation, kind, &id);
         let candidate: CandidateRecordRow =
             tables::get(tx, schema::RECORD_CANDIDATES, &key)?.ok_or(StoreError::Integrity)?;
+        let head = candidate.head.decode()?;
         let mut pointer = pointer(tx, allocation, kind)?;
         if pointer.candidate != Some(id) || pointer.current == Some(id) {
             return Err(StoreError::Integrity);
@@ -128,8 +129,48 @@ impl Store {
         if tables::raw_get(tx, schema::RECORD_GC, &key)?.is_some() {
             return Err(StoreError::Integrity);
         }
+        // The candidate owns only the pages that arrived (MS-1), so release
+        // exactly those bytes now instead of a declared-page GC row.
+        let mut pages = 0_u32;
+        let mut page_bytes = 0_u64;
+        for index in 0..head.page_count {
+            let page_key = schema::page_key(allocation, kind, &id, index);
+            if let Some(page) = tables::remove(tx, schema::RECORD_PAGES, &page_key)? {
+                pages = pages.checked_add(1).ok_or(StoreError::Integrity)?;
+                page_bytes = page_bytes
+                    .checked_add(u64::try_from(page.len()).map_err(|_| StoreError::Integrity)?)
+                    .ok_or(StoreError::Integrity)?;
+            }
+        }
+        let reserved = policy::HEAD_CHARGE
+            .checked_add(
+                u64::from(pages)
+                    .checked_mul(policy::PAGE_CHARGE)
+                    .ok_or(StoreError::Integrity)?,
+            )
+            .and_then(|charge| charge.checked_add(page_bytes))
+            .ok_or(StoreError::Integrity)?;
+        if pages != candidate.received_pages
+            || page_bytes != candidate.received_bytes
+            || reserved != candidate.reserved_charge
+        {
+            return Err(StoreError::Integrity);
+        }
         pointer.candidate = None;
+        pointer.charged_bytes = pointer
+            .charged_bytes
+            .checked_sub(candidate.reserved_charge)
+            .ok_or(StoreError::Integrity)?;
+        let mut global = counters::global(tx)?;
         let mut usage = super::usage(tx, allocation)?;
+        global.record_bytes = global
+            .record_bytes
+            .checked_sub(candidate.reserved_charge)
+            .ok_or(StoreError::Integrity)?;
+        usage.record_bytes = usage
+            .record_bytes
+            .checked_sub(candidate.reserved_charge)
+            .ok_or(StoreError::Integrity)?;
         usage.record_candidates = usage
             .record_candidates
             .checked_sub(1)
@@ -140,28 +181,8 @@ impl Store {
                 .checked_sub(1)
                 .ok_or(StoreError::Integrity)?;
         }
-        tables::put(
-            tx,
-            schema::RECORD_HEADS,
-            &key,
-            &StoredRecordRow {
-                head: candidate.head,
-                state: StoredRecordState::DELETING,
-                charged_bytes: candidate.reserved_charge,
-                ext: Default::default(),
-            },
-        )?;
-        tables::put(
-            tx,
-            schema::RECORD_GC,
-            &key,
-            &RecordGcRow {
-                remaining_charge: candidate.reserved_charge,
-                next_page: 0,
-                ext: Default::default(),
-            },
-        )?;
         tables::remove(tx, schema::RECORD_CANDIDATES, &key)?;
+        counters::put_global(tx, &global)?;
         counters::put_allocation_usage(tx, allocation, &usage)?;
         tables::put(
             tx,

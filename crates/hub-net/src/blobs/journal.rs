@@ -30,6 +30,9 @@ fn hash_content_range(hash: CiphertextBlobHash) -> ([u8; 64], [u8; 64]) {
 pub(super) struct PinJournal {
     database: Mutex<Option<Arc<redb::Database>>>,
     pub(super) was_clean: bool,
+    /// E1/F7: hashes whose unclean-start check could not reach a verdict this session. While a
+    /// hash is here no pin may name it; a later start checks it again.
+    unverified: Mutex<std::collections::BTreeSet<CiphertextBlobHash>>,
     /// Test 0.0.1 #213: the download leases this store recorded lately, by hash, with the
     /// expected bytes they cover and when they were recorded. A range of a download in
     /// progress whose lease was recorded less than [`DOWNLOAD_LEASE_REFRESH`] ago needs no
@@ -95,6 +98,7 @@ impl PinJournal {
             Ok(Arc::new(Self {
                 database: Mutex::new(Some(database)),
                 was_clean,
+                unverified: Mutex::default(),
                 recent_leases: Mutex::default(),
                 lease_epoch: std::sync::atomic::AtomicU64::new(0),
             }))
@@ -305,6 +309,31 @@ impl PinJournal {
             Ok(())
         })
         .await
+    }
+
+    /// E1/F7: records a hash whose unclean-start check reached no verdict, so no new pin may
+    /// name it this session. The rows stay for the next start to check again.
+    pub(super) fn mark_unverified(&self, hash: CiphertextBlobHash) {
+        self.unverified
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(hash);
+    }
+
+    /// Whether `hash`'s unclean-start check has no verdict yet in this session.
+    pub(super) fn is_unverified(&self, hash: CiphertextBlobHash) -> bool {
+        self.unverified
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&hash)
+    }
+
+    /// A later definitive verdict makes the hash pinnable again.
+    pub(super) fn clear_unverified(&self, hash: CiphertextBlobHash) {
+        self.unverified
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&hash);
     }
 
     /// Whether `hash` is condemned: its stored bytes failed the unclean-start check and have
@@ -1151,6 +1180,77 @@ mod close_tests {
             "the recovered session closed clean"
         );
         again.shutdown().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod hash_pin_key_tests {
+    use super::*;
+    use crate::blobs::FilesystemBlobStore;
+
+    async fn store_with_key(key: Vec<u8>) -> (tempfile::TempDir, FilesystemBlobStore) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
+        store
+            .pin_journal
+            .work("write a malformed hash pin", move |db| {
+                let write = db.begin_write()?;
+                write
+                    .open_table(HASHES)?
+                    .insert(key.as_slice(), [].as_slice())?;
+                write.commit()?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        (directory, store)
+    }
+
+    /// A key shorter than the 32-byte hash is outside [`hash_content_range`], so recovery never
+    /// slices it and never panics; it is simply left for the damaged-store cleanup.
+    #[tokio::test]
+    async fn a_key_shorter_than_the_hash_is_not_read() {
+        let hash = CiphertextBlobHash::from_bytes([231; 32]);
+        let (_directory, store) = store_with_key(vec![231; 20]).await;
+        assert!(
+            store
+                .pin_journal
+                .content_ids_for_hash(hash)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        store
+            .pin_journal
+            .forget_unacknowledged_blob(hash, false)
+            .await
+            .unwrap();
+        store.shutdown().await.unwrap();
+    }
+
+    /// A key in range with too few content-id bytes returns an error, not a panic.
+    #[tokio::test]
+    async fn a_short_content_id_suffix_fails_content_lookup() {
+        let hash = CiphertextBlobHash::from_bytes([232; 32]);
+        let key = [hash.as_bytes().as_slice(), [1, 2, 3].as_slice()].concat();
+        let (_directory, store) = store_with_key(key).await;
+        assert!(store.pin_journal.content_ids_for_hash(hash).await.is_err());
+        store.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_short_content_id_suffix_fails_forgetting_the_blob() {
+        let hash = CiphertextBlobHash::from_bytes([233; 32]);
+        let key = [hash.as_bytes().as_slice(), [1, 2, 3].as_slice()].concat();
+        let (_directory, store) = store_with_key(key).await;
+        assert!(
+            store
+                .pin_journal
+                .forget_unacknowledged_blob(hash, false)
+                .await
+                .is_err()
+        );
+        store.shutdown().await.unwrap();
     }
 }
 

@@ -281,6 +281,46 @@ async fn a_copy_of_a_contact_at_its_full_share_is_deferred_not_rejected() {
     assert_eq!(plan.missing, vec![id], "fetched once the share has room");
 }
 
+/// MB-2: a view that is being rebuilt is not proof that the sender is a stranger. The copy of
+/// an accepted contact is deferred, never rejected with a REJECTED ACK.
+#[test]
+fn a_rebuilding_view_does_not_reject_an_accepted_contacts_full_share_copy() {
+    let f = Fixture::new();
+    install(&f);
+    let account = f.local.account();
+    f.store
+        .mailbox()
+        .fill_peer_share_for_test(account, f.peer.account());
+    let source = Fixture::stores()[0];
+    let copy = message_copies(
+        &f,
+        1,
+        105,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("held while rebuilding", None)
+            .unwrap(),
+    )
+    .remove(0);
+    let id = copy.decode().unwrap().header.decode().unwrap().copy_id;
+    hub_store::touch_account_evidence_for_test(&f.store, account);
+    let result = processing::peer_share_full(
+        &f.store,
+        account,
+        source,
+        &copy,
+        f.peer.account(),
+        Some((1, 1)),
+    );
+    assert!(matches!(result, Err(MailboxError::PendingAuthority)));
+    let plan = f
+        .store
+        .mailbox()
+        .plan_receive(account, source, &[id])
+        .unwrap();
+    assert!(plan.acknowledgements.is_empty());
+    assert_eq!(plan.missing, vec![id], "the copy is fetched again");
+}
+
 /// MB-2: a sender that is not an accepted contact is still rejected when its share is full.
 #[test]
 fn a_full_peer_share_still_rejects_a_non_contact() {

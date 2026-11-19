@@ -1584,9 +1584,9 @@ impl FilesystemBlobStore {
         Ok(())
     }
 
-    /// F7: refuses to name a blob the unclean-start check condemned.
+    /// F7: refuses to name a blob the unclean-start check condemned or could not check.
     async fn refuse_condemned(&self, hash: CiphertextBlobHash) -> Result<(), BlobStoreError> {
-        if self.pin_journal.is_bad(hash).await? {
+        if self.pin_journal.is_bad(hash).await? || self.pin_journal.is_unverified(hash) {
             return Err(BlobStoreError::CorruptStoredBlob(hash));
         }
         Ok(())
@@ -1600,6 +1600,9 @@ impl FilesystemBlobStore {
             let verdict = match self.unclean_import_verdict(hash).await {
                 Ok(verdict) => verdict,
                 Err(error) => {
+                    // No verdict means the bytes may be corrupt: refuse new pins this session
+                    // instead of leaving the hash pinnable.
+                    self.pin_journal.mark_unverified(hash);
                     tracing::warn!(
                         ?hash,
                         ?error,
@@ -1609,9 +1612,12 @@ impl FilesystemBlobStore {
                 }
             };
             match verdict {
-                UncleanImportVerdict::Verified | UncleanImportVerdict::Partial => continue,
+                UncleanImportVerdict::Verified | UncleanImportVerdict::Partial => {
+                    self.pin_journal.clear_unverified(hash);
+                }
                 UncleanImportVerdict::Failed => {
                     if let Err(error) = self.drop_unclean_import(hash, true).await {
+                        self.pin_journal.mark_unverified(hash);
                         tracing::warn!(
                             ?hash,
                             ?error,
@@ -1619,6 +1625,7 @@ impl FilesystemBlobStore {
                         );
                         continue;
                     }
+                    self.pin_journal.clear_unverified(hash);
                     tracing::warn!(
                         hash = ?hash,
                         "content store: an unacknowledged import failed its hash check and is condemned"
@@ -1628,11 +1635,14 @@ impl FilesystemBlobStore {
                 // pins and rows so the hash can be downloaded cleanly later.
                 UncleanImportVerdict::Absent => {
                     if let Err(error) = self.drop_unclean_import(hash, false).await {
+                        self.pin_journal.mark_unverified(hash);
                         tracing::warn!(
                             ?hash,
                             ?error,
                             "content store: an absent unacknowledged import could not be dropped"
                         );
+                    } else {
+                        self.pin_journal.clear_unverified(hash);
                     }
                 }
             }
