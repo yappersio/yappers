@@ -616,6 +616,7 @@ pub fn run() {
             commands::edit_direct_message,
             commands::react_to_direct_message,
             commands::send_direct_poll,
+            commands::direct_poll_voters,
             commands::set_direct_poll_vote,
             commands::end_direct_poll,
             commands::pin_direct_message,

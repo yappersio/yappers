@@ -721,6 +721,35 @@ impl<'app> MessageHistoryUseCases<'app> {
         })
     }
 
+    /// Polls: the accounts whose latest choices on the DM poll `target`
+    /// include `option`, at most `limit`, empty when the poll hides voters.
+    pub fn poll_voters(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+        option: usize,
+        limit: usize,
+    ) -> Result<Vec<AccountId>, MessageHistoryError> {
+        let archive = self.app.store().message_archive();
+        let definition = archive
+            .poll_definition(local_account, peer, target)?
+            .ok_or(MessageHistoryError::PollTargetUnavailable)?;
+        if !definition.show_voters() {
+            return Ok(Vec::new());
+        }
+        if option >= definition.options().as_slice().len() {
+            return Err(MessageHistoryError::PollInvalidChoices);
+        }
+        Ok(archive
+            .poll_votes(local_account, peer, target)?
+            .into_iter()
+            .filter(|vote| vote.choices() & (1 << option) != 0)
+            .map(|vote| vote.voter())
+            .take(limit.clamp(1, 50))
+            .collect())
+    }
+
     fn opened_reactions(
         &self,
         device: &DeviceKeyBundle,

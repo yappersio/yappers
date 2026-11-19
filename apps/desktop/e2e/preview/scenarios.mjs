@@ -35,6 +35,7 @@ import { MOCKUPS_SCENARIOS } from "./scenarios/mockups.mjs";
 import { SHELL_SCENARIOS } from "./scenarios/shell.mjs";
 import { PORTALS_SCENARIOS } from "./scenarios/portals.mjs";
 import { SPACES_SCENARIOS } from "./scenarios/spaces.mjs";
+import { POLLS_SCENARIOS } from "./scenarios/polls.mjs";
 import { SPACES_ADMIN_SCENARIOS } from "./scenarios/spaces-admin.mjs";
 import { REPORTING_SCENARIOS } from "./scenarios/reporting.mjs";
 import { VOICE_SCENARIOS } from "./scenarios/voice.mjs";
@@ -657,6 +658,7 @@ const SCENARIO_MODULES = {
   shell: SHELL_SCENARIOS,
   portals: PORTALS_SCENARIOS,
   spaces: SPACES_SCENARIOS,
+  polls: POLLS_SCENARIOS,
   "spaces-admin": SPACES_ADMIN_SCENARIOS,
   voice: VOICE_SCENARIOS,
   messages: MESSAGES_SCENARIOS,

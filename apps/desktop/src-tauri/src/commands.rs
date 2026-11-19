@@ -1779,6 +1779,21 @@ pub async fn send_direct_poll(
     }
 }
 
+/// Polls: one page of a DM poll option's voters.
+#[tauri::command]
+pub async fn direct_poll_voters(
+    peer_account_id: String,
+    delivery_id: String,
+    option: u16,
+    limit: usize,
+    state: Active,
+) -> Result<crate::state::ScopedPollVotersResponse, CommandError> {
+    state
+        .direct_poll_voters(peer_account_id, delivery_id, option, limit)
+        .await
+        .map_err(Into::into)
+}
+
 /// Polls: sets this account's whole current choice set on a DM poll.
 #[tauri::command]
 pub async fn set_direct_poll_vote(

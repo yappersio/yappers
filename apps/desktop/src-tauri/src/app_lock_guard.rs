@@ -129,6 +129,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "scoped_pending_joins",
     "scoped_pinned_messages",
     "scoped_poll_voters",
+    "direct_poll_voters",
     "scoped_send_pacing",
     "scoped_shared_spaces",
     "scoped_space_avatar_image",

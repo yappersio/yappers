@@ -412,8 +412,8 @@ pub struct ScopedMessageReactorsResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedPollVotersResponse {
-    account_ids: Vec<String>,
-    next: Option<String>,
+    pub(super) account_ids: Vec<String>,
+    pub(super) next: Option<String>,
 }
 
 /// A page of a channel's pinned messages, newest pin first (ADR 0055 plan

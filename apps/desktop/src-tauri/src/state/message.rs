@@ -631,6 +631,35 @@ impl DesktopState {
         }
     }
 
+    /// Polls: the accounts whose latest choices on a DM poll include
+    /// `option`, at most 50; empty when the poll hides voters.
+    pub async fn direct_poll_voters(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        option: u16,
+        limit: usize,
+    ) -> Result<crate::state::ScopedPollVotersResponse, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let target = parse_delivery_id(&delivery_id)?;
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        let account = identity.account_id();
+        let voters = self
+            .app
+            .message_history()
+            .poll_voters(account, peer, target, usize::from(option), limit)
+            .map_err(map_change_error)?;
+        Ok(crate::state::ScopedPollVotersResponse {
+            account_ids: voters
+                .iter()
+                .map(|account_id| crate::state::encode_id(account_id.as_bytes()))
+                .collect(),
+            next: None,
+        })
+    }
+
     /// Polls: sets this account's whole current choice set on a DM poll, or
     /// withdraws it with zero.
     pub async fn set_direct_poll_vote(

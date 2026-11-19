@@ -1309,6 +1309,35 @@ export function sendDirectPoll(
   });
 }
 
+/** Polls: one page of a DM poll option's voters. */
+export function directPollVoters(
+  peerAccountId: string,
+  deliveryId: string,
+  option: number,
+  limit: number,
+): Promise<{ accountIds: string[]; next: string | null }> {
+  return invoke<unknown>("direct_poll_voters", {
+    peerAccountId,
+    deliveryId,
+    option,
+    limit,
+  }).then((value) => {
+    const response = record(value, "Direct poll voters response");
+    if (!Array.isArray(response.accountIds) || response.next !== null) {
+      throw new BridgeValidationError("Direct poll voters response is invalid");
+    }
+    return {
+      accountIds: response.accountIds.map((accountId) => {
+        if (typeof accountId !== "string" || !/^[0-9a-f]{64}$/u.test(accountId)) {
+          throw new BridgeValidationError("Direct poll voter is invalid");
+        }
+        return accountId;
+      }),
+      next: null,
+    };
+  });
+}
+
 /** Polls: sets this account's whole current choice set on a DM poll, or withdraws it with zero. */
 export function setDirectPollVote(
   peerAccountId: string,
