@@ -72,8 +72,11 @@ function lab() {
   add("deniz", 273, null, { attachments: [file("ferry-timetable-2026.pdf", "application/pdf", 1_402_118)] });
   // The last message is the private link whose card offers Load preview (M-06), then a trusted
   // page whose title-and-poster card is #147's proof.
+  add("mert", 273, "On X: https://x.com/jack");
   add("mert", 272, "A private one: yapinvite1:NEEDSCLICKsecretgarden07GGGG");
-  add("mert", 271, "On X: https://x.com/jack");
+  // S35-round 5: the same open card with and without a window, for the captures.
+  add("aiko", 271, "With a window: yapinvite1:OPENkamakuratrip0009IIII");
+  add("mert", 270, "From the join on: yapinvite1:OPENFROMGRANTkamakuratrip0008HHHH");
   return messages;
 }
 

@@ -25,7 +25,7 @@ import { dmCallStore } from "../messages/calls/dmCallStore";
 import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
 import { voiceSideOf } from "../scopedSpaces/scopedVoiceActions";
 import { scopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
-import { watchController } from "../screenShare/watchController";
+import { mediaRegistry, mediaKey } from "../screenShare/watchController";
 
 import {
   dmSlotOf,
@@ -60,8 +60,15 @@ const productionDeps: CallImpactDeps = {
   voice: voiceSideOf(scopedVoiceStore, scopedSpaceQueryStore),
   share: shareSide,
   dm: () => dmCallStore.getState().state,
-  watching: () => watchController.getState().sharer,
-  stopWatching: () => watchController.stop(),
+  watching: () => mediaRegistry.states().find(state =>
+    state.track === "screen" && state.phase !== "idle")?.peer ?? null,
+  stopWatching: async () => {
+    for (const state of mediaRegistry.states()) {
+      if (state.track === "screen" && state.peer !== null) {
+        await mediaRegistry.want(mediaKey(state.peer, "screen"), null);
+      }
+    }
+  },
   channelName: voiceChannelNameOf,
 };
 

@@ -350,7 +350,8 @@ fn readable_texts(
 
 /// Under the default history policy a member joining after two rotations is
 /// sealed all three epochs by the join's issuer and reads the messages of
-/// each.
+/// each. A kick within ten minutes of the line's epoch leaves its rotation to
+/// the send path, so each message after a kick opens the next epoch.
 #[test]
 fn a_member_joining_after_two_rotations_reads_every_epoch_by_default() {
     let owner = TestAccount::create("s35-default-owner");
@@ -365,13 +366,27 @@ fn a_member_joining_after_two_rotations_reads_every_epoch_by_default() {
     owner_rooms
         .kick_member(owner.device(), room_id, bob.account_id(), 2_100)
         .expect("owner kicks bob");
-    let second = current_epoch(&owner, room_id, channel_id);
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id),
+        first,
+        "a kick inside the window leaves its rotation to the send path"
+    );
     send(&owner, room_id, channel_id, "second epoch", 2_200);
+    let second = current_epoch(&owner, room_id, channel_id);
+    assert_ne!(
+        second, first,
+        "the send after the kick opens the next epoch"
+    );
     owner_rooms
         .kick_member(owner.device(), room_id, carol.account_id(), 2_300)
         .expect("owner kicks carol");
-    let third = current_epoch(&owner, room_id, channel_id);
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id),
+        second,
+        "a second kick inside the window stays lazy too"
+    );
     send(&owner, room_id, channel_id, "third epoch", 2_400);
+    let third = current_epoch(&owner, room_id, channel_id);
     assert_eq!(BTreeSet::from([first, second, third]).len(), 3);
 
     let joined = join_through(&owner, &dave, room_id, 3_000);
@@ -395,7 +410,9 @@ fn a_member_joining_after_two_rotations_reads_every_epoch_by_default() {
 /// Under a `FROM_GRANT` history policy a member joining after a rotation is
 /// sealed the current epoch alone and is shown only what is sent after its
 /// join: an earlier message of that same epoch stays admitted with effect,
-/// but is neither listed nor counted unread, while the owner reads all.
+/// but is neither listed nor counted unread, while the owner reads all. The
+/// kick's rotation waits for the send path, so the message before the join is
+/// in the epoch after the rotation.
 #[test]
 fn a_member_joining_under_from_grant_reads_only_from_its_join() {
     let owner = TestAccount::create("s35-from-owner");
@@ -409,8 +426,17 @@ fn a_member_joining_under_from_grant_reads_only_from_its_join() {
     owner_rooms
         .kick_member(owner.device(), room_id, bob.account_id(), 2_100)
         .expect("owner kicks bob");
-    let current = current_epoch(&owner, room_id, channel_id);
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id),
+        replaced,
+        "a kick inside the window leaves its rotation to the send path"
+    );
     let before_join = send(&owner, room_id, channel_id, "before the join", 2_200);
+    let current = current_epoch(&owner, room_id, channel_id);
+    assert_ne!(
+        current, replaced,
+        "the send after the kick opens the next epoch"
+    );
     owner_rooms
         .set_history_policy(
             owner.device(),
@@ -593,7 +619,8 @@ fn a_private_channel_grant_decides_whether_earlier_messages_show() {
 /// `FROM_GRANT` after a rotation and may invite through a role, lets dave
 /// join once the default is back, and seals him the current epoch alone;
 /// the owner's next send in the channel seals him the replaced one, and dave
-/// reads both epochs' messages.
+/// reads both epochs' messages. The kick's rotation waits for the send path,
+/// so the owner's message after it opens the current epoch.
 #[test]
 fn an_epoch_the_issuer_cannot_open_is_sealed_by_a_channel_managers_next_send() {
     let owner = TestAccount::create("s35-reseal-owner");
@@ -608,7 +635,17 @@ fn an_epoch_the_issuer_cannot_open_is_sealed_by_a_channel_managers_next_send() {
     owner_rooms
         .kick_member(owner.device(), room_id, bob.account_id(), 2_100)
         .expect("owner kicks bob");
+    assert_eq!(
+        current_epoch(&owner, room_id, channel_id),
+        replaced,
+        "a kick inside the window leaves its rotation to the send path"
+    );
+    send(&owner, room_id, channel_id, "second epoch", 2_150);
     let current = current_epoch(&owner, room_id, channel_id);
+    assert_ne!(
+        current, replaced,
+        "the send after the kick opens the next epoch"
+    );
 
     owner_rooms
         .set_history_policy(
@@ -658,7 +695,7 @@ fn an_epoch_the_issuer_cannot_open_is_sealed_by_a_channel_managers_next_send() {
     );
 
     catch_up(&carol, &owner, room_id, channel_id);
-    send(&owner, room_id, channel_id, "second epoch", 3_100);
+    send(&owner, room_id, channel_id, "third epoch", 3_100);
     let owner_state = space_state(&owner, room_id);
     assert!(
         sealed_accounts(&owner, &owner_state, replaced).contains(&dave.account_id()),
@@ -666,6 +703,6 @@ fn an_epoch_the_issuer_cannot_open_is_sealed_by_a_channel_managers_next_send() {
     );
 
     catch_up(&owner, &dave, room_id, channel_id);
-    let expected = ["first epoch", "second epoch"];
+    let expected = ["first epoch", "second epoch", "third epoch"];
     assert_eq!(readable_texts(&dave, room_id, channel_id), expected);
 }

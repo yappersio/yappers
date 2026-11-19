@@ -119,6 +119,7 @@ export interface InviteCardViewProps {
   onAction(): void;
   /** The window Join carries to the join screen; the line shows only with `showHistory`. */
   history?: ScopedJoinHistoryChoice;
+  /** The link can join: the line shows, unless the preview says `fromGrant`. */
   showHistory?: boolean;
   onHistoryChange?(value: ScopedJoinHistoryChoice): void;
   cardRef?: Ref<HTMLDivElement>;
@@ -148,6 +149,9 @@ export function InviteCardView({
           ? text.loadPreview
           : text.join;
   const name = facts.name ?? text.title;
+  // S35/round 5: a Space whose joiners hold only from their grant offers no
+  // window, so the line is left out rather than shown disabled.
+  const historyShown = showHistory && facts.historyPolicy !== "fromGrant";
   return (
     <div
       ref={cardRef}
@@ -228,7 +232,7 @@ export function InviteCardView({
           </HubButton>
         )}
       </span>
-      {showHistory && (
+      {historyShown && (
         <div data-scope="messages-invite" data-part="history"
           className="hub-has-scope hub-scope-messages-invite hub-has-part hub-part-history"
         >

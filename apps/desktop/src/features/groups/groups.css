@@ -91,7 +91,8 @@
   :root:not([data-mobile-runtime])
     .group-chat-stage:has(> .call-expansion[data-expanded="true"]) {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, var(--hub-layout-aside-w));
+    grid-template-columns:
+      minmax(0, 1fr) minmax(0, var(--call-chat-w, var(--hub-layout-aside-w)));
     grid-template-rows: auto minmax(0, 1fr);
   }
   :root:not([data-mobile-runtime])
@@ -134,6 +135,19 @@
   .group-call-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; background: var(--hub-positive-soft); color: var(--hub-positive-ink); font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); }
   .group-call-banner > span { flex: 1; }
   [data-platform="mobile"] .group-chat-stage { flex: 1; }
+  /* A narrow window keeps the stage whole: the chat goes behind Back, never beside a 60 px call. */
+  @media (max-width:700px) {
+    :root:not([data-mobile-runtime])
+      .group-chat-stage:has(> .call-expansion[data-expanded="true"]) {
+      display: flex;
+      flex-direction: column;
+    }
+    :root:not([data-mobile-runtime])
+      .group-chat-stage:has(> .call-expansion[data-expanded="true"])
+      > [data-scope="space-channel"][data-part="root"] {
+      display: none;
+    }
+  }
   [data-platform="mobile"] .mobile-header-title { min-inline-size: 0; flex: 1; }
 }
 

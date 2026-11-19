@@ -56,10 +56,10 @@ use tokio::{
 
 use super::{
     EncodedVideoFrame, EncoderTargets, LiveViewer, PushOutcome, RelaySettings, ScreenShareError,
-    ScreenShareRuntime, ScreenShareState, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution,
-    ShareScope, ShareScopeKey, ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame,
-    StreamSettings, ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk, WatchEnd, WatchParent,
-    WatchSession,
+    ScreenShareRuntime, ScreenShareState, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality,
+    ShareResolution, ShareScope, ShareScopeKey, ShareSettings, SharerEvent, SharerNotice,
+    StreamAudioFrame, StreamSettings, ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk, WatchEnd,
+    WatchParent, WatchSession,
     carrier::{CarrierError, CarrierFuture, CarrierPeer, FrameLane, StreamCarrier, StreamInbox},
     frame::ShareFrame,
     keys::{LinkKeys, VideoSealer},
@@ -131,6 +131,7 @@ fn settings(codec: AudioCodecProfile) -> ShareSettings {
         quality: ShareQuality {
             resolution: ShareResolution::P1080,
             frame_rate: ShareFrameRate::Fps30,
+            best_for: ShareBestFor::Motion,
         },
         stream: StreamSettings {
             codec,
@@ -147,6 +148,7 @@ fn settings(codec: AudioCodecProfile) -> ShareSettings {
 /// A camera share whose encoder makes the low encoding or only the main one.
 fn camera_settings(low: bool) -> ShareSettings {
     let mut settings = settings(AudioCodecProfile::H264_ANNEXB);
+    settings.quality.resolution = ShareResolution::P720;
     settings.stream.source = hub_core::video_media::TrackKind::CAMERA;
     settings.stream.low = low;
     settings
@@ -569,6 +571,18 @@ impl Node {
             .await
             .expect("the watch starts")
     }
+
+    async fn watch_track_asking(
+        &self,
+        sharer: &Node,
+        track: TrackKind,
+        ask: WatchAsk,
+    ) -> WatchSession {
+        self.runtime
+            .watch(sharer.peer, track, both(), ask)
+            .await
+            .expect("the watch starts")
+    }
 }
 
 fn carrier_peer(peer: StreamPeer, device: &DeviceKeyBundle) -> CarrierPeer {
@@ -774,6 +788,13 @@ impl Encoder {
             .last()
             .map(|targets| targets.bitrate_bps)
     }
+
+    fn resolution(&self) -> Option<ShareResolution> {
+        lock(&self.log)
+            .targets
+            .last()
+            .map(|targets| targets.resolution)
+    }
 }
 
 /// `node` goes live, a 30 fps encoder of `bytes`-byte frames behind it.
@@ -840,7 +861,7 @@ async fn next_frame(watch: &mut WatchSession) -> ViewerFrame {
         match next_event(watch).await {
             ViewerEvent::Frame(frame) => return frame,
             ViewerEvent::Ended(end) => panic!("the watch ended: {end:?}"),
-            ViewerEvent::Info(_) | ViewerEvent::Notice(_) => {}
+            ViewerEvent::Info(_) | ViewerEvent::Notice(_) | ViewerEvent::Serving(_) => {}
         }
     }
 }
@@ -1029,6 +1050,70 @@ async fn a_camera_share_is_announced_and_watched_as_a_camera() {
         other => panic!("the stream info comes first, not {other:?}"),
     }
     assert!(next_frame(&mut watch).await.keyframe);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_camera_main_follows_the_tallest_tile() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let small = Node::new(1, relay(WIDE_UPLOAD));
+    let tall = Node::new(2, relay(WIDE_UPLOAD));
+    connect(&sharer, &small);
+    connect(&sharer, &tall);
+    let share = sharer
+        .runtime
+        .start(camera_settings(true))
+        .await
+        .expect("the camera starts");
+    let encoder = Encoder::start(&sharer, share.events, 15, 1_000);
+    until_encoder(&encoder, |encoder| {
+        encoder.resolution() == Some(ShareResolution::P720)
+    })
+    .await;
+
+    // A small tile lowers the main encoding to 640 x 360 at half its 600 kbit/s
+    // target.
+    let mut small_watch = small
+        .watch_track_asking(
+            &sharer,
+            TrackKind::CAMERA,
+            WatchAsk {
+                max_height: 360,
+                ..WatchAsk::MAIN
+            },
+        )
+        .await;
+    assert!(matches!(
+        next_event(&mut small_watch).await,
+        ViewerEvent::Info(_)
+    ));
+    until_encoder(&encoder, |encoder| {
+        encoder.resolution() == Some(ShareResolution::P360)
+    })
+    .await;
+    assert_eq!(encoder.bitrate(), Some(300_000));
+
+    // A tall tile asks for 720p again; the change waits for the ten-second
+    // size-change limit.
+    let mut tall_watch = tall
+        .watch_track_asking(
+            &sharer,
+            TrackKind::CAMERA,
+            WatchAsk {
+                max_height: 720,
+                ..WatchAsk::MAIN
+            },
+        )
+        .await;
+    assert!(matches!(
+        next_event(&mut tall_watch).await,
+        ViewerEvent::Info(_)
+    ));
+    sleep(Duration::from_secs(10)).await;
+    until_encoder(&encoder, |encoder| {
+        encoder.resolution() == Some(ShareResolution::P720)
+    })
+    .await;
+    assert_eq!(encoder.bitrate(), Some(1_250_000));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1397,13 +1482,16 @@ fn no_relay() -> RelaySettings {
 
 /// How a watch begins, read as its events come: when its first frame or
 /// its end came, and which.
-fn first_outcome(mut watch: WatchSession) -> JoinHandle<(Instant, Result<u64, WatchEnd>)> {
+fn first_outcome(watch: WatchSession) -> JoinHandle<(Instant, Result<u64, WatchEnd>)> {
     tokio::spawn(async move {
+        let mut watch = watch;
         loop {
             match timeout(BOUND, watch.events.recv()).await {
                 Ok(Some(ViewerEvent::Frame(frame))) => return (Instant::now(), Ok(frame.sequence)),
                 Ok(Some(ViewerEvent::Ended(end))) => return (Instant::now(), Err(end)),
-                Ok(Some(ViewerEvent::Info(_) | ViewerEvent::Notice(_))) => {}
+                Ok(Some(
+                    ViewerEvent::Info(_) | ViewerEvent::Notice(_) | ViewerEvent::Serving(_),
+                )) => {}
                 Ok(None) => panic!("the watch went away without an end"),
                 Err(_) => panic!("neither a frame nor an end in time"),
             }

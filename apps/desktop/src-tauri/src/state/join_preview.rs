@@ -20,7 +20,9 @@ use hub_app::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewStatus,
     ScopedPreviewDial,
 };
-use hub_core::room_scoped_control::RoomScopedJoinPolicy;
+use hub_core::{
+    room_permissions::RoomHistoryEntitlement, room_scoped_control::RoomScopedJoinPolicy,
+};
 use serde::Serialize;
 
 use super::{DesktopState, DesktopStateError, NetworkOperationContext, encode_id, now_ms};
@@ -64,6 +66,10 @@ pub struct ScopedJoinPreviewDetailsDto {
     admission: &'static str,
     /// When the invite expires; null for a join link.
     expires_at_ms: Option<u64>,
+    /// `all` (the joiner chooses a window) or `fromGrant` (only what follows
+    /// the join, which hides the history line); null when the answering
+    /// device did not say.
+    history_policy: Option<&'static str>,
 }
 
 impl DesktopState {
@@ -191,6 +197,13 @@ fn details_dto(
         _ if details.join_policy == RoomScopedJoinPolicy::OPEN => "open",
         _ => "invite_only",
     };
+    let history_policy = details.history_policy.map(|history| {
+        if history == RoomHistoryEntitlement::FROM_GRANT {
+            "fromGrant"
+        } else {
+            "all"
+        }
+    });
     ScopedJoinPreviewDetailsDto {
         space_name: details.space_name,
         member_count: details.member_count,
@@ -198,6 +211,7 @@ fn details_dto(
         inviter_name: details.inviter_name,
         admission,
         expires_at_ms: details.invite_expires_at_ms,
+        history_policy,
     }
 }
 
@@ -225,6 +239,7 @@ mod tests {
             inviter_name: Some("Ada".to_owned()),
             join_policy,
             invite_expires_at_ms: None,
+            history_policy: Some(RoomHistoryEntitlement::ALL_RETAINED),
         }
     }
 
@@ -251,8 +266,39 @@ mod tests {
                     "inviterName": "Ada",
                     "admission": "approval",
                     "expiresAtMs": null,
+                    "historyPolicy": "all",
                 },
             })
+        );
+
+        let from_grant = ScopedJoinPreviewDetails {
+            history_policy: Some(RoomHistoryEntitlement::FROM_GRANT),
+            ..details(RoomScopedJoinPolicy::OPEN)
+        };
+        let from_grant = scoped_join_preview_response(ScopedJoinPreview {
+            link: Some(link(ScopedJoinLinkKind::Join)),
+            status: ScopedJoinPreviewStatus::Open(from_grant),
+        });
+        let policy = from_grant
+            .details
+            .as_ref()
+            .and_then(|details| details.history_policy);
+        assert_eq!(policy, Some("fromGrant"));
+
+        let unstated = ScopedJoinPreviewDetails {
+            history_policy: None,
+            ..details(RoomScopedJoinPolicy::OPEN)
+        };
+        let unstated = scoped_join_preview_response(ScopedJoinPreview {
+            link: Some(link(ScopedJoinLinkKind::Join)),
+            status: ScopedJoinPreviewStatus::Open(unstated),
+        });
+        assert_eq!(
+            unstated
+                .details
+                .as_ref()
+                .and_then(|details| details.history_policy),
+            None
         );
 
         let invite_only = details(RoomScopedJoinPolicy::INVITE_ONLY);

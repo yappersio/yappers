@@ -62,6 +62,11 @@ const SCOPED_JOIN_ADMISSIONS = ["invite", "approval", "open", "invite_only"] as 
 
 export type ScopedJoinAdmission = (typeof SCOPED_JOIN_ADMISSIONS)[number];
 
+const SCOPED_JOIN_HISTORY_POLICIES = ["all", "fromGrant"] as const;
+
+/** `all`: a joiner chooses a window; `fromGrant`: only what follows the join. */
+export type ScopedJoinHistoryPolicy = (typeof SCOPED_JOIN_HISTORY_POLICIES)[number];
+
 /** What a link joins, as the device it names (or this device, for a member) sees it. */
 export interface ScopedJoinPreviewDetails {
   spaceName: string;
@@ -73,6 +78,8 @@ export interface ScopedJoinPreviewDetails {
   admission: ScopedJoinAdmission;
   /** When the invite expires; null for a join link. */
   expiresAtMs: number | null;
+  /** Null when the answering device did not say; the history line then shows. */
+  historyPolicy: ScopedJoinHistoryPolicy | null;
 }
 
 /**
@@ -159,10 +166,10 @@ function parseDetails(value: unknown): ScopedJoinPreviewDetails {
   const details = record(value, "Scoped join preview details");
   exactKeys(
     details,
-    ["spaceName", "memberCount", "onlineCount", "inviterName", "admission", "expiresAtMs"],
+    ["spaceName", "memberCount", "onlineCount", "inviterName", "admission", "expiresAtMs", "historyPolicy"],
     "Scoped join preview details",
   );
-  const { spaceName, memberCount, onlineCount, inviterName, admission, expiresAtMs } = details;
+  const { spaceName, memberCount, onlineCount, inviterName, admission, expiresAtMs, historyPolicy } = details;
   // An unnamed group answers with an empty name.
   if (typeof spaceName !== "string") throw new BridgeValidationError("Scoped join preview spaceName is invalid");
   assertSafeCount(memberCount, "Scoped join preview memberCount", U32_MAX);
@@ -172,7 +179,10 @@ function parseDetails(value: unknown): ScopedJoinPreviewDetails {
   assertOptionalString(inviterName, "Scoped join preview inviterName");
   assertClosedValue(admission, SCOPED_JOIN_ADMISSIONS, "Scoped join preview admission");
   if (expiresAtMs !== null) assertSafeCount(expiresAtMs, "Scoped join preview expiresAtMs");
-  return { spaceName, memberCount, onlineCount, inviterName, admission, expiresAtMs };
+  if (historyPolicy !== null) {
+    assertClosedValue(historyPolicy, SCOPED_JOIN_HISTORY_POLICIES, "Scoped join preview historyPolicy");
+  }
+  return { spaceName, memberCount, onlineCount, inviterName, admission, expiresAtMs, historyPolicy };
 }
 
 function parseScopedJoinPreview(value: unknown): ScopedJoinPreview {

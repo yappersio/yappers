@@ -1,6 +1,6 @@
 /*
- * The pre-rebuild base rules the startup screens still use (the content well and the activating
- * screen's status panel), kept in hub.legacy until P1A-z retires the layer. The onboarding,
+ * The pre-rebuild base rules the startup screens still use (the content well), kept in
+ * hub.legacy until P1A-z retires the layer. The onboarding,
  * recovery and startup screens' own anatomy and each experience's dialect are in
  * styles/skins/onboarding.css.
  */
@@ -9,22 +9,4 @@
   display: grid;
   place-items: center;
   padding: 24px;
-}
-
-.status-panel {
-  min-height: 220px;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 12px;
-  padding: 32px;
-  text-align: center;
-  color: var(--hub-text-secondary);
-}
-
-.status-panel p {
-  margin: 0;
-  font: var(--hub-type-body);
-  font-stretch: var(--hub-type-body-stretch);
-  letter-spacing: var(--hub-type-body-tracking);
 }
