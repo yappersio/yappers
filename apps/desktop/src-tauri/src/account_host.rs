@@ -1819,6 +1819,10 @@ impl AccountHost {
             slot = %target.as_str(),
             "the old account could not drain; Retry runs the drain again"
         );
+        // The page still shows the switching modal. Reload it against the slot the registry
+        // now names: the bind answers that slot (or its failure) with session 0, and the
+        // startup error screen offers Retry and "Switch account" without killing the app.
+        platform.reload_page(&target);
         Ok(SwapReport {
             drained: false,
             restarted: false,
@@ -2225,6 +2229,16 @@ pub(crate) trait SwapPlatform: Send + Sync {
     fn resource_dir(&self) -> Option<PathBuf>;
 }
 
+/// The script a swap runs before the page reloads: the slot mirror is written for the next
+/// page load, and the reload runs even when the storage write throws (a full or disabled
+/// `localStorage`), so the page never stays on the old account's session.
+fn reload_script(slot: &SlotId) -> String {
+    format!(
+        "try {{ localStorage.setItem('yappers.active-slot.v1','{}'); }} finally {{ location.reload(); }}",
+        slot.as_str()
+    )
+}
+
 struct AppPlatform<'a>(&'a AppHandle);
 
 impl SwapPlatform for AppPlatform<'_> {
@@ -2245,10 +2259,7 @@ impl SwapPlatform for AppPlatform<'_> {
     }
 
     fn reload_page(&self, slot: &SlotId) {
-        let script = format!(
-            "localStorage.setItem('yappers.active-slot.v1','{}');location.reload()",
-            slot.as_str()
-        );
+        let script = reload_script(slot);
         let Some(window) = self.0.get_webview_window("main") else {
             return;
         };
@@ -3034,6 +3045,13 @@ mod tests {
         let platform = TestPlatform::ios(Arc::clone(&log));
         let report = swap(&host, &b, &platform);
         assert!(report.timed_out && !report.drained && !report.restarted);
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|line| line == &format!("reload:{}", b.as_str())),
+            "the iOS timeout reloads the page against the new slot: {log:?}"
+        );
         assert_eq!(
             host.failure(),
             Some(DesktopStartupFailure::AccountSwitchDrainTimeout)
@@ -3043,6 +3061,16 @@ mod tests {
         tauri::async_runtime::block_on(host.retry_drain_locked(&platform)).unwrap();
         assert!(host.failure().is_none());
         assert_eq!(host.current_slot().unwrap(), b);
+    }
+
+    /// Finding 5: a `localStorage.setItem` that throws must not skip the reload that binds the
+    /// page to the new account.
+    #[test]
+    fn the_reload_script_reloads_even_when_the_slot_mirror_write_throws() {
+        let slot = SlotId::parse("0001020304050607").unwrap();
+        let script = reload_script(&slot);
+        assert!(script.contains("try {"));
+        assert!(script.contains("finally { location.reload(); }"));
     }
 
     /// Finding 11: leaving a failed slot after a drain timeout first finishes that drain,
