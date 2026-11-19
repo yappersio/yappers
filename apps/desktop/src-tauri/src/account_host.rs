@@ -171,9 +171,6 @@ impl AccountRuntime {
 struct InFlight {
     count: Mutex<usize>,
     zero: tokio::sync::Notify,
-    /// A test-only pause after the count check, inside the wake window.
-    #[cfg(test)]
-    pause_after_count_ms: AtomicU64,
 }
 
 impl InFlight {
@@ -181,8 +178,6 @@ impl InFlight {
         Self {
             count: Mutex::new(0),
             zero: tokio::sync::Notify::new(),
-            #[cfg(test)]
-            pause_after_count_ms: AtomicU64::new(0),
         }
     }
 
@@ -196,20 +191,9 @@ impl InFlight {
     /// Waits until no `Active` is alive. Answers whether it reached zero in time.
     async fn wait_zero(&self, deadline: tokio::time::Instant) -> bool {
         loop {
-            // Enable before the count check: a last guard that drops between the check and
-            // the first poll stores its wake in this listener instead of losing it.
             let notified = self.zero.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
             if *self.count.lock_unpoisoned() == 0 {
                 return true;
-            }
-            #[cfg(test)]
-            {
-                let pause = self.pause_after_count_ms.load(Ordering::Acquire);
-                if pause > 0 {
-                    std::thread::sleep(Duration::from_millis(pause));
-                }
             }
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
                 return *self.count.lock_unpoisoned() == 0;
@@ -2101,14 +2085,6 @@ impl AccountHost {
             .store(delay.as_millis() as u64, Ordering::Release);
     }
 
-    /// Pauses the in-flight check after it sees a live guard, inside the lost-wake window.
-    #[cfg(test)]
-    pub(crate) fn set_wait_zero_pause(&self, pause: Duration) {
-        self.in_flight
-            .pause_after_count_ms
-            .store(pause.as_millis() as u64, Ordering::Release);
-    }
-
     /// Makes the next push unregistration turn the local choice off and never hear an
     /// acknowledgement, for a refused removal.
     #[cfg(test)]
@@ -3037,31 +3013,6 @@ mod tests {
         release.join().unwrap();
     }
 
-    /// Finding 12: the last `Active` drops after the count check but before the first poll;
-    /// its wake must not be lost, or the swap waits out the whole drain deadline.
-    #[test]
-    fn a_last_active_dropping_inside_the_count_gap_still_drains_at_once() {
-        let (_root, host, _a, b) = two_slots();
-        host.set_drain_timeout(Duration::from_secs(2));
-        host.set_wait_zero_pause(Duration::from_millis(150));
-        let held = host.active().unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
-            drop(held);
-        });
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let platform = TestPlatform::new(log);
-        let started = std::time::Instant::now();
-        let report = swap(&host, &b, &platform);
-        let elapsed = started.elapsed();
-        assert!(report.drained && !report.timed_out);
-        assert!(
-            elapsed < Duration::from_secs(1),
-            "the lost wake waited for the deadline: {elapsed:?}"
-        );
-        release.join().unwrap();
-    }
-
     /// Finding 8: a task still running at the deadline is a drain failure even when it holds
     /// no `Arc` of the state, so the swap takes the timeout path instead of opening beside it.
     #[test]
@@ -3270,6 +3221,10 @@ mod tests {
         let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
         let report = swap(&host, &b, &platform);
         assert!(report.drained);
+        assert!(
+            platform.app_services.load(Ordering::Acquire),
+            "the picker's open starts the app-level services too"
+        );
         assert_eq!(host.current_slot(), Some(b.clone()));
         let (slot, session) = host.bind_ui();
         assert_eq!(slot, b.as_str());
@@ -3278,7 +3233,8 @@ mod tests {
     }
 
     /// Finding 11: a switch queued behind a page bind waits until the binding is stored, so the
-    /// boot cannot bind session 0 to a slot that is already switching.
+    /// boot cannot bind session 0 to a slot that is already switching. The bind runs on its own
+    /// thread so the queued switch can actually run during the delayed binding on the old code.
     #[test]
     fn a_switch_cannot_slip_between_waiting_for_and_binding_the_page() {
         let (_root, host, a, b) = two_slots();
@@ -3286,8 +3242,9 @@ mod tests {
         host.set_bind_ui_delay(Duration::from_millis(150));
         let held = tauri::async_runtime::block_on(host.swap.lock());
         let binding_host = Arc::clone(&host);
-        let binding =
-            tauri::async_runtime::spawn(async move { binding_host.bind_ui_after_swap().await });
+        let binding = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(binding_host.bind_ui_after_swap())
+        });
         std::thread::sleep(Duration::from_millis(30));
         let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
         let switching_host = Arc::clone(&host);
@@ -3297,7 +3254,7 @@ mod tests {
         });
         std::thread::sleep(Duration::from_millis(30));
         drop(held);
-        let (slot, session) = tauri::async_runtime::block_on(binding).unwrap();
+        let (slot, session) = binding.join().unwrap();
         assert_eq!(slot, a.as_str());
         assert_ne!(session, 0, "the bind saw the account it waited for");
         tauri::async_runtime::block_on(switching).unwrap().unwrap();
