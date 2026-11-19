@@ -1150,8 +1150,8 @@ async fn a_block_names_every_request_of_the_pair() {
         .unwrap()
         .node;
 
-    let checkpoint = app.rebuild_account_view(local).unwrap();
-    let named = super::pair_request_events(app, local, peer, &checkpoint, Some(renewed)).unwrap();
+    let view = app.current_view(local).unwrap();
+    let named = super::pair_request_events(app, local, peer, &view, Some(renewed)).unwrap();
     assert!(named.contains(&original), "the peer's request is not named");
     assert!(
         named.contains(&renewed),

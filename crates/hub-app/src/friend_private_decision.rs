@@ -383,6 +383,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             return Err(FriendPrivateDecisionError::LocalDeviceMismatch);
         }
         let account = identity.account_id();
+        if self.nothing_to_retire(account, peer, wait)? {
+            return Ok(None);
+        }
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
             let prepared = self.app.settled_read(account, wait, || {
                 self.app.prepare_rebuilt_account_view(account)
@@ -437,23 +440,12 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             let eligible = match contact {
                 None => true,
                 Some(contact) if contact.state == ContactState::IGNORED => true,
-                Some(contact) if contact.state == ContactState::BLOCKED => prepared
-                    .evidence
-                    .sources()
-                    .iter()
-                    .flat_map(|source| &source.operations)
-                    .filter(|operation| {
-                        Some(operation.unsigned.operation_id) == contact.private_policy_operation_id
-                    })
-                    .any(|operation| {
-                        decode_canonical_body::<PrivateRelationshipPolicyPayload>(
-                            operation.unsigned.id_body.payload.as_slice(),
-                        )
-                        .is_ok_and(|policy| {
-                            policy.policy_kind == PrivateRelationshipPolicyCode::BLOCK
-                                && policy.relationship_parents.is_empty()
-                        })
-                    }),
+                Some(contact) if contact.state == ContactState::BLOCKED => {
+                    block_names_no_relationship(
+                        prepared.evidence.sources(),
+                        contact.private_policy_operation_id,
+                    )
+                }
                 Some(_) => false,
             };
             if !eligible {
@@ -523,6 +515,52 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             }
         }
         Err(FriendPrivateDecisionError::ConcurrentSourceUpdates)
+    }
+
+    /// Whether the current per-peer view already shows `peer` has nothing to retire: no
+    /// retirement stands, and the pair has no retirement frontier or a contact a retirement
+    /// may not end. It reads `peer`'s row and, for a block, the account's own sources -- never
+    /// the whole view -- so a block or an ignore that owes no retirement costs no rebuild. Any
+    /// other case goes through the whole-view retirement path, which decides alike.
+    fn nothing_to_retire(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        wait: SettleWait,
+    ) -> Result<bool, FriendPrivateDecisionError> {
+        let view = self
+            .app
+            .settled_peer_read(account, peer, wait, || self.app.current_view(account))?;
+        let Some(row) = view.peer(peer) else {
+            return Ok(true);
+        };
+        if row.retired.is_some() {
+            return Ok(false);
+        }
+        if row.retirement_frontier.as_slice().is_empty() {
+            return Ok(true);
+        }
+        Ok(match row.contact.as_ref() {
+            None => false,
+            Some(contact) if contact.state == ContactState::IGNORED => false,
+            Some(contact) if contact.state == ContactState::BLOCKED => {
+                let evidence = self
+                    .app
+                    .store()
+                    .account_views()
+                    .load_account_evidence_in_read(account)
+                    .map_err(|error| {
+                        RebuildAccountViewError::Prepare(Box::new(
+                            crate::AccountViewPublicationError::Store(error),
+                        ))
+                    })?;
+                !block_names_no_relationship(
+                    evidence.sources(),
+                    contact.private_policy_operation_id,
+                )
+            }
+            Some(_) => true,
+        })
     }
 
     pub(crate) fn retire_ended_best_effort(
@@ -951,8 +989,11 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 DocumentLimits::production(),
             ) {
                 Ok(_) => {
-                    let view = self.app.account_view_after_write(account_id)?;
-                    if view.blocks().get(&peer_account) == Some(&blocked_operation_id) {
+                    if self
+                        .app
+                        .account_block_after_write(account_id, peer_account)?
+                        == Some(blocked_operation_id)
+                    {
                         return Err(FriendPrivateDecisionError::OperationRejected);
                     }
                     return Ok(Some((
@@ -1003,7 +1044,6 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             };
             let authoring = self.app.prepare_account_authoring(account_id)?;
             let target = authoring.core_authoring_target()?;
-            let checkpoint = view.materialize_checkpoint()?;
             let manifest = view.manifest();
             validate_device(manifest, device)?;
             if kind == FriendPrivateDecisionKind::Blocked
@@ -1055,7 +1095,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     self.app,
                     account_id,
                     peer_account,
-                    &checkpoint,
+                    &view,
                     context.request.map(|(_, requested)| requested),
                 )?,
             };
@@ -1089,18 +1129,22 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     // being published), so the decision is then read from a
                     // fold of the same evidence; that publication publishes
                     // the view.
-                    let view = self.app.account_view_after_write(account_id)?;
+                    // A block is read back from the block index, one point read; an ignore
+                    // or a removal reads the view.
                     let applied = match kind {
                         FriendPrivateDecisionKind::Ignored => decision_is_ignored(
-                            view.checkpoint(),
+                            self.app.account_view_after_write(account_id)?.checkpoint(),
                             peer_account,
                             operation.unsigned.operation_id,
                         ),
                         FriendPrivateDecisionKind::Blocked => {
-                            view.blocks().get(&peer_account)
-                                == Some(&operation.unsigned.operation_id)
+                            self.app
+                                .account_block_after_write(account_id, peer_account)?
+                                == Some(operation.unsigned.operation_id)
                         }
-                        FriendPrivateDecisionKind::Removed => !view
+                        FriendPrivateDecisionKind::Removed => !self
+                            .app
+                            .account_view_after_write(account_id)?
                             .checkpoint()
                             .snapshot
                             .id_body
@@ -1137,20 +1181,42 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
     }
 }
 
+/// Whether the account's private policy `policy` is a block that names no relationship
+/// event: only such a block -- one taken against an account nothing stood with -- may end the
+/// pair with a retirement; a block of a former friend keeps the pair.
+fn block_names_no_relationship(
+    sources: &[hub_store::AccountViewSourceChainEvidence],
+    policy: Option<OperationId>,
+) -> bool {
+    sources
+        .iter()
+        .flat_map(|source| &source.operations)
+        .filter(|operation| Some(operation.unsigned.operation_id) == policy)
+        .any(|operation| {
+            decode_canonical_body::<PrivateRelationshipPolicyPayload>(
+                operation.unsigned.id_body.payload.as_slice(),
+            )
+            .is_ok_and(|policy| {
+                policy.policy_kind == PrivateRelationshipPolicyCode::BLOCK
+                    && policy.relationship_parents.is_empty()
+            })
+        })
+}
+
 /// A block names the winning requested node and authorized requests from both directions.
 /// Nodes share the account-view authorizer and are grouped newest-first by their author.
 fn pair_request_events(
     app: &HubApp,
     local_account: AccountId,
     peer_account: AccountId,
-    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    view: &hub_store::CurrentAccountView,
     winner: Option<RelationshipEventId>,
 ) -> Result<Vec<RelationshipEventId>, FriendPrivateDecisionError> {
     let authors = crate::account_view_publication::requested_parents(
         app.store(),
         local_account,
         peer_account,
-        checkpoint,
+        view,
     )
     .map_err(crate::RebuildAccountViewError::from)?;
     Ok(block_request_parents(winner, &authors))

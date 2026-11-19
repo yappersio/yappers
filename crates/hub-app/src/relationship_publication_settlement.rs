@@ -197,6 +197,33 @@ impl HubApp {
         }
     }
 
+    /// The block standing for `peer_account` after a friend operation's own durable write: the
+    /// per-peer refresh publishes the moved rows and the block index answers with a point read,
+    /// so a block or an unblock never materializes the whole view. When a relationship
+    /// publication in flight refuses the refresh, it is read from a fold of the same evidence,
+    /// as [`Self::account_view_after_write`] does.
+    pub(crate) fn account_block_after_write(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<Option<hub_core::ids::OperationId>, RebuildAccountViewError> {
+        match self.current_view(account_id) {
+            Ok(_) => self.account_block(account_id, peer_account),
+            Err(error) => Ok(
+                crate::account_view_publication::prepare_account_view_for_reading(
+                    self.store(),
+                    account_id,
+                    None,
+                )
+                .map_err(|_| error)?
+                .checkpoint
+                .blocks()
+                .get(&peer_account)
+                .copied(),
+            ),
+        }
+    }
+
     fn wait_for_relationship_publication(
         &self,
         account_id: AccountId,

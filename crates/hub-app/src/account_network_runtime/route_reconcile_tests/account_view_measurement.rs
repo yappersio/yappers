@@ -25,6 +25,7 @@ use hub_core::{
 use hub_store::{
     PeerCommitAuthority, PeerSyncStateUpdate, RelationshipDocumentDescriptor, SourceSelector,
     take_account_view_bytes_for_test, take_durable_writes_for_test,
+    take_full_evidence_loads_for_test,
 };
 
 use crate::account_view_publication::{
@@ -36,6 +37,9 @@ use crate::profile_authoring::{ProfileAvatarUpdate, ProfileBannerUpdate, Profile
 use super::*;
 
 const SIZES: [usize; 3] = [1_000, 2_000, 3_000];
+
+/// Friends blocked and unblocked per size; the median of their timings is reported.
+const DECISION_SAMPLES: usize = 5;
 
 /// One size's measurements, in the order the table prints them.
 struct Row {
@@ -56,10 +60,8 @@ struct Row {
     request_file_growth: u64,
     block_ms: f64,
     block_peers: usize,
-    block_folds: usize,
     unblock_ms: f64,
     unblock_peers: usize,
-    unblock_folds: usize,
 }
 
 fn ms(start: Instant) -> f64 {
@@ -322,8 +324,8 @@ fn measure(size: usize) -> Row {
     fixture.app.rebuild_account_reduction(local).unwrap();
     assert_rows_match_oracle(fixture.app.store(), local);
     reset_counters();
-    // The edit's own commit refreshes the view (`profile_authoring::set`), so time from the
-    // edit itself, not from a read after it.
+    // Time the edit and the read that publishes its header together: the edit itself publishes
+    // no view (`profile_authoring::set`).
     let start = Instant::now();
     edit_profile(&fixture, 10_000);
     with_row_oracle_disabled(|| fixture.app.current_view(local).unwrap());
@@ -393,38 +395,67 @@ fn measure(size: usize) -> Row {
         size + 1
     );
 
-    reset_counters();
-    let block_ms = with_row_oracle_disabled(|| {
-        let start = Instant::now();
-        fixture
-            .app
-            .friend_private_decisions()
-            .block(fixture.device.as_ref(), first_peer, 30_000)
-            .unwrap();
-        fixture.app.current_view(local).unwrap();
-        ms(start)
-    });
-    let block_peers = take_peer_reductions_for_test();
-    let block_folds = take_full_peer_folds_for_test();
-    assert_eq!(block_folds, 0, "a block must not rebuild every peer");
-    assert_rows_match_oracle(fixture.app.store(), local);
+    // Block and unblock read only the decided peer's evidence: no whole-account evidence load,
+    // no whole-peer fold. Each is timed over several friends and the median kept.
+    let mut block_samples = Vec::new();
+    let mut unblock_samples = Vec::new();
+    let mut block_peers = 0;
+    let mut unblock_peers = 0;
+    for (sample, peer) in fixture.peers[..DECISION_SAMPLES].iter().enumerate() {
+        let peer = peer.root.account_id();
+        let at = 30_000 + sample as u64 * 1_000;
+        reset_counters();
+        let _ = take_full_evidence_loads_for_test();
+        block_samples.push(with_row_oracle_disabled(|| {
+            let start = Instant::now();
+            fixture
+                .app
+                .friend_private_decisions()
+                .block(fixture.device.as_ref(), peer, at)
+                .unwrap();
+            fixture.app.current_view(local).unwrap();
+            ms(start)
+        }));
+        block_peers = block_peers.max(take_peer_reductions_for_test());
+        assert_eq!(
+            take_full_peer_folds_for_test(),
+            0,
+            "a block must not rebuild every peer"
+        );
+        assert_eq!(
+            take_full_evidence_loads_for_test(),
+            0,
+            "a block must read only the blocked peer's evidence"
+        );
+        assert_rows_match_oracle(fixture.app.store(), local);
 
-    reset_counters();
-    let unblock_ms = with_row_oracle_disabled(|| {
-        let start = Instant::now();
-        fixture
-            .app
-            .friend_private_decisions()
-            .unblock(fixture.device.as_ref(), first_peer, 40_000)
-            .unwrap();
-        fixture.app.current_view(local).unwrap();
-        ms(start)
-    });
-    let unblock_peers = take_peer_reductions_for_test();
-    let unblock_folds = take_full_peer_folds_for_test();
-    assert_eq!(unblock_folds, 0, "an unblock must not rebuild every peer");
-    assert_rows_match_oracle(fixture.app.store(), local);
-
+        reset_counters();
+        let _ = take_full_evidence_loads_for_test();
+        unblock_samples.push(with_row_oracle_disabled(|| {
+            let start = Instant::now();
+            fixture
+                .app
+                .friend_private_decisions()
+                .unblock(fixture.device.as_ref(), peer, at + 500)
+                .unwrap();
+            fixture.app.current_view(local).unwrap();
+            ms(start)
+        }));
+        unblock_peers = unblock_peers.max(take_peer_reductions_for_test());
+        assert_eq!(
+            take_full_peer_folds_for_test(),
+            0,
+            "an unblock must not rebuild every peer"
+        );
+        assert_eq!(
+            take_full_evidence_loads_for_test(),
+            0,
+            "an unblock must read only the unblocked peer's evidence"
+        );
+        assert_rows_match_oracle(fixture.app.store(), local);
+    }
+    let block_ms = median(block_samples);
+    let unblock_ms = median(unblock_samples);
     Row {
         size,
         full_rebuild_ms,
@@ -443,10 +474,8 @@ fn measure(size: usize) -> Row {
         request_file_growth,
         block_ms,
         block_peers,
-        block_folds,
         unblock_ms,
         unblock_peers,
-        unblock_folds,
     }
 }
 
@@ -656,19 +685,34 @@ fn account_view_at_1000_2000_and_3000_friends_reports_per_peer_cost() {
     }
     println!();
     println!(
-        "| friends | block ms | peers reduced | full peer folds | unblock ms | peers reduced | full peer folds |"
+        "| friends | block ms (median of {DECISION_SAMPLES}) | peers reduced | unblock ms (median of {DECISION_SAMPLES}) | peers reduced |"
     );
-    println!("| ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+    println!("| ---: | ---: | ---: | ---: | ---: |");
     for row in &rows {
         println!(
-            "| {} | {:.2} | {} | {} | {:.2} | {} | {} |",
-            row.size,
-            row.block_ms,
-            row.block_peers,
-            row.block_folds,
-            row.unblock_ms,
-            row.unblock_peers,
-            row.unblock_folds,
+            "| {} | {:.2} | {} | {:.2} | {} |",
+            row.size, row.block_ms, row.block_peers, row.unblock_ms, row.unblock_peers,
+        );
+    }
+    // Owner rule: 2x friends ~ 1x cost for one friend action. Each block and unblock above
+    // already read no whole-account evidence; the timings must not grow with the friend count
+    // either. Three times the friends stays under twice the time (linear cost would be 3x).
+    let [small, _, large] = &rows;
+    for (action, small_ms, large_ms) in [
+        ("block", small.block_ms, large.block_ms),
+        ("unblock", small.unblock_ms, large.unblock_ms),
+    ] {
+        println!(
+            "{action}: {} -> {} friends costs x{:.2}",
+            small.size,
+            large.size,
+            large_ms / small_ms
+        );
+        assert!(
+            large_ms < small_ms * 2.0,
+            "{action} cost grows with the friend count: {small_ms:.2} ms at {} friends,              {large_ms:.2} ms at {}",
+            small.size,
+            large.size
         );
     }
 }

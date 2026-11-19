@@ -26,6 +26,18 @@ pub fn take_account_checkpoint_decodes_for_test() -> usize {
     CHECKPOINT_DECODES.with(|count| count.replace(0))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// Whole-account evidence loads -- every relationship document, reservation and peer
+    /// governance -- this thread ran, for the per-action cost measurements.
+    static FULL_EVIDENCE_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// How many whole-account evidence loads this thread ran since the last call.
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_full_evidence_loads_for_test() -> usize {
+    FULL_EVIDENCE_LOADS.with(|count| count.replace(0))
+}
+
 use hub_core::{
     account_view::{
         AccountViewCheckpoint, AccountViewHeader, AccountViewPeerRow, AccountViewState,
@@ -1390,6 +1402,30 @@ impl<'store> AccountViewRepository<'store> {
         load_peer_evidence_from_read(&read, account_id, peer_account)
     }
 
+    /// One pair's request evidence for a block or a re-sync: [`Self::load_peer_evidence_in_read`]
+    /// through the pair-keyed reservation row, but `None` when the account holds no reservation
+    /// for `peer_account` -- a stranger has no relationship evidence at all. Point reads only, so
+    /// the cost does not depend on how many relationships the account holds.
+    pub fn load_pair_request_evidence(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<Option<PeerAccountViewEvidence>, AccountViewEvidenceStoreError> {
+        if account_id == peer_account {
+            return Ok(None);
+        }
+        let read = self.store.database().begin_read()?;
+        let (_, document_id) = pair_document_id(account_id, peer_account)?;
+        if read
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+            .get(keys::reservation_key(account_id, document_id).as_slice())?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        load_peer_evidence_from_read(&read, account_id, peer_account)
+    }
+
     /// P-2: the state, header, dirty marks and rows a refresh starts from. The rows come from
     /// the in-memory fold when its stamp still describes them, so a warm refresh never scans.
     pub fn refresh_state(
@@ -1986,16 +2022,12 @@ fn load_evidence_in_read(
     )
 }
 
-/// P-2: one peer's evidence with point reads only. `None` when the account holds no
-/// reservation for the peer.
-fn load_peer_evidence_from_read(
-    read: &redb::ReadTransaction,
+/// The generation-one relationship document of the pair and its id: the key every per-peer
+/// evidence read starts from.
+fn pair_document_id(
     account_id: AccountId,
     peer_account: AccountId,
-) -> Result<Option<PeerAccountViewEvidence>, AccountViewEvidenceStoreError> {
-    if account_id == peer_account {
-        return Ok(None);
-    }
+) -> Result<(RelationshipDocumentIdBody, DocumentId), AccountViewEvidenceStoreError> {
     let descriptor = RelationshipDocumentIdBody {
         version: hub_core::wire::WireVersion::new(),
         owner_account: account_id,
@@ -2004,6 +2036,20 @@ fn load_peer_evidence_from_read(
     };
     let document_id = hub_core::document::derive_relationship_document_id(&descriptor)
         .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+    Ok((descriptor, document_id))
+}
+
+/// P-2: one peer's evidence with point reads only. A reservation that is missing or does not
+/// name the pair is refused.
+fn load_peer_evidence_from_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+    peer_account: AccountId,
+) -> Result<Option<PeerAccountViewEvidence>, AccountViewEvidenceStoreError> {
+    if account_id == peer_account {
+        return Ok(None);
+    }
+    let (descriptor, document_id) = pair_document_id(account_id, peer_account)?;
     let reservation = read
         .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
         .get(keys::reservation_key(account_id, document_id).as_slice())?
@@ -2083,6 +2129,10 @@ fn load_evidence_in_read_inner(
         })
         .collect();
     let manifests = manifest::trusted_snapshot_in_read(read, account_id)?;
+    #[cfg(any(test, feature = "test-support"))]
+    if scope == EvidenceScope::Full {
+        FULL_EVIDENCE_LOADS.with(|count| count.set(count.get() + 1));
+    }
     let loaded_documents = match scope {
         EvidenceScope::Full => documents::account_view_documents_in_read(read, account_id)?,
         EvidenceScope::Account => documents::account_documents_in_read(read, account_id)?,

@@ -463,8 +463,6 @@ pub use account_restore::{
     PendingAccountRestore, VerifiedAccountRestoreHistory,
 };
 pub use account_view::PeerContextCache;
-#[cfg(any(test, feature = "test-support"))]
-pub use account_view::take_account_checkpoint_decodes_for_test;
 pub use account_view::{
     AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
     AccountViewPeerGovernanceEvidence, AccountViewRefreshOutcome, AccountViewRefreshState,
@@ -485,6 +483,10 @@ pub use account_view::{
 #[cfg(any(test, feature = "test-support"))]
 pub use account_view::{
     record_peer_context_validation_for_test, take_peer_context_validations_for_test,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use account_view::{
+    take_account_checkpoint_decodes_for_test, take_full_evidence_loads_for_test,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use db::take_durable_writes_for_test;
