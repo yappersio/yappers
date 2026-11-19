@@ -449,9 +449,9 @@ pub use manifest_refresh_runtime::{
 };
 pub use message_history::{
     ConversationAroundPage, ConversationAttachment, ConversationHistoryPage, ConversationMessage,
-    ConversationPlaceholder, ConversationReaction, ConversationReply, ConversationReplyState,
-    DirectMessageDraft, DirectMessageSharedContentPage, DirectMessageSharedEntry,
-    DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases,
+    ConversationPlaceholder, ConversationPoll, ConversationReaction, ConversationReply,
+    ConversationReplyState, DirectMessageDraft, DirectMessageSharedContentPage,
+    DirectMessageSharedEntry, DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases,
 };
 pub use own_devices::{INACTIVE_AFTER_MS, OwnDeviceReview, UNUSED_AFTER_MS};
 pub use pairing_admission::{PairingApproverAdmissionError, VerifiedPairingApproverProof};

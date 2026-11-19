@@ -62,7 +62,7 @@ fn offline_changes(sender: &Device, peer: AccountId) -> [DeliveryId; 4] {
     let edit = sender
         .app
         .message_history()
-        .edit_draft(account, peer, dm, "offline edit")
+        .edit_draft(sender.keys(), account, peer, dm, "offline edit")
         .unwrap();
     let edit_id = sender.send(peer, edit);
     let reaction = sender

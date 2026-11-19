@@ -587,15 +587,26 @@ impl DesktopState {
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let target = parse_delivery_id(&delivery_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
         let draft = {
             let _operation = self.operations.write().await;
-            let StartupAccount::Ready(identity) = self.ready_account()? else {
-                unreachable!("ready_account returned a non-ready account")
-            };
-            self.app
-                .message_history()
-                .edit_draft(identity.account_id(), peer_account, target, &text)
-                .map_err(map_change_error)?
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::MessageHistory);
+            }
+            let draft = hub_app::run_store_work(|| {
+                self.app.message_history().edit_draft(
+                    device.signing_device(),
+                    device.identity().account_id(),
+                    peer_account,
+                    target,
+                    &text,
+                )
+            });
+            device.lock();
+            draft.map_err(map_change_error)?
         };
         self.send_packet_for_request(peer_account, draft, None)
             .await
@@ -829,6 +840,7 @@ fn map_change_error(error: MessageHistoryError) -> DesktopStateError {
         MessageHistoryError::ReactionAtCapacity => {
             DesktopStateError::DirectMessageReactionAtCapacity
         }
+        MessageHistoryError::PollMessageNotEditable => DesktopStateError::PollMessageNotEditable,
         MessageHistoryError::Limit(_) => DesktopStateError::PacketPayloadTooLarge,
         _ => DesktopStateError::MessageHistory,
     }
@@ -982,6 +994,7 @@ mod tests {
             reply_to,
             attachments: Vec::new(),
             reactions: Vec::new(),
+            poll: None,
             pinned: false,
             pinned_at_ms: 0,
             pinned_by_me: false,

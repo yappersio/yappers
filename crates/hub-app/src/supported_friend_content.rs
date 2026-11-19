@@ -15,7 +15,9 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_POLL_CONTENT_TYPE,
+        DIRECT_MESSAGE_POLL_END_CONTENT_TYPE, DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE,
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
     },
     dm_history_share::{
         DM_HISTORY_SHARE_GRANT_CONTENT_TYPE, DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE,
@@ -77,6 +79,12 @@ pub(crate) enum SupportedFriendPacketContent {
     DirectMessageReaction,
     /// #142: a pin or unpin of one DM, shared by both people.
     DirectMessagePin,
+    /// Polls: the definition behind a marked fallback message.
+    DirectMessagePoll,
+    /// Polls: one voter's whole current choice set.
+    DirectMessagePollVote,
+    /// Polls: the author's early end.
+    DirectMessagePollEnd,
     ProfileCard,
     /// A friend asking for this account's profile card (#58): receipted, kept nowhere, and
     /// answered with the card.
@@ -148,6 +156,9 @@ impl SupportedFriendPacketContent {
             DIRECT_MESSAGE_DELETE_CONTENT_TYPE => Self::DirectMessageDelete,
             DIRECT_MESSAGE_REACTION_CONTENT_TYPE => Self::DirectMessageReaction,
             DIRECT_MESSAGE_PIN_CONTENT_TYPE => Self::DirectMessagePin,
+            DIRECT_MESSAGE_POLL_CONTENT_TYPE => Self::DirectMessagePoll,
+            DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE => Self::DirectMessagePollVote,
+            DIRECT_MESSAGE_POLL_END_CONTENT_TYPE => Self::DirectMessagePollEnd,
             PROFILE_CARD_CONTENT_TYPE => Self::ProfileCard,
             PROFILE_CARD_REQUEST_CONTENT_TYPE => Self::ProfileCardRequest,
             RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE => Self::RestoreRendezvousGrant,
@@ -174,6 +185,9 @@ impl SupportedFriendPacketContent {
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
             | Self::DirectMessagePin
+            | Self::DirectMessagePoll
+            | Self::DirectMessagePollVote
+            | Self::DirectMessagePollEnd
             | Self::ProfileCard
             | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
@@ -197,6 +211,9 @@ impl SupportedFriendPacketContent {
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
             | Self::DirectMessagePin
+            | Self::DirectMessagePoll
+            | Self::DirectMessagePollVote
+            | Self::DirectMessagePollEnd
             | Self::ProfileCard
             | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
@@ -299,6 +316,21 @@ mod tests {
                 PayloadClass::INLINE,
             ),
             (
+                SupportedFriendPacketContent::DirectMessagePoll,
+                DIRECT_MESSAGE_POLL_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::DirectMessagePollVote,
+                DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::DirectMessagePollEnd,
+                DIRECT_MESSAGE_POLL_END_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
                 SupportedFriendPacketContent::ProfileCard,
                 PROFILE_CARD_CONTENT_TYPE,
                 PayloadClass::INLINE,
@@ -379,6 +411,9 @@ mod tests {
         (DIRECT_MESSAGE_DELETE_CONTENT_TYPE, 1),
         (DIRECT_MESSAGE_REACTION_CONTENT_TYPE, 1),
         (DIRECT_MESSAGE_PIN_CONTENT_TYPE, 1),
+        (DIRECT_MESSAGE_POLL_CONTENT_TYPE, 2),
+        (DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE, 2),
+        (DIRECT_MESSAGE_POLL_END_CONTENT_TYPE, 2),
     ];
 
     /// The decoders that existed at the generation-1 freeze, level 1. A new decoder must not be
@@ -393,7 +428,7 @@ mod tests {
     ];
 
     /// Every variant, so a new one cannot slip past the registry check.
-    fn every_content() -> [SupportedFriendPacketContent; 18] {
+    fn every_content() -> [SupportedFriendPacketContent; 21] {
         use SupportedFriendPacketContent as Content;
         let all = [
             Content::DirectMessage,
@@ -402,6 +437,9 @@ mod tests {
             Content::DirectMessageDelete,
             Content::DirectMessageReaction,
             Content::DirectMessagePin,
+            Content::DirectMessagePoll,
+            Content::DirectMessagePollVote,
+            Content::DirectMessagePollEnd,
             Content::ProfileCard,
             Content::ProfileCardRequest,
             Content::RestoreRendezvousGrant,
@@ -423,6 +461,9 @@ mod tests {
                 | Content::DirectMessageDelete
                 | Content::DirectMessageReaction
                 | Content::DirectMessagePin
+                | Content::DirectMessagePoll
+                | Content::DirectMessagePollVote
+                | Content::DirectMessagePollEnd
                 | Content::ProfileCard
                 | Content::ProfileCardRequest
                 | Content::RestoreRendezvousGrant
@@ -451,6 +492,9 @@ mod tests {
                 | SupportedFriendPacketContent::DirectMessageDelete
                 | SupportedFriendPacketContent::DirectMessageReaction
                 | SupportedFriendPacketContent::DirectMessagePin
+                | SupportedFriendPacketContent::DirectMessagePoll
+                | SupportedFriendPacketContent::DirectMessagePollVote
+                | SupportedFriendPacketContent::DirectMessagePollEnd
         )
     }
 

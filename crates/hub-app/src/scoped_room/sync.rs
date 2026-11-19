@@ -2969,6 +2969,11 @@ async fn handle_inbound_frame(
             }
             Ok(LoopControl::Continue)
         }
+        // Space poll frames belong to the Space poll slice; until it lands
+        // this build drops them as an older client does, never misreads them.
+        RoomScopedFrameKind::PollStates { .. } | RoomScopedFrameKind::PollStatesWant { .. } => {
+            Ok(LoopControl::Continue)
+        }
         // R-FRIEND-1: see the module doc's "Member invite requests".
         RoomScopedFrameKind::MemberInviteRequest { nonce } => {
             serve_member_invite_request(app, room_id, peer_account_id, queue, nonce, device)?;

@@ -2454,4 +2454,223 @@ impl MessageArchiveRepository<'_> {
         .map(|value| ArchivedPollEnd::decode(account, peer, target, &value))
         .transpose()
     }
+
+    /// Admits a friend's shared poll definition through the packet reducer.
+    pub fn admit_copied_poll_definition(
+        &self,
+        device: &DeviceKeyBundle,
+        account: AccountId,
+        peer: AccountId,
+        copied: &hub_core::dm_history::DmHistoryPoll,
+        admitted_at_ms: u64,
+        entropy: &mut impl EntropySource,
+    ) -> Result<bool, MessageArchiveStoreError> {
+        copied
+            .validate_shape()
+            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+        let body = DirectMessagePoll {
+            version: hub_core::wire::WireVersion::new(),
+            target: copied.target,
+            question: copied.question.clone(),
+            options: copied.options.clone(),
+            multiple: copied.multiple,
+            show_voters: copied.show_voters,
+            ends_at_ms: copied.ends_at_ms,
+            ext: Default::default(),
+        };
+        for attempt in 0..super::admission::MAX_COPIED_PREPARED_ATTEMPTS {
+            let prepared = prepare_poll_definition(
+                self.store,
+                device,
+                PollDefinitionChange {
+                    account,
+                    peer,
+                    actor: copied.author,
+                    delivery: copied.definition_delivery_id,
+                    created_at_ms: copied.created_at_ms,
+                    body: &body,
+                },
+                admitted_at_ms,
+                entropy,
+            )?;
+            let write = crate::durable_write(&self.store.database())?;
+            let changed = match apply_copied_poll_definition_in_write(&write, peer, &prepared) {
+                Err(MessageArchiveStoreError::PreparedStateChanged)
+                    if attempt + 1 < super::admission::MAX_COPIED_PREPARED_ATTEMPTS =>
+                {
+                    drop(write);
+                    continue;
+                }
+                result => result?,
+            };
+            write.commit()?;
+            return Ok(changed);
+        }
+        Err(MessageArchiveStoreError::PreparedStateChanged)
+    }
+
+    /// Admits a friend's shared poll vote through the packet reducer.
+    pub fn admit_copied_poll_vote(
+        &self,
+        device: &DeviceKeyBundle,
+        account: AccountId,
+        peer: AccountId,
+        copied: &hub_core::dm_history::DmHistoryPollVote,
+        admitted_at_ms: u64,
+        entropy: &mut impl EntropySource,
+    ) -> Result<bool, MessageArchiveStoreError> {
+        copied
+            .validate_shape()
+            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+        let body = DirectMessagePollVote {
+            version: hub_core::wire::WireVersion::new(),
+            target: copied.target,
+            choices: copied.choices,
+            ext: copied.ext.clone(),
+        };
+        for attempt in 0..super::admission::MAX_COPIED_PREPARED_ATTEMPTS {
+            let prepared = prepare_poll_vote(
+                self.store,
+                device,
+                PollVoteChange {
+                    account,
+                    peer,
+                    voter: copied.voter,
+                    delivery: copied.vote_delivery_id,
+                    voted_at_ms: copied.voted_at_ms,
+                    body: &body,
+                },
+                admitted_at_ms,
+                entropy,
+            )?;
+            let write = crate::durable_write(&self.store.database())?;
+            let changed = match apply_copied_poll_vote_in_write(&write, peer, &prepared) {
+                Err(MessageArchiveStoreError::PreparedStateChanged)
+                    if attempt + 1 < super::admission::MAX_COPIED_PREPARED_ATTEMPTS =>
+                {
+                    drop(write);
+                    continue;
+                }
+                result => result?,
+            };
+            write.commit()?;
+            return Ok(changed);
+        }
+        Err(MessageArchiveStoreError::PreparedStateChanged)
+    }
+
+    /// Admits a friend's shared early end through the packet reducer.
+    pub fn admit_copied_poll_end(
+        &self,
+        device: &DeviceKeyBundle,
+        account: AccountId,
+        peer: AccountId,
+        copied: &hub_core::dm_history::DmHistoryPollEnd,
+        admitted_at_ms: u64,
+        entropy: &mut impl EntropySource,
+    ) -> Result<bool, MessageArchiveStoreError> {
+        copied
+            .validate_shape()
+            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+        let body = DirectMessagePollEnd {
+            version: hub_core::wire::WireVersion::new(),
+            target: copied.target,
+            ext: copied.ext.clone(),
+        };
+        for attempt in 0..super::admission::MAX_COPIED_PREPARED_ATTEMPTS {
+            let prepared = prepare_poll_end(
+                self.store,
+                device,
+                PollEndChange {
+                    account,
+                    peer,
+                    actor: copied.author,
+                    delivery: copied.end_delivery_id,
+                    ended_at_ms: copied.ended_at_ms,
+                    body: &body,
+                },
+                admitted_at_ms,
+                entropy,
+            )?;
+            let write = crate::durable_write(&self.store.database())?;
+            let changed = match apply_copied_poll_end_in_write(&write, peer, &prepared) {
+                Err(MessageArchiveStoreError::PreparedStateChanged)
+                    if attempt + 1 < super::admission::MAX_COPIED_PREPARED_ATTEMPTS =>
+                {
+                    drop(write);
+                    continue;
+                }
+                result => result?,
+            };
+            write.commit()?;
+            return Ok(changed);
+        }
+        Err(MessageArchiveStoreError::PreparedStateChanged)
+    }
+}
+
+fn apply_copied_poll_definition_in_write(
+    write: &redb::WriteTransaction,
+    peer: AccountId,
+    prepared: &PreparedPollDefinition,
+) -> Result<bool, MessageArchiveStoreError> {
+    let definition = prepared.definition();
+    if definition.actor == peer
+        && crate::account_blocks::sent_while_blocked_in_write(
+            write,
+            definition.account_id,
+            peer,
+            definition.created_at_ms,
+        )?
+    {
+        return Ok(false);
+    }
+    match apply_packet_poll_definition_in_write(write, prepared)? {
+        super::changes::ChangeOutcome::Applied | super::changes::ChangeOutcome::Pending => Ok(true),
+        _ => Ok(false),
+    }
+}
+
+fn apply_copied_poll_vote_in_write(
+    write: &redb::WriteTransaction,
+    peer: AccountId,
+    prepared: &PreparedPollVote,
+) -> Result<bool, MessageArchiveStoreError> {
+    let vote = prepared.vote();
+    if vote.voter == peer
+        && crate::account_blocks::sent_while_blocked_in_write(
+            write,
+            vote.account_id,
+            peer,
+            vote.voted_at_ms,
+        )?
+    {
+        return Ok(false);
+    }
+    match apply_packet_poll_vote_in_write(write, prepared)? {
+        super::changes::ChangeOutcome::Applied | super::changes::ChangeOutcome::Pending => Ok(true),
+        _ => Ok(false),
+    }
+}
+
+fn apply_copied_poll_end_in_write(
+    write: &redb::WriteTransaction,
+    peer: AccountId,
+    prepared: &PreparedPollEnd,
+) -> Result<bool, MessageArchiveStoreError> {
+    let end = prepared.end();
+    if end.actor == peer
+        && crate::account_blocks::sent_while_blocked_in_write(
+            write,
+            end.account_id,
+            peer,
+            end.ended_at_ms,
+        )?
+    {
+        return Ok(false);
+    }
+    match apply_packet_poll_end_in_write(write, prepared)? {
+        super::changes::ChangeOutcome::Applied | super::changes::ChangeOutcome::Pending => Ok(true),
+        _ => Ok(false),
+    }
 }

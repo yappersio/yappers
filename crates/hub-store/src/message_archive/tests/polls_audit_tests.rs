@@ -274,3 +274,87 @@ fn copied_poll_history_applies_definition_vote_and_end() {
         40_000
     );
 }
+
+#[test]
+fn friend_shared_poll_rows_admit_through_the_public_copied_repository() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(30);
+    let account = test_account(31);
+    let peer = test_account(32);
+    let delivery = [141; 16];
+    let target = DeliveryId::from_bytes(delivery);
+    super::polls_tests::insert_poll_message(
+        &store,
+        &device,
+        account,
+        peer,
+        LocalMessageDirection::Outgoing,
+        delivery,
+        "Shared",
+    );
+    let definition = DmHistoryPoll {
+        target,
+        definition_delivery_id: DeliveryId::from_bytes([142; 16]),
+        author: account,
+        question: "Shared".to_owned().try_into().unwrap(),
+        options: hub_core::bounded::BoundedVec::new(vec![
+            hub_core::bounded::BoundedString::new("One".to_owned()).unwrap(),
+            hub_core::bounded::BoundedString::new("Two".to_owned()).unwrap(),
+        ])
+        .unwrap(),
+        multiple: false,
+        show_voters: true,
+        ends_at_ms: None,
+        created_at_ms: 20_000,
+        ext: Default::default(),
+    };
+    assert!(
+        store
+            .message_archive()
+            .admit_copied_poll_definition(
+                &device,
+                account,
+                peer,
+                &definition,
+                20_000,
+                &mut TestEntropy(96),
+            )
+            .unwrap()
+    );
+    let vote = DmHistoryPollVote {
+        target,
+        vote_delivery_id: DeliveryId::from_bytes([143; 16]),
+        voter: peer,
+        choices: 0b10,
+        voted_at_ms: 30_000,
+        ext: Default::default(),
+    };
+    assert!(
+        store
+            .message_archive()
+            .admit_copied_poll_vote(&device, account, peer, &vote, 30_000, &mut TestEntropy(97),)
+            .unwrap()
+    );
+    let end = DmHistoryPollEnd {
+        target,
+        end_delivery_id: DeliveryId::from_bytes([144; 16]),
+        author: account,
+        ended_at_ms: 40_000,
+        ext: Default::default(),
+    };
+    assert!(
+        store
+            .message_archive()
+            .admit_copied_poll_end(&device, account, peer, &end, 40_000, &mut TestEntropy(98),)
+            .unwrap()
+    );
+    let tally = store
+        .message_archive()
+        .poll_tally(account, peer, target)
+        .unwrap()
+        .unwrap();
+    assert_eq!(tally.counts(), &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(tally.voters(), 1);
+    assert_eq!(tally.ended_at_ms(), 40_000);
+}

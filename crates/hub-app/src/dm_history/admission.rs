@@ -144,6 +144,69 @@ pub(crate) async fn apply_friend_entry(
                 )
                 .map_err(Into::into)
         }
+        DecodedDmHistoryEntry::Poll(poll) => {
+            if poll.author != identity.account_id() && poll.author != unsigned.owner_account_id {
+                return Ok(false);
+            }
+            if archive
+                .message(identity.account_id(), poll.target)?
+                .is_none()
+            {
+                return Ok(false);
+            }
+            archive
+                .admit_copied_poll_definition(
+                    device,
+                    identity.account_id(),
+                    unsigned.owner_account_id,
+                    &poll,
+                    now,
+                    &mut entropy,
+                )
+                .map_err(Into::into)
+        }
+        DecodedDmHistoryEntry::PollVote(vote) => {
+            if vote.voter != identity.account_id() && vote.voter != unsigned.owner_account_id {
+                return Ok(false);
+            }
+            if archive
+                .message(identity.account_id(), vote.target)?
+                .is_none()
+            {
+                return Ok(false);
+            }
+            archive
+                .admit_copied_poll_vote(
+                    device,
+                    identity.account_id(),
+                    unsigned.owner_account_id,
+                    &vote,
+                    now,
+                    &mut entropy,
+                )
+                .map_err(Into::into)
+        }
+        DecodedDmHistoryEntry::PollEnd(end) => {
+            if end.author != identity.account_id() && end.author != unsigned.owner_account_id {
+                return Ok(false);
+            }
+            if archive
+                .message(identity.account_id(), end.target)?
+                .is_none()
+            {
+                return Ok(false);
+            }
+            archive
+                .admit_copied_poll_end(
+                    device,
+                    identity.account_id(),
+                    unsigned.owner_account_id,
+                    &end,
+                    now,
+                    &mut entropy,
+                )
+                .map_err(Into::into)
+        }
         // A share page never carries deletes, reads, pins or share decisions.
         _ => Ok(false),
     }
@@ -222,6 +285,45 @@ pub(super) async fn apply_entry(
             now,
             &mut entropy,
         )?,
+        DecodedDmHistoryEntry::Poll(poll) => {
+            if poll.author != identity.account_id() && poll.author != entry.peer {
+                return Err(DmHistoryError::InvalidPage("poll by an outsider"));
+            }
+            archive.admit_copied_poll_definition(
+                device,
+                identity.account_id(),
+                entry.peer,
+                &poll,
+                now,
+                &mut entropy,
+            )?
+        }
+        DecodedDmHistoryEntry::PollVote(vote) => {
+            if vote.voter != identity.account_id() && vote.voter != entry.peer {
+                return Err(DmHistoryError::InvalidPage("poll vote by an outsider"));
+            }
+            archive.admit_copied_poll_vote(
+                device,
+                identity.account_id(),
+                entry.peer,
+                &vote,
+                now,
+                &mut entropy,
+            )?
+        }
+        DecodedDmHistoryEntry::PollEnd(end) => {
+            if end.author != identity.account_id() && end.author != entry.peer {
+                return Err(DmHistoryError::InvalidPage("poll end by an outsider"));
+            }
+            archive.admit_copied_poll_end(
+                device,
+                identity.account_id(),
+                entry.peer,
+                &end,
+                now,
+                &mut entropy,
+            )?
+        }
         DecodedDmHistoryEntry::Delete(delete) => {
             let lock = app
                 .delivery_lock(delete.target)

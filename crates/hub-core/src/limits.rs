@@ -8,7 +8,7 @@ pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
 /// field an older one parked as unknown, so the parked rows run again once at startup. ADR 0064
 /// resets it to 1 for the generation-1 tag: no parked row of an earlier level survives a fresh
 /// start, and every decoder this build ships is part of level 1.
-pub const FORMAT_LEVEL: u32 = 1;
+pub const FORMAT_LEVEL: u32 = 2;
 /// The most fields one extension region holds, known and unknown together.
 pub const MAX_EXTENSION_ENTRIES: usize = 32;
 /// The extension region cap of a governance action, an account operation, a writer action and a

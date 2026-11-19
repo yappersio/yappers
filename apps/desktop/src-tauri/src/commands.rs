@@ -253,6 +253,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DirectMessageReactionAtCapacity => {
                 "direct_message_reaction_at_capacity"
             }
+            DesktopStateError::PollMessageNotEditable => "poll_message_not_editable",
             DesktopStateError::DmPinTargetMissing => "dm_pin_target_missing",
             DesktopStateError::ContentResourcePolicy => "content_resource_policy_failed",
             DesktopStateError::ContentResourcePolicyStale => "content_resource_policy_stale",

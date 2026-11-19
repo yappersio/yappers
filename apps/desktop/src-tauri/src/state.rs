@@ -987,6 +987,8 @@ pub enum DesktopStateError {
     DirectMessageEditEmpty,
     DirectMessageReactionUnavailable,
     DirectMessageReactionAtCapacity,
+    /// Polls: a marked poll message's fixed fallback text is not editable.
+    PollMessageNotEditable,
     /// #142: the DM to pin is not held in this conversation.
     DmPinTargetMissing,
     ContentResourcePolicy,

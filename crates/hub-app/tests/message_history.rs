@@ -401,6 +401,8 @@ mod content;
 mod paging;
 #[path = "message_history/pins.rs"]
 mod pins;
+#[path = "message_history/polls.rs"]
+mod polls;
 #[path = "message_history/reactions.rs"]
 mod reactions;
 #[path = "message_history/replay.rs"]
