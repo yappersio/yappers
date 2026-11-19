@@ -317,9 +317,15 @@ fn measure(size: usize) -> Row {
     }
     let whole_view_ms = median(whole_view);
 
+    // The fixture grew through per-peer refreshes; write one whole row set first, so the profile
+    // edit below measures the same rows a pairing or accept publication leaves.
+    fixture.app.rebuild_account_reduction(local).unwrap();
+    assert_rows_match_oracle(fixture.app.store(), local);
     reset_counters();
-    edit_profile(&fixture, 10_000);
+    // The edit's own commit refreshes the view (`profile_authoring::set`), so time from the
+    // edit itself, not from a read after it.
     let start = Instant::now();
+    edit_profile(&fixture, 10_000);
     with_row_oracle_disabled(|| fixture.app.current_view(local).unwrap());
     let profile_fold_ms = ms(start);
     let profile_peers = take_peer_reductions_for_test();

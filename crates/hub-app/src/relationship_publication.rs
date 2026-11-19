@@ -918,6 +918,8 @@ fn reconcile_rebuilt_checkpoint(
     let receipt = store
         .account_views()
         .publish_rebuilt_checkpoint_with_receipt(&prepared.evidence, &prepared.checkpoint)?;
+    #[cfg(test)]
+    crate::account_view_publication::assert_rows_match_oracle(store, local_account);
     Ok((prepared.checkpoint, receipt))
 }
 
@@ -948,6 +950,8 @@ fn finalize_account_view(
     let receipt = store
         .account_views()
         .publish_validated_checkpoint_with_receipt(&prepared.evidence, &prepared.checkpoint)?;
+    #[cfg(test)]
+    crate::account_view_publication::assert_rows_match_oracle(store, local_account);
     app.relationship_publication_settlement.notify();
     Ok(PublishedRouteProjection {
         receipt,

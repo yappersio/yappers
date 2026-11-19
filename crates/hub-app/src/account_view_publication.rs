@@ -553,6 +553,8 @@ impl HubApp {
             .publish_rebuilt_checkpoint_with_receipt(&prepared.evidence, &prepared.checkpoint)?;
         self.remember_network_route_projection(Arc::clone(&prepared.checkpoint), receipt);
         self.remember_profile_banner(&prepared.base);
+        #[cfg(test)]
+        assert_rows_match_oracle(self.store(), prepared.evidence.account_id());
         Ok(prepared)
     }
 
@@ -644,6 +646,8 @@ impl HubApp {
                 &prepared.checkpoint,
             )?;
         self.remember_network_route_projection(Arc::clone(&prepared.checkpoint), receipt);
+        #[cfg(test)]
+        assert_rows_match_oracle(self.store(), prepared.evidence.account_id());
         Ok(checkpoint)
     }
 }
@@ -674,51 +678,60 @@ fn run_rebuilt_view_pre_publish_hook(_app: &HubApp, _account_id: AccountId) {}
 pub(crate) const VIEW_PUBLICATION_ATTEMPTS: usize = 4;
 
 #[cfg(test)]
-static ROW_ORACLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-#[cfg(test)]
-static ORACLE_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static ROW_ORACLE: Cell<bool> = const { Cell::new(true) };
+    static ORACLE_RUNS: Cell<usize> = const { Cell::new(0) };
+}
 
-/// Test-only: how many oracle assertions actually ran.
+/// Test-only: how many oracle assertions actually ran on this thread.
 #[cfg(test)]
 pub(crate) fn take_oracle_runs_for_test() -> usize {
-    ORACLE_RUNS.swap(0, std::sync::atomic::Ordering::AcqRel)
+    ORACLE_RUNS.with(|runs| runs.replace(0))
 }
 
 /// Runs `timed` without the per-publication oracle, for measurements that assert at phase ends.
-/// It is process-wide because a refresh may run on the store worker thread.
+/// It is thread-local: store work runs inline on the calling thread (`run_store_work`), so one
+/// test never suppresses another's oracle.
 #[cfg(test)]
 pub(crate) fn with_row_oracle_disabled<T>(timed: impl FnOnce() -> T) -> T {
-    struct Restore;
+    struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {
-            ROW_ORACLE.store(true, std::sync::atomic::Ordering::Release);
+            ROW_ORACLE.with(|oracle| oracle.set(self.0));
         }
     }
-    ROW_ORACLE.store(false, std::sync::atomic::Ordering::Release);
-    let _restore = Restore;
+    let previous = ROW_ORACLE.with(|oracle| oracle.replace(false));
+    let _restore = Restore(previous);
     timed()
 }
 
 /// Asserts the published rows materialise exactly the monolithic rebuild. The oracle stays a
-/// test-only second implementation, so a row class that disagrees fails here.
+/// test-only second implementation, so a row class that disagrees fails here. A rebuild or a row
+/// materialisation that fails is a failure too: the oracle must never pass by not running.
 #[cfg(test)]
 pub(crate) fn assert_rows_match_oracle(store: &Store, account_id: AccountId) {
-    if !ROW_ORACLE.load(std::sync::atomic::Ordering::Acquire) {
+    if !ROW_ORACLE.with(Cell::get) {
         return;
     }
-    ORACLE_RUNS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    let Ok(oracle) = prepare_rebuilt_account_view(store, account_id) else {
-        return;
+    ORACLE_RUNS.with(|runs| runs.set(runs.get() + 1));
+    let oracle = match prepare_rebuilt_account_view(store, account_id) {
+        Ok(oracle) => oracle,
+        // The oracle reads complete evidence, which a relationship publication still in flight
+        // refuses. That is not a row mismatch; the publication that closes the gate publishes
+        // the view and runs its own oracle.
+        Err(AccountViewPublicationError::Store(
+            hub_store::AccountViewEvidenceStoreError::PublicationInFlight,
+        )) => return,
+        Err(error) => panic!("account-view oracle rebuild failed: {error}"),
     };
-    let Ok(rows) = store
+    let rows = store
         .account_views()
         .materialize_current_checkpoint(account_id)
-    else {
-        return;
-    };
+        .unwrap_or_else(|error| panic!("account-view oracle rows failed: {error}"))
+        .expect("account-view oracle has a current view");
     assert_eq!(
-        rows.as_deref(),
-        Some(oracle.checkpoint.checkpoint()),
+        rows.as_ref(),
+        oracle.checkpoint.checkpoint(),
         "account-view rows differ from the monolithic rebuild"
     );
 }
