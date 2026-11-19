@@ -148,6 +148,57 @@ function Read-YamlScalar {
     return $null
 }
 
+function Get-CheckIds {
+    param([string]$Platform)
+    switch ($Platform) {
+        "windows" {
+            return @(
+                "install-from", "seed-account", "seed-friend", "seed-dm-file", "seed-space",
+                "seed-settings", "seed-locked-chat", "seed-mini-app", "fingerprint-before",
+                "sample-before", "refusal-offline", "refusal-tampered-signature",
+                "refusal-tampered-artifact", "refusal-other-key", "refusal-other-host",
+                "refusal-truncated-download", "refusal-downgrade", "cancel-download",
+                "rollback-broken-installer", "interrupt-download", "interrupt-install",
+                "update-data-survives", "downgrade-refused", "retry-after-downgrade"
+            )
+        }
+        "android" {
+            return @(
+                "install-from", "seed-data", "fingerprint-before", "cancel-download",
+                "refuse-wrong-sha256", "update-data-survives", "refuse-other-cert",
+                "data-after-refusal"
+            )
+        }
+        "macos" {
+            return @(
+                "signatures", "data-before", "update-version", "data-after",
+                "owner-data-check"
+            )
+        }
+        default { return @() }
+    }
+}
+
+function Test-EvidenceBinaries {
+    param($Value, [hashtable]$Files)
+    foreach ($key in $Files.Keys) {
+        $recorded = Get-PropertyValue (Get-PropertyValue $Value "binaries") $key
+        if ($recorded -notmatch '^[0-9a-f]{64}$') {
+            Add-Problem "updater gate evidence binary '$key' is not a lowercase SHA-256"
+            continue
+        }
+        $file = $Files[$key]
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            Add-Problem "updater gate binary '$key' is missing: $file"
+            continue
+        }
+        $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $recorded) {
+            Add-Problem "updater gate binary '$key' changed: recorded $recorded, actual $actual ($file)"
+        }
+    }
+}
+
 function Test-UpdaterGateEvidence {
     param([string]$Platform, [bool]$Required)
     if (-not $Required) {
@@ -161,9 +212,13 @@ function Test-UpdaterGateEvidence {
         Add-Problem "updater gate from version '$UpdaterGateFrom' is not a valid SemVer"
         return
     }
+    if ([version]$referenceVersion -le [version]$UpdaterGateFrom) {
+        Add-Problem "updater gate versions are not increasing: $UpdaterGateFrom -> $referenceVersion"
+    }
     $prefix = if ($Platform -eq "windows") { "updater-gate" } else { "updater-gate-$Platform" }
     $name = "$prefix-$UpdaterGateFrom-to-${referenceVersion}.json"
-    $path = Join-Path (Join-Path $RepoRoot "target/updater-evidence/release-gate") $name
+    $evidenceRoot = Join-Path $RepoRoot "target/updater-evidence"
+    $path = Join-Path (Join-Path $evidenceRoot "release-gate") $name
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         Add-Problem "updater gate evidence missing for $Platform $UpdaterGateFrom -> ${referenceVersion}: $path"
         return
@@ -171,6 +226,9 @@ function Test-UpdaterGateEvidence {
     $value = Read-JsonFile $path "updater gate evidence ($Platform)"
     if ($null -eq $value) {
         return
+    }
+    if ((Get-PropertyValue $value "schemaVersion") -ne 1) {
+        Add-Problem "updater gate evidence schemaVersion is not 1: $path"
     }
     if ((Get-PropertyValue $value "passed") -ne $true) {
         Add-Problem "updater gate evidence did not pass: $path"
@@ -184,6 +242,100 @@ function Test-UpdaterGateEvidence {
     if ((Get-PropertyValue $value "toVersion") -ne $referenceVersion) {
         Add-Problem "updater gate evidence is not to ${referenceVersion}: $path"
     }
+    if ((Get-PropertyValue $value "worktreeState") -ne "clean") {
+        Add-Problem "updater gate evidence was not produced from a clean worktree: $path"
+    }
+    $sourceSha = (Get-PropertyValue $value "sourceSha")
+    if ($sourceSha -notmatch '^[0-9a-f]{40}$') {
+        Add-Problem "updater gate evidence has no lowercase 40-character sourceSha: $path"
+    }
+    else {
+        $head = (& git.exe -C $RepoRoot rev-parse HEAD 2>$null)
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($head)) {
+            Add-Problem "cannot read this checkout's HEAD to bind the updater gate evidence"
+        }
+        elseif ($head.Trim().ToLowerInvariant() -ne $sourceSha) {
+            Add-Problem "updater gate evidence sourceSha $sourceSha is not HEAD $($head.Trim())"
+        }
+    }
+    $startedAt = Get-PropertyValue $value "startedAt"
+    $finishedAt = Get-PropertyValue $value "finishedAt"
+    $started = $null
+    $finished = $null
+    if (-not [datetimeoffset]::TryParse([string]$startedAt, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$started)) {
+        Add-Problem "updater gate evidence has no ISO-8601 startedAt: $path"
+    }
+    if (-not [datetimeoffset]::TryParse([string]$finishedAt, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$finished)) {
+        Add-Problem "updater gate evidence has no ISO-8601 finishedAt: $path"
+    }
+    if ($null -ne $started -and $null -ne $finished -and $finished -lt $started) {
+        Add-Problem "updater gate evidence finishedAt is before startedAt: $path"
+    }
+    if ($Platform -eq "windows") {
+        if ((Get-PropertyValue $value "fromTag") -ne "v$UpdaterGateFrom") {
+            Add-Problem "updater gate evidence fromTag is not v${UpdaterGateFrom}: $path"
+        }
+        $fromTagSha = Get-PropertyValue $value "fromTagSha"
+        $tagSha = (& git.exe -C $RepoRoot rev-parse --verify "refs/tags/v$UpdaterGateFrom^{commit}" 2>$null)
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($tagSha)) {
+            Add-Problem "the release tag v$UpdaterGateFrom is missing; cannot bind N"
+        }
+        elseif ((Get-PropertyValue $value "fromTagSha") -ne $tagSha.Trim().ToLowerInvariant()) {
+            Add-Problem "updater gate evidence fromTagSha $fromTagSha is not v$UpdaterGateFrom ($($tagSha.Trim()))"
+        }
+    }
+    $expected = @(Get-CheckIds $Platform)
+    $checks = @(Get-PropertyValue $value "checks")
+    $seen = @{}
+    foreach ($check in $checks) {
+        $id = [string](Get-PropertyValue $check "id")
+        if ([string]::IsNullOrWhiteSpace($id)) {
+            Add-Problem "updater gate evidence has a check without an id: $path"
+            continue
+        }
+        if ($seen.ContainsKey($id)) {
+            Add-Problem "updater gate evidence records check '$id' twice: $path"
+        }
+        $seen[$id] = $true
+        if ((Get-PropertyValue $check "passed") -ne $true) {
+            Add-Problem "updater gate check '$id' did not pass: $path"
+        }
+        if ($expected -notcontains $id) {
+            Add-Problem "updater gate evidence has unknown check '$id': $path"
+        }
+    }
+    foreach ($id in $expected) {
+        if (-not $seen.ContainsKey($id)) {
+            Add-Problem "updater gate evidence is missing check '$id': $path"
+        }
+    }
+    $binaries = @{}
+    if ($Platform -eq "windows") {
+        $binaries = @{
+            fromInstallerSha256 = Join-Path $evidenceRoot "Yappers Updater Test_${UpdaterGateFrom}_x64-setup.exe"
+            fromPayloadSha256 = Join-Path $evidenceRoot "expected-$UpdaterGateFrom.exe"
+            toInstallerSha256 = Join-Path $evidenceRoot "server/Yappers Updater Test_${referenceVersion}_x64-setup.exe"
+            toPayloadSha256 = Join-Path $evidenceRoot "expected-$referenceVersion.exe"
+        }
+    }
+    elseif ($Platform -eq "android") {
+        $binaries = @{
+            fromApkSha256 = Join-Path $evidenceRoot "android-$UpdaterGateFrom.apk"
+            toApkSha256 = Join-Path $evidenceRoot "server/android-$referenceVersion.apk"
+        }
+    }
+    else {
+        $environment = Get-PropertyValue $value "environment"
+        $archive = Get-PropertyValue $environment "archive"
+        $app = Get-PropertyValue $environment "app"
+        if ([string]::IsNullOrWhiteSpace($archive) -or [string]::IsNullOrWhiteSpace($app)) {
+            Add-Problem "macOS updater gate evidence does not name its archive and app"
+        }
+        else {
+            $binaries = @{ toArchiveSha256 = [string]$archive; toAppSha256 = [string]$app }
+        }
+    }
+    Test-EvidenceBinaries $value $binaries
 }
 
 function Read-PlistString {
