@@ -26,6 +26,7 @@ import { HubToolbar, type HubToolbarItem } from "../../shared/ui/primitive/HubTo
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { SpaceReplyQuote } from "../messageBody/ReplyQuote";
+import { GifCard } from "../expressions/GifCard";
 import { useMessageBody, type MessageBodyParts } from "../messageBody/useMessageBody";
 
 import { askDiscardSend } from "../composer/discardSend";
@@ -646,15 +647,24 @@ export function rowContent(
 ): MessageRowContent {
   const content = message.content;
   switch (content.kind) {
-    case "available":
+    case "available": {
+      const gif = (content.gif !== undefined && content.gif !== null)
+        || content.gifInvalid === true;
       return {
         kind: "available",
-        text: body.text,
-        body: body.body,
-        embeds: body.embeds,
+        text: gif ? null : body.text,
+        body: gif ? undefined : body.body,
+        embeds: gif ? (
+          <GifCard
+            gif={content.gif}
+            invalid={content.gifInvalid === true}
+            messageId={message.messageId}
+          />
+        ) : body.embeds,
         attachments: content.attachments.length === 0 ? undefined : <>{content.attachments.map(renderAttachment)}</>,
         emptyLabel: text.emptyMessageContent,
       };
+    }
     case "keyPending":
       return { kind: "keyPending", label: text.keyPendingMessage, tip };
     case "contentPending":

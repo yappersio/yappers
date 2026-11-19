@@ -29,6 +29,7 @@ export const expressionsMessages = {
   },
   sticker: {
     search: "Search stickers",
+    replyExcerpt: "Sticker",
     none: "No stickers yet.",
     add: "Add sticker",
     manage: "Manage stickers",

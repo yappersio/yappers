@@ -14,6 +14,11 @@ import { useLayerRoot } from "../../shared/ui/overlay/useLayerRoot";
 import { mobileHaptic } from "../../mobile/mobileHaptic";
 import { mobileReducedMotion } from "../../mobile/mobileSpring";
 import { EmojiPickerBody } from "../composer/EmojiPicker";
+import { useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
+import { GifTab } from "./GifTab";
+import { giphyAllowed, needsGifPrivacy } from "./expressionSessionStore";
+import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
+import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import {
   EXPRESSION_TABS,
   useExpressionSession,
@@ -195,7 +200,26 @@ export function ExpressionPickerBody({
   const text = messages.expressions;
   const storedTab = useExpressionSession((state) => state.lastTab);
   const setTab = useExpressionSession((state) => state.setLastTab);
+  const confirmed = useExpressionSession((state) => state.pickerConfirmed);
+  const confirmPicker = useExpressionSession((state) => state.confirmPicker);
+  const { settings } = useConnectionPrivacy();
+  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [allowedThisOpen, setAllowedThisOpen] = useState(false);
   const tab = initialTab ?? storedTab;
+  const chooseTab = (next: ExpressionTab) => {
+    if (next !== "gif" || allowedThisOpen || !needsGifPrivacy(settings, confirmed)) {
+      setTab(next);
+      setPrivacyOpen(false);
+      return;
+    }
+    // The dialog comes before any request; Cancel leaves the previous tab.
+    setPrivacyOpen(true);
+  };
+  useEffect(() => {
+    if (tab === "gif" && !allowedThisOpen && needsGifPrivacy(settings, confirmed)) {
+      setPrivacyOpen(true);
+    }
+  }, [tab, settings, confirmed, allowedThisOpen]);
   return (
     <div
       data-scope="expression-picker"
@@ -212,7 +236,7 @@ export function ExpressionPickerBody({
           value={tab}
           onValueChange={(value) => {
             const next = EXPRESSION_TABS.find((candidate) => candidate === value);
-            if (next !== undefined) setTab(next);
+            if (next !== undefined) chooseTab(next);
           }}
           options={EXPRESSION_TABS.map((value) => {
             const Icon = TAB_ICONS[value];
@@ -239,7 +263,10 @@ export function ExpressionPickerBody({
             onClose={onClose === undefined ? undefined : () => onClose()}
           />
         ) : tab === "gif" ? (
-          <GifTab onSendGif={onSendGif} onClose={onClose} />
+          <GifTab
+            confirmed={giphyAllowed(settings) || confirmed || allowedThisOpen}
+            onPick={onSendGif}
+          />
         ) : (
           <StickerTab />
         )}
@@ -253,30 +280,57 @@ export function ExpressionPickerBody({
           {text.gif.attribution}
         </div>
       )}
+      <GifPrivacyDialog
+        open={privacyOpen}
+        onCancel={() => setPrivacyOpen(false)}
+        onContinue={(remember) => {
+          if (remember) confirmPicker();
+          setAllowedThisOpen(true);
+          setTab("gif");
+          setPrivacyOpen(false);
+        }}
+      />
     </div>
   );
 }
 
-function GifTab({
-  onSendGif,
-  onClose,
+function GifPrivacyDialog({
+  open,
+  onCancel,
+  onContinue,
 }: {
-  onSendGif?(gif: PickedGif): void | Promise<void>;
-  onClose?(options?: { focus?: "preserve" | "trigger" }): void;
+  open: boolean;
+  onCancel(): void;
+  onContinue(remember: boolean): void;
 }) {
   const { messages } = useI18n();
   const text = messages.expressions;
-  // D7 replaces this with the GIPHY client. A build without a key never
-  // requests anything and says so here.
+  const [remember, setRemember] = useState(false);
   return (
-    <div
-      data-scope="expression-picker"
-      data-part="gif-empty"
-      className="hub-has-scope hub-scope-expression-picker hub-has-part hub-part-gif-empty"
+    <HubDialog
+      open={open}
+      onClose={onCancel}
+      title={text.gif.privacy.title}
+      description={text.gif.privacy.body}
+      closeLabel={messages.common.close}
+      size="sm"
+      footer={
+        <>
+          <HubButton type="button" variant="secondary" onClick={onCancel}>
+            {text.gif.privacy.cancel}
+          </HubButton>
+          <HubButton type="button" variant="primary" onClick={() => onContinue(remember)}>
+            {text.gif.privacy.continue}
+          </HubButton>
+        </>
+      }
     >
-      <p>{text.gif.unavailable}</p>
-      {onSendGif === undefined || onClose === undefined ? null : null}
-    </div>
+      <HubCheckbox
+        checked={remember}
+        onCheckedChange={setRemember}
+        label={text.gif.privacy.remember}
+      />
+    </HubDialog>
   );
 }
 

@@ -41,7 +41,18 @@ export const useExpressionSession = create<ExpressionSessionState>((set) => ({
     }),
 }));
 
-/** Whether a GIF may load at all: a missing setting is private (fail closed). */
-export function giphyAllowed(settings: { connectionPrivacy?: string } | null | undefined): boolean {
-  return settings?.connectionPrivacy === "standard";
+/** Whether a GIF may load at all: a missing or failed setting is private (fail closed). */
+export function giphyAllowed(
+  settings: { connectionPrivacy?: string; readFailed?: boolean } | null | undefined,
+): boolean {
+  return settings !== null && settings !== undefined && settings.readFailed !== true
+    && settings.connectionPrivacy === "standard";
+}
+
+/** Whether activating the GIF tab must ask first. Fail closed: a missing setting asks too. */
+export function needsGifPrivacy(
+  settings: { connectionPrivacy?: string; readFailed?: boolean } | null | undefined,
+  confirmed: boolean,
+): boolean {
+  return !giphyAllowed(settings) && !confirmed;
 }

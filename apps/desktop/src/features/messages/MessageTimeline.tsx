@@ -26,6 +26,7 @@ import { usePersonProfileHost } from "../profile/PersonProfileHost";
 import { DmPendingFiles } from "./DmPendingFiles";
 import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
 import { DmReplyQuote } from "../messageBody/ReplyQuote";
+import { GifCard } from "../expressions/GifCard";
 import { useMessageBody } from "../messageBody/useMessageBody";
 import { PinnedMarker } from "../../shared/ui/composite/PinnedMarker";
 import { pinDirectMessage } from "../../bridge/backend";
@@ -661,8 +662,15 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const startReply = useCallback(() => {
     composerReplies.begin(replyKey, directReplyOf(message, accountId, peerName));
   }, [accountId, message, peerName, replyKey]);
+  const gifCard =
+    message.gif !== undefined || message.gifInvalid === true ? (
+      <GifCard gif={message.gif} invalid={message.gifInvalid === true} messageId={message.deliveryId} />
+    ) : undefined;
+  // A GIF's text is empty (or the protocol fallback); it never enters the text renderer, so a
+  // GIPHY title or URL cannot become a preview or a link.
   const body = useMessageBody(
-    message.unreadable === true ? text.unreadableMessage : message.text,
+    gifCard !== undefined ? null
+      : message.unreadable === true ? text.unreadableMessage : message.text,
     accountId,
     false,
     message.references,
@@ -1025,9 +1033,9 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const files = message.attachments;
   const content: MessageRowContent = {
     kind: "available",
-    text: editing ? null : body.text,
-    body: body.body,
-    embeds: editing ? (
+    text: editing ? null : gifCard !== undefined ? null : body.text,
+    body: gifCard !== undefined ? undefined : body.body,
+    embeds: gifCard ?? (editing ? (
       <DmMessageEditor
         peerAccountId={message.peerAccountId}
         deliveryId={message.deliveryId}
@@ -1037,7 +1045,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
       />
     ) : (
       body.embeds
-    ),
+    )),
     attachments:
       files.length === 0 ? undefined : (
         <>

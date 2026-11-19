@@ -31,6 +31,7 @@ export const expressionsMessages: MessageCatalog["expressions"] = {
   },
   sticker: {
     search: "Çıkartma ara",
+    replyExcerpt: "Çıkartma",
     none: "Henüz çıkartma yok.",
     add: "Çıkartma ekle",
     manage: "Çıkartmaları yönet",

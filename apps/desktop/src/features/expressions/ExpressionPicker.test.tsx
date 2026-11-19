@@ -29,14 +29,14 @@ describe("the expressions picker", () => {
     expect(byRole(html, "button", "GIFs")?.attrs["aria-pressed"] ?? byRole(html, "radio", "GIFs")?.attrs["aria-checked"])
       .toBeTruthy();
     expect(html).toContain("Powered By GIPHY");
-    expect(html).toContain("GIFs aren&#x27;t available in this build.");
+    expect(html).toContain("Loading GIFs");
   });
 
   it("translates the tabs and keeps the GIPHY brand line in English", () => {
     const html = render("tr", "gif");
     expect(byRole(html, "radio", "GIF'ler")).not.toBeNull();
     expect(html).toContain("Powered By GIPHY");
-    expect(html).toContain("GIF&#x27;ler bu sürümde kullanılamıyor.");
+    expect(html).toContain("GIF&#x27;ler yükleniyor");
   });
 
   it("shows the empty sticker tab until stickers exist", () => {

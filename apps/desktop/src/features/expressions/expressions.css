@@ -80,3 +80,105 @@
     border: 1px solid CanvasText;
   }
 }
+
+.hub-scope-expression-picker.hub-part-gif {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-block-size: 0;
+}
+
+.hub-scope-expression-picker.hub-part-gif-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--hub-space-1-5);
+  max-block-size: 300px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.hub-scope-expression-picker.hub-part-gif-tile {
+  aspect-ratio: 4 / 3;
+  min-inline-size: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--hub-surface-content-muted);
+  border: 1px solid var(--hub-border-subtle);
+  border-radius: var(--hub-radius-control);
+  cursor: pointer;
+}
+
+.hub-scope-expression-picker.hub-part-gif-tile img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.hub-scope-expression-picker.hub-part-gif-tile:focus-visible {
+  outline: 2px solid var(--hub-border-focus);
+  outline-offset: 2px;
+}
+
+.hub-scope-expression-picker.hub-part-gif-broken {
+  display: grid;
+  place-content: center;
+  block-size: 100%;
+  padding: var(--hub-space-1);
+  color: var(--hub-text-secondary);
+  text-align: center;
+}
+
+.hub-scope-expression-picker.hub-part-gif-note {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--hub-space-3);
+  min-block-size: 160px;
+  padding: var(--hub-space-4);
+  text-align: center;
+  color: var(--hub-text-secondary);
+}
+
+@media (max-width: 640px) {
+  .hub-scope-expression-picker.hub-part-gif-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* One received GIF: its claimed size reserved, never wider than 320x240. */
+.hub-scope-gif-card.hub-part-root {
+  margin: 0;
+  max-inline-size: 320px;
+}
+
+.hub-scope-gif-card.hub-part-root img {
+  inline-size: 100%;
+  block-size: auto;
+  max-block-size: 240px;
+  object-fit: contain;
+  display: block;
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-content-muted);
+}
+
+.hub-scope-gif-card.hub-part-placeholder {
+  display: grid;
+  gap: var(--hub-space-2);
+  justify-items: start;
+  align-content: center;
+  max-inline-size: 320px;
+  max-block-size: 240px;
+  padding: var(--hub-space-3);
+  background: var(--hub-surface-content-muted);
+  border: 1px solid var(--hub-border-subtle);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-gif-card.hub-part-invalid {
+  max-inline-size: 320px;
+  padding: var(--hub-space-3);
+  color: var(--hub-text-secondary);
+  background: var(--hub-surface-content-muted);
+  border-radius: var(--hub-radius-control);
+}
