@@ -1,6 +1,19 @@
 //! Durable source-chain, document, inbox, and outbox storage.
 
 #[cfg(test)]
+#[path = "build_guard.rs"]
+mod build_guard_tests;
+
+#[cfg(hub_store_harness_unmarked)]
+compile_error!(
+    "hub-store's test-support or updater-gate-fixture feature requires HUB_UPDATER_GATE_FIXTURE=1"
+);
+#[cfg(hub_store_harness_release)]
+compile_error!(
+    "hub-store's test-support or updater-gate-fixture feature cannot be enabled in a release build"
+);
+
+#[cfg(test)]
 extern crate self as hub_store;
 
 /// `?` on a redb error in a function returning a module error converts through

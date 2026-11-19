@@ -72,10 +72,17 @@ pub const MIGRATIONS: &[(u64, MigrationStep)] = &[];
 #[cfg(feature = "updater-gate-fixture")]
 pub const MIGRATIONS: &[(u64, MigrationStep)] = &[(1, updater_gate_migration)];
 
+/// The N+1 release-gate fixture's marker bytes. A release script scans the built
+/// binary for this string and refuses to ship it.
+#[cfg(feature = "updater-gate-fixture")]
+pub const UPDATER_GATE_FIXTURE_MARKER: &str = "YAPPERS_UPDATER_GATE_FIXTURE_V1";
+
 /// The synthetic migration the N+1 release-gate fixture runs: one meta row the N build cannot
 /// read because [`MIN_READER_SCHEMA_VERSION`] rises with it. User rows are left untouched.
 #[cfg(feature = "updater-gate-fixture")]
 fn updater_gate_migration(write: &WriteTransaction) -> StoreResult<()> {
+    // Keep the marker in the linked artifact even when no other code names it.
+    std::hint::black_box(UPDATER_GATE_FIXTURE_MARKER);
     write
         .open_table(schema::META)?
         .insert(UPDATER_GATE_MIGRATION_KEY, 1)?;
