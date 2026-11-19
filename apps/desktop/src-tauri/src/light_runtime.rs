@@ -150,6 +150,9 @@ pub(crate) struct LightRuntime {
     server: Option<AccountProtocolServer>,
     poll: Option<MailboxPollRuntime>,
     tasks: Vec<tauri::async_runtime::JoinHandle<()>>,
+    /// One permit is held for the duration of a blocking notice read; `stop` takes it
+    /// back before dropping the store, even after it aborted the watcher.
+    read_gate: Arc<tokio::sync::Semaphore>,
 }
 
 impl LightRuntime {
@@ -220,6 +223,7 @@ impl LightRuntime {
         poll.wait_startup()
             .await
             .map_err(|error| LightRuntimeError::Start(error.to_string()))?;
+        let read_gate = Arc::new(tokio::sync::Semaphore::new(1));
         let tasks = vec![
             spawn_dm_watcher(
                 Arc::clone(&sink),
@@ -227,6 +231,7 @@ impl LightRuntime {
                 Arc::clone(&state),
                 account,
                 Arc::clone(&device),
+                Arc::clone(&read_gate),
                 now_ms,
             ),
             spawn_call_watcher(Arc::clone(&sink), slot.clone(), Arc::clone(&state), account),
@@ -237,6 +242,7 @@ impl LightRuntime {
             server: Some(server),
             poll: Some(poll),
             tasks,
+            read_gate,
         })
     }
 
@@ -272,6 +278,14 @@ impl LightRuntime {
         for task in self.tasks.drain(..) {
             task.abort();
         }
+        // Aborting the watcher does not cancel its `spawn_blocking` read, which still holds
+        // the slot's store and `.hub.lock`. Wait for it before the next full open.
+        if !wait_for_blocking_reads(&self.read_gate, deadline).await {
+            tracing::warn!(
+                slot = %self.slot.as_str(),
+                "light runtime: a notice read still held the store at the stop bound"
+            );
+        }
         if let Some(poll) = self.poll.take()
             && tokio::time::timeout_at(deadline, poll.shutdown())
                 .await
@@ -299,6 +313,7 @@ fn spawn_dm_watcher(
     state: Arc<DesktopState>,
     account: AccountId,
     device: Arc<DeviceKeyBundle>,
+    read_gate: Arc<tokio::sync::Semaphore>,
     started_at_ms: u64,
 ) -> tauri::async_runtime::JoinHandle<()> {
     let mut invalidations = state.subscribe_state_invalidations();
@@ -316,10 +331,14 @@ fn spawn_dm_watcher(
                 };
                 let peer = *peer_account_id;
                 let from = told.get(&peer).copied().unwrap_or(0);
+                let Ok(read_permit) = Arc::clone(&read_gate).acquire_owned().await else {
+                    continue;
+                };
                 let pages = {
                     let app = Arc::clone(state.app());
                     let device = Arc::clone(&device);
                     tokio::task::spawn_blocking(move || {
+                        let _read_permit = read_permit;
                         load_pages(|before| {
                             app.message_history().page(
                                 &device,
@@ -416,6 +435,18 @@ fn next_cursor(fresh: &[&hub_app::ConversationMessage]) -> u64 {
         .map(|message| message.archive_seq)
         .max()
         .unwrap_or(0)
+}
+
+/// Waits until the runtime's blocking notice read has ended, up to `deadline`. The
+/// read moves its permit into the blocking closure, so aborting the watcher task does
+/// not release it.
+async fn wait_for_blocking_reads(
+    gate: &Arc<tokio::sync::Semaphore>,
+    deadline: tokio::time::Instant,
+) -> bool {
+    tokio::time::timeout_at(deadline, gate.acquire())
+        .await
+        .is_ok()
 }
 
 /// The body a light notice may carry: nothing while the whole-app lock or that chat is locked.
@@ -684,6 +715,59 @@ mod tests {
             fresh.len(),
             60,
             "the notice count stopped at one page instead of the whole unread set"
+        );
+    }
+
+    /// A stopping light runtime must wait for a blocking store read whose watcher was
+    /// aborted: the read holds the slot's `.hub.lock` until it ends.
+    #[tokio::test]
+    async fn stopping_waits_for_a_blocking_notice_read_that_outlives_its_watcher() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = Arc::clone(&gate).acquire_owned().await.unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let read = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let waiting = tokio::spawn({
+            let gate = Arc::clone(&gate);
+            async move {
+                assert!(
+                    wait_for_blocking_reads(
+                        &gate,
+                        tokio::time::Instant::now() + Duration::from_secs(5)
+                    )
+                    .await
+                );
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !waiting.is_finished(),
+            "stop returned while the blocking read still held the store"
+        );
+
+        release_tx.send(()).unwrap();
+        waiting.await.unwrap();
+        read.await.unwrap();
+    }
+
+    /// The wait is bounded: a read that never ends cannot hang the stop.
+    #[tokio::test]
+    async fn a_blocking_read_that_outlives_the_stop_bound_does_not_hang_the_stop() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(1));
+        let _permit = Arc::clone(&gate).acquire_owned().await.unwrap();
+        assert!(
+            !wait_for_blocking_reads(
+                &gate,
+                tokio::time::Instant::now() + Duration::from_millis(20)
+            )
+            .await,
+            "the wait must report the timeout"
         );
     }
 
