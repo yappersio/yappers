@@ -8271,7 +8271,7 @@ impl HistoryChainRef {
 
 /// Ranged history's walks spend one of `work` per index row they read and
 /// stop when none is left, so one request reads a bounded number of rows.
-fn spend(work: &mut usize) -> Result<(), ScopedRoomError> {
+pub(super) fn spend(work: &mut usize) -> Result<(), ScopedRoomError> {
     *work = work
         .checked_sub(1)
         .ok_or(ScopedRoomError::ActionAdmissionUnavailable)?;

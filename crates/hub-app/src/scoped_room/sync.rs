@@ -10340,6 +10340,10 @@ fn serve_history_walk(
     let mut partial_next = None;
     let mut partial_within = None;
     let mut exhausted = false;
+    let mut work_out = false;
+    // The lowest anchor whose floor was inspected: where a page the work
+    // bound ended goes on when it served no run.
+    let mut last_scanned = None;
     let mut buffer: std::collections::VecDeque<index::HistoryAnchorTime> =
         std::collections::VecDeque::new();
     let mut count = 0usize;
@@ -10354,7 +10358,17 @@ fn serve_history_walk(
             if exhausted {
                 break None;
             }
-            let rows = index::history_anchor_times(store, pull.topic, since, below, 16, work)?;
+            let rows = match index::history_anchor_times(store, pull.topic, since, below, 16, work)
+            {
+                Ok(rows) => rows,
+                // M5: the bound ends the page here; the cursor keeps the
+                // lowest anchor inspected, never an Unsupported answer.
+                Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                    work_out = true;
+                    break None;
+                }
+                Err(error) => return Err(error.into()),
+            };
             if rows.is_empty() {
                 exhausted = true;
                 break None;
@@ -10365,9 +10379,15 @@ fn serve_history_walk(
             buffer.extend(rows);
         };
         let Some(anchor) = anchor else {
-            exhausted = true;
+            exhausted = !work_out;
             break;
         };
+        // M5: every inspected anchor and its floor read is charged, so a peer
+        // whose floors lie above the requested window cannot scan thousands
+        // of them for free; the page ends at the lowest one inspected.
+        if index::spend(work).is_err() {
+            break;
+        }
         let floor = store
             .room_scoped_lane_floor(
                 anchor.chain.lane_scope,
@@ -10375,13 +10395,20 @@ fn serve_history_walk(
                 anchor.chain.device_generation,
             )
             .map_err(ScopedRoomError::from)?;
+        if index::spend(work).is_err() {
+            break;
+        }
         if anchor.seq < floor.map_or(0, |floor| floor.seq) {
+            last_scanned = Some((anchor.created_at_ms, anchor.operation_id));
             continue;
         }
-        let end = index::history_next_anchor_after(store, &anchor.chain, anchor.seq, work)?
-            .unwrap_or(u64::MAX);
+        let end = match index::history_next_anchor_after(store, &anchor.chain, anchor.seq, work) {
+            Ok(end) => end.unwrap_or(u64::MAX),
+            Err(ScopedRoomError::ActionAdmissionUnavailable) => break,
+            Err(error) => return Err(error.into()),
+        };
         let remaining = limit - count;
-        let (segment, complete) = read_history_segment(
+        let (segment, complete) = match read_history_segment(
             store,
             &anchor.chain,
             anchor.seq,
@@ -10389,7 +10416,12 @@ fn serve_history_walk(
             end,
             remaining,
             work,
-        )?;
+        ) {
+            Ok(segment) => segment,
+            Err(ScopedSyncError::App(ScopedRoomError::ActionAdmissionUnavailable)) => break,
+            Err(error) => return Err(error),
+        };
+        last_scanned = Some((anchor.created_at_ms, anchor.operation_id));
         if !complete {
             if runs.is_empty() {
                 let last = segment.last().map(|operation| {
@@ -10454,7 +10486,10 @@ fn serve_history_walk(
     } else if exhausted {
         None
     } else {
-        lowest_started
+        // A page with runs continues at its lowest seed; a page with none
+        // (the scan only met anchors below the responder's floors) continues
+        // below the lowest anchor it inspected.
+        lowest_started.or(last_scanned)
     };
     Ok(HistoryPageParts {
         operations,
@@ -10462,6 +10497,21 @@ fn serve_history_walk(
         next,
         within: partial_within,
     })
+}
+
+/// Test-only: [`serve_history_walk`] with a chosen work budget, returning how
+/// many operations the page carries and its continuation.
+#[cfg(test)]
+pub(super) fn serve_history_walk_for_test(
+    store: &Store,
+    pull: &hub_core::room_scoped_session::RoomScopedHistoryPull,
+    since: u64,
+    limit: usize,
+    work: usize,
+) -> Result<(usize, Option<(u64, RoomOperationId)>), ScopedSyncError> {
+    let mut work = work;
+    let parts = serve_history_walk(store, pull, since, limit, &mut work)?;
+    Ok((parts.operations.len(), parts.next))
 }
 
 /// Serves order 2 (P-RANGED-HISTORY, 2026-11-16): per chain in the fixed

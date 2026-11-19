@@ -5388,6 +5388,111 @@ async fn a_walk_page_whose_lowest_run_was_left_out_lands() {
     );
 }
 
+/// M5: a walk whose remaining anchors all lie below the responder's floor
+/// reads a bounded number of them and ends with a falling cursor, never an
+/// `ActionAdmissionUnavailable` that answers `Unsupported` and disables the
+/// session for every channel.
+#[tokio::test(start_paused = true)]
+async fn a_walk_below_the_responders_floor_ends_with_a_falling_cursor() {
+    const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+    let owner = TestAccount::create("m5-walk-owner").await;
+    let member = TestAccount::create("m5-walk-member").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[&owner, &member], room_id);
+    let channel_id = rooms
+        .create_channel(&owner.device, room_id, "general", 1_010)
+        .expect("create a channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, channel_id, 1_020)
+        .expect("open the owner's lane");
+    // A burst carrying several anchors, then one message the member's floor
+    // is pinned to: the member holds the anchors below it but serves from the
+    // floor up.
+    for index in 0..110 {
+        rooms
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("early {index}"),
+                1_100 + index,
+            )
+            .expect("the owner writes");
+    }
+    rooms
+        .send_text(
+            &owner.device,
+            room_id,
+            channel_id,
+            "day two",
+            2 * DAY_MS + 1_000,
+        )
+        .expect("the owner writes");
+    let membership = invite_and_join(&owner, &member, room_id, 1_100);
+    rooms
+        .grant_channel_access(
+            &owner.device,
+            room_id,
+            channel_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id(),
+                membership_operation_id: membership,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            1_140,
+        )
+        .expect("grant the member the channel");
+    let lane_body = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    import_scope(&owner, &member, room_id, lane_body);
+    let chain =
+        authoring::fetch_scope_operations(owner.app.store(), lane_body).expect("the owner's lane");
+    let seed = chain
+        .iter()
+        .find(|operation| operation.unsigned.id_body.created_at_ms == 2 * DAY_MS + 1_000)
+        .expect("the day two message");
+    let lane = derive_room_scope_id(&lane_body).unwrap();
+    member
+        .app
+        .store()
+        .set_room_scoped_lane_floor(
+            lane,
+            seed.unsigned.id_body.author_device_id,
+            seed.unsigned.id_body.author_device_generation,
+            hub_store::RoomScopedLaneFloor::at(seed),
+        )
+        .expect("pin the member's floor");
+    let before = (
+        seed.unsigned.id_body.created_at_ms,
+        seed.unsigned.operation_id,
+    );
+    let pull = RoomScopedHistoryPull {
+        topic: channel_topic(room_id, channel_id),
+        since_ms: 0,
+        before: Some(before),
+        max_ops: 32,
+        ext: RoomScopedHistoryExt {
+            request_nonce: Some([0x11; 16]),
+            order: Some(1),
+            ..Default::default()
+        },
+    };
+    let (operations, next) = sync::serve_history_walk_for_test(member.app.store(), &pull, 0, 32, 4)
+        .expect("the work bound ends the page, it does not refuse the pull");
+    assert_eq!(operations, 0, "every remaining anchor is below the floor");
+    let next = next.expect("the cursor falls to the lowest anchor inspected");
+    assert!(next < before, "the continuation strictly falls");
+}
+
 /// Puts `member`'s channel cursor at the tails phase, so the next request
 /// asks order 2 for the one segment that crosses the window's start.
 fn start_at_tails(member: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) {
