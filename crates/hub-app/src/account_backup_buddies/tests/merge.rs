@@ -174,6 +174,77 @@ async fn a_friend_removed_after_the_copy_stays_removed_and_is_not_listed() {
     bounded(owner_server.shutdown()).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_friend_stays_removed_when_the_copy_carries_an_unheld_event() {
+    use hub_core::{
+        codec::decode_canonical_body, relationship::SignedRelationshipEvent,
+        relationship_publication::RelationshipDocumentRecordKind, wire::RelationshipEventKind,
+    };
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let owner_root = root(&owner);
+    let copy = owner
+        .export_account_state(Some(&owner_root), preferences(), &mut OsEntropy)
+        .unwrap();
+    let plaintext = owner_root.open_account_backup(copy.bytes()).unwrap();
+    let snapshot: hub_core::account_state_export::AccountStateExport =
+        decode_canonical_body(&plaintext).unwrap();
+    let acceptance = snapshot
+        .relationships
+        .as_slice()
+        .iter()
+        .flat_map(|relationship| relationship.records.as_slice())
+        .filter(|record| record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT)
+        .filter_map(|record| {
+            decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice()).ok()
+        })
+        .find(|event| event.unsigned.id_body.event_kind == RelationshipEventKind::CONTACT_ACCEPTED)
+        .expect("the copy holds the acceptance")
+        .unsigned
+        .event_id;
+
+    owner
+        .friend_private_decisions()
+        .remove_friend(
+            owner_server.node.signing_device(),
+            friend_server.account(),
+            now_ms(),
+        )
+        .unwrap();
+    assert!(!friends_of(&owner, local).contains(&friend_server.account()));
+    // The copy carries one lane this device no longer holds; the removal is still newer.
+    owner
+        .store()
+        .relationships()
+        .remove_event_for_test(local, acceptance)
+        .unwrap();
+    let preview = owner
+        .preview_account_backup_merge(&owner_root, copy.bytes())
+        .unwrap();
+    assert!(
+        preview.friends.is_empty(),
+        "the removal is newer than the copy's acceptance"
+    );
+    let merged = owner
+        .merge_account_backup(&owner_root, copy.bytes())
+        .unwrap();
+    assert_eq!(merged.contacts, 0);
+    assert!(
+        owner
+            .store()
+            .pending_backup_friends(local, None, 16)
+            .unwrap()
+            .is_empty(),
+        "a removed friend gets no recovery request from an older copy"
+    );
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
 /// A peer this device blocked since the copy was made takes nothing from it: no friend comes
 /// back and no relationship record of the pair is written, though this device holds none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

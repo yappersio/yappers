@@ -15,7 +15,10 @@
 //!
 //! Settings are the embedder's: it fills only the ones this device has not set.
 use super::*;
-use hub_core::{ids::RoomId, wire::ContactState};
+use hub_core::{
+    ids::RoomId,
+    wire::{ContactState, RelationshipEventKind},
+};
 
 /// What a copy would add to this device, read under the account root before any merge.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +68,32 @@ impl Returning {
             .map(|contact| contact.peer_account)
             .collect();
         let blocked = app.store().account_blocks(owner)?;
+        // The newest local removal of `peer`, from this device's own lanes: a copy's acceptance
+        // older than it cannot bring the friend back.
+        let newest_local_removal = |peer: AccountId| -> Option<u64> {
+            let mut newest = None;
+            for head in view.snapshot.id_body.relationship_heads.as_slice() {
+                if head.event_account != owner || head.peer_account != peer {
+                    continue;
+                }
+                let selector = hub_viewbase::RelationshipLaneSelector {
+                    event_account: head.event_account,
+                    peer_account: head.peer_account,
+                    device_id: head.device_id,
+                    device_generation: head.device_generation,
+                };
+                let Ok(Some(lane)) = app.store().relationships().load_lane(owner, selector) else {
+                    continue;
+                };
+                for event in &lane.events {
+                    let body = &event.unsigned.id_body;
+                    if body.event_kind == RelationshipEventKind::CONTACT_REMOVED {
+                        newest = newest.max(Some(body.created_at_ms));
+                    }
+                }
+            }
+            newest
+        };
         let friends = snapshot
             .contacts
             .as_slice()
@@ -82,9 +111,20 @@ impl Returning {
                     .find(|relationship| relationship.descriptor.peer_account == *peer)
                 {
                     // A record this device cannot read is one the merge would refuse too.
-                    Some(relationship) => app
-                        .unheld_relationship_lanes(owner, relationship)
-                        .is_ok_and(|lanes| !lanes.is_empty()),
+                    Some(relationship) => {
+                        if !app
+                            .unheld_relationship_lanes(owner, relationship)
+                            .is_ok_and(|lanes| !lanes.is_empty())
+                        {
+                            return false;
+                        }
+                        // A lane this device lacks is only news when the copy accepted the
+                        // peer after this device last ended the friendship; an older copy
+                        // that happens to carry an event we lack is no reason to return.
+                        newest_local_removal(*peer).is_none_or(|removed_at_ms| {
+                            copy_has_acceptance_after(relationship, removed_at_ms)
+                        })
+                    }
                     None => matches!(app.holds_relationship(owner, *peer), Ok(false)),
                 }
             })
@@ -124,6 +164,30 @@ impl Returning {
             pairs_left_alone,
         })
     }
+}
+
+/// Whether `relationship` carries an acceptance created after `removed_at_ms`: the copy's own
+/// proof that the friendship was made again after this device ended it.
+fn copy_has_acceptance_after(relationship: &ExportRelationship, removed_at_ms: u64) -> bool {
+    relationship
+        .records
+        .as_slice()
+        .iter()
+        .filter(|record| {
+            record.record_kind
+                == hub_core::relationship_publication::RelationshipDocumentRecordKind::RELATIONSHIP_EVENT
+        })
+        .filter_map(|record| {
+            decode_canonical_body::<hub_core::relationship::SignedRelationshipEvent>(
+                record.value.as_slice(),
+            )
+            .ok()
+        })
+        .any(|event| {
+            let body = event.unsigned.id_body;
+            body.event_kind == RelationshipEventKind::CONTACT_ACCEPTED
+                && body.created_at_ms > removed_at_ms
+        })
 }
 
 impl HubApp {
