@@ -359,20 +359,26 @@ mod tests {
 
     #[test]
     fn an_empty_sound_list_leaves_voice_and_stream_unchanged() {
-        let mut with = VoiceMixer::<u8, u16>::new_with_sounds();
-        let mut without = VoiceMixer::<u8, u16>::new_with_sounds();
         let voice = [500_i16; FRAME_SAMPLES_PER_CHANNEL];
         let stream = [300_i16; FRAME_SAMPLES_PER_CHANNEL];
-        let a = with
-            .mix_with_sounds(
+        let expected = vec![800_i16; FRAME_SAMPLES_PER_CHANNEL];
+
+        let mut with = VoiceMixer::<u8, u16>::new_with_sounds();
+        assert_eq!(
+            with.mix_with_sounds(
                 std::iter::once((1_u8, voice.as_slice())),
                 Some(&stream),
                 std::iter::empty::<(u16, &[i16])>(),
             )
-            .unwrap();
-        let b = without
-            .mix(std::iter::once((1_u8, voice.as_slice())), Some(&stream))
-            .unwrap();
-        assert_eq!(a, b);
+            .unwrap(),
+            Some(expected.clone())
+        );
+        let mut without = VoiceMixer::<u8, u16>::new_with_sounds();
+        assert_eq!(
+            without
+                .mix(std::iter::once((1_u8, voice.as_slice())), Some(&stream))
+                .unwrap(),
+            Some(expected)
+        );
     }
 }
