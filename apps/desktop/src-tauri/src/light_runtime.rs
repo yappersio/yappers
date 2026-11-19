@@ -33,6 +33,36 @@ const NOTICE_PAGE_MESSAGES: usize = 50;
 /// The bound on stopping one light runtime's tasks.
 const LIGHT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Makes the next mailbox poll start fail, so the light start's server-shutdown path
+/// can be tested without a real registration failure.
+#[cfg(test)]
+static FAIL_MAILBOX_POLL_START: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// The protocol servers a failed light start shut down.
+#[cfg(test)]
+static FAILED_START_SHUTDOWNS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Starts the mailbox poll, or fails at once when the test hook asks.
+fn start_mailbox_poll(
+    inbox: Arc<MailboxInbox>,
+    endpoint: hub_net::IrohEndpoint,
+) -> Result<MailboxPollRuntime, hub_app::MailboxPollRuntimeError> {
+    #[cfg(test)]
+    if FAIL_MAILBOX_POLL_START.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return Err(hub_app::MailboxPollRuntimeError::RuntimeBusy);
+    }
+    MailboxPollRuntime::spawn(inbox, endpoint, MailboxPollRuntimeConfig::default())
+}
+
+/// Shuts a started server down after the rest of the light start failed, so its
+/// endpoint and resources do not outlive the attempt.
+async fn shut_down_failed_start(server: AccountProtocolServer) {
+    #[cfg(test)]
+    FAILED_START_SHUTDOWNS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    let _ = server.shutdown().await;
+}
+
 /// Why a light runtime did not start. Every reason leaves the slot push-only.
 #[derive(Debug)]
 pub(crate) enum LightRuntimeError {
@@ -214,15 +244,18 @@ impl LightRuntime {
             account,
             Arc::clone(&device),
         ));
-        let mut poll = MailboxPollRuntime::spawn(
-            inbox,
-            server.endpoint().clone(),
-            MailboxPollRuntimeConfig::default(),
-        )
-        .map_err(|error| LightRuntimeError::Start(error.to_string()))?;
-        poll.wait_startup()
-            .await
-            .map_err(|error| LightRuntimeError::Start(error.to_string()))?;
+        let mut poll = match start_mailbox_poll(inbox, server.endpoint().clone()) {
+            Ok(poll) => poll,
+            Err(error) => {
+                shut_down_failed_start(server).await;
+                return Err(LightRuntimeError::Start(error.to_string()));
+            }
+        };
+        if let Err(error) = poll.wait_startup().await {
+            let _ = poll.shutdown().await;
+            shut_down_failed_start(server).await;
+            return Err(LightRuntimeError::Start(error.to_string()));
+        }
         let read_gate = Arc::new(tokio::sync::Semaphore::new(1));
         let tasks = vec![
             spawn_dm_watcher(
@@ -516,6 +549,19 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    struct SilentSink;
+
+    impl LightNoticeSink for SilentSink {
+        fn title(&self, _slot: &SlotId) -> String {
+            "Yappers".to_owned()
+        }
+        fn content_hidden(&self) -> bool {
+            true
+        }
+        fn show(&self, _title: &str, _body: &str) {}
+        fn activity(&self, _slot: &SlotId, _count: u32) {}
+    }
+
     fn entry(account_id: Option<&str>, failure: Option<&str>) -> AccountEntry {
         AccountEntry {
             slot: "0001020304050607".to_owned(),
@@ -651,6 +697,38 @@ mod tests {
             read_through_seq: None,
             read_through_created_at_ms: None,
         }
+    }
+
+    /// When the mailbox poll cannot start after the protocol server did, the server
+    /// is shut down, not merely dropped.
+    #[tokio::test]
+    async fn a_failed_light_start_shuts_its_protocol_server_down() {
+        use std::sync::atomic::Ordering;
+
+        use hub_net::EndpointMode;
+
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        drop(state);
+
+        let before = FAILED_START_SHUTDOWNS.load(Ordering::Acquire);
+        FAIL_MAILBOX_POLL_START.store(true, Ordering::Release);
+        let result = LightRuntime::start_with_sink(
+            SlotId::parse("0001020304050607").unwrap(),
+            directory.path(),
+            None,
+            Some(EndpointMode::LocalOnly),
+            hub_core::time::unix_now_ms_saturating(),
+            Arc::new(SilentSink),
+        )
+        .await;
+        assert!(result.is_err(), "the poll start was made to fail");
+        assert_eq!(
+            FAILED_START_SHUTDOWNS.load(Ordering::Acquire),
+            before + 1,
+            "the started protocol server was dropped without shutdown"
+        );
     }
 
     /// The five unread DMs were already in the store when the light runtime started; a
