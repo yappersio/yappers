@@ -92,6 +92,7 @@ pub(crate) struct Availability {
 }
 
 impl Availability {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub(super) const fn yes() -> Self {
         Self {
             available: true,
