@@ -8,8 +8,7 @@ use crate::{
     },
 };
 
-use super::ids::GrantId;
-use super::ids::StoreId;
+use super::ids::{GrantId, SlotId, StoreId};
 use super::mailbox_body;
 use crate::codec::CanonicalBytes;
 
@@ -76,10 +75,12 @@ mailbox_body! {
 }
 
 mailbox_body! {
-    /// Content-free Space wake permission held by one waker endpoint.
+    /// Content-free Space wake permission held by one waker endpoint for one member slot.
     WakeGrant, max = 134, ext = 64, {
         /// Stable nonzero grant identity reused across re-registration.
         id: GrantId,
+        /// The member device slot this grant may wake, and no other.
+        slot: SlotId,
         /// The only iroh endpoint allowed to present this grant.
         waker_endpoint: [u8; 32],
         /// Monotonic revision used for exact-byte convergence.
@@ -186,9 +187,9 @@ fn validate_wake_grant(grant: &WakeGrant) -> Result<(), CanonicalShapeError> {
             "grant zero is reserved for authenticated own-history",
         ));
     }
-    if grant.waker_endpoint == [0; 32] || grant.not_after_ms == 0 {
+    if grant.slot.is_zero() || grant.waker_endpoint == [0; 32] || grant.not_after_ms == 0 {
         return Err(CanonicalShapeError::new(
-            "wake grant needs an endpoint and an expiry",
+            "wake grant needs a slot, an endpoint and an expiry",
         ));
     }
     validate_state(grant.state)
