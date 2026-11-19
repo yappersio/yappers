@@ -623,13 +623,12 @@ mod tests {
             first.len(),
             2 * (PUSH_WAKE_NONCE_BYTES + PUSH_WAKE_TAG_BYTES)
         );
-        assert_eq!(
-            parse_push_wake_tag(&first),
-            Some((
-                [1; PUSH_WAKE_NONCE_BYTES],
-                push_wake_tag(&key, &[1; PUSH_WAKE_NONCE_BYTES])
-            ))
-        );
+        let (first_nonce, first_tag) = parse_push_wake_tag(&first).unwrap();
+        let (second_nonce, second_tag) = parse_push_wake_tag(&second).unwrap();
+        assert_eq!(first_nonce, [1; PUSH_WAKE_NONCE_BYTES]);
+        assert_eq!(second_nonce, [2; PUSH_WAKE_NONCE_BYTES]);
+        assert_ne!(first_tag, second_tag, "a stable tag would link the wakes");
+        assert_eq!(first_tag, push_wake_tag(&key, &[1; PUSH_WAKE_NONCE_BYTES]));
         assert_eq!(parse_push_wake_tag("00"), None);
     }
 }

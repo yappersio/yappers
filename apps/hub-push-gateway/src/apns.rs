@@ -349,7 +349,13 @@ mod tests {
             first.body["t"],
             hub_core::push::push_wake_tag_hex(&route_key, &first_nonce)
         );
-        assert_ne!(first.body["t"], second.body["t"]);
+        let first_tag = hub_core::push::parse_push_wake_tag(first.body["t"].as_str().unwrap())
+            .unwrap()
+            .1;
+        let second_tag = hub_core::push::parse_push_wake_tag(second.body["t"].as_str().unwrap())
+            .unwrap()
+            .1;
+        assert_ne!(first_tag, second_tag, "a stable tag would link the wakes");
         for request in [&first, &second] {
             assert!(
                 request

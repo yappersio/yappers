@@ -327,10 +327,15 @@ mod tests {
             first["message"]["data"]["t"],
             hub_core::push::push_wake_tag_hex(&route_key, &first_nonce)
         );
-        assert_ne!(
-            first["message"]["data"]["t"],
-            second["message"]["data"]["t"]
-        );
+        let first_tag =
+            hub_core::push::parse_push_wake_tag(first["message"]["data"]["t"].as_str().unwrap())
+                .unwrap()
+                .1;
+        let second_tag =
+            hub_core::push::parse_push_wake_tag(second["message"]["data"]["t"].as_str().unwrap())
+                .unwrap()
+                .1;
+        assert_ne!(first_tag, second_tag, "a stable tag would link the wakes");
         assert_eq!(first["message"]["android"]["collapse_key"], "wake");
         assert_eq!(second["message"]["android"]["collapse_key"], "wake");
         assert_eq!(
