@@ -8,24 +8,29 @@ so a release cannot ship an installer whose updater version or mobile bundle
 version differs from the source tree.
 
 Usage:
-    powershell -NoProfile -File scripts/release-version-check.ps1
-    powershell -NoProfile -File scripts/release-version-check.ps1 path/to/latest.json
     powershell -NoProfile -File scripts/release-version-check.ps1 path/to/latest.json -UpdaterGateFrom 0.1.0
 
-The last form also requires the release gate evidence for exactly the previous
+Every form requires the Windows release gate evidence for exactly the previous
 version and this tree's version. `scripts/release-gate.ps1` is the owner-facing
-wrapper that always uses it.
+wrapper that always supplies it. Skipping the gate needs both -SkipUpdaterGate
+and a written -OwnerOverride reason; the override is logged under
+target/updater-evidence/release-gate/overrides/.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
     [string]$ManifestPath,
     [string]$RepoRoot,
-    # The previous public version. When set, this release is not ready without
+    # The previous public version. Required unless -SkipUpdaterGate carries a
+    # logged owner override; this release is not ready without
     # target/updater-evidence/release-gate/updater-gate-<from>-to-<to>.json passing.
     [string]$UpdaterGateFrom,
     [switch]$RequireAndroidGate,
-    [switch]$RequireMacosGate
+    [switch]$RequireMacosGate,
+    # The only way past the mandatory Windows gate; requires -OwnerOverride and
+    # writes an audit record with the reason and this checkout's HEAD.
+    [switch]$SkipUpdaterGate,
+    [string]$OwnerOverride
 )
 
 Set-StrictMode -Version Latest
@@ -546,7 +551,37 @@ if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
     }
 }
 
-Test-UpdaterGateEvidence "windows" (-not [string]::IsNullOrWhiteSpace($UpdaterGateFrom))
+if ($SkipUpdaterGate) {
+    if ([string]::IsNullOrWhiteSpace($OwnerOverride)) {
+        Add-Problem "skipping the Windows updater gate requires an owner override reason (-OwnerOverride)"
+    }
+    else {
+        $head = ""
+        try {
+            $head = ((& git.exe -C $RepoRoot rev-parse HEAD 2>$null) | Out-String).Trim().ToLowerInvariant()
+        }
+        catch {
+            $head = "unknown"
+        }
+        $log = [ordered]@{
+            schemaVersion = 1
+            at = [DateTime]::UtcNow.ToString("o")
+            sourceSha = $head
+            fromVersion = $UpdaterGateFrom
+            toVersion = $referenceVersion
+            reason = $OwnerOverride
+            user = [Environment]::UserName
+        }
+        $directory = Join-Path $RepoRoot "target/updater-evidence/release-gate/overrides"
+        New-Item -ItemType Directory -Force $directory | Out-Null
+        $file = Join-Path $directory ("override-" + [DateTime]::UtcNow.ToString("yyyyMMddTHHmmssfffZ") + ".json")
+        [IO.File]::WriteAllText($file, ($log | ConvertTo-Json -Depth 4))
+        Write-Host ""
+        Write-Host "OWNER OVERRIDE: the Windows updater gate was skipped: $OwnerOverride" -ForegroundColor Yellow
+        Write-Host "  logged: $file" -ForegroundColor Yellow
+    }
+}
+Test-UpdaterGateEvidence "windows" (-not $SkipUpdaterGate)
 Test-UpdaterGateEvidence "android" ($RequireAndroidGate -or $hasAndroid)
 Test-UpdaterGateEvidence "macos" ([bool]$RequireMacosGate)
 
