@@ -29,6 +29,7 @@ public func iosClearNotifications() {
     let center = UNUserNotificationCenter.current()
     center.removeAllDeliveredNotifications()
     center.removeAllPendingNotificationRequests()
+    IOSPush.shared.forgetRoutedTags()
   }
 }
 
@@ -52,8 +53,9 @@ private final class PushAppDelegate: NSObject, UIApplicationDelegate {
     DispatchQueue.main.async {
       // The foreground MESSAGE path, including its ten-second reply deadline.
       var wake: [String: Any] = ["kind": "wake", "class": 1]
-      if let tag = IOSPush.shared.routeTag(userInfo) { wake["tag"] = tag }
+      if let tag = IOSPush.routeTag(userInfo) { wake["tag"] = tag }
       IOSPush.shared.send(wake, seconds: 10) { value in
+        IOSPush.shared.remember(routed: value, tag: wake["tag"] as? String)
         guard let timedOut = value["timedOut"] as? Bool, !timedOut else { completion(.failed); return }
         completion((value["fetchedItems"] as? Int ?? 0) > 0 ? .newData : .noData)
       }
@@ -81,6 +83,9 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
   private var activating: [UUID: (authorized: Bool, video: Bool)] = [:]
   private var answered = Set<UUID>()
   private var pendingEnds = Set<UUID>()
+  /// M3: route tags whose wake belonged to another account, with that account's slot. Their
+  /// system alerts are never taken for the active account's, and a tap opens their own slot.
+  private var routedSlots: [String: String] = [:]
 
   func observeLaunch() {
     launch = NotificationCenter.default.addObserver(forName: UIApplication.didFinishLaunchingNotification,
@@ -202,11 +207,28 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     json.withCString { rustPushEvent($0, id) }
   }
   /// The gateway's optional slot route: 16 lowercase hex characters.
-  private func routeTag(_ info: [AnyHashable: Any]) -> String? {
-    guard let tag = info["t"] as? String, tag.count == 16,
-      tag.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { return nil }
+  static func routeTag(_ info: [AnyHashable: Any]) -> String? {
+    guard let tag = info["t"] as? String, isSlotLike(tag) else { return nil }
     return tag
   }
+  private static func isSlotLike(_ value: String) -> Bool {
+    value.count == 16 && value.allSatisfy({ $0.isHexDigit && !$0.isUppercase })
+  }
+  /// Records a routed wake's tag and slot from Rust's answer (M3). Main queue only.
+  fileprivate func remember(routed value: [String: Any], tag: String?) {
+    guard value["routed"] as? Bool == true, let tag, let slot = value["slot"] as? String,
+      Self.isSlotLike(slot) else { return }
+    if routedSlots.count >= 64 { routedSlots.removeAll() }
+    routedSlots[tag] = slot
+  }
+  /// The slot a system alert belongs to when its tag was routed to another account. Main queue only.
+  func routedSlot(_ info: [AnyHashable: Any]) -> String? {
+    Self.routeTag(info).flatMap { routedSlots[$0] }
+  }
+  /// The tags routed to other accounts, for a filter that runs off the main queue.
+  func routedTags() -> Set<String> { Set(routedSlots.keys) }
+  /// A swap drops every notice; the next account's wakes route afresh.
+  func forgetRoutedTags() { routedSlots.removeAll() }
   /// A routed wake for an inactive account: never opens or unlocks it. Only the local
   /// label is shown; an unnamed slot gets generic text. The slot rides with the notice so
   /// a tap can switch to exactly that account.
@@ -247,9 +269,10 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     }
     calls[uuid] = ""
     var wake: [String: Any] = ["kind": "wake", "class": 2]
-    if let tag = routeTag(payload.dictionaryPayload) { wake["tag"] = tag }
+    if let tag = Self.routeTag(payload.dictionaryPayload) { wake["tag"] = tag }
     send(wake, seconds: 25) { [weak self] value in
       guard let self else { return }
+      self.remember(routed: value, tag: wake["tag"] as? String)
       guard self.calls[uuid] != nil else { return }
       if value["routed"] as? Bool == true {
         self.end(uuid, reason: .remoteEnded)
@@ -273,8 +296,9 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     if notification.request.trigger is UNPushNotificationTrigger {
       completion([])
       var wake: [String: Any] = ["kind": "wake", "class": 1]
-      if let tag = self.routeTag(notification.request.content.userInfo) { wake["tag"] = tag }
+      if let tag = Self.routeTag(notification.request.content.userInfo) { wake["tag"] = tag }
       DispatchQueue.main.async { self.send(wake, seconds: 10) { [weak self] value in
+        self?.remember(routed: value, tag: wake["tag"] as? String)
         if value["routed"] as? Bool == true {
           self?.routedNotice(value["label"] as? String ?? "", slot: value["slot"] as? String, call: false) {}
         }

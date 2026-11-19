@@ -7,6 +7,8 @@ mod account_host;
 pub mod account_slots;
 mod account_slots_commands;
 #[cfg(target_os = "android")]
+mod android_app_icon;
+#[cfg(target_os = "android")]
 mod android_audio;
 #[cfg(target_os = "android")]
 mod android_background;
@@ -19,6 +21,7 @@ mod android_push;
 #[cfg(target_os = "android")]
 mod android_vault;
 mod app_health_commands;
+mod app_icon_commands;
 mod app_lock_commands;
 mod app_lock_guard;
 mod attachment_image_preview_commands;
@@ -59,6 +62,8 @@ mod ios_callkit;
 #[cfg(target_os = "ios")]
 mod ios_push;
 mod latency_trace;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod light_runtime;
 mod link_image;
 mod link_metadata;
 mod link_preview_commands;
@@ -70,6 +75,7 @@ mod log_redaction;
 mod mailbox_commands;
 mod mobile_audio_commands;
 mod network;
+mod notice_settings_commands;
 mod notification_gate_log;
 mod presence;
 mod projection;
@@ -220,6 +226,8 @@ fn mobile_store_dir(app_data_dir: &std::path::Path) -> std::path::PathBuf {
 /// in a new process; iOS allows no relaunch, so the app ends and the next launch is a fresh
 /// start; the desktop restarts as before.
 pub(crate) async fn restart_app(app: &AppHandle) {
+    // No native mini-app child and no pending storage save may outlive the process.
+    crate::webxdc::close_for_account_change(app).await;
     // H1: a harness run owns the restart and starts the client again itself.
     #[cfg(feature = "runtime-e2e")]
     if runtime_e2e::restart_exits() {
@@ -260,6 +268,9 @@ pub(crate) fn shutdown_on_worker(
 ) -> Option<state::DesktopShutdownOutcome> {
     let app = app.clone();
     block_on_worker(async move {
+        if let Some(host) = app.try_state::<account_host::AccountHost>() {
+            host.stop_all_light_runtimes().await;
+        }
         let runtime = crate::account_host::current_runtime(app.app_handle())?;
         let state = std::sync::Arc::clone(runtime.state());
         let outcome = tokio::time::timeout(timeout, state.shutdown_network())
@@ -397,6 +408,7 @@ pub fn run() {
         .plugin(android_vault::init())
         .plugin(android_audio::init())
         .plugin(android_background::init())
+        .plugin(android_app_icon::init())
         .plugin(android_push::init());
     // Only iOS has a startup notice; it is known once setup prepared the data folder.
     #[cfg(not(target_os = "ios"))]
@@ -535,6 +547,8 @@ pub fn run() {
             windows_startup::set_start_with_windows,
             mobile_audio_commands::mobile_audio_state,
             background_notify::set_background_notify_policy,
+            notice_settings_commands::set_account_notice_policy,
+            notice_settings_commands::set_account_notice_language,
             lock_settings_commands::lock_settings_status,
             lock_settings_commands::set_lock_calls_require_unlock,
             lock_settings_commands::biometric_unlock_enable,
@@ -552,6 +566,8 @@ pub fn run() {
             account_slots_commands::accounts_remove,
             account_slots_commands::accounts_rename,
             account_slots_commands::accounts_set_auto_open,
+            account_slots_commands::accounts_keep_inactive_connected,
+            account_slots_commands::accounts_set_keep_inactive_connected,
             account_slots_commands::accounts_avatar,
             commands::accounts_report_unread,
             startup_recovery::retry_startup_open,
@@ -695,6 +711,7 @@ pub fn run() {
             deadhand_commands::deadhand_set_duress,
             deadhand_commands::deadhand_set_inactivity,
             deadhand_commands::deadhand_panic,
+            app_icon_commands::set_app_icon,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             window_lifecycle::reveal_main_window,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1070,8 +1087,11 @@ fn spawn_startup_open(app: tauri::AppHandle) {
                 }
             }
             Ok(None) => {
-                // No account is opened: the page starts on the startup picker.
+                // No account is opened: the page starts on the startup picker, and every
+                // eligible ready slot starts its light runtime.
                 startup.set_failure(None);
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                account_host::spawn_light_reconcile(&app);
             }
             Err(failure) => {
                 // A root failure moves the root itself on Start fresh, which is the directory
@@ -1175,9 +1195,7 @@ fn register_appimage_deep_links(app: &tauri::App) {
 fn start_app_services(app: &AppHandle) {
     heap_trim::start();
     #[cfg(target_os = "ios")]
-    ios_push::ready();
-    #[cfg(target_os = "ios")]
-    ios_callkit::start(app);
+    ios_callkit::listen_app_lock(app);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     screen_share_commands::install_capture_guard(app);
 }
@@ -1190,6 +1208,8 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     invalidation::spawn(app.clone(), runtime);
     scoped_voice_commands::spawn_events(app.clone(), runtime);
     dm_call_commands::spawn_events(app.clone(), runtime);
+    #[cfg(target_os = "ios")]
+    ios_callkit::spawn(app.clone(), runtime);
     #[cfg(target_os = "android")]
     background_notify::spawn(runtime);
     relay_commands::spawn_events(app.clone(), runtime);
@@ -1405,6 +1425,22 @@ async fn content_gc_loop<F, Fut>(
 
 #[cfg(test)]
 mod tests {
+    /// H3 (native-mobile review): CallKit follows each account's runtime, so a swap binds it
+    /// to the new account; only the app-lock listener runs once per process.
+    #[test]
+    fn callkit_follows_each_account_not_only_the_first() {
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let (_, after_app) = source.split_once("fn start_app_services(").unwrap();
+        let (app_services, after_account) =
+            after_app.split_once("fn start_account_services(").unwrap();
+        let (account_services, _) = after_account
+            .split_once("fn spawn_device_cleanup_resume(")
+            .unwrap();
+        assert!(app_services.contains("ios_callkit::listen_app_lock(app);"));
+        assert!(!app_services.contains("ios_callkit::spawn"));
+        assert!(account_services.contains("ios_callkit::spawn(app.clone(), runtime);"));
+    }
+
     /// H3/H4: the mobile store sits inside the app's own data folder, so its parent is a folder
     /// the app lists and writes: a wipe finds no foreign siblings and Start fresh can rename it.
     #[test]

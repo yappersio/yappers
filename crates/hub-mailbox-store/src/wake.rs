@@ -303,10 +303,25 @@ impl Store {
         let mut woken = 0_usize;
         let mut limited = false;
         for (grant, allocation, slot) in targets {
-            // Check the slot before either counter: a dormant slot, a slot
-            // this allocation does not hold, or one malformed registration
-            // skips this entry and spends nothing. A malformed row must never
-            // end the frame other members still depend on.
+            // M7: the grant pays for every attempt before any slot work, so an
+            // absent, dormant or malformed target still spends its own hourly
+            // budget. A malformed row must never end the frame other members
+            // still depend on.
+            if !rate::take(
+                tx,
+                Scope::Grant(grant.id),
+                rate::Limit {
+                    category: SPACE_WAKE_GRANT_RATE,
+                    window_ms: 3_600_000,
+                    items: u32::from(grant.wakes_per_hour),
+                    bytes: u64::MAX,
+                },
+                now,
+                0,
+            )? {
+                limited = true;
+                continue;
+            }
             let active = match slots.get(&allocation) {
                 Some(Some(active)) => active,
                 Some(None) => continue,
@@ -329,24 +344,8 @@ impl Store {
             if row.state == SlotState::DORMANT || !matches!(registration_known(row), Ok(true)) {
                 continue;
             }
-            // M7: this grant's own hourly budget goes first, so one waker at
-            // its limit cannot spend the allocation budget of every other
-            // waker. Both counters are taken per entry.
-            if !rate::take(
-                tx,
-                Scope::Grant(grant.id),
-                rate::Limit {
-                    category: SPACE_WAKE_GRANT_RATE,
-                    window_ms: 3_600_000,
-                    items: u32::from(grant.wakes_per_hour),
-                    bytes: u64::MAX,
-                },
-                now,
-                0,
-            )? {
-                limited = true;
-                continue;
-            }
+            // One waker at its grant limit spends no allocation budget, so
+            // another waker of the same member still wakes within the hour.
             if !rate::take(
                 tx,
                 Scope::Allocation(allocation),

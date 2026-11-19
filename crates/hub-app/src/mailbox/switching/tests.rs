@@ -390,6 +390,18 @@ async fn failed_provider_check_cannot_confirm_or_queue_a_friend_update() {
     defaults.shutdown().await;
 }
 
+/// A storage error is not proof that the contact has no ticket: the update stays queued instead
+/// of being discarded, unlike the genuinely absent ticket.
+#[test]
+fn a_ticket_read_error_is_not_an_absent_ticket() {
+    let none: MailboxResult<Option<hub_store::mailbox::tickets::TicketState>> = Ok(None);
+    assert!(!ticket_is_present(none).unwrap());
+    assert!(matches!(
+        ticket_is_present(Err(MailboxError::StateChanged)),
+        Err(MailboxError::StateChanged)
+    ));
+}
+
 /// MC-1: a friend update that fails for its own peer leaves the queue, so the next friend's is
 /// not held behind it; a storage-side failure keeps it for the next pass.
 #[test]

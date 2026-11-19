@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -10,13 +10,10 @@ import { useCallStrip, type CallStripModel } from "./useCallStrip";
 import { CallSummary } from "./CallStrip";
 import { CallCompactFace } from "./CallParticipant";
 import { CallStageBar } from "./CallStageBar";
-import { setCallChatOpen, useCallChatOpen } from "./callPresentation";
+import { setCallLarge, useCallLarge } from "./callPresentation";
 import {
-  callChatColumn, effectiveCallChatOpen,
-} from "./callChatModel";
-import {
-  CALL_AUDIO_TILE_ASPECT, CALL_TILE_ASPECT, callGridFit, callStageLayout, callStageTiles,
-  stripColumnCount, tileFlipKey, tileHasPicture,
+  CALL_AUDIO_TILE_ASPECT, CALL_STRIP_TILE, CALL_TILE_ASPECT, callGridFit, callStageLayout,
+  callStageTiles, callStripFit, stripColumnCount, tileFlipKey, tileHasPicture,
   type CallStageInput, type StagePerson,
 } from "./callStageModel";
 import { CallTileView } from "./CallTile";
@@ -46,8 +43,6 @@ export interface CallSurfaceProps {
   host?: "classic" | "canvas";
   /** The Canvas panel header is the place line; the classic call place bar is not repeated. */
   showPlaceBar?: boolean;
-  /** The Canvas panel already shows the chat; the stage's "show chat" key would do nothing. */
-  showChatToggle?: boolean;
   /** A panel too small for the grid shows one row of faces instead. */
   compact?: boolean;
   /** The Canvas panel is hidden or compact: the call's Escape shortcut must not consume it. */
@@ -55,47 +50,16 @@ export interface CallSurfaceProps {
 }
 
 export function CallSurface({ forceExpanded = false, host = "classic", showPlaceBar = true,
-  showChatToggle = true, compact = false, escapeDisabled = false }: CallSurfaceProps = {}) {
+  compact = false, escapeDisabled = false }: CallSurfaceProps = {}) {
   const model = useCallStrip(), expanded = model !== null && (forceExpanded || model.expanded);
-  const storedChatOpen = useCallChatOpen();
+  // In its own place the call is a strip over the conversation; the bar's Enlarge key gives it
+  // the whole panel and hides the chat until Shrink. The Canvas panel is always the large stage.
+  const chosenLarge = useCallLarge(model?.key ?? "");
+  const canvas = host === "canvas";
+  const large = canvas || chosenLarge;
   const [open, setOpen] = useState(false), [mounted, setMounted] = useState(expanded);
-  // A call with any picture takes the larger share of the stage and the chat: the owner can fold
-  // the chat away with the bar's key and give the call the whole width.
+  // A strip with any picture grows to show it, the chat still under it.
   const [picture, setPicture] = useState(false);
-  // The host's inline size is the room the stage and chat share; the chat folds by this width
-  // alone, so the reader's stored choice survives a narrow window and returns with the room.
-  const [layoutWidth, setLayoutWidth] = useState(0);
-  // A reader who presses Chat on a folded column opens it anyway; the stage gives up the room.
-  const [chatForced, setChatForced] = useState(false);
-  const expansion = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!expanded) return undefined;
-    const hostNode = expansion.current?.parentElement;
-    if (hostNode === null || hostNode === undefined) return undefined;
-    const read = () => setLayoutWidth(hostNode.clientWidth);
-    const observer = new ResizeObserver(read);
-    observer.observe(hostNode);
-    read();
-    return () => observer.disconnect();
-  }, [expanded, model?.key]);
-  const chatColumn = useMemo(() => callChatColumn(layoutWidth, picture),
-    [layoutWidth, picture]);
-  const chat = effectiveCallChatOpen(storedChatOpen, chatColumn, chatForced);
-  useEffect(() => {
-    if (chatColumn.open) setChatForced(false);
-  }, [chatColumn.open]);
-  useEffect(() => { setChatForced(false); }, [model?.key]);
-  const toggleChat = () => {
-    if (chat.open) {
-      // A forced column folds on the key again; the reader's stored choice stays open.
-      if (chat.forced) setChatForced(false);
-      else setCallChatOpen(false);
-      return;
-    }
-    // The layout folded this sheet: open it over the stage at its readable width.
-    if (!chatColumn.open) setChatForced(true);
-    setCallChatOpen(true);
-  };
   useEffect(() => {
     if (expanded) setMounted(true);
     const wait = expanded ? null : stageUnmountDelay(document.documentElement.dataset.hubMotion,
@@ -107,19 +71,16 @@ export function CallSurface({ forceExpanded = false, host = "classic", showPlace
   const standing = useCallMediaStage(model?.key ?? null, expanded, host);
   return model && <>
     {showPlaceBar && !isMobileRuntime() && <CallPlaceBar model={model} />}
-    <div ref={expansion} className="call-expansion" data-call-expansion="" data-expanded={open}
-      data-chat={chat.open ? "open" : "closed"}
-      data-chat-auto-folded={chat.autoFolded || undefined}
-      data-chat-forced={chat.forced || undefined}
+    <div className="call-expansion" data-call-expansion="" data-expanded={open}
+      data-size={large ? "large" : "strip"}
       data-picture={picture ? "" : undefined}
       inert={!expanded || undefined} aria-hidden={!expanded || undefined}
       onTransitionEnd={event => {
         if (!expanded && event.target === event.currentTarget.firstElementChild) setMounted(false);
       }}>
       <div className="call-expansion-inner">{mounted && <CallStage model={model} compact={compact}
-        showChatToggle={showChatToggle} escapeDisabled={escapeDisabled}
-        chatOpen={chat.open} chatAutoFolded={chat.autoFolded}
-        onToggleChat={toggleChat}
+        strip={!large} escapeDisabled={escapeDisabled}
+        onToggleSize={canvas ? undefined : () => setCallLarge(model.key, !large)}
         onPicture={setPicture} secondary={standing === "secondary"} />}</div>
     </div>
   </>;
@@ -165,11 +126,14 @@ function useEscapeTo(active: boolean, back: () => void) {
  * camera cap, a focus slot with a strip when a tile is pinned or Watch enlarges a live screen, and
  * a phone's one-to-one picture with this device's small draggable tile.
  */
-function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, secondary,
-  chatOpen, chatAutoFolded, onToggleChat }: {
-  model: CallStripModel; compact: boolean; showChatToggle: boolean; escapeDisabled: boolean;
+function CallStage({ model, compact, strip, escapeDisabled, onPicture, secondary,
+  onToggleSize }: {
+  model: CallStripModel; compact: boolean; escapeDisabled: boolean;
   onPicture(picture: boolean): void; secondary: boolean;
-  chatOpen: boolean; chatAutoFolded: boolean; onToggleChat(): void;
+  /** The strip over the chat, not the large stage. */
+  strip: boolean;
+  /** Enlarge or shrink the call; absent where the stage is always large (the Canvas panel). */
+  onToggleSize?(): void;
 }) {
   const { messages } = useI18n();
   const state = useCallMedia();
@@ -210,10 +174,17 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, 
     device: mobile ? "phone" : "desktop",
     page: state.page,
     pages: state.pages,
+    strip,
   }), [people, streams, media, camera.on, ownScreen, state.watchedScreen, state.pinned,
-    state.cameras, mobile, state.page, state.pages]);
+    state.cameras, mobile, state.page, state.pages, strip]);
   const tiles = useMemo(() => callStageTiles(input), [input]);
   const layout = useMemo(() => callStageLayout(input, tiles), [input, tiles]);
+  const surface = useRef<HTMLDivElement | null>(null);
+  const [surfaceNode, setSurfaceNode] = useState<HTMLDivElement | null>(null);
+  const surfaceRef = useCallback((node: HTMLDivElement | null) => {
+    surface.current = node;
+    setSurfaceNode(node);
+  }, []);
   const [gridNode, setGridNode] = useState<HTMLUListElement | null>(null);
   const [stripNode, setStripNode] = useState<HTMLUListElement | null>(null);
   const gridBox = useBoxSize(gridNode);
@@ -223,6 +194,16 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, 
   const fit = useMemo(() => callGridFit(layout.grid.length, gridBox.width, gridBox.height, 8,
     audioOnly ? CALL_AUDIO_TILE_ASPECT : CALL_TILE_ASPECT),
   [layout.grid.length, gridBox.width, gridBox.height, audioOnly]);
+  // A voice-only strip keeps one comfortable square per person: one row, two, then a sideways
+  // scroll, sized by its width alone so it never grows over the chat.
+  const stripTile = mobile ? CALL_STRIP_TILE.phone : CALL_STRIP_TILE.desktop;
+  const voiceStrip = strip && audioOnly;
+  const stripFit = useMemo(() => callStripFit(layout.grid.length, gridBox.width, stripTile),
+    [layout.grid.length, gridBox.width, stripTile]);
+  // An enlarged picture keeps the others beside it on a wide stage and in any desktop strip,
+  // whose height is the scarce side.
+  const surfaceBox = useBoxSize(surfaceNode);
+  const beside = !mobile && (strip || surfaceBox.width > 1000);
   const stripEdges = useStripOverflow(stripNode);
   const stripBox = useBoxSize(stripNode);
   const stripColumns = stripColumnCount(stripBox.width);
@@ -236,8 +217,7 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, 
       : layout.tiles.filter(tile => tile.id !== focusTile.id);
   const signature = `${model.key}:${layout.mode}:${state.page}:${state.pinned ?? ""}:` +
     `${state.watchedScreen ?? ""}:${tiles.length}:${focusTile?.id ?? ""}:${fit.columns}:` +
-    `${audioOnly ? "audio" : "picture"}`;
-  const surface = useRef<HTMLDivElement>(null);
+    `${audioOnly ? "audio" : "picture"}:${strip ? `strip-${stripFit.rows}` : "large"}`;
   const tilesRef = useRef(tiles);
   tilesRef.current = tiles;
   useFlip(surface, signature);
@@ -288,11 +268,12 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, 
   const bigTile = canSwap && swapped ? layout.small[0]! : layout.big;
   const smallTiles = canSwap && swapped ? (layout.big === null ? [] : [layout.big]) : layout.small;
   const stage = secondary ? (
-    <div ref={surface} className="call-surface" data-secondary="">
+    <div ref={surfaceRef} className="call-surface" data-secondary="">
       <p className="call-shown-elsewhere" role="status">{messages.voice.shownInCallPanel}</p>
     </div>
   ) : layout.mode === "one-to-one" && bigTile !== null ? (
-    <div ref={surface} className="call-surface" data-mobile="" data-one-to-one="">
+    <div ref={surfaceRef} className="call-surface" data-mobile="" data-one-to-one=""
+      data-strip={strip || undefined}>
       <ul className="call-one-grid" data-call-roster=""
         aria-label={messages.voice.callPeople(model.people.length)}>
         <CallTileView tile={bigTile} size="big" onPin={() => pin(bigTile.id)} />
@@ -303,7 +284,8 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, 
         onTap={() => setSwapped(value => !value)} />}
     </div>
   ) : focusTile !== null ? (
-    <div ref={surface} className="call-surface" data-mobile={mobile || undefined}
+    <div ref={surfaceRef} className="call-surface" data-mobile={mobile || undefined}
+      data-strip={strip || undefined} data-beside={beside || undefined}
       data-focus="" data-compact-screen={compactScreen || undefined}>
       <div className="call-focus">
         <div className="call-focus-frame">
@@ -343,13 +325,18 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, 
       </div>
     </div>
   ) : (
-    <div ref={surface} className="call-surface" data-mobile={mobile || undefined}
+    <div ref={surfaceRef} className="call-surface" data-mobile={mobile || undefined}
+      data-strip={strip || undefined}
       data-audio-only={audioOnly || undefined}
-      data-grid-scroll={fit.scroll || undefined}
-      style={{ "--call-cols": fit.columns } as CSSProperties}>
+      data-grid-scroll={(!voiceStrip && fit.scroll) || undefined}
+      style={{
+        "--call-cols": voiceStrip ? stripFit.columns : fit.columns,
+        "--call-strip-tile": `${stripTile}px`,
+      } as CSSProperties}>
       {layout.grid.length > 0 && <ul ref={setGridNode} data-call-roster="" className="call-grid"
         data-audio-only={audioOnly || undefined}
-        data-scroll={fit.scroll || undefined}
+        data-voice-strip={voiceStrip ? stripFit.scroll ? "scroll" : "wrap" : undefined}
+        data-scroll={(!voiceStrip && fit.scroll) || undefined}
         aria-label={messages.voice.callPeople(model.people.length)}>
         {layout.grid.map(tile => <CallTileView key={tile.id} tile={tile} onPin={() => pin(tile.id)} />)}
       </ul>}
@@ -371,8 +358,7 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, 
     <div className="call-stage-kept" data-compact-hidden={(compact && !compactScreen) || undefined}>
       {stage}
     </div>
-    <CallStageBar model={model} showChatToggle={showChatToggle} chatOpen={chatOpen}
-      chatAutoFolded={chatAutoFolded} onToggleChat={onToggleChat} />
+    <CallStageBar model={model} large={!strip} onToggleSize={onToggleSize} />
   </>;
 }
 
@@ -514,7 +500,8 @@ function PipDrag({ surface, pipKey, onTap }: {
     let cleanupDrag: (() => void) | null = null;
     const margin = parseFloat(getComputedStyle(stage).getPropertyValue("--hub-space-3")) || 0;
     const root = stage.closest<HTMLElement>(".call-expansion-inner");
-    const bar = root?.querySelector<HTMLElement>("[data-part='bar']");
+    // Only the large stage's floating bar covers the picture; the strip's bar sits under it.
+    const bar = root?.querySelector<HTMLElement>("[data-part='bar'][data-floating]");
     const bottom = 2 * margin + (bar?.offsetHeight ?? 0);
     const bounds = () => {
       const width = stage.clientWidth, height = stage.clientHeight;

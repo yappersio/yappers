@@ -607,6 +607,24 @@ fn lane_records(
     Ok(records)
 }
 
+/// Whether this account's pair document with `peer` holds a signed removal and no friendship
+/// left standing: the explicit ending a former friend's held backup copy goes on (RS-6). A
+/// pair in a device removal's freeze window still holds its acceptance, so it is not an ending.
+pub(crate) fn pair_ended_by_removal(app: &HubApp, local: AccountId, peer: AccountId) -> bool {
+    let Ok(Some(records)) = document_records(app, local, peer) else {
+        return false;
+    };
+    let (events, _) = decode_lane_records(&records);
+    let removed = events.values().any(|event| {
+        event.unsigned.id_body.event_kind == RelationshipEventKind::CONTACT_REMOVED
+            && decode_canonical_body::<RelationshipContactRemoved>(
+                event.unsigned.id_body.event_body.as_slice(),
+            )
+            .is_ok()
+    });
+    removed && !standing_friendship(local, &events)
+}
+
 /// Whether `events` hold an acceptance no removal names, and no lane of `local` ends at a
 /// removal or a withdrawal.
 fn standing_friendship(

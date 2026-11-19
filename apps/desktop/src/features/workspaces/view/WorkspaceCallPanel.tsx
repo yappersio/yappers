@@ -275,7 +275,7 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, raised, aboveLay
         </div>
       </header>
       <div ref={body} className="workspace-window-body" data-workspace-body="true">
-        <CallSurface forceExpanded host="canvas" showPlaceBar={false} showChatToggle={false}
+        <CallSurface forceExpanded host="canvas" showPlaceBar={false}
           compact={compact} escapeDisabled={hidden || compact} />
       </div>
     </section>

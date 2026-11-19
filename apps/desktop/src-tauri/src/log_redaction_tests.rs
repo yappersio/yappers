@@ -249,6 +249,46 @@ fn ipv6_addresses_bracketed_or_bare_go() {
 }
 
 #[test]
+fn an_ipv4_address_goes_whatever_follows_it() {
+    for (text, expected) in [
+        ("connect to 192.168.1.23.", "connect to [redacted ip]."),
+        (
+            "192.168.1.23: connection refused",
+            "[redacted ip]: connection refused",
+        ),
+        ("10.0.0.5-relay", "[redacted ip]-relay"),
+        ("10.0.0.5_relay", "[redacted ip]_relay"),
+        ("host 203.0.113.7x", "host [redacted ip]x"),
+        ("at 203.0.113.7", "at [redacted ip]"),
+        ("192.168.1.23:443.", "[redacted ip]."),
+        ("192.168.1.23:443.5", "[redacted ip].5"),
+        ("192.168.1.23:443x", "[redacted ip]x"),
+    ] {
+        assert_eq!(redact_secrets(text), expected, "{text}");
+    }
+    unchanged("count 1.2.3.4.5");
+    unchanged("version 1.2.3.4.5");
+}
+
+#[test]
+fn an_ipv6_address_goes_whatever_follows_it() {
+    for (text, expected) in [
+        ("[::1].", "[redacted ip]."),
+        (
+            "[::1]: connection refused",
+            "[redacted ip]: connection refused",
+        ),
+        ("fe80::1:", "[redacted ip]:"),
+        ("fe80::1-relay", "[redacted ip]-relay"),
+        ("fe80::1_eth0", "[redacted ip]_eth0"),
+        ("at 2001:db8::1", "at [redacted ip]"),
+        ("2001:db8::1x", "[redacted ip]x"),
+    ] {
+        assert_eq!(redact_secrets(text), expected, "{text}");
+    }
+}
+
+#[test]
 fn text_that_is_not_an_ip_address_is_left_alone() {
     unchanged("version 1.2.3 build 4");
     unchanged("time 12:34:56");

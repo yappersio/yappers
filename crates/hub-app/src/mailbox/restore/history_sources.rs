@@ -41,7 +41,8 @@ pub fn select_restore_history(
     // RS-1: one friend's unusable history (another attempt's, invalid, or in conflict with the
     // rest) is left out; it never fails the histories that agree.
     let mut gathered = Vec::new();
-    for history in &sources.histories {
+    let mut bound = Vec::new();
+    for history in sources.histories {
         let snapshot = history.snapshot();
         if snapshot.account_id != account
             || snapshot.claimant_endpoint_id != binding.claimant
@@ -53,7 +54,10 @@ pub fn select_restore_history(
         match ValidatedMailboxAuthority::validate(account, history.governance().to_vec())
             .and_then(|authority| authority.with_manifest(snapshot.manifest.clone()))
         {
-            Ok(authority) => gathered.push(authority),
+            Ok(authority) => {
+                gathered.push(authority);
+                bound.push(history);
+            }
             Err(error) => tracing::info!(?error, "restore: an invalid friend history was left out"),
         }
     }
@@ -88,7 +92,7 @@ pub fn select_restore_history(
         .manifest()
         .map_err(|_| RestoreError::ResetRequired)?;
     let mut matching = None;
-    for history in sources.histories {
+    for history in bound {
         if history.governance() == authority.operations()
             && authority
                 .clone()

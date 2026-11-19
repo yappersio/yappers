@@ -208,6 +208,9 @@ pub enum SignatureDomain {
     CheckpointAttestation,
     VideoFrame,
     VoiceFrame,
+    /// Soundboard (2026-11-18): a device's signature over one
+    /// `SoundboardPlay`, which a forwarder may relay but never change.
+    SoundboardPlay,
     /// 6e E1: a join link key's signature over one session's possession body.
     RoomJoinLinkPossession,
     /// TH-36: a join-link requester's device signature over its request.
@@ -292,6 +295,7 @@ impl SignatureDomain {
             Self::CheckpointAttestation => b"hub.checkpoint-attestation-signature.v1",
             Self::VideoFrame => b"hub.video-frame-signature.v1",
             Self::VoiceFrame => b"hub.voice-frame-signature.v1",
+            Self::SoundboardPlay => b"hub.soundboard-play-signature.v1",
             Self::RoomJoinLinkPossession => b"hub.room-join-link-possession-signature.v1",
             Self::RoomJoinLinkRequest => b"hub.room-join-link-request-signature.v1",
             Self::PushWakeBatch => b"hub.push-wake-batch-signature.v1",
@@ -361,7 +365,8 @@ impl SignatureDomain {
             | Self::VoiceLinkInitiatorProof
             | Self::VoiceLinkResponderProof
             | Self::VideoFrame
-            | Self::VoiceFrame => MessageType::LiveAudio,
+            | Self::VoiceFrame
+            | Self::SoundboardPlay => MessageType::LiveAudio,
             Self::ManifestAuthorityBinding => MessageType::ManifestAuthority,
             Self::CurrentCarriageProof => MessageType::ArtifactAuthority,
         }

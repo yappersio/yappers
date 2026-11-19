@@ -263,6 +263,23 @@ export async function accountsSetAutoOpen(
   );
 }
 
+/** Whether inactive accounts keep their light mailbox runtime. */
+export async function accountsKeepInactiveConnected(): Promise<boolean> {
+  return invoke<unknown>("accounts_keep_inactive_connected").then((value) => {
+    assertBoolean(value, "Accounts keep inactive connected");
+    return value;
+  });
+}
+
+/** Turns the inactive-account light runtime off or on; answers the stored choice. */
+export async function accountsSetKeepInactiveConnected(enabled: boolean): Promise<boolean> {
+  assertBoolean(enabled, "Accounts keep inactive connected");
+  return invoke<unknown>("accounts_set_keep_inactive_connected", { enabled }).then((value) => {
+    assertBoolean(value, "Accounts keep inactive connected");
+    return value;
+  });
+}
+
 /** Records the open account's unread badge for the picker; the host keeps it in the registry. */
 export async function accountsReportUnread(count: number): Promise<void> {
   assertSafeCount(count, "Accounts unread count", U32_MAX);
