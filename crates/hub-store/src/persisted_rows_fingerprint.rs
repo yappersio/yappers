@@ -40,6 +40,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "dm_file_references",
     "dm_sibling_carrier",
     "dm_sibling_carrier_order",
+    "document_account_index",
     "document_account_state",
     "document_origin_descriptors",
     "documents",
