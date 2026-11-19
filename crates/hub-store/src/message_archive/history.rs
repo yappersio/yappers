@@ -957,6 +957,9 @@ impl MessageArchiveRepository<'_> {
             crate::WebxdcUpdateOutcome::FloodLimit => {
                 return Ok(crate::WebxdcAuthorOutcome::FloodLimit);
             }
+            crate::WebxdcUpdateOutcome::InvalidPayload => {
+                return Ok(crate::WebxdcAuthorOutcome::InvalidUpdate);
+            }
         };
         // Re-read: the append above advanced the local serial and the counters.
         let fresh = {

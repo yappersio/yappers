@@ -445,6 +445,41 @@ async fn an_update_without_its_instance_is_not_stored() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_non_json_update_is_receipted_but_not_stored() {
+    let fixture = Fixture::new().await;
+    fixture
+        .receive(
+            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+            &fixture.instance_message(INSTANCE, SALT),
+            1,
+            1,
+            1_000,
+        )
+        .await
+        .unwrap();
+    // The app update contract says the payload is JSON text; a friend's
+    // non-JSON body must not be stored as a row that later wedges opening.
+    fixture
+        .receive(
+            WEBXDC_UPDATE_CONTENT_TYPE,
+            &fixture.update(INSTANCE, 1, "hello"),
+            1,
+            2,
+            1_100,
+        )
+        .await
+        .expect("the packet must still be receipted");
+    assert!(
+        fixture.updates(INSTANCE).is_empty(),
+        "a non-JSON payload must not be stored"
+    );
+    let record = fixture
+        .instance(INSTANCE)
+        .expect("the instance is unchanged");
+    assert_eq!(record.dropped_updates, 1, "the drop is counted");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deleting_the_instance_message_removes_the_instance_and_its_updates() {
     let fixture = Fixture::new().await;
     fixture

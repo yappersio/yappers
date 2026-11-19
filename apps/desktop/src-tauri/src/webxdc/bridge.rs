@@ -112,7 +112,7 @@ pub(crate) struct UpdateInfo {
 pub(crate) struct DeliveredUpdate {
     payload: Value,
     info: UpdateInfo,
-    serial: u64,
+    pub(crate) serial: u64,
     max_serial: u64,
     yappers: OrderMetadata,
 }
@@ -182,7 +182,7 @@ impl BridgeState {
         storage_bytes(&self.storage)
     }
 
-    fn drop_message(&mut self, reason: &str) {
+    pub(crate) fn drop_message(&mut self, reason: &str) {
         self.dropped += 1;
         self.last_dropped = reason.chars().take(MAX_DROPPED_LABEL_BYTES).collect();
     }

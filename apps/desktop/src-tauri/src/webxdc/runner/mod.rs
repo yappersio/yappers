@@ -279,12 +279,9 @@ impl RunnerSlot {
             input.can_write,
             prepared.local.clone(),
         );
-        let delivered = prepared
-            .updates
-            .iter()
-            .map(DeliveredUpdate::from_stored)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| CommandError::from_code("webxdc_invalid_update"))?;
+        // A stored row whose payload is not JSON (written by an earlier build) is
+        // skipped, not fatal: the rest of the snapshot still reaches the app.
+        let (delivered, skipped_updates) = deliverable_updates(&prepared.updates);
         initial.updates = delivered
             .iter()
             .map(serde_json::to_value)
@@ -317,7 +314,13 @@ impl RunnerSlot {
         // A new run starts with the persisted map and fresh counters; the
         // previous run's status stays readable only until this point.
         let bridge = Arc::new(Mutex::new(BridgeState::default()));
-        lock_bridge(&bridge).storage = prepared.local.clone();
+        {
+            let mut bridge_state = lock_bridge(&bridge);
+            bridge_state.storage = prepared.local.clone();
+            for _ in 0..skipped_updates {
+                bridge_state.drop_message("stored-update-not-json");
+            }
+        }
         let key = Arc::new(prepared.key);
         let state = crate::account_host::current(app)
             .ok_or_else(|| CommandError::from_code("webxdc_open_failed"))?;
@@ -523,11 +526,18 @@ impl RunnerSlot {
                         WEBXDC_DELIVERY_BATCH,
                     )
                     .map_err(|error| format!("{error:?}"))?;
-                let mut scripts = Vec::with_capacity(updates.len());
-                for update in &updates {
-                    let delivered = DeliveredUpdate::from_stored(update)
-                        .map_err(|_| "a mini app update is not JSON".to_owned())?;
-                    scripts.push(BridgeState::delivery_script(&delivered));
+                // One stored row that is not JSON must not wedge every later
+                // update: skip it, count it and move past it.
+                let (delivered, skipped) = deliverable_updates(&updates);
+                let scripts = delivered
+                    .iter()
+                    .map(BridgeState::delivery_script)
+                    .collect::<Vec<_>>();
+                if skipped > 0 {
+                    let mut bridge = lock_bridge(&host.bridge);
+                    for _ in 0..skipped {
+                        bridge.drop_message("stored-update-not-json");
+                    }
                 }
                 let last = updates
                     .last()
@@ -537,7 +547,8 @@ impl RunnerSlot {
                 (scripts, last)
             };
             let (scripts, last) = scripts;
-            if scripts.is_empty() {
+            // A batch of only malformed rows still advances past them.
+            if last.is_none() {
                 return Ok(());
             }
             for script in scripts {
@@ -852,6 +863,22 @@ fn webview_builder<'a>(
         })
 }
 
+/// The updates one stored batch can deliver, and how many rows were skipped because
+/// their payload is not JSON. A skipped row never stops the rows after it.
+fn deliverable_updates(
+    updates: &[hub_app::webxdc::WebxdcDeliveredUpdate],
+) -> (Vec<DeliveredUpdate>, u64) {
+    let mut deliverable = Vec::with_capacity(updates.len());
+    let mut skipped = 0_u64;
+    for update in updates {
+        match DeliveredUpdate::from_stored(update) {
+            Ok(delivered) => deliverable.push(delivered),
+            Err(_) => skipped += 1,
+        }
+    }
+    (deliverable, skipped)
+}
+
 fn record(host: &Mutex<HostState>, update: impl FnOnce(&mut OpenMeta) + Send + 'static) {
     let mut host = lock_host(host);
     match host.meta.as_mut() {
@@ -1040,6 +1067,33 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_stored_row_that_is_not_json_is_skipped_and_the_rows_after_it_deliver() {
+        use hub_app::webxdc::{WebxdcDeliveredUpdate, WebxdcSender};
+        let sender = WebxdcSender {
+            addr: "a".repeat(64),
+            device: "b".repeat(64),
+        };
+        let update = |serial: u64, payload: &[u8]| WebxdcDeliveredUpdate {
+            serial,
+            max_serial: 2,
+            payload: payload.to_vec(),
+            summary: String::new(),
+            sender: sender.clone(),
+            sequence: serial,
+            seen: Vec::new(),
+        };
+        let updates = vec![update(1, b"hello"), update(2, br#"{"n":2}"#)];
+        let (deliverable, skipped) = deliverable_updates(&updates);
+        assert_eq!(skipped, 1, "the non-JSON row is counted as skipped");
+        assert_eq!(
+            deliverable.len(),
+            1,
+            "the valid row after it still delivers"
+        );
+        assert_eq!(deliverable[0].serial, 2);
     }
 
     fn test_open_meta() -> (OpenMeta, tempfile::TempDir) {

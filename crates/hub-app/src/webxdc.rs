@@ -243,6 +243,7 @@ impl<'app> WebxdcUseCases<'app> {
                 Err(WebxdcError::UpdateConflict)
             }
             WebxdcAuthorOutcome::FloodLimit => Err(WebxdcError::UpdateStoreFull),
+            WebxdcAuthorOutcome::InvalidUpdate => Err(WebxdcError::InvalidUpdate),
         }
     }
 

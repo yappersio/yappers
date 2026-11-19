@@ -164,6 +164,8 @@ pub enum WebxdcAuthorOutcome {
     Conflict,
     /// The instance's flood bound is reached; the sequence is not used again.
     FloodLimit,
+    /// The payload is not JSON text, so no update was authored.
+    InvalidUpdate,
 }
 
 /// What one admission did.
@@ -177,6 +179,9 @@ pub enum WebxdcUpdateOutcome {
     Conflict,
     /// The instance's count or byte bound would be passed: the update is dropped.
     FloodLimit,
+    /// The payload is not the JSON text the app update contract requires: the update is
+    /// dropped and counted, so one bad row can never wedge the view.
+    InvalidPayload,
     /// No instance of this account names that id.
     UnknownInstance,
 }
@@ -757,6 +762,16 @@ pub(crate) fn append_update_in_write(
     };
     if author_account != record.account && author_account != record.peer {
         return Err(WebxdcStateError::AuthorNotInConversation);
+    }
+    // The app update contract carries the page's JSON text. A body that is not
+    // JSON is dropped here, before any row exists, and counted: the receipt
+    // stays with the packet, and no later open or delivery pass can wedge on it.
+    if serde_json::from_slice::<serde_json::Value>(&payload).is_err() {
+        record.dropped_updates = record.dropped_updates.saturating_add(1);
+        write
+            .open_table(schema::WEBXDC_INSTANCES)?
+            .insert(key.as_slice(), encode_instance(&record)?.as_slice())?;
+        return Ok(WebxdcUpdateOutcome::InvalidPayload);
     }
     // Only causal entries this device can verify itself are kept: a claim of an
     // update it does not hold is dropped, never shown to the app as verified.
