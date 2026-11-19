@@ -681,7 +681,7 @@ export function rowContent(
             invalid={content.gifInvalid === true}
             messageId={message.messageId}
           />
-        ) : sticker,
+        ) : sticker !== undefined ? sticker : body.embeds,
         attachments: expression || content.attachments.length === 0
           ? undefined
           : <>{content.attachments.map(renderAttachment)}</>,
