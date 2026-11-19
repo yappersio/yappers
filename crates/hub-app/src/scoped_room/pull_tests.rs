@@ -5493,6 +5493,56 @@ async fn a_walk_below_the_responders_floor_ends_with_a_falling_cursor() {
     assert!(next < before, "the continuation strictly falls");
 }
 
+/// Opus H1: an order-2 page whose scan hits the work bound before it finds a
+/// seed ends at the skipped chain's tip instead of answering `Unsupported`
+/// and disabling ranged history for the session.
+#[tokio::test(start_paused = true)]
+async fn a_tails_page_below_the_work_bound_keeps_a_falling_cursor() {
+    let owner = TestAccount::create("h1-tails-owner").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let channel_id = rooms
+        .create_channel(&owner.device, room_id, "general", 1_010)
+        .expect("create a channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, channel_id, 1_020)
+        .expect("open the owner's lane");
+    rooms
+        .send_text(
+            &owner.device,
+            room_id,
+            channel_id,
+            "after the window",
+            2_000,
+        )
+        .expect("the owner writes");
+    let pull = RoomScopedHistoryPull {
+        topic: channel_topic(room_id, channel_id),
+        since_ms: 1_500,
+        before: None,
+        max_ops: 32,
+        ext: RoomScopedHistoryExt {
+            request_nonce: Some([0x22; 16]),
+            order: Some(2),
+            ..Default::default()
+        },
+    };
+    let (operations, _next) = sync::serve_history_tails_for_test(
+        owner.app.store(),
+        room_id,
+        channel_id,
+        &pull,
+        1_500,
+        32,
+        1,
+    )
+    .expect("the work bound ends the page, it does not refuse the pull");
+    assert_eq!(operations, 0, "the chain has no anchor in the window");
+}
+
 /// Puts `member`'s channel cursor at the tails phase, so the next request
 /// asks order 2 for the one segment that crosses the window's start.
 fn start_at_tails(member: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) {

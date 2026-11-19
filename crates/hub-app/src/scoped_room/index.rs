@@ -8249,15 +8249,6 @@ pub(super) struct HistoryChainRef {
 }
 
 impl HistoryChainRef {
-    /// The chain the stored writer-lane operation at `place` lies in.
-    pub(super) fn of(place: &ContentPlace) -> Self {
-        Self {
-            lane_scope: place.lane_scope,
-            device_id: place.device_id,
-            device_generation: place.device_generation,
-        }
-    }
-
     fn position_key(&self, seq: u64, operation_id: RoomOperationId) -> [u8; 108] {
         chain_positions_key(
             self.lane_scope,
@@ -8290,6 +8281,19 @@ pub(super) fn history_next_chain(
     after_chain: Option<HistoryChain>,
     work: &mut usize,
 ) -> Result<Option<HistoryChain>, ScopedRoomError> {
+    Ok(history_next_chain_with_tip(store, room_id, channel_id, after_chain, work)?
+        .map(|(chain, _)| chain))
+}
+
+/// [`history_next_chain`] with the chain's tip position, for a caller that
+/// must name a chain it did not serve as its page's continuation.
+pub(super) fn history_next_chain_with_tip(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    after_chain: Option<HistoryChain>,
+    work: &mut usize,
+) -> Result<Option<(HistoryChain, (u64, RoomOperationId))>, ScopedRoomError> {
     let topic = channel_topic(room_id, channel_id)?;
     let budget = hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES;
     let mut lane = after_chain.map(|chain| (chain.account_id, chain.membership, chain.lane_scope));
@@ -8310,14 +8314,17 @@ pub(super) fn history_next_chain(
                 .next();
             if let Some((key, value)) = row {
                 let (chain, state) = ChainState::decode(&key, &value)?;
-                if state.tip.is_some() {
-                    return Ok(Some(HistoryChain {
-                        account_id,
-                        membership,
-                        lane_scope,
-                        device_id: chain.lane.device_id,
-                        device_generation: chain.lane.device_generation,
-                    }));
+                if let Some(tip) = state.tip {
+                    return Ok(Some((
+                        HistoryChain {
+                            account_id,
+                            membership,
+                            lane_scope,
+                            device_id: chain.lane.device_id,
+                            device_generation: chain.lane.device_generation,
+                        },
+                        tip,
+                    )));
                 }
                 from = Some(after(&key));
                 continue;
