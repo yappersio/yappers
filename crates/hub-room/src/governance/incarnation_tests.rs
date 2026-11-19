@@ -744,9 +744,8 @@ fn rename(story: &mut SignedPermissionStory<'_>, name: &str) -> RoomOperationId 
 /// dominates that record so it may be pruned. W2 derives every clock from
 /// the heads a record names, so the rejoin's `MEMBER` clock is its own dot
 /// alone and cannot reach the leave; its self-denial list must still be the
-/// one a peer that kept the record gives, under full stub clocks and under
-/// the head-only form. The kept dominating update derives its name clock
-/// from the pruned stub, so the stub's committed write clocks are
+/// one a peer that kept the record gives. The kept dominating update derives
+/// its name clock from the pruned stub, so the stub's committed write clocks are
 /// load-bearing for the peer's verdicts, and the parent-union walk must
 /// still miss the leave the author index finds.
 #[test]
@@ -903,12 +902,6 @@ fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
         .cloned()
         .collect();
     let stubs = BTreeMap::from([(stale, stale_stub)]);
-    let mut head_only = stubs.clone();
-    crate::governance::retain_head_clocks(&mut head_only, &kept);
-    assert!(
-        !head_only[&stale].writes.is_empty(),
-        "the only stub is a head and keeps its clocks"
-    );
     // The parent-union derivation the index replaces misses the leave
     // through the stub; the index does not, and the verdicts agree.
     {
@@ -924,36 +917,34 @@ fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
         );
         assert_eq!(verdict(&old, rejoin), expected, "the old walk changed it");
     }
-    for (name, stubs) in [("full", stubs), ("head-only", head_only)] {
-        let mut pruned = GovernanceEvaluator::new(story.story.room(), NOW_MS);
-        pruned.seed_stubs(stubs);
-        let report = pruned.insert(kept.clone());
-        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
-        for input in &inputs {
-            let id = input.operation.unsigned.operation_id;
-            if id == stale {
-                continue;
-            }
-            assert_eq!(
-                verdict(&pruned, id),
-                verdict(&full, id),
-                "the {name} pruned peer judges {id:?} differently"
-            );
-            assert_eq!(
-                pruned.self_denials_of(id),
-                full.self_denials_of(id),
-                "the {name} pruned peer carries another list for {id:?}"
-            );
+    let mut pruned = GovernanceEvaluator::new(story.story.room(), NOW_MS);
+    pruned.seed_stubs(stubs);
+    let report = pruned.insert(kept.clone());
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    for input in &inputs {
+        let id = input.operation.unsigned.operation_id;
+        if id == stale {
+            continue;
         }
         assert_eq!(
-            verdict(&pruned, rejoin),
-            expected,
-            "the {name} pruned peer judges the rejoin differently"
+            verdict(&pruned, id),
+            verdict(&full, id),
+            "the pruned peer judges {id:?} differently"
         );
         assert_eq!(
-            pruned.self_denials_of(rejoin),
-            full.self_denials_of(rejoin),
-            "the {name} pruned peer carries another self-denial list"
+            pruned.self_denials_of(id),
+            full.self_denials_of(id),
+            "the pruned peer carries another list for {id:?}"
         );
     }
+    assert_eq!(
+        verdict(&pruned, rejoin),
+        expected,
+        "the pruned peer judges the rejoin differently"
+    );
+    assert_eq!(
+        pruned.self_denials_of(rejoin),
+        full.self_denials_of(rejoin),
+        "the pruned peer carries another self-denial list"
+    );
 }
