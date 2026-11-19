@@ -90,6 +90,34 @@ fn dashboard_cache_at_two_hundred_spaces_invalidates_only_the_changed_channel() 
     });
 }
 
+/// Plan slice S1: an app room's messages are dashboard activity like a text
+/// channel's, while its live session keeps the voice reading.
+#[test]
+fn an_app_rooms_messages_are_dashboard_activity() {
+    use hub_core::room_scoped_control::RoomChannelType;
+    with_account(|app, device| {
+        let rooms = app.scoped_rooms();
+        let room = rooms
+            .create_space(device, "app dashboard", 1_000)
+            .unwrap()
+            .room_id;
+        let channel = rooms
+            .create_channel_of_type(device, room, "app", RoomChannelType::APP, None, &[], 1_100)
+            .unwrap();
+        rooms
+            .send_text(device, room, channel, "hello", 1_200)
+            .unwrap();
+        let dashboard = rooms.spaces_dashboard(device).unwrap().remove(0);
+        let row = dashboard
+            .channels
+            .iter()
+            .find(|row| row.summary.channel_id == channel)
+            .expect("the app room is on the dashboard");
+        assert_eq!(row.summary.channel_type, RoomChannelType::APP);
+        assert_eq!(row.last_activity_ms, Some(1_200));
+    });
+}
+
 #[test]
 fn a_space_delta_rebuilds_one_channel_with_constant_activity_metadata() {
     with_account(|app, device| {

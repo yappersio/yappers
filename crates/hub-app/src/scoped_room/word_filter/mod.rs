@@ -77,7 +77,7 @@ use hub_core::{
     limits::{ALLOWED_CLOCK_SKEW_MS, ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES},
     room_permissions::RoomPermissions,
     room_scoped_control::{
-        RoomChannelType, RoomMessageApprovedAction, RoomScopedControlAction, RoomWordFilterAction,
+        RoomMessageApprovedAction, RoomScopedControlAction, RoomWordFilterAction,
         RoomWordFilterEntriesSetAction, RoomWordFilterEntry, RoomWordFilterMatch,
         RoomWordFilterPreset, RoomWordFilterSetAction,
     },
@@ -96,7 +96,7 @@ use self::{
 };
 use super::{
     ScopedMessageContent, ScopedMessageView, ScopedProjectionError, ScopedRoomError,
-    ScopedRoomUseCases, authoring, channel_settings, governance, index,
+    ScopedRoomUseCases, authoring, carries_messages, channel_settings, governance, index,
     projection::{self, MessageBodyRead},
     text_refs::{ScopedTextReference, ShownRef, compose},
 };
@@ -746,7 +746,7 @@ impl ScopedRoomUseCases {
             .saturating_sub(ALLOWED_CLOCK_SKEW_MS);
         let mut held = Vec::new();
         for (channel_id, channel) in state.channels() {
-            if channel.channel_type != RoomChannelType::TEXT || channel.archived.is_some() {
+            if !carries_messages(channel.channel_type) || channel.archived.is_some() {
                 continue;
             }
             let Some(history) = state.channel_history(local_account_id, channel_id) else {

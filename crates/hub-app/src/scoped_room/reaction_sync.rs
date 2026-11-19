@@ -25,7 +25,6 @@ use std::{
 
 use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
-    room_scoped_control::RoomChannelType,
     room_scoped_reaction::RoomScopedReactionState,
     room_scoped_session::{
         ROOM_SCOPED_SESSION_REACTION_STATES, RoomScopedFrame, RoomScopedFrameKind,
@@ -35,7 +34,7 @@ use hub_core::{
     wire::WireVersion,
 };
 
-use super::{index, reaction_states, writer::WriterQueue};
+use super::{carries_messages, index, reaction_states, writer::WriterQueue};
 use crate::HubApp;
 
 /// How long an authored state waits before it is sent.
@@ -480,7 +479,7 @@ pub(super) fn session_started(
     let mut channels: Vec<((u64, RoomOperationId), RoomChannelId, RoomScopeId)> = state
         .channels()
         .filter(|(channel_id, channel)| {
-            channel.channel_type == RoomChannelType::TEXT
+            carries_messages(channel.channel_type)
                 && state.channel_history(local, *channel_id).is_some()
                 && state.channel_history(peer, *channel_id).is_some()
         })
