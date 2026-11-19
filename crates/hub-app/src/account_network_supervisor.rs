@@ -293,7 +293,7 @@ impl AccountNetworkSupervisor {
             &hub_net::last_resort_relay_map(),
         )
         .await
-        .map_err(|()| PairingInvitationError::NetworkNotReady)?;
+        .map_err(|_| PairingInvitationError::NetworkNotReady)?;
         let mut direct = address
             .ip_addrs()
             .map(|value| value.to_string())

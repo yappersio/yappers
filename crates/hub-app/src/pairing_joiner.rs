@@ -395,9 +395,8 @@ impl PendingDevicePairing {
             })
             .transpose()?;
         let prepared = async {
-            let address = pairing_address(&endpoint, mode, pairing_relay_wait(mode), last_resort)
-                .await
-                .map_err(|()| DevicePairingError::NetworkNotReady)?;
+            let address =
+                pairing_address(&endpoint, mode, pairing_relay_wait(mode), last_resort).await?;
             let (payload, pairing_code) = match &invitation {
                 Some(invitation) => (
                     pairing_invitation_payload(
@@ -1426,7 +1425,7 @@ mod start_route_tests {
             &iroh::RelayMap::empty(),
         )
         .await;
-        assert!(address.is_err());
+        assert!(matches!(address, Err(DevicePairingError::NetworkNotReady)));
         endpoint.close().await;
     }
 
@@ -1452,7 +1451,7 @@ mod start_route_tests {
             &last_resort,
         )
         .await;
-        assert!(address.is_err());
+        assert!(matches!(address, Err(DevicePairingError::NetworkNotReady)));
         for url in last_resort.urls::<Vec<_>>() {
             assert!(endpoint.remove_relay(&url).await.is_none(), "{url}");
         }
