@@ -406,6 +406,97 @@ async fn an_explicit_ending_still_drops_the_held_copy() {
     bounded(owner_server.shutdown()).await;
 }
 
+/// RS-6: a signed removal that has not retired the pair still ends the friendship, so the copy
+/// this device holds for the former friend goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_signed_removal_still_drops_the_held_copy() {
+    let (owner, _owner_dir) = account();
+    let (holder, _holder_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let holder_server = bounded(BuddyServer::start(holder.clone())).await;
+    befriend(&owner, &owner_server, &holder, &holder_server).await;
+    let owner_account = owner_server.account();
+    let owner_root = root(&owner);
+    let holder_root = root(&holder);
+    owner
+        .set_backup_buddy(Some(&owner_root), holder_server.account(), true)
+        .unwrap();
+    holder
+        .set_backup_buddy(Some(&holder_root), owner_account, true)
+        .unwrap();
+    let backup = owner
+        .export_account_state(Some(&owner_root), preferences(), &mut OsEntropy)
+        .unwrap();
+    owner
+        .keep_own_backup_for_buddies(backup.bytes(), now_ms())
+        .unwrap();
+    assert_eq!(
+        bounded(protocol::meet(
+            &owner,
+            owner_server.node.endpoint(),
+            holder_server.account(),
+            now_ms(),
+        ))
+        .await
+        .unwrap(),
+        protocol::MeetOutcome::Verified
+    );
+    assert!(
+        holder
+            .store()
+            .backup_buddies()
+            .held(owner_account)
+            .unwrap()
+            .is_some()
+    );
+
+    // An ordinary removal on the holder's own lane, without a block or a retirement.
+    holder
+        .friend_authoring()
+        .end_friendship(
+            holder_server.node.signing_device(),
+            holder
+                .current_manifest_authority(holder_server.account())
+                .unwrap(),
+            holder
+                .prepared_local_hub_card(now_ms())
+                .unwrap()
+                .unwrap()
+                .card(),
+            owner_account,
+            now_ms(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    assert!(
+        holder
+            .store()
+            .relationships()
+            .retired_peers(holder_server.account())
+            .unwrap()
+            .is_empty(),
+        "the pair is not retired, so only the signed removal can end it"
+    );
+    let mut schedule = std::collections::BTreeMap::new();
+    assert!(
+        crate::account_backup_buddies::runtime::meet_due_for_test(
+            &holder,
+            holder_server.node.endpoint(),
+            holder_server.account(),
+            &mut schedule,
+        )
+        .await
+    );
+    assert_eq!(
+        holder.store().backup_buddies().held(owner_account).unwrap(),
+        None,
+        "a signed removal ends the friendship and drops the copy"
+    );
+
+    bounded(holder_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
 /// Sends `owner`'s friend request to `friend`, admitted there and left pending.
 async fn request_only(
     owner: &HubApp,
