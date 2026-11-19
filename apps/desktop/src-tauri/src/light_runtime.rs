@@ -197,7 +197,7 @@ impl LightRuntime {
                 .await
                 .map_err(|error| LightRuntimeError::Start(error.to_string()))?,
         );
-        let server = AccountProtocolServer::start_with_relays(
+        let server = AccountProtocolServer::start_light(
             Arc::clone(state.app()),
             state.network_mode(),
             &state.relay_choice(),
@@ -539,15 +539,23 @@ mod tests {
         assert_eq!(notice_body(false, "a private message"), "a private message");
     }
 
-    /// The light runtime links no Space, voice or content runtime: its only host tasks are the
-    /// two watchers, and the mailbox poll is the existing receive owner.
+    /// The light runtime starts the light protocol profile (whose handler set its own test
+    /// asserts in `hub-app`) and constructs no Space, voice or content runtime.
     #[test]
-    fn the_light_runtime_starts_no_space_voice_or_content_runtime() {
+    fn the_light_runtime_starts_the_light_protocol_profile_only() {
         let source = include_str!("light_runtime.rs");
         let production = source
             .split("#[cfg(test)]\nmod tests")
             .next()
             .expect("the production module precedes its tests");
+        assert!(
+            production.contains("AccountProtocolServer::start_light("),
+            "the light runtime must start the light profile"
+        );
+        assert!(
+            !production.contains("AccountProtocolServer::start_with_relays("),
+            "the light runtime must never start the full account server"
+        );
         for forbidden in [
             "ScopedRoomSessionRuntime",
             "ScopedRoomSessionClient",

@@ -36,6 +36,36 @@ mod authority_ingress;
 
 use authority_ingress::{AuthorityIngress, AuthorityIngressServices};
 
+/// Which inbound protocols one account endpoint installs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountProtocolProfile {
+    /// The open account: every account protocol.
+    Full,
+    /// An inactive account's light runtime: the DM, call and mailbox protocols only.
+    /// Space, voice, backup, device-sync and history-share are declined at once.
+    Light,
+}
+
+impl AccountProtocolProfile {
+    /// Whether this profile installs `protocol`.
+    #[must_use]
+    pub const fn serves(self, protocol: HubProtocol) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Light => !matches!(
+                protocol,
+                HubProtocol::DeviceSync | HubProtocol::DmHistoryShare | HubProtocol::AccountBackup
+            ),
+        }
+    }
+
+    /// Whether this profile accepts the raw Space session/preview and voice-link ALPNs.
+    #[must_use]
+    pub const fn serves_space_and_voice_links(self) -> bool {
+        matches!(self, Self::Full)
+    }
+}
+
 /// Owns one unlocked account device endpoint and its configured inbound account ALPNs.
 ///
 /// The account network runtime supplies the saved [`RelayChoice`]. Standalone
@@ -72,7 +102,10 @@ pub struct AccountProtocolServer {
     /// The number the router's voice link transport is attached under
     /// (`crate::scoped_room::attach_voice_link_transport`), detached at
     /// shutdown for the same reason as `dm_call_network`.
-    voice_link_transport: u64,
+    voice_link_transport: Option<u64>,
+    /// The profile this server was started with, for the handler-set test.
+    #[cfg(test)]
+    profile: AccountProtocolProfile,
     dm_typing: crate::dm_typing::DmTypingRuntime,
 }
 
@@ -81,20 +114,43 @@ impl AccountProtocolServer {
         app: Arc<HubApp>,
         mode: EndpointMode,
     ) -> Result<Self, AccountProtocolServerError> {
-        Ok(Self::start_inner(app, mode, &RelayChoice::Default, None)
-            .await?
-            .0)
+        Ok(Self::start_inner(
+            app,
+            mode,
+            &RelayChoice::Default,
+            None,
+            AccountProtocolProfile::Full,
+        )
+        .await?
+        .0)
     }
 
-    /// Starts the same endpoint, router and protocols a full account runtime uses, for a light
-    /// account that runs only its mailbox poll and its call/DM ingress. Space sessions, voice
-    /// and content runtimes stay out; the caller supplies the account's saved relay choice.
+    /// The full account server with the account's saved relay choice.
     pub async fn start_with_relays(
         app: Arc<HubApp>,
         mode: EndpointMode,
         relays: &RelayChoice,
     ) -> Result<Self, AccountProtocolServerError> {
-        Ok(Self::start_inner(app, mode, relays, None).await?.0)
+        Ok(
+            Self::start_inner(app, mode, relays, None, AccountProtocolProfile::Full)
+                .await?
+                .0,
+        )
+    }
+
+    /// Starts the endpoint and router an inactive account's light runtime needs: the DM, call
+    /// and mailbox protocols only. Space, voice, backup, device-sync and history-share are
+    /// declined at once, so their links never queue inside this server.
+    pub async fn start_light(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        relays: &RelayChoice,
+    ) -> Result<Self, AccountProtocolServerError> {
+        Ok(
+            Self::start_inner(app, mode, relays, None, AccountProtocolProfile::Light)
+                .await?
+                .0,
+        )
     }
 
     pub(crate) async fn start_with_content(
@@ -104,7 +160,14 @@ impl AccountProtocolServer {
 
         content: &AccountContentRuntimeConfig,
     ) -> Result<(Self, ContentServePolicyRuntime), AccountProtocolServerError> {
-        let (server, runtime) = Self::start_inner(app, mode, relays, Some(content)).await?;
+        let (server, runtime) = Self::start_inner(
+            app,
+            mode,
+            relays,
+            Some(content),
+            AccountProtocolProfile::Full,
+        )
+        .await?;
         let Some(runtime) = runtime else {
             server.shutdown().await?;
             return Err(AccountProtocolServerError::ContentRuntimeUnavailable);
@@ -170,7 +233,9 @@ impl AccountProtocolServer {
         mode: EndpointMode,
         relays: &RelayChoice,
         content: Option<&AccountContentRuntimeConfig>,
+        profile: AccountProtocolProfile,
     ) -> Result<(Self, Option<ContentServePolicyRuntime>), AccountProtocolServerError> {
+        let full = profile == AccountProtocolProfile::Full;
         let unlocked = app.unlock_local_device_platform_user().await?;
         let recovery_material = unlocked.vault().recovery_material().cloned();
         run_protocol_bind_hook(&app, unlocked.identity().account_id())?;
@@ -252,16 +317,31 @@ impl AccountProtocolServer {
         // builder closure below) so `scoped_room_receiver` survives to be
         // stored on `Self`, exactly why `incoming_audio` above is also
         // split from its own handler at this same point.
-        let (scoped_room_handler, scoped_room_receiver) = IrohScopedAcceptHandler::channel();
+        let (scoped_room_handler, scoped_room_receiver) = if full {
+            let (handler, receiver) = IrohScopedAcceptHandler::channel();
+            (Some(handler), Some(receiver))
+        } else {
+            (None, None)
+        };
         // Test round 1, T8: Space join previews get their own ALPN beside
         // the session; the app answers them once the router runs.
-        let (join_preview_handler, join_preview_receiver) = IrohScopedAcceptHandler::channel();
+        let (join_preview_handler, join_preview_receiver) = if full {
+            let (handler, receiver) = IrohScopedAcceptHandler::channel();
+            (Some(handler), Some(receiver))
+        } else {
+            (None, None)
+        };
         // Plan slice V5b: voice links get their own ALPN on the same router;
         // the app's voice links drain the receiver once the router runs.
         // BE-01: the router admits each link into the device's capacity
         // before anything is done for it.
-        let (voice_link_handler, voice_link_receiver) =
-            IrohVoiceLinkAcceptHandler::channel(crate::scoped_room::voice_link_capacity(&app));
+        let (voice_link_handler, voice_link_receiver) = if full {
+            let (handler, receiver) =
+                IrohVoiceLinkAcceptHandler::channel(crate::scoped_room::voice_link_capacity(&app));
+            (Some(handler), Some(receiver))
+        } else {
+            (None, None)
+        };
         let manifest_refresh_route = prepared_card.map(|prepared| {
             let card = prepared.card();
             ManifestRefreshRoute::new(card.unsigned.rotation_epoch)
@@ -273,9 +353,9 @@ impl AccountProtocolServer {
         ));
         let invitation_ingress = PairingInvitationIngress::new(Arc::clone(&invitation_registry));
         let shutdown_endpoint = endpoint.clone();
-        let voice_link_dialer = IrohVoiceLinkDialer::new(endpoint.clone());
+        let voice_link_dialer = full.then(|| IrohVoiceLinkDialer::new(endpoint.clone()));
         let builder = (|| -> Result<HubRouterBuilder, hub_net::HubRouterBuildError> {
-            HubRouterBuilder::new(endpoint.clone())
+            let mut builder = HubRouterBuilder::new(endpoint.clone())
                 // R-NET-1: the account's devices, contacts and Space members
                 // keep a handshake budget strangers cannot use up.
                 .with_known_peers(app.known_peer_endpoints())
@@ -304,29 +384,12 @@ impl AccountProtocolServer {
                     DeviceCatalogHandler::new(ingress.catalog.clone()),
                 )?
                 .accept_handler(
-                    HubProtocol::DeviceSync,
-                    DeviceSyncHandler::new(
-                        Arc::clone(&app),
-                        Arc::clone(&device),
-                        DeviceSyncRuntimeConfig::production(),
-                    )
-                    .with_local_diagnostics(identity.account_id()),
-                )?
-                .accept_handler(
                     HubProtocol::DmHistory,
                     crate::dm_history::DmHistoryHandler::new(
                         Arc::clone(&app),
                         identity,
                         Arc::clone(&device),
                         crate::dm_history::DmHistorySessionConfig::production(),
-                    ),
-                )?
-                .accept_handler(
-                    HubProtocol::DmHistoryShare,
-                    crate::dm_history_share::DmHistoryShareHandler::new(
-                        Arc::clone(&app),
-                        identity,
-                        Arc::clone(&device),
                     ),
                 )?
                 .accept_handler(
@@ -337,14 +400,6 @@ impl AccountProtocolServer {
                     HubProtocol::LiveAudio,
                     LiveAudioProtocolHandler::new(identity.iroh_endpoint_id(), audio_responder),
                 )?
-                // ADR 0055 plan slice S11c: the scoped room session
-                // transport has no `HubProtocol` variant -- it carries its
-                // own connection/session-level admission already (S11a's
-                // handshake, S27's inbound fan-out cap) and needs the
-                // bare Iroh connection `accept_raw` hands its handler,
-                // never a resource-bounded `HubConnection`.
-                .accept_raw(ALPN_ROOM_SCOPED_SESSION, scoped_room_handler)?
-                .accept_raw(ALPN_ROOM_SCOPED_PREVIEW, join_preview_handler)?
                 .accept_handler(
                     HubProtocol::ProfilePhoto,
                     crate::profile_photo::ProfilePhotoHandler::new(
@@ -352,16 +407,65 @@ impl AccountProtocolServer {
                         identity.account_id(),
                         identity.iroh_endpoint_id(),
                     ),
-                )?
-                .accept_handler(
+                )?;
+            if profile.serves(HubProtocol::DeviceSync) {
+                builder = builder.accept_handler(
+                    HubProtocol::DeviceSync,
+                    DeviceSyncHandler::new(
+                        Arc::clone(&app),
+                        Arc::clone(&device),
+                        DeviceSyncRuntimeConfig::production(),
+                    )
+                    .with_local_diagnostics(identity.account_id()),
+                )?;
+            }
+            if profile.serves(HubProtocol::DmHistoryShare) {
+                builder = builder.accept_handler(
+                    HubProtocol::DmHistoryShare,
+                    crate::dm_history_share::DmHistoryShareHandler::new(
+                        Arc::clone(&app),
+                        identity,
+                        Arc::clone(&device),
+                    ),
+                )?;
+            }
+            if profile.serves(HubProtocol::AccountBackup) {
+                builder = builder.accept_handler(
                     HubProtocol::AccountBackup,
                     crate::account_backup_buddies::BackupBuddyHandler::new(
                         Arc::clone(&app),
                         identity.account_id(),
                         identity.iroh_endpoint_id(),
                     ),
-                )?
-                .accept_voice_link(voice_link_handler)
+                )?;
+            }
+            // ADR 0055 plan slice S11c: the scoped room session
+            // transport has no `HubProtocol` variant -- it carries its
+            // own connection/session-level admission already (S11a's
+            // handshake, S27's inbound fan-out cap) and needs the
+            // bare Iroh connection `accept_raw` hands its handler,
+            // never a resource-bounded `HubConnection`.
+            if profile.serves_space_and_voice_links()
+                && let Some(handler) = scoped_room_handler
+            {
+                builder = builder.accept_raw(ALPN_ROOM_SCOPED_SESSION, handler)?;
+            }
+            if profile.serves_space_and_voice_links()
+                && let Some(handler) = join_preview_handler
+            {
+                builder = builder.accept_raw(ALPN_ROOM_SCOPED_PREVIEW, handler)?;
+            }
+            if profile.serves_space_and_voice_links()
+                && let Some(handler) = voice_link_handler
+            {
+                builder = builder.accept_voice_link(handler)?;
+            }
+            if profile == AccountProtocolProfile::Light {
+                // A dialer of a protocol this profile leaves out is closed at
+                // once as not served now, never queued inside this server.
+                builder = builder.decline_unserved_protocols();
+            }
+            Ok(builder)
         })();
         let mut builder = match builder {
             Ok(builder) => builder,
@@ -450,13 +554,16 @@ impl AccountProtocolServer {
             }
         };
         // Drained for as long as the router lives; the shutdown forgets this
-        // dialer before the router ends.
-        let voice_link_transport = crate::scoped_room::attach_voice_link_transport(
-            &app,
-            Arc::new(voice_link_dialer),
-            voice_link_receiver,
-        );
-        crate::scoped_room::attach_join_preview_server(&app, join_preview_receiver);
+        // dialer before the router ends. A light server installs neither.
+        let voice_link_transport = match (voice_link_dialer, voice_link_receiver) {
+            (Some(dialer), Some(receiver)) => Some(
+                crate::scoped_room::attach_voice_link_transport(&app, Arc::new(dialer), receiver),
+            ),
+            _ => None,
+        };
+        if let Some(receiver) = join_preview_receiver {
+            crate::scoped_room::attach_join_preview_server(&app, receiver);
+        }
         // DM calls (`docs/design/dm-calls.md`) ring out from this endpoint
         // and find a callee device by its endpoint id, as voice links do;
         // their rings arrive through the live-audio responder above.
@@ -489,13 +596,15 @@ impl AccountProtocolServer {
                 device,
                 invitation_registry,
                 incoming_audio: Mutex::new(Some(incoming_audio)),
-                scoped_room_inbound: Mutex::new(Some(scoped_room_receiver)),
+                scoped_room_inbound: Mutex::new(scoped_room_receiver),
                 router,
                 recovery,
                 friend_recovery,
                 restore_search,
                 dm_call_network,
                 voice_link_transport,
+                #[cfg(test)]
+                profile,
                 dm_typing,
             },
             content_runtime,
@@ -505,6 +614,12 @@ impl AccountProtocolServer {
     #[must_use]
     pub const fn identity(&self) -> LocalIdentity {
         self.identity
+    }
+
+    /// The profile this server selected; the handler-set test asserts it.
+    #[cfg(test)]
+    pub(crate) const fn profile(&self) -> AccountProtocolProfile {
+        self.profile
     }
 
     #[must_use]
@@ -626,7 +741,9 @@ impl AccountProtocolServer {
         // The call in progress ends while the network still carries it, and
         // DM calls and voice links let go of the endpoint before it closes.
         drop(self.dm_call_network);
-        crate::scoped_room::detach_voice_link_transport(&self.app, self.voice_link_transport);
+        if let Some(transport) = self.voice_link_transport {
+            crate::scoped_room::detach_voice_link_transport(&self.app, transport);
+        }
         let endpoint_id = self.router.endpoint().id();
         self.app.mailbox_resources.close_from(endpoint_id);
         let stopped = self.router.shutdown().await;
@@ -803,10 +920,10 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
-    use hub_net::{EndpointMode, IrohScopedDialer, ScopedDialer};
+    use hub_net::{EndpointMode, HubProtocol, IrohScopedDialer, ScopedDialer};
     use tokio::time::timeout;
 
-    use super::AccountProtocolServer;
+    use super::{AccountProtocolProfile, AccountProtocolServer};
     use crate::{
         HubApp, InitialVaultProtector,
         scoped_room::{
@@ -814,6 +931,65 @@ mod tests {
             test_support::space_scope_operations_for_tests,
         },
     };
+
+    /// M2: a light server installs only the DM, call and mailbox protocols. Space,
+    /// voice, backup, device-sync and history-share are not in its handler set and
+    /// are declined at once instead of queueing a link for a consumer that never runs.
+    #[test]
+    fn a_light_server_serves_only_dm_call_and_mailbox_protocols() {
+        let light = AccountProtocolProfile::Light;
+        let full = AccountProtocolProfile::Full;
+        for protocol in [
+            HubProtocol::DeviceSync,
+            HubProtocol::DmHistoryShare,
+            HubProtocol::AccountBackup,
+        ] {
+            assert!(full.serves(protocol), "the full server serves {protocol:?}");
+            assert!(
+                !light.serves(protocol),
+                "the light server must not serve {protocol:?}"
+            );
+        }
+        for protocol in [
+            HubProtocol::FriendPacket,
+            HubProtocol::DmHistory,
+            HubProtocol::LiveAudio,
+            HubProtocol::ManifestRefresh,
+            HubProtocol::ProfilePhoto,
+        ] {
+            assert!(
+                light.serves(protocol),
+                "the light server serves {protocol:?}"
+            );
+        }
+        assert!(!light.serves_space_and_voice_links());
+        assert!(full.serves_space_and_voice_links());
+    }
+
+    /// The light constructor selects the light profile; the full constructor keeps
+    /// every handler.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_light_server_selects_the_light_profile() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        app.create_account(InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let server = AccountProtocolServer::start_light(
+            app,
+            EndpointMode::LocalOnly,
+            &hub_net::RelayChoice::Default,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            server.profile(),
+            AccountProtocolProfile::Light,
+            "the light runtime must not start the full account server"
+        );
+        assert!(!server.profile().serves(HubProtocol::DeviceSync));
+        server.shutdown().await.unwrap();
+    }
 
     /// ADR 0055 plan slice S11c: proves the scoped room session ALPN is
     /// registered on the *shared* production router (via `accept_raw`, next
