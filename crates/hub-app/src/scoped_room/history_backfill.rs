@@ -286,6 +286,11 @@ impl Outstanding {
         if self.chain.is_some() {
             return self.chain_within;
         }
+        // Only a walk continues inside a segment; a cursor a stale build
+        // poisoned with one under tails must not keep sending it.
+        if self.phase != RoomScopedBackfillPhase::Walk {
+            return None;
+        }
         self.cursor
             .filter(|cursor| cursor.full == self.full && cursor.phase == self.phase)
             .and_then(|cursor| cursor.within)

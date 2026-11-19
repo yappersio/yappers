@@ -5109,6 +5109,63 @@ async fn drive_windowed_pass(
     pages
 }
 
+/// H2: `within` belongs to a walk; a cursor poisoned with one under tails is
+/// read without it, so the next request cannot ask a responder for a
+/// within page under order 2 -- and a tails page carrying one is refused
+/// rather than persisted again.
+#[tokio::test(start_paused = true)]
+async fn a_tails_cursor_with_a_within_sends_none_and_refuses_a_within_page() {
+    let owner = TestAccount::create("h2-within-owner").await;
+    let member = TestAccount::create("h2-within-member").await;
+    let (room_id, channel_id) = history_over_days(&owner, &[&member], 2, 5);
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            5 * DAY_MS,
+        )
+        .unwrap();
+    let store = member.app.store();
+    let window = store.room_scoped_history_window(room_id).unwrap();
+    let position = (7_u64, RoomOperationId::from_bytes([0x42; 32]));
+    assert!(
+        store
+            .compare_and_put_room_scoped_backfill_cursor(
+                room_id,
+                channel_id,
+                window,
+                None,
+                hub_store::RoomScopedBackfillCursor {
+                    before: Some(position),
+                    within: Some(position),
+                    phase: hub_store::RoomScopedBackfillPhase::Tails,
+                    done: false,
+                    full: false,
+                },
+            )
+            .unwrap()
+    );
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    let pull = next_history_pull(&mut reader, &member, room_id, &queue, &mut requests).await;
+    assert_eq!(pull.ext.order, Some(2));
+    assert_eq!(
+        pull.ext.within, None,
+        "a tails request never carries a within continuation"
+    );
+    let mut page = served_page(&owner, &member, room_id, pull);
+    page.ext.within = Some((7, RoomOperationId::from_bytes([0x42; 32])));
+    assert!(
+        reader.receive(&member.app, room_id, &queue, page).is_err(),
+        "a tails page carrying a within continuation is a protocol error"
+    );
+}
+
 /// H1: a walk page whose read left out the lowest run keeps a `next` naming
 /// the left-out seed; the remaining runs still land instead of the session
 /// closing with "continuation is not the lowest seed".
