@@ -22,6 +22,8 @@ const CATALOG_HOSTS: &[&str] = &[
     "github.com",
     "objects.githubusercontent.com",
 ];
+/// The connect and idle-read bound. The catalog adds a total deadline on top;
+/// the download does not, so a slow but progressing 10 MiB body can finish.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// GitHub redirects a release URL to its asset host. Each hop is checked
 /// before it is requested, so a compromised redirect cannot leak a request to
@@ -32,7 +34,7 @@ const MAX_REDIRECTS: usize = 5;
 /// opened, so an unconfigured build leaks nothing.
 pub(crate) async fn fetch_catalog() -> Result<(Vec<CatalogApp>, String, String), CatalogError> {
     let key = key::pinned_key().ok_or(CatalogError::NotConfigured)?;
-    let client = client()?;
+    let client = catalog_client()?;
     let bytes = get_bytes(&client, CATALOG_JSON_URL, MAX_CATALOG_BYTES, catalog_host).await?;
     let signature = get_bytes(&client, CATALOG_SIG_URL, MAX_SIGNATURE_BYTES, catalog_host).await?;
     let apps = format::verify_catalog(&bytes, &signature, &key)?;
@@ -42,7 +44,7 @@ pub(crate) async fn fetch_catalog() -> Result<(Vec<CatalogApp>, String, String),
 /// Download one app from the URL inside the signed entry, then require the
 /// signed size and SHA-256. The bytes are returned only after both match.
 pub(crate) async fn download_app(app: &CatalogApp) -> Result<Vec<u8>, CatalogError> {
-    let client = client()?;
+    let client = download_client()?;
     let bytes = get_bytes(
         &client,
         &app.url,
@@ -64,16 +66,32 @@ fn check_download(bytes: &[u8], app: &CatalogApp) -> Result<(), CatalogError> {
     Ok(())
 }
 
-fn client() -> Result<Client, CatalogError> {
+/// The two small catalog files have a short total deadline.
+fn catalog_client() -> Result<Client, CatalogError> {
+    client(Some(REQUEST_TIMEOUT), None)
+}
+
+/// The app body is capped at 10 MiB. Only the connect and each idle read are
+/// bounded, so a slow link that keeps making progress can finish.
+fn download_client() -> Result<Client, CatalogError> {
+    client(None, Some(REQUEST_TIMEOUT))
+}
+
+fn client(total: Option<Duration>, read: Option<Duration>) -> Result<Client, CatalogError> {
     let tls = hub_net::endpoint::web_tls_client_config().map_err(|_| CatalogError::Offline)?;
-    Client::builder()
+    let mut builder = Client::builder()
         .tls_backend_preconfigured(tls)
         .no_proxy()
-        .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(REQUEST_TIMEOUT)
         .user_agent(concat!("Yappers/", env!("CARGO_PKG_VERSION")))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| CatalogError::Offline)
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(total) = total {
+        builder = builder.timeout(total);
+    }
+    if let Some(read) = read {
+        builder = builder.read_timeout(read);
+    }
+    builder.build().map_err(|_| CatalogError::Offline)
 }
 
 fn catalog_host(url: &Url) -> bool {
@@ -294,7 +312,7 @@ mod tests {
             }
         });
 
-        let client = with_proxy_env(&format!("http://{proxy_address}"), client).unwrap();
+        let client = with_proxy_env(&format!("http://{proxy_address}"), catalog_client).unwrap();
         let result = get_bytes(&client, &format!("http://{origin_address}/"), 16, |_| true).await;
         assert_eq!(result, Ok(b"ok".to_vec()));
         assert!(
@@ -303,6 +321,57 @@ mod tests {
         );
         origin_task.await.unwrap();
         proxy_task.await.unwrap();
+    }
+
+    /// Serve one byte a second, so the body takes longer than the catalog's
+    /// 30-second total deadline while every read is still prompt.
+    async fn trickle_body(bytes: usize) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 2048];
+            let read = socket.read(&mut request).await.unwrap();
+            assert!(read > 0, "the request must have a header");
+            let headers =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {bytes}\r\nConnection: close\r\n\r\n");
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            for _ in 0..bytes {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if socket.write_all(b"x").await.is_err() {
+                    return;
+                }
+            }
+        });
+        (address, server)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_progressing_download_is_not_cut_off_by_a_total_deadline() {
+        let (address, server) = trickle_body(31).await;
+        let client = download_client().unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(60),
+            get_bytes(&client, &format!("http://{address}/"), 64, |_| true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, Ok(vec![b'x'; 31]));
+        server.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_catalog_client_keeps_its_total_deadline() {
+        let (address, server) = trickle_body(31).await;
+        let client = catalog_client().unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(60),
+            get_bytes(&client, &format!("http://{address}/"), 64, |_| true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, Err(CatalogError::Offline));
+        server.await.unwrap();
     }
 
     #[tokio::test]
