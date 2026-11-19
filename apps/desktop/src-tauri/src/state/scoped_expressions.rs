@@ -76,7 +76,11 @@ pub struct ScopedGiphyRatingResponse {
 
 /// Which sticker the composer picked.
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 pub enum StickerSendInput {
     /// A personal sticker, stored in this account's sticker directory.
     Personal { sticker_id: String, title: String },
@@ -451,4 +455,33 @@ fn personal_marker(bytes: &[u8], title: &str) -> Result<StickerMarker, DesktopSt
 /// switch raced it.
 fn scoped_stale_binding() -> DesktopStateError {
     super::scoped_spaces::scoped_stale_binding()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StickerSendInput;
+
+    #[test]
+    fn the_sticker_input_takes_the_bridge_s_camel_case_fields() {
+        let personal: StickerSendInput = serde_json::from_value(serde_json::json!({
+            "kind": "personal",
+            "stickerId": "a".repeat(64),
+            "title": "wave",
+        }))
+        .expect("personal sticker input");
+        assert!(matches!(
+            personal,
+            StickerSendInput::Personal { sticker_id, title }
+                if sticker_id == "a".repeat(64) && title == "wave"
+        ));
+        let space: StickerSendInput = serde_json::from_value(serde_json::json!({
+            "kind": "space",
+            "packItem": "b".repeat(64),
+        }))
+        .expect("Space sticker input");
+        assert!(matches!(
+            space,
+            StickerSendInput::Space { pack_item } if pack_item == "b".repeat(64)
+        ));
+    }
 }
