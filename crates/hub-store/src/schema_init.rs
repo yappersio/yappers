@@ -23,9 +23,10 @@ pub const CURRENT_SCHEMA_VERSION: u64 = 1;
 /// The forward marker: the oldest schema version whose builds read a store this build writes.
 /// A build stamps it on a fresh store, and every build refuses a store stamped above its own
 /// [`CURRENT_SCHEMA_VERSION`] as `NeedsNewerApp` ("update the app"), never as a schema to start
-/// fresh from. A later build whose changes are additive only (new tables, new optional fields an
-/// older reader skips) keeps this value, so an older build still opens its store; a build that
-/// breaks a row format raises it to its own version.
+/// fresh from. A build whose change touches a stored row's bytes (even an added optional field)
+/// or adds an index maintained from an existing table raises this to its own version, because
+/// every store decoder here requires an exact row layout: an older build would fail those rows
+/// and quarantine them. Only a new independent table keeps this value.
 ///
 /// Baseline: 1, so the first public release opens every store this build writes. From then on
 /// this number only rises when an older build would write or read a row it cannot understand.
@@ -391,8 +392,8 @@ pub(crate) fn rebuild_inbox_derived_rows_in_write(
 }
 
 /// Whether this build opens a store with `stamp`. A store a newer build wrote opens when its
-/// reader stamp is within this build's version (an additive change); otherwise only an update
-/// reads it. An older store opens when the ladder reaches this build from every version between
+/// reader stamp is within this build's version (the change only added independent tables);
+/// otherwise only an update reads it. An older store opens when the ladder reaches this build from every version between
 /// them. Any other version is another build's schema and is refused without touching the file.
 fn check_stamp(
     stamp: SchemaStamp,
