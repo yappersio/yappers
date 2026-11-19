@@ -851,6 +851,8 @@
   box-shadow: var(--hub-shadow-float);
   text-align: center;
   contain: layout;
+  /* The avatar scales with the card (cqi), so a narrow tile never cuts its frame. */
+  container-type: inline-size;
   animation: hub-voice-tile-in var(--hub-motion-control) var(--hub-ease-standard) both;
 }
 
@@ -886,8 +888,8 @@
 }
 
 .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root {
-  inline-size: 92px;
-  block-size: 92px;
+  inline-size: clamp(40px, 30cqi, 92px);
+  block-size: clamp(40px, 30cqi, 92px);
 }
 
 /* The avatar opens the person's profile for the pointer; the name is the keyboard's way in. */

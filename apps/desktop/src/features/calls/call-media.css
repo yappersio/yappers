@@ -258,11 +258,11 @@
    * room the bar leaves; a count too tall for the box scrolls in whole tiles.
    */
   .call-grid {
-    display:grid;
-    grid-template-columns:repeat(var(--call-cols,2),minmax(0,1fr));
-    grid-auto-rows:auto;
+    display:flex;
+    flex-wrap:wrap;
     gap:var(--hub-space-2);
     align-content:center;
+    justify-content:center;
     inline-size:100%;
     block-size:100%;
     min-block-size:0;
@@ -284,13 +284,22 @@
     scroll-snap-align:start;
   }
   .call-grid[data-scroll] { scroll-snap-type:y proximity; }
-  /* A camera or screen tile keeps its 16:9 box; the picture covers it, the avatar fills it. */
+  /* A camera or screen tile keeps its 16:9 box; the picture covers it, the avatar fills it. A
+   * voice-only call gives every tile the same square box, so an avatar is never a wide strip.
+   * Whole rows wrap and centre, so an incomplete last row (5 or 9) is centred too, never a hole
+   * at the end. */
   .call-grid > .call-tile {
+    flex:0 0 calc(
+      (100% - (var(--call-cols,2) - 1) * var(--hub-space-2)) / var(--call-cols,2));
     inline-size:auto;
     block-size:auto;
     min-inline-size:0;
     min-block-size:0;
+    max-block-size:100%;
     aspect-ratio:16 / 9;
+  }
+  .call-grid[data-audio-only] > .call-tile {
+    aspect-ratio:1;
   }
   .call-surface[data-focus] {
     grid-template-columns:minmax(0,1fr);
@@ -589,6 +598,8 @@
     border-radius:var(--hub-radius-control);
     background:var(--hub-surface-raised);
     color:var(--hub-text-body);
+    /* The avatar scales with its own tile, not the whole stage. */
+    container-type:inline-size;
   }
   .call-tile[data-offpage] {
     display:none;
@@ -881,6 +892,13 @@
   .hub-scope-messages-surface.hub-part-root:has(
     > .call-expansion[data-expanded="true"][data-picture]) {
     --call-chat-w:min(380px,34%);
+  }
+  /* A chat the reader opens over a folded layout keeps its readable width; the stage shrinks. */
+  .call-chat-layout:has(> .call-expansion[data-expanded="true"][data-chat-forced]),
+  .group-chat-stage:has(> .call-expansion[data-expanded="true"][data-chat-forced]),
+  .hub-scope-messages-surface.hub-part-root:has(
+    > .call-expansion[data-expanded="true"][data-chat-forced]) {
+    --call-chat-w:min(380px,max(280px,34%));
   }
   .call-chat-layout:has(> .call-expansion[data-expanded="true"]) > .call-place-bar {
     grid-column:1 / -1;
