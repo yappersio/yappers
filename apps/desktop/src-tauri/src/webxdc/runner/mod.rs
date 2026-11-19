@@ -947,33 +947,35 @@ mod tests {
         }
     }
 
-    fn test_open_meta() -> OpenMeta {
+    fn test_open_meta() -> (OpenMeta, tempfile::TempDir) {
         let directory = tempfile::tempdir().unwrap();
         let state = Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
-        std::mem::forget(directory);
         let device = hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
-        OpenMeta {
-            account: AccountId::from_bytes([7; 32]),
-            instance: "test-instance".to_owned(),
-            context: WebxdcContext::Dm,
-            can_write: true,
-            manifest_name: None,
-            key: Arc::new(WebxdcStorageKey::for_device(&device)),
-            address_key: Arc::new(WebxdcAddressKey::for_instance_salt(&[9; 32])),
-            state,
-            proxy_port: 9,
-            proxy_connections: Arc::new(AtomicU64::new(0)),
-            visible: true,
-            native_visible: true,
-            data_dir_removed: None,
-            in_private: Some(true),
-            content_rules: None,
-            view_url: "xdc://localhost/index.html".to_owned(),
-            page_loads: Vec::new(),
-            refused_navigations: Vec::new(),
-            refused_new_windows: Vec::new(),
-            refused_downloads: Vec::new(),
-        }
+        (
+            OpenMeta {
+                account: AccountId::from_bytes([7; 32]),
+                instance: "test-instance".to_owned(),
+                context: WebxdcContext::Dm,
+                can_write: true,
+                manifest_name: None,
+                key: Arc::new(WebxdcStorageKey::for_device(&device)),
+                address_key: Arc::new(WebxdcAddressKey::for_instance_salt(&[9; 32])),
+                state,
+                proxy_port: 9,
+                proxy_connections: Arc::new(AtomicU64::new(0)),
+                visible: true,
+                native_visible: true,
+                data_dir_removed: None,
+                in_private: Some(true),
+                content_rules: None,
+                view_url: "xdc://localhost/index.html".to_owned(),
+                page_loads: Vec::new(),
+                refused_navigations: Vec::new(),
+                refused_new_windows: Vec::new(),
+                refused_downloads: Vec::new(),
+            },
+            directory,
+        )
     }
 
     #[test]
@@ -985,11 +987,8 @@ mod tests {
                 "started:xdc://localhost/index.html".to_owned(),
             );
         });
-        install_meta(
-            &host,
-            Arc::new(Mutex::new(BridgeState::default())),
-            test_open_meta(),
-        );
+        let (meta, _directory) = test_open_meta();
+        install_meta(&host, Arc::new(Mutex::new(BridgeState::default())), meta);
         let slot = RunnerSlot { host };
         let status = slot.status();
         assert!(
