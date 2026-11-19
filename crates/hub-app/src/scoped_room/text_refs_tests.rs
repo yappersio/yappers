@@ -192,7 +192,7 @@ fn send(
             None,
             None,
             now_ms,
-            false,
+            None,
         )
         .expect("send a message")
         .operation_id

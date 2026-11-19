@@ -50,6 +50,17 @@ pub const MAX_SCOPED_POLL_VOTERS: usize = 50;
 /// click over a 5,000-voter poll stays bounded.
 const POLL_VOTERS_SCAN: usize = 4_096;
 
+/// A new poll's definition before its message exists: what
+/// [`ScopedRoomUseCases::create_poll`] checked, sealed and signed once the
+/// message's id is known.
+pub(super) struct PollDraft {
+    question: PollQuestion,
+    options: PollOptions,
+    multiple: bool,
+    show_voters: bool,
+    ends_at_ms: Option<u64>,
+}
+
 /// One page of a poll's voters, with the cursor for the next page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedPollVotersPage {
@@ -92,6 +103,15 @@ impl ScopedRoomUseCases {
             return Err(DirectMessagePollError::InvalidEnd.into());
         }
         let fallback = hub_core::direct_message::poll_fallback_text(question.as_str());
+        let draft = PollDraft {
+            question,
+            options,
+            multiple,
+            show_voters,
+            ends_at_ms,
+        };
+        // The definition is sealed, signed and stored in the message's own
+        // commit, so a failure leaves neither and a retry sends one message.
         let sent = self.author_text(
             device,
             room_id,
@@ -101,51 +121,49 @@ impl ScopedRoomUseCases {
             None,
             None,
             now_ms,
-            true,
+            Some(&draft),
         )?;
-        let state = governance::state(&self.app, room_id)?;
-        let account_id = self.local_account_id()?;
-        let membership = state
-            .membership(account_id)
-            .ok_or(ScopedRoomError::NotSpaceMember {
-                room_id,
-                account_id,
-            })?;
-        let owner = self.room_owner(room_id)?;
-        let guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut batch = index::IndexBatch::new(&self.app, room_id);
-        let Some(found) = batch.reaction_target(sent.operation_id)? else {
-            return Err(ScopedRoomError::MessageNotFound {
-                room_id,
-                channel_id,
-                operation_id: sent.operation_id,
-            });
-        };
-        let epoch_key = self
-            .resolve_channel_epoch_key(room_id, channel_id, device, found.epoch)?
-            .ok_or(ScopedRoomError::ChannelEpochKeyUnavailable {
-                room_id,
-                channel_id,
-                epoch_id: found.epoch,
-            })?;
+        let topic = index::channel_topic(room_id, channel_id)?;
+        poll_sync::authored(&self.app, room_id, topic, sent.operation_id, true);
+        Ok(sent)
+    }
+
+    /// The signed definition of `draft` on the message `target` the local
+    /// account is authoring under `epoch_key`, for that message's commit.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn own_definition(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+        membership: RoomOperationId,
+        target: RoomOperationId,
+        epoch_key: &hub_crypto::ChannelEpochKey,
+        draft: &PollDraft,
+    ) -> Result<poll_states::OwnDefinition, ScopedRoomError> {
+        #[cfg(test)]
+        if poll_states::definitions_fail() {
+            return Err(hub_store::StoreError::Corrupt("test: the definition fails").into());
+        }
         let payload = PollDefinitionPayload {
             version: WireVersion::new(),
-            question,
-            options,
-            multiple,
-            show_voters,
-            ends_at_ms,
+            question: draft.question.clone(),
+            options: draft.options.clone(),
+            multiple: draft.multiple,
+            show_voters: draft.show_voters,
+            ends_at_ms: draft.ends_at_ms,
             ext: PollExt::default(),
         };
         let header = PollDefinitionSealHeader {
             room_id,
             channel_id,
-            target_create_operation_id: sent.operation_id,
+            target_create_operation_id: target,
             author_account_id: account_id,
         };
         let aad = definition_seal_aad(&header, device.device_id(), device.generation());
         let sealed = hub_crypto::seal_poll_definition(
-            &epoch_key,
+            epoch_key,
             &header,
             &aad,
             &encode_canonical_body(&payload)?,
@@ -156,7 +174,7 @@ impl ScopedRoomUseCases {
                 version: WireVersion::new(),
                 room_id,
                 channel_id,
-                target_create_operation_id: sent.operation_id,
+                target_create_operation_id: target,
                 author_account_id: account_id,
                 membership_operation_id: membership,
                 device_id: device.device_id(),
@@ -165,25 +183,11 @@ impl ScopedRoomUseCases {
                 ext: Default::default(),
             },
         )?;
-        let topic = index::channel_topic(room_id, channel_id)?;
-        poll_states::put_definition(
-            batch.rows(),
-            topic,
-            sent.operation_id,
-            &poll_states::StoredDefinition { payload, record },
-        )?;
-        let delta = batch.into_delta()?;
-        self.app.store().commit_room_scoped_index(&delta)?;
-        drop(guard);
-        let _ = self.app.publish_state_invalidation(
-            account_id,
-            [StateInvalidationScope::SpaceChannel {
-                room_id,
-                channel_id,
-            }],
-        );
-        poll_sync::authored(&self.app, room_id, topic, sent.operation_id);
-        Ok(sent)
+        Ok(poll_states::OwnDefinition {
+            topic: index::channel_topic(room_id, channel_id)?,
+            target,
+            stored: poll_states::StoredDefinition { payload, record },
+        })
     }
 
     /// Sets the local account's whole current choice set on the poll message
@@ -313,9 +317,8 @@ impl ScopedRoomUseCases {
             sealed,
             ext: Default::default(),
         })?;
-        let counted = if poll_states::counts(&state, channel_id, account_id, membership, false)
-            && poll_states::before_end(end, record.unsigned.voted_at_ms)
-        {
+        let eligible = poll_states::counts(&state, channel_id, account_id, membership);
+        let counted = if eligible && poll_states::before_end(end, record.unsigned.voted_at_ms) {
             choices
         } else {
             0
@@ -327,6 +330,7 @@ impl ScopedRoomUseCases {
             &poll_states::StoredVote {
                 counted,
                 choices,
+                eligible,
                 record: record.clone(),
             },
         )?;
@@ -341,7 +345,7 @@ impl ScopedRoomUseCases {
                 channel_id,
             }],
         );
-        poll_sync::authored(&self.app, room_id, topic, target_id);
+        poll_sync::authored(&self.app, room_id, topic, target_id, false);
         poll_state_id(&record)
     }
 
@@ -367,7 +371,7 @@ impl ScopedRoomUseCases {
                 account_id,
             });
         }
-        let target_id = self.poll_target(&state, room_id, channel_id, message_id)?;
+        let target_id = self.poll_end_target(&state, room_id, channel_id, message_id)?;
         let Some(author) = index::message_author(&self.app, room_id, target_id)? else {
             return Err(ScopedRoomError::MessageIdNotFound {
                 room_id,
@@ -446,7 +450,7 @@ impl ScopedRoomUseCases {
                 channel_id,
             }],
         );
-        poll_sync::authored(&self.app, room_id, topic, target_id);
+        poll_sync::authored(&self.app, room_id, topic, target_id, false);
         poll_state_id(&record)
     }
 
@@ -530,15 +534,38 @@ impl ScopedRoomUseCases {
         Ok(ScopedPollVotersPage { voters, next })
     }
 
-    /// The message a poll command names, judged exactly as a reaction's
-    /// target is: a member who reads the channel, holds `add_reactions`, and
-    /// a message this device lists, shows undeleted and does not hold back.
+    /// The message a vote names, judged exactly as a reaction's target is: a
+    /// member who reads the channel, holds `add_reactions`, and a message
+    /// this device lists, shows undeleted and does not hold back.
     fn poll_target(
         &self,
         state: &GovernanceState,
         room_id: RoomId,
         channel_id: RoomChannelId,
         message_id: RoomMessageId,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        self.poll_target_for(state, room_id, channel_id, message_id, true)
+    }
+
+    /// The message an end names, judged as [`Self::poll_target`] but without
+    /// the reaction permission: ending is the author's alone.
+    fn poll_end_target(
+        &self,
+        state: &GovernanceState,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        self.poll_target_for(state, room_id, channel_id, message_id, false)
+    }
+
+    fn poll_target_for(
+        &self,
+        state: &GovernanceState,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+        reactions: bool,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let account_id = self.local_account_id()?;
         authoring::require_space_member(state, room_id, account_id)?;
@@ -550,9 +577,10 @@ impl ScopedRoomUseCases {
                 account_id,
             });
         }
-        if !state
-            .channel_permissions(account_id, channel_id)
-            .is_some_and(|held| held.contains(RoomPermissions::ADD_REACTIONS))
+        if reactions
+            && !state
+                .channel_permissions(account_id, channel_id)
+                .is_some_and(|held| held.contains(RoomPermissions::ADD_REACTIONS))
         {
             return Err(ScopedRoomError::Rejected(
                 ScopedRejectReason::ReactionPermissionDenied,
@@ -630,6 +658,7 @@ impl ScopedRoomUseCases {
                 &poll_states::StoredVote {
                     counted: choices,
                     choices,
+                    eligible: true,
                     record,
                 },
             )?;

@@ -193,15 +193,13 @@ fn view_of(
         .expect("the message is listed")
 }
 
-/// Hands `to` every poll state `from` holds of `target`, as a session's
-/// `PollStates` page would.
-fn move_poll(
+/// Every poll state `from` holds of `target`, as one session page.
+fn poll_page(
     from: &TestAccount,
-    to: &TestAccount,
     room_id: RoomId,
     channel_id: RoomChannelId,
     target: RoomOperationId,
-) {
+) -> RoomScopedPollStatePage {
     let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
     let definition = poll_states::definition_store(from.app.store(), topic, target)
         .expect("read the definition")
@@ -213,13 +211,25 @@ fn move_poll(
         .filter(|vote| vote.record.unsigned.target_create_operation_id == target)
         .map(|vote| vote.record)
         .collect();
-    let page = RoomScopedPollStatePage {
+    RoomScopedPollStatePage {
         target,
         definition,
         votes: RoomScopedPollVotes::new(votes).expect("a bounded page"),
         end,
         next: None,
-    };
+    }
+}
+
+/// Hands `to` every poll state `from` holds of `target`, as a session's
+/// `PollStates` page would.
+fn move_poll(
+    from: &TestAccount,
+    to: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    target: RoomOperationId,
+) {
+    let page = poll_page(from, room_id, channel_id, target);
     to.rooms()
         .receive_poll_states(to.device(), room_id, channel_id, page)
         .expect("take the poll states");
@@ -593,4 +603,557 @@ fn a_poll_costs_one_definition_one_tally_and_one_vote_row() {
         .expect("one tally row");
     assert_eq!(tally.counts[0], 1);
     assert_eq!(tally.voters, 1);
+}
+
+/// A poll by `owner` in a Space shared with `member`, the card on both
+/// devices, and both accounts' votes held by the owner.
+fn poll_with_two_votes(
+    owner: &TestAccount,
+    member: &TestAccount,
+) -> (RoomId, RoomChannelId, ScopedMessageSent) {
+    let (room, channel) = room_with_member(owner, member, 1_000);
+    let sent = owner
+        .rooms()
+        .create_poll(
+            owner.device(),
+            room,
+            channel,
+            "Lunch?",
+            &poll_options(),
+            true,
+            true,
+            None,
+            2_000,
+        )
+        .expect("create a poll");
+    catch_up(owner, member, room, channel);
+    move_poll(owner, member, room, channel, sent.operation_id);
+    member
+        .rooms()
+        .set_poll_vote(
+            member.device(),
+            room,
+            channel,
+            sent.message_id,
+            0b001,
+            2_100,
+        )
+        .expect("the member votes");
+    move_poll(member, owner, room, channel, sent.operation_id);
+    owner
+        .rooms()
+        .set_poll_vote(owner.device(), room, channel, sent.message_id, 0b010, 2_200)
+        .expect("the owner votes");
+    (room, channel, sent)
+}
+
+/// H1 (opus-branch-polls): a catch-up page's cursor names the first vote it
+/// did not send, so the next page starts at that vote, not after it.
+#[test]
+fn poll_catch_up_pages_lose_no_vote_at_the_boundary() {
+    let owner = TestAccount::create("owner-paging");
+    let member = TestAccount::create("member-paging");
+    let (room, channel, sent) = poll_with_two_votes(&owner, &member);
+    let target = sent.operation_id;
+    let mut pages = owner
+        .rooms()
+        .poll_states_for(room, channel, member.account_id(), &[target], (None, 2))
+        .expect("the first page");
+    let first = pages.pop().expect("one poll");
+    assert_eq!(first.votes.len(), 2, "one vote plus the lookahead");
+    let cursor = hub_core::room_scoped_session::RoomScopedPollCursor {
+        target,
+        voter: first.votes[1].unsigned.voter_account_id,
+    };
+    let mut pages = owner
+        .rooms()
+        .poll_states_for(
+            room,
+            channel,
+            member.account_id(),
+            &[target],
+            (Some(cursor), 2),
+        )
+        .expect("the next page");
+    let next = pages.pop().expect("the poll again");
+    assert_eq!(
+        next.votes
+            .first()
+            .map(|vote| vote.unsigned.voter_account_id),
+        Some(cursor.voter),
+        "the next page starts at the cursor's voter"
+    );
+}
+
+/// H3 (opus-branch-polls): a deleted poll's definition and votes are never
+/// served to a peer that names it.
+#[test]
+fn poll_catch_up_serves_nothing_of_a_deleted_target() {
+    let owner = TestAccount::create("owner-deleted");
+    let member = TestAccount::create("member-deleted");
+    let (room, channel, sent) = poll_with_two_votes(&owner, &member);
+    owner
+        .rooms()
+        .delete_message(owner.device(), room, channel, sent.operation_id, 2_300)
+        .expect("the author deletes the poll message");
+    super::test_support::finish_deferred_index(&owner.app, room);
+    let pages = owner
+        .rooms()
+        .poll_states_for(
+            room,
+            channel,
+            member.account_id(),
+            &[sent.operation_id],
+            (None, 8),
+        )
+        .expect("serve");
+    assert!(pages.is_empty(), "served a deleted poll: {pages:?}");
+}
+
+/// Runs `account`'s derived work for `room` to the end: the poll recounts
+/// and cleanups a background worker would run.
+fn derive_all(account: &TestAccount, room: RoomId) {
+    super::test_support::finish_deferred_index(&account.app, room);
+    while !account
+        .rooms()
+        .run_decrypt_chunk(account.device(), room)
+        .expect("run the derived work")
+        .emptied
+    {}
+}
+
+/// The option counts and the voter total `account`'s tally row holds.
+fn tally_of(
+    account: &TestAccount,
+    room: RoomId,
+    channel: RoomChannelId,
+    target: RoomOperationId,
+) -> (Vec<u32>, u32) {
+    derive_all(account, room);
+    let topic = index::channel_topic(room, channel).expect("topic");
+    let tally = poll_states::tally_store(account.app.store(), topic, target)
+        .expect("read the tally")
+        .expect("a tally row");
+    (
+        tally.counts[..usize::from(tally.option_count)].to_vec(),
+        tally.voters,
+    )
+}
+
+/// H2 (opus-branch-polls): a vote changed after the author's end gives the
+/// same tally on a device that held the end first and on one that held the
+/// change first.
+#[test]
+fn a_space_vote_changed_after_the_end_counts_the_same_in_any_order() {
+    let owner = TestAccount::create("owner-order");
+    let member = TestAccount::create("member-order");
+    let (room, channel, sent) = poll_with_two_votes(&owner, &member);
+    let target = sent.operation_id;
+    owner
+        .rooms()
+        .end_poll(owner.device(), room, channel, sent.message_id, 2_500)
+        .expect("the author ends the poll");
+    let late = 2_500 + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1_000;
+    member
+        .rooms()
+        .set_poll_vote(member.device(), room, channel, sent.message_id, 0b100, late)
+        .expect("the member, without the end, changes the vote");
+    // The owner holds the end first, then the change.
+    move_poll(&member, &owner, room, channel, target);
+    // The member holds the change first, then the end.
+    move_poll(&owner, &member, room, channel, target);
+    assert_eq!(
+        tally_of(&owner, room, channel, target),
+        tally_of(&member, room, channel, target)
+    );
+    assert_eq!(tally_of(&owner, room, channel, target), (vec![0, 1, 0], 1));
+}
+
+/// M2 (opus-branch-polls): the author ends a poll in a channel where its
+/// role lacks `add_reactions`.
+#[test]
+fn the_author_ends_a_poll_without_add_reactions() {
+    use hub_core::{
+        room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
+    };
+    let owner = TestAccount::create("owner-no-react");
+    let member = TestAccount::create("member-no-react");
+    let (room, channel) = room_with_member(&owner, &member, 1_000);
+    catch_up(&owner, &member, room, channel);
+    member
+        .rooms()
+        .ensure_writer_lane(member.device(), room, channel, 1_900)
+        .expect("open the member's writer lane");
+    let sent = member
+        .rooms()
+        .create_poll(
+            member.device(),
+            room,
+            channel,
+            "Announce?",
+            &poll_options(),
+            false,
+            true,
+            None,
+            2_000,
+        )
+        .expect("the member creates a poll");
+    owner
+        .rooms()
+        .set_channel_permission_override(
+            owner.device(),
+            room,
+            channel,
+            RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::NONE,
+            RoomPermissions::ADD_REACTIONS,
+            2_100,
+        )
+        .expect("take add_reactions from everyone");
+    catch_up(&owner, &member, room, channel);
+    super::test_support::finish_deferred_index(&member.app, room);
+    member
+        .rooms()
+        .end_poll(member.device(), room, channel, sent.message_id, 2_200)
+        .expect("the author ends the poll");
+}
+
+/// M4 (opus-branch-polls): a definition and an end signed while the author
+/// was a member stay valid on a device that takes them after the author
+/// left.
+#[test]
+fn a_departed_authors_definition_and_end_still_count() {
+    let owner = TestAccount::create("owner-departed");
+    let member = TestAccount::create("member-departed");
+    let (room, channel) = room_with_member(&owner, &member, 1_000);
+    catch_up(&owner, &member, room, channel);
+    member
+        .rooms()
+        .ensure_writer_lane(member.device(), room, channel, 1_900)
+        .expect("open the member's writer lane");
+    let sent = member
+        .rooms()
+        .create_poll(
+            member.device(),
+            room,
+            channel,
+            "Bye?",
+            &poll_options(),
+            false,
+            true,
+            None,
+            2_000,
+        )
+        .expect("the member creates a poll");
+    member
+        .rooms()
+        .end_poll(member.device(), room, channel, sent.message_id, 2_100)
+        .expect("the member ends it");
+    catch_up(&member, &owner, room, channel);
+    let page = poll_page(&member, room, channel, sent.operation_id);
+    member
+        .rooms()
+        .leave_space(member.device(), room, 3_000)
+        .expect("the member leaves");
+    import_scope(&member, &owner, room, authoring::space_scope(room));
+    super::test_support::finish_deferred_index(&owner.app, room);
+    owner
+        .rooms()
+        .receive_poll_states(owner.device(), room, channel, page)
+        .expect("take the departed author's poll");
+    let poll = view_of(&owner, room, channel, sent.message_id)
+        .poll
+        .expect("the card shows");
+    assert_eq!(poll.ended_at_ms, Some(2_100));
+    assert!(!poll.can_vote);
+}
+
+/// M5 (opus-branch-polls): a recount while the target is hidden does not
+/// zero its votes, so a restore shows the same counts.
+#[test]
+fn a_recount_while_hidden_keeps_the_votes_for_the_restore() {
+    let owner = TestAccount::create("owner-hidden");
+    let member = TestAccount::create("member-hidden");
+    let (room, channel, sent) = poll_with_two_votes(&owner, &member);
+    let target = sent.operation_id;
+    let topic = index::channel_topic(room, channel).expect("topic");
+    let commit = |change: &dyn Fn(&mut index::Rows<'_>)| {
+        let mut batch = index::IndexBatch::new(&owner.app, room);
+        change(batch.rows());
+        let delta = batch.into_delta().expect("the delta");
+        owner
+            .app
+            .store()
+            .commit_room_scoped_index(&delta)
+            .expect("commit");
+        derive_all(&owner, room);
+    };
+    commit(&|rows| {
+        poll_states::hide_target(rows, topic, target);
+        poll_states::recount_channel(rows, room, topic).expect("queue the recount");
+    });
+    commit(&|rows| poll_states::unhide_target(rows, topic, target));
+    assert_eq!(tally_of(&owner, room, channel, target), (vec![1, 1, 0], 2));
+}
+
+/// A definition of `target` signed by `author` with `options`, sealed under
+/// the target's epoch key: what an equivocating author could send.
+fn signed_definition(
+    author: &TestAccount,
+    room: RoomId,
+    channel: RoomChannelId,
+    target: RoomOperationId,
+    question: &str,
+    options: &[&str],
+) -> hub_core::room_scoped_poll::RoomScopedPollDefinitionState {
+    use hub_core::{
+        codec::encode_canonical_body,
+        direct_message::{PollExt, PollOption, PollOptions, PollQuestion},
+        room_scoped_poll::{
+            PollDefinitionPayload, PollDefinitionSealHeader, RoomScopedPollDefinitionStateUnsigned,
+            definition_seal_aad,
+        },
+        wire::WireVersion,
+    };
+    let rooms = author.rooms();
+    let mut batch = index::IndexBatch::new(&author.app, room);
+    let found = batch
+        .reaction_target(target)
+        .expect("read the target")
+        .expect("the target is indexed");
+    let epoch_key = rooms
+        .resolve_channel_epoch_key(room, channel, author.device(), found.epoch)
+        .expect("resolve the epoch key")
+        .expect("the epoch key");
+    let payload = PollDefinitionPayload {
+        version: WireVersion::new(),
+        question: PollQuestion::new(question.to_owned()).unwrap(),
+        options: PollOptions::new(
+            options
+                .iter()
+                .map(|option| PollOption::new((*option).to_owned()).unwrap())
+                .collect(),
+        )
+        .unwrap(),
+        multiple: false,
+        show_voters: true,
+        ends_at_ms: None,
+        ext: PollExt::default(),
+    };
+    let header = PollDefinitionSealHeader {
+        room_id: room,
+        channel_id: channel,
+        target_create_operation_id: target,
+        author_account_id: author.account_id(),
+    };
+    let device = author.device();
+    let aad = definition_seal_aad(&header, device.device_id(), device.generation());
+    let sealed = hub_crypto::seal_poll_definition(
+        &epoch_key,
+        &header,
+        &aad,
+        &encode_canonical_body(&payload).unwrap(),
+        &mut hub_crypto::OsEntropy,
+    )
+    .unwrap();
+    let state = super::governance::state(&author.app, room).expect("state");
+    device
+        .sign_room_scoped_poll_definition_state(RoomScopedPollDefinitionStateUnsigned {
+            version: WireVersion::new(),
+            room_id: room,
+            channel_id: channel,
+            target_create_operation_id: target,
+            author_account_id: author.account_id(),
+            membership_operation_id: state.membership(author.account_id()).unwrap(),
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            sealed,
+            ext: Default::default(),
+        })
+        .unwrap()
+}
+
+/// M6 (opus-branch-polls): a replacing definition rewrites the tally's
+/// option count, so votes for its later options fit.
+#[test]
+fn a_replacing_definition_rewrites_the_option_count() {
+    let owner = TestAccount::create("owner-equivocate");
+    let member = TestAccount::create("member-equivocate");
+    let (room, channel) = room_with_member(&owner, &member, 1_000);
+    let sent = owner
+        .rooms()
+        .create_poll(
+            owner.device(),
+            room,
+            channel,
+            "Size?",
+            &["S".to_owned(), "M".to_owned()],
+            false,
+            true,
+            None,
+            2_000,
+        )
+        .expect("create a two-option poll");
+    catch_up(&owner, &member, room, channel);
+    move_poll(&owner, &member, room, channel, sent.operation_id);
+    let topic = index::channel_topic(room, channel).expect("topic");
+    let first = poll_states::definition_store(member.app.store(), topic, sent.operation_id)
+        .unwrap()
+        .expect("the first definition")
+        .record
+        .state_id()
+        .unwrap();
+    let smaller = std::iter::repeat_with(|| {
+        signed_definition(
+            &owner,
+            room,
+            channel,
+            sent.operation_id,
+            "Size?",
+            &["S", "M", "L", "XL", "XXL"],
+        )
+    })
+    .find(|record| record.state_id().unwrap() < first)
+    .expect("a smaller state id");
+    member
+        .rooms()
+        .receive_poll_states(
+            member.device(),
+            room,
+            channel,
+            RoomScopedPollStatePage {
+                target: sent.operation_id,
+                definition: Some(smaller),
+                votes: RoomScopedPollVotes::new(Vec::new()).unwrap(),
+                end: None,
+                next: None,
+            },
+        )
+        .expect("take the replacing definition");
+    derive_all(&member, room);
+    member
+        .rooms()
+        .set_poll_vote(
+            member.device(),
+            room,
+            channel,
+            sent.message_id,
+            0b10000,
+            2_100,
+        )
+        .expect("the fifth option fits");
+    assert_eq!(
+        tally_of(&member, room, channel, sent.operation_id),
+        (vec![0, 0, 0, 0, 1], 1)
+    );
+}
+
+/// M8 (opus-branch-polls): a departed voter's vote leaves the want summary,
+/// so a peer that never held it matches this one.
+#[test]
+fn a_departed_voters_vote_leaves_the_summary() {
+    let owner = TestAccount::create("owner-summary");
+    let member = TestAccount::create("member-summary");
+    let (room, channel, sent) = poll_with_two_votes(&owner, &member);
+    member
+        .rooms()
+        .leave_space(member.device(), room, 3_000)
+        .expect("the member leaves");
+    import_scope(&member, &owner, room, authoring::space_scope(room));
+    derive_all(&owner, room);
+    let topic = index::channel_topic(room, channel).expect("topic");
+    let (count, _) = poll_states::summary(owner.app.store(), topic, sent.operation_id)
+        .expect("read the summary");
+    assert_eq!(count, 1, "only the owner's own vote stays in the summary");
+}
+
+/// M3 (opus-branch-polls): the author's vote within the debounce does not
+/// drop the definition from the author's flush.
+#[test]
+fn the_authors_quick_vote_keeps_the_definition_in_the_flush() {
+    let owner = TestAccount::create("owner-flush");
+    let room = owner
+        .rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let channel = owner
+        .rooms()
+        .create_channel(owner.device(), room, "general", 1_100)
+        .expect("create channel");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let _entered = runtime.enter();
+    let sent = owner
+        .rooms()
+        .create_poll(
+            owner.device(),
+            room,
+            channel,
+            "Quick?",
+            &poll_options(),
+            false,
+            true,
+            None,
+            1_200,
+        )
+        .expect("create a poll");
+    owner
+        .rooms()
+        .set_poll_vote(owner.device(), room, channel, sent.message_id, 0b1, 1_300)
+        .expect("the author votes at once");
+    let topic = index::channel_topic(room, channel).expect("topic");
+    let page = super::poll_sync::pending_authored(&owner.app, room, topic, sent.operation_id)
+        .expect("a pending flush");
+    assert!(page.definition.is_some(), "the definition goes out");
+    assert_eq!(page.votes.len(), 1);
+}
+
+/// M1 (opus-branch-polls): a create that fails after its fallback message
+/// was signed leaves neither the message nor a definition behind.
+#[test]
+fn a_failed_poll_create_leaves_no_fallback_message() {
+    let owner = TestAccount::create("owner-atomic");
+    let room = owner
+        .rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let channel = owner
+        .rooms()
+        .create_channel(owner.device(), room, "general", 1_100)
+        .expect("create channel");
+    poll_states::fail_definitions(true);
+    let created = owner.rooms().create_poll(
+        owner.device(),
+        room,
+        channel,
+        "Atomic?",
+        &poll_options(),
+        false,
+        true,
+        None,
+        1_200,
+    );
+    poll_states::fail_definitions(false);
+    assert!(created.is_err());
+    let messages = owner
+        .rooms()
+        .messages(
+            owner.device(),
+            room,
+            channel,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .expect("read the channel")
+        .messages;
+    assert!(
+        messages.is_empty(),
+        "a fallback without its poll: {messages:?}"
+    );
 }

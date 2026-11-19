@@ -3744,7 +3744,7 @@ impl ScopedRoomUseCases {
             None,
             None,
             now_ms,
-            false,
+            None,
         )
     }
 
@@ -3760,7 +3760,7 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         self.author_text(
-            device, room_id, channel_id, text, refs, None, None, now_ms, false,
+            device, room_id, channel_id, text, refs, None, None, now_ms, None,
         )
     }
 
@@ -3789,7 +3789,7 @@ impl ScopedRoomUseCases {
             reply_to,
             None,
             now_ms,
-            false,
+            None,
         )
     }
 
@@ -3814,7 +3814,7 @@ impl ScopedRoomUseCases {
             Some(target_operation_id),
             None,
             now_ms,
-            false,
+            None,
         )
     }
 
@@ -3876,7 +3876,7 @@ impl ScopedRoomUseCases {
             reply_to,
             Some(request),
             now_ms,
-            false,
+            None,
         ) {
             Err(ScopedRoomError::Admission(hub_store::RoomScopedAdmissionError::PendingSend(
                 hub_store::PendingSendError::AlreadySent(receipt),
@@ -3909,7 +3909,7 @@ impl ScopedRoomUseCases {
         reply_to: Option<RoomOperationId>,
         completes: Option<hub_store::PendingSendRequest>,
         now_ms: u64,
-        poll: bool,
+        poll: Option<&polls::PollDraft>,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -4009,7 +4009,7 @@ impl ScopedRoomUseCases {
             message: Some(message_id_body),
         };
         let mut payload = channel_message_payload(text, &refs)?;
-        if poll {
+        if poll.is_some() {
             payload.ext.poll = Some(PollMarker {
                 version: WireVersion::new(),
             });
@@ -4057,6 +4057,27 @@ impl ScopedRoomUseCases {
         // ADR 0055 plan slice S46d: judged by its lane position in the
         // content index, never by a fold of the channel's content.
         index::require_content(&self.app, room_id, &signed)?;
+        // A poll's definition commits with its message.
+        let own_poll = poll
+            .map(|draft| {
+                let poll_membership = context_state.membership(account_id).ok_or(
+                    ScopedRoomError::NotSpaceMember {
+                        room_id,
+                        account_id,
+                    },
+                )?;
+                self.own_definition(
+                    device,
+                    room_id,
+                    channel_id,
+                    account_id,
+                    poll_membership,
+                    operation_id,
+                    &epoch_key,
+                    draft,
+                )
+            })
+            .transpose()?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -4091,6 +4112,7 @@ impl ScopedRoomUseCases {
                 )
             }),
             None,
+            own_poll,
         )?;
 
         Ok(ScopedMessageSent {
@@ -5379,6 +5401,7 @@ impl ScopedRoomUseCases {
             None,
             None,
             Some(owed_rotation),
+            None,
         )
     }
 
@@ -5400,6 +5423,7 @@ impl ScopedRoomUseCases {
             attachment_custody_at_ms,
             None,
             None,
+            None,
         )
     }
 
@@ -5417,6 +5441,7 @@ impl ScopedRoomUseCases {
         attachment_custody_at_ms: Option<u64>,
         completes: Option<(hub_store::PendingSendRequest, hub_store::SendReceipt)>,
         owed_rotation: Option<OwedRotation>,
+        own_poll: Option<poll_states::OwnDefinition>,
     ) -> Result<(), ScopedRoomError> {
         let Some(author_account_id) = operations
             .first()
@@ -5495,6 +5520,9 @@ impl ScopedRoomUseCases {
                     ));
                 }
             }
+        }
+        if let Some(own) = own_poll {
+            poll_states::put_definition(index_batch.rows(), own.topic, own.target, &own.stored)?;
         }
         let index::IndexFinish {
             rows: mut index_rows,

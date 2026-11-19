@@ -64,6 +64,9 @@ struct Inner {
     >,
     /// When each (room, target) was last asked for.
     wanted: BTreeMap<(RoomId, RoomOperationId), Instant>,
+    /// Authored polls whose definition has not gone out yet: the next flush
+    /// of the key carries it, whatever change took the send over.
+    definitions_owed: BTreeSet<Key>,
 }
 
 /// The runtime's poll outbox.
@@ -136,15 +139,20 @@ fn broadcast(
 }
 
 /// The local account authored a state on `target`: sent after [`DEBOUNCE`].
+/// `definition` marks a new poll, whose definition goes with the next send.
 pub(super) fn authored(
     app: &Arc<HubApp>,
     room_id: RoomId,
     topic: RoomScopeId,
     target: RoomOperationId,
+    definition: bool,
 ) {
     let key = (room_id, topic, target);
     let generation = {
         let mut inner = app.scoped_room_runtime.poll_outbox().inner();
+        if definition {
+            inner.definitions_owed.insert(key);
+        }
         inner.generation += 1;
         let generation = inner.generation;
         inner.debounce.insert(key, generation);
@@ -166,46 +174,64 @@ pub(super) fn authored(
 /// Sends the local account's state of `key` unless a later change took the
 /// send over.
 fn flush_authored(app: &HubApp, key: Key, generation: u64) {
-    let (room_id, topic, target) = key;
-    {
+    let with_definition = {
         let mut inner = app.scoped_room_runtime.poll_outbox().inner();
         match inner.debounce.get(&key) {
             Some(pending) if *pending == generation => {}
             _ => return,
         }
         inner.debounce.remove(&key);
+        inner.definitions_owed.remove(&key)
+    };
+    let (room_id, topic, target) = key;
+    if let Some(poll) = authored_page(app, key, with_definition) {
+        broadcast(app, room_id, topic, vec![poll_page(target, poll)], None);
     }
-    let Ok(local) = app.scoped_room_runtime.local_account_id(app.store()) else {
-        return;
-    };
+}
+
+/// The page a flush of the local account's state of `key` sends, with the
+/// definition when `with_definition`.
+fn authored_page(app: &HubApp, key: Key, with_definition: bool) -> Option<RoomScopedPollStatePage> {
+    let (_, topic, target) = key;
+    let local = app.scoped_room_runtime.local_account_id(app.store()).ok()?;
     let store = app.store();
-    let Ok(definition) = poll_states::definition_store(store, topic, target) else {
-        return;
-    };
-    let Ok(own) = poll_states::stored_vote(store, topic, target, local) else {
-        return;
-    };
-    let Ok(end) = store.room_scoped_index_get(
-        hub_store::RoomScopedIndexTable::PollEnds,
-        &hub_store::poll_tallies_key(topic, target),
-    ) else {
-        return;
-    };
-    // The definition goes with the first send of a newly created poll; once
-    // a vote exists the definition has already been broadcast.
-    let definition = own.is_none().then_some(definition).flatten();
+    let definition = poll_states::definition_store(store, topic, target).ok()?;
+    let own = poll_states::stored_vote(store, topic, target, local).ok()?;
+    let end = store
+        .room_scoped_index_get(
+            hub_store::RoomScopedIndexTable::PollEnds,
+            &hub_store::poll_tallies_key(topic, target),
+        )
+        .ok()?;
+    let definition = with_definition.then_some(definition).flatten();
     let end = end.and_then(|raw| {
         hub_core::codec::decode_canonical_body::<RoomScopedPollEndState>(&raw).ok()
     });
-    let Some(poll) = page(PollPage {
+    page(PollPage {
         target,
         definition: definition.map(|definition| definition.record),
         votes: own.map(|own| own.record).into_iter().collect(),
         end,
-    }) else {
-        return;
+    })
+}
+
+/// The page the pending debounced flush of `target` would send, for tests.
+#[cfg(test)]
+pub(super) fn pending_authored(
+    app: &HubApp,
+    room_id: RoomId,
+    topic: RoomScopeId,
+    target: RoomOperationId,
+) -> Option<PollPage> {
+    let key = (room_id, topic, target);
+    let with_definition = {
+        let inner = app.scoped_room_runtime.poll_outbox().inner();
+        if !inner.debounce.contains_key(&key) {
+            return None;
+        }
+        inner.definitions_owed.contains(&key)
     };
-    broadcast(app, room_id, topic, vec![poll_page(target, poll)], None);
+    authored_page(app, key, with_definition).map(|poll| poll_page(target, poll))
 }
 
 /// Rebuilds the domain page a wire page carries.

@@ -248,7 +248,7 @@ fn send(
             None,
             None,
             at_ms + 1,
-            false,
+            None,
         )
         .expect("send a message")
         .operation_id

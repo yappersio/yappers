@@ -17,12 +17,20 @@
 //!
 //! # Which votes count
 //!
-//! A vote counts while its voter is a member whose current membership is the
-//! state's, who reads the channel, holds `add_reactions`, and whose signed
-//! `voted_at_ms` is not after the poll's effective end plus the existing
-//! clock-skew allowance. A target that is hidden or deleted shows no card.
-//! An empty choice set withdraws the vote and stays while the message does,
-//! so a stale peer cannot bring an older vote back.
+//! The newest vote of each voter is kept by order alone. It counts while its
+//! voter is a member whose current membership is the state's, who reads the
+//! channel and holds `add_reactions` (the vote is *eligible*), and whose
+//! signed `voted_at_ms` is not after the poll's effective end plus the
+//! existing clock-skew allowance; a vote cast after the end is kept and
+//! counts nothing, so every arrival order gives one tally. A target that is
+//! hidden or deleted shows no card: the mask is read-time, the counts stay
+//! for a restore. An empty choice set withdraws the vote and stays while the
+//! message does, so a stale peer cannot bring an older vote back. The want
+//! summary covers eligible votes only, the set a peer would admit now.
+//!
+//! A definition or an end is judged at the time it was signed: its author's
+//! incarnation, current or ended after it, so a record keeps its effect when
+//! its author leaves.
 //!
 //! # Cleanup
 //!
@@ -93,6 +101,24 @@ pub fn lab_poll_view_reads_reset() {
 #[cfg(feature = "scale-lab")]
 pub fn lab_poll_view_reads() -> usize {
     POLL_VIEW_READS.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_DEFINITIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes every poll definition this thread builds fail, as a seal or
+/// signing error would.
+#[cfg(test)]
+pub(super) fn fail_definitions(fail: bool) {
+    FAIL_DEFINITIONS.with(|cell| cell.set(fail));
+}
+
+/// Whether [`fail_definitions`] is on for this thread.
+#[cfg(test)]
+pub(super) fn definitions_fail() -> bool {
+    FAIL_DEFINITIONS.with(std::cell::Cell::get)
 }
 
 fn corrupt() -> ScopedRoomError {
@@ -170,12 +196,23 @@ impl StoredDefinition {
     }
 }
 
-/// A stored vote: the counted choices and the voter's whole current choice
-/// set.
+/// The definition the local author's poll message commits with, in the same
+/// write as the message.
+pub(super) struct OwnDefinition {
+    pub(super) topic: RoomScopeId,
+    pub(super) target: RoomOperationId,
+    pub(super) stored: StoredDefinition,
+}
+
+/// A stored vote: the counted choices, the voter's whole current choice
+/// set, and whether the vote is eligible -- its voter a current member under
+/// the vote's membership who reads the channel and holds `add_reactions` --
+/// which is what the want summary covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct StoredVote {
     pub(super) counted: u16,
     pub(super) choices: u16,
+    pub(super) eligible: bool,
     pub(super) record: RoomScopedPollVoteState,
 }
 
@@ -183,18 +220,20 @@ impl StoredVote {
     fn encode(&self) -> Result<Vec<u8>, ScopedRoomError> {
         let mut out = self.counted.to_be_bytes().to_vec();
         out.extend_from_slice(&self.choices.to_be_bytes());
+        out.push(u8::from(self.eligible));
         out.extend_from_slice(&encode_canonical_body(&self.record)?);
         Ok(out)
     }
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
-        if bytes.len() < 4 {
+        if bytes.len() < 5 || bytes[4] > 1 {
             return Err(corrupt());
         }
         Ok(Self {
             counted: u16::from_be_bytes([bytes[0], bytes[1]]),
             choices: u16::from_be_bytes([bytes[2], bytes[3]]),
-            record: decode_canonical_body(&bytes[4..])?,
+            eligible: bytes[4] == 1,
+            record: decode_canonical_body(&bytes[5..])?,
         })
     }
 }
@@ -249,10 +288,11 @@ impl Tally {
         })
     }
 
-    /// Moves the counts from holding `old` to holding `new`.
+    /// Moves the counts from holding `old` to holding `new`, over every
+    /// option bit, so a definition that changes the option count leaves no
+    /// stale count behind.
     fn apply_diff(&mut self, old: u16, new: u16) {
-        let option_count = usize::from(self.option_count).min(POLL_OPTIONS);
-        for option in 0..option_count {
+        for option in 0..POLL_OPTIONS {
             let bit = 1 << option;
             match (old & bit != 0, new & bit != 0) {
                 (true, false) => self.counts[option] = self.counts[option].saturating_sub(1),
@@ -300,14 +340,12 @@ pub(super) fn put_definition(
         &poll_definitions_key(topic, target),
         stored.encode()?,
     );
-    if tally(rows, topic, target)?.is_none() {
-        let option_count = u8::try_from(stored.payload.options.len()).map_err(|_| corrupt())?;
-        rows.put(
-            Table::PollTallies,
-            &poll_tallies_key(topic, target),
-            Tally::zero(option_count).encode(),
-        );
-    }
+    let option_count = u8::try_from(stored.payload.options.len()).map_err(|_| corrupt())?;
+    // A replacing definition sets its own option count; its caller queues
+    // the target's recount, which judges every vote against it.
+    let mut held = tally(rows, topic, target)?.unwrap_or_else(|| Tally::zero(option_count));
+    held.option_count = option_count;
+    put_tally(rows, topic, target, &held);
     Ok(())
 }
 
@@ -393,19 +431,6 @@ pub(super) fn choices_fit(choices: u16, option_count: u8, multiple: bool) -> boo
         (1 << options) - 1
     };
     choices & !allowed == 0 && (multiple || choices.count_ones() <= 1)
-}
-
-fn hidden(
-    rows: &Rows<'_>,
-    topic: RoomScopeId,
-    target: RoomOperationId,
-) -> Result<bool, ScopedRoomError> {
-    Ok(rows
-        .get(
-            Table::IndexMeta,
-            &[HIDDEN, pair(topic, target).as_slice()].concat(),
-        )?
-        .is_some())
 }
 
 /// Masks `target`'s poll card while the message does not show undeleted;
@@ -513,8 +538,10 @@ pub(super) fn put_vote(
         rows,
         topic,
         target,
-        old.as_ref().map(|old| &old.record.unsigned),
-        Some(&stored.record.unsigned),
+        old.as_ref()
+            .filter(|old| old.eligible)
+            .map(|old| &old.record.unsigned),
+        stored.eligible.then_some(&stored.record.unsigned),
     )?;
     rows.put(
         Table::PollVotes,
@@ -540,7 +567,9 @@ pub(super) fn delete_vote(
             tally.apply_diff(old.counted, 0);
             put_tally(rows, topic, target, &tally);
         }
-        move_summary(rows, topic, target, Some(&old.record.unsigned), None)?;
+        if old.eligible {
+            move_summary(rows, topic, target, Some(&old.record.unsigned), None)?;
+        }
     }
     rows.delete(Table::PollVotes, &poll_votes_key(topic, target, voter));
     rows.delete(Table::PollVoters, &poll_voters_key(topic, voter, target));
@@ -574,19 +603,46 @@ pub(super) fn put_end(
 // Counting.
 // ---------------------------------------------------------------------------
 
-/// Whether a vote of `voter` counts under `state` for `channel`: the voter
-/// is a member, reads the channel, still holds `add_reactions`, and the
-/// target is neither deleted nor hidden.
+/// Whether a vote of `voter` under `membership` is eligible under `state`
+/// for `channel`: the voter is a member under that membership, reads the
+/// channel and still holds `add_reactions`. Whether the target shows is a
+/// read-time mask, never part of the count.
 pub(super) fn counts(
     state: &GovernanceState,
     channel: RoomChannelId,
     voter: AccountId,
     membership: RoomOperationId,
-    hidden: bool,
 ) -> bool {
-    !hidden
-        && state.membership(voter) == Some(membership)
-        && reaction_states::reacts(state, channel, voter)
+    state.membership(voter) == Some(membership) && reaction_states::reacts(state, channel, voter)
+}
+
+/// Whether `author` signed a definition or an end under `membership` while
+/// that membership was live: it is the author's current one, or an
+/// incarnation of the author that no denial ended before `at_ms`. A
+/// definition has no time of its own (`None`) and is judged by its
+/// incarnation alone. Judged at the record's time, like other latest-state
+/// records, so a record keeps its effect when its author leaves.
+pub(super) fn signed_while_member(
+    state: &GovernanceState,
+    author: AccountId,
+    membership: RoomOperationId,
+    at_ms: Option<u64>,
+) -> bool {
+    if state.membership(author) == Some(membership) {
+        return true;
+    }
+    if !state.founds_incarnation(membership, author) {
+        return false;
+    }
+    let ended_at = state
+        .denials_of(author)
+        .filter(|(_, denial)| denial.ended.contains(&membership))
+        .filter_map(|(denial_id, _)| state.created_at(denial_id))
+        .min();
+    match (ended_at, at_ms) {
+        (Some(ended), Some(at)) => at <= ended,
+        _ => true,
+    }
 }
 
 /// Recomputes one vote's counted choices against the definition, end and
@@ -610,35 +666,49 @@ pub(super) fn recount_vote(
         return Ok(Some(channel));
     };
     let end = effective_end(&definition.payload, &held);
-    let counted = if counts(
+    let eligible = counts(
         state,
         channel,
         voter,
         stored.record.unsigned.membership_operation_id,
-        hidden(rows, topic, target)?,
-    ) && choices_fit(
-        stored.choices,
-        held.option_count,
-        definition.payload.multiple,
-    ) && before_end(end, stored.record.unsigned.voted_at_ms)
+    );
+    let counted = if eligible
+        && choices_fit(
+            stored.choices,
+            held.option_count,
+            definition.payload.multiple,
+        )
+        && before_end(end, stored.record.unsigned.voted_at_ms)
     {
         stored.choices
     } else {
         0
     };
+    if counted == stored.counted && eligible == stored.eligible {
+        return Ok(Some(channel));
+    }
     if counted != stored.counted {
-        let Some(mut tally) = tally(rows, topic, target)? else {
-            return Ok(Some(channel));
-        };
+        let mut tally = held;
         tally.apply_diff(stored.counted, counted);
         put_tally(rows, topic, target, &tally);
-        stored.counted = counted;
-        rows.put(
-            Table::PollVotes,
-            &poll_votes_key(topic, target, voter),
-            stored.encode()?,
-        );
     }
+    if eligible != stored.eligible {
+        let unsigned = &stored.record.unsigned;
+        move_summary(
+            rows,
+            topic,
+            target,
+            stored.eligible.then_some(unsigned),
+            eligible.then_some(unsigned),
+        )?;
+    }
+    stored.counted = counted;
+    stored.eligible = eligible;
+    rows.put(
+        Table::PollVotes,
+        &poll_votes_key(topic, target, voter),
+        stored.encode()?,
+    );
     Ok(Some(channel))
 }
 
@@ -873,9 +943,11 @@ impl ScopedRoomUseCases {
     /// Takes the poll states a peer sent for `room_id`: the definition (the
     /// smallest state id wins of several), the author's earliest end, and
     /// each vote newer than the one held. Every record is verified against
-    /// its author's or voter's current manifest, its membership, the
-    /// target's visibility and the vote deadline before it is stored. A
-    /// record that does not verify or fit is dropped, never an error.
+    /// its author's or voter's current manifest, its membership (a vote's
+    /// current, a definition's or end's at its signing) and the target's
+    /// visibility before it is stored; a vote cast after the end is kept and
+    /// counts nothing. A record that does not verify or fit is dropped,
+    /// never an error.
     pub fn receive_poll_states(
         &self,
         device: &hub_crypto::DeviceKeyBundle,
@@ -919,7 +991,12 @@ impl ScopedRoomUseCases {
             && record.unsigned.channel_id == channel_id
             && record.unsigned.target_create_operation_id == target
             && record.validate_shape().is_ok()
-            && state.membership(author) == Some(record.unsigned.membership_operation_id)
+            && signed_while_member(
+                &state,
+                author,
+                record.unsigned.membership_operation_id,
+                None,
+            )
         {
             let manifest = manifests.entry(author).or_insert_with(|| {
                 self.resolve_authority(room_id, author)
@@ -968,8 +1045,12 @@ impl ScopedRoomUseCases {
                 && unsigned.channel_id == channel_id
                 && unsigned.target_create_operation_id == target
                 && record.validate_shape().is_ok()
-                && state.membership(author) == Some(unsigned.membership_operation_id)
-                && state.channel_lane_basis(channel_id, author).is_some()
+                && signed_while_member(
+                    &state,
+                    author,
+                    unsigned.membership_operation_id,
+                    Some(unsigned.ended_at_ms),
+                )
                 && definition(batch.rows(), topic, target)?.is_some()
             {
                 let manifest = manifests.entry(author).or_insert_with(|| {
@@ -1029,9 +1110,6 @@ impl ScopedRoomUseCases {
                 payload.choices,
                 tally.option_count,
                 definition.payload.multiple,
-            ) || !before_end(
-                effective_end(&definition.payload, &tally),
-                unsigned.voted_at_ms,
             ) {
                 continue;
             }
@@ -1042,13 +1120,18 @@ impl ScopedRoomUseCases {
             }) {
                 continue;
             }
-            let counted = if counts(
+            // Kept by order alone; a vote cast after the end counts nothing.
+            let eligible = counts(
                 &state,
                 channel_id,
                 unsigned.voter_account_id,
                 unsigned.membership_operation_id,
-                hidden(batch.rows(), topic, target)?,
-            ) {
+            );
+            let counted = if eligible
+                && before_end(
+                    effective_end(&definition.payload, &tally),
+                    unsigned.voted_at_ms,
+                ) {
                 payload.choices
             } else {
                 0
@@ -1060,6 +1143,7 @@ impl ScopedRoomUseCases {
                 &StoredVote {
                     counted,
                     choices: payload.choices,
+                    eligible,
                     record: record.clone(),
                 },
             )?;
@@ -1114,8 +1198,13 @@ impl ScopedRoomUseCases {
             if page.0.is_some_and(|cursor| *target < cursor.target) {
                 continue;
             }
-            if let Some(found) = index_target(&self.app, room_id, *target)?
-                && (found.channel_id != channel_id || !history.shows(found.created_at_ms))
+            // As the reaction serve path: only a target this device lists in
+            // the channel, shows undeleted and not held back, within the
+            // reader's history.
+            let Some(found) = index_target(&self.app, room_id, *target)? else {
+                continue;
+            };
+            if found.channel_id != channel_id || !found.marks || !history.shows(found.created_at_ms)
             {
                 continue;
             }
@@ -1205,10 +1294,11 @@ fn vote_records(
     limit: usize,
 ) -> Result<Vec<RoomScopedPollVoteState>, ScopedRoomError> {
     let (start, end) = pair_range(topic, target);
+    // The cursor names the first vote the last page did not send.
     let from = cursor.map_or(start, |cursor| {
         let mut from = pair(topic, target);
         from.extend_from_slice(cursor.voter.as_bytes());
-        after(&from)
+        from
     });
     store
         .room_scoped_index_range(Table::PollVotes, &from, &end, limit)?

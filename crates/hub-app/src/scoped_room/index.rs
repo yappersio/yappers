@@ -4168,6 +4168,7 @@ impl<'a> IndexBatch<'a> {
         if derives(create.standing, message.tombstones) {
             if task.phase != 6 {
                 super::reaction_states::unhide_target(&mut self.rows, topic, task.target)?;
+                super::poll_states::unhide_target(&mut self.rows, topic, task.target);
                 task.phase = 6;
                 task.cursor = None;
                 self.derive(message.edit.map_or(task.target, |(_, edit)| edit))?;
@@ -5496,6 +5497,11 @@ impl<'a> IndexBatch<'a> {
                                 topic,
                                 None,
                             );
+                            super::poll_states::recount_channel(
+                                &mut self.rows,
+                                self.room_id,
+                                topic,
+                            )?;
                         }
                         if self
                             .rows
