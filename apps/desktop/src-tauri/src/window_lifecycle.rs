@@ -512,33 +512,38 @@ fn request_quit(app: &AppHandle) {
     // Shutdown ends a shown pairing code; restore the standing cover before the window goes.
     crate::commands::restore_pairing_code_capture(&app, &state);
     crate::crash_capture::spawn_logged(async move {
-        if let Some(host) = app.try_state::<crate::account_host::AccountHost>()
-            && !host
-                .stop_all_light_runtimes_within(QUIT_SHUTDOWN_TIMEOUT)
-                .await
-        {
-            tracing::warn!("light runtimes were still running at the quit deadline");
-        }
-        let outcome = finish_shutdown(
-            &app.state::<QuitCoordinator>(),
-            QUIT_SHUTDOWN_TIMEOUT,
-            state.shutdown_network(),
-            || state.flush_deadhand_activity(),
-        )
-        .await;
-        if let Some(runtime) = runtime {
-            let still_running = runtime
-                .stop_tasks(tokio::time::Instant::now() + QUIT_SHUTDOWN_TIMEOUT)
-                .await;
-            if !still_running.is_empty() {
-                tracing::warn!(
-                    tasks = ?still_running,
-                    "account tasks were still running at the exit deadline"
-                );
+        // The last mini-app storage changes sit in the runner's debounced save.
+        // Closing writes the final row before the network and the account tasks stop.
+        crate::webxdc::close_then(crate::webxdc::close_for_account_change(&app), async {
+            if let Some(host) = app.try_state::<crate::account_host::AccountHost>()
+                && !host
+                    .stop_all_light_runtimes_within(QUIT_SHUTDOWN_TIMEOUT)
+                    .await
+            {
+                tracing::warn!("light runtimes were still running at the quit deadline");
             }
-        }
-        let clean = state.consume_shutdown_outcome(outcome);
-        app.exit(shutdown_exit_code(clean));
+            let outcome = finish_shutdown(
+                &app.state::<QuitCoordinator>(),
+                QUIT_SHUTDOWN_TIMEOUT,
+                state.shutdown_network(),
+                || state.flush_deadhand_activity(),
+            )
+            .await;
+            if let Some(runtime) = runtime {
+                let still_running = runtime
+                    .stop_tasks(tokio::time::Instant::now() + QUIT_SHUTDOWN_TIMEOUT)
+                    .await;
+                if !still_running.is_empty() {
+                    tracing::warn!(
+                        tasks = ?still_running,
+                        "account tasks were still running at the exit deadline"
+                    );
+                }
+            }
+            let clean = state.consume_shutdown_outcome(outcome);
+            app.exit(shutdown_exit_code(clean));
+        })
+        .await;
     });
 }
 

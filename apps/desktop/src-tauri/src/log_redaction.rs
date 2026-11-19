@@ -264,6 +264,7 @@ fn ipv4_end(bytes: &[u8], start: usize) -> Option<usize> {
         }
     }
     let mut end = at;
+    let mut has_port = false;
     if bytes.get(at) == Some(&b':') {
         let port_start = at + 1;
         let digits = run_len(bytes, port_start, |byte| byte.is_ascii_digit());
@@ -274,11 +275,15 @@ fn ipv4_end(bytes: &[u8], start: usize) -> Option<usize> {
                 .is_ok()
         {
             end = port_start + digits;
+            has_port = true;
         }
     }
-    if bytes.get(end).is_some_and(|after| {
-        after.is_ascii_alphanumeric() || matches!(after, b'.' | b'_' | b'-' | b':')
-    }) {
+    // A further dotted number is a version, not this address followed by a
+    // sentence dot. Every other following byte is outside the address.
+    if !has_port
+        && bytes.get(end) == Some(&b'.')
+        && bytes.get(end + 1).is_some_and(u8::is_ascii_digit)
+    {
         return None;
     }
     Some(end)
@@ -324,6 +329,10 @@ fn ipv6_end(bytes: &[u8], start: usize) -> Option<usize> {
     {
         at += 1;
     }
+    // A lone trailing colon is a sentence colon, not part of the address.
+    while at > body_start && bytes.get(at - 1) == Some(&b':') && bytes.get(at - 2) != Some(&b':') {
+        at -= 1;
+    }
     let body = std::str::from_utf8(bytes.get(body_start..at)?).ok()?;
     if !is_ipv6_literal(body) {
         return None;
@@ -346,10 +355,6 @@ fn ipv6_end(bytes: &[u8], start: usize) -> Option<usize> {
                 end = port_start + digits;
             }
         }
-    } else if bytes.get(end).is_some_and(|after| {
-        after.is_ascii_alphanumeric() || matches!(after, b'.' | b'_' | b'-' | b':')
-    }) {
-        return None;
     }
     Some(end)
 }

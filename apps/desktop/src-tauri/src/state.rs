@@ -356,6 +356,8 @@ mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;
 pub(crate) mod settings_file;
+mod webxdc_catalog;
+use webxdc_catalog::DesktopWebxdcCatalog;
 #[cfg(windows)]
 pub(crate) mod webxdc;
 use push_settings::DesktopPushSettings;
@@ -624,6 +626,9 @@ pub struct DesktopState {
     /// `state/presence_settings.rs`).
     presence_settings: DesktopPresenceSettings,
     push_settings: DesktopPushSettings,
+    /// This account's answer to the mini-app catalog's GitHub IP notice (see
+    /// `state/webxdc_catalog.rs`).
+    webxdc_catalog: DesktopWebxdcCatalog,
     /// Backups to trusted friends (P-ACCOUNT-BACKUP; see `state/backup_production.rs`).
     backup_production: backup_production::BackupProduction,
     mirror_spaces: DesktopMirrorSpaces,
@@ -2070,6 +2075,7 @@ impl DesktopState {
         let presence_settings = DesktopPresenceSettings::open(app.store().data_dir());
         let push_settings =
             DesktopPushSettings::open(app.store().data_dir(), connection_privacy.is_private());
+        let webxdc_catalog = DesktopWebxdcCatalog::open(app.store().data_dir());
         let mirror_spaces = DesktopMirrorSpaces::open(app.store().data_dir());
         let space_wake_wakers = DesktopSpaceWakers::open(app.store().data_dir());
         let syncing_spaces = DesktopSyncingSpaces::open(app.store().data_dir());
@@ -2184,6 +2190,7 @@ impl DesktopState {
             relay_status: RelayStatusPublisher::default(),
             presence_settings,
             push_settings,
+            webxdc_catalog,
             backup_production: backup_production::BackupProduction::default(),
             mirror_spaces,
             space_wake_wakers,
