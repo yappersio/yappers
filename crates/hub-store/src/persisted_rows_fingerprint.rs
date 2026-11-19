@@ -247,6 +247,9 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "local_source_log",
     "local_source_prune_cursors",
     "local_source_usage",
+    "mailbox_acquisition_budgets",
+    "mailbox_restore_jobs",
+    "mailbox_restore_pages",
     "message_archive_copied_order",
     "message_archive_cursors",
     "message_archive_incoming_tips",
@@ -296,12 +299,192 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "room_scoped_late_unread",
     "room_scoped_read_markers",
     "room_scoped_touches",
-    "space_wake_member_profiles",
     "space_wake_members",
     "space_wake_registration_counts",
     "space_wake_registrations",
     "space_wake_routes",
     "store_audit_state",
+];
+/// Every table this schema holds that is the user's data. The release gate compares
+/// all of them across an update; a new schema table must be added here or to
+/// [`OPERATIONAL_TABLES`], and the classification test fails until it is.
+#[cfg(test)]
+const USER_DATA_TABLES: &[&str] = &[
+    "account_backup_adoptions",
+    "account_backup_friends",
+    "account_block_intervals",
+    "account_blocks",
+    "account_core_anchors",
+    "account_evidence_revision",
+    "account_view_accepted_contacts",
+    "account_view_accepted_peers",
+    "account_view_checkpoints",
+    "account_view_touched_pairs",
+    "backup_held_copies",
+    "backup_held_meta",
+    "backup_holder_checks",
+    "backup_trust_records",
+    "chat_lock_settings",
+    "chat_locks",
+    "checkpoints",
+    "contact_last_known_names",
+    "content_pin_hashes",
+    "content_pins",
+    "content_quarantines",
+    "content_resource_policy",
+    "dm_file_references",
+    "dm_history_share_incoming",
+    "dm_history_share_outgoing",
+    "dm_sibling_carrier",
+    "dm_sibling_carrier_order",
+    "document_account_state",
+    "document_origin_descriptors",
+    "document_recovery",
+    "documents",
+    "governance",
+    "governance_frontier",
+    "governance_referenced",
+    "hub_card_current",
+    "hub_cards",
+    "local_hub_cards",
+    "mailbox_acquisition_evidence",
+    "mailbox_authorities",
+    "mailbox_checks",
+    "mailbox_control",
+    "mailbox_control_jobs",
+    "mailbox_fetch_evidence",
+    "mailbox_fetch_hints",
+    "mailbox_own_grants",
+    "mailbox_quarantine",
+    "mailbox_quarantine_usage",
+    "mailbox_receipt_evidence",
+    "mailbox_receipt_intents",
+    "mailbox_receipt_usage",
+    "mailbox_receive_ack_due",
+    "mailbox_receive_acks",
+    "mailbox_receive_identities",
+    "mailbox_receive_skips",
+    "mailbox_receive_usage",
+    "mailbox_retained_secrets",
+    "mailbox_send_artifact",
+    "mailbox_send_created",
+    "mailbox_send_due",
+    "mailbox_send_inner",
+    "mailbox_send_meta",
+    "mailbox_send_usage",
+    "mailbox_store_control",
+    "mailbox_sync",
+    "mailbox_tickets",
+    "mailbox_updates",
+    "manifest_candidate_state",
+    "manifest_candidates",
+    "manifest_state",
+    "manifests",
+    "message_archive_attachments",
+    "message_archive_clear_through_ms",
+    "message_archive_conversation_usage",
+    "message_archive_conversations",
+    "message_archive_copied_counts",
+    "message_archive_copied_tombstones",
+    "message_archive_deliveries",
+    "message_archive_dm_pinned_by_time",
+    "message_archive_dm_pins",
+    "message_archive_edits",
+    "message_archive_local_clear_jobs",
+    "message_archive_local_cleared_deliveries",
+    "message_archive_local_clears",
+    "message_archive_own_floors",
+    "message_archive_quarantine",
+    "message_archive_reactions",
+    "message_archive_read_cursors",
+    "message_archive_read_through_ms",
+    "message_archive_records",
+    "message_archive_timeline",
+    "message_archive_tombstones",
+    "own_account_backup_versions",
+    "own_room_link_keys",
+    "pairing_bootstraps",
+    "pairing_catch_up",
+    "parked_unknown",
+    "pending_account_restore",
+    "pending_send_receipts",
+    "pending_send_requests",
+    "pending_sends",
+    "physical_blob_owner_locators",
+    "physical_blob_owners",
+    "physical_blob_records",
+    "profile_card_publications",
+    "relationship_directory_usage",
+    "relationship_event_publication",
+    "relationship_events",
+    "relationship_inbound_order",
+    "relationship_inbound_order_peers",
+    "relationship_lane_index",
+    "relationship_lane_reduction",
+    "relationship_peer_reservations",
+    "relationship_publication",
+    "relationship_request_nodes",
+    "relationship_retirement_usage",
+    "relationship_retirements",
+    "relationship_staging",
+    "relationship_usage",
+    "restore_rendezvous_grants_held",
+    "restore_rendezvous_grants_sent",
+    "restored_ignores",
+    "room_scoped_admission_objects",
+    "room_scoped_admission_scopes",
+    "room_scoped_anchor_times",
+    "room_scoped_attachment_refs",
+    "room_scoped_chain_rows",
+    "room_scoped_deletion_rooms",
+    "room_scoped_durable_operations",
+    "room_scoped_fallout",
+    "room_scoped_fingerprints",
+    "room_scoped_gov_attestations",
+    "room_scoped_gov_chains",
+    "room_scoped_gov_checkpoints",
+    "room_scoped_gov_dependents",
+    "room_scoped_gov_frontiers",
+    "room_scoped_gov_positions",
+    "room_scoped_gov_records",
+    "room_scoped_gov_stubs",
+    "room_scoped_gov_subjects",
+    "room_scoped_held_chains",
+    "room_scoped_index_meta",
+    "room_scoped_join_denials",
+    "room_scoped_join_refusals",
+    "room_scoped_join_requests",
+    "room_scoped_key_bundles",
+    "room_scoped_key_grants",
+    "room_scoped_key_history_grants",
+    "room_scoped_key_parts",
+    "room_scoped_lane_anchors",
+    "room_scoped_lane_floors",
+    "room_scoped_lanes",
+    "room_scoped_loss_snapshots",
+    "room_scoped_member_names",
+    "room_scoped_member_profiles",
+    "room_scoped_mentions",
+    "room_scoped_message_payload_refs",
+    "room_scoped_objectless",
+    "room_scoped_op_rows",
+    "room_scoped_outgoing_joins",
+    "room_scoped_owed_join_seals",
+    "room_scoped_owed_rotation",
+    "room_scoped_pending_leaves",
+    "room_scoped_postings",
+    "room_scoped_reaction_chips",
+    "room_scoped_reaction_reactors",
+    "room_scoped_reaction_states",
+    "room_scoped_refusals",
+    "room_scoped_room_origin",
+    "room_scoped_seal_holders",
+    "room_scoped_seal_recipients",
+    "space_private_report_meta",
+    "space_private_report_rates",
+    "space_private_report_statuses",
+    "space_private_reports",
+    "webxdc_storage",
 ];
 impl Store {
     /// O(total persisted bytes), diagnostic/test use only: not a hot-path read or
@@ -324,6 +507,19 @@ impl Store {
         let read = self.database().begin_read()?;
         let meta = read.open_table(crate::schema::META)?;
         Ok(meta.get(key)?.map(|value| value.value()))
+    }
+
+    /// The user-data table names an update must preserve, derived from the store's
+    /// actual schema rather than a hand-kept list in the gate.
+    pub fn persisted_data_table_names(&self) -> Result<Vec<String>, StoreError> {
+        let read = self.database().begin_read()?;
+        let mut names: Vec<String> = read
+            .list_tables()?
+            .map(|table| table.name().to_owned())
+            .filter(|name| !OPERATIONAL_TABLES.contains(&name.as_str()))
+            .collect();
+        names.sort();
+        Ok(names)
     }
 
     /// One digest per table, so a failed data comparison can name the table that changed.
@@ -482,6 +678,56 @@ fn hash_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
 mod tests {
     use super::*;
     use crate::schema;
+    /// Every table of a fresh store is either the user's data or an explicitly reviewed
+    /// operational table; a new schema table fails until it is classified.
+    #[test]
+    fn every_schema_table_is_classified_as_user_data_or_operational() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let read = store.database().begin_read().unwrap();
+        let actual: BTreeSet<String> = read
+            .list_tables()
+            .unwrap()
+            .map(|table| table.name().to_owned())
+            .collect();
+        let operational: BTreeSet<&str> = OPERATIONAL_TABLES.iter().copied().collect();
+        assert_eq!(
+            operational.len(),
+            OPERATIONAL_TABLES.len(),
+            "duplicate operational name"
+        );
+        let user: BTreeSet<&str> = USER_DATA_TABLES.iter().copied().collect();
+        assert_eq!(
+            user.len(),
+            USER_DATA_TABLES.len(),
+            "duplicate user table name"
+        );
+        let unclassified: Vec<&String> = actual
+            .iter()
+            .filter(|name| !operational.contains(name.as_str()) && !user.contains(name.as_str()))
+            .collect();
+        assert!(
+            unclassified.is_empty(),
+            "tables are not classified as user data or operational: {unclassified:?}"
+        );
+        for name in &operational {
+            assert!(
+                actual.contains(*name),
+                "operational table {name} does not exist"
+            );
+        }
+        for name in &user {
+            assert!(actual.contains(*name), "user table {name} does not exist");
+        }
+        assert_eq!(
+            store.persisted_data_table_names().unwrap(),
+            user.iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>(),
+            "the data table names differ from the reviewed user list"
+        );
+    }
+
     #[test]
     fn fingerprint_covers_exact_schema_inventory_and_all_typed_families() {
         let dir = tempfile::tempdir().unwrap();

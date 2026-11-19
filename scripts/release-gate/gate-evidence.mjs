@@ -192,6 +192,42 @@ export async function verifyEvidenceBinaries(evidence, files) {
   return problems;
 }
 
+/**
+ * Tables whose digest differs, is missing on either side, or whose name is
+ * missing from either fingerprint. `dataTableNames` comes from the store's own
+ * schema, so a new table is compared without a hand-kept JS allowlist.
+ */
+export function userTableChanges(before, after) {
+  const names = new Set([
+    ...(before?.dataTableNames ?? []),
+    ...(after?.dataTableNames ?? []),
+  ]);
+  return [...names]
+    .filter((name) => {
+      const beforeDigest = before?.tableDigests?.[name];
+      const afterDigest = after?.tableDigests?.[name];
+      return (
+        typeof beforeDigest !== "string" ||
+        typeof afterDigest !== "string" ||
+        beforeDigest !== afterDigest
+      );
+    })
+    .sort();
+}
+
+export function assertUserDataSame(before, after, message) {
+  assert.ok(
+    Array.isArray(before?.dataTableNames) && before.dataTableNames.length > 0,
+    "the store reported no user-data tables",
+  );
+  const changed = userTableChanges(before, after);
+  assert.equal(
+    changed.length,
+    0,
+    `${message} (${changed.join(", ") || "the data table map is missing"})`,
+  );
+}
+
 export function sha256Bytes(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
