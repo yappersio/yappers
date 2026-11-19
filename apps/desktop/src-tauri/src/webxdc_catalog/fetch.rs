@@ -68,6 +68,7 @@ fn client() -> Result<Client, CatalogError> {
     let tls = hub_net::endpoint::web_tls_client_config().map_err(|_| CatalogError::Offline)?;
     Client::builder()
         .tls_backend_preconfigured(tls)
+        .no_proxy()
         .timeout(REQUEST_TIMEOUT)
         .user_agent(concat!("Yappers/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
@@ -149,10 +150,45 @@ async fn read_bounded(mut response: Response, cap: usize) -> Result<Vec<u8>, Cat
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
     use crate::webxdc_catalog::format::Localized;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Run `build` while the proxy variables point at `proxy`, then restore
+    /// them. Reqwest reads the environment when it builds the client.
+    fn with_proxy_env<T>(proxy: &str, build: impl FnOnce() -> T) -> T {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let http = std::env::var_os("HTTP_PROXY");
+        let https = std::env::var_os("HTTPS_PROXY");
+        let no_proxy = std::env::var_os("NO_PROXY");
+        unsafe {
+            std::env::set_var("HTTP_PROXY", proxy);
+            std::env::set_var("HTTPS_PROXY", proxy);
+            std::env::set_var("NO_PROXY", "");
+        }
+        let value = build();
+        unsafe {
+            match http {
+                Some(value) => std::env::set_var("HTTP_PROXY", value),
+                None => std::env::remove_var("HTTP_PROXY"),
+            }
+            match https {
+                Some(value) => std::env::set_var("HTTPS_PROXY", value),
+                None => std::env::remove_var("HTTPS_PROXY"),
+            }
+            match no_proxy {
+                Some(value) => std::env::set_var("NO_PROXY", value),
+                None => std::env::remove_var("NO_PROXY"),
+            }
+        }
+        value
+    }
 
     fn app_with(sha256: String, size: u64) -> CatalogApp {
         CatalogApp {
@@ -224,6 +260,49 @@ mod tests {
             checked_redirect(&github, None, format::is_release_asset),
             Err(CatalogError::Offline)
         );
+    }
+
+    #[tokio::test]
+    async fn the_catalog_client_does_not_use_an_environment_proxy() {
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_address = origin.local_addr().unwrap();
+        let origin_task = tokio::spawn(async move {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            let mut request = [0; 2048];
+            let read = socket.read(&mut request).await.unwrap();
+            assert!(read > 0, "the request must have a header");
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        });
+
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_address = proxy.local_addr().unwrap();
+        let proxy_hit = Arc::new(AtomicBool::new(false));
+        let proxy_flag = Arc::clone(&proxy_hit);
+        let proxy_task = tokio::spawn(async move {
+            let accepted = tokio::time::timeout(Duration::from_millis(500), proxy.accept()).await;
+            if let Ok(Ok((mut socket, _))) = accepted {
+                proxy_flag.store(true, Ordering::SeqCst);
+                socket
+                    .write_all(
+                        b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let client = with_proxy_env(&format!("http://{proxy_address}"), client).unwrap();
+        let result = get_bytes(&client, &format!("http://{origin_address}/"), 16, |_| true).await;
+        assert_eq!(result, Ok(b"ok".to_vec()));
+        assert!(
+            !proxy_hit.load(Ordering::SeqCst),
+            "the catalog client must not use an environment proxy"
+        );
+        origin_task.await.unwrap();
+        proxy_task.await.unwrap();
     }
 
     #[tokio::test]
