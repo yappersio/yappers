@@ -14,6 +14,7 @@ export const expressionsMessages = {
     invalid: "GIF unavailable",
     attribution: "Powered By GIPHY",
     loadMore: "Load more",
+    retry: "Try again",
     results: (count: number) => `${count} GIFs`,
     privacy: {
       title: "GIPHY will see your IP address. Continue?",

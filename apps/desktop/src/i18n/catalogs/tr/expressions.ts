@@ -16,6 +16,7 @@ export const expressionsMessages: MessageCatalog["expressions"] = {
     invalid: "GIF kullanılamıyor",
     attribution: "Powered By GIPHY",
     loadMore: "Daha fazla yükle",
+    retry: "Tekrar dene",
     results: (count: number) => `${count} GIF`,
     privacy: {
       title: "GIPHY IP adresini görecek. Devam edilsin mi?",

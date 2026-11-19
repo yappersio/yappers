@@ -249,7 +249,7 @@ export function GifTab({
               : view.kind === "rateLimited" ? text.gif.rateLimited
               : text.gif.unavailable}
           </p>
-          {view.kind !== "unavailable" && (
+          {(view.kind === "offline" || view.kind === "rateLimited") && (
             <HubButton
               type="button"
               variant="secondary"
@@ -257,7 +257,7 @@ export function GifTab({
               disabled={view.kind === "rateLimited" && Date.now() < view.retryAtMs}
               onClick={retry}
             >
-              {text.gif.trending}
+              {text.gif.retry}
             </HubButton>
           )}
         </div>
