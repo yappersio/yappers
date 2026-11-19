@@ -55,18 +55,15 @@
             </intent-filter>
             <!-- Android App Links: a https://yapp.contact/#<code> link opens the app once the
                  site's assetlinks.json verifies it, with the page as the fallback. The fragment
-                 reaches the web layer, which turns it into the same open intent as yappers://. -->
+                 reaches the web layer, which turns it into the same open intent as yappers://.
+                 Only the share form's path is claimed: the filter cannot see the fragment, so
+                 MainActivity hands a plain home-page link back to the browser. -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="yapp.contact" />
                 <data android:path="/" />
-                <data android:path="/tr/" />
-                <data android:path="/es/" />
-                <data android:path="/pt-br/" />
-                <data android:path="/de/" />
-                <data android:path="/fr/" />
             </intent-filter>
         </activity>
 

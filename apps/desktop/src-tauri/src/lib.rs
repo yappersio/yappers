@@ -1193,9 +1193,7 @@ fn register_appimage_deep_links(app: &tauri::App) {
 fn start_app_services(app: &AppHandle) {
     heap_trim::start();
     #[cfg(target_os = "ios")]
-    ios_push::ready();
-    #[cfg(target_os = "ios")]
-    ios_callkit::start(app);
+    ios_callkit::listen_app_lock(app);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     screen_share_commands::install_capture_guard(app);
 }
@@ -1208,6 +1206,8 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     invalidation::spawn(app.clone(), runtime);
     scoped_voice_commands::spawn_events(app.clone(), runtime);
     dm_call_commands::spawn_events(app.clone(), runtime);
+    #[cfg(target_os = "ios")]
+    ios_callkit::spawn(app.clone(), runtime);
     #[cfg(target_os = "android")]
     background_notify::spawn(runtime);
     relay_commands::spawn_events(app.clone(), runtime);
@@ -1423,6 +1423,22 @@ async fn content_gc_loop<F, Fut>(
 
 #[cfg(test)]
 mod tests {
+    /// H3 (native-mobile review): CallKit follows each account's runtime, so a swap binds it
+    /// to the new account; only the app-lock listener runs once per process.
+    #[test]
+    fn callkit_follows_each_account_not_only_the_first() {
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let (_, after_app) = source.split_once("fn start_app_services(").unwrap();
+        let (app_services, after_account) =
+            after_app.split_once("fn start_account_services(").unwrap();
+        let (account_services, _) = after_account
+            .split_once("fn spawn_device_cleanup_resume(")
+            .unwrap();
+        assert!(app_services.contains("ios_callkit::listen_app_lock(app);"));
+        assert!(!app_services.contains("ios_callkit::spawn"));
+        assert!(account_services.contains("ios_callkit::spawn(app.clone(), runtime);"));
+    }
+
     /// H3/H4: the mobile store sits inside the app's own data folder, so its parent is a folder
     /// the app lists and writes: a wipe finds no foreign siblings and Start fresh can rename it.
     #[test]

@@ -35,6 +35,9 @@ const WHOLE_DEVICE_WIPE_MARKER: &[u8; 8] = b"HUBWIPE1";
 pub(crate) struct AccountHost {
     root: PathBuf,
     current: RwLock<Phase>,
+    /// Wakes every waiter when the phase changes: a push wake waits on it for an open or a
+    /// swap to end (H2).
+    phase_changed: tokio::sync::Notify,
     /// One swap, open, retry or remove at a time.
     pub(crate) swap: tokio::sync::Mutex<()>,
     /// The session the page is bound to; 0 while no page is bound.
@@ -299,6 +302,7 @@ impl AccountHost {
         let host = Self {
             root: root.to_path_buf(),
             current: RwLock::new(Phase::Opening),
+            phase_changed: tokio::sync::Notify::new(),
             swap: tokio::sync::Mutex::new(()),
             ui_session: AtomicU64::new(0),
             in_flight: Arc::new(InFlight::new()),
@@ -340,10 +344,10 @@ impl AccountHost {
             Err(error) => {
                 let failure = root_failure(&error);
                 tracing::error!(code = failure.code(), %error, "accounts root did not open");
-                *host.write() = Phase::Failed {
+                host.set_phase(Phase::Failed {
                     slot: None,
                     failure,
-                };
+                });
             }
         }
         host
@@ -353,7 +357,7 @@ impl AccountHost {
     /// The page binds separately with `accounts_bind_ui`; a swap must not inherit an old binding.
     pub(crate) fn install(&self, slot: SlotId, state: DesktopState) -> Arc<AccountRuntime> {
         let runtime = Arc::new(AccountRuntime::new(slot, Arc::new(state)));
-        *self.write() = Phase::Ready(Arc::clone(&runtime));
+        self.set_phase(Phase::Ready(Arc::clone(&runtime)));
         runtime
     }
 
@@ -391,7 +395,7 @@ impl AccountHost {
 
     /// Records that an open attempt failed.
     pub(crate) fn fail(&self, slot: Option<SlotId>, failure: DesktopStartupFailure) {
-        *self.write() = Phase::Failed { slot, failure };
+        self.set_phase(Phase::Failed { slot, failure });
     }
 
     /// The current phase's failure, when it failed.
@@ -509,9 +513,18 @@ impl AccountHost {
         (slot, session)
     }
 
+    /// The window went to the background (`false`) or came back. The record waits for an
+    /// account that opens later, and the open account, answered here, hears it at once (H1).
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
-    pub(crate) fn foreground_changed(&self, foreground: bool) {
+    pub(crate) fn foreground_changed(
+        &self,
+        foreground: bool,
+        platform: &dyn SwapPlatform,
+    ) -> Option<Arc<DesktopState>> {
         self.foreground.store(foreground, Ordering::Release);
+        let state = self.current()?;
+        platform.apply_lifecycle(&state, foreground);
+        Some(state)
     }
 
     #[must_use]
@@ -870,7 +883,7 @@ impl AccountHost {
     fn reopen_root(&self, now_ms: u64) -> Result<(), DesktopStartupFailure> {
         let slots = AccountSlots::open(&self.root, now_ms).map_err(|error| root_failure(&error))?;
         *self.slots.lock_unpoisoned() = Some(slots);
-        *self.write() = Phase::Opening;
+        self.set_phase(Phase::Opening);
         Ok(())
     }
 }
@@ -957,6 +970,14 @@ impl<'de, R: Runtime> tauri::ipc::CommandArg<'de, R> for Active {
 pub(crate) fn current<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<DesktopState>> {
     app.try_state::<AccountHost>()
         .and_then(|host| host.current())
+}
+
+/// The window went to the background (`false`) or came back; answers the open account, which
+/// has already heard it (H1).
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn foreground_changed(app: &AppHandle, foreground: bool) -> Option<Arc<DesktopState>> {
+    app.try_state::<AccountHost>()?
+        .foreground_changed(foreground, &AppPlatform(app))
 }
 
 /// The open account's runtime, for an app-level lookup that can do nothing without one.
@@ -1064,7 +1085,7 @@ impl AccountHost {
         if startup_slot.is_none() {
             // No single choice: the page starts on the picker with every account closed.
             self.ui_session.store(0, Ordering::Release);
-            *self.write() = Phase::Picker;
+            self.set_phase(Phase::Picker);
         }
         Ok(startup_slot)
     }
@@ -1784,6 +1805,43 @@ impl AccountHost {
         }
     }
 
+    /// Waits for the phase `ready` accepts; every phase change checks again. The caller bounds
+    /// the wait with its own budget.
+    async fn wait_for_phase<T>(&self, ready: impl Fn(&Phase) -> Option<T>) -> T {
+        loop {
+            let changed = self.phase_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let value = ready(&self.read());
+            if let Some(value) = value {
+                return value;
+            }
+            changed.await;
+        }
+    }
+
+    /// [`Self::route_wake`] once no open or swap is under way. A push that launched the app
+    /// reaches the account it woke instead of the cold notice (H2); the picker and a failed
+    /// open answer at once.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub(crate) async fn route_wake_when_settled(&self, tag: Option<&str>) -> WakeRoute {
+        self.wait_for_phase(|phase| {
+            (!matches!(phase, Phase::Opening | Phase::Switching)).then_some(())
+        })
+        .await;
+        self.route_wake(tag)
+    }
+
+    /// The open account's runtime, waiting for an account to open, the first one or a swap's.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub(crate) async fn runtime_when_open(&self) -> Arc<AccountRuntime> {
+        self.wait_for_phase(|phase| match phase {
+            Phase::Ready(runtime) => Some(Arc::clone(runtime)),
+            Phase::Opening | Phase::Failed { .. } | Phase::Picker | Phase::Switching => None,
+        })
+        .await
+    }
+
     /// Records a routed wake's label for the native notice without opening the slot.
     #[cfg(test)]
     pub(crate) fn route_wake_for_test(&self, tag: Option<&str>) -> WakeRoute {
@@ -1974,7 +2032,7 @@ impl AccountHost {
         // 2. Close the UI gate, and keep an iOS process awake for the swap.
         let background = crate::ios_background_task::begin();
         self.ui_session.store(0, Ordering::Release);
-        *self.write() = Phase::Switching;
+        self.set_phase(Phase::Switching);
         platform.emit_switching();
         self.step(SwapStep::UiGateClosed);
         self.crash_point(2)?;
@@ -2083,7 +2141,7 @@ impl AccountHost {
         let now = hub_core::time::unix_now_ms_saturating();
         let background = crate::ios_background_task::begin();
         self.ui_session.store(0, Ordering::Release);
-        *self.write() = Phase::Switching;
+        self.set_phase(Phase::Switching);
         platform.emit_switching();
         self.step(SwapStep::UiGateClosed);
         platform.clear_notifications();
@@ -2091,7 +2149,7 @@ impl AccountHost {
         self.step(SwapStep::EdgesEnded);
         if let Err(error) = self.set_active(&target, now) {
             tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
-            *self.write() = Phase::Picker;
+            self.set_phase(Phase::Picker);
             return Err(CommandError::from_code("accounts_registry_write_failed"));
         }
         self.step(SwapStep::RegistryWritten);
@@ -2155,7 +2213,7 @@ impl AccountHost {
         }
         let background = crate::ios_background_task::begin();
         self.ui_session.store(0, Ordering::Release);
-        *self.write() = Phase::Switching;
+        self.set_phase(Phase::Switching);
         platform.emit_switching();
         self.step(SwapStep::UiGateClosed);
         self.crash_point(2)?;
@@ -2620,10 +2678,13 @@ impl AccountHost {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn write(&self) -> std::sync::RwLockWriteGuard<'_, Phase> {
-        self.current
+    /// The only writer of the phase: every change wakes [`Self::wait_for_phase`]'s waiters.
+    fn set_phase(&self, phase: Phase) {
+        *self
+            .current
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = phase;
+        self.phase_changed.notify_waiters();
     }
 }
 
@@ -2780,6 +2841,9 @@ pub(crate) trait SwapPlatform: Send + Sync {
     fn privacy_cover_off(&self);
     fn privacy_cover(&self, state: &DesktopState);
     fn apply_foreground(&self, state: &DesktopState, foreground: bool);
+    /// Hands a live `Suspended`/`Resumed` to the open account (H1). Unlike
+    /// [`Self::apply_foreground`] it never blocks: the lifecycle event runs on the UI thread.
+    fn apply_lifecycle(&self, state: &DesktopState, foreground: bool);
     fn end_mobile_services(&self);
     fn wants_restart_on_timeout(&self) -> bool;
     fn request_restart(&self);
@@ -2870,6 +2934,10 @@ impl SwapPlatform for AppPlatform<'_> {
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let _ = foreground;
+    }
+
+    fn apply_lifecycle(&self, state: &DesktopState, foreground: bool) {
+        state.foreground_changed(foreground);
     }
 
     fn end_mobile_services(&self) {
@@ -2993,6 +3061,14 @@ mod tests {
                 "foreground-on"
             } else {
                 "foreground-off"
+            });
+        }
+
+        fn apply_lifecycle(&self, _state: &DesktopState, foreground: bool) {
+            self.record(if foreground {
+                "lifecycle-on"
+            } else {
+                "lifecycle-off"
             });
         }
 
@@ -3327,7 +3403,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(host.current().is_none(), "no task may start for A");
-        host.foreground_changed(false);
+        assert!(
+            host.foreground_changed(false, &TestPlatform::new(Arc::clone(&log)))
+                .is_none()
+        );
         drop(held);
         tauri::async_runtime::block_on(running).unwrap().unwrap();
         assert!(!host.foreground());
@@ -3338,6 +3417,69 @@ mod tests {
                 .any(|line| line == "foreground-off"),
             "the new slot did not receive the suspension: {log:?}"
         );
+    }
+
+    /// H1: a suspension or a resume after the open reaches the open account at once, not only
+    /// the record a later open applies.
+    #[test]
+    fn a_lifecycle_change_after_the_open_reaches_the_open_account() {
+        let (_root, host, _a, _b) = two_slots();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let suspended = host.foreground_changed(false, &platform);
+        assert!(suspended.is_some_and(|state| Arc::ptr_eq(&state, &host.current().unwrap())));
+        let resumed = host.foreground_changed(true, &platform);
+        assert!(resumed.is_some());
+        assert!(host.foreground());
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["lifecycle-off", "lifecycle-on"],
+            "the open account did not hear the lifecycle"
+        );
+    }
+
+    /// H2: a wake that arrives while a swap runs waits for it and reaches the account that
+    /// opened, instead of the cold notice the bare route answers mid-swap.
+    #[test]
+    fn a_wake_during_a_swap_waits_for_the_new_account() {
+        let (_root, host, _a, b) = two_slots();
+        let host = Arc::new(host);
+        let held = host.active().unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let swap_host = Arc::clone(&host);
+        let target = b.clone();
+        let running = tauri::async_runtime::spawn(async move {
+            swap_host.swap_for_test(target, false, &platform).await
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while host.ui_session() != 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(host.current().is_none(), "the swap is under way");
+        assert_eq!(host.route_wake_for_test(None), WakeRoute::ColdNotice);
+        let wake_host = Arc::clone(&host);
+        let wake =
+            tauri::async_runtime::spawn(
+                async move { wake_host.route_wake_when_settled(None).await },
+            );
+        let token_host = Arc::clone(&host);
+        let token = tauri::async_runtime::spawn(async move {
+            token_host.runtime_when_open().await.slot().clone()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(held);
+        tauri::async_runtime::block_on(running).unwrap().unwrap();
+        let (route, opened) = tauri::async_runtime::block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                (wake.await.unwrap(), token.await.unwrap())
+            })
+            .await
+        })
+        .expect("the waits ended with the swap");
+        assert_eq!(route, WakeRoute::Handled);
+        assert_eq!(opened, b);
+        assert_eq!(host.current_slot(), Some(b));
     }
 
     /// P11: a routed wake marks the inactive slot and touches no file under it.
