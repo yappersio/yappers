@@ -219,8 +219,10 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// built under an older version read differently. A room whose meta row
 /// names any other version, or none, rebuilds before this device serves
 /// another read of it ([`ensure_index_ready`]). Version 8: a lane position
-/// no anchor covers has no effect, and pacing binds every create.
-const INDEX_VERSION: u32 = 12;
+/// no anchor covers has no effect, and pacing binds every create. Version 13:
+/// the derived `AnchorTimes` table newest-first history reads; an index built
+/// before it has no rows and would serve an exhausted walk at once.
+const INDEX_VERSION: u32 = 13;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -10767,6 +10769,42 @@ pub(super) fn force_stale_for_test(store: &Store, room_id: RoomId) -> Result<(),
     );
     store.commit_room_scoped_index(&delta)?;
     Ok(())
+}
+
+/// Test-only (M6): an index built before the `AnchorTimes` table, as a data
+/// dir from the previous build has it: no anchor-time rows, and the previous
+/// version in its meta row.
+#[cfg(test)]
+pub(super) fn simulate_pre_anchor_times_index_for_test(
+    store: &Store,
+    room_id: RoomId,
+) -> Result<(), ScopedRoomError> {
+    let mut delta = RoomScopedIndexDelta::for_room(room_id);
+    for (key, _) in
+        store.room_scoped_index_range(Table::AnchorTimes, &[], &[u8::MAX; 256], usize::MAX)?
+    {
+        delta.delete(Table::AnchorTimes, &key);
+    }
+    let fallout_seqno = read_index_meta(store, room_id).map_or(0, |meta| meta.fallout_seqno);
+    delta.put(
+        Table::IndexMeta,
+        &index_meta_key(room_id),
+        &IndexMeta {
+            version: INDEX_VERSION - 1,
+            fallout_seqno,
+        }
+        .encode(),
+    );
+    store.commit_room_scoped_index(&delta)?;
+    Ok(())
+}
+
+/// Test-only: how many `AnchorTimes` rows the store holds.
+#[cfg(test)]
+pub(super) fn anchor_times_rows_for_test(store: &Store) -> Result<usize, ScopedRoomError> {
+    Ok(store
+        .room_scoped_index_range(Table::AnchorTimes, &[], &[u8::MAX; 256], usize::MAX)?
+        .len())
 }
 
 /// The tables a rebuild from the stored operations fills: every shared

@@ -2286,6 +2286,57 @@ fn a_stale_meta_row_is_rebuilt_to_match_the_live_index() {
     assert_eq!(index::index_rows(store).expect("read again"), after);
 }
 
+/// M6: an index built before the derived `AnchorTimes` table (previous meta
+/// version, no anchor-time rows) is not ready; its rebuild writes a row for
+/// every recorded anchor, so newest-first history is served rather than an
+/// exhausted walk.
+#[test]
+fn an_index_from_before_anchor_times_rebuilds_and_writes_them() {
+    let owner = TestAccount::create("m6-anchor-times-owner");
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let channel_id = rooms
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .expect("create a channel");
+    rooms
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .expect("open the writer lane");
+    for index in 0..30_u64 {
+        rooms
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                2_000 + index,
+            )
+            .expect("the owner writes");
+    }
+    let store = owner.app.store();
+    let anchors = index::anchor_times_rows_for_test(store).expect("read anchor times");
+    assert!(anchors > 0, "the live index records its anchors");
+    index::simulate_pre_anchor_times_index_for_test(store, room_id)
+        .expect("simulate the previous build's index");
+    assert_eq!(
+        index::anchor_times_rows_for_test(store).expect("read anchor times"),
+        0
+    );
+    assert!(
+        !index::index_ready(store, room_id),
+        "an index from before AnchorTimes is not ready"
+    );
+    finish_index_upgrade(&owner.app, room_id);
+    assert!(index::index_ready(store, room_id));
+    assert_eq!(
+        index::anchor_times_rows_for_test(store).expect("read anchor times"),
+        anchors,
+        "the rebuild writes one row per recorded anchor"
+    );
+}
+
 /// ADR 0055 plan slice S46g (design section 6.1, the S46efg review's
 /// untested paths): content its chain's hold keeps back is not forwarded by
 /// gossip ([`index::gossip_forwards`]) -- it travels by anti-entropy alone
