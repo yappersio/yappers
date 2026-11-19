@@ -102,6 +102,20 @@ pub(crate) enum ScopedErrorKind {
     /// The Space's word filter blocks the text about to be sent (test round
     /// 1, T34): `scoped_check_outgoing_text` names the entries.
     WordFilterBlocked,
+    /// Polls: the target has no definition this device holds.
+    PollNotFound,
+    /// Polls: the vote or end arrived after the effective end.
+    PollClosed,
+    /// Polls: the author already ended this poll.
+    PollAlreadyEnded,
+    /// Polls: only the poll message's author may end it.
+    PollNotAuthor,
+    /// Polls: the choice set does not fit the poll.
+    PollInvalidChoices,
+    /// Polls: the voters request names an option the poll does not have.
+    PollOptionOutOfRange,
+    /// Polls: a marked poll message is not editable.
+    PollMessageNotEditable,
     PrunePinsExceeded,
     /// A role or member change would need more records than one batch
     /// commits (P-SPACE-AUTHZ decision D5); it becomes possible with a later
@@ -180,6 +194,13 @@ impl ScopedErrorKind {
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
             Self::PrunePinsExceeded => "scoped_prune_pins_exceeded",
             Self::WordFilterBlocked => "scoped_word_filter_blocked",
+            Self::PollNotFound => "poll_not_found",
+            Self::PollClosed => "poll_closed",
+            Self::PollAlreadyEnded => "poll_already_ended",
+            Self::PollNotAuthor => "poll_not_author",
+            Self::PollInvalidChoices => "poll_invalid_choices",
+            Self::PollOptionOutOfRange => "poll_option_out_of_range",
+            Self::PollMessageNotEditable => "poll_message_not_editable",
             Self::ChangeTooLarge => "scoped_change_too_large",
             Self::VoiceCallFull => "scoped_voice_call_full",
             Self::VoiceCallFullCapacity => "scoped_voice_call_full_capacity",
@@ -385,6 +406,14 @@ pub struct ScopedRedeemInviteLinkResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ScopedMessageReactorsResponse {
     account_ids: Vec<String>,
+}
+
+/// Polls: one page of the accounts whose choices include an option.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedPollVotersResponse {
+    account_ids: Vec<String>,
+    next: Option<String>,
 }
 
 /// A page of a channel's pinned messages, newest pin first (ADR 0055 plan
@@ -609,6 +638,9 @@ pub(super) struct ScopedMessageDto {
     content: ScopedMessageContentDto,
     delivery: Option<ScopedMessageDeliveryDto>,
     reactions: Vec<ScopedReactionDto>,
+    /// Polls: the card for a marked message whose definition this device holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    poll: Option<ScopedPollDto>,
     pinned: bool,
     blocked_author: bool,
     reply_to: Option<ScopedMessageReplyDto>,
@@ -622,6 +654,54 @@ pub(super) struct ScopedMessageDto {
     /// text; omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     references: Vec<ScopedTextReferenceDto>,
+}
+
+/// Polls: one option of a poll card.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedPollOptionDto {
+    text: String,
+    count: u32,
+    chosen: bool,
+}
+
+/// Polls: a message's card, with this reader's own choice and standing.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedPollDto {
+    question: String,
+    options: Vec<ScopedPollOptionDto>,
+    multiple: bool,
+    show_voters: bool,
+    ends_at_ms: Option<u64>,
+    ended_at_ms: Option<u64>,
+    total_votes: u32,
+    my_choices: u16,
+    can_vote: bool,
+    can_end: bool,
+}
+
+fn scoped_poll_dto(view: hub_app::ScopedPollView) -> ScopedPollDto {
+    ScopedPollDto {
+        question: view.question,
+        options: view
+            .options
+            .into_iter()
+            .map(|option| ScopedPollOptionDto {
+                text: option.text,
+                count: option.count,
+                chosen: option.chosen,
+            })
+            .collect(),
+        multiple: view.multiple,
+        show_voters: view.show_voters,
+        ends_at_ms: view.ends_at_ms,
+        ended_at_ms: view.ended_at_ms,
+        total_votes: view.total_votes,
+        my_choices: view.my_choices,
+        can_vote: view.can_vote,
+        can_end: view.can_end,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -938,6 +1018,7 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
             .into_iter()
             .map(scoped_reaction_dto)
             .collect(),
+        poll: view.poll.map(scoped_poll_dto),
         pinned: view.pinned,
         blocked_author: view.blocked_author,
         reply_to: view.reply_to.map(scoped_message_reply_dto),
@@ -978,6 +1059,7 @@ fn scoped_message_locked_dto(view: ScopedMessageView, plain_mention: bool) -> Sc
         content: ScopedMessageContentDto::Locked,
         delivery: view.delivery.map(scoped_message_delivery_dto),
         reactions: Vec::new(),
+        poll: None,
         pinned: false,
         blocked_author: view.blocked_author,
         reply_to: None,
@@ -1326,6 +1408,13 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::Rejected(hub_app::ScopedRejectReason::InvalidOwnershipOfferContext) => {
             ScopedErrorKind::OwnershipOfferSelf
         }
+        E::PollNotFound { .. } => ScopedErrorKind::PollNotFound,
+        E::PollClosed { .. } => ScopedErrorKind::PollClosed,
+        E::PollAlreadyEnded { .. } => ScopedErrorKind::PollAlreadyEnded,
+        E::PollNotAuthor { .. } => ScopedErrorKind::PollNotAuthor,
+        E::PollChoices { .. } | E::Poll(_) => ScopedErrorKind::PollInvalidChoices,
+        E::PollOptionOutOfRange { .. } => ScopedErrorKind::PollOptionOutOfRange,
+        E::PollMessageNotEditable { .. } => ScopedErrorKind::PollMessageNotEditable,
         E::Pending { .. } => ScopedErrorKind::Busy,
         E::Rejected(_)
         | E::InvalidVoiceChatTarget
@@ -2447,6 +2536,138 @@ impl DesktopState {
                 .iter()
                 .map(|account_id| encode_id(account_id.as_bytes()))
                 .collect(),
+        })
+    }
+
+    /// Creates a poll in `channel_id`: the fallback message with the even
+    /// marker, then its signed definition. Every bound is checked before
+    /// anything is signed.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn scoped_create_poll(
+        &self,
+        space_id: String,
+        channel_id: String,
+        question: String,
+        options: Vec<String>,
+        multiple: bool,
+        show_voters: bool,
+        ends_at_ms: Option<u64>,
+    ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let now = now_ms()?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().create_poll(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                &question,
+                &options,
+                multiple,
+                show_voters,
+                ends_at_ms,
+                now,
+            )
+        });
+        let sent = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedMessageSentResponse {
+            message_id: encode_id(sent.message_id.as_bytes()),
+            operation_id: encode_id(sent.operation_id.as_bytes()),
+        })
+    }
+
+    /// Sets this account's whole current choice set on a poll message, or
+    /// withdraws it with zero.
+    pub async fn scoped_set_poll_vote(
+        &self,
+        space_id: String,
+        channel_id: String,
+        message_id: String,
+        choices: u16,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let message_id = parse_scoped_message_id(&message_id)?;
+        let now = now_ms()?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().set_poll_vote(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                message_id,
+                choices,
+                now,
+            )
+        });
+        Ok(ScopedOperationResponse::new(
+            result.map_err(map_scoped_room_error)?,
+        ))
+    }
+
+    /// Ends the poll message `message_id` names early, as its author.
+    pub async fn scoped_end_poll(
+        &self,
+        space_id: String,
+        channel_id: String,
+        message_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let message_id = parse_scoped_message_id(&message_id)?;
+        let now = now_ms()?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().end_poll(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                message_id,
+                now,
+            )
+        });
+        Ok(ScopedOperationResponse::new(
+            result.map_err(map_scoped_room_error)?,
+        ))
+    }
+
+    /// One page of a poll option's voters.
+    pub async fn scoped_poll_voters(
+        &self,
+        space_id: String,
+        channel_id: String,
+        message_id: String,
+        option: u16,
+        cursor: Option<String>,
+        limit: usize,
+    ) -> Result<ScopedPollVotersResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let message_id = parse_scoped_message_id(&message_id)?;
+        let cursor = cursor.as_deref().map(super::parse_account_id).transpose()?;
+        let result = self.app.scoped_rooms().poll_voters(
+            room_id,
+            channel_id,
+            message_id,
+            usize::from(option),
+            cursor,
+            limit,
+        );
+        let page = result.map_err(map_scoped_projection_error)?;
+        Ok(ScopedPollVotersResponse {
+            account_ids: page
+                .voters
+                .iter()
+                .map(|account_id| encode_id(account_id.as_bytes()))
+                .collect(),
+            next: page.next.map(|account_id| encode_id(account_id.as_bytes())),
         })
     }
 

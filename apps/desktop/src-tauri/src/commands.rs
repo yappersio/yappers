@@ -254,6 +254,12 @@ impl From<DesktopStateError> for CommandError {
                 "direct_message_reaction_at_capacity"
             }
             DesktopStateError::PollMessageNotEditable => "poll_message_not_editable",
+            DesktopStateError::PollNotFound => "poll_not_found",
+            DesktopStateError::PollClosed => "poll_closed",
+            DesktopStateError::PollAlreadyEnded => "poll_already_ended",
+            DesktopStateError::PollNotAuthor => "poll_not_author",
+            DesktopStateError::PollInvalidChoices => "poll_invalid_choices",
+            DesktopStateError::PollSetupFailed => "poll_setup_failed",
             DesktopStateError::DmPinTargetMissing => "dm_pin_target_missing",
             DesktopStateError::ContentResourcePolicy => "content_resource_policy_failed",
             DesktopStateError::ContentResourcePolicyStale => "content_resource_policy_stale",
@@ -1732,6 +1738,71 @@ pub async fn send_direct_message(
     let result = state
         .send_direct_message_for_request(peer_account_id, text, reply_to, request_id)
         .await;
+    emit_dm_result(&app, &state, result)
+}
+
+/// Polls: sends a DM poll's fallback message and its definition, or only
+/// the definition again when `target_delivery_id` names a sent fallback.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn send_direct_poll(
+    peer_account_id: String,
+    question: String,
+    options: Vec<String>,
+    multiple: bool,
+    show_voters: bool,
+    ends_at_ms: Option<u64>,
+    target_delivery_id: Option<String>,
+    app: AppHandle,
+    state: Active,
+) -> Result<crate::state::DirectPollResponse, CommandError> {
+    match state
+        .send_direct_poll(
+            peer_account_id,
+            question,
+            options,
+            multiple,
+            show_voters,
+            ends_at_ms,
+            target_delivery_id,
+        )
+        .await
+    {
+        Ok(response) => {
+            emit_revision(&app, &state, state.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_failed(&app, &state);
+            Err(error.into())
+        }
+    }
+}
+
+/// Polls: sets this account's whole current choice set on a DM poll.
+#[tauri::command]
+pub async fn set_direct_poll_vote(
+    peer_account_id: String,
+    delivery_id: String,
+    choices: u16,
+    app: AppHandle,
+    state: Active,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state
+        .set_direct_poll_vote(peer_account_id, delivery_id, choices)
+        .await;
+    emit_dm_result(&app, &state, result)
+}
+
+/// Polls: ends the author's DM poll early.
+#[tauri::command]
+pub async fn end_direct_poll(
+    peer_account_id: String,
+    delivery_id: String,
+    app: AppHandle,
+    state: Active,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state.end_direct_poll(peer_account_id, delivery_id).await;
     emit_dm_result(&app, &state, result)
 }
 

@@ -14,10 +14,10 @@ use crate::state::{
     ScopedInviteLinkResponse, ScopedMarkChannelReadResponse, ScopedMarkSpaceReadResponse,
     ScopedMessagePageResponse, ScopedMessageReactorsResponse, ScopedMessageSentResponse,
     ScopedMessagesAroundResponse, ScopedOperationResponse, ScopedOperationsResponse,
-    ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse, ScopedSharedSpacesResponse,
-    ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSpaceMemberSearchResponse,
-    ScopedSpaceMembersByIdResponse, ScopedSpaceMembersPageResponse,
-    ScopedSyncingSpaceLeaveResponse, ScopedTargetedInvitesResponse,
+    ScopedPinnedMessagesResponse, ScopedPollVotersResponse, ScopedRedeemInviteLinkResponse,
+    ScopedSharedSpacesResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
+    ScopedSpaceMemberSearchResponse, ScopedSpaceMembersByIdResponse,
+    ScopedSpaceMembersPageResponse, ScopedSyncingSpaceLeaveResponse, ScopedTargetedInvitesResponse,
 };
 
 #[tauri::command]
@@ -469,6 +469,79 @@ pub async fn scoped_set_reaction(
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_set_reaction(space_id, channel_id, message_id, emoji, present)
+        .await
+        .map_err(Into::into)
+}
+
+/// Polls: creates a poll in a Space or group text channel.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn scoped_create_poll(
+    space_id: String,
+    channel_id: String,
+    question: String,
+    options: Vec<String>,
+    multiple: bool,
+    show_voters: bool,
+    ends_at_ms: Option<u64>,
+    state: Active,
+) -> Result<ScopedMessageSentResponse, CommandError> {
+    state
+        .scoped_create_poll(
+            space_id,
+            channel_id,
+            question,
+            options,
+            multiple,
+            show_voters,
+            ends_at_ms,
+        )
+        .await
+        .map_err(Into::into)
+}
+
+/// Polls: sets this account's whole current choice set on a poll message.
+#[tauri::command]
+pub async fn scoped_set_poll_vote(
+    space_id: String,
+    channel_id: String,
+    message_id: String,
+    choices: u16,
+    state: Active,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_poll_vote(space_id, channel_id, message_id, choices)
+        .await
+        .map_err(Into::into)
+}
+
+/// Polls: one page of a poll option's voters.
+#[tauri::command]
+pub async fn scoped_poll_voters(
+    space_id: String,
+    channel_id: String,
+    message_id: String,
+    option: u16,
+    cursor: Option<String>,
+    limit: usize,
+    state: Active,
+) -> Result<ScopedPollVotersResponse, CommandError> {
+    state
+        .scoped_poll_voters(space_id, channel_id, message_id, option, cursor, limit)
+        .await
+        .map_err(Into::into)
+}
+
+/// Polls: ends the author's poll early.
+#[tauri::command]
+pub async fn scoped_end_poll(
+    space_id: String,
+    channel_id: String,
+    message_id: String,
+    state: Active,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_end_poll(space_id, channel_id, message_id)
         .await
         .map_err(Into::into)
 }

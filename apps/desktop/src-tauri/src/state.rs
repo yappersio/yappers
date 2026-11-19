@@ -194,7 +194,8 @@ pub use dm_history_status::DmHistorySyncStatusResponse;
 pub(crate) use dm_history_status::spawn_status_forwarder;
 pub use message::{
     ClearConversationHistoryResponse, ConversationAroundResponse, ConversationPageResponse,
-    ConversationPlaceholderSnapshot, DirectPinnedMessagesResponse, MarkConversationReadResponse,
+    ConversationPlaceholderSnapshot, DirectPinnedMessagesResponse, DirectPollResponse,
+    MarkConversationReadResponse,
 };
 mod packet;
 #[cfg(test)]
@@ -392,8 +393,9 @@ pub use scoped_spaces::{
     ScopedCreateSpaceResponse, ScopedDeleteMessageResponse, ScopedInviteLinkResponse,
     ScopedMarkChannelReadResponse, ScopedMarkSpaceReadResponse, ScopedMessagePageResponse,
     ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
-    ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse,
-    ScopedSpaceListResponse, ScopedSyncingSpaceLeaveResponse, ScopedTextReferenceInput,
+    ScopedPinnedMessagesResponse, ScopedPollVotersResponse, ScopedRedeemInviteLinkResponse,
+    ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSyncingSpaceLeaveResponse,
+    ScopedTextReferenceInput,
 };
 use scoped_voice::DesktopVoice;
 pub use scoped_voice::{
@@ -989,6 +991,18 @@ pub enum DesktopStateError {
     DirectMessageReactionAtCapacity,
     /// Polls: a marked poll message's fixed fallback text is not editable.
     PollMessageNotEditable,
+    /// Polls: the target has no definition this device holds.
+    PollNotFound,
+    /// Polls: the vote or end arrived after the effective end.
+    PollClosed,
+    /// Polls: the author already ended this poll.
+    PollAlreadyEnded,
+    /// Polls: only the poll message's author may end it.
+    PollNotAuthor,
+    /// Polls: the choice set does not fit the poll.
+    PollInvalidChoices,
+    /// Polls: the fallback message went out but its definition did not.
+    PollSetupFailed,
     /// #142: the DM to pin is not held in this conversation.
     DmPinTargetMissing,
     ContentResourcePolicy,

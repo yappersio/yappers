@@ -49,6 +49,15 @@ impl ConversationPlaceholderSnapshot {
     }
 }
 
+/// Polls: what sending one DM poll did.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectPollResponse {
+    message: PacketDeliveryResponse,
+    definition_delivery_id: Option<String>,
+    setup_failed: bool,
+}
+
 /// The page of a conversation that holds one DM (test round 1, T20), for
 /// jumping to a replied-to DM that is not loaded yet: newest first,
 /// `next_before_seq` paging older messages as a page's does, and `has_newer`
@@ -153,6 +162,9 @@ struct ConversationMessageSnapshot {
     reply_to: Option<ConversationReplySnapshot>,
     attachments: Vec<DmAttachmentSnapshot>,
     reactions: Vec<ConversationReactionSnapshot>,
+    /// Polls: the card for a marked DM whose definition this device holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    poll: Option<ConversationPollSnapshot>,
     /// #142: whether the shared register pins this DM; sent only when true.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pinned: bool,
@@ -182,6 +194,58 @@ struct ConversationReactionSnapshot {
     emoji: String,
     count: usize,
     reacted_by_me: bool,
+}
+
+/// Polls: one option of a DM poll card.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationPollOptionSnapshot {
+    text: String,
+    count: u32,
+    chosen: bool,
+}
+
+/// Polls: a DM's card, with this reader's own choice and standing.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationPollSnapshot {
+    question: String,
+    options: Vec<ConversationPollOptionSnapshot>,
+    multiple: bool,
+    show_voters: bool,
+    ends_at_ms: Option<u64>,
+    ended_at_ms: Option<u64>,
+    total_votes: u32,
+    my_choices: u16,
+    can_vote: bool,
+    can_end: bool,
+}
+
+impl ConversationPollSnapshot {
+    fn of(poll: hub_app::ConversationPoll) -> Self {
+        let options = poll
+            .options
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| ConversationPollOptionSnapshot {
+                text,
+                count: poll.counts.get(index).copied().unwrap_or_default(),
+                chosen: poll.my_choices & (1 << index) != 0,
+            })
+            .collect();
+        Self {
+            question: poll.question,
+            options,
+            multiple: poll.multiple,
+            show_voters: poll.show_voters,
+            ends_at_ms: poll.ends_at_ms,
+            ended_at_ms: poll.ended_at_ms,
+            total_votes: poll.total_votes,
+            my_choices: poll.my_choices,
+            can_vote: poll.can_vote,
+            can_end: poll.can_end,
+        }
+    }
 }
 
 /// The DM a reply answers (test round 1, T20), resolved from this device's
@@ -466,6 +530,162 @@ impl DesktopState {
                     target,
                     &emoji,
                     present,
+                )
+            });
+            device.lock();
+            draft.map_err(map_change_error)?
+        };
+        self.send_packet_for_request(peer, draft, None).await
+    }
+
+    /// Polls: sends a poll's fallback message and its definition, or, when
+    /// `target_delivery_id` names a fallback this device already sent, only
+    /// the definition again. A definition the local send refuses after the
+    /// message went out answers `setup_failed`, so the caller can offer a
+    /// retry without sending a second message.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_direct_poll(
+        &self,
+        peer_account_id: String,
+        question: String,
+        options: Vec<String>,
+        multiple: bool,
+        show_voters: bool,
+        ends_at_ms: Option<u64>,
+        target_delivery_id: Option<String>,
+    ) -> Result<DirectPollResponse, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let target = target_delivery_id
+            .as_deref()
+            .map(parse_delivery_id)
+            .transpose()?;
+        let mut message = None;
+        let delivery = match target {
+            Some(target) => target,
+            None => {
+                let (device, binding) = self
+                    .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+                    .await?;
+                let draft = {
+                    let _operation = self.operations.write().await;
+                    if !self.device_binding_is_current(&binding, &device) {
+                        device.lock();
+                        return Err(DesktopStateError::MessageHistory);
+                    }
+                    let draft = hub_app::run_store_work(|| {
+                        self.app.message_history().poll_message_draft(
+                            device.identity().account_id(),
+                            peer,
+                            &question,
+                        )
+                    });
+                    device.lock();
+                    draft.map_err(map_change_error)?
+                };
+                let sent = self.send_packet_for_request(peer, draft, None).await?;
+                let delivery = parse_delivery_id(&sent.delivery_id)?;
+                message = Some(sent);
+                delivery
+            }
+        };
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let draft = {
+            let _operation = self.operations.write().await;
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::MessageHistory);
+            }
+            let account = device.identity().account_id();
+            let draft = hub_app::run_store_work(|| {
+                self.app.message_history().poll_definition_draft(
+                    device.signing_device(),
+                    account,
+                    peer,
+                    delivery,
+                    &question,
+                    options,
+                    multiple,
+                    show_voters,
+                    ends_at_ms,
+                )
+            });
+            device.lock();
+            draft.map_err(map_change_error)?
+        };
+        match self.send_packet_for_request(peer, draft, None).await {
+            Ok(definition) => Ok(DirectPollResponse {
+                message: message.ok_or(DesktopStateError::MessageHistory)?,
+                definition_delivery_id: Some(definition.delivery_id),
+                setup_failed: false,
+            }),
+            Err(error) => match message {
+                Some(message) => Ok(DirectPollResponse {
+                    message,
+                    definition_delivery_id: None,
+                    setup_failed: true,
+                }),
+                None => Err(error),
+            },
+        }
+    }
+
+    /// Polls: sets this account's whole current choice set on a DM poll, or
+    /// withdraws it with zero.
+    pub async fn set_direct_poll_vote(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        choices: u16,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let target = parse_delivery_id(&delivery_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let draft = {
+            let _operation = self.operations.write().await;
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::MessageHistory);
+            }
+            let draft = hub_app::run_store_work(|| {
+                self.app.message_history().poll_vote_draft(
+                    device.identity().account_id(),
+                    peer,
+                    target,
+                    choices,
+                )
+            });
+            device.lock();
+            draft.map_err(map_change_error)?
+        };
+        self.send_packet_for_request(peer, draft, None).await
+    }
+
+    /// Polls: ends the author's DM poll early.
+    pub async fn end_direct_poll(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let target = parse_delivery_id(&delivery_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let draft = {
+            let _operation = self.operations.write().await;
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::MessageHistory);
+            }
+            let draft = hub_app::run_store_work(|| {
+                self.app.message_history().poll_end_draft(
+                    device.identity().account_id(),
+                    peer,
+                    target,
                 )
             });
             device.lock();
@@ -840,7 +1060,14 @@ fn map_change_error(error: MessageHistoryError) -> DesktopStateError {
         MessageHistoryError::ReactionAtCapacity => {
             DesktopStateError::DirectMessageReactionAtCapacity
         }
+        MessageHistoryError::PollTargetUnavailable => DesktopStateError::PollNotFound,
+        MessageHistoryError::PollAlreadyDefined => DesktopStateError::PollSetupFailed,
         MessageHistoryError::PollMessageNotEditable => DesktopStateError::PollMessageNotEditable,
+        MessageHistoryError::PollNotAuthor => DesktopStateError::PollNotAuthor,
+        MessageHistoryError::PollClosed => DesktopStateError::PollClosed,
+        MessageHistoryError::PollAlreadyEnded => DesktopStateError::PollAlreadyEnded,
+        MessageHistoryError::PollInvalidChoices => DesktopStateError::PollInvalidChoices,
+        MessageHistoryError::PollShape(_) => DesktopStateError::PollInvalidChoices,
         MessageHistoryError::Limit(_) => DesktopStateError::PacketPayloadTooLarge,
         _ => DesktopStateError::MessageHistory,
     }
@@ -880,6 +1107,7 @@ impl ConversationMessageSnapshot {
                 mentions_me,
                 unreadable: message.unreadable,
                 reactions: Vec::new(),
+                poll: None,
                 reply_to: None,
                 pinned: false,
                 pinned_at_ms: None,
@@ -910,6 +1138,7 @@ impl ConversationMessageSnapshot {
                     reacted_by_me: reaction.reactors.contains(&local_account),
                 })
                 .collect(),
+            poll: message.poll.map(ConversationPollSnapshot::of),
             reply_to: message.reply_to.map(ConversationReplySnapshot::from),
             pinned: message.pinned,
             pinned_at_ms: message.pinned.then_some(message.pinned_at_ms),
