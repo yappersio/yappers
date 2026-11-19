@@ -947,6 +947,38 @@ mod tests {
             )
         }
 
+        /// Commits the unchanged document with the caller's captured guard, for CAS tests.
+        fn commit_with_guards(
+            &self,
+            usage: &(Vec<u8>, Vec<u8>),
+            reservation: &AccountViewRelationshipReservation,
+        ) -> Result<SyncedRelationshipCommit, RelationshipStoreError> {
+            let snapshot = self
+                .store
+                .documents()
+                .get_relationship(&self.descriptor)
+                .unwrap()
+                .unwrap();
+            let mut candidate =
+                RelationshipDocument::load(self.descriptor.id_body.clone(), &snapshot.bytes)
+                    .unwrap();
+            self.store.relationships().commit_synced_document(
+                &self.descriptor,
+                Some(snapshot.revision),
+                &self.authority,
+                None,
+                Some(reservation),
+                usage,
+                &mut candidate,
+                &[],
+                &PeerSyncStateUpdate {
+                    key: self.peer_key,
+                    expected_revision: None,
+                    bytes: vec![41],
+                },
+            )
+        }
+
         fn state(&self) -> (RelationshipDocumentSnapshot, Option<PeerSyncStateSnapshot>) {
             (
                 self.store
@@ -1059,6 +1091,93 @@ mod tests {
         assert!(!committed.document_changed);
         assert_eq!(fixture.state().0, before.0);
         assert_eq!(fixture.state().1, Some(committed.peer_state));
+    }
+
+    /// The unchanged path is a CAS on both usage counters and the publication gate: a bump to
+    /// either the account or directory usage, or a non-zero gate, refuses the commit unchanged.
+    #[test]
+    fn unchanged_commit_refuses_changed_usage_or_a_publication_gate() {
+        for changed_directory in [false, true] {
+            let fixture = Fixture::new();
+            let account = fixture.descriptor.account_id();
+            let usage = fixture
+                .store
+                .relationships()
+                .prepare_sync_usage_guard(account)
+                .unwrap();
+            let evidence = fixture
+                .store
+                .account_views()
+                .load_checkpoint_candidate(account)
+                .unwrap();
+            let held_reservation = evidence
+                .reservations()
+                .iter()
+                .find(|reservation| reservation.document_id == fixture.descriptor.document_id)
+                .unwrap()
+                .clone();
+            let write = crate::durable_write(&fixture.store.database()).unwrap();
+            let mut account_usage =
+                crate::relationship::read_account_usage(&write, account).unwrap();
+            let mut directory_usage = crate::relationship::read_directory_usage(&write).unwrap();
+            if changed_directory {
+                directory_usage.event_bytes += 1;
+            } else {
+                account_usage.event_bytes += 1;
+            }
+            crate::relationship::persist_usage(&write, &account_usage, &directory_usage).unwrap();
+            write.commit().unwrap();
+
+            let before = fixture.state();
+            assert!(matches!(
+                fixture.commit_with_guards(&usage, &held_reservation),
+                Err(RelationshipStoreError::PublicationCasConflict)
+            ));
+            assert_eq!(fixture.state(), before);
+        }
+
+        let fixture = Fixture::new();
+        let account = fixture.descriptor.account_id();
+        let usage = fixture
+            .store
+            .relationships()
+            .prepare_sync_usage_guard(account)
+            .unwrap();
+        let evidence = fixture
+            .store
+            .account_views()
+            .load_checkpoint_candidate(account)
+            .unwrap();
+        let held_reservation = evidence
+            .reservations()
+            .iter()
+            .find(|reservation| reservation.document_id == fixture.descriptor.document_id)
+            .unwrap()
+            .clone();
+        let key = keys::reservation_key(account, fixture.descriptor.document_id);
+        let write = crate::durable_write(&fixture.store.database()).unwrap();
+        {
+            let mut table = write
+                .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+                .unwrap();
+            let mut stored =
+                reservation::decode(table.get(key.as_slice()).unwrap().unwrap().value()).unwrap();
+            stored.increment_publication_gate().unwrap();
+            table
+                .insert(
+                    key.as_slice(),
+                    reservation::encode(&stored).unwrap().as_slice(),
+                )
+                .unwrap();
+        }
+        write.commit().unwrap();
+
+        let before = fixture.state();
+        assert!(matches!(
+            fixture.commit_with_guards(&usage, &held_reservation),
+            Err(RelationshipStoreError::PublicationCasConflict)
+        ));
+        assert_eq!(fixture.state(), before);
     }
 
     /// 0.0.1 test #80: only records the stored document lacks need a verified reduction, and

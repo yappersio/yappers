@@ -1,12 +1,13 @@
 // The in-call control bar on a call's stage (0.0.1 test #188): mute, camera, screen share when
 // this device can capture, device settings and hang up, centred over the tiles. It reads the
 // same `CallStripModel` the strip and panel use and calls their actions; it captures nothing.
-// The bar floats over the picture and sleeps after a few seconds without pointer, touch or key
-// activity; moving over the stage, pressing it or focusing the bar brings it back. On a phone it
-// carries Back to the chat and keeps the call in the floating bar; on a desktop it folds the
-// chat to the side.
+// Under the strip over the chat the bar stays in place; on the large stage it floats over the
+// picture and sleeps after a few seconds without pointer, touch or key activity; moving over the
+// stage, pressing it or focusing the bar brings it back. Its size key enlarges the strip to the
+// large stage (hiding the chat) and shrinks it back; on a phone the large stage's key is Back to
+// the chat.
 
-import { ArrowLeft, MessageSquare, Mic, MicOff, PhoneOff } from "lucide-react";
+import { ArrowLeft, Maximize2, Mic, MicOff, Minimize2, PhoneOff } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -21,14 +22,12 @@ import type { CallStripModel } from "./useCallStrip";
 /** How long the bar stays after the last pointer, touch or key activity on the stage. */
 const IDLE_MS = 3500;
 
-export function CallStageBar({ model, showChatToggle = true, chatOpen = true,
-  chatAutoFolded = false, onToggleChat }: {
-  model: CallStripModel; showChatToggle?: boolean;
-  /** The chat the stage shows: the reader's choice unless the layout folded it. */
-  chatOpen?: boolean;
-  /** The layout folded a chat the reader keeps open; the key still opens it over the stage. */
-  chatAutoFolded?: boolean;
-  onToggleChat?(): void;
+export function CallStageBar({ model, large, onToggleSize }: {
+  model: CallStripModel;
+  /** The large stage (the bar floats and sleeps), not the strip over the chat. */
+  large: boolean;
+  /** Enlarge or shrink the call; absent where the stage is always large (the Canvas panel). */
+  onToggleSize?(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
@@ -38,6 +37,8 @@ export function CallStageBar({ model, showChatToggle = true, chatOpen = true,
   const bar = useRef<HTMLDivElement>(null);
   const [idle, setIdle] = useState(false);
   useEffect(() => {
+    setIdle(false);
+    if (!large) return undefined;
     const root = bar.current?.closest<HTMLElement>(".call-expansion-inner");
     if (root === null || root === undefined) return undefined;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -64,23 +65,23 @@ export function CallStageBar({ model, showChatToggle = true, chatOpen = true,
       root.removeEventListener("focusout", focusOut);
       if (timer !== null) clearTimeout(timer);
     };
-  }, []);
+  }, [large]);
   return (
     <div ref={bar} data-scope="call-stage" data-part="bar" data-mobile={mobile || undefined}
-      data-idle={idle || undefined}
+      data-floating={large || undefined} data-idle={idle || undefined}
       className="hub-has-scope hub-scope-call-stage hub-has-part hub-part-bar"
       onFocusCapture={() => setIdle(false)}
     >
       <div data-scope="call-stage" data-part="controls" role="group" aria-label={text.callControls}
         className="hub-has-scope hub-scope-call-stage hub-has-part hub-part-controls"
       >
-        {mobile && (
+        {mobile && large && onToggleSize !== undefined && (
           <HubIconButton
             size="md"
             label={messages.calls.backToChat}
             data-call-part="back"
             icon={<ArrowLeft size={18} />}
-            onClick={model.collapse}
+            onClick={onToggleSize}
           />
         )}
         <HubIconButton
@@ -103,15 +104,14 @@ export function CallStageBar({ model, showChatToggle = true, chatOpen = true,
           description={messages.screenShare.goLiveWith(model.name)}
         />
         <ScopedVoiceSettingsPopover part="stage-settings" />
-        {!mobile && showChatToggle && (
+        {onToggleSize !== undefined && !(mobile && large) && (
           <HubIconButton
             size="md"
-            label={chatOpen ? messages.calls.hideChat : messages.calls.showChat}
-            pressed={chatOpen}
-            data-call-part="chat"
-            data-call-chat-auto-folded={chatAutoFolded || undefined}
-            icon={<MessageSquare size={18} />}
-            onClick={onToggleChat}
+            label={large ? messages.calls.shrinkCall : messages.calls.enlargeCall}
+            data-call-part="size"
+            data-call-size={large ? "large" : "strip"}
+            icon={large ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+            onClick={onToggleSize}
           />
         )}
         <HubIconButton

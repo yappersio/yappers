@@ -126,9 +126,10 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeToken(
     token: JString<'_>,
 ) {
     let Some(app) = APP.get() else { return };
-    let Some(state) = crate::account_host::current(app.app_handle()) else {
+    let Some(runtime) = crate::account_host::current_runtime(app.app_handle()) else {
         return;
     };
+    let state = runtime.state();
     if !state
         .push_registration()
         .is_ok_and(|r| r.snapshot().enabled)
@@ -140,9 +141,11 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeToken(
         return;
     };
     let token: String = token.into();
+    // The state and its route come from the same runtime: a swap between the two lookups
+    // must not tag A's token with B's route.
     let route = app
         .try_state::<crate::account_host::AccountHost>()
-        .and_then(|host| host.active_push_route());
+        .and_then(|host| host.push_route(runtime.slot()));
     let _ = state.push_token_updated(2, 1, token.into_bytes(), None, route);
 }
 

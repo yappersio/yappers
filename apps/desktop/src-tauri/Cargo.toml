@@ -19,7 +19,7 @@ runtime-e2e = ["hub-net/swarm-hooks"]
 # Headless access for the bot swarm test harness (`apps/yappers-swarm`,
 # `src/swarm_hooks.rs`), with hub-app's modified-client switches for its
 # spammer bots (off until a bot sets them); no product build turns it on.
-swarm-hooks = ["hub-app/swarm-hooks", "dep:sha2"]
+swarm-hooks = ["hub-app/swarm-hooks"]
 # mimalloc as the global allocator (main.rs, and lib.rs on mobile), tuned to hand freed memory
 # back to the OS at once (`tune_mimalloc`); off unless a build asks for it, for the memory A/B.
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
@@ -30,8 +30,9 @@ sha2.workspace = true
 tauri-build = { version = "=2.6.3", features = [] }
 
 [dependencies]
-# Only the headless push capability guard hashes its run-owned catalog.
-sha2 = { workspace = true, optional = true }
+# The app catalog's SHA-256 and the headless push capability guard both hash
+# with the workspace's pinned crate.
+sha2.workspace = true
 data-encoding.workspace = true
 # `mimalloc` only: the allocator, and its sys crate for `mi_option_set` (`extended`).
 libmimalloc-sys = { workspace = true, features = ["extended"], optional = true }
@@ -41,6 +42,9 @@ hub-core.workspace = true
 hub-crypto.workspace = true
 hub-net.workspace = true
 hub-store.workspace = true
+# The catalog's one pinned Ed25519 key: the workspace's existing version, no
+# new package and no feature change.
+ed25519-dalek.workspace = true
 # Test round 1, T16: the link image fetch (`link_image.rs`), at the version
 # and with the one feature iroh already locks, so nothing new is fetched.
 # TLS comes preconfigured from hub-net: no process-wide rustls provider is
@@ -48,7 +52,8 @@ hub-store.workspace = true
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "=2.11.6", features = ["tray-icon"] }
+# `image-png` decodes the embedded per-look window icons for `set_icon`.
+tauri = { version = "=2.11.6", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "=2.5.5"
 thiserror.workspace = true
 # `net` resolves a link image's host itself; `io-util` serves its tests.
@@ -81,9 +86,9 @@ tauri-plugin-deep-link = "=2.4.9"
 [target.'cfg(target_os = "linux")'.dependencies]
 tauri-plugin-wdio-webdriver = { version = "=1.3.0-next.1", optional = true }
 # The screen capture permission handler (T13, `screen_share_commands.rs`): the
-# version wry and Tauri already lock, with the features they turn on, so
-# nothing new is fetched.
-webkit2gtk = "=2.0.2"
+# version wry and Tauri already lock, with the WebKitGTK 2.40 API the child
+# runner's ITP switch needs; nothing new is fetched.
+webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
 hub-audio-platform.workspace = true
@@ -95,14 +100,20 @@ ndk-context = "=0.1.1"
 [target.'cfg(target_os = "ios")'.dependencies]
 rustls = { version = "=0.23.46", default-features = false, features = ["ring"] }
 
-[target.'cfg(target_os = "windows")'.dependencies]
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 # The raw child webview the mini app runner builds with Tauri absent (note 33
-# section 8.3): the exact version Tauri already locks, with only the custom
-# protocol feature the `xdc` scheme needs; no other crate is added.
-wry = { version = "=0.55.1", default-features = false, features = ["protocol"] }
+# section 8.3): the exact version Tauri already locks, with the custom protocol
+# feature the `xdc` scheme needs, wry's X11 child window for Linux and its
+# closed-port proxy for macOS 14+. No other crate is added.
+wry = { version = "=0.55.1", default-features = false, features = [
+    "protocol",
+    "x11",
+    "mac-proxy",
+] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
 # WebView2's browser accelerator keys off in release builds (owner decision
-# D17); the versions Tauri's runtime already uses. Windows only: macOS and
-# Linux have no WebView2, and window_lifecycle.rs uses them under the same cfg.
+# D17); the versions Tauri's runtime already uses.
 webview2-com = "=0.38.2"
 windows-core = "=0.61.2"
 # The async-operation type of the Windows Hello interop call. It is already in the lock file and
@@ -124,6 +135,7 @@ windows = { workspace = true, features = [
     "Networking_Connectivity",
     "Security_Credentials_UI",
     "UI_Notifications",
+    "Win32_Globalization",
     "Win32_Security",
     "Win32_System_DataExchange",
     "Win32_System_Power",
@@ -192,6 +204,17 @@ objc2-core-media = { version = "=0.3.2", default-features = false, features = [
     "CMTime",
 ] }
 objc2 = "=0.6.4"
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-app-kit",
+    "WKContentRuleList",
+    "WKContentRuleListStore",
+    "WKUserContentController",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKWebsiteDataStore",
+] }
 block2 = "=0.6.2"
 dispatch2 = "=0.3.1"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = [
@@ -199,9 +222,12 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "NSArray",
     "NSDictionary",
     "NSError",
+    "NSProcessInfo",
     "NSString",
     "NSUserNotification",
     "NSValue",
+    "NSURL",
+    "NSURLRequest",
 ] }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",

@@ -593,7 +593,7 @@ fn an_unknown_stream_control_is_unknown_in_every_carrier() {
 
 #[test]
 fn a_media_control_message_of_an_unknown_kind_or_critical_field_is_unknown() {
-    for message in [&[4][..], &[4, 0x2a, 0x07][..], &[0x7f][..]] {
+    for message in [&[5][..], &[5, 0x2a, 0x07][..], &[0x7f][..]] {
         assert!(matches!(
             decode_canonical_body::<MediaControlMessage>(message),
             Err(CanonicalWireError::Unknown(UnknownPart::Kind(code))) if code == u16::from(message[0])

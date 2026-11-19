@@ -53,6 +53,10 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   screenDescription: "Ekranlarından birinin tamamı",
   window: "Pencere",
   windowDescription: "Yalnızca bir uygulamanın penceresi",
+  windowTipLead: "Pencere paylaşımı",
+  windowTipLabel: "Pencere paylaşımı",
+  windowTip:
+    "Üstü kapalı ya da simge durumundaki bir pencere yavaş güncellenebilir. Görünür tut ya da tüm ekranı paylaş.",
   resolution: "Çözünürlük",
   resolutionName: (resolution: "p360" | "p720" | "p1080" | "p1440" | "source") => {
     switch (resolution) {

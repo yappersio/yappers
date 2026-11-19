@@ -250,9 +250,6 @@ impl Store {
                 if stop.contains(&operation_id) {
                     return Ok(Vec::new());
                 }
-                if u64::try_from(results.len()).unwrap_or(u64::MAX) >= work_limit {
-                    return Err(RoomScopedDurableStoreError::WorkLimit);
-                }
                 let table = read.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?;
                 let key = operation_key(scope_id, operation_id);
                 let Some(raw) = table.get(key.as_slice())? else {
@@ -263,6 +260,9 @@ impl Store {
                     }
                     return Err(RoomScopedDurableStoreError::MissingOperation { operation_id });
                 };
+                if u64::try_from(results.len()).unwrap_or(u64::MAX) >= work_limit {
+                    return Err(RoomScopedDurableStoreError::WorkLimit);
+                }
                 let operation = decode_operation_row(raw.value(), scope_id, operation_id)?;
                 optional.extend(optional_dependencies(&operation));
                 let dependencies = direct_dependencies(&operation);

@@ -151,6 +151,23 @@ describe("GoLiveDialogView", () => {
     );
   });
 
+  it("puts the covered-or-minimized window tip on the Window choice only, in both languages", () => {
+    const screen = render();
+    expect(byRole(screen, "button", "Sharing a window")).toBeNull();
+
+    const window = render({ choice: { ...CHOICE, surface: "window" } });
+    expect(byRole(window, "button", "Sharing a window")).not.toBeNull();
+    // The tip sits outside the card's label, so the radio keeps its own name.
+    expect(byRole(window, "radio", "Window")).not.toBeNull();
+    expect(words(window)).toContain("Sharing a window");
+    // The note opens from the (?) and is not inline copy in the dialog.
+    expect(words(window)).not.toContain("A window that is covered or minimized");
+
+    const turkish = render({ choice: { ...CHOICE, surface: "window" }, locale: "tr" });
+    expect(byRole(turkish, "button", "Pencere payla\u015f\u0131m\u0131")).not.toBeNull();
+    expect(byRole(turkish, "radio", "Pencere")).not.toBeNull();
+  });
+
   it("offers every resolution and frame rate the device can encode, the chosen ones selected", () => {
     const html = render();
     for (const name of ["720p", "1080p", "1440p", "Source", "15 fps", "30 fps", "60 fps"]) {

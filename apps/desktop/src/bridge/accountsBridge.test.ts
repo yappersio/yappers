@@ -8,11 +8,13 @@ import {
   accountsAdd,
   accountsAvatar,
   accountsBindUi,
+  accountsKeepInactiveConnected,
   accountsList,
   accountsRemove,
   accountsRename,
   accountsReportUnread,
   accountsSetAutoOpen,
+  accountsSetKeepInactiveConnected,
   accountsSwitch,
   listenForAccountsPhase,
   listenForAccountsPushWake,
@@ -20,6 +22,8 @@ import {
   parseAccountBinding,
   parseAccountSlotEntry,
   parseAccountSlots,
+  webStoragePurgeAck,
+  webStoragePurgePending,
 } from "./accountsBridge";
 import { BridgeValidationError } from "./commandErrors";
 
@@ -189,6 +193,14 @@ describe("the account commands", () => {
     await expect(accountsSetAutoOpen(SLOT_B, true)).resolves.toHaveLength(2);
     expect(invoke).toHaveBeenLastCalledWith("accounts_set_auto_open", { slot: SLOT_B, enabled: true });
 
+    vi.mocked(invoke).mockResolvedValueOnce(true);
+    await expect(accountsKeepInactiveConnected()).resolves.toBe(true);
+    expect(invoke).toHaveBeenLastCalledWith("accounts_keep_inactive_connected");
+
+    vi.mocked(invoke).mockResolvedValueOnce(false);
+    await expect(accountsSetKeepInactiveConnected(false)).resolves.toBe(false);
+    expect(invoke).toHaveBeenLastCalledWith("accounts_set_keep_inactive_connected", { enabled: false });
+
     vi.mocked(invoke).mockResolvedValueOnce(null);
     await expect(accountsReportUnread(7)).resolves.toBeUndefined();
     expect(invoke).toHaveBeenLastCalledWith("accounts_report_unread", { count: 7 });
@@ -203,6 +215,20 @@ describe("the account commands", () => {
     vi.mocked(invoke).mockResolvedValueOnce(null);
     await expect(accountsAvatar(SLOT_A)).resolves.toBeNull();
     expect(invoke).toHaveBeenLastCalledWith("accounts_avatar", { slot: SLOT_A });
+
+    vi.mocked(invoke).mockResolvedValueOnce([SLOT_A, SLOT_B]);
+    await expect(webStoragePurgePending()).resolves.toEqual([SLOT_A, SLOT_B]);
+    expect(invoke).toHaveBeenLastCalledWith("web_storage_purge_pending");
+    vi.mocked(invoke).mockResolvedValueOnce(null);
+    await expect(webStoragePurgeAck([SLOT_A])).resolves.toBeUndefined();
+    expect(invoke).toHaveBeenLastCalledWith("web_storage_purge_ack", { slots: [SLOT_A] });
+  });
+
+  it("never sends a slot that is not one in a purge acknowledgement", async () => {
+    for (const slot of ["../x", "0123456789ABCDEF", "0123456789abcde"]) {
+      await expect(webStoragePurgeAck([SLOT_A, slot])).rejects.toThrow(BridgeValidationError);
+    }
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("never sends a slot that is not one", async () => {

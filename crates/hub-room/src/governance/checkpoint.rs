@@ -1703,7 +1703,7 @@ pub(super) fn covered_frontier_matches(graph: &Graph, node: NodeId) -> bool {
 /// content may still need -- incarnations, denials, losses and their
 /// statements, grants, roles' definitions, invites, the genesis and the
 /// chain of ownership -- is kept whole.
-fn replaceable(action: &Action) -> bool {
+pub(crate) fn replaceable(action: &Action) -> bool {
     matches!(
         action,
         Action::SpaceUpdated(_)

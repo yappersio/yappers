@@ -2113,6 +2113,17 @@ mod tests {
             previous: Option<RoomOperationId>,
             marker: u8,
         ) -> SignedRoomScopedOperation {
+            self.message_with_causal_parents(room_id, seq, previous, marker, Vec::new())
+        }
+
+        fn message_with_causal_parents(
+            &self,
+            room_id: RoomId,
+            seq: u64,
+            previous: Option<RoomOperationId>,
+            marker: u8,
+            causal_parents: Vec<RoomOperationId>,
+        ) -> SignedRoomScopedOperation {
             let body = RoomScopedOperationIdBody {
                 ext: Default::default(),
                 version: WireVersion::new(),
@@ -2123,7 +2134,7 @@ mod tests {
                 author_manifest_id: self.manifest.manifest_id,
                 author_seq: seq,
                 previous_operation_id: previous,
-                causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+                causal_parents: BoundedVec::new(causal_parents).unwrap(),
                 authority: scoped_operation_authority(room_id),
                 created_at_ms: seq * 10 + u64::from(marker) + 1,
                 operation_kind: RoomOperationKind::MESSAGE,
@@ -2782,6 +2793,43 @@ mod tests {
             store.room_scoped_durable_closure(scope_id, &heads, &[], 39),
             Err(room_scoped_durable::RoomScopedDurableStoreError::WorkLimit)
         ));
+    }
+
+    /// A closure of exactly `work_limit` operations whose last dependency is a pruned operation
+    /// with a stub reads whole: an absent-by-design parent met at the boundary is a leaf, not a
+    /// reason to refuse.
+    #[test]
+    fn an_absent_optional_parent_at_the_work_limit_is_not_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
+        let missing = RoomOperationId::from_bytes([77; 32]);
+        let write = store.database().begin_write().unwrap();
+        prune_in_write(&write, scope_id, &[], &stubs_for(scope_id, &[missing])).unwrap();
+        write.commit().unwrap();
+
+        let first = account.message_with_causal_parents(ROOM, 1, None, 1, vec![missing]);
+        let mut operations = vec![first];
+        let mut previous = Some(operations[0].unsigned.operation_id);
+        for seq in 2..=40_u64 {
+            let operation = account.message(ROOM, seq, previous, seq as u8);
+            previous = Some(operation.unsigned.operation_id);
+            operations.push(operation);
+        }
+        store
+            .commit_room_scoped_admission(&batch_of(&account, ROOM, operations), 64)
+            .unwrap();
+
+        let heads = store.room_scoped_heads(scope_id, generation_id).unwrap();
+        assert_eq!(
+            store
+                .room_scoped_durable_closure(scope_id, &heads, &[], 40)
+                .unwrap()
+                .len(),
+            40
+        );
     }
 
     /// `ROOM`'s scope-log heads in `store`.

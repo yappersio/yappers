@@ -4,6 +4,8 @@
 //! lookup goes through [`current`] and does nothing when no account is open. A swap closes the
 //! old account completely and opens another slot in the same process: see [`AccountHost::swap_to`].
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -33,6 +35,9 @@ const WHOLE_DEVICE_WIPE_MARKER: &[u8; 8] = b"HUBWIPE1";
 pub(crate) struct AccountHost {
     root: PathBuf,
     current: RwLock<Phase>,
+    /// Wakes every waiter when the phase changes: a push wake waits on it for an open or a
+    /// swap to end (H2).
+    phase_changed: tokio::sync::Notify,
     /// One swap, open, retry or remove at a time.
     pub(crate) swap: tokio::sync::Mutex<()>,
     /// The session the page is bound to; 0 while no page is bound.
@@ -46,6 +51,19 @@ pub(crate) struct AccountHost {
     /// the registry already names the new account and Retry only finishes the bound.
     retry_runtime: Mutex<Option<Arc<AccountRuntime>>>,
     retry_state: Mutex<Option<Arc<DesktopState>>>,
+    /// The light runtime of every eligible inactive slot, started after the open account.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    light: tokio::sync::Mutex<HashMap<SlotId, LightHandle>>,
+    /// A whole-device wipe owns every slot: no light runtime may start until the
+    /// process restarts, or the wipe failed and the app keeps running.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    lights_suspended: AtomicBool,
+    #[cfg(test)]
+    light_fake: AtomicBool,
+    #[cfg(test)]
+    light_network_disabled: AtomicBool,
+    #[cfg(test)]
+    light_blocked: Mutex<std::collections::HashSet<SlotId>>,
     #[cfg(test)]
     sync_open: AtomicBool,
     #[cfg(test)]
@@ -56,6 +74,8 @@ pub(crate) struct AccountHost {
     step_hook: Mutex<Option<StepHook>>,
     #[cfg(test)]
     unregister_times_out: AtomicBool,
+    #[cfg(test)]
+    bind_ui_delay_ms: AtomicU64,
 }
 
 enum Phase {
@@ -165,6 +185,33 @@ impl AccountRuntime {
     }
 }
 
+/// One inactive slot's light runtime, or the recorder a host test drives in its place.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+enum LightHandle {
+    Real(Box<crate::light_runtime::LightRuntime>),
+    #[cfg(test)]
+    Fake,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl LightHandle {
+    async fn stop(self) {
+        match self {
+            Self::Real(runtime) => runtime.stop().await,
+            #[cfg(test)]
+            Self::Fake => {}
+        }
+    }
+
+    #[cfg(test)]
+    fn task_count(&self) -> usize {
+        match self {
+            Self::Fake => 2,
+            Self::Real(runtime) => runtime.task_count(),
+        }
+    }
+}
+
 /// Counts the live [`Active`] values and wakes the swap when the last one drops.
 struct InFlight {
     count: Mutex<usize>,
@@ -198,16 +245,6 @@ impl InFlight {
             }
         }
     }
-}
-
-/// The WebView profile a slot's start sweep takes: only a slot with a pending wipe may delete
-/// the profile, because every account shares it.
-fn webview_profile_for_sweep<'a>(
-    directory: &Path,
-    now_ms: u64,
-    profile: Option<&'a Path>,
-) -> Option<&'a Path> {
-    profile.filter(|_| hub_app::deadhand_wipe_pending(directory, now_ms))
 }
 
 /// Tries to take the only reference until `deadline`; a holder that drops within the bound is
@@ -265,6 +302,7 @@ impl AccountHost {
         let host = Self {
             root: root.to_path_buf(),
             current: RwLock::new(Phase::Opening),
+            phase_changed: tokio::sync::Notify::new(),
             swap: tokio::sync::Mutex::new(()),
             ui_session: AtomicU64::new(0),
             in_flight: Arc::new(InFlight::new()),
@@ -272,6 +310,16 @@ impl AccountHost {
             slots: Mutex::new(None),
             retry_runtime: Mutex::new(None),
             retry_state: Mutex::new(None),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            light: tokio::sync::Mutex::new(HashMap::new()),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            lights_suspended: AtomicBool::new(false),
+            #[cfg(test)]
+            light_fake: AtomicBool::new(false),
+            #[cfg(test)]
+            light_network_disabled: AtomicBool::new(false),
+            #[cfg(test)]
+            light_blocked: Mutex::new(std::collections::HashSet::new()),
             #[cfg(test)]
             sync_open: AtomicBool::new(false),
             #[cfg(test)]
@@ -282,6 +330,8 @@ impl AccountHost {
             step_hook: Mutex::new(None),
             #[cfg(test)]
             unregister_times_out: AtomicBool::new(false),
+            #[cfg(test)]
+            bind_ui_delay_ms: AtomicU64::new(0),
         };
         // A whole-device wipe that a kill interrupted owns every slot: open and adopt
         // nothing until prepare_startup finishes it.
@@ -294,10 +344,10 @@ impl AccountHost {
             Err(error) => {
                 let failure = root_failure(&error);
                 tracing::error!(code = failure.code(), %error, "accounts root did not open");
-                *host.write() = Phase::Failed {
+                host.set_phase(Phase::Failed {
                     slot: None,
                     failure,
-                };
+                });
             }
         }
         host
@@ -307,7 +357,7 @@ impl AccountHost {
     /// The page binds separately with `accounts_bind_ui`; a swap must not inherit an old binding.
     pub(crate) fn install(&self, slot: SlotId, state: DesktopState) -> Arc<AccountRuntime> {
         let runtime = Arc::new(AccountRuntime::new(slot, Arc::new(state)));
-        *self.write() = Phase::Ready(Arc::clone(&runtime));
+        self.set_phase(Phase::Ready(Arc::clone(&runtime)));
         runtime
     }
 
@@ -316,9 +366,36 @@ impl AccountHost {
         self.ui_session.load(Ordering::Acquire)
     }
 
+    /// The accounts root this host opened.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Records that a slot wipe owes its page storage a purge; a failure only delays it.
+    fn mark_page_storage_purge(&self, slot: &SlotId) {
+        if let Err(error) = crate::web_storage_purge::mark(&self.root, slot) {
+            tracing::warn!(
+                slot = %slot.as_str(),
+                %error,
+                "the page storage purge marker could not be written"
+            );
+        }
+    }
+
+    /// Drops a purge mark whose wipe never started: the account survives, so its page data must.
+    fn discard_page_storage_purge(&self, slot: &SlotId) {
+        if let Err(error) = crate::web_storage_purge::discard(&self.root, slot) {
+            tracing::warn!(
+                slot = %slot.as_str(),
+                %error,
+                "the page storage purge marker could not be rolled back"
+            );
+        }
+    }
+
     /// Records that an open attempt failed.
     pub(crate) fn fail(&self, slot: Option<SlotId>, failure: DesktopStartupFailure) {
-        *self.write() = Phase::Failed { slot, failure };
+        self.set_phase(Phase::Failed { slot, failure });
     }
 
     /// The current phase's failure, when it failed.
@@ -387,9 +464,30 @@ impl AccountHost {
         }
     }
 
+    /// Binds the loaded page to the current account while no swap can start between the wait
+    /// and the binding: the first call of a freshly loaded page. A slot whose page storage is
+    /// still waiting for its purge refuses the bind, so no command reads the old page's data.
+    pub(crate) async fn bind_ui_after_swap(&self) -> Result<(String, u64), &'static str> {
+        let _swap = self.swap.lock().await;
+        let pending_bind = self
+            .current_slot()
+            .is_some_and(|slot| crate::web_storage_purge::pending(&self.root).contains(&slot));
+        if pending_bind {
+            return Err("account_storage_purge_pending");
+        }
+        Ok(self.bind_ui())
+    }
+
     /// Binds the loaded page to the current account; the picker and a failed slot bind with
     /// no session. The picker binds no slot: every row is inert until one is chosen.
     pub(crate) fn bind_ui(&self) -> (String, u64) {
+        #[cfg(test)]
+        {
+            let delay = self.bind_ui_delay_ms.load(Ordering::Acquire);
+            if delay > 0 {
+                std::thread::sleep(Duration::from_millis(delay));
+            }
+        }
         let phase = self.read();
         if matches!(&*phase, Phase::Picker) {
             self.ui_session.store(0, Ordering::Release);
@@ -415,9 +513,18 @@ impl AccountHost {
         (slot, session)
     }
 
+    /// The window went to the background (`false`) or came back. The record waits for an
+    /// account that opens later, and the open account, answered here, hears it at once (H1).
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
-    pub(crate) fn foreground_changed(&self, foreground: bool) {
+    pub(crate) fn foreground_changed(
+        &self,
+        foreground: bool,
+        platform: &dyn SwapPlatform,
+    ) -> Option<Arc<DesktopState>> {
         self.foreground.store(foreground, Ordering::Release);
+        let state = self.current()?;
+        platform.apply_lifecycle(&state, foreground);
+        Some(state)
     }
 
     #[must_use]
@@ -507,6 +614,264 @@ impl AccountHost {
             .map_err(|error| CommandError::from_code(slot_error_code(&error)))
     }
 
+    /// Whether inactive accounts keep their light runtime (the owner's default).
+    pub(crate) fn keep_inactive_connected(&self) -> bool {
+        self.slots
+            .lock_unpoisoned()
+            .as_ref()
+            .is_none_or(crate::account_slots::AccountSlots::keep_inactive_connected)
+    }
+
+    /// Records the light-mode switch. Turning it off stops every light runtime at once.
+    pub(crate) async fn set_keep_inactive_connected(
+        &self,
+        enabled: bool,
+    ) -> Result<(), CommandError> {
+        {
+            let mut slots = self.slots.lock_unpoisoned();
+            let slots = slots
+                .as_mut()
+                .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
+            slots
+                .set_keep_inactive_connected(enabled)
+                .map_err(|error| CommandError::from_code(slot_error_code(&error)))?;
+        }
+        if !enabled {
+            self.stop_all_light_runtimes().await;
+        }
+        Ok(())
+    }
+
+    /// The eligible inactive slots, in registry order, with their directories.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn light_candidates(&self) -> Vec<(SlotId, PathBuf)> {
+        if !self.keep_inactive_connected()
+            || self.light_network_is_disabled()
+            || self.lights_suspended.load(Ordering::Acquire)
+            || self.whole_device_wipe_pending()
+        {
+            return Vec::new();
+        }
+        let active = self.current_slot();
+        let now = hub_core::time::unix_now_ms_saturating();
+        let slots = self.slots.lock_unpoisoned();
+        let Some(slots) = slots.as_ref() else {
+            return Vec::new();
+        };
+        slots
+            .accounts()
+            .iter()
+            .filter(|entry| {
+                active
+                    .as_ref()
+                    .is_none_or(|active| active.as_str() != entry.slot)
+            })
+            .filter_map(|entry| {
+                let slot = SlotId::parse(&entry.slot).ok()?;
+                let directory = slots.slot_dir(&slot);
+                self.light_slot_is_eligible(entry, &slot, &directory, now)
+                    .then_some((slot, directory))
+            })
+            .collect()
+    }
+
+    /// Whether the process runs with the network disabled (the host test sets it directly).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn light_network_is_disabled(&self) -> bool {
+        #[cfg(test)]
+        if self.light_network_disabled.load(Ordering::Acquire) {
+            return true;
+        }
+        crate::light_runtime::light_network_disabled()
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn light_slot_is_eligible(
+        &self,
+        entry: &crate::account_slots::AccountEntry,
+        slot: &SlotId,
+        directory: &Path,
+        now_ms: u64,
+    ) -> bool {
+        #[cfg(not(test))]
+        let _ = slot;
+        #[cfg(test)]
+        if self.light_fake.load(Ordering::Acquire) {
+            return entry.account_id.is_some()
+                && entry.last_failure.is_none()
+                && !self.light_blocked.lock_unpoisoned().contains(slot);
+        }
+        crate::light_runtime::slot_is_eligible(entry, directory, now_ms)
+    }
+
+    /// Starts and stops light runtimes until every eligible inactive slot has one and no other
+    /// slot does. One swap, open, retry or removal at a time.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) async fn reconcile_light_runtimes(&self, app: Option<&AppHandle>) {
+        let _swap = self.swap.lock().await;
+        self.reconcile_light_runtimes_locked(app).await;
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn reconcile_light_runtimes_locked(&self, app: Option<&AppHandle>) {
+        let candidates = self.light_candidates();
+        let mut lights = self.light.lock().await;
+        let stale = lights
+            .keys()
+            .filter(|slot| !candidates.iter().any(|(wanted, _)| wanted == *slot))
+            .cloned()
+            .collect::<Vec<_>>();
+        for slot in stale {
+            if let Some(handle) = lights.remove(&slot) {
+                handle.stop().await;
+            }
+        }
+        // A switch-off that landed while the stale handles stopped wins: no runtime starts.
+        if !self.keep_inactive_connected() {
+            return;
+        }
+        let now = hub_core::time::unix_now_ms_saturating();
+        for (slot, directory) in candidates {
+            // A wipe that landed after the candidate list was read owns every slot.
+            if self.lights_suspended.load(Ordering::Acquire) || self.whole_device_wipe_pending() {
+                break;
+            }
+            if lights.contains_key(&slot) {
+                continue;
+            }
+            #[cfg(test)]
+            let handle = if self.light_fake.load(Ordering::Acquire) {
+                Some(LightHandle::Fake)
+            } else {
+                Self::start_real_light(app, &slot, &directory, now).await
+            };
+            #[cfg(not(test))]
+            let handle = Self::start_real_light(app, &slot, &directory, now).await;
+            if let Some(handle) = handle {
+                lights.insert(slot, handle);
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn start_real_light(
+        app: Option<&AppHandle>,
+        slot: &SlotId,
+        directory: &Path,
+        now_ms: u64,
+    ) -> Option<LightHandle> {
+        let app = app?;
+        match crate::light_runtime::LightRuntime::start(app, slot.clone(), directory, now_ms).await
+        {
+            Ok(runtime) => Some(LightHandle::Real(Box::new(runtime))),
+            Err(error) => {
+                tracing::warn!(slot = %slot.as_str(), %error, "light runtime: not started");
+                None
+            }
+        }
+    }
+
+    /// Stops one slot's light runtime, if it runs. Called before a full open of that slot.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) async fn stop_light_runtime(&self, slot: &SlotId) {
+        let handle = self.light.lock().await.remove(slot);
+        if let Some(handle) = handle {
+            handle.stop().await;
+        }
+    }
+
+    /// Stops every light runtime within one bound, for the quit deadline. A reconcile
+    /// that holds the light lock across an endpoint start cannot delay the exit forever.
+    pub(crate) async fn stop_all_light_runtimes_within(
+        &self,
+        timeout: std::time::Duration,
+    ) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            tokio::time::timeout(timeout, self.stop_all_light_runtimes())
+                .await
+                .is_ok()
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let _ = timeout;
+            true
+        }
+    }
+
+    /// Stops every light runtime: the switch off, app quit, or a wipe.
+    pub(crate) async fn stop_all_light_runtimes(&self) {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let handles = {
+                let mut lights = self.light.lock().await;
+                lights.drain().map(|(_, handle)| handle).collect::<Vec<_>>()
+            };
+            for handle in handles {
+                handle.stop().await;
+            }
+        }
+    }
+
+    /// A whole-device wipe owns every slot from here: no reconcile may start a
+    /// light runtime again, even if the best-effort wipe marker could not be written.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn suspend_light_runtimes(&self) {
+        self.lights_suspended.store(true, Ordering::Release);
+    }
+
+    /// The wipe failed and the app keeps running: lights may start again.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn resume_light_runtimes(&self) {
+        self.lights_suspended.store(false, Ordering::Release);
+    }
+
+    /// Records activity a light runtime saw and tells the page, so the picker and switcher
+    /// refresh without reading that slot's store.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn mark_light_activity(
+        &self,
+        slot: &SlotId,
+        count: u32,
+    ) -> Result<(), CommandError> {
+        if count == 0 {
+            return Ok(());
+        }
+        let mut slots = self.slots.lock_unpoisoned();
+        let slots = slots
+            .as_mut()
+            .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
+        slots
+            .mark_light_activity(slot, count)
+            .map_err(|error| CommandError::from_code(slot_error_code(&error)))
+    }
+
+    /// The local label a light notice shows, and whether the whole-app lock hides its content.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn light_notice_target(&self, slot: &SlotId) -> (String, bool) {
+        let label = self
+            .entries()
+            .and_then(|entries| {
+                entries
+                    .into_iter()
+                    .find(|entry| entry.slot == slot.as_str())
+                    .map(|entry| entry.label)
+            })
+            .unwrap_or_default();
+        (label, self.content_hidden())
+    }
+
+    /// Whether the open account's whole-app lock hides content. No open account counts as
+    /// hidden: the picker is a locked-surface screen.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn content_hidden(&self) -> bool {
+        self.current().is_none_or(|state| {
+            state
+                .app_lock_status()
+                .map_or(true, |status| status.locked())
+        })
+    }
+
     /// The number of account tasks the current runtime keeps, for the swap leak tests.
     #[cfg(test)]
     pub(crate) fn current_task_count(&self) -> Option<usize> {
@@ -518,7 +883,7 @@ impl AccountHost {
     fn reopen_root(&self, now_ms: u64) -> Result<(), DesktopStartupFailure> {
         let slots = AccountSlots::open(&self.root, now_ms).map_err(|error| root_failure(&error))?;
         *self.slots.lock_unpoisoned() = Some(slots);
-        *self.write() = Phase::Opening;
+        self.set_phase(Phase::Opening);
         Ok(())
     }
 }
@@ -607,6 +972,14 @@ pub(crate) fn current<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<DesktopState
         .and_then(|host| host.current())
 }
 
+/// The window went to the background (`false`) or came back; answers the open account, which
+/// has already heard it (H1).
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn foreground_changed(app: &AppHandle, foreground: bool) -> Option<Arc<DesktopState>> {
+    app.try_state::<AccountHost>()?
+        .foreground_changed(foreground, &AppPlatform(app))
+}
+
 /// The open account's runtime, for an app-level lookup that can do nothing without one.
 pub(crate) fn current_runtime<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<AccountRuntime>> {
     app.try_state::<AccountHost>()
@@ -653,16 +1026,24 @@ impl AccountHost {
             (listed, unlisted)
         };
         let mut wiped = Vec::new();
-        let webview_profile = crate::webview_profile::current();
         for (slot, directory) in listed {
-            let profile = webview_profile_for_sweep(&directory, now_ms, webview_profile.as_deref());
-            match hub_app::deadhand_start(&directory, now_ms, &[], profile).await {
+            // Only a whole-device wipe takes the one WebView profile every account shares; a
+            // slot's own wipe or Start fresh leaves it for the other accounts. Its page
+            // storage is named here before the wipe, so a kill mid-wipe leaves the purge due.
+            let wiping = hub_app::deadhand_wipe_pending(&directory, now_ms);
+            if wiping {
+                self.mark_page_storage_purge(&slot);
+            }
+            match hub_app::deadhand_start(&directory, now_ms, &[], None).await {
                 Ok(hub_app::DeadhandStart::Continue) => {}
                 Ok(_) => {
                     tracing::info!(slot = %slot.as_str(), "a start sweep finished this slot");
                     wiped.push(slot);
                 }
                 Err(error) => {
+                    if wiping && !hub_app::deadhand_wipe_pending(&directory, now_ms) {
+                        self.discard_page_storage_purge(&slot);
+                    }
                     tracing::warn!(slot = %slot.as_str(), %error, "a start sweep could not finish");
                 }
             }
@@ -677,7 +1058,19 @@ impl AccountHost {
                 );
                 continue;
             }
+            let slot = directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| SlotId::parse(name).ok());
+            if let Some(slot) = &slot {
+                self.mark_page_storage_purge(slot);
+            }
             if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
+                if let Some(slot) = &slot
+                    && !hub_app::deadhand_wipe_pending(&directory, now_ms)
+                {
+                    self.discard_page_storage_purge(slot);
+                }
                 tracing::warn!(%error, "an unlisted account slot could not be wiped at start");
             }
         }
@@ -692,7 +1085,7 @@ impl AccountHost {
         if startup_slot.is_none() {
             // No single choice: the page starts on the picker with every account closed.
             self.ui_session.store(0, Ordering::Release);
-            *self.write() = Phase::Picker;
+            self.set_phase(Phase::Picker);
         }
         Ok(startup_slot)
     }
@@ -746,6 +1139,8 @@ impl AccountHost {
         crate::runtime_e2e::install_synthetic_voice(runtime.state());
         startup.start_app_services_once(app);
         runtime.start_services_once(app);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        spawn_light_reconcile(app);
     }
 
     /// Whether another slot already caches `account_id`.
@@ -896,6 +1291,7 @@ impl AccountHost {
             }
         }
         self.remove_inactive_slot(target).await?;
+        platform.light_after_open();
         Ok(is_active)
     }
 
@@ -950,8 +1346,15 @@ impl AccountHost {
         let directory = self
             .slot_dir(slot)
             .ok_or_else(|| CommandError::from_code("account_slot_unknown"))?;
+        // The page storage lives in the shared WebView profile, so its purge is recorded
+        // before the directory can go. A mark that cannot be written refuses the wipe.
+        crate::web_storage_purge::mark(&self.root, slot).map_err(|error| {
+            tracing::warn!(slot = %slot.as_str(), %error, "the page storage purge marker could not be written");
+            CommandError::from_code("account_remove_wipe_failed")
+        })?;
         if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
             if !hub_app::wipe_pending(&directory) {
+                self.discard_page_storage_purge(slot);
                 tracing::warn!(slot = %slot.as_str(), %error, "the removed slot could not be wiped");
                 return Err(CommandError::from_code("account_remove_wipe_failed"));
             }
@@ -1034,13 +1437,15 @@ impl AccountHost {
         Ok(())
     }
 
-    /// Deletes `accounts.json` and `push-routes.json`, answering whether both are gone. The
-    /// next start rebuilds a new registry from the directories that survived.
+    /// Deletes `accounts.json`, `push-routes.json` and the page-storage purge list, answering
+    /// whether all are gone. A whole-device wipe clears the shared profile, so no slot purge
+    /// remains to run; the next start rebuilds a new registry from the directories that survived.
     pub(crate) fn delete_registry_files(&self) -> bool {
         let mut deleted = true;
         for name in [
             crate::account_slots::ACCOUNTS_FILE,
             crate::account_slots::PUSH_ROUTES_FILE,
+            crate::web_storage_purge::WEB_STORAGE_PURGE_FILE,
         ] {
             let path = self.root.join(name);
             match std::fs::remove_file(&path) {
@@ -1333,15 +1738,15 @@ impl AccountHost {
             .is_some_and(|slots| slots.accounts().iter().any(|entry| entry.push_enabled))
     }
 
-    /// The active slot's push route, as the registration extension carries it.
+    /// One slot's push route, as the registration extension carries it. The caller passes the
+    /// slot whose state it registers, so a swap between the two lookups cannot mix accounts.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
-    pub(crate) fn active_push_route(&self) -> Option<[u8; 8]> {
-        let slot = self.current_runtime()?.slot().clone();
+    pub(crate) fn push_route(&self, slot: &SlotId) -> Option<[u8; 8]> {
         let route = self
             .slots
             .lock_unpoisoned()
             .as_ref()
-            .and_then(|slots| slots.entry(&slot).cloned())?
+            .and_then(|slots| slots.entry(slot).cloned())?
             .push_route;
         route_bytes(&route)
     }
@@ -1398,6 +1803,43 @@ impl AccountHost {
             label: routed.0,
             slot: routed.1,
         }
+    }
+
+    /// Waits for the phase `ready` accepts; every phase change checks again. The caller bounds
+    /// the wait with its own budget.
+    async fn wait_for_phase<T>(&self, ready: impl Fn(&Phase) -> Option<T>) -> T {
+        loop {
+            let changed = self.phase_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let value = ready(&self.read());
+            if let Some(value) = value {
+                return value;
+            }
+            changed.await;
+        }
+    }
+
+    /// [`Self::route_wake`] once no open or swap is under way. A push that launched the app
+    /// reaches the account it woke instead of the cold notice (H2); the picker and a failed
+    /// open answer at once.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub(crate) async fn route_wake_when_settled(&self, tag: Option<&str>) -> WakeRoute {
+        self.wait_for_phase(|phase| {
+            (!matches!(phase, Phase::Opening | Phase::Switching)).then_some(())
+        })
+        .await;
+        self.route_wake(tag)
+    }
+
+    /// The open account's runtime, waiting for an account to open, the first one or a swap's.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub(crate) async fn runtime_when_open(&self) -> Arc<AccountRuntime> {
+        self.wait_for_phase(|phase| match phase {
+            Phase::Ready(runtime) => Some(Arc::clone(runtime)),
+            Phase::Opening | Phase::Failed { .. } | Phase::Picker | Phase::Switching => None,
+        })
+        .await
     }
 
     /// Records a routed wake's label for the native notice without opening the slot.
@@ -1487,11 +1929,16 @@ impl AccountHost {
             _ => return Err(CommandError::from_code("account_switching")),
         };
         let deadline = tokio::time::Instant::now() + self.drain_timeout();
+        let old_app = self.retry_state_app();
         let drained = self.take_retry_drain(deadline).await;
         if !drained {
             return Err(CommandError::from_code("account_switch_drain_timeout"));
         }
-        if self.forget_account_process_state().await.is_err() {
+        if self
+            .forget_account_process_state(old_app.as_ref())
+            .await
+            .is_err()
+        {
             return self
                 .finish_timed_out_swap(
                     target,
@@ -1501,10 +1948,15 @@ impl AccountHost {
                 )
                 .await;
         }
+        // The old app holds its store's data-directory lock; the target must not share it.
+        drop(old_app);
         let resource_dir = platform.resource_dir();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.stop_light_runtime(&target).await;
         self.open_target(&target, platform, resource_dir.as_deref())
             .await;
         platform.reload_page(&target);
+        platform.light_after_open();
         Ok(SwapReport {
             drained: true,
             restarted: false,
@@ -1555,6 +2007,7 @@ impl AccountHost {
             };
         };
         let old_slot = runtime.slot().clone();
+        let old_app = Arc::clone(runtime.state().app());
         {
             let mut slots = self.slots.lock_unpoisoned();
             let slots = slots
@@ -1579,7 +2032,7 @@ impl AccountHost {
         // 2. Close the UI gate, and keep an iOS process awake for the swap.
         let background = crate::ios_background_task::begin();
         self.ui_session.store(0, Ordering::Release);
-        *self.write() = Phase::Switching;
+        self.set_phase(Phase::Switching);
         platform.emit_switching();
         self.step(SwapStep::UiGateClosed);
         self.crash_point(2)?;
@@ -1622,23 +2075,36 @@ impl AccountHost {
         self.step(SwapStep::DrainDone);
         self.crash_point(5)?;
         // 6. Reset the process state.
-        if self.forget_account_process_state().await.is_err() {
+        if self
+            .forget_account_process_state(Some(&old_app))
+            .await
+            .is_err()
+        {
             return self
                 .finish_timed_out_swap(target, now, platform, None)
                 .await;
         }
         self.step(SwapStep::StateForgotten);
         self.crash_point(6)?;
+        // The old app holds the old store's data-directory lock. A failed commit reopens
+        // that slot below, so it must be gone by then; a successful commit opens another one.
+        drop(old_app);
         // 7. Commit the choice.
         if let Err(error) = self.set_active(&target, now) {
             tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
             self.reopen_after_registry_failure(&old_slot, platform)
                 .await;
+            // The registry and the phase name A again, but the page's session was closed at
+            // step 2: reload so it binds A instead of answering every command with
+            // `account_switching`.
+            platform.reload_page(&old_slot);
             return Err(CommandError::from_code("accounts_registry_write_failed"));
         }
         self.step(SwapStep::RegistryWritten);
         self.crash_point(7)?;
         // 8. Open the target.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.stop_light_runtime(&target).await;
         self.step(SwapStep::TargetOpenStarted);
         let resource_dir = platform.resource_dir();
         self.open_target(&target, platform, resource_dir.as_deref())
@@ -1648,6 +2114,7 @@ impl AccountHost {
         self.crash_point(8)?;
         // 9. Reload: the new page binds at step 10.
         platform.reload_page(&target);
+        platform.light_after_open();
         Ok(SwapReport {
             drained: true,
             restarted: false,
@@ -1674,7 +2141,7 @@ impl AccountHost {
         let now = hub_core::time::unix_now_ms_saturating();
         let background = crate::ios_background_task::begin();
         self.ui_session.store(0, Ordering::Release);
-        *self.write() = Phase::Switching;
+        self.set_phase(Phase::Switching);
         platform.emit_switching();
         self.step(SwapStep::UiGateClosed);
         platform.clear_notifications();
@@ -1682,10 +2149,12 @@ impl AccountHost {
         self.step(SwapStep::EdgesEnded);
         if let Err(error) = self.set_active(&target, now) {
             tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
-            *self.write() = Phase::Picker;
+            self.set_phase(Phase::Picker);
             return Err(CommandError::from_code("accounts_registry_write_failed"));
         }
         self.step(SwapStep::RegistryWritten);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.stop_light_runtime(&target).await;
         self.step(SwapStep::TargetOpenStarted);
         let resource_dir = platform.resource_dir();
         self.open_target(&target, platform, resource_dir.as_deref())
@@ -1693,6 +2162,7 @@ impl AccountHost {
         drop(background);
         self.step(SwapStep::TargetOpened);
         platform.reload_page(&target);
+        platform.light_after_open();
         Ok(SwapReport {
             drained: true,
             restarted: false,
@@ -1721,6 +2191,7 @@ impl AccountHost {
             }
         }
         let now = hub_core::time::unix_now_ms_saturating();
+        let old_app = self.retry_state_app();
         // A previous timed-out swap may still hold the old runtime: finish its drain
         // before this open, or the old store stays open beside the new one.
         if self.retry_drain_pending() {
@@ -1730,7 +2201,11 @@ impl AccountHost {
                     .finish_timed_out_swap(target, now, platform, None)
                     .await;
             }
-            if self.forget_account_process_state().await.is_err() {
+            if self
+                .forget_account_process_state(old_app.as_ref())
+                .await
+                .is_err()
+            {
                 return self
                     .finish_timed_out_swap(target, now, platform, None)
                     .await;
@@ -1738,7 +2213,7 @@ impl AccountHost {
         }
         let background = crate::ios_background_task::begin();
         self.ui_session.store(0, Ordering::Release);
-        *self.write() = Phase::Switching;
+        self.set_phase(Phase::Switching);
         platform.emit_switching();
         self.step(SwapStep::UiGateClosed);
         self.crash_point(2)?;
@@ -1753,20 +2228,29 @@ impl AccountHost {
         self.crash_point(4)?;
         self.step(SwapStep::DrainDone);
         self.crash_point(5)?;
-        if self.forget_account_process_state().await.is_err() {
+        if self
+            .forget_account_process_state(old_app.as_ref())
+            .await
+            .is_err()
+        {
             return self
                 .finish_timed_out_swap(target, now, platform, None)
                 .await;
         }
         self.step(SwapStep::StateForgotten);
         self.crash_point(6)?;
+        // The old app holds its store's data-directory lock; a failed commit reopens it.
+        drop(old_app);
         if let Err(error) = self.set_active(&target, now) {
             tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
             self.reopen_after_registry_failure(old_slot, platform).await;
+            platform.reload_page(old_slot);
             return Err(CommandError::from_code("accounts_registry_write_failed"));
         }
         self.step(SwapStep::RegistryWritten);
         self.crash_point(7)?;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.stop_light_runtime(&target).await;
         self.step(SwapStep::TargetOpenStarted);
         let resource_dir = platform.resource_dir();
         self.open_target(&target, platform, resource_dir.as_deref())
@@ -1775,6 +2259,7 @@ impl AccountHost {
         self.step(SwapStep::TargetOpened);
         self.crash_point(8)?;
         platform.reload_page(&target);
+        platform.light_after_open();
         Ok(SwapReport {
             drained: true,
             restarted: false,
@@ -1829,6 +2314,10 @@ impl AccountHost {
             slot = %target.as_str(),
             "the old account could not drain; Retry runs the drain again"
         );
+        // The page still shows the switching modal. Reload it against the slot the registry
+        // now names: the bind answers that slot (or its failure) with session 0, and the
+        // startup error screen offers Retry and "Switch account" without killing the app.
+        platform.reload_page(&target);
         Ok(SwapReport {
             drained: false,
             restarted: false,
@@ -1874,6 +2363,18 @@ impl AccountHost {
     fn retry_drain_pending(&self) -> bool {
         self.retry_runtime.lock_unpoisoned().is_some()
             || self.retry_state.lock_unpoisoned().is_some()
+    }
+
+    /// The app of the account a timed-out swap kept for Retry, if one is kept:
+    /// the step-6 guard count must not see another account's light runtime.
+    fn retry_state_app(&self) -> Option<Arc<hub_app::HubApp>> {
+        if let Some(state) = self.retry_state.lock_unpoisoned().as_ref() {
+            return Some(Arc::clone(state.app()));
+        }
+        self.retry_runtime
+            .lock_unpoisoned()
+            .as_ref()
+            .map(|runtime| Arc::clone(runtime.state().app()))
     }
 
     async fn take_retry_drain(&self, deadline: tokio::time::Instant) -> bool {
@@ -1941,6 +2442,7 @@ impl AccountHost {
             return;
         }
         self.record_ready(target, runtime.state());
+        platform.start_app_services();
         platform.start_services(&runtime);
         platform.privacy_cover(runtime.state());
         platform.apply_foreground(runtime.state(), self.foreground());
@@ -1967,12 +2469,19 @@ impl AccountHost {
         let mut slots = self.slots.lock_unpoisoned();
         let slots = slots.as_mut().ok_or(AccountSlotsError::UnknownSlot)?;
         slots.set_active(slot, now_ms)?;
-        slots.write_push_routes()
+        // The route snapshot is for external push tooling; a failed write must not turn a
+        // committed registry choice into a failed swap.
+        if let Err(error) = slots.write_push_routes() {
+            tracing::warn!(slot = %slot.as_str(), %error, "the push route list could not be rewritten after a swap");
+        }
+        Ok(())
     }
 
     /// Clears every process-level cache the old account left. Each line is a leak test.
+    /// `old` is the app being swapped away; another account's light guards are not counted.
     pub(crate) async fn forget_account_process_state(
         &self,
+        old: Option<&Arc<hub_app::HubApp>>,
     ) -> Result<(), hub_app::ProcessStateBusy> {
         crate::log_capture::release();
         crate::log_capture::clear_ring();
@@ -1982,7 +2491,7 @@ impl AccountHost {
         #[cfg(target_os = "android")]
         crate::android_push::forget_process_state();
         crate::recovery_clipboard::forget_process_state();
-        let result = hub_app::forget_process_state().await;
+        let result = hub_app::forget_process_state(old).await;
         if let Err(busy) = &result {
             tracing::warn!(
                 peers = busy.users.manifest_peers,
@@ -2004,6 +2513,42 @@ impl AccountHost {
     #[cfg(test)]
     pub(crate) fn use_sync_open(&self) {
         self.sync_open.store(true, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_fake_light_for_test(&self) {
+        self.light_fake.store(true, Ordering::Release);
+    }
+
+    /// The host test's deterministic stand-in for `HUB_NETWORK_DISABLED=1`.
+    #[cfg(test)]
+    pub(crate) fn set_light_network_disabled_for_test(&self) {
+        self.light_network_disabled.store(true, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn block_light_for_test(&self, slot: &SlotId) {
+        self.light_blocked.lock_unpoisoned().insert(slot.clone());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unblock_light_for_test(&self, slot: &SlotId) {
+        self.light_blocked.lock_unpoisoned().remove(slot);
+    }
+
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+    pub(crate) async fn light_running_for_test(&self, slot: &SlotId) -> bool {
+        self.light.lock().await.contains_key(slot)
+    }
+
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+    pub(crate) async fn light_task_count_for_test(&self) -> usize {
+        self.light
+            .lock()
+            .await
+            .values()
+            .map(LightHandle::task_count)
+            .sum()
     }
 
     #[cfg(test)]
@@ -2053,6 +2598,13 @@ impl AccountHost {
     pub(crate) fn set_drain_timeout(&self, timeout: Duration) {
         self.drain_timeout_ms
             .store(timeout.as_millis() as u64, Ordering::Release);
+    }
+
+    /// Delays the binding inside the swap lock, so a test can queue a switch behind it.
+    #[cfg(test)]
+    pub(crate) fn set_bind_ui_delay(&self, delay: Duration) {
+        self.bind_ui_delay_ms
+            .store(delay.as_millis() as u64, Ordering::Release);
     }
 
     /// Makes the next push unregistration turn the local choice off and never hear an
@@ -2126,10 +2678,13 @@ impl AccountHost {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn write(&self) -> std::sync::RwLockWriteGuard<'_, Phase> {
-        self.current
+    /// The only writer of the phase: every change wakes [`Self::wait_for_phase`]'s waiters.
+    fn set_phase(&self, phase: Phase) {
+        *self
+            .current
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = phase;
+        self.phase_changed.notify_waiters();
     }
 }
 
@@ -2199,6 +2754,64 @@ pub(crate) fn announce_push_wake<R: Runtime>(app: &AppHandle<R>, route: &WakeRou
     }
 }
 
+/// Records activity a light runtime saw and refreshes the page's account list.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn light_activity<R: Runtime>(app: &AppHandle<R>, slot: &SlotId, count: u32) {
+    let Some(host) = app.try_state::<AccountHost>() else {
+        return;
+    };
+    if host.mark_light_activity(slot, count).is_err() {
+        return;
+    }
+    let label = host
+        .entries()
+        .and_then(|entries| {
+            entries
+                .into_iter()
+                .find(|entry| entry.slot == slot.as_str())
+                .map(|entry| entry.label)
+        })
+        .unwrap_or_default();
+    let _ = app.emit(
+        ACCOUNTS_PUSH_WAKE_EVENT,
+        PushWakeEvent {
+            slot: slot.as_str().to_owned(),
+            label,
+        },
+    );
+}
+
+/// The only words a light notice carries before its content: the account's local label.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn light_notice_title<R: Runtime>(app: &AppHandle<R>, slot: &SlotId) -> String {
+    let label = app
+        .try_state::<AccountHost>()
+        .map(|host| host.light_notice_target(slot).0)
+        .unwrap_or_default();
+    if label.is_empty() {
+        "Yappers".to_owned()
+    } else {
+        label
+    }
+}
+
+/// Whether the whole-app lock hides every light runtime's notice content.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn light_content_hidden<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<AccountHost>()
+        .is_none_or(|host| host.content_hidden())
+}
+
+/// Reconciles the light runtimes after an open, swap or removal, off the calling task.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn spawn_light_reconcile(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let host = app.state::<AccountHost>();
+        host.reconcile_light_runtimes(Some(&app)).await;
+    });
+}
+
 #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 fn route_bytes(route: &str) -> Option<[u8; 8]> {
     let bytes = data_encoding::HEXLOWER.decode(route.as_bytes()).ok()?;
@@ -2221,16 +2834,32 @@ pub(crate) trait SwapPlatform: Send + Sync {
     fn record_open_failure(&self, failure: DesktopStartupFailure);
     fn emit_switching(&self);
     fn reload_page(&self, slot: &SlotId);
+    fn start_app_services(&self);
     fn start_services(&self, runtime: &Arc<AccountRuntime>);
     fn uninstall_global_shortcuts(&self);
     fn clear_notifications(&self);
     fn privacy_cover_off(&self);
     fn privacy_cover(&self, state: &DesktopState);
     fn apply_foreground(&self, state: &DesktopState, foreground: bool);
+    /// Hands a live `Suspended`/`Resumed` to the open account (H1). Unlike
+    /// [`Self::apply_foreground`] it never blocks: the lifecycle event runs on the UI thread.
+    fn apply_lifecycle(&self, state: &DesktopState, foreground: bool);
     fn end_mobile_services(&self);
     fn wants_restart_on_timeout(&self) -> bool;
     fn request_restart(&self);
     fn resource_dir(&self) -> Option<PathBuf>;
+    /// Reconciles the inactive slots' light runtimes after the page reloads.
+    fn light_after_open(&self) {}
+}
+
+/// The script a swap runs before the page reloads: the slot mirror is written for the next
+/// page load, and the reload runs even when the storage write throws (a full or disabled
+/// `localStorage`), so the page never stays on the old account's session.
+fn reload_script(slot: &SlotId) -> String {
+    format!(
+        "try {{ localStorage.setItem('yappers.active-slot.v1','{}'); }} finally {{ location.reload(); }}",
+        slot.as_str()
+    )
 }
 
 struct AppPlatform<'a>(&'a AppHandle);
@@ -2253,15 +2882,18 @@ impl SwapPlatform for AppPlatform<'_> {
     }
 
     fn reload_page(&self, slot: &SlotId) {
-        let script = format!(
-            "localStorage.setItem('yappers.active-slot.v1','{}');location.reload()",
-            slot.as_str()
-        );
+        let script = reload_script(slot);
         let Some(window) = self.0.get_webview_window("main") else {
             return;
         };
         if window.eval(&script).is_err() {
             let _ = window.reload();
+        }
+    }
+
+    fn start_app_services(&self) {
+        if let Some(startup) = self.0.try_state::<DesktopStartup>() {
+            startup.start_app_services_once(self.0);
         }
     }
 
@@ -2304,6 +2936,10 @@ impl SwapPlatform for AppPlatform<'_> {
         let _ = foreground;
     }
 
+    fn apply_lifecycle(&self, state: &DesktopState, foreground: bool) {
+        state.foreground_changed(foreground);
+    }
+
     fn end_mobile_services(&self) {
         #[cfg(target_os = "android")]
         crate::android_background::stop_transfer_service();
@@ -2323,6 +2959,11 @@ impl SwapPlatform for AppPlatform<'_> {
     fn resource_dir(&self) -> Option<PathBuf> {
         self.0.path().resource_dir().ok()
     }
+
+    fn light_after_open(&self) {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        spawn_light_reconcile(self.0);
+    }
 }
 
 #[cfg(test)]
@@ -2335,6 +2976,7 @@ mod tests {
         restart: AtomicBool,
         ios: bool,
         spawn_probe: bool,
+        app_services: AtomicBool,
         startup: Option<Arc<DesktopStartup>>,
     }
 
@@ -2345,6 +2987,7 @@ mod tests {
                 restart: AtomicBool::new(false),
                 ios: false,
                 spawn_probe: false,
+                app_services: AtomicBool::new(false),
                 startup: None,
             }
         }
@@ -2355,6 +2998,7 @@ mod tests {
                 restart: AtomicBool::new(false),
                 ios: true,
                 spawn_probe: false,
+                app_services: AtomicBool::new(false),
                 startup: None,
             }
         }
@@ -2385,6 +3029,11 @@ mod tests {
             self.record(&format!("reload:{}", slot.as_str()));
         }
 
+        fn start_app_services(&self) {
+            self.app_services.store(true, Ordering::Release);
+            self.record("app-services");
+        }
+
         fn start_services(&self, runtime: &Arc<AccountRuntime>) {
             if self.spawn_probe {
                 runtime.spawn("probe", std::future::pending());
@@ -2412,6 +3061,14 @@ mod tests {
                 "foreground-on"
             } else {
                 "foreground-off"
+            });
+        }
+
+        fn apply_lifecycle(&self, _state: &DesktopState, foreground: bool) {
+            self.record(if foreground {
+                "lifecycle-on"
+            } else {
+                "lifecycle-off"
             });
         }
 
@@ -2696,7 +3353,11 @@ mod tests {
         assert_eq!(crate::invalidation::last_emitted_revision_for_test(), 0);
         assert!(crate::received_file_safety::saved_attachments_empty_for_test());
         assert!(crate::recovery_clipboard::pending_is_empty_for_test());
-        let result = tauri::async_runtime::block_on(host.forget_account_process_state());
+        let current_app = host
+            .current_runtime()
+            .map(|runtime| Arc::clone(runtime.state().app()));
+        let result =
+            tauri::async_runtime::block_on(host.forget_account_process_state(current_app.as_ref()));
         assert!(result.is_ok(), "process state answered busy: {result:?}");
     }
 
@@ -2742,7 +3403,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(host.current().is_none(), "no task may start for A");
-        host.foreground_changed(false);
+        assert!(
+            host.foreground_changed(false, &TestPlatform::new(Arc::clone(&log)))
+                .is_none()
+        );
         drop(held);
         tauri::async_runtime::block_on(running).unwrap().unwrap();
         assert!(!host.foreground());
@@ -2753,6 +3417,69 @@ mod tests {
                 .any(|line| line == "foreground-off"),
             "the new slot did not receive the suspension: {log:?}"
         );
+    }
+
+    /// H1: a suspension or a resume after the open reaches the open account at once, not only
+    /// the record a later open applies.
+    #[test]
+    fn a_lifecycle_change_after_the_open_reaches_the_open_account() {
+        let (_root, host, _a, _b) = two_slots();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let suspended = host.foreground_changed(false, &platform);
+        assert!(suspended.is_some_and(|state| Arc::ptr_eq(&state, &host.current().unwrap())));
+        let resumed = host.foreground_changed(true, &platform);
+        assert!(resumed.is_some());
+        assert!(host.foreground());
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["lifecycle-off", "lifecycle-on"],
+            "the open account did not hear the lifecycle"
+        );
+    }
+
+    /// H2: a wake that arrives while a swap runs waits for it and reaches the account that
+    /// opened, instead of the cold notice the bare route answers mid-swap.
+    #[test]
+    fn a_wake_during_a_swap_waits_for_the_new_account() {
+        let (_root, host, _a, b) = two_slots();
+        let host = Arc::new(host);
+        let held = host.active().unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let swap_host = Arc::clone(&host);
+        let target = b.clone();
+        let running = tauri::async_runtime::spawn(async move {
+            swap_host.swap_for_test(target, false, &platform).await
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while host.ui_session() != 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(host.current().is_none(), "the swap is under way");
+        assert_eq!(host.route_wake_for_test(None), WakeRoute::ColdNotice);
+        let wake_host = Arc::clone(&host);
+        let wake =
+            tauri::async_runtime::spawn(
+                async move { wake_host.route_wake_when_settled(None).await },
+            );
+        let token_host = Arc::clone(&host);
+        let token = tauri::async_runtime::spawn(async move {
+            token_host.runtime_when_open().await.slot().clone()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(held);
+        tauri::async_runtime::block_on(running).unwrap().unwrap();
+        let (route, opened) = tauri::async_runtime::block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                (wake.await.unwrap(), token.await.unwrap())
+            })
+            .await
+        })
+        .expect("the waits ended with the swap");
+        assert_eq!(route, WakeRoute::Handled);
+        assert_eq!(opened, b);
+        assert_eq!(host.current_slot(), Some(b));
     }
 
     /// P11: a routed wake marks the inactive slot and touches no file under it.
@@ -2837,7 +3564,7 @@ mod tests {
         assert!(file.contains(&route));
         assert!(file.contains("\"notify\":true"));
         let active_route = host
-            .active_push_route()
+            .push_route(&host.current_slot().unwrap())
             .expect("the active slot has a route");
         assert_eq!(
             Some(active_route),
@@ -2848,6 +3575,36 @@ mod tests {
                     .push_route
             )
         );
+    }
+
+    /// Finding 7: a token callback keeps the route of the slot whose state it registers, even
+    /// while a swap has already closed the current account. Finding 13's shared-token guard
+    /// reads the registry the same way, so it still sees the other slot's push choice.
+    #[test]
+    fn a_push_route_and_the_other_slots_push_choice_survive_the_switching_phase() {
+        let (_root, host, a, b) = two_slots();
+        let host = Arc::new(host);
+        host.set_push_enabled(&b, true).unwrap();
+        let route_a = host.push_route(&a).expect("A has a route");
+        let held = host.active().unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let swapping = Arc::clone(&host);
+        let running = tauri::async_runtime::spawn(async move {
+            swapping.swap_for_test(b, false, &platform).await
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while host.ui_session() != 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            host.current_runtime().is_none(),
+            "the swap closed the phase"
+        );
+        assert_eq!(host.push_route(&a), Some(route_a));
+        assert!(host.another_slot_has_push(&a));
+        drop(held);
+        tauri::async_runtime::block_on(running).unwrap().unwrap();
     }
 
     #[test]
@@ -3028,15 +3785,43 @@ mod tests {
         let platform = TestPlatform::ios(Arc::clone(&log));
         let report = swap(&host, &b, &platform);
         assert!(report.timed_out && !report.drained && !report.restarted);
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|line| line == &format!("reload:{}", b.as_str())),
+            "the iOS timeout reloads the page against the new slot: {log:?}"
+        );
         assert_eq!(
             host.failure(),
             Some(DesktopStartupFailure::AccountSwitchDrainTimeout)
         );
         assert_eq!(host.current_slot().unwrap(), b);
         std::thread::sleep(std::time::Duration::from_millis(400));
+        // The timed-out swap stopped before step 8, so the target's light is still running.
+        tauri::async_runtime::block_on(async {
+            host.light.lock().await.insert(b.clone(), LightHandle::Fake);
+        });
+        assert!(tauri::async_runtime::block_on(
+            host.light_running_for_test(&b)
+        ));
         tauri::async_runtime::block_on(host.retry_drain_locked(&platform)).unwrap();
         assert!(host.failure().is_none());
         assert_eq!(host.current_slot().unwrap(), b);
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&b)),
+            "Retry opened the target while its light runtime still held the store"
+        );
+    }
+
+    /// Finding 5: a `localStorage.setItem` that throws must not skip the reload that binds the
+    /// page to the new account.
+    #[test]
+    fn the_reload_script_reloads_even_when_the_slot_mirror_write_throws() {
+        let slot = SlotId::parse("0001020304050607").unwrap();
+        let script = reload_script(&slot);
+        assert!(script.contains("try {"));
+        assert!(script.contains("finally { location.reload(); }"));
     }
 
     /// Finding 11: leaving a failed slot after a drain timeout first finishes that drain,
@@ -3122,11 +3907,44 @@ mod tests {
         let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
         let report = swap(&host, &b, &platform);
         assert!(report.drained);
+        assert!(
+            platform.app_services.load(Ordering::Acquire),
+            "the picker's open starts the app-level services too"
+        );
         assert_eq!(host.current_slot(), Some(b.clone()));
         let (slot, session) = host.bind_ui();
         assert_eq!(slot, b.as_str());
         assert_ne!(session, 0);
         assert!(host.active().is_ok());
+    }
+
+    /// Finding 11: a switch queued behind a page bind waits until the binding is stored, so the
+    /// boot cannot bind session 0 to a slot that is already switching. The bind runs on its own
+    /// thread so the queued switch can actually run during the delayed binding on the old code.
+    #[test]
+    fn a_switch_cannot_slip_between_waiting_for_and_binding_the_page() {
+        let (_root, host, a, b) = two_slots();
+        let host = Arc::new(host);
+        host.set_bind_ui_delay(Duration::from_millis(150));
+        let held = tauri::async_runtime::block_on(host.swap.lock());
+        let binding_host = Arc::clone(&host);
+        let binding = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(binding_host.bind_ui_after_swap())
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
+        let switching_host = Arc::clone(&host);
+        let target = b.clone();
+        let switching = tauri::async_runtime::spawn(async move {
+            switching_host.swap_for_test(target, false, &platform).await
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        drop(held);
+        let (slot, session) = binding.join().unwrap().unwrap();
+        assert_eq!(slot, a.as_str());
+        assert_ne!(session, 0, "the bind saw the account it waited for");
+        tauri::async_runtime::block_on(switching).unwrap().unwrap();
+        assert_eq!(host.current_slot().unwrap(), b);
     }
 
     /// Adding an account on the picker reuses the first start's empty slot instead of
@@ -3303,10 +4121,23 @@ mod tests {
         std::fs::write(a_dir.join("deadhand.wipe"), b"HUBWIPE1").unwrap();
         std::fs::write(b_dir.join("kept-b"), b"b").unwrap();
         std::fs::write(c_dir.join("kept-c"), b"c").unwrap();
+        std::fs::write(
+            root.path()
+                .join(crate::web_storage_purge::WEB_STORAGE_PURGE_FILE),
+            b"[]",
+        )
+        .unwrap();
         tauri::async_runtime::block_on(host.wipe_whole_device_slots(&a)).unwrap();
         assert!(!b_dir.exists());
         assert!(!c_dir.exists());
         assert!(!root.path().join("accounts.json").exists());
+        assert!(
+            !root
+                .path()
+                .join(crate::web_storage_purge::WEB_STORAGE_PURGE_FILE)
+                .exists(),
+            "the whole profile cleared every pending slot purge"
+        );
         drop(host);
 
         let fresh = AccountHost::open(root.path(), 0);
@@ -3356,24 +4187,6 @@ mod tests {
         );
     }
 
-    /// Finding 13: the start sweep hands the shared WebView profile to a slot wipe only when
-    /// that slot really has a pending marker.
-    #[test]
-    fn a_slot_wipe_takes_the_webview_profile_only_while_a_marker_is_pending() {
-        let directory = tempfile::tempdir().unwrap();
-        let profile = directory.path().join("profile");
-        std::fs::create_dir(&profile).unwrap();
-        assert_eq!(
-            webview_profile_for_sweep(directory.path(), 0, Some(&profile)),
-            None
-        );
-        std::fs::write(directory.path().join("deadhand.wipe"), b"HUBWIPE1").unwrap();
-        assert_eq!(
-            webview_profile_for_sweep(directory.path(), 0, Some(&profile)),
-            Some(profile.as_path())
-        );
-    }
-
     /// Finding 3: a root-scope Start fresh leaves a full old account beside the root; the
     /// whole-device wipe destroys it with the slots.
     #[test]
@@ -3391,6 +4204,79 @@ mod tests {
         std::fs::write(moved.join("kept"), b"old account").unwrap();
         tauri::async_runtime::block_on(host.wipe_whole_device_slots(&a)).unwrap();
         assert!(!moved.exists());
+    }
+
+    /// Finding 6: a `push-routes.json` that cannot be written must not fail a committed swap;
+    /// the registry is the authority and the route snapshot is best effort.
+    #[test]
+    fn a_refused_push_route_write_does_not_fail_the_swap() {
+        let (root, host, _a, b) = two_slots();
+        let routes = root.path().join(crate::account_slots::PUSH_ROUTES_FILE);
+        std::fs::remove_file(&routes).unwrap();
+        std::fs::create_dir(&routes).unwrap();
+        let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
+        let report = swap(&host, &b, &platform);
+        assert!(report.drained);
+        assert_eq!(host.current_slot().unwrap(), b);
+        assert!(
+            host.active().is_err(),
+            "the page has not bound the new account yet"
+        );
+        let (slot, _) = host.bind_ui();
+        assert_eq!(slot, b.as_str());
+    }
+
+    /// Finding 6: a swap whose registry write fails reopens A and reloads its page, so the
+    /// page binds a session instead of answering `account_switching` forever.
+    #[test]
+    fn a_swap_that_cannot_write_the_registry_reloads_the_reopened_account() {
+        let (root, host, a, b) = two_slots();
+        let registry = root.path().join(crate::account_slots::ACCOUNTS_FILE);
+        std::fs::remove_file(&registry).unwrap();
+        std::fs::create_dir(&registry).unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let error =
+            tauri::async_runtime::block_on(host.swap_for_test(b, false, &platform)).unwrap_err();
+        assert_eq!(error.code(), "accounts_registry_write_failed");
+        assert_eq!(host.current_slot().unwrap(), a);
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|line| line == &format!("reload:{}", a.as_str())),
+            "the reopened account's page reloads: {log:?}"
+        );
+        let (slot, session) = host.bind_ui();
+        assert_eq!(slot, a.as_str());
+        assert_ne!(session, 0, "the reloaded page binds a working session");
+        assert!(host.active().is_ok());
+    }
+
+    /// The light runtime of the target slot is still alive when the registry write fails. The
+    /// old account must reopen and bind beside it, not stay failed on its store's lock.
+    #[test]
+    fn a_failed_registry_write_reopens_the_old_account_beside_a_light_runtime() {
+        let (root, host, a, b) = two_slots();
+        let registry = root.path().join(crate::account_slots::ACCOUNTS_FILE);
+        std::fs::remove_file(&registry).unwrap();
+        std::fs::create_dir(&registry).unwrap();
+        tauri::async_runtime::block_on(async {
+            host.light.lock().await.insert(b.clone(), LightHandle::Fake);
+        });
+        let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
+        let error = tauri::async_runtime::block_on(host.swap_for_test(b.clone(), false, &platform))
+            .unwrap_err();
+        assert_eq!(error.code(), "accounts_registry_write_failed");
+        assert_eq!(host.current_slot().unwrap(), a);
+        let (slot, session) = host.bind_ui();
+        assert_eq!(slot, a.as_str());
+        assert_ne!(session, 0, "the reloaded page binds a working session");
+        assert!(
+            tauri::async_runtime::block_on(host.light_running_for_test(&b)),
+            "the target's light runtime still exists after the refused swap"
+        );
+        assert!(host.active().is_ok());
     }
 
     /// Finding 1: a kill after the active slot's wipe marker and before the slow shutdown
@@ -3449,6 +4335,12 @@ mod tests {
         tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
         assert!(!has_webview_storage(&root));
         assert!(!root.join(WHOLE_DEVICE_WIPE_FILE).exists());
+        assert!(
+            !root
+                .join(crate::web_storage_purge::WEB_STORAGE_PURGE_FILE)
+                .exists(),
+            "the whole-device start wipe records no slot purge"
+        );
         assert!(!fresh.slot_dir(&a).unwrap().exists());
         assert!(!fresh.slot_dir(&b).unwrap().exists());
         assert_eq!(fresh.entries().unwrap().len(), 1);
@@ -3604,6 +4496,60 @@ mod tests {
         assert_eq!(error.code(), "account_remove_inactive");
         assert!(host.slot_dir(&b).unwrap().exists());
         assert!(host.entry_for_test(&b).is_some());
+    }
+
+    /// A slot wipe records the slot in the root page-storage purge list before its directory goes.
+    #[test]
+    fn a_slot_wipe_marks_its_page_storage_for_purge() {
+        let (root, host, _a, b) = two_slots();
+        tauri::async_runtime::block_on(host.remove_inactive_slot(&b)).unwrap();
+        let list =
+            std::fs::read_to_string(root.path().join("web-storage-purge.json")).unwrap_or_default();
+        assert!(list.contains(b.as_str()), "no purge recorded in {list:?}");
+    }
+
+    /// A start sweep that finishes a slot's deadhand wipe records that slot too.
+    #[test]
+    fn a_start_sweep_that_wipes_a_slot_marks_its_page_storage_for_purge() {
+        let (root, host, _a, b) = two_slots();
+        std::fs::write(
+            host.slot_dir(&b).unwrap().join("deadhand.wipe"),
+            b"HUBWIPE1",
+        )
+        .unwrap();
+        tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        let list =
+            std::fs::read_to_string(root.path().join("web-storage-purge.json")).unwrap_or_default();
+        assert!(list.contains(b.as_str()), "no purge recorded in {list:?}");
+    }
+
+    /// A whole-device wipe sends the whole WebView profile, so it records no slot purge.
+    #[test]
+    fn a_whole_device_wipe_does_not_mark_page_storage_for_purge() {
+        let (root, host, a, _b) = two_slots();
+        host.mark_whole_device_wipe().unwrap();
+        let _ = tauri::async_runtime::block_on(host.wipe_whole_device_slots(&a));
+        assert!(
+            !root.path().join("web-storage-purge.json").exists(),
+            "a whole-device wipe left a slot purge list"
+        );
+    }
+
+    /// A slot whose page storage is still pending cannot bind the page until it is acknowledged.
+    #[test]
+    fn a_pending_page_storage_purge_refuses_the_bind_until_acknowledged() {
+        let (root, host, a, _b) = two_slots();
+        std::fs::write(
+            root.path().join("web-storage-purge.json"),
+            format!(r#"{{"version":1,"value":["{}"]}}"#, a.as_str()),
+        )
+        .unwrap();
+        let error = tauri::async_runtime::block_on(host.bind_ui_after_swap()).unwrap_err();
+        assert_eq!(error, "account_storage_purge_pending");
+        std::fs::remove_file(root.path().join("web-storage-purge.json")).unwrap();
+        let (slot, session) = tauri::async_runtime::block_on(host.bind_ui_after_swap()).unwrap();
+        assert_eq!(slot, a.as_str());
+        assert_ne!(session, 0);
     }
 
     /// P9: an inactive setup slot is dropped and wiped at once.
@@ -3904,8 +4850,12 @@ mod tests {
     /// Every account task starts through `AccountRuntime::spawn`; only app-level tasks are direct.
     #[test]
     fn account_tasks_start_through_the_runtime() {
-        const ALLOWED: [(&str, &str); 11] = [
+        const ALLOWED: [(&str, &str); 12] = [
             ("account_host.rs", "the runtime itself"),
+            (
+                "light_runtime.rs",
+                "an inactive slot's light runtime owns its two watcher tasks",
+            ),
             ("window_lifecycle.rs", "the opener task is app-level"),
             ("android_audio.rs", "a mobile audio bridge"),
             ("android_network.rs", "a mobile network bridge"),
@@ -4017,5 +4967,173 @@ mod tests {
             rest = &rest[start + 1..];
         }
         false
+    }
+
+    /// Marks a slot as a ready account without opening its store, for the lifecycle tests.
+    fn ready_entry(host: &AccountHost, slot: &SlotId) {
+        host.record_for_test(slot, Some(&"22".repeat(32)), None, None);
+    }
+
+    #[test]
+    fn a_light_runtime_starts_only_for_each_eligible_inactive_slot() {
+        let (_root, host, active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(
+            tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "the ready inactive slot runs one light runtime"
+        );
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&active)),
+            "the open account runs the full runtime, never a light one"
+        );
+        assert_eq!(
+            tauri::async_runtime::block_on(host.light_task_count_for_test()),
+            2,
+            "one watcher pair per light runtime"
+        );
+    }
+
+    #[test]
+    fn a_password_held_slot_and_a_switched_off_mode_stay_push_only() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        host.block_light_for_test(&other);
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(!tauri::async_runtime::block_on(
+            host.light_running_for_test(&other)
+        ));
+
+        host.unblock_light_for_test(&other);
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(tauri::async_runtime::block_on(
+            host.light_running_for_test(&other)
+        ));
+        tauri::async_runtime::block_on(host.set_keep_inactive_connected(false)).unwrap();
+        assert!(!host.keep_inactive_connected());
+        assert!(!tauri::async_runtime::block_on(
+            host.light_running_for_test(&other)
+        ));
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(!tauri::async_runtime::block_on(
+            host.light_running_for_test(&other)
+        ));
+    }
+
+    #[test]
+    fn a_network_disabled_process_starts_no_light_runtime() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        host.set_light_network_disabled_for_test();
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "HUB_NETWORK_DISABLED=1 must keep every inactive account off the network"
+        );
+    }
+
+    #[test]
+    fn a_pending_whole_device_wipe_starts_no_light_runtime() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        host.mark_whole_device_wipe().unwrap();
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "a queued reconcile must not start a light while the whole-device wipe is pending"
+        );
+    }
+
+    #[test]
+    fn a_suspended_reconcile_starts_no_light_runtime_until_it_resumes() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        host.suspend_light_runtimes();
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "a whole-device wipe suspends every light start"
+        );
+        host.resume_light_runtimes();
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(
+            tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "a failed wipe lets the reconcile run again"
+        );
+    }
+
+    #[test]
+    fn switching_into_a_slot_stops_its_light_runtime_before_the_full_open() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(tauri::async_runtime::block_on(
+            host.light_running_for_test(&other)
+        ));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let report =
+            tauri::async_runtime::block_on(host.swap_for_test(other.clone(), false, &platform))
+                .expect("the swap reaches its target open");
+        assert!(!report.restarted);
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "the target is the full runtime from here, not a light one"
+        );
+    }
+
+    #[test]
+    fn app_quit_stops_every_light_runtime() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(tauri::async_runtime::block_on(
+            host.light_running_for_test(&other)
+        ));
+        tauri::async_runtime::block_on(host.stop_all_light_runtimes());
+        assert_eq!(
+            tauri::async_runtime::block_on(host.light_task_count_for_test()),
+            0
+        );
+    }
+
+    #[test]
+    fn the_quit_stop_is_bounded_and_stops_every_light_runtime() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(tauri::async_runtime::block_on(
+            host.stop_all_light_runtimes_within(Duration::from_secs(1))
+        ));
+        assert_eq!(
+            tauri::async_runtime::block_on(host.light_task_count_for_test()),
+            0
+        );
+    }
+
+    #[test]
+    fn the_light_notice_names_the_local_label_and_no_account_hides_content() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        assert!(
+            host.content_hidden(),
+            "a picker or failed start hides content"
+        );
+        let (_root, host, _active, other) = two_slots();
+        host.rename(&other, "Work").unwrap();
+        let (label, hidden) = host.light_notice_target(&other);
+        assert_eq!(label, "Work");
+        assert!(
+            !hidden,
+            "an open, unlocked account shows light notice content"
+        );
     }
 }

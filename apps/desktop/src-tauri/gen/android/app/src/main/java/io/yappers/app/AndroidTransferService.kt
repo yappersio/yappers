@@ -29,6 +29,7 @@ class AndroidTransferService : Service() {
     @Volatile private var title = ""
     @Volatile private var body = ""
     @Volatile private var channel = ""
+    private val gate = TransferServiceGate()
 
     /** Rust's transfer set changed: remember the words, and start or stop the service. */
     fun transfersActive(context: Context, active: Boolean, title: String, body: String, channel: String) {
@@ -45,15 +46,18 @@ class AndroidTransferService : Service() {
       if (foreground) stop(context) else if (wanted) start(context)
     }
 
+    /** A start still owing `startForeground` is never stopped here: the service stops itself. */
     fun stop(context: Context) {
-      context.stopService(Intent(context, AndroidTransferService::class.java))
+      if (gate.mayStop()) context.stopService(Intent(context, AndroidTransferService::class.java))
     }
 
     private fun start(context: Context) {
+      if (!gate.starting()) return
       try {
         ContextCompat.startForegroundService(context, Intent(context, AndroidTransferService::class.java))
       } catch (_: Exception) {
         // The OS may refuse a start from the background; the transfer keeps its retry path.
+        gate.startFailed()
       }
     }
   }
@@ -65,12 +69,13 @@ class AndroidTransferService : Service() {
       if (Build.VERSION.SDK_INT >= 29) startForeground(ID, notice(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
       else startForeground(ID, notice())
     } catch (_: Exception) {
+      gate.started(false)
       stopSelf(startId)
       return START_NOT_STICKY
     }
-    // A transfer may have ended between the start request and this call: satisfy the
-    // foreground contract above, then leave.
-    if (!wanted) stopSelf(startId)
+    // A transfer may have ended, or the app come on screen, between the start request and
+    // this call: satisfy the foreground contract above, then leave.
+    if (!gate.started(wanted && !foreground)) stopSelf(startId)
     return START_NOT_STICKY
   }
 
@@ -116,4 +121,32 @@ class AndroidTransferService : Service() {
 
   /** Rust: pause the transfers; their retry book keeps every wait due for the next resume. */
   private external fun nativeTransferTimeout()
+}
+
+/**
+ * M2: the start and stop rules of [AndroidTransferService], apart so the JVM tests them. A
+ * stop never reaches the system while a start still owes `startForeground` (Android crashes the
+ * app for that); the started service checks whether it is still wanted and stops itself.
+ */
+internal class TransferServiceGate {
+  private var startPending = false
+
+  /** Whether to send a start now; a start already on its way covers this one. */
+  @Synchronized fun starting(): Boolean {
+    if (startPending) return false
+    startPending = true
+    return true
+  }
+
+  /** The system refused the start: nothing is owed. */
+  @Synchronized fun startFailed() { startPending = false }
+
+  /** Whether a stop may go to the system now. */
+  @Synchronized fun mayStop(): Boolean = !startPending
+
+  /** The service started and paid its `startForeground`; answers whether it keeps running. */
+  @Synchronized fun started(stillWanted: Boolean): Boolean {
+    startPending = false
+    return stillWanted
+  }
 }

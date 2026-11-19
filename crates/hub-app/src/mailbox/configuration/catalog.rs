@@ -16,7 +16,7 @@ use hub_net::{
     mailbox_probe::StorePin,
 };
 use serde::{Deserialize, Serialize};
-use std::{fmt, path::Path};
+use std::{fmt, io::Read, path::Path};
 
 /// The envelope version this build writes for the trusted catalog file.
 pub const CATALOG_FILE_VERSION: u32 = 1;
@@ -77,14 +77,12 @@ pub fn decode(bytes: &[u8]) -> Result<CatalogSources, CatalogFileError> {
 /// Reads at most the fixed file bound; absence is distinct from invalid input. A version 1
 /// envelope is read; a newer version is [`CatalogFileError::NeedsNewerApp`].
 pub fn read(path: &Path) -> Result<Option<CatalogSources>, CatalogFileError> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    if bytes.len() > MAX_CATALOG_FILE_BYTES {
-        return Err(CatalogFileError::Limit);
-    }
+    let bytes = read_bounded(file)?;
     let value: serde_json::Value = serde_json::from_slice(&bytes)?;
     let Some(version) = value
         .as_object()
@@ -105,6 +103,17 @@ pub fn read(path: &Path) -> Result<Option<CatalogSources>, CatalogFileError> {
         .map_err(Into::into)
 }
 
+fn read_bounded(reader: impl Read) -> Result<Vec<u8>, CatalogFileError> {
+    let mut bytes = Vec::new();
+    reader
+        .take((MAX_CATALOG_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_CATALOG_FILE_BYTES {
+        return Err(CatalogFileError::Limit);
+    }
+    Ok(bytes)
+}
+
 /// Applies the existing signature, duplicate-source and relay policy against each explicit pin.
 /// Returned issues freeze only their service and preserve its exact entry for later readers.
 pub fn compile(sources: &[MailboxCatalogSource]) -> Result<CatalogLoad, CatalogCapacity> {
@@ -119,4 +128,37 @@ pub fn compile(sources: &[MailboxCatalogSource]) -> Result<CatalogLoad, CatalogC
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Yields exactly the catalog limit plus one byte, then fails: a bounded reader stops at its
+    /// limit before that error, an unbounded one tries to read past it and returns the error.
+    struct ExactlyPastLimit {
+        remaining: usize,
+    }
+
+    impl Read for ExactlyPastLimit {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.remaining == 0 {
+                return Err(std::io::Error::other("read past the catalog limit"));
+            }
+            let take = self.remaining.min(buffer.len());
+            if let Some(target) = buffer.get_mut(..take) {
+                target.fill(0);
+            }
+            self.remaining -= take;
+            Ok(take)
+        }
+    }
+
+    #[test]
+    fn a_configuration_over_the_limit_is_refused_without_reading_further() {
+        let reader = ExactlyPastLimit {
+            remaining: MAX_CATALOG_FILE_BYTES + 1,
+        };
+        assert!(matches!(read_bounded(reader), Err(CatalogFileError::Limit)));
+    }
 }

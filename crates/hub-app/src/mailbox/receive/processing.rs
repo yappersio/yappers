@@ -231,7 +231,7 @@ pub(super) fn peer_share_full(
     need: Option<(usize, usize)>,
 ) -> MailboxResult<Action> {
     let header = copy.decode()?.header.decode()?;
-    if accepted_contact(store, account, peer) {
+    if accepted_contact(store, account, peer)? {
         let (key_bytes, value_bytes) = need.ok_or(MailboxError::Integrity("peer share charge"))?;
         let bytes = key_bytes
             .checked_add(value_bytes)
@@ -254,16 +254,28 @@ pub(super) fn peer_share_full(
 }
 
 /// Whether the account's current view (or its last published one while unchanged) accepts `peer`.
-fn accepted_contact(store: &hub_store::Store, account: AccountId, peer: AccountId) -> bool {
+/// A read failure or a view that is not materialized yet is not proof that the sender is a
+/// stranger, so it defers the copy instead of rejecting it.
+fn accepted_contact(
+    store: &hub_store::Store,
+    account: AccountId,
+    peer: AccountId,
+) -> MailboxResult<bool> {
     let views = store.account_views();
-    match views.accepted_contact_status(account, peer) {
-        Ok(Some(value)) => value,
-        Ok(None) => views
-            .current_contact(account, peer)
-            .ok()
-            .flatten()
-            .is_some_and(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED),
-        Err(_) => false,
+    match views
+        .accepted_contact_status(account, peer)
+        .map_err(MailboxError::Store)?
+    {
+        Some(value) => Ok(value),
+        None => {
+            let view = views
+                .current_view(account)
+                .map_err(|_| MailboxError::PendingAuthority)?
+                .ok_or(MailboxError::PendingAuthority)?;
+            Ok(view
+                .contact(peer)
+                .is_some_and(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED))
+        }
     }
 }
 

@@ -14,6 +14,8 @@ const AIKO_ROUTE = `/messages/classic/${accountId("aiko")}`;
 const click = (nameKey) => ({ kind: "click", role: "button", nameKey });
 /** The panel's Share screen button opens the Go Live modal. */
 const OPEN_GO_LIVE = [click("screenShare.shareScreen")];
+/** The Window card, whose one-line tip names the covered-or-minimized slowdown. */
+const PICK_WINDOW = { kind: "click", role: "radio", nameKey: "screenShare.window" };
 /** Go live once the modal has read the host; a moment for the fake picker, encoder and viewers. */
 const GO_LIVE = [
   ...OPEN_GO_LIVE,
@@ -41,6 +43,21 @@ export const SCREEN_SHARE_SCENARIOS = [
     world: "screen-share-voice",
     route: TOKYO_LOUNGE_ROUTE,
     steps: OPEN_GO_LIVE,
+  },
+  {
+    id: "screen-share-go-live-window",
+    world: "screen-share-voice",
+    route: TOKYO_LOUNGE_ROUTE,
+    steps: [
+      ...OPEN_GO_LIVE,
+      PICK_WINDOW,
+      { kind: "wait", ms: 200 },
+      {
+        kind: "hover-target",
+        selector:
+          '[data-scope="go-live"][data-part="window-tip"] button[data-scope="info-tip"][data-part="trigger"]',
+      },
+    ],
   },
   {
     id: "screen-share-live",

@@ -25,6 +25,10 @@ pub struct Store {
     handled_generation: AtomicU64,
     reopen_handling: Mutex<u64>,
     pub(crate) vault_guard: Mutex<()>,
+    /// Test-only: the vault payloads this store unlocked (see
+    /// [`crate::vault::VaultOpenCounts`]).
+    #[cfg(feature = "test-support")]
+    pub(crate) vault_opens: crate::vault::VaultOpenCounts,
     pub(crate) report_maintenance:
         Mutex<std::collections::BTreeMap<Option<hub_core::ids::RoomId>, u64>>,
     #[cfg(test)]
@@ -142,6 +146,8 @@ impl Store {
             handled_generation: AtomicU64::new(0),
             reopen_handling: Mutex::new(0),
             vault_guard: Mutex::new(()),
+            #[cfg(feature = "test-support")]
+            vault_opens: Default::default(),
             report_maintenance: Mutex::new(Default::default()),
             #[cfg(test)]
             report_room_scans: AtomicU64::new(0),

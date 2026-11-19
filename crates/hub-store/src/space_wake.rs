@@ -221,7 +221,16 @@ impl Store {
             let mut table = write.open_table(schema::SPACE_WAKE_MEMBERS)?;
             let key = member_key(account, room_id);
             if table.get(key.as_slice())?.is_none() {
-                ensure_capacity(table.len()?, MAX_SPACE_WAKE_MEMBERS)?;
+                let prefix = account.as_bytes();
+                let mut held = 0_u64;
+                for row in table.range(prefix.as_slice()..)? {
+                    let (key, _) = row?;
+                    if !key.value().starts_with(prefix) {
+                        break;
+                    }
+                    held += 1;
+                }
+                ensure_capacity(held, MAX_SPACE_WAKE_MEMBERS)?;
             }
             let mut value = Vec::with_capacity(2 + body.len());
             value.extend_from_slice(&VALUE_VERSION.to_be_bytes());
@@ -418,7 +427,7 @@ impl Store {
                 .map_err(|_| SpaceWakeStoreError::Corrupt)?;
             rooms.push(RoomId::from_bytes(*room));
             if rooms.len() > MAX_ROUTE_ENTRIES {
-                return Err(SpaceWakeStoreError::Corrupt);
+                return Err(SpaceWakeStoreError::TooManyRooms);
             }
         }
         Ok(rooms)
@@ -609,6 +618,8 @@ pub enum SpaceWakeStoreError {
     InvalidRecord,
     #[error("space wake member table is full")]
     QuotaExceeded,
+    #[error("space wake waker room list is past its bound")]
+    TooManyRooms,
     #[error("space wake member record is corrupt")]
     Corrupt,
     #[error(transparent)]
@@ -783,6 +794,78 @@ mod tests {
             None
         );
         assert!(store.space_wake_registration_rooms().unwrap().is_empty());
+    }
+
+    /// The member cap is one account's, not the device's: a filled account never refuses
+    /// another account's first Space, and its own existing row can still change.
+    #[test]
+    fn space_wake_members_are_capped_per_account() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let filled = AccountId::from_bytes([2; 32]);
+        let other = AccountId::from_bytes([3; 32]);
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write.open_table(schema::SPACE_WAKE_MEMBERS).unwrap();
+            for index in 0..MAX_SPACE_WAKE_MEMBERS {
+                let mut room = [0_u8; 32];
+                room[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                room[31] = 1;
+                let key = [filled.as_bytes().as_slice(), room.as_slice()].concat();
+                table.insert(key.as_slice(), b"filler".as_slice()).unwrap();
+            }
+        }
+        write.commit().unwrap();
+
+        let new_room = RoomId::from_bytes([0xaa; 32]);
+        assert!(matches!(
+            store.set_space_wake_member(filled, new_room, &record([7; 8])),
+            Err(SpaceWakeStoreError::QuotaExceeded)
+        ));
+        assert!(
+            store
+                .set_space_wake_member(other, new_room, &record([7; 8]))
+                .is_ok(),
+            "another account's rows are not this account's cap"
+        );
+        let held_room = RoomId::from_bytes([0; 32]);
+        let mut held_room_bytes = *held_room.as_bytes();
+        held_room_bytes[31] = 1;
+        assert!(
+            store
+                .set_space_wake_member(
+                    filled,
+                    RoomId::from_bytes(held_room_bytes),
+                    &record([7; 8]),
+                )
+                .is_ok(),
+            "an existing row may change at the cap"
+        );
+    }
+
+    /// A waker serving more rooms than the list bound reports a dedicated bound, never damage.
+    #[test]
+    fn a_waker_room_list_past_its_bound_is_a_dedicated_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut table = write
+                .open_table(schema::SPACE_WAKE_REGISTRATION_COUNTS)
+                .unwrap();
+            for index in 0..=MAX_ROUTE_ENTRIES {
+                let mut room = [0_u8; 32];
+                room[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                table
+                    .insert(room.as_slice(), 1_u64.to_be_bytes().as_slice())
+                    .unwrap();
+            }
+        }
+        write.commit().unwrap();
+        assert!(matches!(
+            store.space_wake_registration_rooms(),
+            Err(SpaceWakeStoreError::TooManyRooms)
+        ));
     }
 
     #[test]

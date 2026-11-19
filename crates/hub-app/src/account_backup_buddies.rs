@@ -206,7 +206,8 @@ impl HubApp {
     }
 
     /// RS-6: the friends this account has not ended: accepted or pending (a re-link after a
-    /// restore), never ignored or blocked, read once.
+    /// restore), never ignored or blocked, read once. Missing from this set is not by itself an
+    /// ending; [`Self::backup_friend_ended`] decides whether a held copy goes.
     pub(crate) fn backup_friends(
         &self,
         local: AccountId,
@@ -223,6 +224,38 @@ impl HubApp {
             })
             .map(|contact| contact.peer_account)
             .collect())
+    }
+
+    /// RS-6: whether this account explicitly ended its friendship with `peer`: a standing
+    /// block, an ignored or blocked contact, a retired pair, or a signed removal. A friendship
+    /// the view merely lost -- the freeze window after a device removal -- is not an ending, so
+    /// the copy held for that friend stays.
+    pub(crate) fn backup_friend_ended(&self, local: AccountId, peer: AccountId) -> bool {
+        if self
+            .store()
+            .account_block(local, peer)
+            .is_ok_and(|block| block.is_some())
+            || self
+                .store()
+                .relationships()
+                .retired_peers(local)
+                .is_ok_and(|peers| peers.contains(&peer))
+        {
+            return true;
+        }
+        let ignored_or_blocked = self.current_account_view(local).is_ok_and(|view| {
+            view.snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .any(|contact| {
+                    contact.peer_account == peer
+                        && matches!(contact.state, ContactState::IGNORED | ContactState::BLOCKED)
+                })
+        });
+        ignored_or_blocked
+            || crate::relationship_freeze_evidence::pair_ended_by_removal(self, local, peer)
     }
 
     /// An accepted friend this account has not blocked.

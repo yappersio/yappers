@@ -32,6 +32,10 @@ describe("the accounts copy", () => {
     expect(text.remove.inactive).toBe("Switch to this account to remove it.");
     expect(text.remove.offline).toBe("Couldn't turn off its notifications. Remove anyway?");
     expect(text.remove.toast).toBe("Account removed");
+    expect(text.keepConnected.label).toBe("Keep others connected");
+    expect(text.keepConnected.description).toBe(
+      "Messages and calls arrive for accounts you are not using.",
+    );
     expect(text.startup.other).toBe("Use another account");
     expect(text.startup.remove).toBe("Remove this account from this device");
     expect(text.onboarding.back("Work")).toBe("Back to Work");
@@ -74,6 +78,10 @@ describe("the accounts copy", () => {
     expect(text.remove.inactive).toBe("Kaldırmak için önce bu hesaba geç.");
     expect(text.remove.offline).toBe("Bildirimleri kapatılamadı. Yine de kaldırılsın mı?");
     expect(text.remove.toast).toBe("Hesap kaldırıldı");
+    expect(text.keepConnected.label).toBe("Diğerleri bağlı kalsın");
+    expect(text.keepConnected.description).toBe(
+      "Kullanmadığın hesaplara da mesaj ve arama gelir.",
+    );
     expect(text.startup.other).toBe("Başka hesaba geç");
     expect(text.startup.remove).toBe("Bu hesabı bu cihazdan kaldır");
     expect(text.onboarding.back("Work")).toBe("Work hesabına dön");

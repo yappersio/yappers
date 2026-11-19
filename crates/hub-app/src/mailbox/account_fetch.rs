@@ -247,19 +247,9 @@ impl AccountMailboxFetch {
                 }
                 let mailbox = self.app.store().mailbox();
                 let (device, revision) = (self.device.device_id(), roster.revision);
-                if mailbox.closed_mailbox_read(self.account, device, *service, revision)? {
-                    continue;
-                }
-                // MC-7: a closed store that never answered is dialed no more once every copy
-                // it held has expired.
-                if mailbox.closed_mailbox_read_expired(
-                    self.account,
-                    device,
-                    *service,
-                    revision,
-                    now,
-                )? {
-                    mailbox.finish_closed_mailbox_read(self.account, device, *service, revision)?;
+                let completed =
+                    mailbox.closed_mailbox_read(self.account, device, *service, revision)?;
+                if !closed_read_needs_dial(completed) {
                     continue;
                 }
                 sources.push(*service);
@@ -418,6 +408,12 @@ impl AccountMailboxFetch {
         }
         Ok(result)
     }
+}
+
+/// Whether a closed store's final read still needs a dial. Only an authenticated empty reply may
+/// complete it; elapsed wall time alone is not evidence that its retained copies expired.
+fn closed_read_needs_dial(completed: bool) -> bool {
+    !completed
 }
 
 fn setup_issue(error: FetchError) -> Result<FetchIssueKind, FetchError> {

@@ -83,8 +83,7 @@ export type PreviewStep =
   | { readonly kind: "resize-call-panel"; readonly width: number; readonly height: number }
   | { readonly kind: "ensure-context-open" }
   | { readonly kind: "ensure-context-closed" }
-  | { readonly kind: "ensure-call-chat"; readonly open: boolean }
-  | { readonly kind: "fold-call-chat" }
+  | { readonly kind: "ensure-call-size"; readonly large: boolean }
   | { readonly kind: "scroll-inbox"; readonly fraction: number }
   | { readonly kind: "pairing-script"; readonly name: string }
   | { readonly kind: "portal-freeze"; readonly portalKind: PortalKind; readonly p: number };
@@ -314,37 +313,13 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         }
         break;
       }
-      case "ensure-call-chat": {
-        const key = document.querySelector<HTMLElement>('[data-call-part="chat"]');
-        // A phone's stage has no chat beside it: the key does not exist to press.
-        if (key === null) break;
-        if ((key.getAttribute("aria-pressed") === "true") === step.open) break;
-        key.click();
-        break;
-      }
-      // The context column's own separator: widen it one step at a time (ArrowLeft) until the
-      // follow-up columns leave the chat under its readable 280, so the call folds it.
-      case "fold-call-chat": {
-        const deadline = performance.now() + 5_000;
-        for (;;) {
-          if (document.querySelector("[data-call-expansion][data-chat-auto-folded]") !== null) break;
-          const handle = document.querySelector<HTMLElement>(
-            '[data-scope="sheet"][data-part="resize-handle"]');
-          // A second column the shell floats (a voice session under its stage floor) takes no
-          // room from the call: the chat keeps its width, so there is nothing to fold.
-          if (handle === null) break;
-          handle.focus();
-          const before = Number(handle.getAttribute("aria-valuenow") ?? "0");
-          handle.dispatchEvent(new KeyboardEvent("keydown", {
-            key: "ArrowLeft", bubbles: true, cancelable: true,
-          }));
-          await new Promise(resolve => window.setTimeout(resolve, 30));
-          const after = Number(handle.getAttribute("aria-valuenow") ?? "0");
-          if (after <= before) throw new Error("previewControls.run: context column cannot widen");
-          if (performance.now() >= deadline) {
-            throw new Error("previewControls.run: the call chat never folded");
-          }
-        }
+      // The call's size key: Enlarge gives the call the whole place, Shrink (or a phone's Back)
+      // returns it to the strip over the chat.
+      case "ensure-call-size": {
+        const expansion = document.querySelector<HTMLElement>("[data-call-expansion]");
+        if ((expansion?.dataset.size === "large") === step.large) break;
+        document.querySelector<HTMLElement>(
+          '[data-call-part="size"], [data-call-part="back"]')?.click();
         break;
       }
       case "scroll-inbox": { const scroll = document.querySelector<HTMLElement>(".inbox-scroll"); if (scroll) scroll.scrollTop = scroll.scrollHeight * step.fraction; break; }
@@ -416,7 +391,8 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         const surface = document.querySelector<HTMLElement>('[data-expanded="true"] .call-surface');
         if (surface) {
           const bounds = surface.getBoundingClientRect();
-          const scrolling = surface.hasAttribute("data-grid-scroll");
+          const scrolling = surface.hasAttribute("data-grid-scroll") ||
+            surface.querySelector('[data-voice-strip="scroll"]') !== null;
           const focused = surface.hasAttribute("data-focus");
           const tiles = surface.querySelectorAll<HTMLElement>(scrolling || focused
             ? '.call-media-pager' : '.call-grid > .call-tile, .call-media-pager');
@@ -427,35 +403,33 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
             }
           }
         }
-        // The call's Chat key: named with a tooltip on every desktop stage, stating whether the
-        // chat shows, and never leaving a chat under its readable 280 px.
-        const chatKey = document.querySelector<HTMLElement>('[data-call-part="chat"]');
-        if (chatKey !== null) {
-          if ((chatKey.getAttribute("aria-label") ?? "") === "" ||
-            !chatKey.hasAttribute("data-tooltip")) {
-            throw new Error("Call chat key must name itself and offer a tooltip");
+        // The call's size: a strip keeps the chat's composer under it, the large stage hides the
+        // chat, and the size key names itself with a tooltip.
+        const expansion = document.querySelector<HTMLElement>(
+          '[data-call-expansion][data-expanded="true"]');
+        if (expansion !== null && !expansion.closest(".workspace-call-panel")) {
+          const sizeKey = document.querySelector<HTMLElement>('[data-call-part="size"]');
+          const large = expansion.dataset.size === "large";
+          if (sizeKey !== null && ((sizeKey.getAttribute("aria-label") ?? "") === "" ||
+            !sizeKey.hasAttribute("data-tooltip"))) {
+            throw new Error("Call size key must name itself and offer a tooltip");
           }
-          const expansion = document.querySelector<HTMLElement>("[data-call-expansion]");
-          const autoFolded = expansion?.hasAttribute("data-chat-auto-folded") ?? false;
-          const forced = expansion?.hasAttribute("data-chat-forced") ?? false;
-          const pressed = chatKey.getAttribute("aria-pressed") === "true";
-          if (chatKey.getAttribute("aria-disabled") === "true") {
-            throw new Error("The Chat key never goes dead; a folded chat opens over the stage");
-          }
-          if (autoFolded && !pressed && forced) {
-            throw new Error("A folded call chat is forced open with the key unpressed");
-          }
-          if (autoFolded && pressed && !forced) {
-            throw new Error("An open folded call chat must say it was forced open");
-          }
-          const chat = document.querySelector<HTMLElement>(".call-chat-layout > .call-chat");
-          if (chat !== null) {
+          const chat = [...document.querySelectorAll<HTMLElement>(
+            ".call-chat-layout > .call-chat, .group-chat-stage > [data-scope='space-channel']," +
+            " .hub-scope-messages-surface > .hub-scope-messages-conversation")]
+            .find(node => node.parentElement === expansion.parentElement);
+          if (chat !== undefined) {
             const shown = chat.getClientRects().length > 0;
-            if (pressed !== shown) {
-              throw new Error("Call chat key does not state whether the chat shows");
+            if (shown === large) {
+              throw new Error(large ? "The large call stage leaves the chat showing"
+                : "The call strip hides its chat");
             }
-            if (shown && chat.getBoundingClientRect().width < 279) {
-              throw new Error("Call chat is narrower than 280px");
+            if (shown) {
+              const call = expansion.getBoundingClientRect(), below = chat.getBoundingClientRect();
+              if (below.top < call.bottom - 1) throw new Error("Call strip covers its chat");
+              if (Math.abs(below.width - call.width) > 1) {
+                throw new Error("The chat under a call strip is not full width");
+              }
             }
           }
         }

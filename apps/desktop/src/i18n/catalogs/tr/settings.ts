@@ -173,6 +173,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
   density: "Yoğunluk",
   densityComfortable: "Rahat",
   densityCompact: "Sıkı",
+  appIconMatch: "Uygulama simgesi görünüme uysun",
+  appIconMatchDescription: "Ana ekran simgesi etkin görünümü izler.",
   relayLabels: "Sekme yazıları",
 
   homePlace: "Ana sayfa arka planı",
