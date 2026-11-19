@@ -7,7 +7,12 @@
 //! arrived. Only Ogg Opus and PCM16 WAV are accepted until the coordinator
 //! approves a wider decoder.
 
+use audioadapter_buffers::direct::InterleavedSlice;
 use ropus::{Application, Bitrate, Channels, DecodeMode, Decoder, Encoder, FrameDuration, Signal};
+use rubato::{
+    Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType,
+    WindowFunction,
+};
 
 use crate::{FRAME_SAMPLES_PER_CHANNEL, MAX_MEDIA_PAYLOAD_BYTES, SAMPLE_RATE_HZ};
 
@@ -114,16 +119,12 @@ pub struct NormalisedClip {
 /// [`SOUND_CLIP_TARGET_LUFS`] under [`SOUND_CLIP_TRUE_PEAK_DBTP`].
 pub fn prepare_sound_clip(
     source: &[u8],
-    source_rate_hz: u32,
     trim: SoundClipTrim,
 ) -> Result<NormalisedClip, SoundClipError> {
     trim.validate()?;
-    if source_rate_hz == 0 {
-        return Err(SoundClipError::SourceFormat);
-    }
-    let (pcm, channels) = decode_source(source)?;
+    let (pcm, channels, source_rate_hz) = decode_source(source)?;
     let mut mono = downmix(&pcm, channels)?;
-    mono = resample_linear(&mono, source_rate_hz, SAMPLE_RATE_HZ)?;
+    mono = resample_to_48k(&mono, source_rate_hz)?;
     let start = usize::from(trim.start_ms) * SAMPLE_RATE_HZ as usize / 1_000;
     let end = usize::from(trim.end_ms) * SAMPLE_RATE_HZ as usize / 1_000;
     if end > mono.len() {
@@ -533,7 +534,7 @@ fn demux_ogg(bytes: &[u8]) -> Result<OggStream, SoundClipError> {
     Ok((head, packets, final_granule, serial))
 }
 
-fn decode_source(bytes: &[u8]) -> Result<(Vec<i16>, usize), SoundClipError> {
+fn decode_source(bytes: &[u8]) -> Result<(Vec<i16>, usize, u32), SoundClipError> {
     if bytes.len() > SOUND_CLIP_MAX_SOURCE_BYTES {
         return Err(SoundClipError::TooLarge);
     }
@@ -549,7 +550,7 @@ fn decode_source(bytes: &[u8]) -> Result<(Vec<i16>, usize), SoundClipError> {
 /// Decodes an uploaded Ogg Opus file: any one serial, one or two channels,
 /// any input-rate field, standard Opus frame durations and any tags. Stored
 /// clips still take the strict [`decode_sound_clip`] path.
-fn decode_ogg_source(bytes: &[u8]) -> Result<(Vec<i16>, usize), SoundClipError> {
+fn decode_ogg_source(bytes: &[u8]) -> Result<(Vec<i16>, usize, u32), SoundClipError> {
     let (head, packets, final_granule, _serial) = demux_ogg(bytes)?;
     let head = parse_upload_head(&head)?;
     if packets.is_empty() {
@@ -597,10 +598,10 @@ fn decode_ogg_source(bytes: &[u8]) -> Result<(Vec<i16>, usize), SoundClipError> 
     if pcm.is_empty() {
         return Err(SoundClipError::Corrupt);
     }
-    Ok((pcm, channels))
+    Ok((pcm, channels, SAMPLE_RATE_HZ))
 }
 
-fn decode_wav_pcm16(bytes: &[u8]) -> Result<(Vec<i16>, usize), SoundClipError> {
+fn decode_wav_pcm16(bytes: &[u8]) -> Result<(Vec<i16>, usize, u32), SoundClipError> {
     let mut at = 12_usize;
     let mut channels = 0_usize;
     let mut sample_rate = 0_u32;
@@ -650,7 +651,7 @@ fn decode_wav_pcm16(bytes: &[u8]) -> Result<(Vec<i16>, usize), SoundClipError> {
         .chunks_exact(2)
         .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
         .collect();
-    Ok((pcm, channels))
+    Ok((pcm, channels, sample_rate))
 }
 
 fn downmix(pcm: &[i16], channels: usize) -> Result<Vec<i16>, SoundClipError> {
@@ -667,27 +668,47 @@ fn downmix(pcm: &[i16], channels: usize) -> Result<Vec<i16>, SoundClipError> {
     }
 }
 
-fn resample_linear(pcm: &[i16], from_hz: u32, to_hz: u32) -> Result<Vec<i16>, SoundClipError> {
-    if from_hz == to_hz {
+/// Band-limited resampling to 48 kHz. An exact 48 kHz source is already in
+/// the fmt the clip pipeline uses and is copied unchanged.
+fn resample_to_48k(pcm: &[i16], from_hz: u32) -> Result<Vec<i16>, SoundClipError> {
+    if from_hz == SAMPLE_RATE_HZ {
         return Ok(pcm.to_vec());
     }
-    if pcm.is_empty() || from_hz == 0 {
+    let max_out = usize::from(SOUND_CLIP_MAX_MS) * SAMPLE_RATE_HZ as usize / 1_000;
+    Ok(resample_float(pcm, from_hz, SAMPLE_RATE_HZ)?
+        .into_iter()
+        .take(max_out)
+        .map(|sample| (sample * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
+        .collect())
+}
+
+/// Rubato sinc interpolation between two rates, in normalised floats.
+fn resample_float(pcm: &[i16], from_hz: u32, to_hz: u32) -> Result<Vec<f32>, SoundClipError> {
+    if pcm.is_empty() || from_hz == 0 || to_hz == 0 {
         return Err(SoundClipError::SourceFormat);
     }
-    let ratio = f64::from(to_hz) / f64::from(from_hz);
-    let max_out = usize::from(SOUND_CLIP_MAX_MS) * to_hz as usize / 1_000;
-    let out_len = (((pcm.len() as f64) * ratio).round() as usize).min(max_out);
-    let mut out = Vec::with_capacity(out_len);
-    for index in 0..out_len {
-        let source = index as f64 / ratio;
-        let left = source.floor() as usize;
-        let right = (left + 1).min(pcm.len() - 1);
-        let fraction = source - left as f64;
-        let value =
-            f64::from(pcm[left]) + (f64::from(pcm[right]) - f64::from(pcm[left])) * fraction;
-        out.push(value.round().clamp(-32768.0, 32767.0) as i16);
-    }
-    Ok(out)
+    let input: Vec<f32> = pcm
+        .iter()
+        .map(|sample| f32::from(*sample) / 32768.0)
+        .collect();
+    let parameters = SincInterpolationParameters::new(128, WindowFunction::Blackman2)
+        .interpolation(SincInterpolationType::Cubic)
+        .oversampling_factor(128);
+    let mut resampler = Async::<f32>::new_sinc(
+        f64::from(to_hz) / f64::from(from_hz),
+        1.02,
+        &parameters,
+        1_024,
+        1,
+        FixedAsync::Input,
+    )
+    .map_err(|_| SoundClipError::Resample)?;
+    let input =
+        InterleavedSlice::new(&input, 1, pcm.len()).map_err(|_| SoundClipError::Resample)?;
+    let output = resampler
+        .process_all(&input, pcm.len(), None)
+        .map_err(|_| SoundClipError::Resample)?;
+    Ok(output.take_data())
 }
 
 fn high_pass_20hz(pcm: &mut [i16]) {
@@ -883,6 +904,8 @@ pub enum SoundClipError {
     Encode,
     #[error("sound clip decode failed")]
     Decode,
+    #[error("sound clip resample failed")]
+    Resample,
     #[error("sound clip is larger than its bound")]
     TooLarge,
 }
@@ -964,7 +987,7 @@ mod tests {
             stereo.push(sample);
         }
         let wav = wav_stereo(&stereo, 44_100);
-        let prepared = prepare_sound_clip(&wav, 44_100, SoundClipTrim::new(0, 500)).unwrap();
+        let prepared = prepare_sound_clip(&wav, SoundClipTrim::new(0, 500)).unwrap();
         assert_eq!(prepared.clip.duration_ms(), 500);
         assert_eq!(prepared.clip.frames().len(), 25);
     }
@@ -1069,11 +1092,55 @@ mod tests {
         .unwrap()
     }
 
+    fn amplitude_at(pcm: &[i16], hz: f32) -> f32 {
+        let mut real = 0.0_f32;
+        let mut imaginary = 0.0_f32;
+        for (index, sample) in pcm.iter().enumerate() {
+            let phase = index as f32 * hz * std::f32::consts::TAU / SAMPLE_RATE_HZ as f32;
+            real += f32::from(*sample) * phase.cos();
+            imaginary += f32::from(*sample) * phase.sin();
+        }
+        2.0 * (real * real + imaginary * imaginary).sqrt() / pcm.len() as f32
+    }
+
+    #[test]
+    fn a_wav_uses_its_header_rate() {
+        let mut pcm = Vec::with_capacity(22_050);
+        for index in 0..22_050 {
+            let at = index as f32 / 44_100.0;
+            pcm.push((f32::sin(at * 440.0 * std::f32::consts::TAU) * 8_000.0) as i16);
+        }
+        let wav = wav_mono(&pcm, 44_100);
+        let prepared = prepare_sound_clip(&wav, SoundClipTrim::new(0, 500)).unwrap();
+        assert_eq!(prepared.clip.duration_ms(), 500);
+        assert_eq!(prepared.clip.frames().len(), 25);
+    }
+
+    #[test]
+    fn a_high_frequency_source_does_not_alias_through_resampling() {
+        let mut pcm = Vec::with_capacity(48_000);
+        for index in 0..48_000 {
+            let at = index as f32 / 96_000.0;
+            let low = f32::sin(at * 1_000.0 * std::f32::consts::TAU) * 6_000.0;
+            let high = f32::sin(at * 30_000.0 * std::f32::consts::TAU) * 6_000.0;
+            pcm.push((low + high) as i16);
+        }
+        let wav = wav_mono(&pcm, 96_000);
+        let prepared = prepare_sound_clip(&wav, SoundClipTrim::new(0, 500)).unwrap();
+        let output: Vec<i16> = prepared
+            .clip
+            .frames()
+            .iter()
+            .flat_map(|frame| frame.iter().copied())
+            .collect();
+        let alias = amplitude_at(&output, 18_000.0);
+        assert!(alias < 500.0, "30 kHz folded to 18 kHz at {alias}");
+    }
+
     #[test]
     fn an_uploaded_ogg_opus_file_may_use_any_stream_serial() {
         let ogg = upload_ogg(0x1234_5678, Channels::Mono, 20, 500, SAMPLE_RATE_HZ, &[]);
-        let prepared =
-            prepare_sound_clip(&ogg, SAMPLE_RATE_HZ, SoundClipTrim::new(0, 500)).unwrap();
+        let prepared = prepare_sound_clip(&ogg, SoundClipTrim::new(0, 500)).unwrap();
         assert_eq!(prepared.clip.duration_ms(), 500);
     }
 
@@ -1090,16 +1157,14 @@ mod tests {
                 b"METADATA_BLOCK_PICTURE=not-really-a-picture",
             ],
         );
-        let prepared =
-            prepare_sound_clip(&ogg, SAMPLE_RATE_HZ, SoundClipTrim::new(0, 500)).unwrap();
+        let prepared = prepare_sound_clip(&ogg, SoundClipTrim::new(0, 500)).unwrap();
         assert_eq!(prepared.clip.duration_ms(), 500);
     }
 
     #[test]
     fn an_uploaded_stereo_ogg_opus_file_downmixes_to_mono() {
         let ogg = upload_ogg(CLIP_OGG_SERIAL, Channels::Stereo, 20, 500, 44_100, &[]);
-        let prepared =
-            prepare_sound_clip(&ogg, SAMPLE_RATE_HZ, SoundClipTrim::new(0, 500)).unwrap();
+        let prepared = prepare_sound_clip(&ogg, SoundClipTrim::new(0, 500)).unwrap();
         assert_eq!(prepared.clip.duration_ms(), 500);
     }
 
@@ -1113,8 +1178,7 @@ mod tests {
             SAMPLE_RATE_HZ,
             &[],
         );
-        let prepared =
-            prepare_sound_clip(&ogg, SAMPLE_RATE_HZ, SoundClipTrim::new(0, 500)).unwrap();
+        let prepared = prepare_sound_clip(&ogg, SoundClipTrim::new(0, 500)).unwrap();
         assert_eq!(prepared.clip.duration_ms(), 500);
     }
 
@@ -1125,7 +1189,7 @@ mod tests {
         // the five-second bound.
         let wav = wav_mono(&vec![0_i16; 1_000], 1);
         assert!(matches!(
-            prepare_sound_clip(&wav, 1, SoundClipTrim::new(0, 500)),
+            prepare_sound_clip(&wav, SoundClipTrim::new(0, 500)),
             Err(SoundClipError::Duration)
         ));
     }
@@ -1159,7 +1223,6 @@ mod tests {
         assert!(matches!(
             prepare_sound_clip(
                 &vec![0; SOUND_CLIP_MAX_SOURCE_BYTES + 1],
-                SAMPLE_RATE_HZ,
                 SoundClipTrim::new(0, 100)
             ),
             Err(SoundClipError::TooLarge)
@@ -1169,7 +1232,7 @@ mod tests {
     #[test]
     fn unsupported_source_formats_are_refused() {
         assert!(matches!(
-            prepare_sound_clip(b"not audio", SAMPLE_RATE_HZ, SoundClipTrim::new(0, 100)),
+            prepare_sound_clip(b"not audio", SoundClipTrim::new(0, 100)),
             Err(SoundClipError::SourceFormat)
         ));
     }
