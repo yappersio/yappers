@@ -125,10 +125,16 @@ pub(crate) struct RunnerSlot {
     host: Arc<Mutex<HostState>>,
 }
 
+/// An event handler waiting for the view metadata to exist.
+type PendingEvent = Box<dyn FnOnce(&mut OpenMeta) + Send>;
+
 #[derive(Default)]
 struct HostState {
     bridge: Arc<Mutex<BridgeState>>,
     meta: Option<OpenMeta>,
+    /// Events the engine fires during the build, before the metadata and view
+    /// are installed: merged into the metadata instead of dropped.
+    pending_events: Vec<PendingEvent>,
 }
 
 struct OpenMeta {
@@ -333,19 +339,40 @@ impl RunnerSlot {
             host: Arc::clone(&host),
             proxy,
         };
+        let build_host = Arc::clone(&build.host);
         let build_bridge = Arc::clone(&bridge);
         let ui_app = app.clone();
-        let built = on_ui_thread(app, move || {
+        on_ui_thread(app, move || {
             OPEN_VIEW.with(|slot| {
                 if slot.borrow().is_some() {
                     return Err("the mini app view is already open".to_owned());
                 }
-                let (open, meta) = platform::build(&ui_app, build)?;
-                let native = open.native_visible;
+                lock_host(&build_host).pending_events.clear();
+                let (open, meta) = match platform::build(&ui_app, build) {
+                    Ok(built) => built,
+                    Err(error) => {
+                        lock_host(&build_host).pending_events.clear();
+                        return Err(error);
+                    }
+                };
+                let native_visible = open.native_visible;
                 let in_private = open.in_private;
                 let content_rules = open.content_rules.clone();
                 *slot.borrow_mut() = Some(open);
-                Ok((meta, native, in_private, content_rules))
+                // Install the metadata before this closure returns, so a close
+                // queued behind it sees the view and can flush the storage.
+                install_meta(
+                    &build_host,
+                    build_bridge,
+                    open_meta(
+                        meta,
+                        proxy_connections,
+                        native_visible,
+                        in_private,
+                        content_rules,
+                    ),
+                );
+                Ok(())
             })
         })
         .await
@@ -353,33 +380,6 @@ impl RunnerSlot {
             tracing::warn!(%error, "the mini app view UI-thread task failed");
             CommandError::from_code("webxdc_open_failed")
         })?;
-        let (meta, native_visible, in_private, content_rules) = built;
-        {
-            let mut host = lock_host(&host);
-            host.bridge = build_bridge;
-            host.meta = Some(OpenMeta {
-                account: meta.account,
-                instance: meta.instance,
-                context: meta.context,
-                can_write: meta.can_write,
-                manifest_name: meta.manifest_name,
-                key: Arc::clone(&meta.key),
-                address_key: meta.address_key,
-                state: meta.state,
-                proxy_port: meta.proxy_port,
-                proxy_connections: Arc::clone(&proxy_connections),
-                visible: true,
-                native_visible,
-                data_dir_removed: None,
-                in_private,
-                content_rules,
-                view_url: meta.view_url,
-                page_loads: Vec::new(),
-                refused_navigations: Vec::new(),
-                refused_new_windows: Vec::new(),
-                refused_downloads: Vec::new(),
-            });
-        }
         Ok(self.status())
     }
 
@@ -423,7 +423,13 @@ impl RunnerSlot {
             // directory is gone would let the smoke pass without the action.
             None => false,
         };
-        lock_host(&self.host).meta = None;
+        {
+            let mut host = lock_host(&self.host);
+            host.meta = None;
+            // A close that took the view also drops events from a build that
+            // never installed its metadata.
+            host.pending_events.clear();
+        }
         let mut status = self.status();
         status.data_dir_removed = Some(removed);
         status.storage_error = storage_error;
@@ -652,6 +658,38 @@ struct BuildMeta {
     proxy_port: u16,
 }
 
+/// The host metadata for one view, from the request and the engine's answers.
+fn open_meta(
+    meta: BuildMeta,
+    proxy_connections: Arc<AtomicU64>,
+    native_visible: bool,
+    in_private: Option<bool>,
+    content_rules: Option<Arc<AtomicU8>>,
+) -> OpenMeta {
+    OpenMeta {
+        account: meta.account,
+        instance: meta.instance,
+        context: meta.context,
+        can_write: meta.can_write,
+        manifest_name: meta.manifest_name,
+        key: meta.key,
+        address_key: meta.address_key,
+        state: meta.state,
+        proxy_port: meta.proxy_port,
+        proxy_connections,
+        visible: true,
+        native_visible,
+        data_dir_removed: None,
+        in_private,
+        content_rules,
+        view_url: meta.view_url,
+        page_loads: Vec::new(),
+        refused_navigations: Vec::new(),
+        refused_new_windows: Vec::new(),
+        refused_downloads: Vec::new(),
+    }
+}
+
 /// The builder every platform shares: the isolation handlers and the `xdc`
 /// scheme, with no URL yet so a platform can apply its engine block first.
 fn webview_builder<'a>(
@@ -687,20 +725,20 @@ fn webview_builder<'a>(
         .with_navigation_handler(move |url| {
             let allowed = archive::navigable(&navigation_archive, &url);
             if !allowed {
-                record(&navigation_host, |meta| {
+                record(&navigation_host, move |meta| {
                     push_unique(&mut meta.refused_navigations, url);
                 });
             }
             allowed
         })
         .with_new_window_req_handler(move |url, _features| {
-            record(&new_window_host, |meta| {
+            record(&new_window_host, move |meta| {
                 push_unique(&mut meta.refused_new_windows, url);
             });
             NewWindowResponse::Deny
         })
         .with_download_started_handler(move |url, _path| {
-            record(&download_host, |meta| {
+            record(&download_host, move |meta| {
                 push_unique(&mut meta.refused_downloads, url);
             });
             false
@@ -710,17 +748,30 @@ fn webview_builder<'a>(
                 PageLoadEvent::Started => "started",
                 PageLoadEvent::Finished => "finished",
             };
-            record(&page_load_host, |meta| {
+            record(&page_load_host, move |meta| {
                 push_unique(&mut meta.page_loads, format!("{label}:{url}"));
             });
         })
 }
 
-fn record(host: &Mutex<HostState>, update: impl FnOnce(&mut OpenMeta)) {
+fn record(host: &Mutex<HostState>, update: impl FnOnce(&mut OpenMeta) + Send + 'static) {
     let mut host = lock_host(host);
-    if let Some(meta) = host.meta.as_mut() {
-        update(meta);
+    match host.meta.as_mut() {
+        Some(meta) => update(meta),
+        None => host.pending_events.push(Box::new(update)),
     }
+}
+
+/// Install a built view's metadata and merge the events the engine fired
+/// before it existed. The caller runs on the UI thread, so no close can see
+/// the view without this metadata.
+fn install_meta(host: &Mutex<HostState>, bridge: Arc<Mutex<BridgeState>>, mut meta: OpenMeta) {
+    let mut host = lock_host(host);
+    host.bridge = bridge;
+    for update in host.pending_events.drain(..) {
+        update(&mut meta);
+    }
+    host.meta = Some(meta);
 }
 
 fn view_data_directory(app: &AppHandle) -> PathBuf {
@@ -891,6 +942,61 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn test_open_meta() -> OpenMeta {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
+        std::mem::forget(directory);
+        let device = hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+        OpenMeta {
+            account: AccountId::from_bytes([7; 32]),
+            instance: "test-instance".to_owned(),
+            context: WebxdcContext::Dm,
+            can_write: true,
+            manifest_name: None,
+            key: Arc::new(WebxdcStorageKey::for_device(&device)),
+            address_key: Arc::new(WebxdcAddressKey::for_instance_salt(&[9; 32])),
+            state,
+            proxy_port: 9,
+            proxy_connections: Arc::new(AtomicU64::new(0)),
+            visible: true,
+            native_visible: true,
+            data_dir_removed: None,
+            in_private: Some(true),
+            content_rules: None,
+            view_url: "xdc://localhost/index.html".to_owned(),
+            page_loads: Vec::new(),
+            refused_navigations: Vec::new(),
+            refused_new_windows: Vec::new(),
+            refused_downloads: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_event_that_arrives_before_the_metadata_is_not_dropped() {
+        let host = Arc::new(Mutex::new(HostState::default()));
+        record(&host, |meta| {
+            push_unique(
+                &mut meta.page_loads,
+                "started:xdc://localhost/index.html".to_owned(),
+            );
+        });
+        install_meta(
+            &host,
+            Arc::new(Mutex::new(BridgeState::default())),
+            test_open_meta(),
+        );
+        let slot = RunnerSlot { host };
+        let status = slot.status();
+        assert!(
+            status
+                .page_loads
+                .iter()
+                .any(|line| line.contains("/index.html")),
+            "the page load that started during the build was dropped: {:?}",
+            status.page_loads
+        );
     }
 
     #[test]
