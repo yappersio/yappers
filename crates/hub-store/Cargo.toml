@@ -10,6 +10,9 @@ rust-version.workspace = true
 # Test oracles and the data-directory guard for dependent test builds. A release build may not
 # enable it; a debug product still never gets the fixture schema.
 test-support = []
+# The read-only persisted-row fingerprint the release gate's tools need, without the test
+# oracles or the data-directory guard.
+store-fingerprint = []
 # Local release-gate fixture only: the N+1 updater fixture is built with this feature so its
 # store carries a synthetic next schema and migration step. `build.rs` refuses it without
 # HUB_UPDATER_GATE_FIXTURE=1 in any profile, and the release scripts scan the binary for its

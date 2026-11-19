@@ -6,7 +6,10 @@ use redb::{
     Key, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
     TableHandle, Value,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 const CONTEXT: &str = "hub.persisted-rows-fingerprint.v1";
 // Explicit byte-family inventory. Schema additions/type changes must update this
@@ -222,6 +225,34 @@ pub struct PersistedRowsFingerprint {
     pub table_count: usize,
     pub row_count: u64,
     pub digest: [u8; 32],
+}
+
+/// The four read-only views the release gate records, read without opening a
+/// writable store or running a migration.
+pub struct ReadOnlyFingerprints {
+    pub full: PersistedRowsFingerprint,
+    pub data: PersistedRowsFingerprint,
+    pub data_table_names: Vec<String>,
+    pub table_digests: BTreeMap<String, String>,
+}
+
+/// Reads every fingerprint view from `data_dir/hub.redb` with a read-only
+/// database handle. A schema this build cannot read is refused by redb itself;
+/// no migration or table creation runs.
+pub fn read_only_fingerprints(data_dir: &Path) -> Result<ReadOnlyFingerprints, StoreError> {
+    let path = data_dir.join("hub.redb");
+    let database =
+        redb::ReadOnlyDatabase::open(&path).map_err(|source| StoreError::DatabaseOpen {
+            path: path.clone(),
+            source,
+        })?;
+    let read = database.begin_read()?;
+    Ok(ReadOnlyFingerprints {
+        full: fingerprint_read(&read, &[], &[])?,
+        data: fingerprint_read(&read, OPERATIONAL_TABLES, &[UPDATER_GATE_MIGRATION_KEY])?,
+        data_table_names: data_table_names_from(&read)?,
+        table_digests: table_digests_from(&read)?,
+    })
 }
 /// Rows a launch may rewrite without user action: delivery, replay, sync, leases, presence and
 /// audit bookkeeping. The data fingerprint leaves them out so an update's user rows can be
@@ -491,7 +522,8 @@ impl Store {
     /// authority proof. One read transaction supplies the entire consistent view.
     /// Inventory/type mismatch is an error, never a partial "unchanged" result.
     pub fn persisted_rows_fingerprint(&self) -> Result<PersistedRowsFingerprint, StoreError> {
-        self.fingerprint(&[], &[])
+        let read = self.database().begin_read()?;
+        fingerprint_read(&read, &[], &[])
     }
 
     /// The same fingerprint over the user-data tables only: operational rows that a launch may
@@ -499,7 +531,8 @@ impl Store {
     /// migration marker. A release gate compares this across an update; the full fingerprint is
     /// still recorded beside it.
     pub fn persisted_data_fingerprint(&self) -> Result<PersistedRowsFingerprint, StoreError> {
-        self.fingerprint(OPERATIONAL_TABLES, &[UPDATER_GATE_MIGRATION_KEY])
+        let read = self.database().begin_read()?;
+        fingerprint_read(&read, OPERATIONAL_TABLES, &[UPDATER_GATE_MIGRATION_KEY])
     }
 
     /// One `meta` integer, for diagnostics that must name a specific marker row.
@@ -513,67 +546,74 @@ impl Store {
     /// actual schema rather than a hand-kept list in the gate.
     pub fn persisted_data_table_names(&self) -> Result<Vec<String>, StoreError> {
         let read = self.database().begin_read()?;
-        let mut names: Vec<String> = read
-            .list_tables()?
-            .map(|table| table.name().to_owned())
-            .filter(|name| !OPERATIONAL_TABLES.contains(&name.as_str()))
-            .collect();
-        names.sort();
-        Ok(names)
+        data_table_names_from(&read)
     }
 
     /// One digest per table, so a failed data comparison can name the table that changed.
     pub fn persisted_table_digests(&self) -> Result<BTreeMap<String, String>, StoreError> {
         let read = self.database().begin_read()?;
-        let actual: BTreeSet<String> = read
-            .list_tables()?
-            .map(|table| table.name().to_owned())
-            .collect();
-        let mut digests = BTreeMap::new();
-        for name in actual {
-            let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
-            hash_named_table(&read, &mut hasher, &name, &[])?;
-            digests.insert(
-                name,
-                data_encoding::HEXLOWER.encode(hasher.finalize().as_bytes()),
-            );
-        }
-        Ok(digests)
+        table_digests_from(&read)
     }
+}
 
-    fn fingerprint(
-        &self,
-        skip_tables: &[&str],
-        skip_meta_keys: &[&str],
-    ) -> Result<PersistedRowsFingerprint, StoreError> {
-        let read = self.database().begin_read()?;
-        let actual: BTreeSet<String> = read
-            .list_tables()?
-            .map(|table| table.name().to_owned())
-            .collect();
+fn data_table_names_from(read: &ReadTransaction) -> Result<Vec<String>, StoreError> {
+    let mut names: Vec<String> = read
+        .list_tables()?
+        .map(|table| table.name().to_owned())
+        .filter(|name| !OPERATIONAL_TABLES.contains(&name.as_str()))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+fn table_digests_from(read: &ReadTransaction) -> Result<BTreeMap<String, String>, StoreError> {
+    let actual: BTreeSet<String> = read
+        .list_tables()?
+        .map(|table| table.name().to_owned())
+        .collect();
+    let mut digests = BTreeMap::new();
+    for name in actual {
         let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
-        let hashed_tables = actual
-            .iter()
-            .filter(|name| !skip_tables.contains(&name.as_str()))
-            .count();
-        hasher.update(&(hashed_tables as u64).to_be_bytes());
-        let mut row_count = 0_u64;
-        for name in &actual {
-            if skip_tables.contains(&name.as_str()) {
-                continue;
-            }
-            let rows = hash_named_table(&read, &mut hasher, name, skip_meta_keys)?;
-            row_count = row_count.checked_add(rows).ok_or(StoreError::Corrupt(
-                "persisted-row fingerprint count overflow",
-            ))?;
-        }
-        hasher.update(&row_count.to_be_bytes());
-        Ok(PersistedRowsFingerprint {
-            table_count: hashed_tables,
-            row_count,
-            digest: *hasher.finalize().as_bytes(),
-        })
+        hash_named_table(read, &mut hasher, &name, &[])?;
+        digests.insert(
+            name,
+            data_encoding::HEXLOWER.encode(hasher.finalize().as_bytes()),
+        );
     }
+    Ok(digests)
+}
+
+fn fingerprint_read(
+    read: &ReadTransaction,
+    skip_tables: &[&str],
+    skip_meta_keys: &[&str],
+) -> Result<PersistedRowsFingerprint, StoreError> {
+    let actual: BTreeSet<String> = read
+        .list_tables()?
+        .map(|table| table.name().to_owned())
+        .collect();
+    let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
+    let hashed_tables = actual
+        .iter()
+        .filter(|name| !skip_tables.contains(&name.as_str()))
+        .count();
+    hasher.update(&(hashed_tables as u64).to_be_bytes());
+    let mut row_count = 0_u64;
+    for name in &actual {
+        if skip_tables.contains(&name.as_str()) {
+            continue;
+        }
+        let rows = hash_named_table(read, &mut hasher, name, skip_meta_keys)?;
+        row_count = row_count.checked_add(rows).ok_or(StoreError::Corrupt(
+            "persisted-row fingerprint count overflow",
+        ))?;
+    }
+    hasher.update(&row_count.to_be_bytes());
+    Ok(PersistedRowsFingerprint {
+        table_count: hashed_tables,
+        row_count,
+        digest: *hasher.finalize().as_bytes(),
+    })
 }
 fn hash_named_table(
     read: &ReadTransaction,
@@ -801,6 +841,22 @@ mod tests {
             .unwrap();
         write.commit().unwrap();
         assert_ne!(store.persisted_data_fingerprint().unwrap(), before);
+    }
+
+    #[test]
+    fn read_only_views_match_the_open_store_without_migrating() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let full = store.persisted_rows_fingerprint().unwrap();
+        let data = store.persisted_data_fingerprint().unwrap();
+        let names = store.persisted_data_table_names().unwrap();
+        let digests = store.persisted_table_digests().unwrap();
+        drop(store);
+        let views = read_only_fingerprints(dir.path()).unwrap();
+        assert_eq!(views.full, full);
+        assert_eq!(views.data, data);
+        assert_eq!(views.data_table_names, names);
+        assert_eq!(views.table_digests, digests);
     }
 
     #[test]

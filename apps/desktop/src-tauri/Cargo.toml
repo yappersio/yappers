@@ -16,7 +16,7 @@ custom-protocol = ["tauri/custom-protocol"]
 webdriver = ["runtime-e2e", "dep:tauri-plugin-wdio-webdriver"]
 # Unsigned local runtime harnesses only; build.rs refuses product/signing builds. The store
 # diagnostics (the persisted-row fingerprint) ride this feature so a product build never has them.
-runtime-e2e = ["hub-net/swarm-hooks", "hub-store/test-support"]
+runtime-e2e = ["hub-net/swarm-hooks", "hub-store/store-fingerprint", "hub-store/test-support"]
 # Headless access for the bot swarm test harness (`apps/yappers-swarm`,
 # `src/swarm_hooks.rs`), with hub-app's modified-client switches for its
 # spammer bots (off until a bot sets them); no product build turns it on.

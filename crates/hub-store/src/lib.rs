@@ -122,11 +122,13 @@ mod own_account_backup_versions;
 mod own_room_link_keys;
 mod packet_persistence;
 mod pending_sends;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support", feature = "store-fingerprint"))]
 mod persisted_rows_fingerprint;
 mod restore_rendezvous_grants;
-#[cfg(any(test, feature = "test-support"))]
-pub use persisted_rows_fingerprint::PersistedRowsFingerprint;
+#[cfg(any(test, feature = "test-support", feature = "store-fingerprint"))]
+pub use persisted_rows_fingerprint::{
+    PersistedRowsFingerprint, ReadOnlyFingerprints, read_only_fingerprints,
+};
 mod pairing_bootstrap;
 mod pairing_catch_up;
 mod peer_destination;

@@ -49,10 +49,14 @@ export const PLATFORM_CHECKS = {
   ],
   macos: [
     "signatures",
+    "manifest",
+    "archive",
     "data-before",
+    "data-tables",
     "update-version",
     "data-after",
     "owner-data-check",
+    "webkit-restore",
   ],
 };
 

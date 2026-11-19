@@ -176,8 +176,8 @@ function Get-CheckIds {
         }
         "macos" {
             return @(
-                "signatures", "data-before", "update-version", "data-after",
-                "owner-data-check"
+                "signatures", "manifest", "archive", "data-before", "data-tables",
+                "update-version", "data-after", "owner-data-check", "webkit-restore"
             )
         }
         default { return @() }

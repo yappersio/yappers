@@ -133,17 +133,22 @@ pub struct InstanceLock {
 /// The platforms whose only writable app location is the sandboxed default data
 /// directory: the desktop guard would compare an explicit mobile store with a
 /// path that may have no `HOME`, so it must not run there.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// The desktop build only constructs Desktop; mobile constructs the other two.
+#[allow(dead_code)]
 enum GuardTarget {
     Android,
     Ios,
     Desktop,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn guard_applies(target: GuardTarget) -> bool {
     matches!(target, GuardTarget::Desktop)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn current_guard_target() -> GuardTarget {
     #[cfg(target_os = "android")]
     {
