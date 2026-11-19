@@ -423,6 +423,18 @@ pub fn run() {
             .open_js_links_on_click(false)
             .build(),
     );
+    // The macOS/Linux probe has no debugger endpoint on the native child view,
+    // so an unsigned runtime-e2e build can drive the hostile fixture from the
+    // main page and write its live state to the harness's report path.
+    #[cfg(all(desktop, feature = "runtime-e2e"))]
+    let builder = match webxdc::platform_probe_script() {
+        Some(script) => builder.plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("webxdc-platform-probe")
+                .js_init_script(script)
+                .build(),
+        ),
+        None => builder,
+    };
     #[cfg(all(feature = "runtime-e2e", feature = "webdriver", target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init_with_port(
         std::env::var(tauri_plugin_wdio_webdriver::PORT_ENV_VAR)
@@ -556,12 +568,18 @@ pub fn run() {
             webxdc::webxdc_set_visible,
             webxdc::webxdc_status,
             webxdc::webxdc_forget_instance,
-            #[cfg(all(windows, feature = "runtime-e2e"))]
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_open_hostile,
-            #[cfg(all(windows, feature = "runtime-e2e"))]
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_deliver_update,
-            #[cfg(all(windows, feature = "runtime-e2e"))]
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_updates,
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_probe_snapshot,
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_probe_proxy,
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_write_report,
             commands::get_app_snapshot,
             state::mirror_spaces::scoped_mirror_spaces,
             state::mirror_spaces::scoped_set_mirror_space,

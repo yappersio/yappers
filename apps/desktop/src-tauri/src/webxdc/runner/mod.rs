@@ -1,0 +1,934 @@
+//! The desktop runner: one raw `wry::WebView` child over the host's app area,
+//! created without Tauri in it. The shared part owns the one view, the bridge,
+//! the proxy trap and the host status; each platform module owns only the
+//! engine configuration that isolates the view there.
+
+use std::{
+    cell::RefCell,
+    io,
+    net::TcpListener,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use hub_core::ids::AccountId;
+#[cfg(feature = "runtime-e2e")]
+use hub_core::ids::DeviceId;
+use hub_crypto::{WebxdcAddressKey, WebxdcStorageKey};
+use tauri::{AppHandle, Manager};
+use wry::{
+    NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
+    dpi::{LogicalPosition, LogicalSize},
+};
+
+use crate::{
+    commands::CommandError,
+    state::{DesktopState, webxdc::WebxdcPreparedStorage},
+    webxdc::{
+        OpenInput, WebxdcContext, WebxdcStatus,
+        archive::{self, XdcArchive},
+        bridge::{self, BridgeScope, BridgeState},
+        js,
+    },
+};
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as platform;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as platform;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as platform;
+
+/// wry serves a Windows custom scheme as `http://<scheme>.localhost`; the two
+/// native engines serve it as `<scheme>://localhost`.
+#[cfg(windows)]
+const VIEW_ORIGIN: &str = "http://xdc.localhost";
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const VIEW_ORIGIN: &str = "xdc://localhost";
+
+const MAX_RECORDED_URLS: usize = 64;
+
+/// The block-all rule list the macOS view compiles before it loads the app:
+/// every load is refused except the app's own `xdc:` scheme. The test reads
+/// the same JSON on every platform.
+#[cfg(any(target_os = "macos", test))]
+const CONTENT_RULE_LIST: &str = r#"[
+  {
+    "trigger": { "url-filter": ".*" },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": { "url-filter": "^xdc:" },
+    "action": { "type": "ignore-previous-rules" }
+  }
+]"#;
+
+/// The macOS content rule list is compiled asynchronously; these are the
+/// states the host status reports while the view waits for it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const RULES_PENDING: u8 = 0;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const RULES_INSTALLED: u8 = 1;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const RULES_FAILED: u8 = 2;
+
+/// Whether this platform can carry the runner, and the ship-rule reason when
+/// it cannot.
+pub(crate) struct Availability {
+    pub(crate) available: bool,
+    pub(crate) reason: Option<&'static str>,
+}
+
+impl Availability {
+    pub(super) const fn yes() -> Self {
+        Self {
+            available: true,
+            reason: None,
+        }
+    }
+
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    pub(super) const fn no(reason: &'static str) -> Self {
+        Self {
+            available: false,
+            reason: Some(reason),
+        }
+    }
+}
+
+pub(crate) fn availability() -> Availability {
+    platform::availability()
+}
+
+/// The engine-level network block this platform installs, in one line for the
+/// status the host chrome reads.
+pub(crate) fn network_block() -> &'static str {
+    platform::NETWORK_BLOCK
+}
+
+/// The one view and the state the host reads. The lock guards only scalars and
+/// lists; the native view stays on the UI thread.
+#[derive(Default)]
+pub(crate) struct RunnerSlot {
+    host: Arc<Mutex<HostState>>,
+}
+
+#[derive(Default)]
+struct HostState {
+    bridge: Arc<Mutex<BridgeState>>,
+    meta: Option<OpenMeta>,
+}
+
+struct OpenMeta {
+    account: AccountId,
+    instance: String,
+    context: WebxdcContext,
+    can_write: bool,
+    manifest_name: Option<String>,
+    key: Arc<WebxdcStorageKey>,
+    #[cfg_attr(not(feature = "runtime-e2e"), allow(dead_code))]
+    address_key: Arc<WebxdcAddressKey>,
+    state: Arc<DesktopState>,
+    proxy_port: u16,
+    proxy_connections: Arc<AtomicU64>,
+    visible: bool,
+    native_visible: bool,
+    data_dir_removed: Option<bool>,
+    in_private: Option<bool>,
+    content_rules: Option<Arc<AtomicU8>>,
+    view_url: String,
+    page_loads: Vec<String>,
+    refused_navigations: Vec<String>,
+    refused_new_windows: Vec<String>,
+    refused_downloads: Vec<String>,
+}
+
+fn lock_host(host: &Mutex<HostState>) -> MutexGuard<'_, HostState> {
+    host.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn lock_bridge(bridge: &Mutex<BridgeState>) -> MutexGuard<'_, BridgeState> {
+    bridge
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The raw child view and its context. Both live on the UI thread only;
+/// dropping this closes the view and the proxy trap.
+struct OpenView {
+    view: WebView,
+    _context: WebContext,
+    data_dir: PathBuf,
+    _proxy: ProxyTrap,
+    native_visible: bool,
+    in_private: Option<bool>,
+    content_rules: Option<Arc<AtomicU8>>,
+}
+
+/// The host-owned listener on the proxy port. It stays bound for the whole
+/// life of the view and closes every connection at once, so no local process
+/// can take the port and become the app's proxy. The count is a probe signal.
+struct ProxyTrap {
+    port: u16,
+    connections: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+}
+
+impl ProxyTrap {
+    fn bind() -> io::Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        let connections = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_connections = Arc::clone(&connections);
+        let thread_stop = Arc::clone(&stop);
+        std::thread::Builder::new()
+            .name("webxdc-proxy-trap".to_owned())
+            .spawn(move || {
+                while !thread_stop.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            thread_connections.fetch_add(1, Ordering::Relaxed);
+                            drop(stream);
+                        }
+                        // Any accept error (would-block, a reset, a transient
+                        // descriptor limit) keeps the port held: leaving the
+                        // loop would free it for another local process while
+                        // the view still points its proxy at it.
+                        Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                    }
+                }
+            })?;
+        Ok(Self {
+            port,
+            connections,
+            stop,
+        })
+    }
+}
+
+impl Drop for ProxyTrap {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+thread_local! {
+    static OPEN_VIEW: RefCell<Option<OpenView>> = const { RefCell::new(None) };
+}
+
+/// Run one closure on Tauri's UI thread and wait for its result.
+async fn on_ui_thread<T, F>(app: &AppHandle, work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let _ = sender.send(work());
+    })
+    .map_err(|error| error.to_string())?;
+    tokio::time::timeout(Duration::from_secs(30), receiver)
+        .await
+        .map_err(|_| "the mini app view UI-thread task timed out".to_owned())?
+        .map_err(|_| "the mini app view UI-thread task was dropped".to_owned())?
+}
+
+impl RunnerSlot {
+    pub(crate) fn is_open(&self) -> bool {
+        lock_host(&self.host).meta.is_some()
+    }
+
+    pub(crate) async fn open(
+        &self,
+        app: &AppHandle,
+        prepared: WebxdcPreparedStorage,
+        input: OpenInput,
+    ) -> Result<WebxdcStatus, CommandError> {
+        if !availability().available {
+            return Err(CommandError::from_code("webxdc_unavailable"));
+        }
+        if self.is_open() {
+            return Err(CommandError::from_code("webxdc_busy"));
+        }
+        let initial = js::InitialData::new(
+            prepared.self_addr.clone(),
+            input.self_name.clone(),
+            input.context.as_str().to_owned(),
+            input.can_write,
+            prepared.local.clone(),
+        );
+        let archive = XdcArchive::load(&input.bundle, initial).map_err(|error| {
+            tracing::warn!(%error, "the mini app bundle was refused");
+            CommandError::from_code("webxdc_invalid_bundle")
+        })?;
+        let manifest_name = archive.manifest_name();
+        let data_dir = view_data_directory(app);
+        std::fs::create_dir_all(&data_dir).map_err(|error| {
+            tracing::warn!(%error, "the mini app view data directory could not be created");
+            CommandError::from_code("webxdc_open_failed")
+        })?;
+        let proxy = ProxyTrap::bind().map_err(|error| {
+            tracing::warn!(%error, "the mini app view proxy port could not be reserved");
+            CommandError::from_code("webxdc_open_failed")
+        })?;
+        let proxy_connections = Arc::clone(&proxy.connections);
+        let proxy_port = proxy.port;
+        let view_url = view_url(&input);
+        let host = Arc::clone(&self.host);
+        // A new run starts with the persisted map and fresh counters; the
+        // previous run's status stays readable only until this point.
+        let bridge = Arc::new(Mutex::new(BridgeState::default()));
+        lock_bridge(&bridge).storage = prepared.local.clone();
+        let key = Arc::new(prepared.key);
+        let address_key = Arc::new(prepared.address_key);
+        let state = crate::account_host::current(app)
+            .ok_or_else(|| CommandError::from_code("webxdc_open_failed"))?;
+        let scope = BridgeScope {
+            account: prepared.account,
+            self_addr: prepared.self_addr,
+            device_addr: prepared.device_addr,
+            instance: input.instance.clone(),
+            can_write: input.can_write,
+            key: Arc::clone(&key),
+            state: Arc::clone(&state),
+            app: Some(app.clone()),
+            bridge: Arc::clone(&bridge),
+            save: Arc::new(bridge::SaveSchedule::default()),
+        };
+        let build = BuildRequest {
+            meta: BuildMeta {
+                x: input.x,
+                y: input.y,
+                width: input.width,
+                height: input.height,
+                instance: input.instance,
+                context: input.context,
+                can_write: input.can_write,
+                manifest_name,
+                account: prepared.account,
+                key,
+                address_key,
+                state,
+                data_dir,
+                view_url,
+                proxy_port,
+            },
+            scope,
+            archive: Arc::new(archive),
+            host: Arc::clone(&host),
+            proxy,
+        };
+        let build_bridge = Arc::clone(&bridge);
+        let ui_app = app.clone();
+        let built = on_ui_thread(app, move || {
+            OPEN_VIEW.with(|slot| {
+                if slot.borrow().is_some() {
+                    return Err("the mini app view is already open".to_owned());
+                }
+                let (open, meta) = platform::build(&ui_app, build)?;
+                let native = open.native_visible;
+                let in_private = open.in_private;
+                let content_rules = open.content_rules.clone();
+                *slot.borrow_mut() = Some(open);
+                Ok((meta, native, in_private, content_rules))
+            })
+        })
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "the mini app view UI-thread task failed");
+            CommandError::from_code("webxdc_open_failed")
+        })?;
+        let (meta, native_visible, in_private, content_rules) = built;
+        {
+            let mut host = lock_host(&host);
+            host.bridge = build_bridge;
+            host.meta = Some(OpenMeta {
+                account: meta.account,
+                instance: meta.instance,
+                context: meta.context,
+                can_write: meta.can_write,
+                manifest_name: meta.manifest_name,
+                key: Arc::clone(&meta.key),
+                address_key: meta.address_key,
+                state: meta.state,
+                proxy_port: meta.proxy_port,
+                proxy_connections: Arc::clone(&proxy_connections),
+                visible: true,
+                native_visible,
+                data_dir_removed: None,
+                in_private,
+                content_rules,
+                view_url: meta.view_url,
+                page_loads: Vec::new(),
+                refused_navigations: Vec::new(),
+                refused_new_windows: Vec::new(),
+                refused_downloads: Vec::new(),
+            });
+        }
+        Ok(self.status())
+    }
+
+    pub(crate) async fn close(&self, app: &AppHandle) -> WebxdcStatus {
+        let data_dir = on_ui_thread(app, || {
+            OPEN_VIEW.with(|slot| Ok(slot.borrow_mut().take().map(|open| open.data_dir)))
+        })
+        .await
+        .ok()
+        .flatten();
+        // Stop the view before the final row is written: no bridge message can
+        // change the map after the native child is gone.
+        let flush = {
+            let host = lock_host(&self.host);
+            host.meta.as_ref().map(|meta| {
+                (
+                    meta.account,
+                    meta.instance.clone(),
+                    Arc::clone(&meta.key),
+                    Arc::clone(&meta.state),
+                    lock_bridge(&host.bridge).storage.clone(),
+                )
+            })
+        };
+        let storage_error = match flush {
+            Some((account, instance, key, state, local)) => {
+                tokio::task::spawn_blocking(move || {
+                    state.webxdc_storage_save(account, &instance, &key, &local)
+                })
+                .await
+                .map(|saved| saved.is_err())
+                .unwrap_or(true)
+            }
+            None => false,
+        };
+        let removed = match data_dir.as_deref() {
+            Some(path) => remove_data_directory(path).await,
+            None => true,
+        };
+        lock_host(&self.host).meta = None;
+        let mut status = self.status();
+        status.data_dir_removed = Some(removed);
+        status.storage_error = storage_error;
+        status
+    }
+
+    pub(crate) async fn set_visible(
+        &self,
+        app: &AppHandle,
+        visible: bool,
+    ) -> Result<WebxdcStatus, CommandError> {
+        if !self.is_open() {
+            return Err(CommandError::from_code("webxdc_not_open"));
+        }
+        let native = on_ui_thread(app, move || {
+            OPEN_VIEW.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                let Some(open) = slot.as_mut() else {
+                    return Err("the mini app view is not open".to_owned());
+                };
+                open.view
+                    .set_visible(visible)
+                    .map_err(|error| format!("the mini app view visibility failed: {error}"))?;
+                open.native_visible = platform::native_visible(&open.view).unwrap_or(visible);
+                Ok(open.native_visible)
+            })
+        })
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "the mini app view visibility could not be changed");
+            CommandError::from_code("webxdc_not_open")
+        })?;
+        {
+            let mut host = lock_host(&self.host);
+            if let Some(meta) = host.meta.as_mut() {
+                meta.visible = visible;
+                meta.native_visible = native;
+            }
+        }
+        Ok(self.status())
+    }
+
+    #[cfg(feature = "runtime-e2e")]
+    pub(crate) async fn deliver(
+        &self,
+        app: &AppHandle,
+        sender: AccountId,
+        device: DeviceId,
+        sequence: u64,
+        payload: serde_json::Value,
+    ) -> Result<WebxdcStatus, String> {
+        let script = {
+            let host = lock_host(&self.host);
+            let address_key = host
+                .meta
+                .as_ref()
+                .map(|meta| Arc::clone(&meta.address_key))
+                .ok_or_else(|| "the mini app view is not open".to_owned())?;
+            let delivered = lock_bridge(&host.bridge)
+                .push_incoming(&address_key, sender, device, sequence, payload)
+                .ok_or_else(|| "the mini app update store is full".to_owned())?;
+            BridgeState::delivery_script(&delivered)
+        };
+        on_ui_thread(app, move || {
+            OPEN_VIEW.with(|slot| {
+                let slot = slot.borrow();
+                let Some(open) = slot.as_ref() else {
+                    return Err("the mini app view is not open".to_owned());
+                };
+                open.view
+                    .evaluate_script(&script)
+                    .map_err(|error| format!("the mini app update could not be delivered: {error}"))
+            })
+        })
+        .await?;
+        Ok(self.status())
+    }
+
+    /// The in-memory update payloads, for the runtime-e2e probe's order check.
+    #[cfg(feature = "runtime-e2e")]
+    pub(crate) fn update_payloads(&self) -> Vec<serde_json::Value> {
+        let host = lock_host(&self.host);
+        lock_bridge(&host.bridge).payloads()
+    }
+
+    /// The hostile fixture's `window.__WEBXDC_PROBE__`, for the platform smoke
+    /// that cannot attach a debugger to the native view.
+    #[cfg(feature = "runtime-e2e")]
+    pub(crate) async fn probe_snapshot(&self, app: &AppHandle) -> Result<String, String> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let sender = Arc::new(Mutex::new(Some(sender)));
+        on_ui_thread(app, move || {
+            OPEN_VIEW.with(|slot| {
+                let slot = slot.borrow();
+                let Some(open) = slot.as_ref() else {
+                    return Err("the mini app view is not open".to_owned());
+                };
+                let sender = Arc::clone(&sender);
+                open.view
+                    .evaluate_script_with_callback(
+                        "JSON.stringify(window.__WEBXDC_PROBE__ ?? null)",
+                        move |value| {
+                            if let Some(sender) = sender
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .take()
+                            {
+                                let _ = sender.send(value);
+                            }
+                        },
+                    )
+                    .map_err(|error| format!("the mini app probe snapshot failed: {error}"))
+            })
+        })
+        .await?;
+        tokio::time::timeout(Duration::from_secs(10), receiver)
+            .await
+            .map_err(|_| "the mini app probe snapshot timed out".to_owned())?
+            .map_err(|_| "the mini app probe snapshot was dropped".to_owned())
+    }
+
+    /// Connect to the live proxy trap from the host side, require the
+    /// immediate close the view depends on, and return the new count. The
+    /// platform smoke has no debugger to run this while the view is open.
+    #[cfg(feature = "runtime-e2e")]
+    pub(crate) fn probe_proxy(&self) -> Result<u64, String> {
+        use std::{io::Read, time::Instant};
+
+        let (port, connections) = {
+            let host = lock_host(&self.host);
+            let meta = host
+                .meta
+                .as_ref()
+                .ok_or_else(|| "the mini app view is not open".to_owned())?;
+            (meta.proxy_port, Arc::clone(&meta.proxy_connections))
+        };
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
+            .map_err(|error| format!("the proxy trap refused its own port: {error}"))?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .map_err(|error| format!("the proxy trap read timeout failed: {error}"))?;
+        let mut byte = [0_u8; 1];
+        match stream.read(&mut byte) {
+            Ok(0) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                ) => {}
+            other => {
+                return Err(format!(
+                    "the proxy trap did not close the connection: {other:?}"
+                ));
+            }
+        }
+        let start = Instant::now();
+        while connections.load(Ordering::Relaxed) == 0 && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(connections.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn status(&self) -> WebxdcStatus {
+        let host = lock_host(&self.host);
+        let bridge = lock_bridge(&host.bridge);
+        let mut status = crate::webxdc::base_status();
+        status.bridge_messages = bridge.messages;
+        status.dropped = bridge.dropped;
+        status.last_dropped = bridge.last_dropped.clone();
+        status.rate_limited = bridge.rate_limited;
+        status.updates = bridge.updates.len() as u64;
+        status.heartbeats = bridge.heartbeats;
+        status.storage_bytes = bridge.storage_bytes();
+        if let Some(meta) = host.meta.as_ref() {
+            status.proxy_port = Some(meta.proxy_port);
+            status.proxy_connections = meta.proxy_connections.load(Ordering::Relaxed);
+            status.open = true;
+            status.visible = meta.visible;
+            status.native_visible = meta.native_visible;
+            status.instance = Some(meta.instance.clone());
+            status.account = Some(crate::state::encode_id(meta.account.as_bytes()));
+            status.context = Some(meta.context.as_str().to_owned());
+            status.can_write = meta.can_write;
+            status.manifest_name = meta.manifest_name.clone();
+            status.view_url = Some(meta.view_url.clone());
+            status.data_dir_removed = meta.data_dir_removed;
+            status.in_private = meta.in_private;
+            status.content_rules =
+                meta.content_rules
+                    .as_ref()
+                    .and_then(|state| match state.load(Ordering::Relaxed) {
+                        RULES_INSTALLED => Some(true),
+                        RULES_FAILED => Some(false),
+                        _ => None,
+                    });
+            status.page_loads = meta.page_loads.clone();
+            status.refused_navigations = meta.refused_navigations.clone();
+            status.refused_new_windows = meta.refused_new_windows.clone();
+            status.refused_downloads = meta.refused_downloads.clone();
+        }
+        status
+    }
+}
+
+/// Everything the platform build needs besides the engine configuration.
+struct BuildRequest {
+    meta: BuildMeta,
+    scope: BridgeScope,
+    archive: Arc<XdcArchive>,
+    host: Arc<Mutex<HostState>>,
+    proxy: ProxyTrap,
+}
+
+struct BuildMeta {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    instance: String,
+    context: WebxdcContext,
+    can_write: bool,
+    manifest_name: Option<String>,
+    account: AccountId,
+    key: Arc<WebxdcStorageKey>,
+    address_key: Arc<WebxdcAddressKey>,
+    state: Arc<DesktopState>,
+    data_dir: PathBuf,
+    view_url: String,
+    proxy_port: u16,
+}
+
+/// The builder every platform shares: the isolation handlers and the `xdc`
+/// scheme, with no URL yet so a platform can apply its engine block first.
+fn webview_builder<'a>(
+    meta: &BuildMeta,
+    host: &Arc<Mutex<HostState>>,
+    scope: BridgeScope,
+    archive: &Arc<XdcArchive>,
+    context: &'a mut WebContext,
+) -> WebViewBuilder<'a> {
+    let navigation_host = Arc::clone(host);
+    let new_window_host = Arc::clone(host);
+    let download_host = Arc::clone(host);
+    let page_load_host = Arc::clone(host);
+    let protocol_archive = Arc::clone(archive);
+    let navigation_archive = Arc::clone(archive);
+    WebViewBuilder::new_with_web_context(context)
+        .with_bounds(Rect {
+            position: LogicalPosition::new(meta.x, meta.y).into(),
+            size: LogicalSize::new(meta.width, meta.height).into(),
+        })
+        .with_visible(true)
+        .with_focused(false)
+        .with_incognito(true)
+        .with_asynchronous_custom_protocol(
+            archive::SCHEME.to_owned(),
+            move |_id, request, responder| {
+                responder.respond(archive::serve(&protocol_archive, request));
+            },
+        )
+        .with_ipc_handler(move |request| {
+            bridge::handle(&scope, request);
+        })
+        .with_navigation_handler(move |url| {
+            let allowed = archive::navigable(&navigation_archive, &url);
+            if !allowed {
+                record(&navigation_host, |meta| {
+                    push_unique(&mut meta.refused_navigations, url);
+                });
+            }
+            allowed
+        })
+        .with_new_window_req_handler(move |url, _features| {
+            record(&new_window_host, |meta| {
+                push_unique(&mut meta.refused_new_windows, url);
+            });
+            NewWindowResponse::Deny
+        })
+        .with_download_started_handler(move |url, _path| {
+            record(&download_host, |meta| {
+                push_unique(&mut meta.refused_downloads, url);
+            });
+            false
+        })
+        .with_on_page_load_handler(move |event, url| {
+            let label = match event {
+                PageLoadEvent::Started => "started",
+                PageLoadEvent::Finished => "finished",
+            };
+            record(&page_load_host, |meta| {
+                push_unique(&mut meta.page_loads, format!("{label}:{url}"));
+            });
+        })
+}
+
+fn record(host: &Mutex<HostState>, update: impl FnOnce(&mut OpenMeta)) {
+    let mut host = lock_host(host);
+    if let Some(meta) = host.meta.as_mut() {
+        update(meta);
+    }
+}
+
+fn view_data_directory(app: &AppHandle) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let root = std::env::var_os("HUB_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| app.path().app_data_dir().ok())
+        .unwrap_or_else(std::env::temp_dir);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    root.join("webxdc-view")
+        .join(format!("run-{}-{sequence}", std::process::id()))
+}
+
+/// Drop the view's private data directory. The engine releases its profile
+/// shortly after the view closes, so retry briefly.
+async fn remove_data_directory(path: &Path) -> bool {
+    for _ in 0..40 {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+    !path.exists()
+}
+
+fn push_unique(slot: &mut Vec<String>, url: String) {
+    if slot.len() < MAX_RECORDED_URLS && !slot.contains(&url) {
+        slot.push(url);
+    }
+}
+
+fn view_url(input: &OpenInput) -> String {
+    let _ = &input.probe;
+    #[cfg(feature = "runtime-e2e")]
+    if let Some(probe) = input.probe.as_deref() {
+        return format!(
+            "{VIEW_ORIGIN}/index.html?probe={}",
+            encode_query(&probe_origin(probe))
+        );
+    }
+    format!("{VIEW_ORIGIN}/index.html")
+}
+
+/// Keep the probe origin to a loopback http origin; anything else gets the
+/// inert port 9 so a harness mistake cannot point the app at the network.
+#[cfg(feature = "runtime-e2e")]
+fn probe_origin(value: &str) -> String {
+    let value = value.trim();
+    let loopback = value.starts_with("http://127.0.0.1:") || value.starts_with("http://localhost:");
+    let plain = value.len() <= 100
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":/.-_".contains(&byte));
+    if loopback && plain {
+        value.to_owned()
+    } else {
+        "http://127.0.0.1:9".to_owned()
+    }
+}
+
+/// Percent-encode the one query value the view URL carries.
+#[cfg(feature = "runtime-e2e")]
+fn encode_query(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b':' | b'/') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push('%');
+            encoded.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+            encoded.push(char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0'));
+        }
+    }
+    encoded
+}
+
+/// The closed-port proxy exists on macOS 14 and newer only.
+#[cfg(any(target_os = "macos", test))]
+fn macos_supports_proxy(major: isize) -> bool {
+    major >= 14
+}
+
+/// wry builds a Linux child only from an X11 window handle; a Wayland session
+/// has none unless GDK is told to use its X11 backend.
+#[cfg(any(target_os = "linux", test))]
+fn linux_x11_session(backend: Option<&str>, display: bool, wayland: bool) -> bool {
+    match backend
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+    {
+        Some("x11") => true,
+        Some(_) => false,
+        None => display && !wayland,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_proxy_trap_holds_its_port_and_closes_every_connection() {
+        use std::{io::Read, time::Instant};
+
+        let proxy = ProxyTrap::bind().unwrap();
+        let port = proxy.port;
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut byte = [0_u8; 1];
+        match stream.read(&mut byte) {
+            Ok(0) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                ) => {}
+            other => panic!("the proxy trap must close the connection at once: {other:?}"),
+        }
+        let start = Instant::now();
+        while proxy.connections.load(Ordering::Relaxed) == 0
+            && start.elapsed() < Duration::from_secs(2)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            proxy.connections.load(Ordering::Relaxed) >= 1,
+            "the accepted connection must be counted"
+        );
+
+        drop(proxy);
+        let start = Instant::now();
+        while let Ok(stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            drop(stream);
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "the proxy port must be released with the view"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn the_view_url_is_the_xdc_document() {
+        let url = view_url_of(None);
+        assert!(url.starts_with(VIEW_ORIGIN), "{url}");
+        assert!(url.ends_with("/index.html"), "{url}");
+    }
+
+    fn view_url_of(probe: Option<&str>) -> String {
+        let input = OpenInput {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            instance: "probe".to_owned(),
+            salt: [0x5a; 32],
+            self_name: String::new(),
+            context: WebxdcContext::Dm,
+            can_write: true,
+            bundle: Vec::new(),
+            probe: probe.map(str::to_owned),
+        };
+        view_url(&input)
+    }
+
+    #[test]
+    fn the_content_rule_list_blocks_everything_but_the_xdc_scheme() {
+        let rules: serde_json::Value =
+            serde_json::from_str(CONTENT_RULE_LIST).expect("the rule list is JSON");
+        let rules = rules.as_array().expect("the rule list is an array");
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0]["action"]["type"], "block");
+        assert_eq!(rules[0]["trigger"]["url-filter"], ".*");
+        assert_eq!(rules[1]["action"]["type"], "ignore-previous-rules");
+        assert_eq!(rules[1]["trigger"]["url-filter"], "^xdc:");
+    }
+
+    #[test]
+    fn the_macos_proxy_gate_starts_at_14() {
+        assert!(!macos_supports_proxy(13));
+        assert!(macos_supports_proxy(14));
+        assert!(macos_supports_proxy(15));
+    }
+
+    #[test]
+    fn only_an_x11_linux_session_can_embed_the_child() {
+        assert!(linux_x11_session(None, true, false));
+        assert!(linux_x11_session(Some("x11"), true, true));
+        assert!(!linux_x11_session(None, true, true));
+        assert!(!linux_x11_session(None, false, false));
+        assert!(!linux_x11_session(Some("wayland"), true, true));
+        assert!(!linux_x11_session(Some("wayland,x11"), true, true));
+    }
+
+    #[cfg(feature = "runtime-e2e")]
+    #[test]
+    fn the_probe_origin_is_loopback_or_inert_and_the_query_is_encoded() {
+        assert_eq!(
+            probe_origin("http://127.0.0.1:4123"),
+            "http://127.0.0.1:4123"
+        );
+        assert_eq!(probe_origin("https://example.com"), "http://127.0.0.1:9");
+        assert_eq!(encode_query("a&b=c d#e"), "a%26b%3dc%20d%23e");
+        assert_eq!(
+            view_url_of(Some("http://127.0.0.1:4123")),
+            format!("{VIEW_ORIGIN}/index.html?probe=http://127.0.0.1:4123")
+        );
+    }
+}

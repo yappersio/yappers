@@ -1,20 +1,20 @@
 //! Mini apps on the desktop host (note 33, S2). The view is a raw
 //! `wry::WebView` child Tauri never builds; this module owns its commands, the
 //! platform gate and the status the host chrome reads. The scheme handler,
-//! bridge and runner live in the sibling modules and are compiled on Windows
-//! only, the one platform S0b proved.
+//! bridge and runner live in the sibling modules and are compiled on the three
+//! desktop platforms; each runner module owns only its engine configuration.
 
-#[cfg(windows)]
+#[cfg(desktop)]
 mod js;
 
-#[cfg(windows)]
+#[cfg(desktop)]
 mod archive;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod bridge;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod runner;
 
-#[cfg(windows)]
+#[cfg(desktop)]
 use std::sync::OnceLock;
 
 use serde::Serialize;
@@ -28,7 +28,7 @@ pub(crate) const UNAVAILABLE: &str = "Mini apps are not available on this platfo
 
 /// The navigation allowlist: only the app's own origin and the blank document
 /// the engine may start with.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(desktop), allow(dead_code))]
 pub(crate) fn is_xdc_url(url: &str) -> bool {
     url == "about:blank"
         || url == "http://xdc.localhost"
@@ -56,7 +56,7 @@ impl WebxdcContext {
         }
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(any(desktop, test))]
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Dm => "dm",
@@ -74,6 +74,8 @@ pub(crate) struct WebxdcStatus {
     pub(crate) available: bool,
     pub(crate) platform: &'static str,
     pub(crate) reason: Option<&'static str>,
+    /// The engine-level block this platform installs, in one line.
+    pub(crate) network_block: &'static str,
     pub(crate) open: bool,
     pub(crate) visible: bool,
     pub(crate) native_visible: bool,
@@ -95,6 +97,9 @@ pub(crate) struct WebxdcStatus {
     pub(crate) proxy_connections: u64,
     pub(crate) data_dir_removed: Option<bool>,
     pub(crate) in_private: Option<bool>,
+    /// macOS: whether the block-all content rule list is installed; `None`
+    /// while it compiles and on every other platform.
+    pub(crate) content_rules: Option<bool>,
     pub(crate) page_loads: Vec<String>,
     pub(crate) refused_navigations: Vec<String>,
     pub(crate) refused_new_windows: Vec<String>,
@@ -104,9 +109,10 @@ pub(crate) struct WebxdcStatus {
 impl WebxdcStatus {
     fn unavailable() -> Self {
         Self {
-            available: cfg!(windows),
+            available: false,
             platform: platform_name(),
-            reason: (!cfg!(windows)).then_some(UNAVAILABLE),
+            reason: Some(UNAVAILABLE),
+            network_block: "none",
             open: false,
             visible: false,
             native_visible: false,
@@ -128,11 +134,34 @@ impl WebxdcStatus {
             proxy_connections: 0,
             data_dir_removed: None,
             in_private: None,
+            content_rules: None,
             page_loads: Vec::new(),
             refused_navigations: Vec::new(),
             refused_new_windows: Vec::new(),
             refused_downloads: Vec::new(),
         }
+    }
+}
+
+/// The status a platform without the runner reports: whether it can run mini
+/// apps, the ship-rule reason when it cannot, and the one-line network block.
+pub(crate) fn base_status() -> WebxdcStatus {
+    #[cfg(not(desktop))]
+    {
+        WebxdcStatus::unavailable()
+    }
+    #[cfg(desktop)]
+    {
+        let mut status = WebxdcStatus::unavailable();
+        let availability = runner::availability();
+        status.available = availability.available;
+        status.reason = availability.reason;
+        status.network_block = if availability.available {
+            runner::network_block()
+        } else {
+            "none"
+        };
+        status
     }
 }
 
@@ -154,15 +183,15 @@ pub(crate) const fn platform_name() -> &'static str {
 
 /// The one runner a window may have. The lock only guards counters and meta;
 /// the native view stays on the UI thread in the runner module.
-#[cfg(windows)]
+#[cfg(desktop)]
 static STATUS_SLOT: OnceLock<StatusSlot> = OnceLock::new();
 
-#[cfg(windows)]
+#[cfg(desktop)]
 struct StatusSlot {
     runner: runner::RunnerSlot,
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 fn status_slot() -> &'static StatusSlot {
     STATUS_SLOT.get_or_init(|| StatusSlot {
         runner: runner::RunnerSlot::default(),
@@ -175,13 +204,13 @@ pub(crate) fn webxdc_platform_status() -> WebxdcStatus {
 }
 
 fn platform_status() -> WebxdcStatus {
-    #[cfg(windows)]
+    #[cfg(desktop)]
     {
         status_slot().runner.status()
     }
-    #[cfg(not(windows))]
+    #[cfg(not(desktop))]
     {
-        WebxdcStatus::unavailable()
+        base_status()
     }
 }
 
@@ -223,12 +252,12 @@ pub(crate) async fn webxdc_open(
     let Some(context) = WebxdcContext::parse(&request.context) else {
         return Err(CommandError::from_code("webxdc_invalid_request"));
     };
-    #[cfg(not(windows))]
+    #[cfg(not(desktop))]
     {
         let _ = (app, state, request.bundle, request.can_write, context, salt);
         Err(CommandError::from_code("webxdc_unavailable"))
     }
-    #[cfg(windows)]
+    #[cfg(desktop)]
     {
         open_impl(
             &app,
@@ -259,12 +288,12 @@ pub(crate) async fn webxdc_forget_instance(
     instance: String,
 ) -> Result<(), CommandError> {
     validate_instance(&instance)?;
-    #[cfg(not(windows))]
+    #[cfg(not(desktop))]
     {
         let _ = state;
         Err(CommandError::from_code("webxdc_unavailable"))
     }
-    #[cfg(windows)]
+    #[cfg(desktop)]
     {
         state
             .webxdc_storage_forget_instance(&instance)
@@ -277,14 +306,14 @@ pub(crate) async fn webxdc_forget_instance(
 
 #[tauri::command]
 pub(crate) async fn webxdc_close(app: AppHandle) -> WebxdcStatus {
-    #[cfg(windows)]
+    #[cfg(desktop)]
     {
         status_slot().runner.close(&app).await
     }
-    #[cfg(not(windows))]
+    #[cfg(not(desktop))]
     {
         let _ = app;
-        WebxdcStatus::unavailable()
+        base_status()
     }
 }
 
@@ -296,13 +325,16 @@ pub(crate) async fn webxdc_set_visible(
     app: AppHandle,
     visible: bool,
 ) -> Result<WebxdcStatus, CommandError> {
-    #[cfg(windows)]
+    #[cfg(desktop)]
     {
+        if !runner::availability().available {
+            return Err(CommandError::from_code("webxdc_unavailable"));
+        }
         let visible = visible
             && !crate::account_host::current(&app).is_some_and(|state| state.app_ui_locked());
         status_slot().runner.set_visible(&app, visible).await
     }
-    #[cfg(not(windows))]
+    #[cfg(not(desktop))]
     {
         let _ = (app, visible);
         Err(CommandError::from_code("webxdc_unavailable"))
@@ -358,7 +390,7 @@ fn validate_self_name(name: &str) -> Result<(), CommandError> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) struct OpenInput {
     pub(crate) x: f64,
     pub(crate) y: f64,
@@ -373,12 +405,15 @@ pub(crate) struct OpenInput {
     pub(crate) probe: Option<String>,
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 async fn open_impl(
     app: &AppHandle,
     state: &Active,
     input: OpenInput,
 ) -> Result<WebxdcStatus, CommandError> {
+    if !runner::availability().available {
+        return Err(CommandError::from_code("webxdc_unavailable"));
+    }
     if status_slot().runner.is_open() {
         return Err(CommandError::from_code("webxdc_busy"));
     }
@@ -406,15 +441,15 @@ async fn open_impl(
     result
 }
 
-#[cfg(all(windows, feature = "runtime-e2e"))]
+#[cfg(all(desktop, feature = "runtime-e2e"))]
 const HOSTILE_XDC: &[u8] = include_bytes!("../../testdata/webxdc/hostile.xdc");
 
 /// The in-memory instance double's salt: S3 stores a real random one in the
 /// instance record, and every member of that instance holds it.
-#[cfg(all(windows, feature = "runtime-e2e"))]
+#[cfg(all(desktop, feature = "runtime-e2e"))]
 const PROBE_SALT: [u8; 32] = [0x5a; 32];
 
-#[cfg(all(windows, feature = "runtime-e2e"))]
+#[cfg(all(desktop, feature = "runtime-e2e"))]
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WebxdcE2eOpenRequest {
@@ -429,7 +464,7 @@ pub(crate) struct WebxdcE2eOpenRequest {
 /// The probe harness's only entry: the same product runner, the hostile fixture
 /// and a loopback sink in the view URL. Compiled only into an unsigned
 /// runtime-e2e build.
-#[cfg(all(windows, feature = "runtime-e2e"))]
+#[cfg(all(desktop, feature = "runtime-e2e"))]
 #[tauri::command]
 pub(crate) async fn webxdc_e2e_open_hostile(
     app: AppHandle,
@@ -460,7 +495,7 @@ pub(crate) async fn webxdc_e2e_open_hostile(
 
 /// Deliver one test update with the metadata shape S3/S5 will verify from the
 /// lane. It exercises the real delivery path (`evaluate_script` + `webxdc.js`).
-#[cfg(all(windows, feature = "runtime-e2e"))]
+#[cfg(all(desktop, feature = "runtime-e2e"))]
 #[tauri::command]
 pub(crate) async fn webxdc_e2e_deliver_update(
     app: AppHandle,
@@ -497,7 +532,7 @@ pub(crate) async fn webxdc_e2e_deliver_update(
 
 /// The update payloads the memory double holds, in arrival order, so the probe
 /// can prove a burst arrives whole and in order.
-#[cfg(all(windows, feature = "runtime-e2e"))]
+#[cfg(all(desktop, feature = "runtime-e2e"))]
 #[tauri::command]
 pub(crate) fn webxdc_e2e_updates() -> Vec<serde_json::Value> {
     status_slot().runner.update_payloads()
@@ -524,21 +559,110 @@ pub(crate) fn configure_e2e_main_window(context: &mut tauri::Context) {
     }
 }
 
+/// The proxy trap's live close-and-count check, from the host side.
+#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[tauri::command]
+pub(crate) fn webxdc_e2e_probe_proxy() -> Result<u64, CommandError> {
+    status_slot()
+        .runner
+        .probe_proxy()
+        .map_err(|_| CommandError::from_code("webxdc_not_open"))
+}
+
+/// The hostile fixture's live probe state, for the platform smoke that has no
+/// debugger attached to the native child view. Returns a JSON string, or the
+/// string `null` before the page has installed its probe object.
+#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[tauri::command]
+pub(crate) async fn webxdc_e2e_probe_snapshot(app: AppHandle) -> Result<String, CommandError> {
+    status_slot()
+        .runner
+        .probe_snapshot(&app)
+        .await
+        .map_err(|_| CommandError::from_code("webxdc_not_open"))
+}
+
+/// Write the platform smoke's JSON report to the path the harness set. Only an
+/// unsigned runtime-e2e build compiles this command. A late write from a page
+/// that a reload already replaced carries an older sequence number and is
+/// ignored, so progress cannot overwrite the finished report.
+#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[tauri::command]
+pub(crate) fn webxdc_e2e_write_report(json: String) -> Result<(), CommandError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static LAST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    if json.len() > 4 * 1024 * 1024 {
+        return Err(CommandError::from_code("webxdc_invalid_request"));
+    }
+    let sequence = serde_json::from_str::<serde_json::Value>(&json)
+        .ok()
+        .and_then(|value| value.get("seq").and_then(serde_json::Value::as_u64))
+        .unwrap_or(0);
+    if sequence != 0 {
+        let previous = LAST_SEQUENCE.fetch_max(sequence, Ordering::Relaxed);
+        if sequence <= previous {
+            return Ok(());
+        }
+    }
+    let path = std::env::var_os("HUB_WEBXDC_E2E_PROBE_REPORT")
+        .ok_or_else(|| CommandError::from_code("webxdc_invalid_request"))?;
+    std::fs::write(path, json).map_err(|error| {
+        tracing::warn!(%error, "the webxdc platform probe report could not be written");
+        CommandError::from_code("webxdc_open_failed")
+    })
+}
+
+/// The init script that drives the platform smoke from the main page: the
+/// native child view has no debugger endpoint on macOS or Linux, so the same
+/// hostile fixture is opened through the real commands and its live state is
+/// read back through [`webxdc_e2e_probe_snapshot`]. `None` in a product build
+/// and whenever the harness did not set both variables.
+#[cfg(all(desktop, feature = "runtime-e2e"))]
+pub(crate) fn platform_probe_script() -> Option<String> {
+    let origin = std::env::var("HUB_WEBXDC_E2E_PROBE_ORIGIN").ok()?;
+    let report = std::env::var("HUB_WEBXDC_E2E_PROBE_REPORT").ok()?;
+    let token = std::env::var("HUB_WEBXDC_E2E_PROBE_TOKEN").ok()?;
+    let loopback =
+        origin.starts_with("http://127.0.0.1:") || origin.starts_with("http://localhost:");
+    let plain_token = !token.is_empty()
+        && token.len() <= 64
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    if !loopback || !plain_token {
+        return None;
+    }
+    Some(
+        include_str!("platform_probe.js")
+            .replace("__PROBE_ORIGIN__", &serde_json::to_string(&origin).ok()?)
+            .replace("__PROBE_REPORT__", &serde_json::to_string(&report).ok()?)
+            .replace("__PROBE_TOKEN__", &serde_json::to_string(&token).ok()?),
+    )
+}
+
 /// Test support for the harness's platform assertion.
 #[cfg(test)]
 pub(crate) fn available_for_test() -> bool {
-    cfg!(windows)
+    #[cfg(desktop)]
+    {
+        runner::availability().available
+    }
+    #[cfg(not(desktop))]
+    {
+        false
+    }
 }
 
 /// Close the running app view before the account changes: its bridge is bound
 /// to the account that is leaving, and its native child would otherwise stay
 /// on screen over the next account's page.
 pub(crate) async fn close_for_account_change(app: &AppHandle) {
-    #[cfg(windows)]
+    #[cfg(desktop)]
     {
         let _ = status_slot().runner.close(app).await;
     }
-    #[cfg(not(windows))]
+    #[cfg(not(desktop))]
     {
         let _ = app;
     }
@@ -547,7 +671,7 @@ pub(crate) async fn close_for_account_change(app: &AppHandle) {
 /// Hide the app view while the app lock is up. The DOM lock screen cannot draw
 /// over a native child, and a locked bridge refuses every message.
 pub(crate) async fn hide_for_lock(app: &AppHandle) {
-    #[cfg(windows)]
+    #[cfg(desktop)]
     {
         if status_slot().runner.is_open()
             && status_slot().runner.set_visible(app, false).await.is_err()
@@ -556,7 +680,7 @@ pub(crate) async fn hide_for_lock(app: &AppHandle) {
             let _ = status_slot().runner.close(app).await;
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(desktop))]
     {
         let _ = app;
     }
@@ -639,6 +763,9 @@ mod tests {
             "ios"
         };
         assert_eq!(platform_name(), expected);
-        assert_eq!(available_for_test(), cfg!(windows));
+        #[cfg(desktop)]
+        assert_eq!(available_for_test(), runner::availability().available);
+        #[cfg(not(desktop))]
+        assert!(!available_for_test());
     }
 }
