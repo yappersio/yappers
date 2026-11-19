@@ -29,7 +29,6 @@ import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubRadioGroup, type HubRadioOption } from "../../shared/ui/primitive/HubRadioGroup";
-import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -52,7 +51,7 @@ import {
   type RelayStatusLine,
   withRelayScheme,
 } from "./relaySettingsModel";
-import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow, SettingsSaveBar } from "./SettingsPage";
+import { SettingsGroup, SettingsLoading, SettingsPage, SettingsResult, SettingsRow, SettingsSaveBar } from "./SettingsPage";
 import { SettingsServerLinkGroup } from "./SettingsServerLinkGroup";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 
@@ -505,12 +504,7 @@ export function NetworkSettingsView({
       info={<HubTermTip term="relay" />}
     >
       {loading && settings === null && loadError === null && (
-        <p role="status" data-scope="settings-page" data-part="loading"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
-        >
-          <HubSpinner size={16} />
-          {messages.common.loading}
-        </p>
+        <SettingsLoading label={messages.common.loading} />
       )}
       {loadError !== null && settings === null && (
         <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>

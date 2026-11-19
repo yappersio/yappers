@@ -10,7 +10,7 @@ import { dmTransfers } from "../messages/dmAttachmentStore";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSurface } from "../../shared/ui/primitive/HubSurface";
-import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import type { CurrentSession } from "../../state/session/currentSession";
 import { visibleAttachmentName } from "../../shared/files/attachmentSafety";
 import { dropDownloadRow, mergeDownloadRows } from "./downloadsListModel";
@@ -154,7 +154,7 @@ export function DownloadsPanel({ session, reloadKey, onRemoved }: {
             className={row === undefined ? "downloads-file downloads-loading" : "downloads-file"}
             style={{ transform: `translateY(${item.start}px)` }}>
             {row === undefined
-              ? <span role="status" data-type="caption"><HubSpinner size={16} /> {messages.common.loading}</span>
+              ? <HubLoading size="inline" label={messages.common.loading} />
               : <>
                 <div className="downloads-text">
                   <bdi className="downloads-name" data-type="row-title">{visibleAttachmentName(row.fileName)}</bdi>

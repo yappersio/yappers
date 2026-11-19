@@ -205,13 +205,22 @@ fn keep_known_page(
         .into_iter()
         .filter(|floor| !left_out.contains(&floor.operation_id))
         .collect();
+    // A continuation inside a segment whose position was left out cannot
+    // link; the cursor goes on below the anchor instead.
+    let mut ext = page.ext;
+    if ext
+        .within
+        .is_some_and(|(_, operation_id)| left_out.contains(&operation_id))
+    {
+        ext.within = None;
+    }
     Ok(RoomScopedHistoryPage {
         topic: page.topic,
         operations: kept(known)?,
         objects: kept(objects)?,
         next: page.next,
         floors: kept(floors)?,
-        ext: page.ext,
+        ext,
     })
 }
 

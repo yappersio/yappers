@@ -1,7 +1,7 @@
 import { anatomyClass } from "../anatomy";
 import type { ReactNode } from "react";
 
-import { HubVisuallyHidden } from "./HubVisuallyHidden";
+import { HubLoading } from "./HubLoading";
 
 /** "avatar"/"control"/"panel" are the pre-rebuild shapes, kept as aliases of "circle"/"rect"/"rect". */
 export type HubSkeletonShape = "line" | "avatar" | "control" | "panel" | "circle" | "rect" | "text";
@@ -53,8 +53,7 @@ export interface HubSkeletonGroupProps {
 export function HubSkeletonGroup({ label, children, className }: HubSkeletonGroupProps) {
   return (
     <span className={anatomyClass("skeleton", "group", ["hub-skeleton-group", className].filter(Boolean).join(" "))} aria-busy="true" data-scope="skeleton" data-part="group">
-      <HubVisuallyHidden>{label}</HubVisuallyHidden>
-      {children}
+      <HubLoading size="panel" label={label}>{children}</HubLoading>
     </span>
   );
 }

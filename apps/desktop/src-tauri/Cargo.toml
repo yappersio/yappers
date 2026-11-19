@@ -19,7 +19,7 @@ runtime-e2e = ["hub-net/swarm-hooks"]
 # Headless access for the bot swarm test harness (`apps/yappers-swarm`,
 # `src/swarm_hooks.rs`), with hub-app's modified-client switches for its
 # spammer bots (off until a bot sets them); no product build turns it on.
-swarm-hooks = ["hub-app/swarm-hooks", "dep:sha2"]
+swarm-hooks = ["hub-app/swarm-hooks"]
 # mimalloc as the global allocator (main.rs, and lib.rs on mobile), tuned to hand freed memory
 # back to the OS at once (`tune_mimalloc`); off unless a build asks for it, for the memory A/B.
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
@@ -30,8 +30,9 @@ sha2.workspace = true
 tauri-build = { version = "=2.6.3", features = [] }
 
 [dependencies]
-# Only the headless push capability guard hashes its run-owned catalog.
-sha2 = { workspace = true, optional = true }
+# The app catalog's SHA-256 and the headless push capability guard both hash
+# with the workspace's pinned crate.
+sha2.workspace = true
 data-encoding.workspace = true
 # `mimalloc` only: the allocator, and its sys crate for `mi_option_set` (`extended`).
 libmimalloc-sys = { workspace = true, features = ["extended"], optional = true }
@@ -41,6 +42,9 @@ hub-core.workspace = true
 hub-crypto.workspace = true
 hub-net.workspace = true
 hub-store.workspace = true
+# The catalog's one pinned Ed25519 key: the workspace's existing version, no
+# new package and no feature change.
+ed25519-dalek.workspace = true
 # Test round 1, T16: the link image fetch (`link_image.rs`), at the version
 # and with the one feature iroh already locks, so nothing new is fetched.
 # TLS comes preconfigured from hub-net: no process-wide rustls provider is

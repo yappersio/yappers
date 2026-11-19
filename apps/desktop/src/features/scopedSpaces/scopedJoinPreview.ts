@@ -16,6 +16,13 @@ export function scopedJoinPreviewIsFull(preview: JoinPreviewState): boolean {
     (preview.answer.details?.memberCount ?? 0) >= MAX_SPACE_MEMBERS;
 }
 
+/** Whether a join offers the history window: an open, joinable link whose Space does not hold joiners from their grant. */
+export function joinPreviewShowsHistory(preview: JoinPreviewState): boolean {
+  const answer = preview.phase === "ready" ? preview.answer : null;
+  return answer?.status === "open" && answer.spaceId !== null &&
+    answer.details?.admission !== "invite_only" && answer.details?.historyPolicy !== "fromGrant";
+}
+
 /** Avoid network work for incomplete codes; the native parser remains authoritative. */
 export function joinPreviewInput(value: string): string | null {
   const input = parseInviteInput(value);

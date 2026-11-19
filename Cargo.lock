@@ -3047,6 +3047,7 @@ dependencies = [
  "cc",
  "data-encoding",
  "dispatch2",
+ "ed25519-dalek",
  "hub-app",
  "hub-audio-platform",
  "hub-core",

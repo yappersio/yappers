@@ -29,8 +29,10 @@ import {
 import { useI18n } from "../../i18n/I18nProvider";
 import { ConfirmHost } from "../../shared/ui/overlay/ConfirmHost";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import type { LoadState } from "../../state/canonical/canonicalStore";
+import { useHomePlace } from "../../state/appearance/spaceArtStore";
+import { useDecor } from "../../shared/theme/decorSlots";
 import { AppContent } from "../AppStates";
 import { useSnapshotCoordinator } from "../bootstrap/SnapshotOwner";
 import { activateProductAccount, productRouter } from "../router/router";
@@ -60,6 +62,7 @@ export function ShellGate({
   state,
   onSnapshot,
 }: ShellGateProps) {
+  const { messages } = useI18n();
   const coordinator = useSnapshotCoordinator();
   // True from the first onboarding stage until its finalization card is confirmed (or skipped).
   // The product gate remounts whenever the account's stage leaves "product" and comes back; it plays
@@ -92,7 +95,7 @@ export function ShellGate({
       stage.kind === "profile_required" ? "profile" : stage.kind;
     return (
       <GateFrame refreshDisabled identityRole={identityRole}>
-        <Suspense fallback={null}>
+        <Suspense fallback={<HubLoading size="panel" label={messages.common.loading} />}>
           <OnboardingRoute state={state} onSnapshot={onSnapshot} />
         </Suspense>
       </GateFrame>
@@ -143,6 +146,8 @@ function ProductRouterGate({
   onJourneySettled(accountId: string): void;
 }) {
   const { messages } = useI18n();
+  const World = useDecor("WorldBackdrop");
+  const homePlace = useHomePlace();
   const chatPreferences = useChatPreferences(accountId);
   const [activeAccountId, setActiveAccountId] = useState<string | null>(null);
   const skipHandoff = shouldSkipOnboardingHandoff();
@@ -204,12 +209,14 @@ function ProductRouterGate({
   if (activeAccountId !== accountId) {
     return (
       <main className="shell hub-has-scope hub-scope-shell hub-has-part hub-part-activating" data-scope="shell" data-part="activating">
+        <World place={homePlace} route="home" handleRef={() => undefined} />
         <WindowChromeStrip />
         <section className="content" aria-live="polite">
-          <div className="status-panel">
-            <HubSpinner size={20} />
-            <p>{messages.app.appOpening}</p>
-          </div>
+          <HubLoading
+            size="screen"
+            label={messages.common.loading}
+            step={messages.accounts.status.preparing}
+          />
         </section>
       </main>
     );
