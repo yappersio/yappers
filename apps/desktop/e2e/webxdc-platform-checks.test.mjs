@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { assertPlatformRunStatus } from "./webxdc-platform-checks.mjs";
+import { assertPlatformRunStatus, waitForReport } from "./webxdc-platform-checks.mjs";
 
 function healthyRun(overrides = {}) {
   return {
@@ -25,4 +25,48 @@ test("a healthy macOS run passes on the status fetched after the document loads"
   assert.doesNotThrow(() =>
     assertPlatformRunStatus(healthyRun(), "run 1", "darwin"),
   );
+});
+
+test("a partial report read is retried until the complete write lands", async () => {
+  let reads = 0;
+  const report = await waitForReport("report.json", { exitCode: null }, () => "", {
+    readText: async () => {
+      reads += 1;
+      if (reads === 1) throw new SyntaxError("Unexpected end of JSON input");
+      return JSON.stringify({ stage: "finished", runId: "probe" });
+    },
+    wait: async () => {},
+    now: (() => {
+      let clock = 0;
+      return () => (clock += 1_000);
+    })(),
+    onStage: () => {},
+  });
+  assert.equal(report.stage, "finished");
+  assert.equal(reads, 2);
+});
+
+test("a busy or denied report read is retried too", async () => {
+  for (const code of ["EBUSY", "EPERM"]) {
+    let reads = 0;
+    const report = await waitForReport("report.json", { exitCode: null }, () => "", {
+      readText: async () => {
+        reads += 1;
+        if (reads === 1) {
+          const error = new Error(`${code}: the report is locked`);
+          error.code = code;
+          throw error;
+        }
+        return JSON.stringify({ stage: "finished" });
+      },
+      wait: async () => {},
+      now: (() => {
+        let clock = 0;
+        return () => (clock += 1_000);
+      })(),
+      onStage: () => {},
+    });
+    assert.equal(report.stage, "finished");
+    assert.equal(reads, 2);
+  }
 });

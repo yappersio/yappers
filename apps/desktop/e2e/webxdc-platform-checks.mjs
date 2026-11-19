@@ -81,7 +81,14 @@ export async function waitForReport(
         return report;
       }
     } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
+      // A poll can land between the truncate and the write (or while the
+      // atomic replace is still finishing); that is "not ready", not fatal.
+      const pending =
+        error?.code === "ENOENT" ||
+        error?.code === "EBUSY" ||
+        error?.code === "EPERM" ||
+        error instanceof SyntaxError;
+      if (!pending) throw error;
     }
     await wait(500);
   }
