@@ -51,6 +51,10 @@ pub(crate) struct AccountHost {
     /// The light runtime of every eligible inactive slot, started after the open account.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     light: tokio::sync::Mutex<HashMap<SlotId, LightHandle>>,
+    /// A whole-device wipe owns every slot: no light runtime may start until the
+    /// process restarts, or the wipe failed and the app keeps running.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    lights_suspended: AtomicBool,
     #[cfg(test)]
     light_fake: AtomicBool,
     #[cfg(test)]
@@ -310,6 +314,8 @@ impl AccountHost {
             retry_state: Mutex::new(None),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             light: tokio::sync::Mutex::new(HashMap::new()),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            lights_suspended: AtomicBool::new(false),
             #[cfg(test)]
             light_fake: AtomicBool::new(false),
             #[cfg(test)]
@@ -580,7 +586,10 @@ impl AccountHost {
     /// The eligible inactive slots, in registry order, with their directories.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn light_candidates(&self) -> Vec<(SlotId, PathBuf)> {
-        if !self.keep_inactive_connected() {
+        if !self.keep_inactive_connected()
+            || self.lights_suspended.load(Ordering::Acquire)
+            || self.whole_device_wipe_pending()
+        {
             return Vec::new();
         }
         let active = self.current_slot();
@@ -653,6 +662,10 @@ impl AccountHost {
         }
         let now = hub_core::time::unix_now_ms_saturating();
         for (slot, directory) in candidates {
+            // A wipe that landed after the candidate list was read owns every slot.
+            if self.lights_suspended.load(Ordering::Acquire) || self.whole_device_wipe_pending() {
+                break;
+            }
             if lights.contains_key(&slot) {
                 continue;
             }
@@ -709,6 +722,19 @@ impl AccountHost {
                 handle.stop().await;
             }
         }
+    }
+
+    /// A whole-device wipe owns every slot from here: no reconcile may start a
+    /// light runtime again, even if the best-effort wipe marker could not be written.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn suspend_light_runtimes(&self) {
+        self.lights_suspended.store(true, Ordering::Release);
+    }
+
+    /// The wipe failed and the app keeps running: lights may start again.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn resume_light_runtimes(&self) {
+        self.lights_suspended.store(false, Ordering::Release);
     }
 
     /// Records activity a light runtime saw and tells the page, so the picker and switcher
@@ -4469,6 +4495,38 @@ mod tests {
         assert!(!tauri::async_runtime::block_on(
             host.light_running_for_test(&other)
         ));
+    }
+
+    #[test]
+    fn a_pending_whole_device_wipe_starts_no_light_runtime() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        host.mark_whole_device_wipe().unwrap();
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "a queued reconcile must not start a light while the whole-device wipe is pending"
+        );
+    }
+
+    #[test]
+    fn a_suspended_reconcile_starts_no_light_runtime_until_it_resumes() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        host.suspend_light_runtimes();
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "a whole-device wipe suspends every light start"
+        );
+        host.resume_light_runtimes();
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(
+            tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "a failed wipe lets the reconcile run again"
+        );
     }
 
     #[test]
