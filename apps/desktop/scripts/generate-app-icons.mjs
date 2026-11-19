@@ -15,6 +15,7 @@
 //   node scripts/generate-app-icons.mjs --looks-only
 //   node scripts/generate-app-icons.mjs --contact e2e/preview/out/app-icon/contact-sheet.png
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from 'node:fs';
@@ -60,6 +61,29 @@ function chunk(type, data) {
   const crc = Buffer.alloc(4);
   crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0);
   return Buffer.concat([head, data, crc]);
+}
+
+/**
+ * The ICNS writer emits its chunks in hash-map order, so two runs differ.
+ * Sorting the same chunks makes the checked-in file deterministic; macOS
+ * reads them in any order.
+ */
+function normaliseIcns(icns) {
+  const chunks = [];
+  let offset = 8;
+  while (offset < icns.length) {
+    const type = icns.toString('latin1', offset, offset + 4);
+    const length = icns.readUInt32BE(offset + 4);
+    if (length < 8 || offset + length > icns.length) throw Error('bad ICNS chunk');
+    chunks.push({ type, bytes: icns.subarray(offset, offset + length) });
+    offset += length;
+  }
+  chunks.sort((a, b) => a.type.localeCompare(b.type));
+  const total = 8 + chunks.reduce((sum, chunk) => sum + chunk.bytes.length, 0);
+  const header = Buffer.alloc(8);
+  header.write('icns', 0, 'latin1');
+  header.writeUInt32BE(total, 4);
+  return Buffer.concat([header, ...chunks.map((chunk) => chunk.bytes)]);
 }
 
 // The CLI writes 8-bit RGBA; an opaque one becomes RGB, anything else is refused.
@@ -163,11 +187,25 @@ function writeSources() {
     }, null, 2) + '\n');
     hashes[look] = sourceHash(files);
   }
+  return hashes;
+}
+
+function fileHash(path_) {
+  return createHash('sha256').update(readFileSync(path_)).digest('hex');
+}
+
+function writeManifest(sourceHashes) {
+  const runtime = Object.fromEntries(LOOK_IDS.map((look) => {
+    const directory = path.join(looks, look);
+    return [look, Object.fromEntries(['icon.png', 'icon-256.png', 'icon.ico', 'icon.icns'].map((name) =>
+      [name, fileHash(path.join(directory, name))]))];
+  }));
   mkdirSync(looks, { recursive: true });
   writeFileSync(path.join(looks, 'manifest.json'), JSON.stringify({
     default: DEFAULT_LOOK,
     source_files: SOURCE_FILES,
-    looks: hashes,
+    looks: sourceHashes,
+    runtime,
   }, null, 2) + '\n');
 }
 
@@ -239,7 +277,7 @@ function writeLookAssets() {
       copyFileSync(path.join(scratch, 'icon.png'), path.join(directory, 'icon.png'));
       copyFileSync(path.join(scratch, '128x128@2x.png'), path.join(directory, 'icon-256.png'));
       copyFileSync(path.join(scratch, 'icon.ico'), path.join(directory, 'icon.ico'));
-      copyFileSync(path.join(scratch, 'icon.icns'), path.join(directory, 'icon.icns'));
+      writeFileSync(path.join(directory, 'icon.icns'), normaliseIcns(readFileSync(path.join(scratch, 'icon.icns'))));
       copyAndroid(look, scratch);
       copyIos(look, scratch);
     } finally {
@@ -283,9 +321,10 @@ function contactSheet(target) {
 }
 
 export function generateLookIcons({ root = true, contact = null } = {}) {
-  writeSources();
+  const hashes = writeSources();
   if (root) tauriIcon('app-icon.json');
   writeLookAssets();
+  writeManifest(hashes);
   if (contact !== null) contactSheet(path.resolve(desktop, contact));
 }
 

@@ -1,6 +1,7 @@
 // The look icon generator is deterministic and covers every look id. Run from
 // apps/desktop: node --test scripts/app-icon-looks.test.mjs
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -65,6 +66,16 @@ test('the default look keeps the shipped root icon byte-identical', () => {
   assert.deepEqual(readFileSync(path.join(looks, DEFAULT_LOOK, 'icon-256.png')), readFileSync(path.join(icons, '128x128@2x.png')));
   assert.deepEqual(readFileSync(path.join(looks, DEFAULT_LOOK, 'icon.ico')), readFileSync(path.join(icons, 'icon.ico')));
   assert.deepEqual(readFileSync(path.join(looks, DEFAULT_LOOK, 'icon.icns')), readFileSync(path.join(icons, 'icon.icns')));
+});
+
+test('the checked-in runtime assets match the manifest hashes', () => {
+  const manifest = JSON.parse(readFileSync(path.join(looks, 'manifest.json'), 'utf8'));
+  for (const look of LOOK_IDS) {
+    for (const name of ['icon.png', 'icon-256.png', 'icon.ico', 'icon.icns']) {
+      const hash = createHash('sha256').update(readFileSync(path.join(looks, look, name))).digest('hex');
+      assert.equal(hash, manifest.runtime[look][name], `${look}/${name}`);
+    }
+  }
 });
 
 test('every look ships a runtime PNG, a multi-size ICO and an ICNS', () => {
