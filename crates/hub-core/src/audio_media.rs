@@ -28,7 +28,7 @@ use crate::{
         MEDIA_KEY_GRANT_UNSIGNED_BYTES, SMALL_EXTENSION_BYTES,
     },
     message::MessageType,
-    soundboard::SoundboardPlay,
+    soundboard::{SoundboardPlay, SoundboardShapeError},
     video_media::StreamControl,
     wire::{
         AudioCodecProfile, ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, WireVersion,
@@ -495,8 +495,9 @@ impl CanonicalBody for MediaControlMessage {
             Self::VideoKey(grant) => grant.validate_shape().map_err(|_| {
                 CanonicalShapeError::new("invalid media-control-message-v1 video key")
             }),
-            Self::Soundboard(play) => play.validate_shape().map_err(|_| {
-                CanonicalShapeError::new("invalid media-control-message-v1 soundboard play")
+            Self::Soundboard(play) => play.validate_shape().map_err(|error| match error {
+                SoundboardShapeError::UnknownScope(tag) => CanonicalShapeError::unknown(tag),
+                _ => CanonicalShapeError::new("invalid media-control-message-v1 soundboard play"),
             }),
             Self::Stream(control) => control
                 .validate_shape()

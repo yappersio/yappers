@@ -20,6 +20,7 @@ use hub_core::{
         SoundPackRef, SoundRef, SoundboardPlay, SoundboardPlayUnsigned, SoundboardRunId,
         SoundboardScope,
     },
+    voice_link::{VoiceLinkFrame, VoiceLinkFrameKind},
     wire::{Ed25519Signature, WireVersion},
 };
 
@@ -284,6 +285,34 @@ fn a_sound_record_refuses_clips_outside_its_bounds() {
     assert!(matches!(
         decode_canonical_body::<RoomSoundClipRef>(&newer),
         Err(CanonicalWireError::Unknown(UnknownPart::Kind(9)))
+    ));
+}
+
+#[test]
+fn a_future_scope_is_unknown_on_both_play_carriers() {
+    let frame = VoiceLinkFrame {
+        version: WireVersion::new(),
+        kind: VoiceLinkFrameKind::Soundboard(play()),
+    };
+    let mut frame_bytes = encode_canonical_body(&frame).unwrap();
+    // frame version, frame tag, play version, unsigned version, scope tag.
+    assert_eq!(frame_bytes[1], 12);
+    assert_eq!(frame_bytes[4], 1);
+    frame_bytes[4] = 3;
+    assert!(matches!(
+        decode_canonical_body::<VoiceLinkFrame>(&frame_bytes),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(3)))
+    ));
+
+    let message = MediaControlMessage::Soundboard(play());
+    let mut message_bytes = encode_canonical_body(&message).unwrap();
+    // message tag, play version, unsigned version, scope tag.
+    assert_eq!(message_bytes[0], 4);
+    assert_eq!(message_bytes[3], 1);
+    message_bytes[3] = 3;
+    assert!(matches!(
+        decode_canonical_body::<MediaControlMessage>(&message_bytes),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(3)))
     ));
 }
 

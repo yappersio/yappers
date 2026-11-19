@@ -626,9 +626,12 @@ impl VoiceLinkFrameKind {
             Self::VideoKey(grant) => grant
                 .validate_shape()
                 .map_err(|_| VoiceLinkShapeError::InvalidMediaKeyGrant),
-            Self::Soundboard(play) => play
-                .validate_shape()
-                .map_err(|_| VoiceLinkShapeError::InvalidSoundboardPlay),
+            Self::Soundboard(play) => play.validate_shape().map_err(|error| match error {
+                crate::soundboard::SoundboardShapeError::UnknownScope(tag) => {
+                    VoiceLinkShapeError::UnknownSoundboardScope(tag)
+                }
+                _ => VoiceLinkShapeError::InvalidSoundboardPlay,
+            }),
             Self::Forward(control) => {
                 if control.generation() == 0 {
                     return Err(VoiceLinkShapeError::ZeroForwardGeneration);
@@ -940,7 +943,8 @@ impl CanonicalBody for VoiceLinkFrame {
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         VoiceLinkFrame::validate_shape(self).map_err(|error| match error {
-            VoiceLinkShapeError::UnknownFrameKind(tag) => CanonicalShapeError::unknown(tag),
+            VoiceLinkShapeError::UnknownFrameKind(tag)
+            | VoiceLinkShapeError::UnknownSoundboardScope(tag) => CanonicalShapeError::unknown(tag),
             _ => CanonicalShapeError::new("invalid voice-link-frame-v1"),
         })
     }
@@ -1006,6 +1010,8 @@ pub enum VoiceLinkShapeError {
     InvalidMediaKeyGrant,
     #[error("voice link soundboard play is malformed")]
     InvalidSoundboardPlay,
+    #[error("voice link soundboard scope kind {0} is unknown to this build")]
+    UnknownSoundboardScope(u16),
     #[error("voice link media key grant does not key this link in the sender's direction")]
     MediaKeyGrantMismatch,
     #[error("voice link receiver report is outside its bounds")]

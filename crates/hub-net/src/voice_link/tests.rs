@@ -7,11 +7,15 @@ use hub_core::{
     bounded::BoundedVec,
     codec::{OpaqueExtensions, decode_canonical_body, encode_canonical_body},
     ids::{
-        AccountId, EncryptionKeyId, IrohEndpointId as CoreEndpointId, ManifestId, RoomChannelId,
-        RoomId,
+        AccountId, DeviceId, EncryptionKeyId, IrohEndpointId as CoreEndpointId, ManifestId,
+        RoomChannelId, RoomId,
     },
     limits::{MEDIA_KEY_GRANT_LIFETIME_MS, STREAM_MAX_UNI_STREAMS, VOICE_LINK_FRAME_BYTES},
     message::MessageType,
+    soundboard::{
+        SoundPackRef, SoundRef, SoundboardPlay, SoundboardPlayUnsigned, SoundboardRunId,
+        SoundboardScope,
+    },
     video_media::{
         EncodingInfo, EncryptedVideoFrame, StreamControl, StreamInfo, StreamSubscribe,
         StreamSubscribeExtensions, TrackKind, VideoDecoders, VideoFrameError, VideoFrameFlags,
@@ -670,6 +674,55 @@ async fn a_known_frame_holding_an_unknown_part_is_skipped_and_the_link_goes_on()
             .unwrap()
             .kind,
         VoiceLinkFrameKind::Unsupported { tag: 13 }
+    );
+    initiator.transport.close(0, b"");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_soundboard_play_with_an_unknown_scope_is_skipped_and_the_link_goes_on() {
+    let fixture = Fixture::new();
+    let (mut initiator, bob) = tokio::join!(
+        RawInitiator::start(&fixture, VOICE_LINK_EXPORTER_LABEL),
+        fixture.accept()
+    );
+    initiator.finish().await;
+    let bob = bob.unwrap();
+    let play = SoundboardPlay {
+        version: WireVersion::new(),
+        unsigned: SoundboardPlayUnsigned {
+            version: WireVersion::new(),
+            scope: SoundboardScope::space(
+                RoomId::from_bytes([1; 32]),
+                RoomChannelId::from_bytes([2; 32]),
+            ),
+            sender_account_id: AccountId::from_bytes([3; 32]),
+            sender_device_id: DeviceId::from_bytes([4; 32]),
+            sender_device_generation: 1,
+            run_id: SoundboardRunId::from_bytes([5; 16]),
+            sequence: 1,
+            created_at_ms: NOW_MS,
+            pack: SoundPackRef::DEFAULT,
+            sound: SoundRef::default_pack(1),
+            ext: OpaqueExtensions::default(),
+        },
+        device_signature: Ed25519Signature::from_bytes([7; 64]),
+    };
+    let frame = VoiceLinkFrame {
+        version: WireVersion::new(),
+        kind: VoiceLinkFrameKind::Soundboard(play),
+    };
+    let mut body = encode_canonical_body(&frame).unwrap();
+    // frame version, frame tag, play version, unsigned version, scope tag.
+    assert_eq!(body[1], 12);
+    assert_eq!(body[4], 1);
+    body[4] = 3;
+    write_body(&mut initiator.send, &body).await;
+    initiator
+        .write_frame(VoiceLinkFrameKind::Heartbeat { sequence: 1 })
+        .await;
+    assert_eq!(
+        bob.recv_control().await.unwrap(),
+        VoiceLinkControl::Heartbeat
     );
     initiator.transport.close(0, b"");
 }

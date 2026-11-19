@@ -17,7 +17,7 @@ use serde::{
 use std::fmt;
 
 use crate::{
-    codec::OpaqueExtensions,
+    codec::{CanonicalShapeError, OpaqueExtensions},
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     limits::{
         SOUNDBOARD_PLAY_BYTES, SOUNDBOARD_PLAY_EXTENSION_BYTES, SOUNDBOARD_PLAY_UNSIGNED_BYTES,
@@ -54,6 +54,14 @@ pub enum SoundboardScope {
     Direct {
         session_id: AudioSessionId,
     },
+    /// A scope tag this build does not know. Only decoding produces it; the
+    /// play is ignored rather than treated as malformed (P-FORWARD-COMPAT).
+    Unknown {
+        tag: u16,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        session_id: AudioSessionId,
+    },
 }
 
 impl SoundboardScope {
@@ -75,7 +83,7 @@ impl SoundboardScope {
     pub const fn room_id(self) -> Option<RoomId> {
         match self {
             Self::Space { room_id, .. } => Some(room_id),
-            Self::Direct { .. } => None,
+            Self::Direct { .. } | Self::Unknown { .. } => None,
         }
     }
 
@@ -94,6 +102,7 @@ impl SoundboardScope {
                     return Err(SoundboardShapeError::ZeroIdentifier);
                 }
             }
+            Self::Unknown { tag, .. } => return Err(SoundboardShapeError::UnknownScope(tag)),
         }
         Ok(())
     }
@@ -116,6 +125,17 @@ impl Serialize for SoundboardScope {
                 tuple.serialize_element(&2_u16)?;
                 tuple.serialize_element(&RoomId::from_bytes([0; 32]))?;
                 tuple.serialize_element(&RoomChannelId::from_bytes([0; 32]))?;
+                tuple.serialize_element(session_id)?;
+            }
+            Self::Unknown {
+                tag,
+                room_id,
+                channel_id,
+                session_id,
+            } => {
+                tuple.serialize_element(tag)?;
+                tuple.serialize_element(room_id)?;
+                tuple.serialize_element(channel_id)?;
                 tuple.serialize_element(session_id)?;
             }
         }
@@ -159,7 +179,12 @@ impl<'de> Deserialize<'de> for SoundboardScope {
                             session_id: session,
                         })
                     }
-                    _ => Err(de::Error::custom("invalid soundboard scope")),
+                    tag => Ok(SoundboardScope::Unknown {
+                        tag,
+                        room_id: room,
+                        channel_id: channel,
+                        session_id: session,
+                    }),
                 }
             }
         }
@@ -288,6 +313,11 @@ impl SoundRef {
     }
 
     #[must_use]
+    pub const fn is_known(self) -> bool {
+        self.code == 1 || self.code == 2
+    }
+
+    #[must_use]
     pub const fn default_id(self) -> Option<u16> {
         if self.code == 1 {
             Some(self.default_id)
@@ -397,9 +427,9 @@ impl SoundboardPlayUnsigned {
         }
         self.pack.validate_shape()?;
         self.sound.validate_shape()?;
-        if self.pack == SoundPackRef::DEFAULT && self.sound.code != 1
-            || self.pack.code == 2 && self.sound.code != 2
-        {
+        // The registries are open: only two codes this build knows can
+        // disagree. A future code is kept for a consumer that knows it.
+        if self.pack.is_known() && self.sound.is_known() && self.pack.code != self.sound.code {
             return Err(SoundboardShapeError::PackSoundMismatch);
         }
         Ok(())
@@ -441,21 +471,105 @@ pub enum SoundboardShapeError {
     InvalidSound,
     #[error("soundboard play pack and sound references disagree")]
     PackSoundMismatch,
+    #[error("soundboard play scope kind {0} is unknown to this build")]
+    UnknownScope(u16),
     #[error("soundboard play signature is zero")]
     Signature,
+}
+
+/// Reports an unknown scope kind as the codec's `Unknown`, so a newer scope
+/// makes the play ignorable rather than malformed.
+fn soundboard_shape_error(error: SoundboardShapeError) -> CanonicalShapeError {
+    match error {
+        SoundboardShapeError::UnknownScope(tag) => CanonicalShapeError::unknown(tag),
+        _ => CanonicalShapeError::new("invalid soundboard play"),
+    }
 }
 
 crate::codec::canonical_body!(
     SoundboardPlayUnsigned,
     "soundboard-play-unsigned-v1",
     SOUNDBOARD_PLAY_UNSIGNED_BYTES,
-    SoundboardPlayUnsigned::validate_shape;
+    SoundboardPlayUnsigned::validate_shape => soundboard_shape_error;
     ext = SOUNDBOARD_PLAY_EXTENSION_BYTES
 );
 crate::codec::canonical_body!(
     SoundboardPlay,
     "soundboard-play-v1",
     SOUNDBOARD_PLAY_BYTES,
-    SoundboardPlay::validate_shape;
+    SoundboardPlay::validate_shape => soundboard_shape_error;
     nested = |value: &SoundboardPlay| crate::codec::validate_nested_body(&value.unsigned)
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::{
+        CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body,
+    };
+
+    fn unsigned() -> SoundboardPlayUnsigned {
+        SoundboardPlayUnsigned {
+            version: WireVersion::new(),
+            scope: SoundboardScope::space(
+                RoomId::from_bytes([1; 32]),
+                RoomChannelId::from_bytes([2; 32]),
+            ),
+            sender_account_id: AccountId::from_bytes([3; 32]),
+            sender_device_id: DeviceId::from_bytes([4; 32]),
+            sender_device_generation: 1,
+            run_id: SoundboardRunId::from_bytes([5; 16]),
+            sequence: 1,
+            created_at_ms: 1_790_000_000_000,
+            pack: SoundPackRef::space(RoomId::from_bytes([1; 32])),
+            sound: SoundRef::space(RoomOperationId::from_bytes([6; 32])),
+            ext: OpaqueExtensions::default(),
+        }
+    }
+
+    fn play() -> SoundboardPlay {
+        SoundboardPlay {
+            version: WireVersion::new(),
+            unsigned: unsigned(),
+            device_signature: Ed25519Signature::from_bytes([7; 64]),
+        }
+    }
+
+    #[test]
+    fn a_future_scope_tag_is_unknown_not_malformed() {
+        let mut bytes = encode_canonical_body(&play()).unwrap();
+        // The play's version, the unsigned version, then the scope tag.
+        assert_eq!(bytes[2], 1);
+        bytes[2] = 3;
+        assert!(matches!(
+            decode_canonical_body::<SoundboardPlay>(&bytes),
+            Err(CanonicalWireError::Unknown(UnknownPart::Kind(3)))
+        ));
+    }
+
+    #[test]
+    fn a_future_sound_code_in_a_known_pack_is_not_a_mismatch() {
+        let mut default_pack = unsigned();
+        default_pack.pack = SoundPackRef::DEFAULT;
+        default_pack.sound = SoundRef {
+            code: 3,
+            default_id: 0,
+            space_id: RoomOperationId::from_bytes([8; 32]),
+        };
+        assert!(default_pack.validate_shape().is_ok());
+
+        let mut space_pack = unsigned();
+        space_pack.sound = SoundRef {
+            code: 3,
+            default_id: 0,
+            space_id: RoomOperationId::from_bytes([8; 32]),
+        };
+        assert!(space_pack.validate_shape().is_ok());
+        assert!(
+            decode_canonical_body::<SoundboardPlayUnsigned>(
+                &encode_canonical_body(&space_pack).unwrap()
+            )
+            .is_ok()
+        );
+    }
+}
