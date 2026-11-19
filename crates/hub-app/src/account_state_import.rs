@@ -115,7 +115,9 @@ pub enum AccountBackupImportError {
 
 fn map_backup_format_error(error: AccountBackupFormatError) -> AccountBackupImportError {
     match error {
-        AccountBackupFormatError::NeedsNewerApp => AccountBackupImportError::Unsupported,
+        AccountBackupFormatError::NeedsNewerApp | AccountBackupFormatError::OlderFormat => {
+            AccountBackupImportError::Unsupported
+        }
         AccountBackupFormatError::TooLarge => AccountBackupImportError::TooLarge,
         AccountBackupFormatError::Invalid => AccountBackupImportError::Malformed,
     }
