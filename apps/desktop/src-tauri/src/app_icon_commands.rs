@@ -122,7 +122,7 @@ fn set_dock_icon(png: &[u8]) {
         return;
     };
     let data = NSData::with_bytes(png);
-    let Some(image) = NonNull::new(unsafe {
+    let Some(image) = NonNull::<AnyObject>::new(unsafe {
         let allocated: *mut AnyObject = msg_send![image_class, alloc];
         msg_send![allocated, initWithData: &*data]
     }) else {
