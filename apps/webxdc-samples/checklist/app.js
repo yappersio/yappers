@@ -141,26 +141,29 @@ function render() {
 }
 
 function send(operation) {
-  if (!canWrite) return;
+  if (!canWrite) return false;
+  try {
+    host.sendUpdate(operation, `${identity.name} · ${text.title}`);
+  } catch (_) {
+    status.textContent = text.sendFailed;
+    return false;
+  }
   state = reduce(state, {
     payload: operation,
     yappers: { sender: { addr: identity.addr } },
   });
   render();
-  try {
-    host.sendUpdate(operation, `${identity.name} · ${text.title}`);
-  } catch (_) {
-    status.textContent = text.sendFailed;
-  }
+  return true;
 }
 
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   const value = input.value.trim();
   if (!value || !canWrite) return;
-  send(createAdd(value, identity));
-  input.value = "";
-  input.focus();
+  if (send(createAdd(value, identity))) {
+    input.value = "";
+    input.focus();
+  }
 });
 
 // A replay can deliver thousands of updates in one turn; paint once per frame

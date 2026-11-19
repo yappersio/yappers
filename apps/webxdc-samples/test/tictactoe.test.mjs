@@ -293,6 +293,33 @@ test("a claimed name is shown beside the verified address", async () => {
   app.restore();
 });
 
+test("a refused send leaves the board unchanged and can be retried", async () => {
+  const host = new FakePeer("ada", "Ada");
+  const app = await loadApp("../tictactoe/app.js", host);
+  const adaJoin = createJoin(ada, 1_000);
+  const emreJoin = createJoin(emre, 1_001);
+  host.receive(adaJoin, ada, { sequence: 1 });
+  host.receive(emreJoin, emre, { sequence: 1 });
+  app.flushFrames();
+  const board = app.document.getElementById("board");
+  const deliverUpdate = host.sendUpdate.bind(host);
+  host.sendUpdate = () => {
+    throw new Error("webxdc sendUpdate queue is full");
+  };
+  board.children[0].emit("click");
+  app.flushFrames();
+  assert.equal(nodeText(board.children[0]), "");
+  assert.equal(
+    app.document.getElementById("status").textContent,
+    "That move could not be sent. Try again.",
+  );
+  host.sendUpdate = deliverUpdate;
+  board.children[0].emit("click");
+  app.flushFrames();
+  assert.equal(nodeText(board.children[0]), "X");
+  app.restore();
+});
+
 test("ten thousand joins replay in linear time", () => {
   const start = performance.now();
   let state = initialState();

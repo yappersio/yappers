@@ -166,6 +166,25 @@ test("the fake peer host delivers the same operation set in two orders", () => {
   assert.deepEqual(visibleItems(leftState), visibleItems(rightState));
 });
 
+test("a refused send leaves no local item and keeps the text", async () => {
+  const host = new FakePeer("peer", "Peer");
+  const app = await loadApp("../checklist/app.js", host);
+  host.sendUpdate = () => {
+    throw new Error("webxdc sendUpdate queue is full");
+  };
+  const input = app.document.getElementById("new-item");
+  input.value = "Not sent";
+  app.document.getElementById("add-form").emit("submit", { preventDefault() {} });
+  app.flushFrames();
+  assert.equal(app.document.getElementById("list").children.length, 0);
+  assert.equal(input.value, "Not sent");
+  assert.equal(
+    app.document.getElementById("status").textContent,
+    "That change could not be sent. Try again.",
+  );
+  app.restore();
+});
+
 test("ten thousand adds replay in linear time", () => {
   const start = performance.now();
   let state = initialState();
