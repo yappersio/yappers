@@ -1,20 +1,8 @@
 import { useSyncExternalStore } from "react";
 
-import { accountStorage } from "../../shared/storage/scopedStorage";
-
-/** The account's call-chat choice: one value for every call, absent or invalid means open. */
-export const CALL_CHAT_OPEN_KEY = "hub.calls.chatOpen.v1";
-
-/** The stored choice; storage that cannot be read answers the default, open. */
-export function readCallChatOpen(): boolean {
-  try {
-    return accountStorage.getItem(CALL_CHAT_OPEN_KEY) !== "closed";
-  } catch {
-    return true;
-  }
-}
-
-let state = { key: "", expanded: true, chatOpen: readCallChatOpen() };
+// `largeKey`: the call shown on the large stage instead of the strip over its chat; one call
+// at a time, and a new call starts as the strip.
+let state = { key: "", expanded: true, largeKey: "" };
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
   listeners.add(listener); return () => { listeners.delete(listener); };
@@ -30,21 +18,15 @@ export function useCallExpanded(key: string): boolean {
 }
 
 /**
- * The call's chat beside the stage. The reader's choice is one value for every call, kept under
- * the account's storage: a call they never touched opens it, and a fold by the layout (see
- * `callChatModel.ts`) does not write here.
+ * The call's size in its own place: the strip over the conversation (the default for every call),
+ * or the large stage the bar's Enlarge key opens, which hides the chat until Shrink.
  */
-export function setCallChatOpen(open: boolean) {
-  publish({ chatOpen: open });
-  try {
-    accountStorage.setItem(CALL_CHAT_OPEN_KEY, open ? "open" : "closed");
-  } catch {
-    // The choice holds for this session; the next start reads the last stored value.
-  }
+export function setCallLarge(key: string, large: boolean) {
+  publish({ largeKey: large ? key : "" });
 }
-export function useCallChatOpen(): boolean {
+export function useCallLarge(key: string): boolean {
   const value = useSyncExternalStore(subscribe, snapshot, snapshot);
-  return value.chatOpen;
+  return key !== "" && value.largeKey === key;
 }
 
 // The open Canvas owns one floating call panel. The call strip and the nav footer's voice panel

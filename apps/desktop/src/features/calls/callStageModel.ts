@@ -8,7 +8,8 @@
 //   layout.grid / layout.strip             // the same tiles, arranged
 //
 // Layouts: **grid** when nothing is pinned, **focus** when a tile is pinned (the watched screen is
-// enlarged on Watch, its own live tile otherwise), and **one-to-one** on a phone with two people.
+// enlarged on Watch, its own live tile otherwise), and **one-to-one** on a phone with two people
+// (except a voice-only strip over the chat, which keeps the two small squares side by side).
 // A screen opens on its own, so its tile is the picture; a second live screen is a Switch card.
 // A camera that is off keeps its avatar tile, so cameras stay visible while a screen is watched.
 //
@@ -100,6 +101,8 @@ export interface CallStageInput {
   device: "desktop" | "phone";
   page: number;
   pages: number;
+  /** The call shows as the strip over its chat, not the large stage. */
+  strip?: boolean;
 }
 
 export interface CallStageLayout {
@@ -284,7 +287,10 @@ export function callStageLayout(input: CallStageInput, tiles: readonly CallTile[
   const pinned = input.pinned === null ? null
     : drawn.find((tile) => tile.id === input.pinned) ?? null;
   const focused = focusable(pinned, input.pinned) ? pinned : null;
-  const oneToOne = input.device === "phone" && input.people.filter((person) => !person.isLocal).length === 1;
+  // A voice-only strip has no picture to give the phone's big slot: its two squares stay equal.
+  const oneToOne = input.device === "phone" &&
+    input.people.filter((person) => !person.isLocal).length === 1 &&
+    (input.strip !== true || drawn.some(tileHasPicture));
   const screenTile = drawn.find((tile) => tile.kind === "screen") ?? null;
   const openScreen = drawn.find((tile) => tile.kind === "screen" &&
     tile.state !== "screen-not-watched") ?? null;
@@ -384,8 +390,33 @@ export function callGridFit(count: number, width: number, height: number, gap = 
   return { ...chosen, scroll: fitting === null };
 }
 
+/** A voice-only strip's square tile, in px: one comfortable size, smaller on a phone. */
+export const CALL_STRIP_TILE = { desktop: 104, phone: 84 } as const;
+
+export interface CallStripFit {
+  rows: 1 | 2;
+  columns: number;
+  /** More people than two full rows hold: the two rows scroll sideways. */
+  scroll: boolean;
+}
+
+/**
+ * A voice-only strip over the chat: equal `tile` px squares side by side, one row while they fit
+ * the width, else two balanced rows (the longer one first), and past two full rows a two-row strip
+ * that scrolls sideways; it never grows over the chat. `width` 0 (before the first measure)
+ * answers one row.
+ */
+export function callStripFit(count: number, width: number, tile: number, gap = 8): CallStripFit {
+  const total = Math.max(0, Math.trunc(count));
+  const perRow = width <= 0 ? Math.max(1, total)
+    : Math.max(1, Math.floor((width + gap) / (tile + gap)));
+  if (total <= perRow) return { rows: 1, columns: Math.max(1, total), scroll: false };
+  const columns = Math.ceil(total / 2);
+  return { rows: 2, columns, scroll: columns > perRow };
+}
+
 /** Whether the tile shows a picture now: a live camera or screen, this device's own, or the last
- * frame while it reconnects. The stage's chat split reads it (owner rule: any picture, 60/40). */
+ * frame while it reconnects. A strip with a picture grows to show it. */
 export function tileHasPicture(tile: Pick<CallTile, "state">): boolean {
   return tile.state === "live" || tile.state === "screen-watched" ||
     tile.state === "own-camera" || tile.state === "own-screen" ||
