@@ -86,46 +86,8 @@
   :root[data-mobile-runtime] [data-mobile-page] .group-contact-picker { max-block-size: none; }
   .group-chat-stage { display: flex; flex-direction: column; min-block-size: 0; block-size: 100%; background: var(--hub-surface-reading-solid); }
   .group-chat-stage > [data-scope="space-channel"][data-part="root"] { flex: 1; min-block-size: 0; }
-  /* #199: the group call takes the chat area; its chat folds to the side with the call bar's
-     Chat key. On a phone the call fills the stage and Back returns to the chat. */
-  :root:not([data-mobile-runtime])
-    .group-chat-stage:has(> .call-expansion[data-expanded="true"]) {
-    display: grid;
-    grid-template-columns:
-      minmax(0, 1fr) minmax(0, var(--call-chat-w, var(--hub-layout-aside-w)));
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-  :root:not([data-mobile-runtime])
-    .group-chat-stage:has(> .call-expansion[data-expanded="true"]) > .call-place-bar {
-    grid-column: 1 / -1;
-  }
-  :root:not([data-mobile-runtime])
-    .group-chat-stage:has(> .call-expansion[data-expanded="true"]) > .call-expansion {
-    grid-column: 1;
-    grid-row: 2;
-  }
-  :root:not([data-mobile-runtime])
-    .group-chat-stage:has(> .call-expansion[data-expanded="true"])
-    > [data-scope="space-channel"][data-part="root"] {
-    grid-column: 2;
-    grid-row: 2;
-    min-block-size: 0;
-    border-inline-start: var(--hub-line-width) solid var(--hub-line-default);
-  }
-  :root:not([data-mobile-runtime])
-    .group-chat-stage:has(> .call-expansion[data-expanded="true"][data-chat="closed"]) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  :root:not([data-mobile-runtime])
-    .group-chat-stage:has(> .call-expansion[data-expanded="true"][data-chat="closed"])
-    > [data-scope="space-channel"][data-part="root"] {
-    display: none;
-  }
-  :root[data-mobile-runtime]
-    .group-chat-stage:has(> .call-expansion[data-expanded="true"])
-    > [data-scope="space-channel"][data-part="root"] {
-    display: none;
-  }
+  /* #199: the group call is a strip over the chat; enlarged it takes the stage and the chat
+     hides (call-media.css). */
   .group-chat-header { display: flex; align-items: center; gap: 12px; inline-size: 100%; padding: 8px 12px; }
   .group-header-identity { display: flex; flex: 1; min-inline-size: 0; align-items: center; gap: 12px; padding: 0; border: 0; background: none; text-align: start; color: var(--hub-text-primary); cursor: pointer; }
   .group-header-identity:disabled { cursor: default; }
@@ -135,19 +97,6 @@
   .group-call-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; background: var(--hub-positive-soft); color: var(--hub-positive-ink); font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); }
   .group-call-banner > span { flex: 1; }
   [data-platform="mobile"] .group-chat-stage { flex: 1; }
-  /* A narrow window keeps the stage whole: the chat goes behind Back, never beside a 60 px call. */
-  @media (max-width:700px) {
-    :root:not([data-mobile-runtime])
-      .group-chat-stage:has(> .call-expansion[data-expanded="true"]) {
-      display: flex;
-      flex-direction: column;
-    }
-    :root:not([data-mobile-runtime])
-      .group-chat-stage:has(> .call-expansion[data-expanded="true"])
-      > [data-scope="space-channel"][data-part="root"] {
-      display: none;
-    }
-  }
   [data-platform="mobile"] .mobile-header-title { min-inline-size: 0; flex: 1; }
 }
 
