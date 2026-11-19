@@ -282,7 +282,7 @@ function Test-UpdaterGateEvidence {
     if ($null -ne $started -and $null -ne $finished -and $finished -lt $started) {
         Add-Problem "updater gate evidence finishedAt is before startedAt: $path"
     }
-    if ($Platform -eq "windows") {
+    if ($Platform -eq "windows" -or $Platform -eq "android") {
         if ((Get-PropertyValue $value "fromTag") -ne "v$UpdaterGateFrom") {
             Add-Problem "updater gate evidence fromTag is not v${UpdaterGateFrom}: $path"
         }

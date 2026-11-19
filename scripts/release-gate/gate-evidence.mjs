@@ -132,7 +132,7 @@ export function validateEvidence(value, { platform, fromVersion, toVersion, sour
   if (value?.worktreeState !== "clean") {
     problems.push("evidence worktreeState must be clean");
   }
-  if (platform === "windows") {
+  if (platform === "windows" || platform === "android") {
     if (value?.fromTag !== `v${fromVersion}`) {
       problems.push(`evidence fromTag must be v${fromVersion}`);
     }
