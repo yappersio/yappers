@@ -102,12 +102,21 @@ impl AccountViewFold {
         peers: Vec<(AccountId, Option<Arc<AccountViewPeerRow>>)>,
     ) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        // A publication commits before it patches. Two publications can commit in one order and
+        // reach here in the other, and each patch carries only the peers its own publication
+        // rebuilt, so applying an older one would stamp the fold with a state it does not
+        // describe. Drop the entry instead: the next snapshot reloads every row from redb.
+        if entries.get(&account_id).is_some_and(|entry| {
+            entry.snapshot.state.view_revision > state.view_revision
+                || entry.snapshot.state.view_revision == state.view_revision
+                    && entry.snapshot.state != state
+        }) {
+            entries.remove(&account_id);
+            return;
+        }
         let entry = entries.entry(account_id).or_insert_with(|| FoldEntry {
             snapshot: FoldSnapshot::empty(account_id),
         });
-        if entry.snapshot.state.view_revision > state.view_revision {
-            return;
-        }
         entry.snapshot.state = state;
         entry.snapshot.valid = true;
         match header {

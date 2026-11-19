@@ -345,6 +345,88 @@ fn published(writer: &EvidenceWriter) -> (tempfile::TempDir, Store, Identity, Id
     (temp, store, identity, peer)
 }
 
+/// CRITICAL: two publications commit in one order and patch the fold in the other. The older
+/// patch is dropped, so its peer change (a removal here) never reaches the fold, while the fold
+/// is stamped with the newer state and answers `current_view`.
+#[test]
+fn an_older_publication_patch_does_not_leave_a_stale_row_current() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let identity = Identity::new(1);
+    let removed = Identity::new(120);
+    let changed = Identity::new(140);
+    identity.install(&store);
+    reserve(&store, identity.account, removed.account);
+    reserve(&store, identity.account, changed.account);
+    let mut contacts = vec![
+        accepted(identity.account, removed.account),
+        accepted(identity.account, changed.account),
+    ];
+    contacts.sort_by_key(|contact| contact.peer_account);
+    identity.publish_checkpoint_with_contacts(&store, contacts);
+
+    // Thread A's commit: remove the removed peer's row and move the state to revision R+1.
+    let write = store.database().begin_write().unwrap();
+    let old_state = rows::read_state_in_write(&write, identity.account)
+        .unwrap()
+        .unwrap();
+    let old_row = rows::read_peer_row_in_write(&write, identity.account, removed.account)
+        .unwrap()
+        .unwrap();
+    rows::remove_peer_row(&write, identity.account, removed.account).unwrap();
+    let mut state_a = old_state.clone();
+    apply_peer_delta(&mut state_a, Some(&old_row), None);
+    state_a.view_revision = state_a.view_revision.saturating_add(1);
+    state_a.view_root =
+        hub_core::account_view::derive_view_root(&state_a.header_hash, &state_a.peers_acc);
+    rows::write_state(&write, &state_a).unwrap();
+    write.commit().unwrap();
+
+    // Thread B's commit: change the other peer's row and move the state to revision R+2. Its
+    // transaction read state A, so its state already excludes the removed peer.
+    let write = store.database().begin_write().unwrap();
+    let old_row = rows::read_peer_row_in_write(&write, identity.account, changed.account)
+        .unwrap()
+        .unwrap();
+    let mut new_row = old_row.clone();
+    new_row.pending_inbound = true;
+    new_row.row_hash = new_row.derive_row_hash();
+    rows::write_peer_row(&write, &new_row).unwrap();
+    let mut state_b = state_a.clone();
+    apply_peer_delta(&mut state_b, Some(&old_row), Some(&new_row));
+    state_b.view_revision = state_b.view_revision.saturating_add(1);
+    state_b.view_root =
+        hub_core::account_view::derive_view_root(&state_b.header_hash, &state_b.peers_acc);
+    rows::write_state(&write, &state_b).unwrap();
+    write.commit().unwrap();
+
+    // Thread B patches the fold first, then thread A's older patch arrives.
+    store.account_view_fold().patch(
+        identity.account,
+        state_b.clone(),
+        HeaderPatch::Unchanged,
+        vec![(changed.account, Some(std::sync::Arc::new(new_row)))],
+    );
+    store.account_view_fold().patch(
+        identity.account,
+        state_a,
+        HeaderPatch::Unchanged,
+        vec![(removed.account, None)],
+    );
+
+    let view = store
+        .account_views()
+        .current_view(identity.account)
+        .unwrap()
+        .expect("the persisted state is current");
+    assert!(
+        view.peer(removed.account).is_none(),
+        "the removed peer's row must not survive an older patch"
+    );
+    assert!(view.peer(changed.account).is_some());
+    assert_eq!(view.contacts().count(), 1);
+}
+
 #[test]
 fn current_checkpoint_is_read_without_loading_evidence() {
     let temp = tempfile::tempdir().unwrap();
