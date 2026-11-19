@@ -293,8 +293,10 @@ pub(super) struct Derived {
     /// and id (P-SPACE-CHECKPOINTS SC4b).
     pub(super) stubbed: BTreeMap<usize, (u64, RoomOperationId)>,
     /// A loss's frontier keeps only the chains its rules read by chain (see
-    /// [`Graph::reduce_frontier`]): for another chain, whether a record
-    /// lies inside it is this loss's causal past ([`Graph::in_past`]).
+    /// [`Graph::reduce_frontier`]); a stub graph answers every missing chain,
+    /// since a stub's newest losses have no stored record there. For another
+    /// chain, whether a record lies inside it is this loss's causal past
+    /// ([`Graph::in_past`]).
     pub(super) partial_of: Option<RoomOperationId>,
 }
 
@@ -1780,7 +1782,11 @@ impl Graph {
                         frontier
                     }
                 };
-                if subject.is_some() {
+                // A stub graph has no stored record for the chains a stub's
+                // newest losses stand on, so every loss frontier answers a
+                // missing chain through its own causal past, not only a
+                // reduced one. Without stubs an absent chain is truly absent.
+                if subject.is_some() || !self.stubs.is_empty() {
                     frontier.partial_of = Some(self.nodes[node].id());
                 }
                 self.nodes[node].frontier = Some(frontier);
@@ -2148,9 +2154,11 @@ impl Graph {
 
     /// A present record's newest losses seen, from those of the records its
     /// past continues through and itself: of their union, every loss no
-    /// other one's frontier holds. Each parent's list is already such an
-    /// antichain, so only the cross-list pairs are compared: a record with
-    /// one parent copies its list instead of scanning every pair (A3).
+    /// other one's frontier holds. A record with one parent and nothing new
+    /// shares its list instead of copying it (A3). Without stubs the merge
+    /// inserts each loss against an exact relation; below a stub it keeps the
+    /// whole union until the pairwise filter, since a loss dropped as
+    /// dominated can still dominate another one.
     fn derive_newest_losses(&self, node: NodeId) -> Arc<Vec<NodeId>> {
         #[cfg(test)]
         let _site = ancestry_site("newest losses");
@@ -2196,26 +2204,52 @@ impl Graph {
             return shared;
         }
         let mut merged: Vec<NodeId> = Vec::new();
-        if let Some((_, first)) = sources.first() {
-            merged.extend(self.nodes[*first].newest_losses.iter().copied());
-        }
-        for (_, parent) in sources.iter().skip(1) {
-            for candidate in self.nodes[*parent].newest_losses.iter() {
-                self.merge_newest_loss(&mut merged, *candidate);
+        if self.stubs.is_empty() {
+            // Without stubs "frontier holds loss" is exact and transitive, so
+            // the incremental merge keeps the whole antichain in one pass.
+            if let Some((_, first)) = sources.first() {
+                merged.extend(self.nodes[*first].newest_losses.iter().copied());
             }
+            for (_, parent) in sources.iter().skip(1) {
+                for candidate in self.nodes[*parent].newest_losses.iter() {
+                    self.merge_newest_loss(&mut merged, *candidate);
+                }
+            }
+            if self.is_frontier_loss(node) {
+                merged.retain(|loss| !self.frontier_holds_loss(node, *loss));
+                merged.push(node);
+            }
+            merged.sort_unstable();
+        } else {
+            for (_, parent) in &sources {
+                merged.extend(self.nodes[*parent].newest_losses.iter().copied());
+            }
+            merged.extend(
+                self.stub_edges(node)
+                    .flat_map(|stub| stub.newest_losses.iter().filter_map(|loss| self.get(*loss))),
+            );
+            if self.is_frontier_loss(node) {
+                merged.push(node);
+            }
+            merged.sort_unstable();
+            merged.dedup();
+            // "Frontier holds loss" is not transitive below a stub: a chain
+            // taken as linear by sequence can hold one loss whose own frontier
+            // holds another the first never names. Filter the whole union
+            // pairwise, as the definition "no other of them has in its own
+            // past" states, so a loss dropped as dominated still drops the
+            // ones it dominates.
+            let dominated: BTreeSet<NodeId> = merged
+                .iter()
+                .filter(|loss| {
+                    merged
+                        .iter()
+                        .any(|other| other != *loss && self.frontier_holds_loss(*other, **loss))
+                })
+                .copied()
+                .collect();
+            merged.retain(|loss| !dominated.contains(loss));
         }
-        let stub_losses: Vec<NodeId> = self
-            .stub_edges(node)
-            .flat_map(|stub| stub.newest_losses.iter().filter_map(|loss| self.get(*loss)))
-            .collect();
-        for candidate in stub_losses {
-            self.merge_newest_loss(&mut merged, candidate);
-        }
-        if self.is_frontier_loss(node) {
-            merged.retain(|loss| !self.frontier_holds_loss(node, *loss));
-            merged.push(node);
-        }
-        merged.sort_unstable();
         #[cfg(test)]
         self.newest_loss_merges
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2230,8 +2264,8 @@ impl Graph {
         Arc::new(merged)
     }
 
-    /// Adds one loss to the newest-loss merge, kept sorted: skipped when the
-    /// merge already holds it or a kept loss's frontier holds it, and
+    /// Adds one loss to an exact newest-loss merge, kept sorted: skipped when
+    /// the merge already holds it or a kept loss's frontier holds it, and
     /// dropping every kept loss its own frontier holds.
     fn merge_newest_loss(&self, merged: &mut Vec<NodeId>, candidate: NodeId) {
         if merged.binary_search(&candidate).is_ok()
