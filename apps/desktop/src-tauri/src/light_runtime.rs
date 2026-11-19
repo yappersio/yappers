@@ -93,6 +93,22 @@ fn protector_needs_password(kind: VaultProtectorKind) -> bool {
     kind == VaultProtectorKind::PasswordArgon2id
 }
 
+/// The endpoint mode a light start uses: `HUB_NETWORK_LOCAL_ONLY=1` forces local-only exactly
+/// as the full open does, whatever the slot saved.
+fn light_mode_override(
+    requested: Option<hub_net::EndpointMode>,
+    local_only: bool,
+) -> Option<hub_net::EndpointMode> {
+    local_only
+        .then_some(hub_net::EndpointMode::LocalOnly)
+        .or(requested)
+}
+
+/// Whether the process runs with the network disabled, so no inactive account binds either.
+pub(crate) fn light_network_disabled() -> bool {
+    std::env::var_os(crate::network::HUB_NETWORK_DISABLED_ENV).is_some_and(|value| value == "1")
+}
+
 /// Where a light runtime's notices and unread marks go. The app sink raises the existing system
 /// notification path and writes the registry; a host test records both.
 pub(crate) trait LightNoticeSink: Send + Sync {
@@ -146,7 +162,18 @@ impl LightRuntime {
     ) -> Result<Self, LightRuntimeError> {
         let resource_dir = app.path().resource_dir().ok();
         let sink = Arc::new(AppLightSink { app: app.clone() });
-        Self::start_with_sink(slot, directory, resource_dir.as_deref(), None, now_ms, sink).await
+        let local_only = std::env::var_os(crate::network::HUB_NETWORK_LOCAL_ONLY_ENV)
+            .is_some_and(|value| value == "1");
+        let mode_override = light_mode_override(None, local_only);
+        Self::start_with_sink(
+            slot,
+            directory,
+            resource_dir.as_deref(),
+            mode_override,
+            now_ms,
+            sink,
+        )
+        .await
     }
 
     /// The same start with an explicit sink and optional endpoint mode, for the host test that
@@ -477,6 +504,23 @@ mod tests {
                 "the light runtime must not construct {forbidden}"
             );
         }
+    }
+
+    #[test]
+    fn local_only_environment_forces_a_light_endpoint_local() {
+        use hub_net::EndpointMode;
+        assert_eq!(
+            light_mode_override(None, true),
+            Some(EndpointMode::LocalOnly)
+        );
+        assert_eq!(
+            light_mode_override(Some(EndpointMode::Public), true),
+            Some(EndpointMode::LocalOnly)
+        );
+        assert_eq!(
+            light_mode_override(Some(EndpointMode::Public), false),
+            Some(EndpointMode::Public)
+        );
     }
 
     #[test]

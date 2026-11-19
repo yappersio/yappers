@@ -58,6 +58,8 @@ pub(crate) struct AccountHost {
     #[cfg(test)]
     light_fake: AtomicBool,
     #[cfg(test)]
+    light_network_disabled: AtomicBool,
+    #[cfg(test)]
     light_blocked: Mutex<std::collections::HashSet<SlotId>>,
     #[cfg(test)]
     sync_open: AtomicBool,
@@ -318,6 +320,8 @@ impl AccountHost {
             lights_suspended: AtomicBool::new(false),
             #[cfg(test)]
             light_fake: AtomicBool::new(false),
+            #[cfg(test)]
+            light_network_disabled: AtomicBool::new(false),
             #[cfg(test)]
             light_blocked: Mutex::new(std::collections::HashSet::new()),
             #[cfg(test)]
@@ -587,6 +591,7 @@ impl AccountHost {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn light_candidates(&self) -> Vec<(SlotId, PathBuf)> {
         if !self.keep_inactive_connected()
+            || self.light_network_is_disabled()
             || self.lights_suspended.load(Ordering::Acquire)
             || self.whole_device_wipe_pending()
         {
@@ -613,6 +618,16 @@ impl AccountHost {
                     .then_some((slot, directory))
             })
             .collect()
+    }
+
+    /// Whether the process runs with the network disabled (the host test sets it directly).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn light_network_is_disabled(&self) -> bool {
+        #[cfg(test)]
+        if self.light_network_disabled.load(Ordering::Acquire) {
+            return true;
+        }
+        crate::light_runtime::light_network_disabled()
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2331,6 +2346,12 @@ impl AccountHost {
     #[cfg(test)]
     pub(crate) fn use_fake_light_for_test(&self) {
         self.light_fake.store(true, Ordering::Release);
+    }
+
+    /// The host test's deterministic stand-in for `HUB_NETWORK_DISABLED=1`.
+    #[cfg(test)]
+    pub(crate) fn set_light_network_disabled_for_test(&self) {
+        self.light_network_disabled.store(true, Ordering::Release);
     }
 
     #[cfg(test)]
@@ -4495,6 +4516,19 @@ mod tests {
         assert!(!tauri::async_runtime::block_on(
             host.light_running_for_test(&other)
         ));
+    }
+
+    #[test]
+    fn a_network_disabled_process_starts_no_light_runtime() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        host.set_light_network_disabled_for_test();
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "HUB_NETWORK_DISABLED=1 must keep every inactive account off the network"
+        );
     }
 
     #[test]
