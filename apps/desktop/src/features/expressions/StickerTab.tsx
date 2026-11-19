@@ -17,6 +17,7 @@ import { commandErrorMessage } from "../../i18n/commandErrors";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
+import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import {
@@ -55,6 +56,7 @@ export function StickerTab({
   const document = usePersonalStickers((state) => state.document);
   const add = usePersonalStickers((state) => state.add);
   const remove = usePersonalStickers((state) => state.remove);
+  const rename = usePersonalStickers((state) => state.rename);
   const toggleFavourite = usePersonalStickers((state) => state.toggleFavourite);
   const [query, setQuery] = useState("");
   const [pack, setPack] = useState<ScopedExpressionsList | null>(null);
@@ -233,6 +235,7 @@ export function StickerTab({
         pack={pack}
         onImport={() => void importSticker()}
         onDelete={remove}
+        onRename={rename}
         onFavourite={toggleFavourite}
         onAddToSpace={(sticker) => void addToSpace(sticker)}
         onRemoveFromSpace={(item) => void removeFromSpace(item)}
@@ -335,6 +338,7 @@ function StickerManagerDialog({
   pack,
   onImport,
   onDelete,
+  onRename,
   onFavourite,
   onAddToSpace,
   onRemoveFromSpace,
@@ -347,6 +351,7 @@ function StickerManagerDialog({
   pack: ScopedExpressionsList | null;
   onImport(): void;
   onDelete(id: string): void;
+  onRename(id: string, title: string): void;
   onFavourite(key: string): void;
   onAddToSpace(sticker: PersonalSticker): void;
   onRemoveFromSpace(item: ScopedStickerPackItem): void;
@@ -411,6 +416,14 @@ function StickerManagerDialog({
                 >
                   ×
                 </button>
+                {/* Review M10: the name every send carries is the person's own, empty by default. */}
+                <HubTextField
+                  size="sm"
+                  aria-label={text.sticker.name}
+                  placeholder={text.sticker.name}
+                  value={sticker.title}
+                  onChange={(event) => onRename(sticker.id, event.target.value)}
+                />
                 {space !== undefined && (
                   <button
                     type="button"

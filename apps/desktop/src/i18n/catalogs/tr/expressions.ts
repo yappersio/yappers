@@ -43,6 +43,7 @@ export const expressionsMessages: MessageCatalog["expressions"] = {
     favourite: "Favori",
     unfavourite: "Favorilerden çıkar",
     delete: "Çıkartmayı sil",
+    name: "Ad",
     deleteConfirm: "Bu çıkartma silinsin mi?",
     invalid: "Bu görsel çıkartma olamaz. 320×320'ye kadar PNG, JPEG ya da WebP kullan.",
     animated: "Hareketli görseller henüz çıkartma olamaz.",

@@ -78,6 +78,8 @@ interface PersonalStickerState {
   document: PersonalStickerDocument;
   add(sticker: Omit<PersonalSticker, "createdAtMs">): void;
   remove(id: string): void;
+  /** Names a sticker: the title every send of it carries (review M10). */
+  rename(id: string, title: string): void;
   toggleFavourite(key: string): void;
   reload(): void;
 }
@@ -111,6 +113,18 @@ export const usePersonalStickers = create<PersonalStickerState>((set, get) => ({
       // The file stays; a later delete retries and the list is already right.
     });
   },
+  rename(id, title) {
+    const document = get().document;
+    const named = stickerTitle(title);
+    const next: PersonalStickerDocument = {
+      ...document,
+      stickers: document.stickers.map((entry) =>
+        entry.id === id ? { ...entry, title: named } : entry,
+      ),
+    };
+    writePersonalStickers(next);
+    set({ document: next });
+  },
   toggleFavourite(key) {
     const document = get().document;
     const favourites = document.favourites.includes(key)
@@ -124,6 +138,20 @@ export const usePersonalStickers = create<PersonalStickerState>((set, get) => ({
     set({ document: readPersonalStickers() });
   },
 }));
+
+/** A sticker title's byte bound, as the wire's `STICKER_TITLE_BYTES`. */
+export const STICKER_TITLE_BYTES = 64;
+
+/** `title` cut to whole characters within the wire's byte bound (a field edits it live, so it keeps its spaces). */
+export function stickerTitle(title: string): string {
+  const encoder = new TextEncoder();
+  let kept = "";
+  for (const character of title) {
+    if (encoder.encode(kept + character).length > STICKER_TITLE_BYTES) break;
+    kept += character;
+  }
+  return kept;
+}
 
 /** The key a Space pack item's favourite uses. */
 export function spaceStickerKey(spaceId: string, messageId: string): string {

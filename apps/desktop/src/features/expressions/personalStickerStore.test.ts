@@ -31,3 +31,19 @@ describe("personal sticker document", () => {
     expect(document.favourites).toEqual([ID]);
   });
 });
+
+// Review M10: a sticker's broadcast name is the person's own, empty until
+// they give one, and editable after the import.
+describe("personal sticker names", () => {
+  it("renames a sticker, keeps its spaces and keeps the name inside the title bound", async () => {
+    const { usePersonalStickers } = await import("./personalStickerStore");
+    const store = usePersonalStickers.getState();
+    store.add({ id: ID, title: "", width: 64, height: 64, encodedBytes: 120 });
+    usePersonalStickers.getState().rename(ID, "wave hello");
+    expect(usePersonalStickers.getState().document.stickers[0]?.title).toBe("wave hello");
+    usePersonalStickers.getState().rename(ID, "é".repeat(40));
+    expect(new TextEncoder().encode(
+      usePersonalStickers.getState().document.stickers[0]?.title ?? "",
+    ).length).toBeLessThanOrEqual(64);
+  });
+});

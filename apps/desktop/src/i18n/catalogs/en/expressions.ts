@@ -41,6 +41,7 @@ export const expressionsMessages = {
     favourite: "Favourite",
     unfavourite: "Remove from favourites",
     delete: "Delete sticker",
+    name: "Name",
     deleteConfirm: "Delete this sticker?",
     invalid: "That image can't be a sticker. Use a PNG, JPEG or WebP image up to 320×320.",
     animated: "Animated images can't be stickers yet.",
