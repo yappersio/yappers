@@ -1,26 +1,44 @@
 //! Document metadata out of a PDF before it is sent: the Info dictionary
 //! (author, creator, producer, title, dates, custom keys) and the document
-//! XMP metadata stream. The file is rewritten whole: only objects reachable
-//! from the catalog are copied, so an incremental update's old revisions,
-//! their Info dictionaries and their XMP streams do not survive either.
+//! XMP metadata stream. The file is rewritten whole by `lopdf`, so an
+//! incremental update's old revisions, their Info dictionaries and their XMP
+//! streams do not survive either.
 //!
-//! The rewrite is deliberately conservative. Classic xref tables and xref
-//! streams are read; objects inside an object stream are unpacked and written
-//! as ordinary objects; a stream is copied byte for byte. An encrypted PDF,
-//! a hybrid xref, an unsupported filter or any structure that does not add up
-//! is `CannotStrip`, never a guess. Embedded files and JavaScript stay: they
-//! are content, not metadata.
+//! The rewrite is deliberately conservative. It runs on its own thread with a
+//! fixed stack, a total input budget, a decoded-object budget and an object
+//! bound; a panic or any parse doubt is `CannotStrip`, never a guess. An
+//! encrypted or signed PDF is refused: a rewrite would invalidate the
+//! signature. Embedded files and JavaScript stay: they are content, not
+//! metadata.
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
-    io::Read,
+    collections::BTreeSet,
+    io::{self, Write},
+    panic::{AssertUnwindSafe, catch_unwind},
+    thread,
 };
 
-const MAX_OBJECTS: usize = 1_000_000;
-const MAX_DEPTH: usize = 64;
-const MAX_DECODED_STREAM: usize = 64 * 1024 * 1024;
-const MAX_REVISIONS: usize = 128;
+use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId};
+
+/// Larger inputs are refused: a PDF this large is not a chat attachment.
+const MAX_INPUT_BYTES: usize = 256 * 1024 * 1024;
+/// The object bound covers the xref table and every packed object.
+const MAX_OBJECTS: usize = 200_000;
+/// Real documents pack objects into a few dozen streams; thousands of them
+/// is a crafted `/Length` chain, not a document.
+const MAX_OBJECT_STREAMS: usize = 1024;
+/// One object or xref stream may not decode to more than this.
+const MAX_DECODED_STREAM: usize = 16 * 1024 * 1024;
+/// All decoded object data together may not exceed this, so many streams
+/// cannot each spend the per-stream bound.
+const MAX_DECODED_TOTAL: usize = 64 * 1024 * 1024;
+/// A rewritten file may grow by this much beyond four times its input.
+const MAX_OUTPUT_OVERHEAD: usize = 16 * 1024 * 1024;
+const MAX_DEPTH: usize = 128;
+/// `lopdf` bounds its own parser depth; the explicit stack leaves room for
+/// its object and page-tree walks on top.
+const STACK_BYTES: usize = 16 * 1024 * 1024;
 
 /// Whether `bytes` opens a PDF.
 pub(super) fn is_pdf(bytes: &[u8]) -> bool {
@@ -31,626 +49,201 @@ pub(super) fn is_pdf_name(extension: &str) -> bool {
     extension == "pdf"
 }
 
-type Dict = BTreeMap<Vec<u8>, Value>;
-
-#[derive(Clone, Debug)]
-enum Value {
-    Null,
-    Bool(bool),
-    /// The token as written: a PDF number stays a number.
-    Number(Vec<u8>),
-    Name(Vec<u8>),
-    String(Vec<u8>),
-    Array(Vec<Value>),
-    Dict(Dict),
-    Ref(u32, u16),
-    Stream(Dict, Vec<u8>),
-}
-
-#[derive(Clone, Copy)]
-enum XrefEntry {
-    Free,
-    InUse { offset: usize, generation: u16 },
-    Compressed { stream: u32 },
-}
-
-struct Document {
-    bytes: Vec<u8>,
-    header: Vec<u8>,
-    xref: BTreeMap<u32, XrefEntry>,
-    cache: RefCell<BTreeMap<u32, Value>>,
-    loading: RefCell<BTreeSet<u32>>,
-    object_streams: RefCell<BTreeMap<u32, BTreeMap<u32, Value>>>,
-    root: (u32, u16),
-    info: Option<(u32, u16)>,
-    id: Option<Value>,
-    revisions: usize,
-}
-
-struct Trailer {
-    root: (u32, u16),
-    info: Option<(u32, u16)>,
-    id: Option<Value>,
-    revisions: usize,
-}
-
-struct XrefChain {
-    entries: BTreeMap<u32, XrefEntry>,
-    root: (u32, u16),
-    info: Option<(u32, u16)>,
-    id: Option<Value>,
-    revisions: usize,
-}
-
 /// `None` when the PDF cannot be read safely; `Some(None)` when it has no
 /// document metadata to remove.
 pub(super) fn strip_pdf(bytes: &[u8]) -> Option<Option<Vec<u8>>> {
-    let document = Document::new(bytes)?;
-    let trailer = document.trailer()?;
-    let mut reachable = BTreeSet::new();
-    let mut stack = vec![trailer.root];
-    let mut changed = trailer.info.is_some() || trailer.revisions > 1;
-    let info = trailer.info.map(|(number, _)| number);
-    while let Some((number, generation)) = stack.pop() {
-        if info == Some(number) || !reachable.insert(number) {
-            continue;
-        }
-        let value = document.load_checked(number, generation)?;
-        if is_metadata_object(&value) {
-            changed = true;
-            reachable.remove(&number);
-            continue;
-        }
-        collect(&value, 0, &mut stack, &mut changed)?;
-    }
-    if !matches!(
-        document.load_checked(trailer.root.0, trailer.root.1),
-        Some(Value::Dict(_))
-    ) {
+    if bytes.len() > MAX_INPUT_BYTES || !within_object_stream_bound(bytes) {
         return None;
     }
+    let input = bytes.to_vec();
+    let worker = thread::Builder::new()
+        .name("pdf-strip".to_owned())
+        .stack_size(STACK_BYTES)
+        .spawn(move || {
+            catch_unwind(AssertUnwindSafe(|| strip_inner(&input)))
+                .ok()
+                .flatten()
+        })
+        .ok()?;
+    worker.join().ok()?
+}
+
+/// Counts the `/ObjStm` markers before the parser sees the file, so a crafted
+/// chain of thousands of object streams is refused up front.
+fn within_object_stream_bound(bytes: &[u8]) -> bool {
+    let marker: &[u8] = b"/ObjStm";
+    bytes
+        .windows(marker.len())
+        .filter(|window| *window == marker)
+        .take(MAX_OBJECT_STREAMS + 1)
+        .count()
+        <= MAX_OBJECT_STREAMS
+}
+
+fn strip_inner(bytes: &[u8]) -> Option<Option<Vec<u8>>> {
+    let mut document = load(bytes)?;
+    if document.xref_recovery.is_some()
+        || document.is_encrypted()
+        || document.was_encrypted()
+        || document.trailer.has(b"Encrypt")
+    {
+        return None;
+    }
+    if document.objects.len() > MAX_OBJECTS || contains_signature(&document) {
+        return None;
+    }
+
+    let mut changed = document.revision_count() > 1;
+    changed |= remove_info(&mut document)?;
+    changed |= remove_metadata_objects(&mut document)?;
     if !changed {
         return Some(None);
     }
-    let clean = document.write(&reachable, trailer.root, trailer.id.as_ref())?;
+
+    for key in [b"Prev".as_slice(), b"XRefStm".as_slice()] {
+        document.trailer.remove(key);
+    }
+    document.prune_objects();
+    if document.objects.len() > MAX_OBJECTS {
+        return None;
+    }
+    let pages = page_stream_hashes(&document)?;
+    let limit = bytes
+        .len()
+        .saturating_mul(4)
+        .saturating_add(MAX_OUTPUT_OVERHEAD);
+    let mut writer = LimitedWriter::new(limit);
+    document.save_to(&mut writer).ok()?;
+    let clean = writer.into_inner();
+    let written = load(&clean)?;
+    if written.objects.len() > MAX_OBJECTS
+        || written.is_encrypted()
+        || written.was_encrypted()
+        || page_stream_hashes(&written)? != pages
+    {
+        return None;
+    }
     Some(Some(clean))
 }
 
-impl Document {
-    fn new(bytes: &[u8]) -> Option<Self> {
-        let header = header(bytes)?;
-        let start = startxref(bytes)?;
-        let chain = read_xref_chain(bytes, start)?;
-        let document = Self {
-            bytes: bytes.to_vec(),
-            header,
-            xref: chain.entries,
-            cache: RefCell::new(BTreeMap::new()),
-            loading: RefCell::new(BTreeSet::new()),
-            object_streams: RefCell::new(BTreeMap::new()),
-            root: chain.root,
-            info: chain.info,
-            id: chain.id,
-            revisions: chain.revisions,
-        };
-        if !matches!(
-            document.load_checked(chain.root.0, chain.root.1)?,
-            Value::Dict(_)
-        ) {
-            return None;
-        }
-        Some(document)
-    }
-
-    fn trailer(&self) -> Option<Trailer> {
-        Some(Trailer {
-            root: self.root,
-            info: self.info,
-            id: self.id.clone(),
-            revisions: self.revisions,
-        })
-    }
-
-    fn load_checked(&self, number: u32, generation: u16) -> Option<Value> {
-        match *self.xref.get(&number)? {
-            XrefEntry::Free => None,
-            XrefEntry::InUse {
-                generation: found, ..
-            } if found != generation => None,
-            _ => self.load(number),
-        }
-    }
-
-    fn load(&self, number: u32) -> Option<Value> {
-        if let Some(value) = self.cache.borrow().get(&number) {
-            return Some(value.clone());
-        }
-        if !self.loading.borrow_mut().insert(number) {
-            return None;
-        }
-        let result = self.load_uncached(number);
-        self.loading.borrow_mut().remove(&number);
-        let value = result?;
-        self.cache.borrow_mut().insert(number, value.clone());
-        Some(value)
-    }
-
-    fn load_uncached(&self, number: u32) -> Option<Value> {
-        match *self.xref.get(&number)? {
-            XrefEntry::Free => None,
-            XrefEntry::InUse { offset, generation } => {
-                let (found, version, value) = parse_object(&self.bytes, offset, Some(self))?;
-                if found != number || version != generation {
-                    return None;
-                }
-                Some(value)
-            }
-            XrefEntry::Compressed { stream } => {
-                self.load_object_stream(stream)?.get(&number).cloned()
-            }
-        }
-    }
-
-    /// The objects packed into an `/ObjStm`, decoded and parsed once.
-    fn load_object_stream(&self, stream: u32) -> Option<BTreeMap<u32, Value>> {
-        if let Some(objects) = self.object_streams.borrow().get(&stream) {
-            return Some(objects.clone());
-        }
-        let value = self.load(stream)?;
-        let Value::Stream(dict, data) = value else {
-            return None;
-        };
-        let count = usize::try_from(dict_number(&dict, b"N")?).ok()?;
-        let first = usize::try_from(dict_number(&dict, b"First")?).ok()?;
-        if count > MAX_OBJECTS {
-            return None;
-        }
-        let decoded = decode_stream(&dict, &data)?;
-        let mut header = Parser::new(decoded.get(..first)?, 0);
-        let mut pairs = Vec::with_capacity(count);
-        for _ in 0..count {
-            pairs.push((header.unsigned()?, header.unsigned()?));
-        }
-        let mut objects = BTreeMap::new();
-        for (number, offset) in pairs {
-            let at = first.checked_add(usize::try_from(offset).ok()?)?;
-            let value = Parser::new(&decoded, at).value(0)?;
-            if objects.insert(number, value).is_some() {
-                return None;
-            }
-        }
-        self.object_streams
-            .borrow_mut()
-            .insert(stream, objects.clone());
-        Some(objects)
-    }
-
-    /// Writes every reachable object again, then a classic xref table and
-    /// a trailer without `/Info`.
-    fn write(
-        &self,
-        reachable: &BTreeSet<u32>,
-        root: (u32, u16),
-        id: Option<&Value>,
-    ) -> Option<Vec<u8>> {
-        let mut out = self.header.clone();
-        let mut offsets: BTreeMap<u32, (usize, u16)> = BTreeMap::new();
-        for number in reachable {
-            let (generation, value) = self.load_with_generation(*number)?;
-            if is_metadata_object(&value) {
-                continue;
-            }
-            if matches!(&value, Value::Stream(dict, _) if is_type(dict, b"ObjStm")) {
-                return None;
-            }
-            let offset = out.len();
-            offsets.insert(*number, (offset, generation));
-            out.extend_from_slice(format!("{number} {generation} obj\n").as_bytes());
-            write_value(&mut out, &value, 0)?;
-            out.extend_from_slice(b"\nendobj\n");
-        }
-        let max = *offsets.keys().max()?;
-        if max >= MAX_OBJECTS as u32 {
-            return None;
-        }
-        let xref_at = out.len();
-        write_xref(&mut out, &offsets)?;
-        let mut trailer = Dict::new();
-        trailer.insert(
-            b"Size".to_vec(),
-            Value::Number((max + 1).to_string().into_bytes()),
-        );
-        trailer.insert(b"Root".to_vec(), Value::Ref(root.0, root.1));
-        if let Some(id) = id {
-            if !matches!(id, Value::Array(items) if items.len() == 2 && items.iter().all(|item| matches!(item, Value::String(_))))
-            {
-                return None;
-            }
-            trailer.insert(b"ID".to_vec(), id.clone());
-        }
-        out.extend_from_slice(b"trailer\n");
-        write_value(&mut out, &Value::Dict(trailer), 0)?;
-        out.extend_from_slice(format!("\nstartxref\n{xref_at}\n%%EOF\n").as_bytes());
-        Some(out)
-    }
-
-    fn load_with_generation(&self, number: u32) -> Option<(u16, Value)> {
-        let generation = match *self.xref.get(&number)? {
-            XrefEntry::InUse { generation, .. } => generation,
-            XrefEntry::Compressed { .. } => 0,
-            XrefEntry::Free => return None,
-        };
-        Some((generation, self.load(number)?))
+fn load_options() -> LoadOptions {
+    LoadOptions {
+        strict: true,
+        max_decompressed_size: Some(MAX_DECODED_STREAM),
+        filter: Some(count_object),
+        ..LoadOptions::default()
     }
 }
 
-fn header(bytes: &[u8]) -> Option<Vec<u8>> {
-    if !bytes.starts_with(b"%PDF-") {
+fn load(bytes: &[u8]) -> Option<Document> {
+    begin_budget();
+    let document = Document::load_mem_with_options(bytes, load_options()).ok();
+    let exceeded = budget_exceeded();
+    end_budget();
+    if exceeded {
         return None;
     }
-    let end = bytes
+    let document = document?;
+    (document.objects.len() <= MAX_OBJECTS).then_some(document)
+}
+
+/// The trailer `/Info` dictionary leaves no author behind. When the same
+/// object is also part of the document's structure (`/Pages`, `/Root`, a
+/// page), removing it would break the file, so the whole strip is refused.
+fn remove_info(document: &mut Document) -> Option<bool> {
+    let Some(info) = document.trailer.get(b"Info").ok().cloned() else {
+        return Some(false);
+    };
+    document.trailer.remove(b"Info");
+    let Object::Reference(id) = info else {
+        return Some(true);
+    };
+    if reachable_from_catalog(document, id)? {
+        return None;
+    }
+    match document.objects.get_mut(&id) {
+        Some(Object::Dictionary(dict)) => *dict = Dictionary::new(),
+        Some(_) => return None,
+        None => {}
+    }
+    Some(true)
+}
+
+/// Every object whose `/Type` is `/Metadata` is removed, and every reference
+/// to one (including an inline dictionary under a custom key) becomes null,
+/// so no dangling reference or XMP bytes are written.
+fn remove_metadata_objects(document: &mut Document) -> Option<bool> {
+    let metadata: BTreeSet<ObjectId> = document
+        .objects
         .iter()
-        .position(|byte| *byte == b'\n' || *byte == b'\r')?;
-    if end > 32 {
-        return None;
+        .filter(|(_, object)| is_metadata_object(object))
+        .map(|(id, _)| *id)
+        .collect();
+    let mut changed = false;
+    for object in document.objects.values_mut() {
+        strip_metadata_refs(object, &metadata, 0, &mut changed)?;
     }
-    let mut header = bytes.get(..end)?.to_vec();
-    header.push(b'\n');
-    header.extend_from_slice(b"%\xe2\xe3\xcf\xd3\n");
-    Some(header)
+    for id in &metadata {
+        document.objects.remove(id);
+        changed = true;
+    }
+    Some(changed)
 }
 
-fn startxref(bytes: &[u8]) -> Option<usize> {
-    let marker = b"startxref";
-    let at = bytes
-        .windows(marker.len())
-        .rposition(|window| window == marker)?;
-    let mut parser = Parser::new(bytes, at + marker.len());
-    let offset = usize::try_from(parser.unsigned()?).ok()?;
-    while parser
-        .bytes
-        .get(parser.at)
-        .is_some_and(|byte| is_space(*byte))
-    {
-        parser.at += 1;
-    }
-    if !parser.starts_with(b"%%EOF") {
-        return None;
-    }
-    Some(offset)
-}
-
-fn read_xref_chain(bytes: &[u8], start: usize) -> Option<XrefChain> {
-    let mut entries = BTreeMap::new();
-    let mut root = None;
-    let mut info = None;
-    let mut id = None;
-    let mut seen = BTreeSet::new();
-    let mut revisions = 0;
-    let mut at = start;
-    loop {
-        if !seen.insert(at) || revisions >= MAX_REVISIONS {
-            return None;
-        }
-        revisions += 1;
-        let (current, trailer, previous) = read_xref_at(bytes, at)?;
-        for (number, entry) in current {
-            if number != 0 && !entries.contains_key(&number) {
-                entries.insert(number, entry);
-            }
-        }
-        if trailer.contains_key(b"Encrypt".as_slice())
-            || trailer.contains_key(b"XRefStm".as_slice())
-        {
-            return None;
-        }
-        if root.is_none() {
-            root = match trailer.get(b"Root".as_slice()) {
-                Some(Value::Ref(number, generation)) => Some((*number, *generation)),
-                Some(_) => return None,
-                None => None,
-            };
-        }
-        if info.is_none() {
-            info = match trailer.get(b"Info".as_slice()) {
-                Some(Value::Ref(number, generation)) => Some((*number, *generation)),
-                Some(_) => return None,
-                None => None,
-            };
-        }
-        if id.is_none() {
-            id = trailer.get(b"ID".as_slice()).cloned();
-        }
-        let Some(previous) = previous else {
-            break;
-        };
-        at = previous;
-    }
-    Some(XrefChain {
-        entries,
-        root: root?,
-        info,
-        id,
-        revisions,
-    })
-}
-
-fn read_xref_at(
-    bytes: &[u8],
-    at: usize,
-) -> Option<(BTreeMap<u32, XrefEntry>, Dict, Option<usize>)> {
-    let mut parser = Parser::new(bytes, at);
-    parser.skip_space();
-    if parser.starts_with(b"xref") {
-        return read_classic_xref(bytes, parser.at);
-    }
-    let (_, _, value) = parse_object_direct(bytes, at)?;
-    let Value::Stream(dict, data) = value else {
-        return None;
-    };
-    if !is_type(&dict, b"XRef") {
-        return None;
-    }
-    let entries = read_xref_stream(&dict, &data)?;
-    let previous = dict_number(&dict, b"Prev").map(|value| value as usize);
-    Some((entries, dict, previous))
-}
-
-fn read_classic_xref(
-    bytes: &[u8],
-    at: usize,
-) -> Option<(BTreeMap<u32, XrefEntry>, Dict, Option<usize>)> {
-    let mut parser = Parser::new(bytes, at);
-    parser.keyword(b"xref")?;
-    let mut entries = BTreeMap::new();
-    loop {
-        parser.skip_space();
-        if parser.starts_with(b"trailer") {
-            parser.keyword(b"trailer")?;
-            break;
-        }
-        let start = parser.unsigned()?;
-        let count = parser.unsigned()?;
-        if count > MAX_OBJECTS as u32 || start > MAX_OBJECTS as u32 {
-            return None;
-        }
-        for index in 0..count {
-            let number = start.checked_add(index)?;
-            let offset = parser.unsigned()?;
-            let generation = parser.unsigned()?;
-            parser.skip_space();
-            let kind = *parser.bytes.get(parser.at)?;
-            parser.at += 1;
-            let entry = match kind {
-                b'n' => XrefEntry::InUse {
-                    offset: offset as usize,
-                    generation: u16::try_from(generation).ok()?,
-                },
-                b'f' => XrefEntry::Free,
-                _ => return None,
-            };
-            if entries.insert(number, entry).is_some() {
-                return None;
-            }
-        }
-    }
-    let trailer = match parser.value(0)? {
-        Value::Dict(dict) => dict,
-        _ => return None,
-    };
-    let previous = dict_number(&trailer, b"Prev").map(|value| value as usize);
-    Some((entries, trailer, previous))
-}
-
-fn read_xref_stream(dict: &Dict, data: &[u8]) -> Option<BTreeMap<u32, XrefEntry>> {
-    let widths = match dict.get(b"W".as_slice())? {
-        Value::Array(items) if items.len() == 3 => items
-            .iter()
-            .map(|item| match item {
-                Value::Number(raw) => parse_usize(raw),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()?,
-        _ => return None,
-    };
-    if widths.iter().any(|width| *width > 8) {
-        return None;
-    }
-    let row = widths.iter().sum::<usize>();
-    if row == 0 {
-        return None;
-    }
-    let size = usize::try_from(dict_number(dict, b"Size")?).ok()?;
-    let sections: Vec<(usize, usize)> = match dict.get(b"Index".as_slice()) {
-        None => vec![(0, size)],
-        Some(Value::Array(items)) if items.len() % 2 == 0 => items
-            .chunks_exact(2)
-            .map(|pair| {
-                Some((
-                    usize::try_from(number_value(&pair[0])?).ok()?,
-                    usize::try_from(number_value(&pair[1])?).ok()?,
-                ))
-            })
-            .collect::<Option<Vec<_>>>()?,
-        _ => return None,
-    };
-    let decoded = decode_stream(dict, data)?;
-    let mut at = 0;
-    let mut entries = BTreeMap::new();
-    for (start, count) in sections {
-        if count > MAX_OBJECTS || start > MAX_OBJECTS {
-            return None;
-        }
-        for index in 0..count {
-            let number = start.checked_add(index)?;
-            let mut fields = [0_u64; 3];
-            for (field, width) in fields.iter_mut().zip(&widths) {
-                for _ in 0..*width {
-                    let shifted = field.checked_shl(8)?;
-                    *field = shifted | u64::from(*decoded.get(at)?);
-                    at += 1;
-                }
-            }
-            let kind = if widths[0] == 0 { 1 } else { fields[0] };
-            let entry = match kind {
-                0 => XrefEntry::Free,
-                1 => XrefEntry::InUse {
-                    offset: usize::try_from(fields[1]).ok()?,
-                    generation: u16::try_from(fields[2]).ok()?,
-                },
-                2 => XrefEntry::Compressed {
-                    stream: u32::try_from(fields[1]).ok()?,
-                },
-                _ => return None,
-            };
-            if entries.insert(u32::try_from(number).ok()?, entry).is_some() {
-                return None;
-            }
-        }
-    }
-    if decoded.get(at..)?.iter().any(|byte| *byte != 0) {
-        return None;
-    }
-    Some(entries)
-}
-
-fn decode_stream(dict: &Dict, data: &[u8]) -> Option<Vec<u8>> {
-    let filter = match dict.get(b"Filter".as_slice()) {
-        None => return Some(data.to_vec()),
-        Some(Value::Name(name)) => name.clone(),
-        Some(Value::Array(items)) if items.len() == 1 => match &items[0] {
-            Value::Name(name) => name.clone(),
-            _ => return None,
-        },
-        _ => return None,
-    };
-    if filter.as_slice() != b"FlateDecode" && filter.as_slice() != b"Fl" {
-        return None;
-    }
-    let decoder = flate2::read::ZlibDecoder::new(data);
-    let mut out = Vec::new();
-    decoder
-        .take((MAX_DECODED_STREAM + 1) as u64)
-        .read_to_end(&mut out)
-        .ok()?;
-    if out.len() > MAX_DECODED_STREAM {
-        return None;
-    }
-    let parms = match dict.get(b"DecodeParms".as_slice()) {
-        None | Some(Value::Null) => None,
-        Some(Value::Dict(dict)) => Some(dict.clone()),
-        Some(Value::Array(items)) if items.len() == 1 => match &items[0] {
-            Value::Dict(dict) => Some(dict.clone()),
-            Value::Null => None,
-            _ => return None,
-        },
-        _ => return None,
-    };
-    let predictor = parms
-        .as_ref()
-        .and_then(|parms| dict_number(parms, b"Predictor"))
-        .unwrap_or(1);
-    if predictor == 1 {
-        return Some(out);
-    }
-    if !(10..=15).contains(&predictor) {
-        return None;
-    }
-    let columns = parms
-        .as_ref()
-        .and_then(|parms| dict_number(parms, b"Columns"))
-        .unwrap_or(1) as usize;
-    if columns == 0 || columns > 1 << 20 {
-        return None;
-    }
-    png_unpredict(&out, columns)
-}
-
-fn png_unpredict(data: &[u8], columns: usize) -> Option<Vec<u8>> {
-    if columns == 0 {
-        return None;
-    }
-    let row = columns.checked_add(1)?;
-    if !data.len().is_multiple_of(row) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(data.len() / row * columns);
-    let mut previous = vec![0_u8; columns];
-    for chunk in data.chunks_exact(row) {
-        let filter = chunk[0];
-        let raw = &chunk[1..];
-        let mut current = vec![0_u8; columns];
-        for index in 0..columns {
-            let left = if index == 0 { 0 } else { current[index - 1] };
-            let up = previous[index];
-            let up_left = if index == 0 { 0 } else { previous[index - 1] };
-            current[index] = match filter {
-                0 => raw[index],
-                1 => raw[index].wrapping_add(left),
-                2 => raw[index].wrapping_add(up),
-                3 => raw[index].wrapping_add(((u16::from(left) + u16::from(up)) / 2) as u8),
-                4 => raw[index].wrapping_add(paeth(left, up, up_left)),
-                _ => return None,
-            };
-        }
-        out.extend_from_slice(&current);
-        previous = current;
-    }
-    Some(out)
-}
-
-fn paeth(left: u8, up: u8, up_left: u8) -> u8 {
-    let prediction = i32::from(left) + i32::from(up) - i32::from(up_left);
-    let left_distance = (prediction - i32::from(left)).abs();
-    let up_distance = (prediction - i32::from(up)).abs();
-    let up_left_distance = (prediction - i32::from(up_left)).abs();
-    if left_distance <= up_distance && left_distance <= up_left_distance {
-        left
-    } else if up_distance <= up_left_distance {
-        up
-    } else {
-        up_left
-    }
-}
-
-fn is_type(dict: &Dict, kind: &[u8]) -> bool {
-    matches!(dict.get(b"Type".as_slice()), Some(Value::Name(name)) if name.as_slice() == kind)
-}
-
-fn is_metadata_object(value: &Value) -> bool {
-    match value {
-        Value::Dict(dict) | Value::Stream(dict, _) => is_type(dict, b"Metadata"),
+fn is_metadata_object(object: &Object) -> bool {
+    match object {
+        Object::Dictionary(dict) => dict.has_type(b"Metadata"),
+        Object::Stream(stream) => stream.dict.has_type(b"Metadata"),
         _ => false,
     }
 }
 
-fn collect(
-    value: &Value,
+fn strip_metadata_refs(
+    object: &mut Object,
+    metadata: &BTreeSet<ObjectId>,
     depth: usize,
-    stack: &mut Vec<(u32, u16)>,
     changed: &mut bool,
 ) -> Option<()> {
     if depth > MAX_DEPTH {
         return None;
     }
-    match value {
-        Value::Ref(number, generation) => stack.push((*number, *generation)),
-        Value::Array(items) => {
+    if is_metadata_object(object) {
+        *object = Object::Null;
+        *changed = true;
+        return Some(());
+    }
+    match object {
+        Object::Reference(id) if metadata.contains(id) => {
+            *object = Object::Null;
+            *changed = true;
+        }
+        Object::Array(items) => {
             for item in items {
-                collect(item, depth + 1, stack, changed)?;
+                strip_metadata_refs(item, metadata, depth + 1, changed)?;
             }
         }
-        Value::Dict(dict) | Value::Stream(dict, _) => {
-            if is_type(dict, b"Metadata") {
-                *changed = true;
-                return Some(());
-            }
-            for (key, value) in dict {
+        Object::Dictionary(dict) => {
+            for (key, value) in dict.iter_mut() {
                 if key.as_slice() == b"Metadata" {
-                    *changed = true;
+                    if !matches!(value, Object::Null) {
+                        *value = Object::Null;
+                        *changed = true;
+                    }
                     continue;
                 }
-                collect(value, depth + 1, stack, changed)?;
+                strip_metadata_refs(value, metadata, depth + 1, changed)?;
+            }
+        }
+        Object::Stream(stream) => {
+            for (key, value) in stream.dict.iter_mut() {
+                if key.as_slice() == b"Metadata" {
+                    if !matches!(value, Object::Null) {
+                        *value = Object::Null;
+                        *changed = true;
+                    }
+                    continue;
+                }
+                strip_metadata_refs(value, metadata, depth + 1, changed)?;
             }
         }
         _ => {}
@@ -658,500 +251,248 @@ fn collect(
     Some(())
 }
 
-fn dict_number(dict: &Dict, key: &[u8]) -> Option<u32> {
-    number_value(dict.get(key)?)
-}
-
-fn number_value(value: &Value) -> Option<u32> {
-    match value {
-        Value::Number(raw) => std::str::from_utf8(raw).ok()?.parse().ok(),
-        _ => None,
-    }
-}
-
-fn parse_usize(raw: &[u8]) -> Option<usize> {
-    std::str::from_utf8(raw).ok()?.parse().ok()
-}
-
-fn write_xref(out: &mut Vec<u8>, offsets: &BTreeMap<u32, (usize, u16)>) -> Option<()> {
-    out.extend_from_slice(b"xref\n0 1\n0000000000 65535 f \n");
-    let numbers: Vec<u32> = offsets.keys().copied().collect();
-    let mut index = 0;
-    while index < numbers.len() {
-        let start = numbers[index];
-        let mut end = index + 1;
-        while end < numbers.len() && numbers[end] == numbers[end - 1] + 1 {
-            end += 1;
+/// Whether `target` is reachable from the catalog through any key. The
+/// trailer `/Info` is not part of the walk.
+fn reachable_from_catalog(document: &Document, target: ObjectId) -> Option<bool> {
+    let root = document.trailer.get(b"Root").ok()?.as_reference().ok()?;
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if id == target {
+            return Some(true);
         }
-        out.extend_from_slice(format!("{start} {}\n", end - index).as_bytes());
-        for number in &numbers[index..end] {
-            let (offset, generation) = offsets[number];
-            out.extend_from_slice(format!("{offset:010} {generation:05} n \n").as_bytes());
+        if !seen.insert(id) {
+            continue;
         }
-        index = end;
+        let Some(object) = document.objects.get(&id) else {
+            continue;
+        };
+        collect_refs(object, 0, &mut stack)?;
     }
-    Some(())
+    Some(false)
 }
 
-fn write_value(out: &mut Vec<u8>, value: &Value, depth: usize) -> Option<()> {
+fn collect_refs(object: &Object, depth: usize, stack: &mut Vec<ObjectId>) -> Option<()> {
     if depth > MAX_DEPTH {
         return None;
     }
-    match value {
-        Value::Null => out.extend_from_slice(b"null"),
-        Value::Bool(true) => out.extend_from_slice(b"true"),
-        Value::Bool(false) => out.extend_from_slice(b"false"),
-        Value::Number(raw) => {
-            if !valid_number(raw) {
-                return None;
-            }
-            out.extend_from_slice(raw);
-        }
-        Value::Name(name) => write_name(out, name),
-        Value::String(bytes) => {
-            out.push(b'<');
-            for byte in bytes {
-                out.extend_from_slice(format!("{byte:02X}").as_bytes());
-            }
-            out.push(b'>');
-        }
-        Value::Array(items) => {
-            out.push(b'[');
+    match object {
+        Object::Reference(id) => stack.push(*id),
+        Object::Array(items) => {
             for item in items {
-                write_value(out, item, depth + 1)?;
-                out.push(b' ');
+                collect_refs(item, depth + 1, stack)?;
             }
-            out.push(b']');
         }
-        Value::Dict(dict) => write_dict(out, dict, depth)?,
-        Value::Ref(number, generation) => {
-            out.extend_from_slice(format!("{number} {generation} R").as_bytes());
+        Object::Dictionary(dict) => {
+            for value in dict.iter().map(|(_, value)| value) {
+                collect_refs(value, depth + 1, stack)?;
+            }
         }
-        Value::Stream(dict, data) => {
-            let mut dict = dict.clone();
-            dict.insert(
-                b"Length".to_vec(),
-                Value::Number(data.len().to_string().into_bytes()),
-            );
-            write_dict(out, &dict, depth)?;
-            out.extend_from_slice(b"\nstream\n");
-            out.extend_from_slice(data);
-            out.extend_from_slice(b"\nendstream");
+        Object::Stream(stream) => {
+            for value in stream.dict.iter().map(|(_, value)| value) {
+                collect_refs(value, depth + 1, stack)?;
+            }
         }
+        _ => {}
     }
     Some(())
 }
 
-fn write_dict(out: &mut Vec<u8>, dict: &Dict, depth: usize) -> Option<()> {
-    out.extend_from_slice(b"<<");
-    for (key, value) in dict {
-        if key.as_slice() == b"Metadata" {
-            continue;
-        }
-        out.push(b' ');
-        write_name(out, key);
-        out.push(b' ');
-        write_value(out, value, depth + 1)?;
-    }
-    out.extend_from_slice(b" >>");
-    Some(())
+/// Any signature field, signature dictionary, `/ByteRange` or certification
+/// `/Perms` means a rewrite would invalidate a signature: refuse.
+fn contains_signature(document: &Document) -> bool {
+    signature_value(&Object::Dictionary(document.trailer.clone()), 0)
+        || document
+            .objects
+            .values()
+            .any(|object| signature_value(object, 0))
 }
 
-fn write_name(out: &mut Vec<u8>, name: &[u8]) {
-    out.push(b'/');
-    for &byte in name {
-        if (0x21..=0x7e).contains(&byte)
-            && !matches!(
-                byte,
-                b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%' | b'#'
-            )
-        {
-            out.push(byte);
-        } else {
-            out.extend_from_slice(format!("#{byte:02X}").as_bytes());
+fn signature_value(object: &Object, depth: usize) -> bool {
+    if depth > MAX_DEPTH {
+        return true;
+    }
+    match object {
+        Object::Dictionary(dict) => {
+            signed_dictionary(dict)
+                || dict
+                    .iter()
+                    .any(|(_, value)| signature_value(value, depth + 1))
         }
+        Object::Stream(stream) => {
+            signed_dictionary(&stream.dict)
+                || stream
+                    .dict
+                    .iter()
+                    .any(|(_, value)| signature_value(value, depth + 1))
+        }
+        Object::Array(items) => items.iter().any(|item| signature_value(item, depth + 1)),
+        _ => false,
     }
 }
 
-fn valid_number(raw: &[u8]) -> bool {
-    if raw.is_empty() {
-        return false;
+fn signed_dictionary(dict: &Dictionary) -> bool {
+    if dict.has(b"ByteRange") || dict.has(b"Sig") {
+        return true;
     }
-    let mut digits = 0;
-    let mut dots = 0;
-    for (index, byte) in raw.iter().enumerate() {
-        match *byte {
-            b'+' | b'-' if index == 0 => {}
-            b'.' => {
-                dots += 1;
-                if dots > 1 {
-                    return false;
-                }
-            }
-            b'0'..=b'9' => digits += 1,
-            _ => return false,
-        }
+    if [b"Type".as_slice(), b"FT".as_slice(), b"Subtype".as_slice()]
+        .iter()
+        .any(|key| dict.get(key).ok().and_then(|object| object.as_name().ok()) == Some(b"Sig"))
+    {
+        return true;
     }
-    digits > 0
+    dict.get(b"Perms")
+        .ok()
+        .and_then(|object| object.as_dict().ok())
+        .is_some_and(|perms| perms.has(b"DocMDP"))
 }
 
-/// Parses one indirect object. `document` is present except while reading
-/// the xref stream itself, whose `/Length` must be direct.
-fn parse_object(bytes: &[u8], at: usize, document: Option<&Document>) -> Option<(u32, u16, Value)> {
-    let mut parser = Parser::new(bytes, at);
-    let number = parser.unsigned()?;
-    let generation = u16::try_from(parser.unsigned()?).ok()?;
-    parser.keyword(b"obj")?;
-    let value = parser.value(0)?;
-    parser.skip_space();
-    let dict = match value {
-        Value::Dict(dict) => dict,
-        other => {
-            parser.keyword(b"endobj")?;
-            return Some((number, generation, other));
+/// The raw bytes of every page content stream, in page order. A rewrite must
+/// keep them byte for byte.
+fn page_stream_hashes(document: &Document) -> Option<Vec<[u8; 32]>> {
+    let mut hashes = Vec::new();
+    for (_, page) in document.get_pages() {
+        for id in document.get_page_contents(page) {
+            let stream = document.get_object(id).ok()?.as_stream().ok()?;
+            hashes.push(*blake3::hash(&stream.content).as_bytes());
         }
+    }
+    Some(hashes)
+}
+
+/// Counts objects and the decoded object data the loader keeps. `FilterFunc`
+/// is a plain function pointer, so the budget lives on the worker thread.
+struct Budget {
+    remaining: usize,
+    objects: usize,
+    exceeded: bool,
+}
+
+thread_local! {
+    static BUDGET: RefCell<Option<Budget>> = const { RefCell::new(None) };
+}
+
+fn begin_budget() {
+    BUDGET.with(|budget| {
+        *budget.borrow_mut() = Some(Budget {
+            remaining: MAX_DECODED_TOTAL,
+            objects: 0,
+            exceeded: false,
+        });
+    });
+}
+
+fn budget_exceeded() -> bool {
+    BUDGET.with(|budget| {
+        budget
+            .borrow()
+            .as_ref()
+            .is_none_or(|budget| budget.exceeded)
+    })
+}
+
+fn end_budget() {
+    BUDGET.with(|budget| *budget.borrow_mut() = None);
+}
+
+fn count_object(id: ObjectId, object: &mut Object) -> Option<(ObjectId, Object)> {
+    // The reader keeps the mutated object for ordinary objects but uses the
+    // returned object for members of an object stream. A stream is never an
+    // object-stream member, so returning null for one avoids copying a large
+    // payload the ordinary-object path ignores anyway.
+    let returned = if matches!(&*object, Object::Stream(_)) {
+        Object::Null
+    } else {
+        object.clone()
     };
-    if parser.keyword(b"stream").is_none() {
-        parser.keyword(b"endobj")?;
-        return Some((number, generation, Value::Dict(dict)));
-    }
-    match parser.bytes.get(parser.at) {
-        Some(b'\r') => {
-            parser.at += 1;
-            if parser.bytes.get(parser.at) == Some(&b'\n') {
-                parser.at += 1;
-            }
+    let exceeded = BUDGET.with(|budget| {
+        let mut budget = budget.borrow_mut();
+        let Some(budget) = budget.as_mut() else {
+            return false;
+        };
+        budget.objects += 1;
+        if budget.objects > MAX_OBJECTS {
+            budget.exceeded = true;
+            return true;
         }
-        Some(b'\n') => parser.at += 1,
-        _ => return None,
-    }
-    let length = match dict.get(b"Length".as_slice()) {
-        Some(Value::Number(raw)) => parse_usize(raw)?,
-        Some(Value::Ref(number, _)) => match document?.load(*number)? {
-            Value::Number(raw) => parse_usize(&raw)?,
-            _ => return None,
-        },
-        _ => return None,
-    };
-    let data = bytes
-        .get(parser.at..parser.at.checked_add(length)?)?
-        .to_vec();
-    let mut rest = Parser::new(bytes, parser.at + length);
-    rest.skip_space();
-    rest.keyword(b"endstream")?;
-    rest.skip_space();
-    rest.keyword(b"endobj")?;
-    Some((number, generation, Value::Stream(dict, data)))
+        // Stream payloads are input bytes, not decoded output; object and
+        // xref stream members are counted as the objects they decode to.
+        let packed = matches!(
+            &*object,
+            Object::Stream(stream)
+                if stream.dict.has_type(b"ObjStm") || stream.dict.has_type(b"XRef")
+        );
+        let size = if packed { 0 } else { object_size(object, 0) };
+        if size > budget.remaining {
+            budget.exceeded = true;
+            return true;
+        }
+        budget.remaining -= size;
+        false
+    });
+    if exceeded { None } else { Some((id, returned)) }
 }
 
-fn parse_object_direct(bytes: &[u8], at: usize) -> Option<(u32, u16, Value)> {
-    parse_object(bytes, at, None)
-}
-
-struct Parser<'a> {
-    bytes: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Parser<'a> {
-    fn new(bytes: &'a [u8], at: usize) -> Self {
-        Self { bytes, at }
+fn object_size(object: &Object, depth: usize) -> usize {
+    if depth > MAX_DEPTH {
+        return usize::MAX / 2;
     }
-
-    fn skip_space(&mut self) {
-        loop {
-            match self.bytes.get(self.at) {
-                Some(b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ') => self.at += 1,
-                Some(b'%') => {
-                    while let Some(byte) = self.bytes.get(self.at) {
-                        self.at += 1;
-                        if *byte == b'\n' || *byte == b'\r' {
-                            break;
-                        }
-                    }
-                }
-                _ => return,
-            }
-        }
-    }
-
-    fn starts_with(&self, needle: &[u8]) -> bool {
-        self.bytes.get(self.at..self.at + needle.len()) == Some(needle)
-    }
-
-    fn keyword(&mut self, word: &[u8]) -> Option<()> {
-        self.skip_space();
-        if !self.starts_with(word) {
-            return None;
-        }
-        let after = self.at + word.len();
-        if let Some(next) = self.bytes.get(after)
-            && !is_space(*next)
-            && !is_delimiter(*next)
-        {
-            return None;
-        }
-        self.at = after;
-        Some(())
-    }
-
-    fn unsigned(&mut self) -> Option<u32> {
-        self.skip_space();
-        let start = self.at;
-        while self
-            .bytes
-            .get(self.at)
-            .is_some_and(|byte| byte.is_ascii_digit())
-        {
-            self.at += 1;
-        }
-        std::str::from_utf8(self.bytes.get(start..self.at)?)
-            .ok()?
-            .parse()
-            .ok()
-    }
-
-    fn value(&mut self, depth: usize) -> Option<Value> {
-        if depth > MAX_DEPTH {
-            return None;
-        }
-        self.skip_space();
-        match *self.bytes.get(self.at)? {
-            b'/' => Some(Value::Name(self.name()?)),
-            b'(' => Some(Value::String(self.literal_string()?)),
-            b'<' if self.starts_with(b"<<") => Some(Value::Dict(self.dict(depth)?)),
-            b'<' => Some(Value::String(self.hex_string()?)),
-            b'[' => Some(Value::Array(self.array(depth)?)),
-            b'+' | b'-' | b'.' | b'0'..=b'9' => self.number_or_reference(),
-            b't' if self.keyword(b"true").is_some() => Some(Value::Bool(true)),
-            b'f' if self.keyword(b"false").is_some() => Some(Value::Bool(false)),
-            b'n' if self.keyword(b"null").is_some() => Some(Value::Null),
-            _ => None,
-        }
-    }
-
-    fn name(&mut self) -> Option<Vec<u8>> {
-        if self.bytes.get(self.at) != Some(&b'/') {
-            return None;
-        }
-        self.at += 1;
-        let mut name = Vec::new();
-        while let Some(byte) = self.bytes.get(self.at) {
-            if is_space(*byte) || is_delimiter(*byte) {
-                break;
-            }
-            if *byte == b'#' {
-                let high = hex(self.bytes.get(self.at + 1).copied()?)?;
-                let low = hex(self.bytes.get(self.at + 2).copied()?)?;
-                name.push(high << 4 | low);
-                self.at += 3;
-            } else {
-                name.push(*byte);
-                self.at += 1;
-            }
-        }
-        Some(name)
-    }
-
-    fn literal_string(&mut self) -> Option<Vec<u8>> {
-        if self.bytes.get(self.at) != Some(&b'(') {
-            return None;
-        }
-        self.at += 1;
-        let mut depth = 1_usize;
-        let mut out = Vec::new();
-        while let Some(byte) = self.bytes.get(self.at) {
-            self.at += 1;
-            match *byte {
-                b'\\' => {
-                    let escaped = *self.bytes.get(self.at)?;
-                    self.at += 1;
-                    match escaped {
-                        b'n' => out.push(b'\n'),
-                        b'r' => out.push(b'\r'),
-                        b't' => out.push(b'\t'),
-                        b'b' => out.push(8),
-                        b'f' => out.push(12),
-                        b'(' | b')' | b'\\' => out.push(escaped),
-                        b'\r' => {
-                            if self.bytes.get(self.at) == Some(&b'\n') {
-                                self.at += 1;
-                            }
-                        }
-                        b'\n' => {}
-                        b'0'..=b'7' => {
-                            let mut value = u16::from(escaped - b'0');
-                            for _ in 0..2 {
-                                let Some(next) = self.bytes.get(self.at).copied() else {
-                                    break;
-                                };
-                                if !(b'0'..=b'7').contains(&next) {
-                                    break;
-                                }
-                                value = value * 8 + u16::from(next - b'0');
-                                self.at += 1;
-                            }
-                            out.push(u8::try_from(value).ok()?);
-                        }
-                        other => out.push(other),
-                    }
-                }
-                b'(' => {
-                    depth += 1;
-                    out.push(b'(');
-                }
-                b')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(out);
-                    }
-                    out.push(b')');
-                }
-                b'\r' => {
-                    out.push(b'\n');
-                    if self.bytes.get(self.at) == Some(&b'\n') {
-                        self.at += 1;
-                    }
-                }
-                other => out.push(other),
-            }
-        }
-        None
-    }
-
-    fn hex_string(&mut self) -> Option<Vec<u8>> {
-        if self.bytes.get(self.at) != Some(&b'<') {
-            return None;
-        }
-        self.at += 1;
-        let mut out = Vec::new();
-        let mut high = None;
-        loop {
-            let byte = *self.bytes.get(self.at)?;
-            self.at += 1;
-            match byte {
-                b'>' => {
-                    if let Some(high) = high {
-                        out.push(high << 4);
-                    }
-                    return Some(out);
-                }
-                b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F' => {
-                    let value = hex(byte)?;
-                    if let Some(high) = high.take() {
-                        out.push(high << 4 | value);
-                    } else {
-                        high = Some(value);
-                    }
-                }
-                byte if is_space(byte) => {}
-                _ => return None,
-            }
-        }
-    }
-
-    fn dict(&mut self, depth: usize) -> Option<Dict> {
-        if !self.starts_with(b"<<") {
-            return None;
-        }
-        self.at += 2;
-        let mut dict = BTreeMap::new();
-        loop {
-            self.skip_space();
-            if self.starts_with(b">>") {
-                self.at += 2;
-                return Some(dict);
-            }
-            let key = self.name()?;
-            let value = self.value(depth + 1)?;
-            if dict.insert(key, value).is_some() {
-                return None;
-            }
-        }
-    }
-
-    fn array(&mut self, depth: usize) -> Option<Vec<Value>> {
-        if self.bytes.get(self.at) != Some(&b'[') {
-            return None;
-        }
-        self.at += 1;
-        let mut items = Vec::new();
-        loop {
-            self.skip_space();
-            if self.bytes.get(self.at) == Some(&b']') {
-                self.at += 1;
-                return Some(items);
-            }
-            items.push(self.value(depth + 1)?);
-        }
-    }
-
-    fn number_or_reference(&mut self) -> Option<Value> {
-        let raw = self.number_token()?;
-        let after = self.at;
-        if let Some(reference) = self.reference(raw) {
-            return Some(reference);
-        }
-        self.at = after;
-        Some(Value::Number(raw.to_vec()))
-    }
-
-    fn number_token(&mut self) -> Option<&'a [u8]> {
-        let start = self.at;
-        while let Some(byte) = self.bytes.get(self.at) {
-            if matches!(byte, b'+' | b'-' | b'.' | b'0'..=b'9') {
-                self.at += 1;
-            } else {
-                break;
-            }
-        }
-        let raw = self.bytes.get(start..self.at)?;
-        valid_number(raw).then_some(raw)
-    }
-
-    fn reference(&mut self, raw: &[u8]) -> Option<Value> {
-        let number: u32 = std::str::from_utf8(raw).ok()?.parse().ok()?;
-        let after = self.at;
-        self.skip_space();
-        let generation = self.number_token()?;
-        if generation.contains(&b'.') {
-            self.at = after;
-            return None;
-        }
-        let generation: u16 = std::str::from_utf8(generation).ok()?.parse().ok()?;
-        self.skip_space();
-        if self.bytes.get(self.at) != Some(&b'R') {
-            self.at = after;
-            return None;
-        }
-        self.at += 1;
-        Some(Value::Ref(number, generation))
+    match object {
+        Object::Null | Object::Boolean(_) => 1,
+        Object::Integer(_) | Object::Real(_) | Object::Reference(_) => 16,
+        Object::Name(name) | Object::String(name, _) => name.len(),
+        Object::Array(items) => items.iter().fold(8, |sum, item| {
+            sum.saturating_add(object_size(item, depth + 1))
+        }),
+        Object::Dictionary(dict) => dict.iter().fold(0, |sum, (key, value)| {
+            sum.saturating_add(key.len())
+                .saturating_add(object_size(value, depth + 1))
+        }),
+        Object::Stream(stream) => stream.dict.iter().fold(0, |sum, (key, value)| {
+            sum.saturating_add(key.len())
+                .saturating_add(object_size(value, depth + 1))
+        }),
     }
 }
 
-fn is_space(byte: u8) -> bool {
-    matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
+/// A writer that refuses to build a document past `limit` bytes instead of
+/// allocating it first and checking afterwards.
+struct LimitedWriter {
+    bytes: Vec<u8>,
+    limit: usize,
 }
 
-fn is_delimiter(byte: u8) -> bool {
-    matches!(
-        byte,
-        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
-    )
+impl LimitedWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            limit,
+        }
+    }
+
+    fn into_inner(self) -> Vec<u8> {
+        self.bytes
+    }
 }
 
-fn hex(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
+impl Write for LimitedWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if self.bytes.len().saturating_add(buffer.len()) > self.limit {
+            return Err(io::Error::other("PDF output exceeds its budget"));
+        }
+        self.bytes.extend_from_slice(buffer);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     const SECRET: &[u8] = b"SWARM-DOC-AUTHOR";
 
@@ -1216,8 +557,10 @@ mod tests {
         assert!(!holds(&clean, b"xmpmeta"));
         assert!(!holds(&clean, b"/Info"));
         assert!(holds(&clean, b"BT /F1 12 Tf (Hello) Tj ET"));
-        assert!(holds(&clean, b"/Type /Catalog"));
+        assert!(holds(&clean, b"/Catalog"));
         assert_eq!(strip_pdf(&clean), Some(None));
+        let written = Document::load_mem(&clean).unwrap();
+        assert_eq!(written.get_pages().len(), 1);
     }
 
     #[test]
@@ -1253,7 +596,7 @@ mod tests {
     #[test]
     fn an_incremental_update_drops_both_its_old_and_new_info() {
         let mut source = build_pdf();
-        let previous = startxref(&source).unwrap();
+        let previous = startxref_of(&source);
         let object_at = source.len();
         source.extend_from_slice(b"7 0 obj\n<< /Author (SWARM-DOC-AUTHOR NEW) >>\nendobj\n");
         let xref = source.len();
@@ -1268,6 +611,28 @@ mod tests {
         assert!(!holds(&clean, b"/Info"));
         assert!(holds(&clean, b"BT /F1 12 Tf (Hello) Tj ET"));
         assert_eq!(strip_pdf(&clean), Some(None));
+    }
+
+    fn startxref_of(bytes: &[u8]) -> usize {
+        let at = bytes
+            .windows(9)
+            .rposition(|window| window == b"startxref")
+            .unwrap();
+        let start = at
+            + 9
+            + bytes[at + 9..]
+                .iter()
+                .position(|byte| byte.is_ascii_digit())
+                .unwrap();
+        let end = bytes[start..]
+            .iter()
+            .position(|byte| !byte.is_ascii_digit())
+            .unwrap()
+            + start;
+        std::str::from_utf8(&bytes[start..end])
+            .unwrap()
+            .parse()
+            .unwrap()
     }
 
     fn stream_object(dict: &[u8], data: &[u8]) -> Vec<u8> {
@@ -1329,7 +694,6 @@ mod tests {
             &object_stream,
         );
 
-        // The xref stream's own offset is known; the object stream's follows it.
         let xref_at = out.len();
         let mut object_stream_at = 0_usize;
         let mut xref = Vec::new();
@@ -1365,15 +729,6 @@ mod tests {
     }
 
     #[test]
-    fn png_predictor_rows_are_undone() {
-        // Two Up-filtered rows of three bytes.
-        let data = [2, 1, 2, 3, 2, 3, 3, 3];
-        assert_eq!(png_unpredict(&data, 3), Some(vec![1, 2, 3, 4, 5, 6]));
-        assert_eq!(png_unpredict(&data, 0), None);
-        assert_eq!(png_unpredict(&[1, 1], 2), None);
-    }
-
-    #[test]
     fn objects_in_an_object_stream_and_an_xref_stream_are_read_and_rewritten() {
         let source = object_stream_pdf();
         assert!(holds(&source, SECRET));
@@ -1382,7 +737,501 @@ mod tests {
         assert!(!holds(&clean, b"xmpmeta"));
         assert!(!holds(&clean, b"/ObjStm"));
         assert!(holds(&clean, b"BT /F1 12 Tf (Hello) Tj ET"));
-        assert!(holds(&clean, b"/Type /Catalog"));
+        assert!(holds(&clean, b"/Catalog"));
         assert_eq!(strip_pdf(&clean), Some(None));
+    }
+
+    fn deflate(data: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    type PackedMember = (u32, Vec<u8>);
+    type PackedStream = (u32, Vec<PackedMember>);
+
+    /// A PDF whose cross-reference is an uncompressed `/XRef` stream, so it
+    /// can address objects packed in `/ObjStm` streams.
+    fn xref_stream_pdf(
+        normal: &[(u32, Vec<u8>)],
+        compressed: &[PackedStream],
+        xref_number: u32,
+        root: u32,
+        info: Option<u32>,
+    ) -> Vec<u8> {
+        let mut out = b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n".to_vec();
+        let mut offsets: BTreeMap<u32, u32> = BTreeMap::new();
+        for (number, body) in normal {
+            offsets.insert(*number, u32::try_from(out.len()).unwrap());
+            out.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let mut packed: BTreeMap<u32, (u32, usize)> = BTreeMap::new();
+        for (container, members) in compressed {
+            let mut header = Vec::new();
+            let mut body = Vec::new();
+            for (index, (number, value)) in members.iter().enumerate() {
+                header.extend_from_slice(format!("{number} {} ", body.len()).as_bytes());
+                body.extend_from_slice(value);
+                body.push(b'\n');
+                packed.insert(*number, (*container, index));
+            }
+            let first = header.len();
+            let mut data = header;
+            data.extend_from_slice(&body);
+            let encoded = deflate(&data);
+            let object = stream_object(
+                format!(
+                    "/Type /ObjStm /N {} /First {first} /Filter /FlateDecode ",
+                    members.len()
+                )
+                .as_bytes(),
+                &encoded,
+            );
+            offsets.insert(*container, u32::try_from(out.len()).unwrap());
+            out.extend_from_slice(format!("{container} 0 obj\n").as_bytes());
+            out.extend_from_slice(&object);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_at = u32::try_from(out.len()).unwrap();
+        let size = offsets
+            .keys()
+            .chain(packed.keys())
+            .chain([&xref_number])
+            .copied()
+            .max()
+            .unwrap()
+            + 1;
+        let mut rows = Vec::new();
+        for number in 0..size {
+            if number == 0 {
+                rows.push(0);
+                rows.extend_from_slice(&0_u32.to_be_bytes());
+                rows.extend_from_slice(&0_u16.to_be_bytes());
+            } else if number == xref_number {
+                rows.push(1);
+                rows.extend_from_slice(&xref_at.to_be_bytes());
+                rows.extend_from_slice(&0_u16.to_be_bytes());
+            } else if let Some(offset) = offsets.get(&number) {
+                rows.push(1);
+                rows.extend_from_slice(&offset.to_be_bytes());
+                rows.extend_from_slice(&0_u16.to_be_bytes());
+            } else if let Some((container, index)) = packed.get(&number) {
+                rows.push(2);
+                rows.extend_from_slice(&container.to_be_bytes());
+                rows.extend_from_slice(&u16::try_from(*index).unwrap().to_be_bytes());
+            } else {
+                rows.push(0);
+                rows.extend_from_slice(&0_u32.to_be_bytes());
+                rows.extend_from_slice(&0_u16.to_be_bytes());
+            }
+        }
+        let info = info.map_or_else(String::new, |info| format!("/Info {info} 0 R "));
+        let xref = stream_object(
+            format!("/Type /XRef /Size {size} /Root {root} 0 R {info}/W [1 4 2] ").as_bytes(),
+            &rows,
+        );
+        out.extend_from_slice(format!("{xref_number} 0 obj\n").as_bytes());
+        out.extend_from_slice(&xref);
+        out.extend_from_slice(b"\nendobj\n");
+        out.extend_from_slice(format!("startxref\n{xref_at}\n%%EOF\n").as_bytes());
+        out
+    }
+
+    /// A PDF with a classic xref table; object numbers must be contiguous.
+    fn xref_table_pdf(objects: &[(u32, Vec<u8>)], root: u32, info: Option<u32>) -> Vec<u8> {
+        let mut out = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec();
+        let mut offsets: BTreeMap<u32, u32> = BTreeMap::new();
+        for (number, body) in objects {
+            offsets.insert(*number, u32::try_from(out.len()).unwrap());
+            out.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        let size = objects.iter().map(|(number, _)| *number).max().unwrap() + 1;
+        out.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for number in 1..size {
+            match offsets.get(&number) {
+                Some(offset) => {
+                    out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes())
+                }
+                None => out.extend_from_slice(b"0000000000 00000 f \n"),
+            }
+        }
+        let info = info.map_or_else(String::new, |info| format!("/Info {info} 0 R "));
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {size} /Root {root} 0 R {info}>>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    fn page_stream_hashes_of(bytes: &[u8]) -> Vec<String> {
+        let document = Document::load_mem(bytes).unwrap();
+        let mut hashes = Vec::new();
+        for (_, page) in document.get_pages() {
+            for id in document.get_page_contents(page) {
+                let stream = document.get_object(id).unwrap().as_stream().unwrap();
+                hashes.push(blake3::hash(&stream.content).to_hex().to_string());
+            }
+        }
+        hashes
+    }
+
+    fn plain_page(number: u32) -> Vec<u8> {
+        format!("BT /F1 12 Tf (page {number}) Tj ET").into_bytes()
+    }
+
+    /// A `/Length` that lives in one `/ObjStm` whose own `/Length` lives in
+    /// the next one, and so on.
+    fn indirect_length_chain(links: u32) -> Vec<u8> {
+        let content = b"BT (chain stays) Tj ET          ";
+        assert_eq!(content.len(), 32);
+        let mut normal = vec![
+            (
+                1,
+                b"<< /Type /Catalog /Pages 2 0 R /Chain 200 0 R >>".to_vec(),
+            ),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+            ),
+            (
+                4,
+                [
+                    b"<< /Length 200 0 R >>\nstream\n".to_vec(),
+                    content.to_vec(),
+                    b"\nendstream".to_vec(),
+                ]
+                .concat(),
+            ),
+        ];
+        let mut compressed = Vec::new();
+        for index in 0..links {
+            let container = 1000 + index;
+            let holder = 200 + index;
+            let length = if index + 1 == links {
+                b"/Length 32".to_vec()
+            } else {
+                format!("/Length {} 0 R", 201 + index).into_bytes()
+            };
+            let mut dict = b"/Type /ObjStm /N 1 /First 9 ".to_vec();
+            dict.extend_from_slice(&length);
+            let mut data = format!("{holder:06} 0 000032").into_bytes();
+            assert_eq!(data.len(), 15);
+            data.resize(32, b' ');
+            normal.push((
+                container,
+                [dict, b"\nstream\n".to_vec(), data, b"\nendstream".to_vec()].concat(),
+            ));
+            compressed.push((container, vec![(holder, b"000032".to_vec())]));
+        }
+        xref_stream_pdf(&normal, &compressed, 60_000, 1, None)
+    }
+
+    #[test]
+    fn a_long_indirect_length_chain_does_not_grow_the_stack() {
+        let source = indirect_length_chain(3000);
+        match strip_pdf(&source) {
+            None => {}
+            Some(Some(clean)) => {
+                assert!(Document::load_mem(&clean).is_ok());
+                assert_eq!(
+                    page_stream_hashes_of(&clean),
+                    page_stream_hashes_of(&source)
+                );
+            }
+            Some(None) => panic!("a chain this deep is not clean"),
+        }
+    }
+
+    /// Five object streams of 15 MiB each: more decoded object data than the
+    /// whole strip may hold, though every single stream is under the
+    /// per-stream bound.
+    fn object_streams_over_the_total_budget() -> Vec<u8> {
+        let string = |byte: u8| {
+            let mut value = vec![b'('];
+            value.extend(std::iter::repeat_n(byte, 15 * 1024 * 1024));
+            value.push(b')');
+            value
+        };
+        let normal = vec![
+            (
+                1,
+                b"<< /Type /Catalog /Pages 2 0 R /Big [100 0 R 101 0 R 102 0 R 103 0 R 104 0 R] >>"
+                    .to_vec(),
+            ),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+            ),
+            (4, stream(b"", b"BT (budget stays) Tj ET")),
+        ];
+        let compressed = (0..5_u32)
+            .map(|index| (10 + index, vec![(100 + index, string(b'A' + index as u8))]))
+            .collect::<Vec<_>>();
+        xref_stream_pdf(&normal, &compressed, 50, 1, None)
+    }
+
+    #[test]
+    fn one_object_stream_over_the_per_stream_bound_is_refused() {
+        let normal = vec![
+            (
+                1,
+                b"<< /Type /Catalog /Pages 2 0 R /Big 100 0 R >>".to_vec(),
+            ),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+            ),
+            (4, stream(b"", b"BT (stream stays) Tj ET")),
+        ];
+        let mut value = vec![b'('];
+        value.extend(std::iter::repeat_n(b'Q', 17 * 1024 * 1024));
+        value.push(b')');
+        let source = xref_stream_pdf(&normal, &[(10, vec![(100, value)])], 20, 1, None);
+        assert!(
+            strip_pdf(&source).is_none(),
+            "one object stream over the per-stream bound was accepted"
+        );
+    }
+
+    #[test]
+    fn decoded_object_streams_over_the_total_budget_are_refused() {
+        let source = object_streams_over_the_total_budget();
+        assert_eq!(strip_pdf(&source), None);
+    }
+
+    /// Two object streams of 10 MiB each: every stream is under the
+    /// per-stream bound and their total is under the decoded budget, but
+    /// writing both strings back exceeds the output budget.
+    fn object_stream_past_the_output_budget() -> Vec<u8> {
+        let normal = vec![
+            (
+                1,
+                b"<< /Type /Catalog /Pages 2 0 R /Extra [100 0 R 101 0 R] >>".to_vec(),
+            ),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+            ),
+            (4, stream(b"", b"BT (output stays) Tj ET")),
+            (5, b"<< /Author (SWARM-DOC-AUTHOR) >>".to_vec()),
+        ];
+        let string = |byte: u8| {
+            let mut value = vec![b'('];
+            value.extend(std::iter::repeat_n(byte, 10 * 1024 * 1024));
+            value.push(b')');
+            value
+        };
+        xref_stream_pdf(
+            &normal,
+            &[
+                (10, vec![(100, string(b'Y'))]),
+                (11, vec![(101, string(b'Z'))]),
+            ],
+            20,
+            1,
+            Some(5),
+        )
+    }
+
+    #[test]
+    fn an_output_past_its_budget_is_refused() {
+        let source = object_stream_past_the_output_budget();
+        assert_eq!(strip_pdf(&source), None);
+    }
+
+    #[test]
+    fn a_signed_pdf_is_refused() {
+        let objects = vec![
+            (
+                1,
+                b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R] >> >>".to_vec(),
+            ),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [7 0 R] >>".to_vec(),
+            ),
+            (4, stream(b"", b"BT (signed content stays) Tj ET")),
+            (5, b"<< /Author (SWARM-DOC-AUTHOR) >>".to_vec()),
+            (
+                6,
+                b"<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 100 200 300] /Contents <00> >>"
+                    .to_vec(),
+            ),
+            (
+                7,
+                b"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /V 6 0 R >>".to_vec(),
+            ),
+        ];
+        let source = xref_table_pdf(&objects, 1, Some(5));
+        assert_eq!(strip_pdf(&source), None);
+    }
+
+    #[test]
+    fn metadata_references_never_dangle() {
+        // The Info target is also the page tree: neutralising or skipping it
+        // would leave the catalog's /Pages pointing at nothing.
+        let aliased = xref_table_pdf(
+            &[
+                (1, b"<< /Type /Catalog /Pages 2 0 R /Info 2 0 R >>".to_vec()),
+                (
+                    2,
+                    b"<< /Type /Pages /Kids [] /Count 0 /Author (SWARM-DOC-AUTHOR) >>".to_vec(),
+                ),
+            ],
+            1,
+            Some(2),
+        );
+        assert!(
+            strip_pdf(&aliased).is_none(),
+            "the Info alias produced a broken page tree"
+        );
+
+        // A custom key to the XMP stream must not be left dangling.
+        let referenced = xref_table_pdf(
+            &[
+                (
+                    1,
+                    b"<< /Type /Catalog /Pages 2 0 R /MyXmp 6 0 R >>".to_vec(),
+                ),
+                (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+                (
+                    3,
+                    b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+                ),
+                (4, stream(b"", b"BT (xmp stays) Tj ET")),
+                (5, b"<< /Author (SWARM-DOC-AUTHOR) >>".to_vec()),
+                (
+                    6,
+                    stream(
+                        b"/Type /Metadata /Subtype /XML ",
+                        b"<x>SWARM-DOC-AUTHOR</x>",
+                    ),
+                ),
+            ],
+            1,
+            Some(5),
+        );
+        let clean = strip_pdf(&referenced).unwrap().unwrap();
+        assert!(!holds(&clean, SECRET));
+        assert_eq!(strip_pdf(&clean), Some(None));
+
+        // An inline /Type /Metadata dictionary under a custom key.
+        let inline = xref_table_pdf(
+            &[
+                (
+                    1,
+                    b"<< /Type /Catalog /Pages 2 0 R /MyXmp << /Type /Metadata /Author (SWARM-DOC-AUTHOR) >> >>"
+                        .to_vec(),
+                ),
+                (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+                (
+                    3,
+                    b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+                ),
+                (4, stream(b"", b"BT (inline stays) Tj ET")),
+                (5, b"<< /Author (SWARM-DOC-AUTHOR) >>".to_vec()),
+            ],
+            1,
+            Some(5),
+        );
+        let clean = strip_pdf(&inline).unwrap().unwrap();
+        assert!(!holds(&clean, SECRET));
+        assert_eq!(strip_pdf(&clean), Some(None));
+    }
+
+    #[test]
+    fn deep_nesting_a_lying_length_and_a_truncated_file_are_refused() {
+        let deep = xref_table_pdf(
+            &[
+                (1, b"<< /Type /Catalog /Pages 2 0 R /Deep 5 0 R >>".to_vec()),
+                (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+                (
+                    3,
+                    b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+                ),
+                (4, stream(b"", b"BT (deep stays) Tj ET")),
+                (5, [vec![b'['; 1000], vec![b']'; 1000]].concat()),
+            ],
+            1,
+            None,
+        );
+        assert!(strip_pdf(&deep).is_none(), "deep nesting was accepted");
+
+        let lying = xref_table_pdf(
+            &[
+                (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+                (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+                (
+                    3,
+                    b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+                ),
+                (
+                    4,
+                    b"<< /Length 999999999 >>\nstream\nshort\nendstream".to_vec(),
+                ),
+            ],
+            1,
+            None,
+        );
+        assert!(strip_pdf(&lying).is_none(), "a lying length was accepted");
+
+        let source = build_pdf();
+        assert!(
+            strip_pdf(&source[..source.len() / 2]).is_none(),
+            "a truncated PDF was accepted"
+        );
+    }
+
+    #[test]
+    fn every_page_content_stream_hash_is_kept() {
+        let first = plain_page(1);
+        let second = plain_page(2);
+        let objects = vec![
+            (
+                1,
+                b"<< /Type /Catalog /Pages 2 0 R /Metadata 8 0 R >>".to_vec(),
+            ),
+            (
+                2,
+                b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
+            ),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+            ),
+            (4, stream(b"", &first)),
+            (
+                5,
+                b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
+            ),
+            (6, stream(b"", &second)),
+            (7, b"<< /Author (SWARM-DOC-AUTHOR) >>".to_vec()),
+            (
+                8,
+                stream(
+                    b"/Type /Metadata /Subtype /XML ",
+                    b"<x>SWARM-DOC-AUTHOR</x>",
+                ),
+            ),
+        ];
+        let source = xref_table_pdf(&objects, 1, Some(7));
+        let before = page_stream_hashes_of(&source);
+        assert_eq!(before.len(), 2);
+        let clean = strip_pdf(&source).unwrap().unwrap();
+        assert_eq!(page_stream_hashes_of(&clean), before);
     }
 }
