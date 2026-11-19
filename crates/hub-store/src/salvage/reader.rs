@@ -554,7 +554,10 @@ pub fn free_space(path: &Path) -> StoreResult<u64> {
     if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
         return Err(StoreError::Corrupt("cannot read free disk space"));
     }
-    Ok(u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize)))
+    // `f_bavail` and `f_frsize` are 32 bits on some unix targets and 64 on others.
+    #[allow(clippy::useless_conversion)]
+    let free = u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize));
+    Ok(free)
 }
 
 /// Bytes available on the filesystem holding `path`.
