@@ -468,6 +468,51 @@ fn account_edits_do_not_rebuild_every_peer() {
     assert_eq!(take_full_peer_folds_for_test(), 0, "Space join");
 }
 
+/// MEDIUM: a whole-view publication writes the canonical empty-policy digest, so the profile
+/// edit that follows equals it and rebuilds no peer.
+#[test]
+fn a_profile_edit_after_a_whole_view_publication_rebuilds_no_peer() {
+    use crate::friend_private_decision::lifecycle_tests::AcceptedFixture;
+
+    let fixture = AcceptedFixture::new();
+    let account = fixture.local.account_id();
+    // The whole-view writer: every row is published at once, as accept, pairing and the
+    // monolithic rebuild publish them.
+    fixture.app.rebuild_account_reduction(account).unwrap();
+    assert_rows_match_oracle(fixture.app.store(), account);
+    let _ = take_peer_reductions_for_test();
+    let _ = take_account_folds_for_test();
+    let _ = take_full_peer_folds_for_test();
+
+    fixture
+        .app
+        .profile_authoring()
+        .set(
+            fixture.local.device(0).as_ref(),
+            ProfileUpdate {
+                display_name: ProfileDisplayName::new("Whole-view profile".to_owned()).unwrap(),
+                about: None,
+                status: None,
+                avatar: ProfileAvatarUpdate::Keep,
+                banner: ProfileBannerUpdate::Keep,
+            },
+            2_600,
+        )
+        .unwrap();
+    fixture.app.current_view(account).unwrap();
+    assert_eq!(
+        take_peer_reductions_for_test(),
+        0,
+        "a profile edit must not rebuild a peer written by a whole-view publication"
+    );
+    assert_eq!(
+        take_full_peer_folds_for_test(),
+        0,
+        "a profile edit must not rebuild every peer"
+    );
+    assert_rows_match_oracle(fixture.app.store(), account);
+}
+
 /// The functional part of the gate: a received friend request reduces one peer and no account
 /// fold, and the next read is current.
 #[test]

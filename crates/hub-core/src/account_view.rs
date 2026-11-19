@@ -250,6 +250,15 @@ pub fn derive_account_view_header_hash(header: &AccountViewHeader) -> [u8; 32] {
     }
 }
 
+/// The policy identity of a peer with no accepted private policy. Every writer and comparator
+/// uses this one value, so an empty policy set never looks like a moved one.
+#[must_use]
+pub fn empty_peer_policy_digest() -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.account-view-peer-policy.v1");
+    hasher.update(&0_u64.to_be_bytes());
+    *hasher.finalize().as_bytes()
+}
+
 /// The wrapping 256-bit sum that lets a cold fold check the peer rows it read.
 #[must_use]
 pub fn wrapping_add_256(left: [u8; 32], right: [u8; 32]) -> [u8; 32] {

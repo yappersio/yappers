@@ -697,7 +697,9 @@ pub(crate) fn row_set_from_validated(
                 |_| StoreError::Corrupt("account-view retirement frontier exceeds its bound"),
             )?,
             pending_inbound: validated.has_pending_inbound(peer_account),
-            policy_digest: validated.policy_digest(peer_account).unwrap_or([0; 32]),
+            policy_digest: validated
+                .policy_digest(peer_account)
+                .unwrap_or_else(hub_core::account_view::empty_peer_policy_digest),
             row_hash: [0; 32],
         };
         let row = AccountViewPeerRow {
@@ -816,7 +818,7 @@ pub(crate) fn row_set_from_checkpoint(
             retirement_frontier: AccountViewRetirementFrontier::new(Vec::new())
                 .map_err(|_| StoreError::Corrupt("account-view retirement frontier is invalid"))?,
             pending_inbound: false,
-            policy_digest: [0; 32],
+            policy_digest: hub_core::account_view::empty_peer_policy_digest(),
             row_hash: [0; 32],
         };
         let row = AccountViewPeerRow {

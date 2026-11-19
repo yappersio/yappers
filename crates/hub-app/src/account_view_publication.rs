@@ -1227,6 +1227,9 @@ fn peer_context(
 }
 
 fn peer_policy_digest(policies: &[&hub_viewbase::AcceptedSourceOperation]) -> [u8; 32] {
+    if policies.is_empty() {
+        return hub_core::account_view::empty_peer_policy_digest();
+    }
     let mut hasher = blake3::Hasher::new_derive_key("hub.account-view-peer-policy.v1");
     hasher.update(&(policies.len() as u64).to_be_bytes());
     for policy in policies {
