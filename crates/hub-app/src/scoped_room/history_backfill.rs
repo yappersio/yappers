@@ -659,8 +659,18 @@ impl Room {
             .selected
             .as_ref()
             .is_some_and(|selected| selected.session == id && selected.channel == channel)
+            && let Some((job_id, mut job)) = self.settle_selected(now)
+            && !job.target
         {
-            self.settle_selected(now);
+            // M3: a hole job goes to another session, and the peer that gave
+            // up counts as tried so another round may replace it. A target
+            // stays opportunistic and is dropped with its turn.
+            job.session = None;
+            self.chains.insert(job_id, job);
+            if let Some((peer, _)) = self.sessions.get(&id) {
+                self.sources.entry(channel).or_default().tried.insert(*peer);
+            }
+            self.ran_out(channel);
         }
         if self.channel_unavailable(channel, now) {
             self.fallback.insert(topic);
@@ -3510,6 +3520,90 @@ mod tests {
         assert!(
             state.target_chain_busy(&chain, Instant::now()),
             "its chain cools down"
+        );
+    }
+
+    /// M3: giving a session up for a channel re-queues its selected hole job
+    /// for another session and counts the peer it gave up on as tried, so the
+    /// hole is not lost with the session's turn.
+    #[test]
+    fn giving_up_a_channel_requeues_its_hole_job() {
+        let book = Book::default();
+        let room = RoomId::from_bytes([0x61; 32]);
+        let channel = RoomChannelId::from_bytes([0x62; 32]);
+        let topic = derive_room_scope_id(&authoring::channel_scope(room, channel)).unwrap();
+        let start = Instant::now();
+        let peer = AccountId::from_bytes([0x63; 32]);
+        let lane = RoomScopeId::from_bytes([0x64; 32]);
+        let device = DeviceId::from_bytes([0x65; 32]);
+        let id = book.register(room, peer, start);
+        let job = ChainJob {
+            channel,
+            topic,
+            chain: index::HistoryChainRef {
+                lane_scope: lane,
+                device_id: device,
+                device_generation: 1,
+            },
+            before: Some((500, RoomOperationId::from_bytes([0x66; 32]))),
+            within: None,
+            pages_left: HOLE_PAGES,
+            session: Some(id),
+            target: false,
+            author: Some(peer),
+            since: 0,
+        };
+        {
+            let mut rooms = book.rooms.lock().unwrap();
+            let state = rooms.get_mut(&room).unwrap();
+            state.running_chains.insert(1, job.clone());
+            state.selected = Some(Outstanding {
+                session: id,
+                peer,
+                topic,
+                channel,
+                window: RoomScopedHistoryWindow::at(
+                    hub_store::RoomScopedHistoryChoice::Last7Days,
+                    0,
+                ),
+                cursor: None,
+                since: 0,
+                nonce: [11; 16],
+                max_ops: PAGE_OPS,
+                full: false,
+                phase: RoomScopedBackfillPhase::Walk,
+                chain: Some((lane, device, 1)),
+                chain_before: job.before,
+                chain_within: None,
+                job: Some(1),
+                target: false,
+                open_head: false,
+                retry_due: start,
+                attempts: 1,
+                parked_since: None,
+            });
+        }
+        {
+            let mut rooms = book.rooms.lock().unwrap();
+            let state = rooms.get_mut(&room).unwrap();
+            state.give_up_channel(id, channel, topic, start);
+        }
+        let rooms = book.rooms.lock().unwrap();
+        let state = rooms.get(&room).unwrap();
+        assert!(state.selected.is_none());
+        assert!(state.running_chains.is_empty());
+        let queued = state
+            .chains
+            .values()
+            .find(|job| job.channel == channel && !job.target)
+            .expect("the hole job is queued for another session");
+        assert_eq!(queued.session, None, "any session may take it");
+        assert!(
+            state
+                .sources
+                .get(&channel)
+                .is_some_and(|sources| sources.tried.contains(&peer)),
+            "the giving-up peer is counted tried"
         );
     }
 
