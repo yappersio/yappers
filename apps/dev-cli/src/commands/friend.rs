@@ -241,9 +241,10 @@ fn pending(output: OutputMode) -> Result<(), FriendCommandError> {
                 .snapshot
                 .id_body
                 .contacts
-                .into_inner()
-                .into_iter()
+                .as_slice()
+                .iter()
                 .filter(|contact| contact.state == hub_core::wire::ContactState::PENDING)
+                .cloned()
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
