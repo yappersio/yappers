@@ -160,7 +160,14 @@ pub(super) async fn register(
                         .store()
                         .ensure_space_wake_route(network.account_id, candidate)
                         .map_err(|_| PushAttemptError::Retry)?;
-                    plain.ext.route = Some(route);
+                    // Keep the host's route key when it supplied one, so a native wake
+                    // names the same registration; otherwise derive it from the stored route.
+                    plain.ext.route_key = Some(
+                        plain
+                            .ext
+                            .route_key
+                            .unwrap_or_else(|| hub_core::push::push_route_key(route)),
+                    );
                     let hash = postcard::to_allocvec(&(
                         plain.platform,
                         plain.environment,
