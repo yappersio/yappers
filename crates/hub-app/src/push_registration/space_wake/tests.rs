@@ -69,6 +69,85 @@ fn state() -> SpaceWakeMemberRecord {
     }
 }
 
+fn waker_row(endpoint: u8, allocation: u8) -> SpaceWakeWakerRecord {
+    SpaceWakeWakerRecord {
+        endpoint: [endpoint; 32],
+        allocation: AllocationId::from_bytes([allocation; 32]),
+        grant_id: GrantId::from_bytes([endpoint; 16]),
+        not_after_ms: NOW + SPACE_WAKE_GRANT_LIFETIME_MS,
+        mailbox_endpoint: [allocation; 32],
+        relay_hint: Vec::new(),
+        last_seen_ms: 0,
+        revision: 1,
+        active: true,
+    }
+}
+
+fn registration_row(endpoint: u8) -> SpaceWakeRegistrationRecord {
+    SpaceWakeRegistrationRecord {
+        endpoint: [endpoint; 32],
+        account: account(endpoint + 10),
+        device: [endpoint + 20; 32],
+        encryption_key: [endpoint + 30; 32],
+        revision: 1,
+        issued_at_ms: NOW,
+    }
+}
+
+/// M7: the planner must never compose a member record the store refuses: retained offline rows
+/// plus the selected wakers stay inside the store's caps, and configured channels are truncated
+/// exactly as the registration is.
+#[test]
+fn a_plan_never_exceeds_the_store_caps() {
+    let endpoints = [5, 6];
+    let state = SpaceWakeMemberRecord {
+        wakers: vec![
+            waker_row(5, 1),
+            waker_row(5, 2),
+            waker_row(6, 1),
+            waker_row(6, 2),
+        ],
+        registrations: endpoints
+            .iter()
+            .map(|endpoint| registration_row(*endpoint))
+            .collect(),
+        ..state()
+    };
+    let mailboxes = [mailbox(1, 21), mailbox(2, 22)];
+    let wakers = [waker(7, true)];
+    let mut settings = settings(false);
+    settings.channels = (1..=70)
+        .map(|index| SpaceWakeChannelChoice {
+            channel: RoomChannelId::from_bytes([u8::try_from(index).unwrap(); 32]),
+            all: false,
+        })
+        .collect();
+    let plan = plan(&state, &input(&mailboxes, &wakers, &settings, NOW));
+    assert!(
+        plan.state.wakers.len() <= 4,
+        "the store accepts four waker rows"
+    );
+    assert!(
+        plan.state.registrations.len() <= 2,
+        "the store accepts two registration rows"
+    );
+    assert!(
+        plan.state.channels.len() <= SPACE_WAKE_CHANNELS,
+        "the store accepts the registration's channel cap"
+    );
+    assert!(
+        plan.state.wakers.iter().any(|row| row.endpoint == [7; 32]),
+        "the selected waker keeps its grants"
+    );
+    assert!(
+        plan.state
+            .registrations
+            .iter()
+            .any(|row| row.endpoint == [7; 32]),
+        "the selected waker keeps its registration"
+    );
+}
+
 /// The test's stand-in for the secret-keyed id: deterministic and device-blind.
 fn grant_id_for(
     store: StoreId,
@@ -165,6 +244,31 @@ fn a_stored_clear_leaves_no_registration_row() {
         "a stored clear is done and leaves no row to clear again"
     );
     assert_eq!(state.revision, 5);
+}
+
+/// M9: a policy change updates the wakers online now; a retained offline row is marked due so
+/// it receives the new policy when it returns instead of keeping the old one until renewal.
+#[test]
+fn a_policy_change_marks_a_retained_offline_registration_due() {
+    let state = SpaceWakeMemberRecord {
+        level: SpaceWakeLevel::MENTIONS.0,
+        wakers: vec![waker_row(5, 1)],
+        registrations: vec![registration_row(5)],
+        ..state()
+    };
+    let mailboxes = [mailbox(1, 21), mailbox(2, 22)];
+    let wakers = [waker(7, true)];
+    let plan = plan(&state, &input(&mailboxes, &wakers, &settings(true), NOW));
+    let retained = plan
+        .state
+        .registrations
+        .iter()
+        .find(|row| row.endpoint == [5; 32])
+        .expect("the offline waker's row is retained");
+    assert_eq!(
+        retained.issued_at_ms, 0,
+        "the retained row must be due for the new policy"
+    );
 }
 
 #[test]
