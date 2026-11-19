@@ -3940,7 +3940,7 @@ impl ScopedRoomUseCases {
         let (text, refs) = text_refs::author_text_refs(&context_state, local_account, text, refs);
         let payload = channel_message_payload(&text, &refs)?;
         self.author_message(
-            device, room_id, channel_id, &text, payload, reply_to, completes, now_ms, false,
+            device, room_id, channel_id, &text, payload, reply_to, completes, now_ms, true,
         )
     }
 

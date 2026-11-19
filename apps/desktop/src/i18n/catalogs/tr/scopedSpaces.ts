@@ -410,6 +410,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Kişi davet et";
       case "manage_channels":
         return "Kanalları yönet";
+      case "manage_expressions":
+        return "İfadeleri yönet";
       case "manage_roles":
         return "Rolleri yönet";
       case "manage_space":

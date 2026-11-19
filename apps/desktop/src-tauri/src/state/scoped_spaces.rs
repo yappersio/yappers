@@ -3869,6 +3869,7 @@ mod tests {
                 "excerpt": "lunch?",
                 "hasAttachments": true,
                 "mentionsReader": true,
+                "expression": null,
             })
         );
 
