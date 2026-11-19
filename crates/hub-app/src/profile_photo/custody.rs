@@ -88,9 +88,10 @@ pub(crate) fn owner_lock(app: &HubApp, owner: AccountId) -> Arc<std::sync::Mutex
     lock
 }
 
-/// The profile-photo owner locks still held. A swap finds none: every owner
-/// that used one has dropped it.
-pub(crate) fn process_state_locks() -> usize {
+/// The profile-photo owner locks still held, for `app`'s data directory when
+/// given. A swap finds none of its own: every owner that used one has dropped
+/// it. Another app's locks (an inactive slot's light runtime) are not counted.
+pub(crate) fn process_state_locks(app: Option<&HubApp>) -> usize {
     let Some(locks) = LOCKS.get() else {
         return 0;
     };
@@ -98,7 +99,13 @@ pub(crate) fn process_state_locks() -> usize {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     locks.retain(|_, lock| lock.strong_count() > 0);
-    locks.len()
+    match app {
+        Some(app) => locks
+            .keys()
+            .filter(|path| path.starts_with(app.data_dir()))
+            .count(),
+        None => 0,
+    }
 }
 
 pub(super) fn mark_owned(app: &HubApp, owner: AccountId) -> Result<(), ProfilePhotoError> {

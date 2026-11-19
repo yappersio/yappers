@@ -17,6 +17,8 @@ mod network;
 #[cfg(test)]
 pub(crate) use network::acquire_manifest_refresh_blocking_permit;
 pub(crate) use network::drain_manifest_refresh_blocking_jobs;
+#[cfg(test)]
+pub(crate) use network::hold_peer_guard_for_test;
 pub(crate) use network::process_state as manifest_refresh_process_state;
 
 pub use network::{

@@ -1740,11 +1740,16 @@ impl AccountHost {
             _ => return Err(CommandError::from_code("account_switching")),
         };
         let deadline = tokio::time::Instant::now() + self.drain_timeout();
+        let old_app = self.retry_state_app();
         let drained = self.take_retry_drain(deadline).await;
         if !drained {
             return Err(CommandError::from_code("account_switch_drain_timeout"));
         }
-        if self.forget_account_process_state().await.is_err() {
+        if self
+            .forget_account_process_state(old_app.as_ref())
+            .await
+            .is_err()
+        {
             return self
                 .finish_timed_out_swap(
                     target,
@@ -1809,6 +1814,7 @@ impl AccountHost {
             };
         };
         let old_slot = runtime.slot().clone();
+        let old_app = Arc::clone(runtime.state().app());
         {
             let mut slots = self.slots.lock_unpoisoned();
             let slots = slots
@@ -1876,7 +1882,11 @@ impl AccountHost {
         self.step(SwapStep::DrainDone);
         self.crash_point(5)?;
         // 6. Reset the process state.
-        if self.forget_account_process_state().await.is_err() {
+        if self
+            .forget_account_process_state(Some(&old_app))
+            .await
+            .is_err()
+        {
             return self
                 .finish_timed_out_swap(target, now, platform, None)
                 .await;
@@ -1981,6 +1991,7 @@ impl AccountHost {
             }
         }
         let now = hub_core::time::unix_now_ms_saturating();
+        let old_app = self.retry_state_app();
         // A previous timed-out swap may still hold the old runtime: finish its drain
         // before this open, or the old store stays open beside the new one.
         if self.retry_drain_pending() {
@@ -1990,7 +2001,11 @@ impl AccountHost {
                     .finish_timed_out_swap(target, now, platform, None)
                     .await;
             }
-            if self.forget_account_process_state().await.is_err() {
+            if self
+                .forget_account_process_state(old_app.as_ref())
+                .await
+                .is_err()
+            {
                 return self
                     .finish_timed_out_swap(target, now, platform, None)
                     .await;
@@ -2013,7 +2028,11 @@ impl AccountHost {
         self.crash_point(4)?;
         self.step(SwapStep::DrainDone);
         self.crash_point(5)?;
-        if self.forget_account_process_state().await.is_err() {
+        if self
+            .forget_account_process_state(old_app.as_ref())
+            .await
+            .is_err()
+        {
             return self
                 .finish_timed_out_swap(target, now, platform, None)
                 .await;
@@ -2139,6 +2158,18 @@ impl AccountHost {
             || self.retry_state.lock_unpoisoned().is_some()
     }
 
+    /// The app of the account a timed-out swap kept for Retry, if one is kept:
+    /// the step-6 guard count must not see another account's light runtime.
+    fn retry_state_app(&self) -> Option<Arc<hub_app::HubApp>> {
+        if let Some(state) = self.retry_state.lock_unpoisoned().as_ref() {
+            return Some(Arc::clone(state.app()));
+        }
+        self.retry_runtime
+            .lock_unpoisoned()
+            .as_ref()
+            .map(|runtime| Arc::clone(runtime.state().app()))
+    }
+
     async fn take_retry_drain(&self, deadline: tokio::time::Instant) -> bool {
         let runtime = self.retry_runtime.lock_unpoisoned().take();
         let state = self.retry_state.lock_unpoisoned().take();
@@ -2234,8 +2265,10 @@ impl AccountHost {
     }
 
     /// Clears every process-level cache the old account left. Each line is a leak test.
+    /// `old` is the app being swapped away; another account's light guards are not counted.
     pub(crate) async fn forget_account_process_state(
         &self,
+        old: Option<&Arc<hub_app::HubApp>>,
     ) -> Result<(), hub_app::ProcessStateBusy> {
         crate::log_capture::release();
         crate::log_capture::clear_ring();
@@ -2245,7 +2278,7 @@ impl AccountHost {
         #[cfg(target_os = "android")]
         crate::android_push::forget_process_state();
         crate::recovery_clipboard::forget_process_state();
-        let result = hub_app::forget_process_state().await;
+        let result = hub_app::forget_process_state(old).await;
         if let Err(busy) = &result {
             tracing::warn!(
                 peers = busy.users.manifest_peers,
@@ -3054,7 +3087,11 @@ mod tests {
         assert_eq!(crate::invalidation::last_emitted_revision_for_test(), 0);
         assert!(crate::received_file_safety::saved_attachments_empty_for_test());
         assert!(crate::recovery_clipboard::pending_is_empty_for_test());
-        let result = tauri::async_runtime::block_on(host.forget_account_process_state());
+        let current_app = host
+            .current_runtime()
+            .map(|runtime| Arc::clone(runtime.state().app()));
+        let result =
+            tauri::async_runtime::block_on(host.forget_account_process_state(current_app.as_ref()));
         assert!(result.is_ok(), "process state answered busy: {result:?}");
     }
 
