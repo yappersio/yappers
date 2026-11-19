@@ -820,6 +820,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
 
   // Edit in place and delete for everyone (P-MULTI-DEVICE-DM, D4): the reader's own sent DMs.
   const changeable = own && pendingId === null;
+  // Review M8: a GIF has no text to edit; it is deleted, not edited.
+  const editable = changeable && gifCard === undefined;
   const [editing, setEditing] = useState(false);
   const startEdit = useCallback(() => setEditing(true), []);
   const endEdit = useCallback(() => setEditing(false), []);
@@ -885,17 +887,19 @@ const DirectMessageRow = memo(function DirectMessageRow({
   );
   const changeItems: HubToolbarItem[] = changeable
     ? [
-        {
-          id: "edit",
-          content: (
-            <HubIconButton
-              label={text.editMessage}
-              size="sm"
-              icon={<Pencil aria-hidden="true" />}
-              onClick={startEdit}
-            />
-          ),
-        },
+        ...(editable
+          ? [{
+              id: "edit",
+              content: (
+                <HubIconButton
+                  label={text.editMessage}
+                  size="sm"
+                  icon={<Pencil aria-hidden="true" />}
+                  onClick={startEdit}
+                />
+              ),
+            }]
+          : []),
         {
           id: "delete",
           content: (
@@ -987,7 +991,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
             void showDmMessage(accountId, message.peerAccountId, message.deliveryId);
         },
       });
-    if (changeable) {
+    if (editable) {
       items.push({
         id: "edit",
         label: text.editMessage,
