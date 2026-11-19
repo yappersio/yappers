@@ -11035,6 +11035,38 @@ fn an_app_room_in_ledger_mode_refuses_a_new_state_epoch() {
     );
 }
 
+/// Plan slice S1: only an app room carries a pin. The fold refuses one in a
+/// text or voice channel before any app state changes, matching the subject
+/// model's rule.
+#[test]
+fn an_app_pin_needs_an_app_room() {
+    for channel_type in [RoomChannelType::TEXT, RoomChannelType::VOICE] {
+        let fixture = build_typed_channel_space(member_permissions(0), channel_type);
+        let app = RoomChannelAppSetAction {
+            version: WireVersion::new(),
+            bundle: CiphertextBlobHash::from_bytes([5; 32]),
+            size: 1_000,
+            state_epoch: 1,
+            ledger: RoomChannelAppLedgerFlags::OFF,
+            name: RoomChannelName::new("Game".to_owned()).unwrap(),
+            icon_hash: None,
+            ext: Default::default(),
+        };
+        let pin = fixture.owner_channel_control(
+            &RoomScopedControlAction::channel_app_set(&app).unwrap(),
+            &fixture.epoch_op,
+            1_070,
+        );
+        let state = reduce_scoped_space(fixture.space.room, &fixture.with(&[&pin])).unwrap();
+        assert_eq!(
+            state.rejection_reason(pin.unsigned.operation_id),
+            Some(&ScopedRejectReason::NotAnAppChannel),
+            "{channel_type:?}"
+        );
+        assert_eq!(state.channel_app(fixture.channel), None);
+    }
+}
+
 /// Plan slice S1: the fold reads the current app pin by the subject model's
 /// conflict order, named precedence first. An owner's ledger pin and a role
 /// holder's pin are concurrent; a later pin that saw both must read the

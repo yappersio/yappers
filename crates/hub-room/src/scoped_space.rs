@@ -641,6 +641,10 @@ pub enum ScopedRejectReason {
     SlowModePermissionDenied,
     #[error("issuer lacks install_app permission for an app-room pin")]
     InstallAppPermissionDenied,
+    /// Plan slice S1: only a channel created as an app room carries a
+    /// `CHANNEL_APP_SET`; a text or voice channel's type never changes.
+    #[error("the channel is not an app room")]
+    NotAnAppChannel,
     /// Plan slice S1 (owner addition 2026-11-17): an app room in ledger mode
     /// keeps its state epoch; the mode is turned off by a pin that keeps it.
     #[error("the app room is in ledger mode, which refuses a new state epoch")]

@@ -18,15 +18,16 @@ use hub_core::{
     room_scope::{RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        RoomChannelAppSetAction, RoomGovernanceCheckpointAction, RoomScopedChainCutoffs,
-        RoomScopedDenialKind, validate_admin_removal_context, validate_category_created_context,
-        validate_channel_access_revocation_context, validate_channel_created_context,
-        validate_channel_key_epoch_context, validate_device_past_fixed_context,
-        validate_message_unpin_context, validate_ownership_acceptance_context,
-        validate_ownership_offer_closed_context, validate_ownership_offer_context,
-        validate_revocation_cutoff_context, validate_role_reference_context,
-        validate_role_unassignment_context, validate_scoped_denial_context,
-        validate_space_created_context, validate_target_invite_cancellation_context,
+        RoomChannelAppSetAction, RoomChannelType, RoomGovernanceCheckpointAction,
+        RoomScopedChainCutoffs, RoomScopedDenialKind, validate_admin_removal_context,
+        validate_category_created_context, validate_channel_access_revocation_context,
+        validate_channel_created_context, validate_channel_key_epoch_context,
+        validate_device_past_fixed_context, validate_message_unpin_context,
+        validate_ownership_acceptance_context, validate_ownership_offer_closed_context,
+        validate_ownership_offer_context, validate_revocation_cutoff_context,
+        validate_role_reference_context, validate_role_unassignment_context,
+        validate_scoped_denial_context, validate_space_created_context,
+        validate_target_invite_cancellation_context,
     },
 };
 
@@ -5456,6 +5457,15 @@ impl<'a> Ctx<'a> {
             return Ok(reject(ScopedRejectReason::InvalidPayload));
         };
         self.channel_exists(channel)?;
+        let Some(genesis) = self.channel_genesis(channel) else {
+            return Ok(reject(ScopedRejectReason::UnknownChannel));
+        };
+        let Action::ChannelCreated(created) = &self.record(genesis).action else {
+            return Ok(reject(ScopedRejectReason::UnknownChannel));
+        };
+        if created.channel_type != RoomChannelType::APP {
+            return Ok(reject(ScopedRejectReason::NotAnAppChannel));
+        }
         let verdict =
             self.require_channel_install_app(node, ScopedRejectReason::InstallAppPermissionDenied)?;
         if !verdict.is_effective() {

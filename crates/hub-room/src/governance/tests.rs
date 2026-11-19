@@ -13571,6 +13571,51 @@ fn a_ledger_pin_refuses_a_new_state_epoch() {
     );
 }
 
+/// Plan slice S1: a pin belongs to an app room (channel type 3) and nowhere
+/// else. A text or voice channel refuses it, so gen1 and a later build that
+/// adds the app-only check cannot judge the same pin differently.
+#[test]
+fn an_app_pin_is_refused_outside_an_app_room() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 235, member_bits());
+    let pins: Vec<RoomOperationId> = [RoomChannelType::TEXT, RoomChannelType::VOICE]
+        .into_iter()
+        .map(|channel_type| {
+            let (channel, creation) = story.create_channel_of_type(0, channel_type, "plain");
+            story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![creation])
+        })
+        .collect();
+    let evaluator = evaluate(&story.inputs());
+    for pin in pins {
+        assert_eq!(
+            verdict(&evaluator, pin),
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::NotAnAppChannel
+            ))
+        );
+    }
+}
+
+/// Plan slice S1: a group's channel structure is fixed by its genesis, so a
+/// pin in a group's text channel has no effect there.
+#[test]
+fn a_group_refuses_an_app_pin() {
+    let cast = cast();
+    let mut story = Story::new_group(&cast, 236);
+    let channel = derive_room_channel_id(&RoomChannelIdBody {
+        version: WireVersion::new(),
+        room_id: story.room(),
+        nonce: [201; 32],
+    })
+    .unwrap();
+    let pin = story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, pin),
+        GovernanceVerdict::NoEffect(ScopedRejectReason::GroupStructureFixed)
+    );
+}
+
 /// Plan slice S1: pin upgrades are a latest-state subject, so the tracker's
 /// rebuild of H sequential pins costs roughly linearly, not H² dominance
 /// checks. Doubling the pins must not quadruple the work.

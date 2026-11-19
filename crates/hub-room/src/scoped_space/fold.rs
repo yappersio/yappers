@@ -4921,6 +4921,9 @@ fn authorize_channel_app_set(
     if !state.channels.contains_key(&channel_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
     }
+    if state.channel_type(channel_id) != Some(RoomChannelType::APP) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::NotAnAppChannel);
+    }
     let standing = governance_standing(state, operation);
     let verdict = both(
         standing.verdict_install_app(ScopedRejectReason::InstallAppPermissionDenied),
