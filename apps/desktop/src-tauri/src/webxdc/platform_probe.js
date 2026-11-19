@@ -52,7 +52,7 @@
     } catch {
       // A blocked store starts the probe over.
     }
-    return { phase: "start", platform: null, runs: [], account: null };
+    return { phase: "start", platform: null, runs: [] };
   }
 
   function storeState(state) {
@@ -154,13 +154,12 @@
     );
     for (let attempt = 0; attempt < 120; attempt += 1) {
       try {
-        state.account = await invoke("create_account", { password: null });
+        // The response carries the recovery phrase; this script must never
+        // store or report it, and nothing here reads it.
+        await invoke("create_account", { password: null });
         return;
       } catch (error) {
-        if (error?.code === "account_exists") {
-          state.account = { accountId: "existing" };
-          return;
-        }
+        if (error?.code === "account_exists") return;
         await delay(500);
       }
     }
@@ -289,17 +288,27 @@
       if (state.phase !== "finished" && state.error === undefined) {
         state.error = `the platform probe stopped at ${state.phase}`;
       }
-      await invoke("webxdc_e2e_write_report", {
-        json: JSON.stringify({
-          ...state,
-          origin,
-          reportPath,
-          runId,
-          seq: (state.seq ?? 0) + 1,
-          stage: state.phase,
-          href: location.href,
-        }),
-      });
+      try {
+        await invoke("webxdc_e2e_write_report", {
+          json: JSON.stringify({
+            ...state,
+            origin,
+            reportPath,
+            runId,
+            seq: (state.seq ?? 0) + 1,
+            stage: state.phase,
+            href: location.href,
+          }),
+        });
+      } finally {
+        // The probe state is not needed after the final report; drop it so a
+        // reused main profile keeps no part of the run.
+        try {
+          localStorage.removeItem(STORE_KEY);
+        } catch {
+          // A blocked store holds nothing this probe wrote.
+        }
+      }
     }
   }
 
