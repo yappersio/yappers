@@ -950,7 +950,8 @@ fn log_rows(
             continue;
         };
         let archived = subject_held(write, subject)?;
-        let subject_key = log_subject_key(value);
+        let subject_bytes = subject.key_bytes();
+        let subject_key = log_subject_key(&subject_bytes);
         let indexed = {
             let log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
             let value = log.get(subject_key.as_slice())?;
@@ -965,13 +966,13 @@ fn log_rows(
         }
         meta.next_seq = meta.next_seq.max(history_seq.saturating_add(1));
         match indexed {
-            Some(other) if other > history_seq && row_names(write, other, value)? => {
+            Some(other) if other > history_seq && row_names(write, other, &subject_bytes)? => {
                 remove_log_key(write, key)?;
             }
             Some(other) if other == history_seq => {}
             _ => {
                 if let Some(other) = indexed
-                    && row_names(write, other, value)?
+                    && row_names(write, other, &subject_bytes)?
                 {
                     remove_log_key(write, &log_row_key(other))?;
                 }
@@ -1171,7 +1172,7 @@ fn ensure_log_subject(
 ) -> Result<(), MessageArchiveStoreError> {
     let present = write
         .open_table(schema::MESSAGE_ARCHIVE_LOG)?
-        .get(log_subject_key(&subject.encode()).as_slice())?
+        .get(log_subject_key(&subject.key_bytes()).as_slice())?
         .is_some();
     if !present {
         append_log_in_write(write, subject)?;
@@ -1298,15 +1299,18 @@ pub(super) fn quarantine_pending(
     checked_quarantine_insert(write, &quarantined_key, &original)
 }
 
-/// Whether the log row at `history_seq` holds `subject`.
+/// Whether the log row at `history_seq` belongs to `expected_subject_key`.
 fn row_names(
     write: &redb::WriteTransaction,
     history_seq: u64,
-    subject: &[u8],
+    expected_subject_key: &[u8],
 ) -> Result<bool, MessageArchiveStoreError> {
     let log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
     let value = log.get(log_row_key(history_seq).as_slice())?;
-    Ok(value.is_some_and(|value| value.value() == subject))
+    Ok(value.is_some_and(|value| {
+        LogSubject::decode(value.value())
+            .is_ok_and(|subject| subject.key_bytes() == expected_subject_key)
+    }))
 }
 
 fn remove_log_key(
@@ -1330,7 +1334,10 @@ fn log_subjects(
     )?;
     for (key, value) in &rows {
         let named = match (decode_log_subject_key(key), decode_sequence(value)) {
-            (Ok(subject), Ok(history_seq)) => row_names(write, history_seq, subject)?,
+            (Ok(subject), Ok(history_seq)) => {
+                LogSubject::validate_index_key(subject).is_ok()
+                    && row_names(write, history_seq, subject)?
+            }
             _ => false,
         };
         if !named {
@@ -1363,7 +1370,7 @@ fn log_fill(
         };
         let present = write
             .open_table(schema::MESSAGE_ARCHIVE_LOG)?
-            .get(log_subject_key(&subject.encode()).as_slice())?
+            .get(log_subject_key(&subject.key_bytes()).as_slice())?
             .is_some();
         if !present {
             append_log_in_write(write, subject)?;

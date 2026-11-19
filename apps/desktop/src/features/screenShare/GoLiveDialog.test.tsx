@@ -24,10 +24,10 @@ const H264: EncoderChoice = {
 };
 
 const SIZES = {
-  p720: [1_280, 720, 1_500_000],
-  p1080: [1_920, 1_080, 2_500_000],
-  p1440: [2_560, 1_440, 4_000_000],
-  source: [2_560, 1_440, 4_000_000],
+  p720: [1_280, 720, 1_500_000, 900_000],
+  p1080: [1_920, 1_080, 2_500_000, 1_500_000],
+  p1440: [2_560, 1_440, 4_000_000, 2_400_000],
+  source: [2_560, 1_440, 4_000_000, 2_400_000],
 } as const;
 
 /** Every preset the host lists; `directViewers` is what the host estimated for each. */
@@ -37,13 +37,14 @@ function capabilities(
 ): ScreenShareCapabilities {
   const presets = (Object.keys(SIZES) as Array<keyof typeof SIZES>).flatMap((resolution) =>
     ([15, 30, 60] as const).map((frameRate) => {
-      const [maxWidth, maxHeight, targetBps] = SIZES[resolution];
+      const [maxWidth, maxHeight, targetBps, sharpTextBps] = SIZES[resolution];
       const preset: PresetCapability = {
         resolution,
         frameRate,
         maxWidth,
         maxHeight,
         targetBps,
+        sharpTextBps,
         directViewers,
         encoder: null,
       };
@@ -55,7 +56,7 @@ function capabilities(
 
 const CHOICE: GoLiveChoiceState = {
   surface: "monitor",
-  quality: { resolution: "p1080", frameRate: 30 },
+  quality: { resolution: "p1080", frameRate: 30, bestFor: "motion" },
   bestFor: "motion",
   sound: true,
 };
@@ -148,6 +149,23 @@ describe("GoLiveDialogView", () => {
     expect(words(render({ choice: { ...CHOICE, surface: "window" } }))).toContain(
       "Next, your system asks which window to share.",
     );
+  });
+
+  it("puts the covered-or-minimized window tip on the Window choice only, in both languages", () => {
+    const screen = render();
+    expect(byRole(screen, "button", "Sharing a window")).toBeNull();
+
+    const window = render({ choice: { ...CHOICE, surface: "window" } });
+    expect(byRole(window, "button", "Sharing a window")).not.toBeNull();
+    // The tip sits outside the card's label, so the radio keeps its own name.
+    expect(byRole(window, "radio", "Window")).not.toBeNull();
+    expect(words(window)).toContain("Sharing a window");
+    // The note opens from the (?) and is not inline copy in the dialog.
+    expect(words(window)).not.toContain("A window that is covered or minimized");
+
+    const turkish = render({ choice: { ...CHOICE, surface: "window" }, locale: "tr" });
+    expect(byRole(turkish, "button", "Pencere payla\u015f\u0131m\u0131")).not.toBeNull();
+    expect(byRole(turkish, "radio", "Pencere")).not.toBeNull();
   });
 
   it("offers every resolution and frame rate the device can encode, the chosen ones selected", () => {
@@ -255,7 +273,7 @@ describe("GoLiveDialogView", () => {
   it("in privacy mode offers 720p and 1080p at 30 fps at most, and says fewer viewers are fed directly", () => {
     const html = render({
       privacyMode: true,
-      choice: { surface: "monitor", quality: { resolution: "p720", frameRate: 30 }, bestFor: "motion", sound: true },
+      choice: { surface: "monitor", quality: { resolution: "p720", frameRate: 30, bestFor: "motion" }, bestFor: "motion", sound: true },
     });
     expect(byRole(html, "radio", "720p")).not.toBeNull();
     expect(byRole(html, "radio", "1080p")).not.toBeNull();

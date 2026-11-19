@@ -78,6 +78,7 @@ pub(crate) fn clear_delivered_notifications() {
 struct Host {
     app: AppHandle,
     state: Arc<crate::state::DesktopState>,
+    slot: crate::account_slots::SlotId,
 }
 impl PushHost for Host {
     fn native_enable(&self) -> PushFuture<'_, Result<(), PushAttemptError>> {
@@ -85,9 +86,10 @@ impl PushHost for Host {
     }
     fn native_disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
         Box::pin(async move {
+            // The registry, not the current phase, decides: during a swap no runtime is
+            // current, but another slot's push choice still needs the shared device token.
             if let Some(host) = self.app.try_state::<crate::account_host::AccountHost>()
-                && let Some(runtime) = host.current_runtime()
-                && host.another_slot_has_push(runtime.slot())
+                && host.another_slot_has_push(&self.slot)
             {
                 // Another slot still needs the shared device token.
                 return Ok(());
@@ -157,6 +159,7 @@ impl PushHost for Host {
 pub(crate) async fn run(
     app: AppHandle,
     state: Arc<crate::state::DesktopState>,
+    slot: crate::account_slots::SlotId,
     registration: Arc<PushRegistration>,
     mut changes: tokio::sync::watch::Receiver<()>,
 ) {
@@ -186,6 +189,7 @@ pub(crate) async fn run(
     let host = Host {
         app: app.clone(),
         state: Arc::clone(&state),
+        slot,
     };
     let result = tokio::select! {
         result = registration.run(&host) => result,
@@ -257,10 +261,12 @@ pub(crate) async fn push_token_updated(
     if !native_available(&app) {
         return state.push_settings_get().map_err(Into::into);
     }
-    // Only the host knows which slot is open now, so its route is the one a wake can carry.
+    // Only the host knows which slot this page belongs to, so its route is the one a wake can
+    // carry, even if a swap starts between the token and the route lookup.
+    let slot = state.runtime().slot().clone();
     let route = app
         .try_state::<crate::account_host::AccountHost>()
-        .and_then(|host| host.active_push_route());
+        .and_then(|host| host.push_route(&slot));
     state
         .push_token_updated(platform, environment, token, voip_token, route)
         .map_err(Into::into)

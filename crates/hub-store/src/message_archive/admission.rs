@@ -344,9 +344,9 @@ pub(crate) fn apply_prepared_direct_message_in_write(
                 },
             )? {
                 super::pins::PinOutcome::Applied => ChangeOutcome::Applied,
-                super::pins::PinOutcome::Older | super::pins::PinOutcome::MissingTarget => {
-                    ChangeOutcome::Dropped
-                }
+                super::pins::PinOutcome::Older
+                | super::pins::PinOutcome::MissingTarget
+                | super::pins::PinOutcome::OverCap => ChangeOutcome::Dropped,
             },
         ),
         PreparedDirectMessage::Message(prepared) => {

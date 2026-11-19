@@ -22,8 +22,8 @@ pub use governance::{
     GovernanceJoinLink, GovernanceLossRecord, GovernanceOwnershipOffer, GovernanceReference,
     GovernanceRefusal, GovernanceRejectReason, GovernanceSnapshot, GovernanceState, GovernanceStub,
     GovernanceVerdict, GovernanceWait, GovernanceWordFilterPart, GovernanceWordFilterVersion,
-    HEADER_CLOCK_ENTRY_BUDGET, InsertReport, MAX_VERDICT_CHANGES, REMOVED_CHAIN_BOUND,
-    RemoveReport, SubjectHeads, acceptance_header, governance_chain_ref, has_frontier,
+    InsertReport, MAX_VERDICT_CHANGES, REMOVED_CHAIN_BOUND, RemoveReport, SubjectHeads,
+    acceptance_header, governance_chain_ref, has_frontier,
 };
 /// The most operations one scoped admission or fold takes at once.
 pub const MAX_SCOPED_LOG_ACTIONS: usize = 10_000;

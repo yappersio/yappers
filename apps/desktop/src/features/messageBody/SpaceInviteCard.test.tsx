@@ -32,6 +32,7 @@ const preview = (status: Status, details: boolean): InviteCardState => ({
           inviterName: "Mira",
           admission: "approval",
           expiresAtMs: NOW + 5 * 60_000,
+          historyPolicy: "all",
         }
       : null,
   },
@@ -107,6 +108,7 @@ describe("the words on a card", () => {
           inviterName: "Mira",
           admission: "open",
           expiresAtMs: null,
+          historyPolicy: "all",
         },
       },
     });
@@ -228,6 +230,7 @@ describe("the card as a group", () => {
             inviterName: null,
             admission: "open",
             expiresAtMs: null,
+            historyPolicy: "all",
           },
         },
       });
@@ -248,6 +251,22 @@ describe("the card as a group", () => {
     expect(textContent(parts(tr, "history")[0]!)).toContain(trCatalog.scopedSpaces.joinHistoryLast30Days);
     expect(parts(draw(preview("alreadyMember", true)), "history")).toHaveLength(0);
     expect(parts(draw({ kind: "waiting" }), "history")).toHaveLength(0);
+  });
+
+  it("leaves the history line out when joiners hold from their grant", () => {
+    const base = preview("open", true);
+    if (base.kind !== "answer" || base.preview.details === null) throw new Error("open details");
+    const fromGrant: InviteCardState = {
+      kind: "answer",
+      preview: {
+        ...base.preview,
+        details: { ...base.preview.details, historyPolicy: "fromGrant" },
+      },
+    };
+    expect(parts(draw(fromGrant, { showHistory: true }), "history")).toHaveLength(0);
+    expect(parts(draw(fromGrant), "detail").map(textContent).join(" ")).not.toContain(
+      enCatalog.scopedSpaces.joinHistoryLabel,
+    );
   });
 
   it("speaks Turkish when the reader does", () => {

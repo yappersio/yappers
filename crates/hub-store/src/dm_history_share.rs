@@ -1774,6 +1774,131 @@ mod tests {
     }
 
     #[test]
+    fn a_later_decision_replaces_the_earlier_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        store.put_dm_history_share_incoming(&incoming()).unwrap();
+        let mut approved_row = incoming();
+        approved_row.state = IncomingShareState::Approved;
+        approved_row.decided_at_ms = Some(100);
+        let approved = decision([3; 16], DmHistoryShareDecisionCode::APPROVED, 100);
+        let write = crate::durable_write(&store.database()).unwrap();
+        crate::dm_history_share::put_approval_in_write(
+            &write,
+            &DmHistoryShareApproval {
+                row: &approved_row,
+                decision: &approved,
+            },
+        )
+        .unwrap();
+        write.commit().unwrap();
+        let mut stopped_row = approved_row;
+        stopped_row.state = IncomingShareState::Stopped;
+        stopped_row.decided_at_ms = Some(300);
+        let stopped = decision([3; 16], DmHistoryShareDecisionCode::STOPPED, 300);
+        store
+            .stop_dm_history_share_request(&stopped_row, &stopped)
+            .unwrap();
+        assert_eq!(
+            store
+                .dm_history_share_incoming(account(1), account(2))
+                .unwrap()
+                .unwrap()
+                .state,
+            IncomingShareState::Stopped
+        );
+        let page = store
+            .message_archive()
+            .history_page(account(1), 0, 64, 1 << 20)
+            .unwrap();
+        let decisions = page
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                crate::MessageArchiveHistoryEntry::ShareDecision {
+                    decision: stored, ..
+                } => Some(stored),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(decisions.len(), 1, "one decision per contact");
+        assert_eq!(
+            decisions[0].decision,
+            DmHistoryShareDecisionCode::STOPPED,
+            "the newer decision is the stored one"
+        );
+    }
+
+    fn approve_in_store(store: &Store) {
+        store.put_dm_history_share_incoming(&incoming()).unwrap();
+        let mut row = incoming();
+        row.state = IncomingShareState::Approved;
+        row.decided_at_ms = Some(100);
+        let write = crate::durable_write(&store.database()).unwrap();
+        crate::dm_history_share::put_approval_in_write(
+            &write,
+            &DmHistoryShareApproval {
+                row: &row,
+                decision: &decision([3; 16], DmHistoryShareDecisionCode::APPROVED, 100),
+            },
+        )
+        .unwrap();
+        write.commit().unwrap();
+    }
+
+    #[test]
+    fn a_share_decision_passes_the_archive_audit() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        approve_in_store(&store);
+        crate::message_archive::audit(&store.database()).unwrap();
+    }
+
+    #[test]
+    fn repair_restores_a_share_decisions_subject_row_at_its_header_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        approve_in_store(&store);
+
+        let mut header = vec![8_u8];
+        header.extend_from_slice(account(1).as_bytes());
+        header.extend_from_slice(account(2).as_bytes());
+        let subject_key = [&[2_u8][..], header.as_slice()].concat();
+        let write = crate::durable_write(&store.database()).unwrap();
+        assert!(
+            write
+                .open_table(schema::MESSAGE_ARCHIVE_LOG)
+                .unwrap()
+                .remove(subject_key.as_slice())
+                .unwrap()
+                .is_some()
+        );
+        write.commit().unwrap();
+
+        assert!(crate::message_archive::audit(&store.database()).is_err());
+        crate::message_archive::repair(&store).unwrap();
+        crate::message_archive::audit(&store.database()).unwrap();
+
+        let read = store.database().begin_read().unwrap();
+        let log = read.open_table(schema::MESSAGE_ARCHIVE_LOG).unwrap();
+        let mut rows = 0;
+        for row in log.iter().unwrap() {
+            let (key, value) = row.unwrap();
+            let key = key.value();
+            if key.first() == Some(&2) && key[1..].starts_with(&header) {
+                rows += 1;
+                assert_eq!(
+                    key[1..].len(),
+                    header.len(),
+                    "a share decision keys on its header alone"
+                );
+                assert_eq!(value.value().len(), 8, "a subject row holds its sequence");
+            }
+        }
+        assert_eq!(rows, 1);
+    }
+
+    #[test]
     fn a_decision_updates_only_its_own_request() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();

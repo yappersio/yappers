@@ -722,11 +722,32 @@ fn unrelated_losses_are_not_checked_against_each_other() {
     );
 }
 
+/// A Space rename by the owner: one write of the Space's name subject.
+fn rename(story: &mut SignedPermissionStory<'_>, name: &str) -> RoomOperationId {
+    story.control(
+        0,
+        None,
+        RoomScopedControlAction::space_updated(&RoomSpaceUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomName::new(name.to_string()).unwrap()),
+            description: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    )
+}
+
 /// A3 must-fix: a rejoin reaches its author's leave only through another
-/// author's record, which a peer pruned to a stub. The rejoin's Member clock
-/// is truncated and names neither Member chain, so only the causal past
-/// decides it saw the leave. A peer that pruned the record must judge the
-/// rejoin as one that kept the leave, and carry the same list.
+/// author's record, which a peer pruned to a stub. The leave is on MEMBER's
+/// first device, the owner's replaceable name update after it is the only
+/// causal path from the rejoin to the leave, and the owner's next update
+/// dominates that record so it may be pruned. W2 derives every clock from
+/// the heads a record names, so the rejoin's `MEMBER` clock is its own dot
+/// alone and cannot reach the leave; its self-denial list must still be the
+/// one a peer that kept the record gives. The kept dominating update derives
+/// its name clock from the pruned stub, so the stub's committed write clocks are
+/// load-bearing for the peer's verdicts, and the parent-union walk must
+/// still miss the leave the author index finds.
 #[test]
 fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
     let cast = cast();
@@ -755,31 +776,11 @@ fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
     // Another author's replaceable record after the leave, and one that
     // dominates it so it may be pruned to a stub.
     story.parents = Some(vec![leave]);
-    let stale = story.control(
-        0,
-        None,
-        RoomScopedControlAction::space_updated(&RoomSpaceUpdatedAction {
-            version: WireVersion::new(),
-            name: Some(RoomName::new("stale name".to_string()).unwrap()),
-            description: None,
-            ext: Default::default(),
-        })
-        .unwrap(),
-    );
-    story.control(
-        0,
-        None,
-        RoomScopedControlAction::space_updated(&RoomSpaceUpdatedAction {
-            version: WireVersion::new(),
-            name: Some(RoomName::new("fresh name".to_string()).unwrap()),
-            description: None,
-            ext: Default::default(),
-        })
-        .unwrap(),
-    );
-    // The owner's invite is signed after the leave through the pruned record,
-    // but its Member read is truncated and names no member chain: only the
-    // invite's causal past decides it saw the leave.
+    let stale = rename(&mut story, "stale name");
+    let _fresh = rename(&mut story, "fresh name");
+    // The owner's other device invites MEMBER after the leave through the
+    // stale record, but names no Member head: only the invite's causal past
+    // decides it had seen the leave.
     let invite_action = RoomScopedControlAction::target_invite_created(&RoomTargetInviteAction {
         version: WireVersion::new(),
         target_account_id: MEMBER,
@@ -805,10 +806,6 @@ fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
     for read in &mut reads {
         if read.subject == SubjectKey::Member(MEMBER) {
             read.seen = BoundedVec::new(Vec::new()).unwrap();
-            read.clock = SubjectClock {
-                entries: BoundedVec::new(Vec::new()).unwrap(),
-                truncated: true,
-            };
         }
     }
     invite_header.reads = BoundedVec::new(reads).unwrap();
@@ -827,7 +824,8 @@ fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
         GovernanceInput::from_operation(Arc::new(invite_operation)).unwrap(),
     ]);
     // MEMBER's other device rejoins through the invite alone; its Member
-    // clock is truncated, so only the causal past decides it saw the leave.
+    // clock is its own dot, so only the causal past through the stale record
+    // carries the leave.
     let key = &cast[3];
     let request = key
         .key
@@ -854,7 +852,7 @@ fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
         })
         .unwrap();
     let decoded = action.decode().unwrap();
-    let mut header = story
+    let header = story
         .evaluator
         .draft_header(&crate::GovernanceDraft {
             scope,
@@ -865,24 +863,6 @@ fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
             action: &decoded,
         })
         .unwrap();
-    let own_chain = derive_room_scoped_chain_ref(&RoomScopedChainRefIdBody {
-        version: WireVersion::new(),
-        scope,
-        account_id: key.account,
-        device_id: key.key.device_id(),
-        device_generation: key.key.generation(),
-    })
-    .unwrap();
-    let mut writes = header.writes.into_inner();
-    for write in &mut writes {
-        if write.subject == SubjectKey::Member(MEMBER) {
-            write.clock = SubjectClock {
-                entries: BoundedVec::new(vec![(own_chain, 1)]).unwrap(),
-                truncated: true,
-            };
-        }
-    }
-    header.writes = BoundedVec::new(writes).unwrap();
     let mut draft = story.story.builder.space_draft(&action);
     draft.payload = encode_canonical_body(&hub_core::room_scoped_governance::GovernanceRecord {
         header,
@@ -894,10 +874,17 @@ fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
     story.evaluator.insert(vec![
         GovernanceInput::from_operation(Arc::new(operation)).unwrap(),
     ]);
-    let inputs = story.inputs();
+    let inputs: Vec<GovernanceInput> = story
+        .story
+        .history()
+        .iter()
+        .cloned()
+        .map(|operation| GovernanceInput::from_operation(Arc::new(operation)).unwrap())
+        .collect();
     let full = evaluate(&inputs);
+    let expected = verdict(&full, rejoin);
     assert_eq!(
-        verdict(&full, rejoin),
+        expected,
         GovernanceVerdict::Effective,
         "the leave allows the rejoin"
     );
@@ -906,7 +893,7 @@ fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
         denials.contains(&leave),
         "the full graph misses the author's own leave"
     );
-    let stub = full
+    let stale_stub = full
         .stub(stale)
         .expect("the stale name update is replaceable");
     let kept: Vec<GovernanceInput> = inputs
@@ -914,35 +901,50 @@ fn a_pruned_rejoin_sees_its_authors_leave_through_another_author() {
         .filter(|input| input.operation.unsigned.operation_id != stale)
         .cloned()
         .collect();
-    // The parent-union derivation the index replaces misses the leave here.
+    let stubs = BTreeMap::from([(stale, stale_stub)]);
+    // The parent-union derivation the index replaces misses the leave
+    // through the stub; the index does not, and the verdicts agree.
     {
         let _old = crate::governance::without_self_denial_index();
         let mut old = GovernanceEvaluator::new(story.story.room(), NOW_MS);
-        old.seed_stubs(BTreeMap::from([(stale, stub.clone())]));
-        old.insert(kept.clone());
-        assert_eq!(
-            verdict(&old, rejoin),
-            no_effect(ScopedRejectReason::TargetAlreadyMember),
-            "the old walk found the leave it cannot reach"
-        );
-    }
-    for reverse in [false, true] {
-        let mut pruned = GovernanceEvaluator::new(story.story.room(), NOW_MS);
-        pruned.seed_stubs(BTreeMap::from([(stale, stub.clone())]));
-        let mut arrival = kept.clone();
-        if reverse {
-            arrival.reverse();
-        }
-        pruned.insert(arrival);
-        assert_eq!(
-            verdict(&pruned, rejoin),
-            GovernanceVerdict::Effective,
-            "the pruned peer judges the rejoin differently, reverse={reverse}"
-        );
-        let (_, denials) = pruned.self_denials_of(rejoin).expect("the pruned rejoin");
+        old.seed_stubs(stubs.clone());
+        let report = old.insert(kept.clone());
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        let (_, old_denials) = old.self_denials_of(rejoin).expect("the old rejoin");
         assert!(
-            denials.contains(&leave),
-            "the pruned peer misses the author's own leave, reverse={reverse}"
+            !old_denials.contains(&leave),
+            "the parent union walked through the stub"
+        );
+        assert_eq!(verdict(&old, rejoin), expected, "the old walk changed it");
+    }
+    let mut pruned = GovernanceEvaluator::new(story.story.room(), NOW_MS);
+    pruned.seed_stubs(stubs);
+    let report = pruned.insert(kept.clone());
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    for input in &inputs {
+        let id = input.operation.unsigned.operation_id;
+        if id == stale {
+            continue;
+        }
+        assert_eq!(
+            verdict(&pruned, id),
+            verdict(&full, id),
+            "the pruned peer judges {id:?} differently"
+        );
+        assert_eq!(
+            pruned.self_denials_of(id),
+            full.self_denials_of(id),
+            "the pruned peer carries another list for {id:?}"
         );
     }
+    assert_eq!(
+        verdict(&pruned, rejoin),
+        expected,
+        "the pruned peer judges the rejoin differently"
+    );
+    assert_eq!(
+        pruned.self_denials_of(rejoin),
+        full.self_denials_of(rejoin),
+        "the pruned peer carries another self-denial list"
+    );
 }

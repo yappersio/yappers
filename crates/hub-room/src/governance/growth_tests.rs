@@ -628,6 +628,280 @@ fn the_trim_index_is_the_derived_set() {
     );
 }
 
+// W2 item 3, r5: every stub keeps its write clocks, so a late record may
+// name any of them. This measures what that costs on a 2,000-writer chain.
+#[test]
+#[ignore = "opt-in W2 measurement: 500 pruned records over 2,000 writer chains"]
+fn measure_pruned_stub_clock_growth() {
+    const WRITERS: usize = 2_000;
+    const PRUNED: usize = 500;
+    let mut cast = vec![super::wire_tests::owner_device(1)];
+    for index in 0..WRITERS {
+        cast.push(super::wire_tests::owner_device(20_000 + index as u64));
+    }
+    let mut story = Story::new(&cast, 311, member_bits());
+    let genesis = story.genesis;
+    let genesis_header = {
+        let mut header = super::wire_tests::header(genesis);
+        header.writes = BoundedVec::new(vec![super::wire_tests::write(
+            SubjectKey::Space,
+            Vec::new(),
+        )])
+        .unwrap();
+        header
+    };
+    let mut inputs = vec![GovernanceInput {
+        operation: Arc::new(story.history().first().expect("genesis").clone()),
+        header: genesis_header,
+    }];
+    let mut previous = genesis;
+    let mut ids = Vec::with_capacity(WRITERS);
+    for index in 0..WRITERS {
+        let id = story.space_record(
+            index + 1,
+            &super::wire_tests::space_name(&format!("Filled {index}")),
+            vec![previous],
+        );
+        let operation = story
+            .history()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == id)
+            .expect("the writer")
+            .clone();
+        let mut record = super::wire_tests::header(genesis);
+        record.writes = BoundedVec::new(vec![super::wire_tests::write(
+            SubjectKey::SpaceField(SpaceField::Name),
+            if index == 0 {
+                Vec::new()
+            } else {
+                vec![previous]
+            },
+        )])
+        .unwrap();
+        inputs.push(GovernanceInput {
+            operation: Arc::new(operation),
+            header: record,
+        });
+        ids.push(id);
+        previous = id;
+    }
+    let full = super::evaluate(&inputs);
+    let stubs: BTreeMap<RoomOperationId, crate::GovernanceStub> = ids[..PRUNED]
+        .iter()
+        .filter_map(|id| Some((*id, full.stub(*id)?)))
+        .collect();
+    let bytes: usize = stubs.values().map(|stub| stub.to_bytes().len()).sum();
+    let clocks: usize = stubs.values().map(|stub| stub.writes.len()).sum();
+    let clock_bytes: usize = stubs
+        .values()
+        .map(|stub| {
+            let mut bare = stub.clone();
+            let kept = stub.to_bytes().len();
+            bare.writes.clear();
+            kept - bare.to_bytes().len()
+        })
+        .sum();
+    assert_eq!(stubs.len(), PRUNED);
+    assert_eq!(clocks, PRUNED, "every pruned record keeps its write clock");
+    assert!(clock_bytes > 0, "the fixture must store clock entries");
+    eprintln!(
+        "W2 stub clocks kept: {PRUNED} pruned records over {WRITERS} writers: \
+         {clocks} clocks / {bytes} stub bytes, {clock_bytes} of them clock bytes"
+    );
+}
+
+// W2 item 3, r5: a peer holding the stored form of the stubs -- the bytes a
+// checkpoint commits and a joiner reads -- must judge exactly as one holding
+// the in-memory stubs, loss-bearing ones included. The stubs cover the first
+// half of each random history (losses and checkpoints excepted). Every stub
+// keeps every write clock, so a round trip must preserve every verdict, both
+// self-denial lists and the newest-loss lists; the newest-loss cross-check
+// stays on in both peers.
+#[test]
+fn pruned_stubs_keep_every_verdict_self_denial_and_loss_list() {
+    let cast = cast();
+    let mut seeds = 0_usize;
+    let mut stubs_total = 0_usize;
+    let mut loss_bearing = 0_usize;
+    let mut judged = 0_usize;
+    for (family, family_seeds, denials, roles, devices, transfers) in families() {
+        for seed in 1..=family_seeds {
+            let (room, history) =
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+            let state = reduce_scoped_space(room, &history).unwrap();
+            let derivation = derive(&history, &state);
+            let full = evaluate(&derivation.inputs);
+            let prune_count = derivation.inputs.len() / 2;
+            let stubs = stubs_for_first(&full, &derivation.inputs, prune_count);
+            loss_bearing += stubs
+                .values()
+                .filter(|stub| !stub.newest_losses.is_empty())
+                .count();
+            seeds += 1;
+            if stubs.is_empty() {
+                continue;
+            }
+            stubs_total += stubs.len();
+            let stored: BTreeMap<RoomOperationId, crate::GovernanceStub> = stubs
+                .iter()
+                .map(|(id, stub)| {
+                    (
+                        *id,
+                        crate::GovernanceStub::from_bytes(&stub.to_bytes()).expect("a stored stub"),
+                    )
+                })
+                .collect();
+            let kept: Vec<GovernanceInput> = derivation
+                .inputs
+                .iter()
+                .filter(|input| !stubs.contains_key(&input.operation.unsigned.operation_id))
+                .cloned()
+                .collect();
+            let judge = |stubs: BTreeMap<RoomOperationId, crate::GovernanceStub>| {
+                let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+                evaluator.seed_stubs(stubs);
+                let report = evaluator.insert(kept.clone());
+                assert!(
+                    report.refused.is_empty(),
+                    "{family} seed {seed}: refused {:?}",
+                    report.refused
+                );
+                evaluator
+            };
+            let direct = judge(stubs);
+            let round_tripped = judge(stored);
+            for input in &derivation.inputs {
+                let id = input.operation.unsigned.operation_id;
+                if direct.verdict(id).is_none() && round_tripped.verdict(id).is_none() {
+                    continue;
+                }
+                judged += 1;
+                assert_eq!(
+                    direct.verdict(id),
+                    round_tripped.verdict(id),
+                    "{family} seed {seed}: {id:?} verdict differs"
+                );
+                assert_eq!(
+                    direct.self_denials_of(id),
+                    round_tripped.self_denials_of(id),
+                    "{family} seed {seed}: {id:?} self-denial lists differ"
+                );
+                assert_eq!(
+                    direct.newest_losses(id),
+                    round_tripped.newest_losses(id),
+                    "{family} seed {seed}: {id:?} newest-loss lists differ"
+                );
+            }
+        }
+    }
+    assert!(seeds >= 200, "only {seeds} seeds");
+    assert!(
+        loss_bearing > 0,
+        "no loss-bearing stub over {stubs_total} stubs"
+    );
+    assert!(judged > 0, "no record judged");
+    eprintln!(
+        "W2 pruned stubs: {seeds} seeds, {stubs_total} stubs \
+         ({loss_bearing} loss-bearing), {judged} judgments"
+    );
+}
+
+// W2 item 3, r5: a record that arrives after the prune may name a non-head
+// stub: a lagging author saw it as a head. Each seed renames the Space along
+// one device's chain, prunes all but the last name to stubs, then appends a
+// rename from the owner's other device that saw only an old name. The
+// pruning peer must judge every kept record exactly as the peer that kept
+// them all, and every stub must keep its write clock.
+#[test]
+fn late_records_naming_pruned_stubs_judge_as_the_keeping_peer() {
+    let cast = cast();
+    let mut seeds = 0_usize;
+    let mut non_head = 0_usize;
+    for seed in 1..=40_u64 {
+        let mut story = Story::new(&cast, 5_000 + seed, member_bits());
+        let genesis = story.genesis;
+        let names = 2 + usize::try_from(seed % 5).unwrap();
+        let mut chain = Vec::with_capacity(names);
+        let mut parents = vec![genesis];
+        for index in 0..names {
+            let name = rename_space(&mut story, 0, &format!("Name {seed} {index}"), parents);
+            chain.push(name);
+            parents = vec![name];
+        }
+        let lag = usize::try_from(seed).unwrap() % (names - 1);
+        let late = rename_space(&mut story, 1, &format!("Late {seed}"), vec![chain[lag]]);
+        let inputs = story.inputs();
+        let full = evaluate(&inputs);
+        assert_eq!(verdict(&full, late), GovernanceVerdict::Effective);
+        let mut stubs = BTreeMap::new();
+        for id in &chain[..names - 1] {
+            stubs.insert(*id, full.stub(*id).expect("a replaceable name"));
+        }
+        assert!(
+            stubs.values().all(|stub| !stub.writes.is_empty()),
+            "seed {seed}: a stub lost its name clock"
+        );
+        let early: Vec<GovernanceInput> = inputs
+            .iter()
+            .filter(|input| {
+                let id = input.operation.unsigned.operation_id;
+                id != late && !stubs.contains_key(&id)
+            })
+            .cloned()
+            .collect();
+        let late_input: Vec<GovernanceInput> = inputs
+            .iter()
+            .filter(|input| input.operation.unsigned.operation_id == late)
+            .cloned()
+            .collect();
+        let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+        pruned.seed_stubs(stubs);
+        let report = pruned.insert(early);
+        assert!(
+            report.refused.is_empty(),
+            "seed {seed}: refused {:?}",
+            report.refused
+        );
+        let report = pruned.insert(late_input);
+        assert!(
+            report.refused.is_empty(),
+            "seed {seed}: late refused {:?}",
+            report.refused
+        );
+        for input in &inputs {
+            let id = input.operation.unsigned.operation_id;
+            if pruned.verdict(id).is_none() {
+                continue;
+            }
+            assert_eq!(
+                pruned.verdict(id),
+                full.verdict(id),
+                "seed {seed}: {id:?} verdict differs"
+            );
+            assert_eq!(
+                pruned.self_denials_of(id),
+                full.self_denials_of(id),
+                "seed {seed}: {id:?} self-denial lists differ"
+            );
+            assert_eq!(
+                pruned.newest_losses(id),
+                full.newest_losses(id),
+                "seed {seed}: {id:?} newest-loss lists differ"
+            );
+        }
+        assert_eq!(
+            verdict(&pruned, late),
+            GovernanceVerdict::Effective,
+            "seed {seed}: the late record naming a non-head stub"
+        );
+        non_head += usize::from(lag + 1 < names - 1);
+        seeds += 1;
+    }
+    assert_eq!(seeds, 40);
+    assert!(non_head > 0, "no late record named a non-head stub");
+    eprintln!("W2 late records: {seeds} seeds, {non_head} naming a non-head stub");
+}
+
 // W1b: the stub delta's growth on the readiness replaceable-history fixture.
 #[test]
 #[ignore = "opt-in W1b measurement: signs H/2H/4H replaceable histories and sums the stub delta"]

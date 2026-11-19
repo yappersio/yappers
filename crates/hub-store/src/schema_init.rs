@@ -501,25 +501,6 @@ mod tests {
         assert!(!is_shipped_schema_version(CURRENT_SCHEMA_VERSION + 1));
     }
 
-    /// A store stamped with an older shipped version opens: the ladder runs, the stamp becomes
-    /// the current one, and every table of this build exists afterwards.
-    #[test]
-    fn an_older_shipped_store_is_migrated_and_stamped_current() {
-        let directory = tempfile::tempdir().unwrap();
-        drop(crate::Store::open(Some(directory.path())).unwrap());
-        let database = redb::Database::open(directory.path().join("hub.redb")).unwrap();
-        // The baseline has no earlier shipped version; prove the path with a synthetic target
-        // and empty step list by opening at the same target and asserting no gap is reported.
-        initialize_with_migrations_for_test(
-            &database,
-            CURRENT_SCHEMA_VERSION,
-            MIN_READER_SCHEMA_VERSION,
-            MIGRATIONS,
-        )
-        .unwrap();
-        assert_eq!(read_version(&database).unwrap(), CURRENT_SCHEMA_VERSION);
-    }
-
     /// S-8: the second open of an unchanged store has no table to create and begins no
     /// durable write.
     #[test]

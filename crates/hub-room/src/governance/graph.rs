@@ -126,6 +126,9 @@ pub(super) struct Node {
     pub(super) self_leaves_seen: Vec<NodeId>,
     /// Every denial of its own author in its causal past, itself included.
     pub(super) self_denials_seen: Vec<NodeId>,
+    /// The clock of each subject this record writes or reads, derived locally
+    /// from the clocks of the heads it names (design note 25, W2).
+    pub(super) clocks: BTreeMap<SubjectId, subject::DerivedClock>,
     /// Whether this record or a previous operation on its chain is a
     /// frontier loss: a stored frontier maximum's loss chain, without a walk
     /// (P1).
@@ -290,8 +293,10 @@ pub(super) struct Derived {
     /// and id (P-SPACE-CHECKPOINTS SC4b).
     pub(super) stubbed: BTreeMap<usize, (u64, RoomOperationId)>,
     /// A loss's frontier keeps only the chains its rules read by chain (see
-    /// [`Graph::reduce_frontier`]): for another chain, whether a record
-    /// lies inside it is this loss's causal past ([`Graph::in_past`]).
+    /// [`Graph::reduce_frontier`]); a stub graph answers every missing chain,
+    /// since a stub's newest losses have no stored record there. For another
+    /// chain, whether a record lies inside it is this loss's causal past
+    /// ([`Graph::in_past`]).
     pub(super) partial_of: Option<RoomOperationId>,
 }
 
@@ -574,7 +579,7 @@ pub(super) struct Graph {
     /// ([`super::subject::dominates`]), for the same tests.
     #[cfg(test)]
     pub(super) causal_tests: std::sync::atomic::AtomicU64,
-    /// Every truncated-clock test that had to walk the causal past instead
+    /// Every causal test that had to walk the causal past instead
     /// ([`Self::in_past`]), for the scale measurements.
     #[cfg(test)]
     pub(super) causal_fallbacks: std::sync::atomic::AtomicU64,
@@ -582,14 +587,6 @@ pub(super) struct Graph {
     /// across all checkpoint judgments, for the scale measurements.
     #[cfg(test)]
     pub(super) checkpoint_subject_scans: std::sync::atomic::AtomicU64,
-    /// Every subject clock this evaluator's drafted headers wrote truncated,
-    /// for the scale measurements.
-    #[cfg(test)]
-    pub(super) truncated_clocks: std::sync::atomic::AtomicU64,
-    /// The largest subject clock this evaluator's drafted headers wrote, for
-    /// the scale measurements.
-    #[cfg(test)]
-    pub(super) max_clock_entries: std::sync::atomic::AtomicU64,
     /// Every full past `coverage_of` walked, for the scale measurements.
     #[cfg(test)]
     pub(super) coverage_walks: std::sync::atomic::AtomicU64,
@@ -961,6 +958,7 @@ impl Graph {
             newest_losses: Arc::new(Vec::new()),
             self_leaves_seen: Vec::new(),
             self_denials_seen: Vec::new(),
+            clocks: BTreeMap::new(),
             saw_loss: false,
             #[cfg(test)]
             self_denials_seen_all: Vec::new(),
@@ -1301,6 +1299,7 @@ impl Graph {
         record.newest_losses = Arc::new(Vec::new());
         record.self_leaves_seen = Vec::new();
         record.self_denials_seen = Vec::new();
+        record.clocks = BTreeMap::new();
         record.saw_loss = false;
         #[cfg(test)]
         {
@@ -1526,10 +1525,10 @@ impl Graph {
         self.settle_checks
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match checked {
-            Ok(()) => {
+            Ok(clocks) => {
                 #[cfg(test)]
                 let present_started = std::time::Instant::now();
-                self.make_present(node);
+                self.make_present(node, clocks);
                 #[cfg(test)]
                 self.settle_present_nanos.fetch_add(
                     present_started.elapsed().as_nanos() as u64,
@@ -1557,8 +1556,9 @@ impl Graph {
     }
 
     /// Whether a record can be present: `Err(Waiting)` names what it waits
-    /// for, `Err(Refused)` why it never can be.
-    fn check(&self, node: NodeId) -> Result<(), Presence> {
+    /// for, `Err(Refused)` why it never can be. On success, the clock of each
+    /// subject it writes or reads, derived from the heads it names.
+    fn check(&self, node: NodeId) -> Result<BTreeMap<SubjectId, subject::DerivedClock>, Presence> {
         let refused = |reason| Err(Presence::Refused(reason));
         let record = &self.nodes[node];
         let body = record.body();
@@ -1620,12 +1620,12 @@ impl Graph {
             return Err(Presence::Waiting(missing));
         }
         subject::check_subjects(self, node).map_err(Presence::Refused)?;
-        subject::check_clocks(self, node, self.chains[record.chain].chain_ref)
+        let clocks = subject::derive_clocks(self, node, self.chains[record.chain].chain_ref)
             .map_err(Presence::Refused)?;
         if !self.anchor_covers_parents(node) {
             return refused(GovernanceRejectReason::InvalidAnchor);
         }
-        Ok(())
+        Ok(clocks)
     }
 
     /// Whether a channel-scope record names an anchor (P-SPACE-AUTHZ section
@@ -1650,9 +1650,9 @@ impl Graph {
             .all(|required| own.iter().any(|head| self.head_holds(*head, required)))
     }
 
-    /// Makes a checked record present: its jump table, depth, buckets and,
-    /// for a loss or channel record, its frontier.
-    fn make_present(&mut self, node: NodeId) {
+    /// Makes a checked record present: its jump table, depth, buckets, its
+    /// derived subject clocks and, for a loss or channel record, its frontier.
+    fn make_present(&mut self, node: NodeId, clocks: BTreeMap<SubjectId, subject::DerivedClock>) {
         #[cfg(test)]
         let started = std::time::Instant::now();
         let previous = self.nodes[node]
@@ -1691,6 +1691,7 @@ impl Graph {
         self.nodes[node].up = up;
         self.nodes[node].held_from = held_from;
         self.nodes[node].depth = depth;
+        self.nodes[node].clocks = clocks;
         if let Some(stub) = stub_reach {
             self.stub_reach.insert(operation_id, stub);
         }
@@ -1781,7 +1782,11 @@ impl Graph {
                         frontier
                     }
                 };
-                if subject.is_some() {
+                // A stub graph has no stored record for the chains a stub's
+                // newest losses stand on, so every loss frontier answers a
+                // missing chain through its own causal past, not only a
+                // reduced one. Without stubs an absent chain is truly absent.
+                if subject.is_some() || !self.stubs.is_empty() {
                     frontier.partial_of = Some(self.nodes[node].id());
                 }
                 self.nodes[node].frontier = Some(frontier);
@@ -2149,9 +2154,11 @@ impl Graph {
 
     /// A present record's newest losses seen, from those of the records its
     /// past continues through and itself: of their union, every loss no
-    /// other one's frontier holds. Each parent's list is already such an
-    /// antichain, so only the cross-list pairs are compared: a record with
-    /// one parent copies its list instead of scanning every pair (A3).
+    /// other one's frontier holds. A record with one parent and nothing new
+    /// shares its list instead of copying it (A3). Without stubs the merge
+    /// inserts each loss against an exact relation; below a stub it keeps the
+    /// whole union until the pairwise filter, since a loss dropped as
+    /// dominated can still dominate another one.
     fn derive_newest_losses(&self, node: NodeId) -> Arc<Vec<NodeId>> {
         #[cfg(test)]
         let _site = ancestry_site("newest losses");
@@ -2197,26 +2204,52 @@ impl Graph {
             return shared;
         }
         let mut merged: Vec<NodeId> = Vec::new();
-        if let Some((_, first)) = sources.first() {
-            merged.extend(self.nodes[*first].newest_losses.iter().copied());
-        }
-        for (_, parent) in sources.iter().skip(1) {
-            for candidate in self.nodes[*parent].newest_losses.iter() {
-                self.merge_newest_loss(&mut merged, *candidate);
+        if self.stubs.is_empty() {
+            // Without stubs "frontier holds loss" is exact and transitive, so
+            // the incremental merge keeps the whole antichain in one pass.
+            if let Some((_, first)) = sources.first() {
+                merged.extend(self.nodes[*first].newest_losses.iter().copied());
             }
+            for (_, parent) in sources.iter().skip(1) {
+                for candidate in self.nodes[*parent].newest_losses.iter() {
+                    self.merge_newest_loss(&mut merged, *candidate);
+                }
+            }
+            if self.is_frontier_loss(node) {
+                merged.retain(|loss| !self.frontier_holds_loss(node, *loss));
+                merged.push(node);
+            }
+            merged.sort_unstable();
+        } else {
+            for (_, parent) in &sources {
+                merged.extend(self.nodes[*parent].newest_losses.iter().copied());
+            }
+            merged.extend(
+                self.stub_edges(node)
+                    .flat_map(|stub| stub.newest_losses.iter().filter_map(|loss| self.get(*loss))),
+            );
+            if self.is_frontier_loss(node) {
+                merged.push(node);
+            }
+            merged.sort_unstable();
+            merged.dedup();
+            // "Frontier holds loss" is not transitive below a stub: a chain
+            // taken as linear by sequence can hold one loss whose own frontier
+            // holds another the first never names. Filter the whole union
+            // pairwise, as the definition "no other of them has in its own
+            // past" states, so a loss dropped as dominated still drops the
+            // ones it dominates.
+            let dominated: BTreeSet<NodeId> = merged
+                .iter()
+                .filter(|loss| {
+                    merged
+                        .iter()
+                        .any(|other| other != *loss && self.frontier_holds_loss(*other, **loss))
+                })
+                .copied()
+                .collect();
+            merged.retain(|loss| !dominated.contains(loss));
         }
-        let stub_losses: Vec<NodeId> = self
-            .stub_edges(node)
-            .flat_map(|stub| stub.newest_losses.iter().filter_map(|loss| self.get(*loss)))
-            .collect();
-        for candidate in stub_losses {
-            self.merge_newest_loss(&mut merged, candidate);
-        }
-        if self.is_frontier_loss(node) {
-            merged.retain(|loss| !self.frontier_holds_loss(node, *loss));
-            merged.push(node);
-        }
-        merged.sort_unstable();
         #[cfg(test)]
         self.newest_loss_merges
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2231,8 +2264,8 @@ impl Graph {
         Arc::new(merged)
     }
 
-    /// Adds one loss to the newest-loss merge, kept sorted: skipped when the
-    /// merge already holds it or a kept loss's frontier holds it, and
+    /// Adds one loss to an exact newest-loss merge, kept sorted: skipped when
+    /// the merge already holds it or a kept loss's frontier holds it, and
     /// dropping every kept loss its own frontier holds.
     fn merge_newest_loss(&self, merged: &mut Vec<NodeId>, candidate: NodeId) {
         if merged.binary_search(&candidate).is_ok()
@@ -3087,11 +3120,11 @@ impl Graph {
     }
 
     /// Whether `other` lies in `node`'s causal past in its own scope: the
-    /// fallback for a truncated clock that omits `other`'s chain (erratum
-    /// E10). Without a stub it walks only records deeper than `other`: one no
-    /// deeper never rests on it. A stub makes a chain linear by sequence
-    /// below it (P-SPACE-CHECKPOINTS SC4b), so a fork there can sit at any
-    /// depth and the full walk decides.
+    /// fallback for a derived clock naming a stub, which contributes no
+    /// entries for the chains it held. Without a stub it walks only records
+    /// deeper than `other`: one no deeper never rests on it. A stub makes a
+    /// chain linear by sequence below it (P-SPACE-CHECKPOINTS SC4b), so a
+    /// fork there can sit at any depth and the full walk decides.
     pub(super) fn in_past(&self, node: NodeId, other: NodeId) -> bool {
         if !self.stubs.is_empty() {
             return self.in_past_through_stubs(node, other);
@@ -3219,6 +3252,9 @@ impl Graph {
                     .sum::<usize>()
         }
         let mut bytes = size_of::<Self>();
+        // A clock's inline entries or wide parts are shared between every
+        // record holding that clock: count each allocation once.
+        let mut clock_allocations = std::collections::BTreeSet::new();
         let mut newest_loss_arenas: BTreeSet<*const Vec<NodeId>> = BTreeSet::new();
         for record in &self.nodes {
             bytes += size_of::<Node>();
@@ -3228,6 +3264,10 @@ impl Graph {
             }
             bytes += record.self_leaves_seen.capacity() * size_of::<NodeId>();
             bytes += record.self_denials_seen.capacity() * size_of::<NodeId>();
+            bytes += record.clocks.len() * (size_of::<(SubjectId, subject::DerivedClock)>() + 24);
+            for clock in record.clocks.values() {
+                bytes += clock.estimated_bytes(&mut clock_allocations);
+            }
             bytes += size_of_val(record.header.writes.as_slice());
             bytes += size_of_val(record.header.reads.as_slice());
             bytes += size_of_val(record.header.authority.as_slice());

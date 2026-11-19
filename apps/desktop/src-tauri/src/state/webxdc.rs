@@ -149,7 +149,7 @@ impl DesktopState {
     /// Prepare an instance for the hostile probe: fixed salt, no DM, a synthetic
     /// record seeded in the store by the caller. Only an unsigned runtime-e2e
     /// build carries this.
-    #[cfg(all(windows, feature = "runtime-e2e"))]
+    #[cfg(all(desktop, feature = "runtime-e2e"))]
     pub(crate) async fn webxdc_storage_open_probe(
         &self,
         instance_hex: &str,
@@ -442,7 +442,7 @@ impl DesktopState {
 }
 
 /// The hostile probe's synthetic instance record: no real DM, one fixed salt.
-#[cfg(all(windows, feature = "runtime-e2e"))]
+#[cfg(all(desktop, feature = "runtime-e2e"))]
 fn probe_record(
     account: AccountId,
     instance: [u8; hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES],

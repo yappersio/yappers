@@ -53,9 +53,15 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   screenDescription: "Ekranlarından birinin tamamı",
   window: "Pencere",
   windowDescription: "Yalnızca bir uygulamanın penceresi",
+  windowTipLead: "Pencere paylaşımı",
+  windowTipLabel: "Pencere paylaşımı",
+  windowTip:
+    "Üstü kapalı ya da simge durumundaki bir pencere yavaş güncellenebilir. Görünür tut ya da tüm ekranı paylaş.",
   resolution: "Çözünürlük",
-  resolutionName: (resolution: "p720" | "p1080" | "p1440" | "source") => {
+  resolutionName: (resolution: "p360" | "p720" | "p1080" | "p1440" | "source") => {
     switch (resolution) {
+      case "p360":
+        return "360p";
       case "p720":
         return "720p";
       case "p1080":
@@ -137,7 +143,6 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   openStage: "Yayını aç",
 
   // The stream stage.
-  stageLabel: (name: string) => `${name} kişisinin ekranı`,
   stageMeta: (width: number, height: number, frameRate: number) =>
     `${width} × ${height} · ${frameRate} fps`,
   viewportLabel: (name: string) => `${name} kişisinin paylaşılan ekranı`,
@@ -179,14 +184,10 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   cameraOff: "Kamerayı kapat",
   flipCamera: "Kamerayı çevir",
   selfCameraLabel: "Kameran",
-  peerCameraLabel: (name: string) => `${name} kişisinin kamerası`,
-  cameraFull: "Kamera dolu",
-  cameraUnavailable: "Kamera kullanılamıyor",
   cameraDenied: "Kamera izni verilmedi",
   cameraFailed: "Kamera açılamadı",
   cameraNotAllowed: "Burada kamera açamazsın",
   cameraBackground: "Arka planda kamera kapandı",
-  cameraStoppedForScreen: "Kamera kapandı: ekran paylaşımıyla birlikte çalışmaz",
 
   // Settings > Voice.
   helpRelay: "Arama ve yayınları aktar",

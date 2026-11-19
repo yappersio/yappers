@@ -11,7 +11,7 @@ import { parseMarkup, textContent } from "../../test/markup";
 const answer: ScopedJoinPreview = { status: "open", spaceId: "a".repeat(64), linkKind: "join",
   linkText: "yapjoin1:AAAA", hintedName: null,
   details: { spaceName: "Book club", memberCount: 12, onlineCount: null, inviterName: "Ada",
-    admission: "approval", expiresAtMs: null } };
+    admission: "approval", expiresAtMs: null, historyPolicy: "all" } };
 function render(preview: JoinPreviewState, locale: "en" | "tr" = "en") {
   return renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>
     <ScopedJoinPreviewView preview={preview} onRetry={() => {}} />
@@ -28,6 +28,17 @@ describe("the join preview's history line (S7)", () => {
     expect(withHistory).toContain(catalog.scopedSpaces.joinHistoryLast30Days);
     const without = render({ input: "code", phase: "ready", answer }, locale);
     expect(without).not.toContain(catalog.scopedSpaces.joinHistoryLabel);
+  });
+
+  it.each(["en", "tr"] as const)("leaves the line out under a from-grant policy in %s", (locale) => {
+    const catalog = locale === "en" ? enCatalog : trCatalog;
+    const fromGrant = { ...answer, details: { ...answer.details!, historyPolicy: "fromGrant" as const } };
+    const html = renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+      <ScopedJoinPreviewView preview={{ input: "code", phase: "ready", answer: fromGrant }}
+        onRetry={() => {}} showHistory history="last_30_days" />
+    </I18nProvider>);
+    expect(html).not.toContain(catalog.scopedSpaces.joinHistoryLabel);
+    expect(html).not.toContain(catalog.scopedSpaces.joinHistoryLast30Days);
   });
 });
 

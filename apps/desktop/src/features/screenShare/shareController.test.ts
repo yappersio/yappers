@@ -17,7 +17,7 @@ import type { EncodeStart } from "./encodeRuntime";
 import type { EncodeEncodingStats } from "./encodeRuntime";
 import type { EncoderChoice } from "./screenSharePresets";
 import { MAX_REFUSED_FRAMES } from "./pushPipeline";
-import { encodeFrameBatch, encodeFrameMessage } from "../../bridge/screenShareFrame";
+import { encodeFrameBatch, encodeFrameMessage, readFrameBatch } from "../../bridge/screenShareFrame";
 import {
   createPublisher,
   STALE_END_GRACE_MS,
@@ -42,10 +42,10 @@ const VP8: EncoderChoice = {
 };
 
 const SIZES = {
-  p720: [1_280, 720, 1_500_000],
-  p1080: [1_920, 1_080, 2_500_000],
-  p1440: [2_560, 1_440, 4_000_000],
-  source: [2_560, 1_440, 4_000_000],
+  p720: [1_280, 720, 1_500_000, 900_000],
+  p1080: [1_920, 1_080, 2_500_000, 1_500_000],
+  p1440: [2_560, 1_440, 4_000_000, 2_400_000],
+  source: [2_560, 1_440, 4_000_000, 2_400_000],
 } as const;
 
 function capabilities(
@@ -54,13 +54,14 @@ function capabilities(
 ): ScreenShareCapabilities {
   const presets = (Object.keys(SIZES) as Array<keyof typeof SIZES>).flatMap((resolution) =>
     ([15, 30, 60] as const).map((frameRate) => {
-      const [maxWidth, maxHeight, targetBps] = SIZES[resolution];
+      const [maxWidth, maxHeight, targetBps, sharpTextBps] = SIZES[resolution];
       const preset: PresetCapability = {
         resolution,
         frameRate,
         maxWidth,
         maxHeight,
         targetBps,
+        sharpTextBps,
         directViewers: 3,
         encoder: null,
       };
@@ -70,9 +71,9 @@ function capabilities(
   return { canCapture, native: false, presets, decoders: ["h264_annexb", "vp8"], h264Level: 51, cameraPreset: null };
 }
 
-const Q1080: ShareQuality = { resolution: "p1080", frameRate: 30 };
-const Q720_15: ShareQuality = { resolution: "p720", frameRate: 15 };
-const Q1440_60: ShareQuality = { resolution: "p1440", frameRate: 60 };
+const Q1080: ShareQuality = { resolution: "p1080", frameRate: 30, bestFor: "motion" };
+const Q720_15: ShareQuality = { resolution: "p720", frameRate: 15, bestFor: "text" };
+const Q1440_60: ShareQuality = { resolution: "p1440", frameRate: 60, bestFor: "motion" };
 
 class FakeTrack {
   stopped = false;
@@ -80,11 +81,15 @@ class FakeTrack {
   contentHint = "";
   constraints: MediaTrackConstraints[] = [];
   private listeners = new Set<() => void>();
+  private settingsRead = 0;
   constructor(
     public native: { width: number; height: number },
     public settings: { width?: number; height?: number } = {},
+    private deferSettings = false,
   ) {
-    this.settings = { width: native.width, height: native.height, ...settings };
+    this.settings = deferSettings
+      ? {}
+      : { width: native.width, height: native.height, ...settings };
   }
   addEventListener(_type: string, listener: () => void) {
     this.listeners.add(listener);
@@ -93,6 +98,10 @@ class FakeTrack {
     this.listeners.delete(listener);
   }
   getSettings() {
+    if (this.deferSettings && this.settingsRead++ === 0) return {};
+    if (this.deferSettings && this.settings.width === undefined) {
+      this.settings = { width: this.native.width, height: this.native.height };
+    }
     return this.settings;
   }
   async applyConstraints(constraints: MediaTrackConstraints) {
@@ -211,6 +220,7 @@ function harness(options: {
   publishesCameraLow?: boolean;
   dual?: boolean;
   workerTrackProcessor?: boolean;
+  deferSettings?: boolean;
 } = {}) {
   const pick = picker();
   const order: string[] = [];
@@ -225,6 +235,9 @@ function harness(options: {
     track: "screen" as const,
     generation: "18446744073709551615",
     push: vi.fn<ShareHandle["push"]>(async (messages) => messages.map(() => "accepted" as const)),
+    pushBatch: vi.fn<ShareHandle["pushBatch"]>(async (batch) =>
+      (readFrameBatch(batch)?.records ?? []).map(() => "accepted" as const),
+    ),
     update: vi.fn<ShareHandle["update"]>(async () => undefined),
     stop: vi.fn<ShareHandle["stop"]>(async () => undefined),
   } satisfies ShareHandle;
@@ -325,7 +338,7 @@ function harness(options: {
       native = { width: 2_560, height: 1_440 },
       surface: "monitor" | "window" = "monitor",
     ) {
-      const track = new FakeTrack(native);
+      const track = new FakeTrack(native, {}, options.deferSettings === true);
       const started = controller.start({ surface, quality, capabilities: caps });
       await tick();
       pick.answers.at(-1)?.resolve(new FakeStream(track));
@@ -364,8 +377,8 @@ describe("going live", () => {
       },
       audio: false,
     });
-    // Text stays sharp below 60 fps.
-    expect(track.contentHint).toBe("detail");
+    // Smooth motion is the default at 30 fps the first time.
+    expect(track.contentHint).toBe("motion");
     const state = h.controller.getState();
     expect(state).toMatchObject({
       phase: "live",
@@ -397,6 +410,15 @@ describe("going live", () => {
     expect(track.contentHint).toBe("motion");
   });
 
+  it("waits for the capture's settled size instead of encoding at the preset cap", async () => {
+    const h = harness({ deferSettings: true });
+    const { track, result } = await h.goLive(Q1080, { width: 800, height: 450 }, "window");
+    expect(result).toEqual({ ok: true });
+    expect(track.native).toEqual({ width: 800, height: 450 });
+    const settings = h.backendStart.mock.calls[0]?.[0] as ShareSettings;
+    expect(settings.stream).toMatchObject({ width: 800, height: 450 });
+  });
+
   it("tells the share the size the encoder makes of the source, never upscaled", async () => {
     for (const [native, expected] of [
       [{ width: 3_840, height: 2_160 }, [1_920, 1_080]],
@@ -415,6 +437,7 @@ describe("going live", () => {
           height: expected[1],
           fps: 30,
           audio: false,
+          low: false,
         },
       });
     }
@@ -554,7 +577,8 @@ describe("a picker or a start that does not end in a share", () => {
       expect(track.stopped).toBe(true);
       expect(track.listenerCount).toBe(0);
       expect(h.controller.getState()).toMatchObject({ phase: "idle", ended: null });
-      expect(h.encoders).toHaveLength(0);
+      expect(h.encoders).toHaveLength(1);
+      expect(h.encoder().named("stop")).toHaveLength(1);
     }
   });
 
@@ -588,7 +612,8 @@ describe("a picker or a start that does not end in a share", () => {
     expect(failed(await started)).toEqual({ ok: false, reason: "cancelled" });
     expect(h.handle.stop).toHaveBeenCalledOnce();
     expect(track.stopped).toBe(true);
-    expect(h.encoders).toHaveLength(0);
+    expect(h.encoders).toHaveLength(1);
+    expect(h.encoder().named("stop")).toHaveLength(1);
     expect(h.controller.getState()).toMatchObject({ phase: "idle", ended: null });
   });
 
@@ -627,7 +652,7 @@ describe("what the share tells its sharer", () => {
         size: { width: 1_920, height: 1_080 },
         choice: H264,
         scale: false,
-        bestFor: "text",
+        bestFor: "motion",
       },
       {
         encoding: 0,
@@ -636,7 +661,7 @@ describe("what the share tells its sharer", () => {
         size: { width: 1_280, height: 720 },
         choice: H264,
         scale: false,
-        bestFor: "text",
+        bestFor: "motion",
       },
     ]);
     expect(h.controller.getState().encoding).toMatchObject({
@@ -654,15 +679,15 @@ describe("what the share tells its sharer", () => {
     h.handlers().onTargets(targetsOf({ bitrateBps: 1_000_000, fps: 15, resolution: "p720" }));
     expect(h.handle.update).toHaveBeenCalledExactlyOnceWith({
       quality: Q1080,
-      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 30, audio: false  },
+      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 30, audio: false, low: false },
     });
     expect(track.constraints.at(-1)).toEqual({
       width: { ideal: 1_280, max: 1_280 },
       height: { ideal: 720, max: 720 },
       frameRate: { max: 15 },
     });
-    // The 60 fps hint stays as the quality's, whatever the frame rate falls to.
-    expect(track.contentHint).toBe("detail");
+    // The hint stays as the quality's, whatever the frame rate falls to.
+    expect(track.contentHint).toBe("motion");
   });
 
   it("does not tell the viewers again when only the bitrate moves", async () => {
@@ -736,30 +761,32 @@ describe("pushing frames", () => {
     const h = harness();
     await h.goLive();
     let release: (outcomes: ("accepted" | "dropped" | "stale")[]) => void = () => undefined;
-    h.handle.push.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+    h.handle.pushBatch.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
     const [first, second, third] = [frame(1, true), frame(2), frame(3)];
     h.encoder().emit(first);
     h.encoder().emit(second);
     h.encoder().emit(third);
-    expect(h.handle.push).toHaveBeenCalledTimes(1);
-    expect((h.handle.push.mock.calls[0]?.[0] as ArrayBuffer[])[0]?.byteLength).toBe(42);
+    expect(h.handle.pushBatch).toHaveBeenCalledTimes(1);
+    const firstBatch = readFrameBatch(h.handle.pushBatch.mock.calls[0]![0]);
+    expect(firstBatch?.records).toHaveLength(1);
     release(["accepted"]);
     await tick();
-    const pushed = h.handle.push.mock.calls.map(([messages]) =>
-      (messages as ArrayBuffer[]).map((message) => message.byteLength),
-    );
+    const pushed = h.handle.pushBatch.mock.calls.map(([batch]) => {
+      const read = readFrameBatch(batch);
+      return (read?.records ?? []).map((record) => record.messageLength);
+    });
     expect(pushed).toEqual([[42], [43], [44]]);
   });
 
   it("waits for the backend's own end when the frames come back stale", async () => {
     const h = harness();
     const { track } = await h.goLive();
-    h.handle.push.mockResolvedValueOnce(["stale"]);
+    h.handle.pushBatch.mockResolvedValueOnce(["stale"]);
     h.encoder().emit(frame(1, true));
     await tick();
     h.encoder().emit(frame(2, true));
     await tick();
-    expect(h.handle.push).toHaveBeenCalledTimes(1);
+    expect(h.handle.pushBatch).toHaveBeenCalledTimes(1);
     expect(h.controller.getState().phase).toBe("live");
 
     h.handlers().onEnded("app_locked");
@@ -772,7 +799,7 @@ describe("pushing frames", () => {
   it("ends the share itself when no end comes after stale frames", async () => {
     const h = harness();
     await h.goLive();
-    h.handle.push.mockResolvedValueOnce(["stale"]);
+    h.handle.pushBatch.mockResolvedValueOnce(["stale"]);
     h.encoder().emit(frame(1, true));
     await tick();
     h.advance(STALE_END_GRACE_MS - 1);
@@ -788,7 +815,7 @@ describe("pushing frames", () => {
   it("takes a push into a call that is over for a stale share", async () => {
     const h = harness();
     await h.goLive();
-    h.handle.push.mockRejectedValueOnce({ code: "screen_share_not_in_call" });
+    h.handle.pushBatch.mockRejectedValueOnce({ code: "screen_share_not_in_call" });
     h.encoder().emit(frame(1, true));
     await tick();
     h.advance(STALE_END_GRACE_MS);
@@ -799,7 +826,7 @@ describe("pushing frames", () => {
   it("gives up on an encoder whose frames the share keeps refusing", async () => {
     const h = harness();
     await h.goLive();
-    h.handle.push.mockRejectedValue({ code: "screen_share_invalid_frame" });
+    h.handle.pushBatch.mockRejectedValue({ code: "screen_share_invalid_frame" });
     for (let round = 1; round < MAX_REFUSED_FRAMES; round += 1) {
       h.encoder().emit(frame(round, true));
       await tick();
@@ -842,6 +869,14 @@ describe("the 10 s stats", () => {
       bitrateBps: 240_000,
       keyframes: 1,
       droppedFrames: 1,
+      deliveredWidth: 1_920,
+      deliveredHeight: 1_080,
+      askedWidth: 1_920,
+      askedHeight: 1_080,
+      droppedEncoderQueue: 1,
+      droppedPipeline: 0,
+      droppedHost: 0,
+      bitsPerPixel: expect.any(Number),
     }));
     expect(h.controller.getState().stats?.[0]).toMatchObject({
       encoding: 0,
@@ -987,7 +1022,7 @@ describe("changing the source", () => {
     expect(h.encoder().named("replaceSource")).toEqual([{ readable: { track: second } }]);
     expect(first.stopped).toBe(true);
     expect(second.stopped).toBe(false);
-    expect(second.contentHint).toBe("detail");
+    expect(second.contentHint).toBe("motion");
     expect(h.controller.getState()).toMatchObject({ phase: "live", changing: false });
     expect(h.controller.getState().preview).not.toBeNull();
     // The same size: the viewers are not told anything.
@@ -1007,7 +1042,7 @@ describe("changing the source", () => {
     });
     expect(h.handle.update).toHaveBeenCalledExactlyOnceWith({
       quality: Q1080,
-      stream: { codec: "h264_annexb", width: 1_280, height: 800, fps: 30, audio: false  },
+      stream: { codec: "h264_annexb", width: 1_280, height: 800, fps: 30, audio: false, low: false },
     });
   });
 
@@ -1083,7 +1118,7 @@ describe("changing the quality", () => {
     expect(result).toEqual({ ok: true });
     expect(h.encoder().named("setTargets").at(-1)).toEqual({
       encoding: 0,
-      bitrateBps: 1_500_000,
+      bitrateBps: 900_000,
       fps: 15,
       size: { width: 1_280, height: 720 },
       choice: H264,
@@ -1097,13 +1132,14 @@ describe("changing the quality", () => {
     });
     expect(h.handle.update).toHaveBeenCalledExactlyOnceWith({
       quality: Q720_15,
-      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 15, audio: false  },
+      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 15, audio: false, low: false },
     });
     expect(h.controller.getState()).toMatchObject({
       phase: "live",
       quality: Q720_15,
       changing: false,
-      encoding: { width: 1_280, height: 720, fps: 15, bitrateBps: 1_500_000 },
+      encoding: { width: 1_280, height: 720, fps: 15, bitrateBps: 900_000 },
+      bestFor: "text",
     });
   });
 
@@ -1182,7 +1218,10 @@ describe("changing the quality", () => {
     expect(track.contentHint).toBe("detail");
     expect(h.encoder().named("setTargets").at(-1)).toMatchObject({ bestFor: "text" });
     expect(h.backendStart).toHaveBeenCalledTimes(1);
-    expect(h.handle.update).not.toHaveBeenCalled();
+    expect(h.handle.update).toHaveBeenCalledExactlyOnceWith({
+      quality: { ...Q1440_60, bestFor: "text" },
+      stream: { codec: "h264_annexb", width: 2_560, height: 1_440, fps: 60, audio: false, low: false },
+    });
   });
 
   it("puts the encoder back when the backend refuses the change", async () => {
@@ -1202,7 +1241,7 @@ describe("changing the quality", () => {
       size: { width: 1_920, height: 1_080 },
       choice: H264,
       scale: false,
-      bestFor: "text",
+      bestFor: "motion",
     });
     expect(h.controller.getState()).toMatchObject({
       quality: Q1080,
@@ -1338,8 +1377,66 @@ describe("the camera", () => {
     return { h, track, result: await started };
   }
 
-  it("publishes the host's main and low encodings when two sessions run", async () => {
+  it("starts a screen at the Sharp text column when it is chosen", async () => {
+    const h = harness();
+    await h.goLive({ ...Q1080, bestFor: "text" });
+    const [start] = h.encoder().named("start") as Array<{
+      encodings: Array<{ id: number; bitrateBps: number }>;
+    }>;
+    expect(start?.encodings[0]?.bitrateBps).toBe(1_500_000);
+  });
+
+  it("caps a camera's main at 640x360 when the host asks for the small shape", async () => {
     const h = harness({ caps: cameraCaps(), track: "camera", publishesCameraLow: true, dual: true });
+    const track = new FakeTrack({ width: 1_280, height: 720 });
+    const started = h.controller.start({ capabilities: h.caps });
+    await tick();
+    h.pick.answers.at(-1)?.resolve(new FakeStream(track));
+    expect(await started).toEqual({ ok: true });
+    h.handlers().onTargets({
+      encoding: 0,
+      bitrateBps: 600_000,
+      fps: 30,
+      resolution: "p360",
+    });
+    await tick();
+    expect(h.encoder().named("setTargets").at(-1)).toMatchObject({
+      encoding: 0,
+      bitrateBps: 600_000,
+      size: { width: 640, height: 360 },
+    });
+    expect(track.constraints.at(-1)).toMatchObject({
+      width: { max: 640 },
+      height: { max: 360 },
+    });
+  });
+
+  it("reports each encoding and the camera frame path to the host", async () => {
+    const h = harness({
+      caps: cameraCaps(),
+      track: "camera",
+      publishesCameraLow: true,
+      dual: true,
+      workerTrackProcessor: true,
+    });
+    const track = new FakeTrack({ width: 1_280, height: 720 });
+    const started = h.controller.start({ capabilities: h.caps });
+    await tick();
+    h.pick.answers.at(-1)?.resolve(new FakeStream(track));
+    expect(await started).toEqual({ ok: true });
+    const report = h.backendStart.mock.calls[0]?.[2];
+    expect(report?.encodings.map((encoding) => encoding.id)).toEqual([0, 1]);
+    expect(report?.encodings[0]).toEqual({
+      id: 0,
+      codecString: "avc1.640028",
+      hardwareAsked: true,
+      hardwareSupported: true,
+    });
+    expect(report?.encodings[1]?.hardwareAsked).toBe(false);
+    expect(report?.cameraFrames).toBe("worker");
+  });
+
+  it("publishes the host's main and low encodings when two sessions run", async () => {    const h = harness({ caps: cameraCaps(), track: "camera", publishesCameraLow: true, dual: true });
     const track = new FakeTrack({ width: 1_280, height: 720 });
     const started = h.controller.start({ capabilities: h.caps });
     await tick();
@@ -1484,8 +1581,8 @@ describe("the camera", () => {
     expect(track.contentHint).toBe("motion");
     // A phone held upright: the portrait picture keeps its size under the stood-up cap.
     expect(h.backendStart.mock.calls[0]?.[0]).toEqual({
-      quality: { resolution: "p720", frameRate: 30 },
-      stream: { codec: "h264_annexb", width: 360, height: 640, fps: 30, audio: false },
+      quality: { resolution: "p720", frameRate: 30, bestFor: "motion" },
+      stream: { codec: "h264_annexb", width: 360, height: 640, fps: 30, audio: false, low: false },
     });
     expect(h.controller.getState()).toMatchObject({ phase: "live", surface: "camera", facing: "user" });
   });
