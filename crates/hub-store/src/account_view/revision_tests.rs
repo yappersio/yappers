@@ -345,6 +345,76 @@ fn published(writer: &EvidenceWriter) -> (tempfile::TempDir, Store, Identity, Id
     (temp, store, identity, peer)
 }
 
+/// HIGH: a validated view must be the store's current rows, not whatever checkpoint the caller
+/// happened to hold.
+#[test]
+fn validated_view_for_checkpoint_rejects_a_checkpoint_that_is_not_current() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let identity = Identity::new(1);
+    let friend = Identity::new(120);
+    let late = Identity::new(140);
+    identity.install(&store);
+    reserve(&store, identity.account, friend.account);
+    reserve(&store, identity.account, late.account);
+    let old = identity
+        .publish_checkpoint_with_contacts(&store, vec![accepted(identity.account, friend.account)]);
+    let current = identity.publish_checkpoint_with_contacts(
+        &store,
+        vec![
+            accepted(identity.account, friend.account),
+            accepted(identity.account, late.account),
+        ],
+    );
+
+    assert!(
+        store
+            .account_views()
+            .validated_view_for_checkpoint(old)
+            .is_err(),
+        "a checkpoint older than the current rows must be refused"
+    );
+    store
+        .account_views()
+        .validated_view_for_checkpoint(current)
+        .expect("the current checkpoint is accepted");
+}
+
+/// HIGH: a whole-view receipt is not current while a peer has a dirty mark, even at the same
+/// revision and view root.
+#[test]
+fn a_receipt_is_not_current_while_a_peer_is_dirty() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let identity = Identity::new(1);
+    let friend = Identity::new(120);
+    identity.install(&store);
+    reserve(&store, identity.account, friend.account);
+    let checkpoint = identity
+        .publish_checkpoint_with_contacts(&store, vec![accepted(identity.account, friend.account)]);
+    let (_, receipt) = store
+        .account_views()
+        .validated_view_for_checkpoint(checkpoint.clone())
+        .unwrap();
+    assert!(store.account_views().receipt_is_current(&receipt).unwrap());
+
+    let write = store.database().begin_write().unwrap();
+    let revision = account_evidence::revision_in_write(&write, identity.account).unwrap();
+    rows::mark_dirty(&write, identity.account, friend.account, revision).unwrap();
+    write.commit().unwrap();
+    assert!(
+        !store.account_views().receipt_is_current(&receipt).unwrap(),
+        "a dirty peer makes the whole-view receipt stale"
+    );
+    assert!(
+        store
+            .account_views()
+            .validated_view_for_checkpoint(checkpoint)
+            .is_err(),
+        "a validated view is only minted from a fully current view"
+    );
+}
+
 /// CRITICAL: two publications commit in one order and patch the fold in the other. The older
 /// patch is dropped, so its peer change (a removal here) never reaches the fold, while the fold
 /// is stamped with the newer state and answers `current_view`.

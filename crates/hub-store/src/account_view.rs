@@ -934,10 +934,11 @@ impl<'store> AccountViewRepository<'store> {
         {
             return Ok(false);
         }
-        Ok(read
-            .open_table(schema::ACCOUNT_VIEW_HEADER)?
-            .get(receipt.account_id().as_bytes().as_slice())?
-            .is_some()
+        Ok(rows::dirty_peers(&read, receipt.account_id())?.is_empty()
+            && read
+                .open_table(schema::ACCOUNT_VIEW_HEADER)?
+                .get(receipt.account_id().as_bytes().as_slice())?
+                .is_some()
             && rows::state_or_empty(&read, receipt.account_id())?.view_root == receipt.view_root())
     }
 
@@ -1298,12 +1299,20 @@ impl<'store> AccountViewRepository<'store> {
         AccountViewCheckpointStoreError,
     > {
         let account_id = checkpoint.account_id;
+        // Only a fully current view carries a whole-view receipt: the header exists, no peer is
+        // dirty, and the caller's checkpoint is exactly the rows this store holds.
+        let Some(view) = self.current_view(account_id)? else {
+            return Err(AccountViewCheckpointStoreError::CandidateMismatch);
+        };
+        if view
+            .materialize_checkpoint()
+            .map_err(AccountViewCheckpointStoreError::Store)?
+            != checkpoint
+        {
+            return Err(AccountViewCheckpointStoreError::CandidateMismatch);
+        }
+        let state = view.state().clone();
         let read = self.store.database().begin_read()?;
-        let state = rows::state_or_empty(&read, account_id)?;
-        let fold = self
-            .store
-            .account_view_fold
-            .snapshot(&self.store.database(), account_id)?;
         let blocks = crate::account_blocks::account_blocks_in_read(&read, account_id)?;
         drop(read);
         let mut intervals = BTreeMap::new();
@@ -1329,15 +1338,8 @@ impl<'store> AccountViewRepository<'store> {
             }
             live_friend_slots += usize::from(row.is_live_friend_slot());
         };
-        if fold.valid && fold.state == state {
-            for (peer, row) in fold.peers.iter() {
-                visit(peer, row);
-            }
-        } else {
-            let read = self.store.database().begin_read()?;
-            for (peer, row) in rows::peer_map(&read, account_id)? {
-                visit(&peer, &row);
-            }
+        for (peer, row) in view.peers() {
+            visit(peer, row);
         }
         let validated =
             std::sync::Arc::new(ValidatedAccountViewCheckpoint::from_materialized_rows(
