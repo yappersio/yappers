@@ -66,13 +66,16 @@ export function StickerTab({
     usePersonalStickers.getState().reload();
   }, []);
 
+  // Review M5: keyed by the Space id, never the context object a composer
+  // recreates on every render, so the pack is listed once per open or change.
+  const spaceId = space?.spaceId;
   useEffect(() => {
-    if (space === undefined) {
+    if (spaceId === undefined) {
       setPack(null);
       return;
     }
     let live = true;
-    scopedExpressionsList(space.spaceId)
+    scopedExpressionsList(spaceId)
       .then((value) => {
         if (live) setPack(value);
       })
@@ -82,7 +85,7 @@ export function StickerTab({
     return () => {
       live = false;
     };
-  }, [space, packVersion]);
+  }, [spaceId, packVersion]);
 
   const search = query.trim().toLocaleLowerCase(locale);
   const personal = document.stickers.filter((sticker) =>
