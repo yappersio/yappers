@@ -86,8 +86,8 @@ export const DM_FETCH_CANCELLED_CODE = "attachment_fetch_cancelled";
 export interface DmAttachmentSelectionRef {
   selectionToken: string;
   generation: number;
-  /** The sender agreed to send photos whose metadata cannot be removed. */
-  allowUnstrippedPhotos?: true;
+  /** The sender agreed to send files whose metadata cannot be removed. */
+  allowUnstripped?: true;
 }
 
 /** `fetched` is true both when the call downloaded the file and when this device already held it. */
@@ -340,7 +340,7 @@ export async function dmSendAttachments(
     attachmentSelection: {
       selectionToken: attachmentSelection.selectionToken,
       generation: attachmentSelection.generation,
-      ...(attachmentSelection.allowUnstrippedPhotos === true ? { allowUnstrippedPhotos: true } : {}),
+      ...(attachmentSelection.allowUnstripped === true ? { allowUnstripped: true } : {}),
     },
   }).then(parsePacketDelivery);
 }
