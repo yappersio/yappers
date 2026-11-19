@@ -54,7 +54,7 @@ use tauri::{
 use crate::account_host::Active;
 use crate::commands::{CommandError, json_body_bytes};
 use crate::state::{
-    CaptureGate, CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
+    CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
     PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
     ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
     ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto, SubscriptionStatusDto, TrackDto,
@@ -308,22 +308,32 @@ pub(crate) fn spawn_events(
 /// doc), on the platforms whose webview captures.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub(crate) fn install_capture_guard(app: &AppHandle) {
-    let Some(state) = crate::account_host::current(app.app_handle()) else {
+    if crate::account_host::current(app.app_handle()).is_none() {
         return;
-    };
-    let gate = state.screen_share_capture_gate();
-    install_platform_guard(app, gate);
+    }
+    install_platform_guard(app);
+}
+
+/// Whether the account open at the moment of the capture armed its gate. The hook is
+/// installed once, so it must resolve the current account's gate on every event: a handler
+/// that kept the first account's gate would cancel B's capture after a swap.
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+fn capture_allowed(
+    state: Option<Arc<crate::state::DesktopState>>,
+    now: std::time::Instant,
+) -> bool {
+    state.is_some_and(|state| state.screen_share_capture_gate().take(now))
 }
 
 /// The webviews that capture natively, or not at all, have no hook.
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 #[cfg_attr(target_os = "android", allow(dead_code))]
-fn install_platform_guard(_app: &AppHandle, _gate: Arc<CaptureGate>) {}
+fn install_platform_guard(_app: &AppHandle) {}
 
 /// WebView2 raises `ScreenCaptureStarting` before its picker: a capture the
 /// gate does not allow is cancelled there.
 #[cfg(target_os = "windows")]
-fn install_platform_guard(app: &AppHandle, gate: Arc<CaptureGate>) {
+fn install_platform_guard(app: &AppHandle) {
     use std::time::Instant;
 
     use webview2_com::{
@@ -336,10 +346,11 @@ fn install_platform_guard(app: &AppHandle, gate: Arc<CaptureGate>) {
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return;
     };
+    let app = app.clone();
     let _ = window.with_webview(move |webview| {
         // SAFETY: WebView2 COM calls on the controller Tauri hands to this
         // closure, on the thread that owns it. The handler is a COM object
-        // WebView2 holds a reference to; it owns a clone of the gate.
+        // WebView2 holds a reference to; it resolves the current gate.
         unsafe {
             let Ok(core) = webview.controller().CoreWebView2() else {
                 return;
@@ -348,9 +359,9 @@ fn install_platform_guard(app: &AppHandle, gate: Arc<CaptureGate>) {
             let Ok(core) = core.cast::<ICoreWebView2_27>() else {
                 return;
             };
-            let guard = Arc::clone(&gate);
+            let handler_app = app.clone();
             let handler = ScreenCaptureStartingEventHandler::create(Box::new(move |_, args| {
-                if !guard.take(Instant::now())
+                if !capture_allowed(crate::account_host::current(&handler_app), Instant::now())
                     && let Some(args) = args
                 {
                     let _ = args.SetCancel(true);
@@ -358,8 +369,10 @@ fn install_platform_guard(app: &AppHandle, gate: Arc<CaptureGate>) {
                 Ok(())
             }));
             let mut token = 0_i64;
-            if core.add_ScreenCaptureStarting(&handler, &mut token).is_ok() {
-                gate.guard_installed();
+            if core.add_ScreenCaptureStarting(&handler, &mut token).is_ok()
+                && let Some(state) = crate::account_host::current(&app)
+            {
+                state.screen_share_capture_gate().guard_installed();
             }
         }
     });
@@ -369,7 +382,7 @@ fn install_platform_guard(app: &AppHandle, gate: Arc<CaptureGate>) {
 /// page may, and only for a capture the gate allows. The `enable-media-stream`
 /// setting, off in wry, turns capture on at all.
 #[cfg(target_os = "linux")]
-fn install_platform_guard(app: &AppHandle, gate: Arc<CaptureGate>) {
+fn install_platform_guard(app: &AppHandle) {
     use std::time::Instant;
 
     use webkit2gtk::{
@@ -377,17 +390,19 @@ fn install_platform_guard(app: &AppHandle, gate: Arc<CaptureGate>) {
         glib::prelude::{Cast, ObjectExt},
     };
 
+    use crate::state::CaptureGate;
     use crate::window_lifecycle::MAIN_WINDOW_LABEL;
 
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return;
     };
+    let app = app.clone();
     let _ = window.with_webview(move |webview| {
         let webview = webview.inner();
         if let Some(settings) = webview.settings() {
             settings.set_enable_media_stream(true);
         }
-        let guard = Arc::clone(&gate);
+        let request_app = app.clone();
         webview.connect_permission_request(move |webview, request| {
             let display = request
                 .downcast_ref::<UserMediaPermissionRequest>()
@@ -401,14 +416,18 @@ fn install_platform_guard(app: &AppHandle, gate: Arc<CaptureGate>) {
             let own_page = webview
                 .uri()
                 .is_some_and(|uri| CaptureGate::allows_page(uri.as_str()));
-            if own_page && guard.take(Instant::now()) {
+            if own_page
+                && capture_allowed(crate::account_host::current(&request_app), Instant::now())
+            {
                 request.allow();
             } else {
                 request.deny();
             }
             true
         });
-        gate.guard_installed();
+        if let Some(state) = crate::account_host::current(&app) {
+            state.screen_share_capture_gate().guard_installed();
+        }
     });
 }
 
@@ -437,5 +456,26 @@ mod tests {
     #[test]
     fn the_screen_share_event_has_a_stable_name() {
         assert_eq!(SCREEN_SHARE_CHANGED_EVENT, "screen-share-changed");
+    }
+
+    /// Finding 3: the hook resolves the account that is open when the capture starts, so B's
+    /// arming lets B capture after a swap while A's unarmed gate does not.
+    #[test]
+    fn a_capture_uses_the_gate_of_the_account_open_at_that_moment() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let first_state = Arc::new(crate::state::DesktopState::open(Some(first.path())).unwrap());
+        let second_state = Arc::new(crate::state::DesktopState::open(Some(second.path())).unwrap());
+        let now = std::time::Instant::now();
+        second_state.screen_share_capture_gate().arm(now);
+        assert!(
+            capture_allowed(Some(Arc::clone(&second_state)), now),
+            "the armed account's gate lets its capture through"
+        );
+        assert!(
+            !capture_allowed(Some(Arc::clone(&first_state)), now),
+            "the old account's unarmed gate does not"
+        );
+        drop((first_state, second_state));
     }
 }
