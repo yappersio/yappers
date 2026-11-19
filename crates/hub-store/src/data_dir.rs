@@ -34,7 +34,7 @@ impl DataDir {
             },
         };
         #[cfg(any(test, feature = "test-support"))]
-        assert_test_directory(&path, &platform_default_data_dir()?);
+        apply_platform_default_guard(&path)?;
         create_private_dir_all(&path).map_err(StoreError::DataDir)?;
         let canonical = fs::canonicalize(path).map_err(StoreError::DataDir)?;
         Ok(Self(canonical))
@@ -130,19 +130,49 @@ pub struct InstanceLock {
     _file: File,
 }
 
+/// The platforms whose only writable app location is the sandboxed default data
+/// directory: the desktop guard would compare an explicit mobile store with a
+/// path that may have no `HOME`, so it must not run there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GuardTarget {
+    Android,
+    Ios,
+    Desktop,
+}
+
+fn guard_applies(target: GuardTarget) -> bool {
+    matches!(target, GuardTarget::Desktop)
+}
+
+fn current_guard_target() -> GuardTarget {
+    #[cfg(target_os = "android")]
+    {
+        return GuardTarget::Android;
+    }
+    #[cfg(target_os = "ios")]
+    {
+        return GuardTarget::Ios;
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        GuardTarget::Desktop
+    }
+}
+
+/// The default-directory guard, skipped on mobile before it evaluates any
+/// platform path.
+#[cfg(any(test, feature = "test-support"))]
+fn apply_platform_default_guard(path: &Path) -> StoreResult<()> {
+    if guard_applies(current_guard_target()) {
+        assert_test_directory(path, &platform_default_data_dir()?);
+    }
+    Ok(())
+}
+
 // Test-support is also enabled in dev dependencies, so this protects integration tests
 // and fixtures in dependent crates, where hub-store itself is not compiled with cfg(test).
 #[cfg(any(test, feature = "test-support"))]
 fn assert_test_directory(path: &Path, platform: &Path) {
-    // Android's only writable app location is its sandboxed default data directory,
-    // and the updater fixture package is test-only; the desktop-store guard does not
-    // apply there.
-    #[cfg(target_os = "android")]
-    {
-        let _ = (path, platform);
-    }
-
-    #[cfg(not(target_os = "android"))]
     {
         fn resolved(path: &Path) -> PathBuf {
             let absolute = if path.is_absolute() {
@@ -269,6 +299,12 @@ mod tests {
 #[cfg(test)]
 mod safety_tests {
     use super::*;
+    #[test]
+    fn mobile_targets_skip_the_platform_default_guard() {
+        assert!(!guard_applies(GuardTarget::Android));
+        assert!(!guard_applies(GuardTarget::Ios));
+        assert!(guard_applies(GuardTarget::Desktop));
+    }
     #[test]
     fn explicit_default_and_children_are_refused_before_creation() {
         let temp = tempfile::tempdir().unwrap();
