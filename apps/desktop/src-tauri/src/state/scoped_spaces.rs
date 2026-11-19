@@ -99,6 +99,22 @@ pub(crate) enum ScopedErrorKind {
     /// A reply named a message this device holds in another channel, or
     /// holds as no message at all (test round 1, T20).
     ReplyTargetOutsideChannel,
+    /// The picture cannot be a sticker (not PNG/JPEG/still WebP, or no
+    /// bounded decode).
+    StickerInvalid,
+    /// The sticker's canonical bytes are over 512 KiB.
+    StickerTooLarge,
+    /// An animated image cannot be a sticker in 0.0.2.
+    StickerAnimated,
+    /// The Space's sticker pack already lists its 120 items.
+    ExpressionsFull,
+    /// The local account lacks `manage_expressions` in this Space.
+    ExpressionsPermission,
+    /// The Space has no expressions channel yet and this device may not
+    /// create one.
+    ExpressionsNotEnabled,
+    /// A Space pack item could not be read or verified on this device.
+    ExpressionsUnavailable,
     /// The Space's word filter blocks the text about to be sent (test round
     /// 1, T34): `scoped_check_outgoing_text` names the entries.
     WordFilterBlocked,
@@ -178,6 +194,13 @@ impl ScopedErrorKind {
             Self::AttachmentFetchCancelled => "attachment_fetch_cancelled",
             Self::PeerNeedsUpdate => "peer_needs_update",
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
+            Self::StickerInvalid => "sticker_invalid",
+            Self::StickerTooLarge => "sticker_too_large",
+            Self::StickerAnimated => "sticker_animated",
+            Self::ExpressionsFull => "expressions_full",
+            Self::ExpressionsPermission => "expressions_permission",
+            Self::ExpressionsNotEnabled => "expressions_not_enabled",
+            Self::ExpressionsUnavailable => "expressions_unavailable",
             Self::PrunePinsExceeded => "scoped_prune_pins_exceeded",
             Self::WordFilterBlocked => "scoped_word_filter_blocked",
             Self::ChangeTooLarge => "scoped_change_too_large",
@@ -337,6 +360,15 @@ pub struct ScopedMessagesAroundResponse {
 pub struct ScopedMessageSentResponse {
     message_id: String,
     operation_id: String,
+}
+
+impl ScopedMessageSentResponse {
+    pub(super) fn new(sent: hub_app::ScopedMessageSent) -> Self {
+        Self {
+            message_id: encode_id(sent.message_id.as_bytes()),
+            operation_id: encode_id(sent.operation_id.as_bytes()),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1432,7 +1464,13 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
         E::AttachmentSourceChanged => ScopedErrorKind::AttachmentSourceChanged,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
-        E::InvalidGif | E::InvalidSticker => ScopedErrorKind::InvalidInput,
+        E::InvalidGif => ScopedErrorKind::InvalidInput,
+        E::InvalidSticker => ScopedErrorKind::StickerInvalid,
+        E::StickerTooLarge => ScopedErrorKind::StickerTooLarge,
+        E::ExpressionsFull { .. } => ScopedErrorKind::ExpressionsFull,
+        E::ExpressionsPermission { .. } => ScopedErrorKind::ExpressionsPermission,
+        E::ExpressionsNotEnabled { .. } => ScopedErrorKind::ExpressionsNotEnabled,
+        E::ExpressionsUnavailable => ScopedErrorKind::ExpressionsUnavailable,
         E::PrunePinsExceeded { .. } => ScopedErrorKind::PrunePinsExceeded,
         E::WordFilterBlocked { .. } => ScopedErrorKind::WordFilterBlocked,
         E::SendPaced { .. } => ScopedErrorKind::SendPaced,

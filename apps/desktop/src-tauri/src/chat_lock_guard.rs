@@ -146,6 +146,25 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
     ),
     ("scoped_send_message", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_send_gif", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_send_sticker", TargetSpec::Field("spaceId", ROOM)),
+    (
+        "scoped_expressions_list",
+        TargetSpec::Field("spaceId", ROOM),
+    ),
+    (
+        "scoped_expressions_item_bytes",
+        TargetSpec::Field("spaceId", ROOM),
+    ),
+    ("scoped_expressions_add", TargetSpec::Field("spaceId", ROOM)),
+    (
+        "scoped_expressions_remove",
+        TargetSpec::Field("spaceId", ROOM),
+    ),
+    ("scoped_giphy_rating", TargetSpec::Field("spaceId", ROOM)),
+    (
+        "scoped_giphy_rating_set",
+        TargetSpec::Field("spaceId", ROOM),
+    ),
     ("scoped_edit_message", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_delete_message", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_set_reaction", TargetSpec::Field("spaceId", ROOM)),

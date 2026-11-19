@@ -335,6 +335,7 @@ use scoped_fetch_cancellation::ScopedFetchCancellations;
 mod scoped_channel_access;
 mod scoped_channel_permissions;
 mod scoped_dashboard;
+mod scoped_expressions;
 mod scoped_moderation;
 pub use reporting::{ReportFactsResponse, ReportInput, ReportReceiptResponse, ReportsResponse};
 mod scoped_moderation_log;
@@ -371,6 +372,10 @@ pub use scoped_channel_access::{
 pub use scoped_channel_permissions::{
     ScopedCategoryPermissionsResponse, ScopedChannelPermissionsResponse,
     ScopedPermissionTargetInput,
+};
+pub use scoped_expressions::{
+    ExpressionsStickerDto, ScopedExpressionsListResponse, ScopedGiphyRatingResponse,
+    StickerSendInput,
 };
 pub use scoped_moderation::{
     ScopedPrunePreviewResponse, ScopedPurgePreviewResponse, ScopedSendPacingResponse,
