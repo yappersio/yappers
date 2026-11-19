@@ -800,12 +800,12 @@ pub(crate) fn drop_invalid_checkpoints(database: &redb::Database) -> Result<(), 
         }
     }
     for account in &invalid_accounts {
-        let peers = rows::peer_map_in_write(&write, *account)?;
-        for peer in peers.keys() {
+        // Keys only: the row this repair is about to delete may be the one that cannot decode.
+        for peer in rows::peer_keys_in_write(&write, *account)? {
             rows::mark_dirty(
                 &write,
                 *account,
-                *peer,
+                peer,
                 crate::account_evidence::revision_in_write(&write, *account)?,
             )?;
         }
@@ -3136,6 +3136,44 @@ mod audit_tests {
         catalog
             .validated_manifest(authority.manifest().manifest_id)
             .unwrap()
+    }
+
+    /// HIGH: the repair must not decode the corrupt peer row it is about to delete.
+    #[test]
+    fn account_view_repair_removes_an_undecodable_peer_row() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let fixture = Fixture::install(&store);
+        let peer = AccountId::from_bytes([88; 32]);
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::ACCOUNT_VIEW_PEERS)
+            .unwrap()
+            .insert(
+                rows::peer_key(fixture.account, peer).as_slice(),
+                b"invalid".as_slice(),
+            )
+            .unwrap();
+        write.commit().unwrap();
+        assert!(audit(&store.database()).is_err());
+
+        drop_invalid_checkpoints(&store.database()).unwrap();
+        audit(&store.database()).unwrap();
+        let read = store.database().begin_read().unwrap();
+        assert!(
+            read.open_table(schema::ACCOUNT_VIEW_PEERS)
+                .unwrap()
+                .get(rows::peer_key(fixture.account, peer).as_slice())
+                .unwrap()
+                .is_none(),
+            "the corrupt row is deleted"
+        );
+        assert!(
+            rows::read_dirty_mark(&read, fixture.account, peer)
+                .unwrap()
+                .is_some(),
+            "the corrupt peer is marked dirty so the next refresh rebuilds it"
+        );
     }
 
     #[test]

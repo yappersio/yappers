@@ -539,23 +539,21 @@ pub(crate) fn peer_map(
     Ok(peer_rows(read, account_id)?.into_iter().collect())
 }
 
-/// [`peer_map`] inside a write transaction.
-pub(crate) fn peer_map_in_write(
+/// Every peer key of the account, without decoding a value: the repair marks every peer dirty
+/// before deleting the rows it cannot decode.
+pub(crate) fn peer_keys_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
-) -> Result<BTreeMap<AccountId, AccountViewPeerRow>, StoreError> {
+) -> Result<Vec<AccountId>, StoreError> {
     let table = write.open_table(schema::ACCOUNT_VIEW_PEERS)?;
     let start = peer_key(account_id, AccountId::from_bytes([0; 32]));
     let end = peer_key(account_id, AccountId::from_bytes([u8::MAX; 32]));
-    let mut rows = BTreeMap::new();
+    let mut peers = Vec::new();
     for entry in table.range(start.as_slice()..=end.as_slice())? {
-        let (key, value) = entry?;
-        let peer = decode_peer_key(key.value(), account_id)?;
-        let row = decode_canonical_body::<AccountViewPeerRow>(value.value())
-            .map_err(|_| StoreError::Corrupt("account-view peer row is invalid"))?;
-        rows.insert(peer, row);
+        let (key, _) = entry?;
+        peers.push(decode_peer_key(key.value(), account_id)?);
     }
-    Ok(rows)
+    Ok(peers)
 }
 
 /// Replaces the account's rows with `rows` in this transaction: every old peer row the set no
