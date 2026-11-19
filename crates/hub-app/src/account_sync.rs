@@ -1674,10 +1674,7 @@ fn is_local_adoption_failure(error: &AcceptedContactHubCardAdoptionError) -> boo
         | Adoption::CompleteGovernance(_)
         | Adoption::Manifest(_) => true,
         Adoption::Adoption(error) => match error.as_ref() {
-            Store::Store(_)
-            | Store::AccountViewUnavailable
-            | Store::InvalidAccountView
-            | Store::InjectedWriteFault => true,
+            Store::Store(_) | Store::AccountViewUnavailable | Store::InjectedWriteFault => true,
             Store::Manifest(error) => is_local_manifest_failure(error),
             Store::DeviceRoute(error) => is_local_route_failure(error),
             Store::PeerGovernance(error) => is_local_peer_governance_failure(error),
@@ -1789,7 +1786,6 @@ fn adoption_store_detail(error: &hub_store::AcceptedContactManifestAdoptionError
         Store::HubCard(error) => hub_card_detail(error),
         Store::Manifest(_) => "catalog_adoption_manifest_store",
         Store::AccountViewUnavailable => "catalog_adoption_account_view_unavailable",
-        Store::InvalidAccountView => "catalog_adoption_account_view_invalid",
         Store::ContactNotAccepted => "catalog_adoption_contact_not_accepted",
         Store::InvalidGovernance => "catalog_adoption_invalid_governance",
         Store::AuthorityMismatch => "catalog_adoption_authority_mismatch",

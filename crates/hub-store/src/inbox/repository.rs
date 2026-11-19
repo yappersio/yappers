@@ -1814,8 +1814,6 @@ pub enum InboxStoreError {
     Corrupt(&'static str),
     #[error("current account view is unavailable for friend packet admission")]
     AccountViewUnavailable,
-    #[error("current account view is invalid for friend packet admission")]
-    InvalidAccountView,
     #[error("generic friend packet sender is not an Accepted contact")]
     ContactNotAccepted,
     #[error("current sender authority is unavailable for friend packet admission")]

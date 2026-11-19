@@ -726,8 +726,6 @@ pub enum AcceptedContactManifestAdoptionError {
     Manifest(#[from] ManifestStoreError),
     #[error("current account-view checkpoint is unavailable")]
     AccountViewUnavailable,
-    #[error("current account-view checkpoint is invalid")]
-    InvalidAccountView,
     #[error("peer is not an accepted contact in the current account view")]
     ContactNotAccepted,
     #[error("peer governance closure is invalid")]
