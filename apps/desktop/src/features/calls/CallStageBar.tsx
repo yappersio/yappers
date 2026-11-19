@@ -26,7 +26,7 @@ export function CallStageBar({ model, showChatToggle = true, chatOpen = true,
   model: CallStripModel; showChatToggle?: boolean;
   /** The chat the stage shows: the reader's choice unless the layout folded it. */
   chatOpen?: boolean;
-  /** The layout folded a chat the reader keeps open; the key shows folded and disabled. */
+  /** The layout folded a chat the reader keeps open; the key still opens it over the stage. */
   chatAutoFolded?: boolean;
   onToggleChat?(): void;
 }) {
@@ -108,7 +108,6 @@ export function CallStageBar({ model, showChatToggle = true, chatOpen = true,
             size="md"
             label={chatOpen ? messages.calls.hideChat : messages.calls.showChat}
             pressed={chatOpen}
-            disabled={chatAutoFolded}
             data-call-part="chat"
             data-call-chat-auto-folded={chatAutoFolded || undefined}
             icon={<MessageSquare size={18} />}

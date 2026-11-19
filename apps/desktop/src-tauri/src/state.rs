@@ -1360,6 +1360,9 @@ fn device_vault_failure(error: &hub_app::LocalDeviceUnlockError) -> Option<Deskt
             | VaultError::InvalidRecord
             | VaultError::WrongRecordKind
             | VaultError::RecordTooLarge
+            // The 0.0.1 pre-release layout is refused as that generation: Start fresh, never
+            // an app update.
+            | VaultError::OlderFormat(_)
             // S1: the record is sealed for a protector this device does not have; no retry can
             // bring that protector back.
             | VaultError::ProtectorMismatch,
