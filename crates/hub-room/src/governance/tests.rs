@@ -1372,7 +1372,7 @@ fn subject_model_order_independence() {
             // The failing seed shows in the captured output of a panic.
             println!("{family} seed {seed}");
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, true);
             let state = reduce_scoped_space(room, &history).unwrap();
             let derivation = derive(&history, &state);
             let records = Records::of(&history);
@@ -1465,7 +1465,7 @@ fn removing_a_record_leaves_the_evaluator_that_never_saw_it() {
             // The failing seed shows in the captured output of a panic.
             println!("{family} seed {seed}");
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, false);
             let state = reduce_scoped_space(room, &history).unwrap();
             let derivation = derive(&history, &state);
             let records = Records::of(&history);
@@ -1555,7 +1555,7 @@ fn incremental_state_equals_a_full_build() {
             // The failing seed shows in the captured output of a panic.
             println!("{family} seed {seed}");
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, false);
             let state = reduce_scoped_space(room, &history).unwrap();
             let derivation = derive(&history, &state);
             let mut rng = SplitMix64(seed * 1_000 + 13);
@@ -1607,7 +1607,7 @@ fn incremental_state_equals_a_full_build() {
 #[test]
 fn removed_slots_are_dropped_once_they_outnumber_half_the_records() {
     let cast = cast();
-    let (room, history) = random_mixed_history(&cast, 3, true, true, false, false);
+    let (room, history) = random_mixed_history(&cast, 3, true, true, false, false, false);
     let state = reduce_scoped_space(room, &history).unwrap();
     let derivation = derive(&history, &state);
     let never = evaluate(&derivation.inputs);
@@ -1671,7 +1671,7 @@ fn subject_model_matches_fold() {
             // The failing seed shows in the captured output of a panic.
             println!("{family} seed {seed}");
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, true);
             let (all, ineffective) = compare_with_fold(
                 &format!("{family} seed {seed}"),
                 room,
@@ -1924,7 +1924,7 @@ fn profile_equals_per_op_judgment_over_the_subject_model() {
     for seed in 1..=DEVICE_SEEDS {
         // The failing seed shows in the captured output of a panic.
         println!("devices seed {seed}");
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         let derivation = derive(&history, &state);
         let snapshot = evaluate(&derivation.inputs).snapshot();
@@ -1949,7 +1949,7 @@ fn derived_frontier_is_deterministic() {
     for (family, seed, transfers) in runs {
         // The failing seed shows in the captured output of a panic.
         println!("{family} seed {seed}");
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         let derivation = derive(&history, &state);
         let records = Records::of(&history);
@@ -2030,7 +2030,7 @@ fn newest_losses_are_the_maximal_losses_of_the_causal_past() {
         .chain((1..=OWNERSHIP_SEEDS).map(|seed| ("owners", seed, true)));
     for (family, seed, transfers) in runs {
         println!("{family} seed {seed}");
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         let derivation = derive(&history, &state);
         let records = Records::of(&history);
@@ -2087,7 +2087,7 @@ fn newest_losses_are_the_maximal_losses_of_the_causal_past() {
 #[test]
 fn a_loss_dominated_through_a_dropped_one_is_not_newest() {
     let cast = cast();
-    let (room, history) = random_mixed_history(&cast, 31, true, true, false, false);
+    let (room, history) = random_mixed_history(&cast, 31, true, true, false, false, false);
     let state = reduce_scoped_space(room, &history).unwrap();
     let derivation = derive(&history, &state);
     let full = evaluate(&derivation.inputs);
@@ -2138,7 +2138,7 @@ fn a_loss_dominated_through_a_dropped_one_is_not_newest() {
 #[test]
 fn a_pruned_loss_frontier_keeps_the_same_newest_losses() {
     let cast = cast();
-    let (room, history) = random_mixed_history(&cast, 15, true, false, false, false);
+    let (room, history) = random_mixed_history(&cast, 15, true, false, false, false, false);
     let state = reduce_scoped_space(room, &history).unwrap();
     let derivation = derive(&history, &state);
     let full = evaluate(&derivation.inputs);
@@ -2594,6 +2594,7 @@ impl<'a> Story<'a> {
             roles: true,
             devices: true,
             transfers: true,
+            apps: false,
             chains: BTreeMap::new(),
             operations: Vec::new(),
             state: ScopedSpaceState::empty(room),
@@ -4380,7 +4381,7 @@ fn reduced_and_whole_loss_frontiers_give_the_same_verdicts() {
         .map(|seed| (seed, false))
         .chain((1..=12).map(|seed| (seed, true)))
     {
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         let inputs = derive(&history, &state).inputs;
         let reduced = outcome(&evaluate(&inputs));
@@ -5053,7 +5054,7 @@ fn an_admin_cannot_void_a_settled_transfer_by_a_backdated_denial() {
 #[test]
 fn owners_seed_10_settles_alike_in_every_order() {
     let cast = cast();
-    let (room, history) = random_mixed_history(&cast, 10, true, true, true, true);
+    let (room, history) = random_mixed_history(&cast, 10, true, true, true, true, false);
     let state = reduce_scoped_space(room, &history).unwrap();
     let derivation = derive(&history, &state);
     let records = Records::of(&history);
@@ -6906,7 +6907,7 @@ fn seeded_frontiers_and_digests_equal_derived_ones() {
         for seed in 1..=seeds.min(4) {
             println!("{family} seed {seed}");
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, false);
             let state = reduce_scoped_space(room, &history).unwrap();
             let derivation = derive(&history, &state);
             let records = Records::of(&history);

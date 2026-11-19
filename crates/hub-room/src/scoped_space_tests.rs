@@ -564,6 +564,11 @@ struct HistoryBuilder<'a> {
     /// transfers in channels (ADR 0055 plan slice S38); a history with
     /// transfers has device losses too.
     transfers: bool,
+    /// Whether steps also create app rooms and pin their mini apps (plan
+    /// slice S1). Off by default: the app steps take the draws of two
+    /// content steps, so only a test that wants pins in its history pays for
+    /// them and every other seed keeps the history it drew before.
+    apps: bool,
     /// Each device's last operation in each scope: its `author_seq` and id.
     chains: BTreeMap<(RoomScopeId, usize), (u64, RoomOperationId)>,
     operations: Vec<SignedRoomScopedOperation>,
@@ -787,7 +792,7 @@ impl HistoryBuilder<'_> {
     /// appoints and removes Admins; one with device losses also states them
     /// twice as often as it kicks, and records losses twice as often again;
     /// one with transfers also transfers the Space twice as often as it
-    /// kicks.
+    /// kicks; one with apps also creates app rooms and pins their mini apps.
     fn random_step(&mut self) {
         self.settle();
         let kinds = if self.transfers {
@@ -815,8 +820,8 @@ impl HistoryBuilder<'_> {
             12 => self.place_channel(),
             13 => self.set_avatar(),
             14 => self.set_join_policy(),
-            15 => self.create_app_channel(),
-            16 => self.set_channel_app(),
+            15 if self.apps => self.create_app_channel(),
+            16 if self.apps => self.set_channel_app(),
             24 => self.kick(),
             25 => self.ban(),
             26 => self.unban(),
@@ -2311,7 +2316,10 @@ impl HistoryBuilder<'_> {
 /// masks and appoint and remove Admins, so members use bits their roles give
 /// them, concurrently with those roles' revocations. A revocation is
 /// recorded in the channels waiting on it at once half the time, as
-/// authoring does, and otherwise by a later step, if any.
+/// authoring does, and otherwise by a later step, if any. With `apps`, steps
+/// also create app rooms and pin their mini apps; without, two fewer content
+/// steps draw, so every other seed keeps the history it drew before the app
+/// steps existed.
 fn random_mixed_history(
     cast: &[Author],
     seed: u64,
@@ -2319,6 +2327,7 @@ fn random_mixed_history(
     roles: bool,
     devices: bool,
     transfers: bool,
+    apps: bool,
 ) -> (RoomId, Vec<SignedRoomScopedOperation>) {
     let devices = devices || transfers;
     let roles = roles || devices;
@@ -2344,6 +2353,7 @@ fn random_mixed_history(
         roles,
         devices,
         transfers,
+        apps,
         chains: BTreeMap::new(),
         operations: Vec::new(),
         state: ScopedSpaceState::empty(room),
@@ -2405,6 +2415,7 @@ fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperatio
         roles: true,
         devices: false,
         transfers: false,
+        apps: false,
         chains: BTreeMap::new(),
         operations: Vec::new(),
         state: ScopedSpaceState::empty(room),
@@ -2558,7 +2569,7 @@ fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
     let mut saw_rejected_content = false;
     let mut saw_pending = false;
     for seed in 1..=MIXED_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, false, false, false, false);
+        let (room, history) = random_mixed_history(&cast, seed, false, false, false, false, false);
         let full = reduce_scoped_space_extensible(room, &history).unwrap();
         assert_eq!(full, single_phase_reduction(room, &history), "seed {seed}");
 
@@ -2787,7 +2798,7 @@ fn denials_fold_order_independently_and_extend_exactly_over_random_histories() {
     let mut saw_ineffective_content = false;
     let mut saw_pending_content = false;
     for seed in 1..=DENIAL_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, false, false, false);
+        let (room, history) = random_mixed_history(&cast, seed, true, false, false, false, false);
         let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
         let state = full.state();
         for operation in &history {
@@ -2870,7 +2881,7 @@ fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
     let random = (1..=ROLE_SEEDS).map(|seed| {
         (
             seed,
-            random_mixed_history(&cast, seed, true, true, false, false),
+            random_mixed_history(&cast, seed, true, true, false, false, false),
         )
     });
     let built = std::iter::once((ROLE_SEEDS + 1, role_reader_history(&cast)));
@@ -2952,7 +2963,7 @@ fn ownership_transfers_fold_order_independently_and_extend_exactly_over_random_h
     let mut saw_new_owner = false;
     let mut saw_recorded_transfer = false;
     for seed in 1..=OWNERSHIP_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, true);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, true, false);
         let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
         let state = full.state();
         saw_new_owner |= state.owner_account_id() != Some(OWNER);
@@ -3156,7 +3167,7 @@ fn profile_equals_per_op_judgment() {
     let mut saw_split_profile = false;
     let mut saw_effective_content = false;
     for seed in 1..=DEVICE_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         saw_split_profile |= assert_profile_equals_per_op_judgment(&state, &state, &history, seed);
         for operation in &history {
@@ -3198,7 +3209,7 @@ fn equal_content_fingerprints_give_equal_lane_profiles() {
     let mut saw_changed = false;
     let mut saw_unchanged = false;
     for seed in 1..=DEVICE_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false, false);
         let earlier = reduce_scoped_space(room, &history[..history.len() / 2]).unwrap();
         let later = reduce_scoped_space(room, &history).unwrap();
         let chains: BTreeSet<LaneChainId> = history.iter().filter_map(LaneChainId::of).collect();
