@@ -52,6 +52,10 @@ export const accountsMessages = {
     toast: "Hesap kaldırıldı",
   },
   section: "Hesaplar",
+  keepConnected: {
+    label: "Diğerleri bağlı kalsın",
+    description: "Kullanmadığın hesaplara da mesaj ve arama gelir.",
+  },
   startup: {
     other: "Başka hesaba geç",
     remove: "Bu hesabı bu cihazdan kaldır",

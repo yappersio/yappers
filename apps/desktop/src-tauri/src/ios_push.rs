@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 use tauri::{AppHandle, Manager};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::oneshot;
 
 struct Hooks {
     request: extern "C" fn(i32, u64),
@@ -25,7 +25,6 @@ struct Hooks {
 }
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
 static APP: OnceLock<AppHandle> = OnceLock::new();
-static READY: Notify = Notify::const_new();
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static PENDING: Mutex<BTreeMap<u64, oneshot::Sender<i32>>> = Mutex::new(BTreeMap::new());
 
@@ -48,8 +47,15 @@ pub(crate) fn clear_delivered() {
     }
     unsafe { hub_ios_clear_notifications() };
 }
-pub(crate) fn ready() {
-    READY.notify_waiters();
+
+/// The app handle once setup installed it: a push that launched the app can arrive first.
+async fn installed_app() -> &'static AppHandle {
+    loop {
+        if let Some(app) = APP.get() {
+            return app;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 struct Pending(u64);
@@ -152,15 +158,16 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
         };
         let budget = Duration::from_secs(if class == PushWakeClass::CALL { 25 } else { 10 });
         let result = tokio::time::timeout(budget, async {
-            let app = APP.get()?;
-            // A wake is routed before any account opens: the picker hears it too, and a
-            // routed slot is marked waiting without waiting for another account to open.
+            let app = installed_app().await;
+            let host = app.try_state::<crate::account_host::AccountHost>();
+            // H2: a wake waits only for an open or a swap under way, so a push that launched
+            // the app reaches the account it woke; the picker hears it at once, and a routed
+            // slot is marked waiting without opening it.
             if let Event::Wake { class: 1 | 2, tag } = &event {
-                let route = app
-                    .try_state::<crate::account_host::AccountHost>()
-                    .map_or(crate::account_host::WakeRoute::ColdNotice, |host| {
-                        host.route_wake(tag.as_deref())
-                    });
+                let route = match &host {
+                    Some(host) => host.route_wake_when_settled(tag.as_deref()).await,
+                    None => crate::account_host::WakeRoute::ColdNotice,
+                };
                 crate::account_host::announce_push_wake(app, &route);
                 return match route {
                     crate::account_host::WakeRoute::Handled => {
@@ -184,13 +191,8 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
                     }
                 };
             }
-            let notified = READY.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if crate::account_host::current(app.app_handle()).is_none() {
-                notified.await;
-            }
-            let runtime = crate::account_host::current_runtime(app.app_handle())?;
+            let host = host?;
+            let runtime = host.runtime_when_open().await;
             let state = runtime.state();
             match event {
                 Event::Tokens {
@@ -198,9 +200,7 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
                     alert,
                     voip,
                 } => {
-                    let route = app
-                        .try_state::<crate::account_host::AccountHost>()
-                        .and_then(|host| host.push_route(runtime.slot()));
+                    let route = host.push_route(runtime.slot());
                     let _ = state.push_token_updated(1, environment, alert, Some(voip), route);
                     Some(serde_json::json!({"ok": true}))
                 }

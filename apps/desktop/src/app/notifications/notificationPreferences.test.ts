@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { GENERAL, OTHER_SPACE, SPACE, memoryStorage } from "./notificationFixtures";
 import {
@@ -6,6 +6,7 @@ import {
   MAX_MUTED_CHANNELS,
   MAX_MUTED_SPACES,
   NOTIFICATION_PREFERENCES_STORAGE_KEY,
+  accountNoticePolicy,
   channelMuteKey,
   createNotificationPreferencesStore,
   isChannelMuted,
@@ -145,6 +146,54 @@ describe("the notification preferences store", () => {
     expect(store.getState().preferences.volume).toBe(0);
     store.getState().update({ volume: Number.NaN });
     expect(store.getState().preferences.volume).toBe(0);
+  });
+
+  it("saves the account notice policy only when the derived policy changes", async () => {
+    const save = vi.fn().mockResolvedValue(undefined);
+    const store = createNotificationPreferencesStore(
+      () => memoryStorage().storage,
+      save,
+    );
+    store.getState().update({ desktop: false });
+    await Promise.resolve();
+    expect(save).toHaveBeenCalledWith({
+      policy: "none",
+      showContent: true,
+      mutedUntil: {},
+    });
+
+    save.mockClear();
+    store.getState().update({ volume: 10 });
+    await Promise.resolve();
+    expect(save).not.toHaveBeenCalled();
+
+    const until = Date.now() + 60_000;
+    store.getState().setChatMutedUntil("dm:peer", until);
+    await Promise.resolve();
+    expect(save).toHaveBeenCalledWith({
+      policy: "none",
+      showContent: true,
+      mutedUntil: { "dm:peer": until },
+    });
+  });
+
+  it("derives direct notices from desktop notifications and Do Not Disturb", () => {
+    expect(accountNoticePolicy(DEFAULT_NOTIFICATION_PREFERENCES)).toMatchObject({
+      policy: "direct",
+      mutedUntil: {},
+    });
+    expect(
+      accountNoticePolicy({
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        doNotDisturb: true,
+      }).policy,
+    ).toBe("none");
+    expect(
+      accountNoticePolicy({
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        desktop: false,
+      }).policy,
+    ).toBe("none");
   });
 
   it("writes nothing when nothing changed", () => {

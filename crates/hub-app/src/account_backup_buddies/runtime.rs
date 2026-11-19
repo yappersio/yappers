@@ -59,7 +59,7 @@ impl BackupBuddyRuntime {
 /// When a buddy is met next, how many meetings in a row failed, and whether the last one
 /// verified the buddy holds the newest backup.
 #[derive(Clone, Copy)]
-struct Due {
+pub(super) struct Due {
     at: Instant,
     failures: u32,
     verified: bool,
@@ -109,16 +109,23 @@ async fn meet_due(
     }
     let own = status.own_backup;
     // RS-6: a buddy whose friendship ended (removed, ignored or blocked) is not met, and the
-    // copy this device held for them goes.
+    // copy this device held for them goes. A friendship the view merely lost -- the freeze
+    // window after a device removal, until its cutoffs arrive -- keeps its copy and is not met
+    // for now; only an explicit ending drops a copy.
     let mut former = std::collections::BTreeSet::new();
+    let mut absent = std::collections::BTreeSet::new();
     if let Ok(friends) = app.backup_friends(account) {
         for buddy in status
             .buddies
             .iter()
             .filter(|buddy| !friends.contains(&buddy.account))
         {
-            former.insert(buddy.account);
             schedule.remove(&buddy.account);
+            if !app.backup_friend_ended(account, buddy.account) {
+                absent.insert(buddy.account);
+                continue;
+            }
+            former.insert(buddy.account);
             if buddy.holding.is_some()
                 && app
                     .store()
@@ -146,7 +153,7 @@ async fn meet_due(
         .buddies
         .iter()
         .filter(|buddy| buddy.trusted || buddy.trusts_back)
-        .filter(|buddy| !former.contains(&buddy.account))
+        .filter(|buddy| !former.contains(&buddy.account) && !absent.contains(&buddy.account))
     {
         if !has_own_statement(app, account, buddy.account) {
             schedule.remove(&buddy.account);
@@ -254,6 +261,16 @@ fn wall_clock_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+#[cfg(test)]
+pub(super) async fn meet_due_for_test(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    account: AccountId,
+    schedule: &mut BTreeMap<AccountId, Due>,
+) -> bool {
+    meet_due(app, endpoint, account, schedule).await
 }
 
 #[cfg(test)]

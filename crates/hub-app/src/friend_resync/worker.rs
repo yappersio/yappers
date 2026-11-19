@@ -172,10 +172,11 @@ fn settle_crossed_request(
     local: AccountId,
     peer: AccountId,
 ) -> Result<(), ResyncError> {
-    let Some((request_id, requested)) = crossed_request(app, checkpoint, local, peer)? else {
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    let Some((request_id, requested)) = crossed_request(app, checkpoint, local, peer, now_ms)?
+    else {
         return Ok(());
     };
-    let now_ms = hub_core::time::unix_now_ms_saturating();
     let card = app
         .prepared_local_hub_card(now_ms)?
         .ok_or("the local hub card is unavailable")?;

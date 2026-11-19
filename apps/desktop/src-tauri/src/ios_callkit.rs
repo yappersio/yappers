@@ -1,7 +1,9 @@
 //! CallKit acts only on the exact call currently owned here; it never unlocks the app.
+use crate::account_host::AccountRuntime;
 use crate::state::{DesktopState, encode_id};
 use hub_app::{DmCallDirection, DmCallPhase};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use tauri::{AppHandle, Listener, Manager};
 
 pub(crate) async fn action(
@@ -52,19 +54,22 @@ fn changed(app: &AppHandle) {
     crate::ios_push::deliver(0, event);
 }
 
-pub(crate) fn start(app: &AppHandle) {
-    let Some(state) = crate::account_host::current(app.app_handle()) else {
-        return;
-    };
-    let mut calls = state.subscribe_dm_call();
+/// Process-wide: an app-lock change re-sends the open account's call, with or without the
+/// caller's name.
+pub(crate) fn listen_app_lock(app: &AppHandle) {
     let lock_app = app.clone();
     app.listen(
         crate::app_lock_commands::APP_LOCK_CHANGED_EVENT,
         move |_| changed(&lock_app),
     );
-    let app = app.clone();
+}
+
+/// Per account (H3): follows this runtime's call, so after a swap CallKit hears the new
+/// account's calls. The task ends with the runtime.
+pub(crate) fn spawn(app: AppHandle, runtime: &Arc<AccountRuntime>) {
+    let mut calls = runtime.state().subscribe_dm_call();
     changed(&app);
-    crate::crash_capture::spawn_logged(async move {
+    runtime.spawn("ios-callkit", async move {
         while calls.changed().await.is_ok() {
             changed(&app);
         }

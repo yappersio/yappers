@@ -164,6 +164,126 @@ async fn a_skipped_frame_is_reported_as_send_pressure_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_soundboard_control_flood_closes_only_the_space_link() {
+    use hub_core::{
+        codec::OpaqueExtensions,
+        ids::{ManifestId, RoomChannelId, RoomId},
+        soundboard::{
+            SoundPackRef, SoundRef, SoundboardPlay, SoundboardPlayUnsigned, SoundboardRunId,
+            SoundboardScope,
+        },
+        wire::{Ed25519Signature, WireVersion},
+    };
+    use hub_crypto::{DeviceKeyBundle, IrohEndpointSecret, OsEntropy};
+    use hub_net::voice_link::{
+        MemoryVoiceNetwork, VoiceLinkCapacity, VoiceLinkParticipant, accept_voice_link,
+        dial_voice_link,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    let room = RoomId::from_bytes([51; 32]);
+    let channel = RoomChannelId::from_bytes([52; 32]);
+    let participant = |marker: u8| VoiceLinkParticipant {
+        room_id: room,
+        channel_id: channel,
+        account_id: account(marker),
+        manifest_id: ManifestId::from_bytes([marker; 32]),
+        join_id: VoiceJoinId::from_bytes([marker; 16]),
+        device: Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap()),
+    };
+    let local = participant(1);
+    let remote = participant(2);
+    let endpoints: Vec<_> = (1..=2u8)
+        .map(|marker| IrohEndpointSecret::from_bytes([marker; 32]).endpoint_id())
+        .collect();
+    let network = MemoryVoiceNetwork::new();
+    let incoming = network.listen(endpoints[0]);
+    let capacity = VoiceLinkCapacity::new();
+    let remote_capacity = VoiceLinkCapacity::new();
+    let dialer = network.dialer(endpoints[1]);
+    let local_authority = FairnessAuthority {
+        local: local.clone(),
+        peer: remote.clone(),
+        peer_endpoint: endpoints[1],
+    };
+    let remote_authority = FairnessAuthority {
+        local: remote.clone(),
+        peer: local.clone(),
+        peer_endpoint: endpoints[0],
+    };
+    let (dialed, accepted) = tokio::join!(
+        dial_voice_link(
+            dialer.as_ref(),
+            hub_net::endpoint_addr_from_id(endpoints[0]).unwrap(),
+            &remote_capacity,
+            &remote,
+            &remote_authority,
+        ),
+        async {
+            let inbound = capacity
+                .admit_inbound(incoming.accept().await.unwrap(), true)
+                .unwrap();
+            accept_voice_link(inbound, &local_authority).await
+        }
+    );
+    let remote_link = Arc::new(dialed.unwrap());
+    let (forward_inbox, _forward_receiver) = super::super::forward_control::forward_control_inbox();
+    let (ended, _ended) = mpsc::unbounded_channel();
+    let (events, _events) = mpsc::channel(8);
+    let space = SpaceLink::start(
+        SpaceLinkSetup {
+            link: Arc::new(accepted.unwrap()),
+            local_device: Arc::clone(&local.device),
+            peer_encryption_public_key: remote.device.encryption_key().public_key(),
+            peer_heard: Arc::new(AtomicBool::new(true)),
+            ended,
+            stream_inbox: None,
+            forward_inbox,
+        },
+        local.device.device_id(),
+        VoiceLinkId::new(1),
+        events,
+    )
+    .unwrap();
+
+    let play = SoundboardPlay {
+        version: WireVersion::new(),
+        unsigned: SoundboardPlayUnsigned {
+            version: WireVersion::new(),
+            scope: SoundboardScope::space(room, channel),
+            sender_account_id: remote.account_id,
+            sender_device_id: remote.device.device_id(),
+            sender_device_generation: remote.device.generation(),
+            run_id: SoundboardRunId::from_bytes([9; 16]),
+            sequence: 1,
+            created_at_ms: 1_790_000_000_000,
+            pack: SoundPackRef::DEFAULT,
+            sound: SoundRef::default_pack(1),
+            ext: OpaqueExtensions::default(),
+        },
+        device_signature: Ed25519Signature::from_bytes([7; 64]),
+    };
+    for _ in 0..=crate::audio_runtime::STREAM_CONTROL_BURST {
+        remote_link.send_soundboard(play.clone()).await.unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match remote_link.recv_control().await {
+                Ok(_) => continue,
+                Err(hub_net::voice_link::VoiceLinkError::ClosedByPeer { reason, .. }) => {
+                    assert_eq!(reason, hub_core::voice_link::VoiceLinkCloseReason::DONE);
+                    break;
+                }
+                Err(error) => panic!("unexpected error {error}"),
+            }
+        }
+    })
+    .await
+    .expect("a soundboard flood closes the link");
+    drop(space);
+}
+
+#[tokio::test(start_paused = true)]
 async fn authenticated_media_and_command_flood_preserves_actual_playout_flush_remove_and_stop() {
     use super::super::{
         live_audio_media_channel,

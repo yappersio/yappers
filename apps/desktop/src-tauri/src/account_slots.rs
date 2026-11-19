@@ -147,7 +147,14 @@ pub struct AccountEntry {
 pub struct AccountRegistry {
     pub version: u32,
     pub active: String,
+    /// Whether inactive accounts keep their light mailbox runtime (owner, 2026-11-15).
+    #[serde(default = "keep_inactive_connected_default")]
+    pub keep_inactive_connected: bool,
     pub accounts: Vec<AccountEntry>,
+}
+
+fn keep_inactive_connected_default() -> bool {
+    true
 }
 
 /// One entry of `push-routes.json`; the host writes it for external push tooling
@@ -263,6 +270,7 @@ impl AccountSlots {
         let mut registry = loaded.clone().unwrap_or(AccountRegistry {
             version: REGISTRY_VERSION,
             active: String::new(),
+            keep_inactive_connected: true,
             accounts: Vec::new(),
         });
         let mut changed = rebuilding;
@@ -388,6 +396,22 @@ impl AccountSlots {
         Ok(())
     }
 
+    /// Whether inactive accounts keep their light mailbox runtime.
+    #[must_use]
+    pub const fn keep_inactive_connected(&self) -> bool {
+        self.registry.keep_inactive_connected
+    }
+
+    /// Records the light-mode choice. Turning it off leaves the next tick to stop every
+    /// runtime; turning it on lets one start for each eligible inactive slot.
+    pub fn set_keep_inactive_connected(&mut self, enabled: bool) -> Result<(), AccountSlotsError> {
+        if self.registry.keep_inactive_connected == enabled {
+            return Ok(());
+        }
+        self.registry.keep_inactive_connected = enabled;
+        self.write()
+    }
+
     /// Marks the one slot the next start opens directly, or clears the mark. At most one
     /// slot carries it: enabling one clears every other.
     pub fn set_auto_open(&mut self, slot: &SlotId, enabled: bool) -> Result<(), AccountSlotsError> {
@@ -417,6 +441,20 @@ impl AccountSlots {
 
     /// Marks a routed wake: the slot waits for its person and its badge gains the wake.
     pub fn mark_push_wake(&mut self, slot: &SlotId) -> Result<(), AccountSlotsError> {
+        self.mark_activity(slot, 1)
+    }
+
+    /// Adds new activity a light runtime observed: the slot waits for its person and its badge
+    /// gains `count`, so a batch is one durable write rather than one per message.
+    pub fn mark_light_activity(
+        &mut self,
+        slot: &SlotId,
+        count: u32,
+    ) -> Result<(), AccountSlotsError> {
+        self.mark_activity(slot, count)
+    }
+
+    fn mark_activity(&mut self, slot: &SlotId, count: u32) -> Result<(), AccountSlotsError> {
         let entry = self
             .registry
             .accounts
@@ -424,7 +462,7 @@ impl AccountSlots {
             .find(|entry| entry.slot == slot.as_str())
             .ok_or(AccountSlotsError::UnknownSlot)?;
         entry.push_waiting = true;
-        entry.unread_count = entry.unread_count.saturating_add(1);
+        entry.unread_count = entry.unread_count.saturating_add(count);
         self.write()
     }
 
@@ -998,6 +1036,7 @@ mod tests {
         AccountRegistry {
             version: REGISTRY_VERSION,
             active: active.to_owned(),
+            keep_inactive_connected: true,
             accounts: entries,
         }
     }
@@ -1160,6 +1199,33 @@ mod tests {
 
         assert!(slots.unlisted_slot_dirs().unwrap().is_empty());
         fs::remove_dir(&junction).unwrap();
+    }
+
+    /// The light-mode switch rides the baseline registry and is on for a document that predates
+    /// the field: the safe default keeps the owner's decision.
+    #[test]
+    fn the_light_mode_switch_defaults_on_and_persists() {
+        let mut value = serde_json::to_value(registry(
+            "0001020304050607",
+            vec![entry("0001020304050607", "1011121314151617")],
+        ))
+        .unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("keep_inactive_connected");
+        let loaded: AccountRegistry = serde_json::from_value(value).unwrap();
+        assert!(loaded.keep_inactive_connected);
+
+        let root = tempfile::tempdir().unwrap();
+        let mut slots = AccountSlots::open(root.path(), 0).unwrap();
+        assert!(slots.keep_inactive_connected());
+        slots.set_keep_inactive_connected(false).unwrap();
+        assert!(
+            !AccountSlots::open(root.path(), 0)
+                .unwrap()
+                .keep_inactive_connected()
+        );
     }
 
     /// P8: the registry schema denies unknown fields and bounded values.

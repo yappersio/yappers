@@ -399,7 +399,7 @@ fn voice_link_bodies_meet_their_exact_bounds() {
 #[test]
 fn voice_link_frame_tags_and_close_reasons_are_open_and_roles_closed_sets() {
     // A tag this build does not know is unknown, never malformed.
-    for tag in [0, 12, 0x7f] {
+    for tag in [0, 13, 0x7f] {
         let mut encoded = vector("heartbeat.frame");
         encoded[1] = tag;
         assert!(

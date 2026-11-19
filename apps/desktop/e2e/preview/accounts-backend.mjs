@@ -60,6 +60,13 @@ export function accountsHandlers(world) {
       for (const row of world.accounts) row.autoOpen = enabled && row.slot === slot;
       return list(world);
     },
+    accounts_keep_inactive_connected() {
+      return world.keepInactiveConnected !== false;
+    },
+    accounts_set_keep_inactive_connected({ enabled }) {
+      world.keepInactiveConnected = enabled === true;
+      return world.keepInactiveConnected;
+    },
     accounts_report_unread({ count }) {
       const active = world.accounts.find((entry) => entry.active);
       if (active !== undefined) active.unreadCount = count;

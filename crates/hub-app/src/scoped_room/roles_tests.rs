@@ -878,6 +878,18 @@ fn summary_permissions_follow_an_assignment_and_an_unassignment() {
     ));
 }
 
+/// Design 3.2: a regular Space's default member mask lets a plain member use
+/// the soundboard, while managing its sounds stays a role or owner grant.
+#[test]
+fn a_regular_space_member_gets_use_soundboard_by_default() {
+    let owner = TestAccount::create("snd-default-owner");
+    let bob = TestAccount::create("snd-default-bob");
+    let (room_id, _) = room_with_members(&owner, &[&bob], 1_000);
+    let permissions = summary_of(&bob, room_id).permissions;
+    assert!(permissions.contains(RoomPermissions::USE_SOUNDBOARD));
+    assert!(!permissions.contains(RoomPermissions::MANAGE_SOUNDS));
+}
+
 #[test]
 fn role_changes_preserve_space_list_in_addition_to_report_access_events() {
     let owner = TestAccount::create("report-scope-owner");

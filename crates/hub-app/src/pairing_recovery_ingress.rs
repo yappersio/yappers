@@ -219,22 +219,19 @@ impl PairingRecoveryIngress {
             );
             PairingRecoveryServiceError::Unavailable
         })?;
+        // M-B: the lookup reads and validates the account's complete governance, so the
+        // bounded admission is charged before it: a stranger naming this account cannot make
+        // the device do that work for free. Requests that fail verification above cost nothing.
+        if !self.admission.charge(peer_endpoint_id) {
+            return Err(recovery_unavailable(
+                "recovery admission",
+                "AdmissionLimitOrUnavailable",
+            ));
+        }
         crate::pairing_approval::trace_pairing_activation(
             "recovery prepare request activation",
             request.unsigned.activation.is_some(),
         );
-        // PR-1: the admission budget is charged only once the lookup found the requester's
-        // authorization: a request no authorization matches costs no legitimate device a turn.
-        let charge = || {
-            if self.admission.charge(peer_endpoint_id) {
-                Ok(())
-            } else {
-                Err(recovery_unavailable(
-                    "recovery admission",
-                    "AdmissionLimitOrUnavailable",
-                ))
-            }
-        };
         // Source preparation checks exact selected authorization and current active
         // source before it reads the card. A stale publication is repaired through
         // current successor signing, never admitted as a current card.
@@ -243,14 +240,10 @@ impl PairingRecoveryIngress {
             Arc::clone(&self.local_device),
             self.app.store(),
         ) {
-            Ok(source) => {
-                charge()?;
-                source
-            }
+            Ok(source) => source,
             Err(PairingBootstrapSourceError::HubCardStore(
                 hub_store::HubCardStoreError::AuthorityMismatch,
             )) => {
-                charge()?;
                 self.refresh_source_publication(request.unsigned.source.account_id)?;
                 PairingBootstrapSource::prepare_recovery(
                     &request,
@@ -776,6 +769,55 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(ingress.admission.state.lock().unwrap().global_attempts, 1);
+    }
+
+    /// M-B: a request that verifies but names no authorization still makes this device load
+    /// and validate the account's complete governance. That work is bounded by the admission
+    /// budget, so the budget is charged before the lookup, not after it.
+    #[test]
+    fn a_request_naming_no_authorization_spends_recovery_admission() {
+        let fixture = Fixture::new();
+        let (_directory, store) = fixture.store();
+        let ingress = PairingRecoveryIngress::synthetic_source_binding(
+            Arc::new(HubApp::from_shared_store(Arc::new(store))),
+            Arc::clone(fixture.current_source()),
+            source_endpoint(),
+        );
+        let peer = fixture.transcript().offer.initiator_endpoint_id;
+        let request = request(&fixture, source_selector(&fixture), source_endpoint());
+        for _ in 0..2 {
+            assert!(
+                ingress
+                    .prepare_for_peer(
+                        peer,
+                        request.clone(),
+                        PairingRecoveryExporterSecret::try_from_bytes([121; 32]).unwrap(),
+                    )
+                    .is_err(),
+                "the lookup finds no matching authorization"
+            );
+        }
+        let state = ingress.admission.state.lock().unwrap();
+        assert_eq!(
+            state.global_attempts, 2,
+            "a stranger's invalid records spend the admission budget"
+        );
+        assert_eq!(state.subjects.get(&peer), Some(&2));
+        drop(state);
+        assert!(
+            ingress
+                .prepare_for_peer(
+                    peer,
+                    request,
+                    PairingRecoveryExporterSecret::try_from_bytes([121; 32]).unwrap(),
+                )
+                .is_err()
+        );
+        assert_eq!(
+            ingress.admission.state.lock().unwrap().global_attempts,
+            2,
+            "the peer's spent budget refuses further work"
+        );
     }
 
     #[test]
