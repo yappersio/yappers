@@ -35,15 +35,12 @@ pub(crate) fn init<R: Runtime>() -> TauriPlugin<R> {
 
 #[derive(Serialize)]
 struct IconArgs<'a> {
-    look: &'a str,
+    look: Option<&'a str>,
 }
 
-/// Enables the alias of `look` and disables the rest.
+/// Enables the alias of `look` and disables the rest; `None` is the default icon.
 pub(crate) fn set(look: Option<&str>) -> Result<(), String> {
-    let args = serde_json::to_value(IconArgs {
-        look: look.unwrap_or("sky-light"),
-    })
-    .map_err(|error| error.to_string())?;
+    let args = serde_json::to_value(IconArgs { look }).map_err(|error| error.to_string())?;
     let call = NATIVE.get().ok_or_else(|| "not registered".to_owned())?;
     call("setAppIcon", args).map(|_| ())
 }

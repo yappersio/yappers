@@ -71,15 +71,20 @@ fn look_png(look: Option<&str>) -> Result<(&'static str, &'static [u8]), Command
 /// switches its launcher alias, iOS sets its alternate icon.
 #[tauri::command]
 pub fn set_app_icon(app: AppHandle, look: Option<String>) -> Result<(), CommandError> {
-    let (look, png) = look_png(look.as_deref())?;
-    apply(&app, look, png).map_err(|error| {
-        tracing::warn!(%error, look, "the app icon could not be changed");
+    let (_, png) = look_png(look.as_deref())?;
+    apply(&app, look.as_deref(), png).map_err(|error| {
+        let label = look.as_deref().unwrap_or(DEFAULT_LOOK);
+        tracing::warn!(%error, look = label, "the app icon could not be changed");
         CommandError::from_code("app_icon_unavailable")
     })
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn apply<R: tauri::Runtime>(app: &AppHandle<R>, _look: &str, png: &[u8]) -> Result<(), String> {
+fn apply<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    _look: Option<&str>,
+    png: &[u8],
+) -> Result<(), String> {
     use tauri::Manager;
     use tauri::image::Image;
 
@@ -131,25 +136,33 @@ fn set_dock_icon(png: &[u8]) {
 }
 
 #[cfg(target_os = "android")]
-fn apply<R: tauri::Runtime>(_app: &AppHandle<R>, look: &str, _png: &[u8]) -> Result<(), String> {
-    crate::android_app_icon::set(Some(look))
+fn apply<R: tauri::Runtime>(
+    _app: &AppHandle<R>,
+    look: Option<&str>,
+    _png: &[u8],
+) -> Result<(), String> {
+    crate::android_app_icon::set(look)
 }
 
 #[cfg(target_os = "ios")]
-fn apply<R: tauri::Runtime>(app: &AppHandle<R>, look: &str, _png: &[u8]) -> Result<(), String> {
+fn apply<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    look: Option<&str>,
+    _png: &[u8],
+) -> Result<(), String> {
     let alternate = match look {
-        // The primary AppIcon is the default look.
-        DEFAULT_LOOK => None,
-        "sky-dark" => Some("AppIconSkyDark"),
-        "night-dark" => Some("AppIconNightDark"),
-        "lens-light" => Some("AppIconLensLight"),
-        "lens-dark" => Some("AppIconLensDark"),
-        "horizon-dark" => Some("AppIconHorizonDark"),
-        "pixel-light" => Some("AppIconPixelLight"),
-        "pixel-dark" => Some("AppIconPixelDark"),
-        "relay-dark" => Some("AppIconRelayDark"),
-        "terminal-dark" => Some("AppIconTerminalDark"),
-        _ => return Err(format!("no iOS icon for {look}")),
+        // The primary AppIcon is the default look, and null restores it.
+        None | Some(DEFAULT_LOOK) => None,
+        Some("sky-dark") => Some("AppIconSkyDark"),
+        Some("night-dark") => Some("AppIconNightDark"),
+        Some("lens-light") => Some("AppIconLensLight"),
+        Some("lens-dark") => Some("AppIconLensDark"),
+        Some("horizon-dark") => Some("AppIconHorizonDark"),
+        Some("pixel-light") => Some("AppIconPixelLight"),
+        Some("pixel-dark") => Some("AppIconPixelDark"),
+        Some("relay-dark") => Some("AppIconRelayDark"),
+        Some("terminal-dark") => Some("AppIconTerminalDark"),
+        Some(other) => return Err(format!("no iOS icon for {other}")),
     };
     let alternate = alternate.map(str::to_owned);
     app.run_on_main_thread(move || set_alternate_icon(alternate.as_deref()))
