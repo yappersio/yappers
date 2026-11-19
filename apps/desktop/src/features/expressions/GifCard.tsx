@@ -14,8 +14,10 @@ export type GifCardContent = ConversationGifSnapshot | ScopedMessageGif;
 
 /**
  * One received GIF: the animated rendition in normal mode, and in private
- * mode a placeholder that loads nothing until the reader chooses. The title
- * is plain text, never a link or a caption that could become one.
+ * mode a placeholder that loads nothing until the reader chooses and shows
+ * only the localized "GIF", never the sender's title (review M9). The title
+ * is the image's plain-text alt, never a link or a caption that could become
+ * one; the Space word filter masks or holds it like message text.
  */
 export function GifCard({
   gif,
@@ -76,7 +78,7 @@ export function GifCard({
     <div data-scope="gif-card" data-part="placeholder" data-state="private"
       style={{ aspectRatio: ratio }}
       className="hub-has-scope hub-scope-gif-card hub-has-part hub-part-placeholder">
-      <span data-type="caption" dir="auto">{gif.title}</span>
+      <span data-type="caption">{text.title}</span>
       <HubButton
         type="button"
         variant="secondary"
