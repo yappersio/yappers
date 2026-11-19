@@ -1494,7 +1494,8 @@ async fn poll_read(bot: &Bot, a: &Args<'_>) -> CmdResult {
         .state
         .scoped_channel_messages(space.clone(), channel.clone(), None, 50)
         .await?;
-    let page = serde_json::to_value(page).map_err(|error| CmdError::new("poll_read", error.to_string()))?;
+    let page = serde_json::to_value(page)
+        .map_err(|error| CmdError::new("poll_read", error.to_string()))?;
     let found = page["messages"]
         .as_array()
         .and_then(|messages| {

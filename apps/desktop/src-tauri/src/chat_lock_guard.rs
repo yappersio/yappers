@@ -52,6 +52,7 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         TargetSpec::Field("peerAccountId", DM),
     ),
     ("send_direct_poll", TargetSpec::Field("peerAccountId", DM)),
+    ("direct_poll_voters", TargetSpec::Field("peerAccountId", DM)),
     (
         "set_direct_poll_vote",
         TargetSpec::Field("peerAccountId", DM),
