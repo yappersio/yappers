@@ -8107,6 +8107,25 @@ fn authorize_moderation(
     if original.unsigned.id_body.author_account_id == body.author_account_id {
         return ScopedAuthorization::Admit;
     }
+    if body
+        .scope
+        .channel_id
+        .and_then(|channel_id| state.channel(channel_id))
+        .is_some_and(|channel| channel.expressions)
+    {
+        return match standing.verdict(
+            RoomPermissions::MANAGE_EXPRESSIONS,
+            ScopedRejectReason::ExpressionsPermissionDenied,
+        ) {
+            ScopedAuthorization::Admit => ScopedAuthorization::Admit,
+            ScopedAuthorization::Pending { .. } => ScopedAuthorization::Pending {
+                missing: Vec::new(),
+            },
+            ScopedAuthorization::NoEffect(_) | ScopedAuthorization::Reject(_) => {
+                ScopedAuthorization::NoEffect(ScopedRejectReason::ExpressionsPermissionDenied)
+            }
+        };
+    }
     standing.verdict(
         RoomPermissions::DELETE_OTHERS_MESSAGES,
         ScopedRejectReason::MessageDeletePermissionDenied,
