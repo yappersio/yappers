@@ -402,6 +402,43 @@ fn a_ticket_read_error_is_not_an_absent_ticket() {
     ));
 }
 
+/// A transient local failure is not the peer's fault: the queued update waits for the next pass
+/// instead of being discarded for good.
+#[test]
+fn a_transient_friend_update_failure_keeps_the_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(dir.path())).unwrap();
+    let account = hub_core::ids::AccountId::from_bytes([1; 32]);
+    let job = hub_core::mailbox::storage_types::client_enrollment::ClientMailboxUpdate {
+        account,
+        peer: hub_core::ids::AccountId::from_bytes([2; 32]),
+        generation: 1,
+        logical: hub_core::ids::DeliveryId::from_bytes([2; 16]),
+        seed: [2; 32],
+        created_at: 1,
+        staged: false,
+        ext: Default::default(),
+    };
+    for error in [
+        super::super::tickets::TicketIssueError::Repository(MailboxError::PendingAuthority),
+        super::super::tickets::TicketIssueError::Repository(MailboxError::Capacity(
+            hub_store::mailbox::MailboxPool::Metadata,
+        )),
+        super::super::tickets::TicketIssueError::Crypto(hub_crypto::CryptoError::InvalidSignature),
+    ] {
+        app.store()
+            .mailbox()
+            .queue_mailbox_updates_for_test(std::slice::from_ref(&job))
+            .unwrap();
+        assert!(skip_peer_update(&app, &job, error).is_err());
+        assert!(
+            app.store().mailbox().next_mailbox_update(account).unwrap() == Some(job.clone()),
+            "a transient failure keeps the job"
+        );
+        app.store().mailbox().discard_mailbox_update(&job).unwrap();
+    }
+}
+
 /// MC-1: a friend update that fails for its own peer leaves the queue, so the next friend's is
 /// not held behind it; a storage-side failure keeps it for the next pass.
 #[test]
@@ -439,7 +476,9 @@ fn a_peer_failure_skips_its_update_and_a_storage_failure_keeps_it() {
     skip_peer_update(
         &app,
         &first,
-        super::super::tickets::TicketIssueError::Repository(MailboxError::PendingAuthority),
+        super::super::tickets::TicketIssueError::Repository(MailboxError::InvalidInput(
+            "reply grant is revoked",
+        )),
     )
     .unwrap();
     assert!(

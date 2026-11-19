@@ -92,7 +92,10 @@ pub fn prepare_reply_grants(
                 );
             }
             if !allow_reactivate {
-                return Err(hub_store::mailbox::MailboxError::PendingAuthority.into());
+                return Err(hub_store::mailbox::MailboxError::InvalidInput(
+                    "reply grant is revoked",
+                )
+                .into());
             }
             OwnGrantPolicy {
                 max_items: grant.max_items,

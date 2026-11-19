@@ -1475,24 +1475,32 @@ pub(in crate::mailbox) fn stage_friend_update(
 }
 
 /// MC-1: a job that fails for its own peer (a revoked grant, a ticket that no longer verifies)
-/// leaves the queue, so the next friend's update is not held behind it forever. A storage
-/// failure keeps the job for the next pass.
+/// leaves the queue, so the next friend's update is not held behind it forever. Every other
+/// failure, including local authority, capacity and crypto failures, keeps the job for the next
+/// pass: discarding it would drop the peer's new-store notification for good.
 fn skip_peer_update(
     app: &HubApp,
     job: &hub_core::mailbox::storage_types::client_enrollment::ClientMailboxUpdate,
     error: super::tickets::TicketIssueError,
 ) -> Result<(), super::tickets::TicketIssueError> {
-    if matches!(
-        error,
-        super::tickets::TicketIssueError::Repository(
-            MailboxError::Store(_) | MailboxError::StateChanged | MailboxError::Entropy(_)
-        ) | super::tickets::TicketIssueError::Discovery(_)
-    ) {
+    if !peer_specific_failure(&error) {
         return Err(error);
     }
     tracing::debug!(%error, "mailbox friend update skipped for its peer");
     app.store().mailbox().discard_mailbox_update(job)?;
     Ok(())
+}
+
+/// Whether `error` can only be fixed by new evidence from the peer: a ticket that cannot be
+/// composed or no longer verifies, or a reply grant this account explicitly revoked (only its
+/// own request action may reactivate it). Nothing local repairs these for this job.
+fn peer_specific_failure(error: &super::tickets::TicketIssueError) -> bool {
+    matches!(
+        error,
+        super::tickets::TicketIssueError::Bound
+            | super::tickets::TicketIssueError::Canonical(_)
+            | super::tickets::TicketIssueError::Repository(MailboxError::InvalidInput(_))
+    )
 }
 
 pub(in crate::mailbox) fn first_update_check_needed(
