@@ -1229,7 +1229,9 @@ fn revision_quota_and_multi_revision_cancel_are_bounded() {
         .outbox()
         .enqueue_new(sender(), recipient(), &mut first_entropy, build_envelope)
         .unwrap();
-    for revision in 1..8_u8 {
+    // The delivery keeps one current copy; the quota is the product's limit.
+    const QUOTA: u8 = 64;
+    for revision in 1..QUOTA {
         let mut entropy = TwoFillEntropy::new(170 + revision, 180 + revision);
         let refreshed = store
             .outbox()
@@ -1254,7 +1256,7 @@ fn revision_quota_and_multi_revision_cancel_are_bounded() {
             .unwrap()
             .envelope
             .delivery_revision,
-        7
+        u32::from(QUOTA - 1)
     );
     assert_eq!(
         store
