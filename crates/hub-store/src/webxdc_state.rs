@@ -820,17 +820,6 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(updates)
     }
 
-    /// The newest local serial the instance holds, 0 for none.
-    pub fn head_serial(
-        &self,
-        account: AccountId,
-        instance: &WebxdcInstanceId,
-    ) -> Result<u64, WebxdcStateError> {
-        Ok(self
-            .instance(account, instance)?
-            .map_or(0, |record| record.next_serial.saturating_sub(1)))
-    }
-
     /// The newest author serial this device holds per author device of the
     /// instance, sorted by account and device: the causal set a new update
     /// from this device is authored against.
@@ -876,28 +865,6 @@ impl<'store> WebxdcStateRepository<'store> {
             }
         }
         Ok(cursors)
-    }
-
-    /// The largest serial this device holds from `author_device`, 0 for none.
-    pub fn author_cursor(
-        &self,
-        account: AccountId,
-        instance: &WebxdcInstanceId,
-        author_account: AccountId,
-        author_device: DeviceId,
-    ) -> Result<u64, WebxdcStateError> {
-        let read = self.store.database().begin_read()?;
-        let table = read.open_table(schema::WEBXDC_UPDATE_CURSORS)?;
-        let Some(value) =
-            table.get(cursor_key(account, instance, author_account, author_device).as_slice())?
-        else {
-            return Ok(0);
-        };
-        let serial: [u8; 8] = value
-            .value()
-            .try_into()
-            .map_err(|_| WebxdcStateError::Corrupt("update cursor sequence"))?;
-        Ok(u64::from_be_bytes(serial))
     }
 
     /// Insert an instance record unless this device already holds the instance.
@@ -1859,13 +1826,6 @@ mod tests {
                     serial: 7,
                 },
             ]
-        );
-        assert_eq!(
-            store
-                .webxdc_state()
-                .author_cursor(ACCOUNT, &INSTANCE, PEER, DEVICE)
-                .unwrap(),
-            4
         );
     }
 
