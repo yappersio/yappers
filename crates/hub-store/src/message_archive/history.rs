@@ -960,6 +960,10 @@ impl MessageArchiveRepository<'_> {
             crate::WebxdcUpdateOutcome::InvalidPayload => {
                 return Ok(crate::WebxdcAuthorOutcome::InvalidUpdate);
             }
+            // The instance was read above, so a local author can never be pending.
+            crate::WebxdcUpdateOutcome::Pending | crate::WebxdcUpdateOutcome::PendingLimit => {
+                return Ok(crate::WebxdcAuthorOutcome::UnknownInstance);
+            }
         };
         // Re-read: the append above advanced the local serial and the counters.
         let fresh = {

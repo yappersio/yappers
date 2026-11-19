@@ -584,11 +584,12 @@ fn prepare_validated_record_in_write(
 fn apply_webxdc_in_write(
     write: &redb::WriteTransaction,
     webxdc: Option<&PreparedWebxdcInstance>,
+    now_ms: u64,
 ) -> Result<(), MessageArchiveStoreError> {
     let Some(webxdc) = webxdc else {
         return Ok(());
     };
-    crate::webxdc_state::insert_instance_in_write(
+    crate::webxdc_state::insert_instance_in_write_at(
         write,
         &crate::WebxdcInstance {
             account: webxdc.account,
@@ -609,6 +610,7 @@ fn apply_webxdc_in_write(
             last_seen_serial: 0,
             created_at_ms: webxdc.created_at_ms,
         },
+        now_ms,
     )?;
     Ok(())
 }
@@ -665,7 +667,7 @@ fn apply_prepared_in_write(
             return Ok(MessageArchiveInsertOutcome::Deleted);
         }
         apply_replacement_in_write(write, &replacement)?;
-        apply_webxdc_in_write(write, prepared.webxdc())?;
+        apply_webxdc_in_write(write, prepared.webxdc(), message.admitted_at_ms)?;
         return Ok(MessageArchiveInsertOutcome::Inserted {
             archive_seq: message.archive_seq,
         });
@@ -682,7 +684,7 @@ fn apply_prepared_in_write(
         if let Some(plan) = prepared.pending_reactions() {
             plan.apply_in_write(write)?;
         }
-        apply_webxdc_in_write(write, prepared.webxdc())?;
+        apply_webxdc_in_write(write, prepared.webxdc(), message.admitted_at_ms)?;
         return Ok(outcome);
     }
     let Some(PreparedRecord {
@@ -840,7 +842,7 @@ fn apply_prepared_in_write(
         plan.apply_in_write(write)?;
     }
     super::pending_cleanup::enqueue_in_write(write, message.account_id, message.delivery_id)?;
-    apply_webxdc_in_write(write, prepared.webxdc())?;
+    apply_webxdc_in_write(write, prepared.webxdc(), message.admitted_at_ms)?;
     Ok(MessageArchiveInsertOutcome::Inserted {
         archive_seq: message.archive_seq,
     })

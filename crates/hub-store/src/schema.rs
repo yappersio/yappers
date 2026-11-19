@@ -616,6 +616,9 @@ pub(crate) const WEBXDC_UPDATE_CURSORS: TableDefinition<&[u8], &[u8]> =
 // One remote author's update token bucket per instance: count, not content.
 pub(crate) const WEBXDC_UPDATE_RATES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_update_rates");
+// Updates that arrived before the DM that carries their instance.
+pub(crate) const WEBXDC_PENDING_UPDATES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_pending_updates");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.

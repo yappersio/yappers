@@ -722,10 +722,11 @@ impl<'store> InboxRepository<'store> {
                     &update.instance,
                 )
                 .map_err(|error| InboxStoreError::MessageArchive(error.into()))?;
-                let Some(instance) = instance else {
-                    return Ok(());
-                };
-                if instance.peer != author_account {
+                // The instance may not have arrived yet; the update waits for it,
+                // so the receipt never implies an update that was forgotten.
+                if let Some(instance) = &instance
+                    && instance.peer != author_account
+                {
                     return Ok(());
                 }
                 let _ = crate::webxdc_state::append_update_in_write(

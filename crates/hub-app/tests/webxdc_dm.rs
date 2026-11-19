@@ -428,8 +428,10 @@ async fn a_build_that_does_not_know_the_update_parks_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_update_without_its_instance_is_not_stored() {
+async fn an_update_that_arrives_before_its_instance_is_applied_when_the_instance_lands() {
     let fixture = Fixture::new().await;
+    // The mailbox or a sibling's live history can deliver an update before the
+    // instance message. The packet is receipted and the update waits.
     fixture
         .receive(
             WEBXDC_UPDATE_CONTENT_TYPE,
@@ -439,9 +441,34 @@ async fn an_update_without_its_instance_is_not_stored() {
             1_000,
         )
         .await
-        .unwrap();
+        .expect("the packet must still be receipted");
     assert!(fixture.instance(INSTANCE).is_none());
     assert!(fixture.updates(INSTANCE).is_empty());
+    assert_eq!(
+        fixture
+            .app
+            .store()
+            .webxdc_state()
+            .pending_updates(fixture.local_account(), &INSTANCE)
+            .unwrap()
+            .len(),
+        1,
+        "the update waits for its instance"
+    );
+
+    fixture
+        .receive(
+            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+            &fixture.instance_message(INSTANCE, SALT),
+            1,
+            2,
+            1_100,
+        )
+        .await
+        .unwrap();
+    let updates = fixture.updates(INSTANCE);
+    assert_eq!(updates.len(), 1, "the waiting update is applied");
+    assert_eq!(updates[0].payload, br#"{"n":1}"#.to_vec());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -465,8 +492,8 @@ async fn the_open_snapshot_pages_every_stored_update() {
             .append_update(
                 fixture.local_account(),
                 &INSTANCE,
-                fixture.peer_account(),
-                fixture.peer.device.device_id(),
+                fixture.local_account(),
+                fixture.local.device.device_id(),
                 serial,
                 br#"{"n":1}"#.to_vec(),
                 String::new(),
