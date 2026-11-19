@@ -327,7 +327,8 @@ impl<E, C> PairingConfirmationService<E, C> {
             device_limit_refusals,
             comparison_events,
             #[cfg(test)]
-            auto_match_comparison: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            // Tests exercise the production comparison answer path unless they opt in.
+            auto_match_comparison: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(test)]
             answer_wrong_comparison_tag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             state: Arc::new(Mutex::new(PairingServiceState {
