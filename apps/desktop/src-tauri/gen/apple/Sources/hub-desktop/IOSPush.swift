@@ -201,9 +201,9 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     }
     json.withCString { rustPushEvent($0, id) }
   }
-  /// The gateway's optional slot route: 16 lowercase hex characters.
+  /// The gateway's optional per-wake tag: a 16-byte nonce and an 8-byte tag, 48 lowercase hex.
   private func routeTag(_ info: [AnyHashable: Any]) -> String? {
-    guard let tag = info["t"] as? String, tag.count == 16,
+    guard let tag = info["t"] as? String, tag.count == 48,
       tag.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { return nil }
     return tag
   }
