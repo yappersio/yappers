@@ -2891,7 +2891,13 @@ fn a_non_managers_sync_records_the_category_loss_and_asks_for_a_sweep() {
         )
         .expect("define the managers' role");
     rooms
-        .assign_role(owner.device(), room_id, managers, moderator.account_id(), 1_210)
+        .assign_role(
+            owner.device(),
+            room_id,
+            managers,
+            moderator.account_id(),
+            1_210,
+        )
         .expect("give the moderator manage_roles");
     let category = rooms
         .create_category(owner.device(), room_id, "quiet", 1_220)
@@ -3006,11 +3012,12 @@ fn a_non_managers_sync_records_the_category_loss_and_asks_for_a_sweep() {
     );
     assert_eq!(target.losses, Some(BTreeSet::from([channel_loss])));
 
-    let operation = authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
-        .expect("read the owner's Space scope")
-        .into_iter()
-        .find(|operation| operation.unsigned.operation_id == category_loss)
-        .expect("the owner holds its category override");
+    let operation =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+            .expect("read the owner's Space scope")
+            .into_iter()
+            .find(|operation| operation.unsigned.operation_id == category_loss)
+            .expect("the owner holds its category override");
     let admission = ScopedLiveAdmission {
         operations: vec![ScopedLiveOperation {
             operation,
@@ -3039,7 +3046,10 @@ fn a_refused_offer_does_not_appoint_the_heir() {
         heir.account_id(),
         2_000,
     );
-    assert!(refused.is_err(), "the owner cannot sign with the heir's root");
+    assert!(
+        refused.is_err(),
+        "the owner cannot sign with the heir's root"
+    );
     let state = space_state(&owner, room_id);
     assert!(
         !state.is_admin(heir.account_id()),

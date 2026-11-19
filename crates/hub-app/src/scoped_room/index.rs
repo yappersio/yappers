@@ -8281,8 +8281,10 @@ pub(super) fn history_next_chain(
     after_chain: Option<HistoryChain>,
     work: &mut usize,
 ) -> Result<Option<HistoryChain>, ScopedRoomError> {
-    Ok(history_next_chain_with_tip(store, room_id, channel_id, after_chain, work)?
-        .map(|(chain, _)| chain))
+    Ok(
+        history_next_chain_with_tip(store, room_id, channel_id, after_chain, work)?
+            .map(|(chain, _)| chain),
+    )
 }
 
 /// [`history_next_chain`] with the chain's tip position, for a caller that

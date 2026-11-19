@@ -557,16 +557,24 @@ pub(super) fn sweep_trigger(
                 | DecodedRoomScopedControlAction::OwnershipAccepted(_),
                 None,
             ) => (SweptChannels::Every, true, false),
-            (DecodedRoomScopedControlAction::ChannelAccessGranted(_), Some(channel_id)) => {
-                (SweptChannels::Only(BTreeSet::from([channel_id])), false, false)
-            }
-            (DecodedRoomScopedControlAction::ChannelAccessRevoked(_), Some(channel_id)) => {
-                (SweptChannels::Only(BTreeSet::from([channel_id])), true, false)
-            }
+            (DecodedRoomScopedControlAction::ChannelAccessGranted(_), Some(channel_id)) => (
+                SweptChannels::Only(BTreeSet::from([channel_id])),
+                false,
+                false,
+            ),
+            (DecodedRoomScopedControlAction::ChannelAccessRevoked(_), Some(channel_id)) => (
+                SweptChannels::Only(BTreeSet::from([channel_id])),
+                true,
+                false,
+            ),
             // ADR 0061: a channel override reduction is a loss in its own
             // channel; a category reduction reaches every channel following it.
             (DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_), Some(channel_id)) => {
-                (SweptChannels::Only(BTreeSet::from([channel_id])), true, false)
+                (
+                    SweptChannels::Only(BTreeSet::from([channel_id])),
+                    true,
+                    false,
+                )
             }
             (DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_), None) => {
                 (SweptChannels::Every, true, false)
@@ -574,9 +582,11 @@ pub(super) fn sweep_trigger(
             // A sync applies the category's (or its own) layer, whose loss ids
             // this batch does not name: let the sweep record every unrecorded
             // loss in the channel.
-            (DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_), Some(channel_id)) => {
-                (SweptChannels::Only(BTreeSet::from([channel_id])), true, true)
-            }
+            (DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_), Some(channel_id)) => (
+                SweptChannels::Only(BTreeSet::from([channel_id])),
+                true,
+                true,
+            ),
             _ => continue,
         };
         every_loss |= all;

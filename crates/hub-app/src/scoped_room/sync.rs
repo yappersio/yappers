@@ -10657,9 +10657,7 @@ fn history_page_step(
     {
         match index::history_successor(store, &chain.reference(), seq, operation_id, work) {
             Ok(Some((next_seq, next_op))) if next_seq < cap => {
-                return Ok(HistoryPageStep::Serve(
-                    chain, next_seq, next_op, false, cap,
-                ));
+                return Ok(HistoryPageStep::Serve(chain, next_seq, next_op, false, cap));
             }
             Ok(_) => {}
             Err(ScopedRoomError::ActionAdmissionUnavailable) => {

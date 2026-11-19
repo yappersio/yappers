@@ -494,7 +494,14 @@ impl ScopedRoomUseCases {
         // manager's device records the loss and rotates when the line is old,
         // and a non-manager's change is swept by a manager's watcher.
         let rotate = manages_channels(&state, account_id);
-        self.author_loss_batch(device, author, vec![operation], rotate, invalidations, now_ms)?;
+        self.author_loss_batch(
+            device,
+            author,
+            vec![operation],
+            rotate,
+            invalidations,
+            now_ms,
+        )?;
         Ok(operation_id)
     }
 
