@@ -3847,7 +3847,8 @@ impl ScopedRoomUseCases {
         authoring::require_space_member(&context_state, room_id, account_id)?;
         // #220: before anything is judged or signed, the references this
         // account may make, and no private channel's name in the text.
-        let (text, refs) = text_refs::author_text_refs(&context_state, account_id, text, refs);
+        let (text, refs) =
+            text_refs::author_text_refs(&context_state, account_id, channel_id, text, refs);
         let text = text.as_str();
         let reply_to = reply_to
             .map(|target| self.require_reply_target(room_id, channel_id, target))
@@ -4098,7 +4099,8 @@ impl ScopedRoomUseCases {
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         // #220: the edit's own references replace the message's, made as a
         // new message's are.
-        let (text, refs) = text_refs::author_text_refs(&context_state, account_id, text, refs);
+        let (text, refs) =
+            text_refs::author_text_refs(&context_state, account_id, channel_id, text, refs);
         let text = text.as_str();
         // Test round 1, T34: an edit is refused as a new message would be, before anything
         // is signed.

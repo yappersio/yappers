@@ -77,11 +77,15 @@ pub(super) struct ShownRef {
 /// private channel rewritten to [`CHANNEL_REF_NEUTRAL`], and the references
 /// of `refs` that `author` may make in `state`, in that text, ascending.
 /// `refs` are byte ranges of `text`; an unusable or overlapping one, and one
-/// naming what the author may not name, is dropped. The rewrite never adds a
-/// character, so the text stays within its character bound.
+/// naming what the author may not name, is dropped. A private channel's
+/// reference is kept only in that channel's own messages: posted elsewhere
+/// it would carry its id to readers who cannot see the channel, so only the
+/// neutral text remains. The rewrite never adds a character, so the text
+/// stays within its character bound.
 pub(super) fn author_text_refs(
     state: &GovernanceState,
     author: AccountId,
+    posted_in: RoomChannelId,
     text: &str,
     refs: &[TextRef],
 ) -> (String, Vec<TextRef>) {
@@ -98,12 +102,15 @@ pub(super) fn author_text_refs(
         if reference.start < at {
             continue;
         }
+        let mut keep = true;
         let rewrite = match reference.target {
             TextRefTarget::Channel(channel_id) => {
                 if !reads_channel(state, author, channel_id) {
                     continue;
                 }
-                state.is_private(channel_id)
+                let private = state.is_private(channel_id);
+                keep = !private || channel_id == posted_in;
+                private
             }
             TextRefTarget::Member(account_id) => {
                 if !state.is_member(account_id) {
@@ -125,11 +132,13 @@ pub(super) fn author_text_refs(
         } else {
             shown.push_str(&text[reference.start..reference.end]);
         }
-        kept.push(TextRef {
-            start,
-            end: shown.len(),
-            target: reference.target,
-        });
+        if keep {
+            kept.push(TextRef {
+                start,
+                end: shown.len(),
+                target: reference.target,
+            });
+        }
         at = reference.end;
     }
     shown.push_str(&text[at..]);
