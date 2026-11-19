@@ -375,3 +375,29 @@ describe("MessageTimeline host GIF null", () => {
     expect(html).not.toContain("GIF unavailable");
   });
 });
+
+// Review M4: a DM sticker shows as the sticker, not as its text or file card,
+// once this device holds its one file.
+describe("MessageTimeline DM sticker", () => {
+  it("shows a held sticker as the sticker view, with no text or file card", () => {
+    const [parsed] = parseConversationPage({
+      revision: 1, locked: false, nextBeforeSeq: null,
+      readThroughSeq: null, readThroughCreatedAtMs: null,
+      messages: [{
+        direction: "incoming", peerAccountId: PEER_ACCOUNT_ID, deliveryId: "d".repeat(32),
+        packetId: "c".repeat(64), createdAtMs: BASE_MS, admittedAtMs: BASE_MS, archiveSeq: "1",
+        pageCursor: "1", text: "", editedAtMs: null, unreadable: false, replyTo: null,
+        attachments: [{
+          contentId: "e".repeat(64), fileName: "sticker.webp", mediaType: "image/webp",
+          plaintextBytes: 300, state: "available", failure: null, fetchCancelId: null,
+        }],
+        gif: null, reactions: [],
+        sticker: { title: "wave", width: 64, height: 64, stickerId: "f".repeat(64) },
+      }],
+    }).messages;
+    expect(parsed.sticker?.title).toBe("wave");
+    const html = render([parsed]);
+    expect(html).toContain('data-scope="sticker-message"');
+    expect(html).not.toContain("sticker.webp");
+  });
+});

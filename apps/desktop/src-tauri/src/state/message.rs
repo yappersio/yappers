@@ -3,7 +3,7 @@ use std::sync::{Arc, atomic::Ordering};
 use hub_app::{
     ConversationAroundPage, ConversationExpression, ConversationGif, ConversationHistoryPage,
     ConversationMessage, ConversationPlaceholder, ConversationReply, ConversationReplyState,
-    MessageHistoryError,
+    ConversationSticker, MessageHistoryError,
 };
 use hub_core::giphy::{GiphyGif, GiphyGifId, GiphyMediaUrl, GiphyTitle};
 use hub_crypto::{LocalMessageDirection, OsEntropy};
@@ -168,6 +168,9 @@ struct ConversationMessageSnapshot {
     /// A GIF reference that does not validate: "GIF unavailable", no image.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     gif_invalid: bool,
+    /// Review M4: the sticker this DM's one file is; sent only for one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sticker: Option<ConversationStickerSnapshot>,
     reactions: Vec<ConversationReactionSnapshot>,
     /// #142: whether the shared register pins this DM; sent only when true.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -249,6 +252,27 @@ impl From<ConversationGif> for ConversationGifSnapshot {
             still_url: gif.still_url,
             width: gif.width,
             height: gif.height,
+        }
+    }
+}
+
+/// One DM sticker's marker, as the webview shows it (review M4).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationStickerSnapshot {
+    title: String,
+    width: u16,
+    height: u16,
+    sticker_id: String,
+}
+
+impl From<ConversationSticker> for ConversationStickerSnapshot {
+    fn from(sticker: ConversationSticker) -> Self {
+        Self {
+            title: sticker.title,
+            width: sticker.width,
+            height: sticker.height,
+            sticker_id: encode_id(&sticker.sticker_id),
         }
     }
 }
@@ -988,6 +1012,7 @@ impl ConversationMessageSnapshot {
                 attachments: Vec::new(),
                 gif: None,
                 gif_invalid: false,
+                sticker: None,
             };
         }
         Self {
@@ -1024,6 +1049,7 @@ impl ConversationMessageSnapshot {
                 .collect(),
             gif: message.gif.map(ConversationGifSnapshot::from),
             gif_invalid: message.gif_invalid,
+            sticker: message.sticker.map(ConversationStickerSnapshot::from),
         }
     }
 }
@@ -1111,6 +1137,7 @@ mod tests {
             attachments: Vec::new(),
             gif: None,
             gif_invalid: false,
+            sticker: None,
             reactions: Vec::new(),
             pinned: false,
             pinned_at_ms: 0,

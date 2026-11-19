@@ -9,8 +9,9 @@ use hub_core::{
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
         DIRECT_MESSAGE_GIF_CONTENT_TYPE, DIRECT_MESSAGE_PIN_CONTENT_TYPE,
         DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage, DirectMessageAttachment,
-        DirectMessageAttachments, DirectMessageAttachmentsText, DirectMessageDelete,
-        DirectMessageEdit, DirectMessageGif, DirectMessageReaction, DirectMessageText,
+        DirectMessageAttachments, DirectMessageAttachmentsExt, DirectMessageAttachmentsText,
+        DirectMessageDelete, DirectMessageEdit, DirectMessageGif, DirectMessageReaction,
+        DirectMessageText,
     },
     dm_history::{
         DecodedDmHistoryEntry, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt, DmHistoryEntry,
@@ -19,6 +20,7 @@ use hub_core::{
     giphy::GiphyGif,
     ids::{AccountId, ContentId, DeliveryId, DeviceId, PacketId},
     packet::PacketEnvelope,
+    sticker::{STICKER_MAX_BYTES, StickerMarker},
     wire::{ActivityDirection, ContentType, ContentTypeError, WireVersion},
 };
 use hub_crypto::{
@@ -106,6 +108,9 @@ pub struct ConversationMessage {
     /// A GIF reference that does not validate: the row shows "GIF
     /// unavailable" and never an image or a URL.
     pub gif_invalid: bool,
+    /// The sticker a DM's one file is (review M4), `None` for every other DM
+    /// and for a marker whose file cannot be a sticker.
+    pub sticker: Option<ConversationSticker>,
     pub reactions: Vec<ConversationReaction>,
     /// #142: whether the shared pin register says this DM is pinned.
     pub pinned: bool,
@@ -172,6 +177,39 @@ impl From<GiphyGif> for ConversationGif {
     }
 }
 
+/// A DM sticker's marker as a conversation shows it (review M4): the title,
+/// the dimensions and the id its bytes must hash to before they show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationSticker {
+    pub title: String,
+    pub width: u16,
+    pub height: u16,
+    pub sticker_id: [u8; 32],
+}
+
+impl From<StickerMarker> for ConversationSticker {
+    fn from(marker: StickerMarker) -> Self {
+        Self {
+            title: marker.title.as_str().to_owned(),
+            width: marker.width,
+            height: marker.height,
+            sticker_id: marker.sticker_id,
+        }
+    }
+}
+
+/// Whether `marker` may stand for `attachments` (review M4): a valid marker
+/// on exactly one WebP within the sticker bound. The bytes themselves are
+/// checked against the id where they are read.
+pub(crate) fn sticker_fits(
+    marker: &StickerMarker,
+    attachments: &[DirectMessageAttachment],
+) -> bool {
+    marker.validate().is_ok()
+        && matches!(attachments, [file]
+            if file.media_type.as_str() == "image/webp" && file.plaintext_bytes <= STICKER_MAX_BYTES)
+}
+
 /// What an expression reply quotes instead of a third-party title: the UI
 /// localizes `GIF` and `Sticker`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,6 +251,8 @@ pub(crate) struct OpenedDirectMessage {
     pub(crate) attachments: Vec<DirectMessageAttachment>,
     pub(crate) gif: Option<ConversationGif>,
     pub(crate) gif_invalid: bool,
+    /// The DM's sticker marker, kept only when [`sticker_fits`] its file.
+    pub(crate) sticker: Option<StickerMarker>,
 }
 
 impl OpenedDirectMessage {
@@ -220,7 +260,7 @@ impl OpenedDirectMessage {
     /// files and says nothing, its first file's name. A GIF quotes nothing
     /// here; [`Self::reply_expression`] names it.
     fn excerpt_source(&self) -> &str {
-        if self.gif.is_some() || self.gif_invalid {
+        if self.gif.is_some() || self.gif_invalid || self.sticker.is_some() {
             return "";
         }
         match self.attachments.first() {
@@ -231,7 +271,12 @@ impl OpenedDirectMessage {
 
     /// The expression a reply to this DM quotes, when it is one.
     fn reply_expression(&self) -> Option<ConversationExpression> {
-        (self.gif.is_some() || self.gif_invalid).then_some(ConversationExpression::Gif)
+        if self.gif.is_some() || self.gif_invalid {
+            return Some(ConversationExpression::Gif);
+        }
+        self.sticker
+            .is_some()
+            .then_some(ConversationExpression::Sticker)
     }
 }
 
@@ -528,6 +573,43 @@ impl<'app> MessageHistoryUseCases<'app> {
             text: DirectMessageAttachmentsText::new(text.to_owned())?,
             attachments: BoundedVec::new(attachments)?,
             ext: Default::default(),
+        };
+        Ok(DirectMessageDraft {
+            content_type: ContentType::new(DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE.to_owned())?,
+            payload: encode_canonical_body(&body)?,
+        })
+    }
+
+    /// Frames one outgoing DM to `peer` that is one sticker (review M4):
+    /// `attachment`, the sticker's one WebP that
+    /// `crate::stage_direct_message_sticker` staged or reused, carrying
+    /// `marker` in the DM's even extension field 2, with no caption,
+    /// answering the DM delivered as `reply_to` as [`Self::direct_message`]
+    /// does. A marker that does not fit its file is
+    /// [`MessageHistoryError::InvalidSticker`].
+    pub fn direct_message_sticker(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        attachment: DirectMessageAttachment,
+        marker: StickerMarker,
+        reply_to: Option<DeliveryId>,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        if !sticker_fits(&marker, std::slice::from_ref(&attachment)) {
+            return Err(MessageHistoryError::InvalidSticker);
+        }
+        if let Some(reply_to) = reply_to {
+            self.require_reply_target_in_conversation(local_account, peer, reply_to)?;
+        }
+        let body = DirectMessageAttachments {
+            version: WireVersion::new(),
+            reply_to,
+            text: DirectMessageAttachmentsText::new(String::new())?,
+            attachments: BoundedVec::new(vec![attachment])?,
+            ext: DirectMessageAttachmentsExt {
+                sticker: Some(marker),
+                ..Default::default()
+            },
         };
         Ok(DirectMessageDraft {
             content_type: ContentType::new(DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE.to_owned())?,
@@ -1151,6 +1233,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 attachments: Vec::new(),
                 gif: None,
                 gif_invalid: false,
+                sticker: None,
             });
             let reply_to = match message.reply_to() {
                 Some(target) => Some(self.resolve_reply(
@@ -1185,6 +1268,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                     .collect(),
                 gif: body.gif,
                 gif_invalid: body.gif_invalid,
+                sticker: body.sticker.map(ConversationSticker::from),
                 text: body.text,
                 unreadable,
                 edited_at_ms,
@@ -1360,14 +1444,21 @@ pub(crate) fn open_archived(
             attachments: Vec::new(),
             gif: None,
             gif_invalid: false,
+            sticker: None,
         },
         ArchivedMessageBody::Attachments => {
             let body = decode_canonical_body::<DirectMessageAttachments>(&body)?;
+            let attachments = body.attachments.into_inner();
+            let sticker = body
+                .ext
+                .sticker
+                .filter(|marker| sticker_fits(marker, &attachments));
             OpenedDirectMessage {
                 text: body.text.into_inner(),
-                attachments: body.attachments.into_inner(),
+                attachments,
                 gif: None,
                 gif_invalid: false,
+                sticker,
             }
         }
         ArchivedMessageBody::Gif => {
@@ -1378,6 +1469,7 @@ pub(crate) fn open_archived(
                 attachments: Vec::new(),
                 gif: valid.then(|| body.gif.into()),
                 gif_invalid: !valid,
+                sticker: None,
             }
         }
     })
@@ -1465,6 +1557,10 @@ pub enum MessageHistoryError {
     /// A GIF reference fails the GIPHY media grammar.
     #[error("the GIF reference is not a valid GIPHY media reference")]
     InvalidGif,
+    /// A sticker marker does not fit its file: no single WebP within the
+    /// sticker bound, or an invalid marker.
+    #[error("the sticker does not fit its file")]
+    InvalidSticker,
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]

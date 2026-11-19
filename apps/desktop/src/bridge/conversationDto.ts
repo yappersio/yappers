@@ -14,7 +14,7 @@ const MESSAGE_KEYS = ["direction", "peerAccountId", "deliveryId", "packetId", "c
 /** Keys the host sends only when they apply (#142 pins, mention marker, #182 friend copy,
  * a GIF reference that does not validate). */
 const OPTIONAL_MESSAGE_KEYS = ["mentionsMe", "pinned", "pinnedAtMs", "pinnedByMe", "friendCopy",
-  "gifInvalid"];
+  "gifInvalid", "sticker"];
 
 export function parseConversationPage(value: unknown): ConversationPageResponse {
   const page = record(value, "Conversation page");
@@ -88,11 +88,14 @@ function parseMessage(value: unknown): ConversationMessageSnapshot {
   if (message.friendCopy !== undefined) assertBoolean(message.friendCopy, "Friend copy mark");
   if (message.gifInvalid !== undefined) assertBoolean(message.gifInvalid, "GIF invalid mark");
   const gif = message.gif === null ? null : parseGif(message.gif);
+  const sticker = message.sticker === undefined || message.sticker === null
+    ? null : parseSticker(message.sticker);
   return {
     ...message,
     replyTo,
     attachments,
     gif,
+    sticker,
     pinned: message.pinned === true,
     friendCopy: message.friendCopy === true,
   } as unknown as ConversationMessageSnapshot;
@@ -109,6 +112,16 @@ function parseGif(value: unknown): NonNullable<ConversationMessageSnapshot["gif"
   assertSafeCount(gif.width, "GIF width");
   assertSafeCount(gif.height, "GIF height");
   return gif as unknown as NonNullable<ConversationMessageSnapshot["gif"]>;
+}
+
+function parseSticker(value: unknown): NonNullable<ConversationMessageSnapshot["sticker"]> {
+  const sticker = record(value, "Message sticker");
+  exactKeys(sticker, ["title", "width", "height", "stickerId"], "Message sticker");
+  if (typeof sticker.title !== "string") throw new BridgeValidationError("Message sticker is invalid");
+  assertSafeCount(sticker.width, "Sticker width");
+  assertSafeCount(sticker.height, "Sticker height");
+  assertScopedId(sticker.stickerId, "Sticker id");
+  return sticker as unknown as NonNullable<ConversationMessageSnapshot["sticker"]>;
 }
 
 function parseReply(value: unknown): ConversationReplySnapshot {

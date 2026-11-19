@@ -503,6 +503,14 @@ export interface ConversationGifSnapshot {
   height: number;
 }
 
+/** A DM sticker (review M4): one still WebP whose bytes the host checks against `stickerId`. */
+export interface ConversationStickerSnapshot {
+  title: string;
+  width: number;
+  height: number;
+  stickerId: string;
+}
+
 export interface ConversationReactionSnapshot {
   emoji: string;
   count: number;
@@ -536,6 +544,8 @@ export interface ConversationMessageSnapshot {
   gif?: ConversationGifSnapshot | null;
   /** A GIF reference that does not validate: show "GIF unavailable", never an image. */
   gifInvalid?: boolean;
+  /** The sticker this DM's one file is, absent for every other DM. */
+  sticker?: ConversationStickerSnapshot | null;
   /** Present participant winners; pending local rows omit these. */
   reactions?: readonly ConversationReactionSnapshot[];
   /** #142: the shared pin register pins this DM (absent when false). */
@@ -1295,6 +1305,25 @@ export function sendDirectGif(
 ): Promise<PacketDeliveryResponse> {
   return invoke<unknown>("dm_send_gif", { peerAccountId, gif, replyTo })
     .then(parsePacketDelivery);
+}
+
+/** Sends one personal sticker as a DM (review M4); the host reads and checks its bytes. */
+export function sendDirectSticker(
+  peerAccountId: string,
+  stickerId: string,
+  title: string,
+  replyTo: string | null = null,
+): Promise<PacketDeliveryResponse> {
+  return invoke<unknown>("dm_send_sticker", { peerAccountId, stickerId, title, replyTo })
+    .then(parsePacketDelivery);
+}
+
+/** One DM sticker's WebP, refused by the host unless it hashes to the sticker's id. */
+export function directStickerBytes(peerAccountId: string, deliveryId: string): Promise<Uint8Array> {
+  return invoke<number[]>("dm_sticker_bytes", { peerAccountId, deliveryId }).then((value) => {
+    if (!Array.isArray(value)) throw new BridgeValidationError("dm_sticker_bytes");
+    return Uint8Array.from(value);
+  });
 }
 
 export function markConversationRead(

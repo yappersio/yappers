@@ -21,6 +21,7 @@ import { directReplyOf, isReplyKey } from "../composer/replyModel";
 import { composerReplies, useCanReply } from "../composer/replyStore";
 import { dmSendRetryable } from "./dmAttachmentModel";
 import { DmAttachmentView } from "./DmAttachmentView";
+import { DmStickerView } from "./DmStickerView";
 import { openPersonProfile } from "../profile/PersonProfileModal";
 import { usePersonProfileHost } from "../profile/PersonProfileHost";
 import { DmPendingFiles } from "./DmPendingFiles";
@@ -71,6 +72,7 @@ import {
   type MessageDeliverySnapshot,
   type ConversationMessageSnapshot,
   type ConversationPlaceholderSnapshot,
+  type DmAttachmentSnapshot,
   type PacketDeliveryResponse,
 } from "../../bridge/backend";
 import type { ScopedReaction } from "../../bridge/scopedMessageDto";
@@ -666,10 +668,15 @@ const DirectMessageRow = memo(function DirectMessageRow({
     (message.gif !== undefined && message.gif !== null) || message.gifInvalid === true ? (
       <GifCard gif={message.gif} invalid={message.gifInvalid === true} messageId={message.deliveryId} />
     ) : undefined;
+  // Review M4: a DM sticker is its one file, shown once this device holds it.
+  const stickerFile = message.sticker !== undefined && message.sticker !== null
+    && message.attachments.length === 1 && message.attachments[0].state === "available"
+    ? message.attachments[0] : undefined;
+  const isSticker = message.sticker !== undefined && message.sticker !== null;
   // A GIF's text is empty (or the protocol fallback); it never enters the text renderer, so a
   // GIPHY title or URL cannot become a preview or a link.
   const body = useMessageBody(
-    gifCard !== undefined ? null
+    gifCard !== undefined || isSticker ? null
       : message.unreadable === true ? text.unreadableMessage : message.text,
     accountId,
     false,
@@ -821,7 +828,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
   // Edit in place and delete for everyone (P-MULTI-DEVICE-DM, D4): the reader's own sent DMs.
   const changeable = own && pendingId === null;
   // Review M8: a GIF has no text to edit; it is deleted, not edited.
-  const editable = changeable && gifCard === undefined;
+  const editable = changeable && gifCard === undefined && !isSticker;
   const [editing, setEditing] = useState(false);
   const startEdit = useCallback(() => setEditing(true), []);
   const endEdit = useCallback(() => setEditing(false), []);
@@ -1035,11 +1042,34 @@ const DirectMessageRow = memo(function DirectMessageRow({
 
   // The files a message carries (test round 1, T29h) under its text and the cards that come with it.
   const files = message.attachments;
+  const fileCard = (file: DmAttachmentSnapshot) => (
+    <DmAttachmentView
+      key={file.contentId}
+      accountId={accountId}
+      peerAccountId={message.peerAccountId}
+      deliveryId={message.deliveryId}
+      attachment={file}
+      received={message.direction === "incoming"}
+      friend={peerFriend}
+      peerName={peerName}
+      senderName={message.direction === "outgoing" ? selfName : peerName}
+    />
+  );
+  const stickerView = stickerFile !== undefined && message.sticker !== undefined
+    && message.sticker !== null ? (
+      <DmStickerView
+        peerAccountId={message.peerAccountId}
+        deliveryId={message.deliveryId}
+        sticker={message.sticker}
+        fallback={fileCard(stickerFile)}
+      />
+    ) : undefined;
+  const expression = gifCard !== undefined || isSticker;
   const content: MessageRowContent = {
     kind: "available",
-    text: editing ? null : gifCard !== undefined ? null : body.text,
-    body: gifCard !== undefined ? undefined : body.body,
-    embeds: gifCard ?? (editing ? (
+    text: editing ? null : expression ? null : body.text,
+    body: expression ? undefined : body.body,
+    embeds: gifCard ?? stickerView ?? (editing ? (
       <DmMessageEditor
         peerAccountId={message.peerAccountId}
         deliveryId={message.deliveryId}
@@ -1051,23 +1081,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
       body.embeds
     )),
     attachments:
-      files.length === 0 ? undefined : (
-        <>
-          {files.map((file) => (
-            <DmAttachmentView
-              key={file.contentId}
-              accountId={accountId}
-              peerAccountId={message.peerAccountId}
-              deliveryId={message.deliveryId}
-              attachment={file}
-              received={message.direction === "incoming"}
-              friend={peerFriend}
-              peerName={peerName}
-              senderName={message.direction === "outgoing" ? selfName : peerName}
-            />
-          ))}
-        </>
-      ),
+      files.length === 0 || stickerView !== undefined ? undefined : <>{files.map(fileCard)}</>,
   };
   // The line a reply quotes of the message it answers, above the text.
   const reply =

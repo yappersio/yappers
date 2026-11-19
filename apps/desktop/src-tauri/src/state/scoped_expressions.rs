@@ -114,7 +114,8 @@ impl DesktopState {
 
     /// Imports the picture at `source_path` as a personal sticker: a fresh
     /// bounded decode, an orientation, a fit inside 320 x 320 and a lossless
-    /// WebP re-encode (which strips metadata), stored once by BLAKE3 id.
+    /// WebP re-encode (which strips metadata), stored once by BLAKE3 id. Its
+    /// title starts empty. Blocking: a command runs it off the executor.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn expressions_import(
         &self,
@@ -128,11 +129,9 @@ impl DesktopState {
         }
         let bytes = std::fs::read(source_path)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StickerInvalid))?;
-        let title = source_path
-            .file_stem()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or("Sticker");
-        let sticker = import_sticker(&bytes, title).map_err(sticker_import_error)?;
+        // Review M10: never the file name, which can carry a capture time
+        // or a place; the person names the sticker in the manager.
+        let sticker = import_sticker(&bytes, "").map_err(sticker_import_error)?;
         let root = self.sticker_root();
         std::fs::create_dir_all(&root)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
@@ -250,6 +249,42 @@ impl DesktopState {
             .scoped_rooms()
             .expressions_item_bytes(device.signing_device(), &blobs, room_id, pack_item)
             .await
+            .map_err(map_scoped_room_error)
+    }
+
+    /// One Space sticker message's canonical WebP (review H2): refused as
+    /// `expressions_unavailable` unless its bytes hash to the marker's id,
+    /// so the row falls back to the ordinary attachment card.
+    pub async fn scoped_sticker_bytes(
+        &self,
+        space_id: String,
+        channel_id: String,
+        create_operation_id: String,
+    ) -> Result<Vec<u8>, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        let device = self
+            .bind_device_for_read(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        self.app
+            .scoped_rooms()
+            .sticker_message_bytes(
+                device.signing_device(),
+                &blobs,
+                room_id,
+                channel_id,
+                create_operation_id,
+            )
+            .await
+            .map(|(bytes, _)| bytes)
             .map_err(map_scoped_room_error)
     }
 
@@ -440,7 +475,10 @@ impl DesktopState {
 /// The marker for personal sticker `bytes`: the caller's title, the decoded
 /// dimensions and BLAKE3 of the canonical file, never a claim the bytes do
 /// not support.
-fn personal_marker(bytes: &[u8], title: &str) -> Result<StickerMarker, DesktopStateError> {
+pub(super) fn personal_marker(
+    bytes: &[u8],
+    title: &str,
+) -> Result<StickerMarker, DesktopStateError> {
     let (width, height) = validate_sticker_bytes(bytes).map_err(sticker_import_error)?;
     Ok(StickerMarker {
         title: StickerTitle::sanitized(title),
@@ -460,6 +498,28 @@ fn scoped_stale_binding() -> DesktopStateError {
 #[cfg(test)]
 mod tests {
     use super::StickerSendInput;
+
+    /// A 1 x 1 RGBA PNG.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    const PNG: [u8; 70] = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
+        0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 100, 96, 248, 95, 15,
+        0, 2, 135, 1, 128, 235, 71, 186, 146, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+
+    /// Review M10: the import never names a sticker after its source file,
+    /// whose name can carry a capture time or a place; the name starts empty
+    /// and the person gives one.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn an_imported_sticker_never_takes_its_file_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        let source = directory.path().join("IMG_home_front_door.png");
+        std::fs::write(&source, PNG).unwrap();
+        let imported = state.expressions_import(&source).unwrap();
+        assert_eq!(imported.title, "");
+    }
 
     #[test]
     fn the_sticker_input_takes_the_bridge_s_camel_case_fields() {

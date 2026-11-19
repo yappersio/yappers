@@ -51,7 +51,7 @@ pub enum StickerImportError {
 }
 
 /// Turns `bytes`, a user's picture, into the canonical sticker WebP named
-/// `title`. Blocking (a real decode and encode): callers run it off the
+/// `title`, which may be empty. Blocking (a real decode and encode): callers run it off the
 /// async executor.
 pub fn import_sticker(bytes: &[u8], title: &str) -> Result<ImportedSticker, StickerImportError> {
     if bytes.is_empty() || bytes.len() as u64 > STICKER_SOURCE_MAX_BYTES {
@@ -99,15 +99,12 @@ pub fn import_sticker(bytes: &[u8], title: &str) -> Result<ImportedSticker, Stic
     if width == 0 || height == 0 {
         return Err(StickerImportError::Invalid);
     }
-    let fallback = if title.trim().is_empty() {
-        "Sticker"
-    } else {
-        title
-    };
+    // Review M10: an empty title stays empty (the UI localizes "Sticker");
+    // nothing English or file-derived is broadcast in its place.
     Ok(ImportedSticker {
         sticker_id: *blake3::hash(&encoded).as_bytes(),
         bytes: encoded,
-        title: StickerTitle::sanitized(fallback),
+        title: StickerTitle::sanitized(title),
         width,
         height,
     })

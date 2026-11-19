@@ -40,8 +40,15 @@ pub async fn expressions_import(
                 crate::state::ScopedErrorKind::ExpressionsUnavailable,
             ))
         })?;
-        state
-            .expressions_import(&path)
+        // Review M6: the read, bounded decode, resize and lossless encode
+        // run on the blocking pool, never on an async worker.
+        tauri::async_runtime::spawn_blocking(move || state.expressions_import(&path))
+            .await
+            .map_err(|_| {
+                CommandError::from(crate::state::DesktopStateError::Scoped(
+                    crate::state::ScopedErrorKind::ExpressionsUnavailable,
+                ))
+            })?
             .map(Some)
             .map_err(Into::into)
     }
@@ -69,6 +76,21 @@ pub async fn expressions_sticker_bytes(
 ) -> Result<Vec<u8>, CommandError> {
     state
         .expressions_sticker_bytes(&sticker_id)
+        .map_err(Into::into)
+}
+
+/// One Space sticker message's canonical WebP, checked against its id
+/// (review H2).
+#[tauri::command]
+pub async fn scoped_sticker_bytes(
+    space_id: String,
+    channel_id: String,
+    create_operation_id: String,
+    state: Active,
+) -> Result<Vec<u8>, CommandError> {
+    state
+        .scoped_sticker_bytes(space_id, channel_id, create_operation_id)
+        .await
         .map_err(Into::into)
 }
 
