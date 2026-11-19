@@ -123,6 +123,9 @@ pub(crate) fn network_block() -> &'static str {
 #[derive(Default)]
 pub(crate) struct RunnerSlot {
     host: Arc<Mutex<HostState>>,
+    /// One operation at a time: an open's build, a close's flush and a
+    /// visibility change must not interleave their view and metadata steps.
+    operation: tokio::sync::Mutex<()>,
 }
 
 /// An event handler waiting for the view metadata to exist.
@@ -265,6 +268,7 @@ impl RunnerSlot {
         prepared: WebxdcPreparedStorage,
         input: OpenInput,
     ) -> Result<WebxdcStatus, CommandError> {
+        let _operation = self.operation.lock().await;
         if !availability().available {
             return Err(CommandError::from_code("webxdc_unavailable"));
         }
@@ -380,10 +384,20 @@ impl RunnerSlot {
             tracing::warn!(%error, "the mini app view UI-thread task failed");
             CommandError::from_code("webxdc_open_failed")
         })?;
+        // The lock can fire while the build runs. The operation gate keeps its
+        // hide behind this open, so hide before answering instead of leaving
+        // the child over the lock screen.
+        if crate::account_host::current(app).is_some_and(|state| state.app_ui_locked()) {
+            match self.apply_visibility(app, false).await {
+                Ok((visible, native)) => self.record_visibility(visible, native),
+                Err(error) => tracing::warn!(%error, "the mini app view stayed hidden"),
+            }
+        }
         Ok(self.status())
     }
 
     pub(crate) async fn close(&self, app: &AppHandle) -> WebxdcStatus {
+        let _operation = self.operation.lock().await;
         let data_dir = on_ui_thread(app, || {
             OPEN_VIEW.with(|slot| Ok(slot.borrow_mut().take().map(|open| open.data_dir)))
         })
@@ -423,13 +437,7 @@ impl RunnerSlot {
             // directory is gone would let the smoke pass without the action.
             None => false,
         };
-        {
-            let mut host = lock_host(&self.host);
-            host.meta = None;
-            // A close that took the view also drops events from a build that
-            // never installed its metadata.
-            host.pending_events.clear();
-        }
+        finish_close(&self.host, data_dir.is_some());
         let mut status = self.status();
         status.data_dir_removed = Some(removed);
         status.storage_error = storage_error;
@@ -441,35 +449,54 @@ impl RunnerSlot {
         app: &AppHandle,
         visible: bool,
     ) -> Result<WebxdcStatus, CommandError> {
+        let _operation = self.operation.lock().await;
         if !self.is_open() {
             return Err(CommandError::from_code("webxdc_not_open"));
         }
-        let native = on_ui_thread(app, move || {
+        let (visible, native) = self.apply_visibility(app, visible).await.map_err(|error| {
+            tracing::warn!(%error, "the mini app view visibility could not be changed");
+            CommandError::from_code("webxdc_not_open")
+        })?;
+        self.record_visibility(visible, native);
+        Ok(self.status())
+    }
+
+    /// Keep the host status in step with the native view.
+    fn record_visibility(&self, visible: bool, native: bool) {
+        let mut host = lock_host(&self.host);
+        if let Some(meta) = host.meta.as_mut() {
+            meta.visible = visible;
+            meta.native_visible = native;
+        }
+    }
+
+    /// Set the native view's visibility and answer what took effect: the
+    /// requested value and the engine's own answer.
+    async fn apply_visibility(
+        &self,
+        app: &AppHandle,
+        visible: bool,
+    ) -> Result<(bool, bool), String> {
+        let ui_app = app.clone();
+        on_ui_thread(app, move || {
+            // The lock can go up between the command's own check and this
+            // closure; the UI thread's answer is the one that counts.
+            let locked =
+                crate::account_host::current(&ui_app).is_some_and(|state| state.app_ui_locked());
             OPEN_VIEW.with(|slot| {
                 let mut slot = slot.borrow_mut();
                 let Some(open) = slot.as_mut() else {
                     return Err("the mini app view is not open".to_owned());
                 };
+                let visible = effective_visible(visible, locked);
                 open.view
                     .set_visible(visible)
                     .map_err(|error| format!("the mini app view visibility failed: {error}"))?;
                 open.native_visible = platform::native_visible(&open.view).unwrap_or(visible);
-                Ok(open.native_visible)
+                Ok((visible, open.native_visible))
             })
         })
         .await
-        .map_err(|error| {
-            tracing::warn!(%error, "the mini app view visibility could not be changed");
-            CommandError::from_code("webxdc_not_open")
-        })?;
-        {
-            let mut host = lock_host(&self.host);
-            if let Some(meta) = host.meta.as_mut() {
-                meta.visible = visible;
-                meta.native_visible = native;
-            }
-        }
-        Ok(self.status())
     }
 
     #[cfg(feature = "runtime-e2e")]
@@ -810,6 +837,25 @@ fn close_reports_data_dir_removed(data_dir: Option<&Path>, removed: bool) -> boo
     data_dir.is_some() && removed
 }
 
+/// Drop the metadata after a close. The metadata belongs to the view a close
+/// took; a close that found none must leave an in-flight open's metadata alone.
+fn finish_close(host: &Mutex<HostState>, took_view: bool) {
+    if !took_view {
+        return;
+    }
+    let mut host = lock_host(host);
+    host.meta = None;
+    // A close that took the view also drops events from a build that never
+    // installed its metadata.
+    host.pending_events.clear();
+}
+
+/// Whether a show request survives the app lock. Showing while the lock
+/// screen is up would draw the native child over it.
+fn effective_visible(requested: bool, locked: bool) -> bool {
+    requested && !locked
+}
+
 fn push_unique(slot: &mut Vec<String>, url: String) {
     if slot.len() < MAX_RECORDED_URLS && !slot.contains(&url) {
         slot.push(url);
@@ -993,7 +1039,10 @@ mod tests {
         });
         let (meta, _directory) = test_open_meta();
         install_meta(&host, Arc::new(Mutex::new(BridgeState::default())), meta);
-        let slot = RunnerSlot { host };
+        let slot = RunnerSlot {
+            host,
+            ..Default::default()
+        };
         let status = slot.status();
         assert!(
             status
@@ -1016,6 +1065,64 @@ mod tests {
             Some(Path::new("webxdc-view/run-1")),
             false
         ));
+    }
+
+    #[test]
+    fn a_close_that_took_no_view_keeps_the_metadata_of_an_open_build() {
+        let slot = RunnerSlot::default();
+        let (meta, _directory) = test_open_meta();
+        install_meta(
+            &slot.host,
+            Arc::new(Mutex::new(BridgeState::default())),
+            meta,
+        );
+        finish_close(&slot.host, false);
+        assert!(
+            slot.is_open(),
+            "a close that took no view must not clear an in-flight open's metadata"
+        );
+    }
+
+    #[test]
+    fn a_close_that_took_the_view_clears_the_metadata() {
+        let slot = RunnerSlot::default();
+        let (meta, _directory) = test_open_meta();
+        install_meta(
+            &slot.host,
+            Arc::new(Mutex::new(BridgeState::default())),
+            meta,
+        );
+        finish_close(&slot.host, true);
+        assert!(!slot.is_open(), "the closed view's metadata must be gone");
+    }
+
+    #[test]
+    fn a_show_request_while_locked_is_forced_hidden() {
+        assert!(
+            !effective_visible(true, true),
+            "showing over the app lock must be forced off"
+        );
+        assert!(effective_visible(true, false));
+        assert!(!effective_visible(false, false));
+    }
+
+    #[tokio::test]
+    async fn one_runner_operation_waits_for_the_one_in_flight() {
+        let slot = RunnerSlot::default();
+        let first = slot.operation.lock().await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), slot.operation.lock())
+                .await
+                .is_err(),
+            "a second open, close or visibility change must wait for the first"
+        );
+        drop(first);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), slot.operation.lock())
+                .await
+                .is_ok(),
+            "the gate must release after the operation ends"
+        );
     }
 
     #[cfg(feature = "runtime-e2e")]
