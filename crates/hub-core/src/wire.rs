@@ -824,7 +824,9 @@ open_u16_registry!(
 );
 pub use crate::governance::GovernanceActionKind;
 open_u16_registry!(
-    /// Public peer-scoped relationship event registry.
+    /// Public peer-scoped relationship event registry. Kind codes follow the P-FORWARD-COMPAT
+    /// parity rule: an unknown even kind is an ignorable lane link, an unknown odd kind needs a
+    /// newer app, so a state-changing kind takes an odd code and a no-effect one an even code.
     RelationshipEventKind {
         CONTACT_ACCEPTED = 2,
         REQUEST_WITHDRAWN = 3,

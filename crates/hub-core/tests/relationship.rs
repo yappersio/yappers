@@ -434,9 +434,55 @@ fn active_proof_requires_every_named_predecessor_at_adjacent_sequence() {
 }
 
 #[test]
-fn an_event_of_a_newer_kind_is_a_lane_link_with_an_opaque_body() {
-    // A newer build's kind decodes as a signed lane link: counted, chained and verifiable, its
-    // body opaque to this build.
+fn an_unknown_odd_relationship_kind_needs_a_newer_app() {
+    // Only an even unknown kind is an ignorable lane link. An odd kind is one an older build
+    // must refuse, never skip, so a newer state-changing kind can be allocated.
+    let first = removed_event(account(1), account(2), device(3), manifest(4));
+    let selector = &first.unsigned.id_body;
+    let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        account_id: selector.account_id,
+        peer_account: selector.peer_account,
+        author_device_id: selector.author_device_id,
+        author_device_generation: selector.author_device_generation,
+        author_manifest_id: manifest(4),
+        lane_seq: 2,
+        previous_event_id: Some(first.unsigned.event_id),
+        causal_parents: BoundedVec::new(vec![first.unsigned.event_id]).unwrap(),
+        created_at_ms: 1_700_000_000_002,
+        event_kind: RelationshipEventKind::from_code(9).unwrap(),
+        event_body: BoundedBytes::new(vec![0xa5; 5]).unwrap(),
+    };
+    // An older build cannot derive a meaningful id for the refused kind; it reports the kind
+    // before any identifier check, which is the point of the test.
+    let newer = SignedRelationshipEvent {
+        version: WireVersion::new(),
+        unsigned: RelationshipEventUnsigned {
+            version: WireVersion::new(),
+            event_id: event_id(99),
+            id_body,
+        },
+        device_signature: Ed25519Signature::from_bytes([0x5a; 64]),
+    };
+    assert_eq!(
+        newer.unsigned.id_body.validate_shape(),
+        Err(RelationshipShapeError::Unknown(9))
+    );
+    // Simulate the newer build's bytes: the carrier may pass an unknown body through.
+    let bytes = hub_core::codec::encode_canonical_body_preserving_unknown(&newer).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<SignedRelationshipEvent>(&bytes),
+        Err(hub_core::codec::CanonicalWireError::Unknown(
+            hub_core::codec::UnknownPart::Kind(9)
+        ))
+    ));
+}
+
+#[test]
+fn an_event_of_a_newer_even_kind_is_a_lane_link_with_an_opaque_body() {
+    // A newer build's even kind decodes as a signed lane link: counted, chained and verifiable,
+    // its body opaque to this build.
     let first = removed_event(account(1), account(2), device(3), manifest(4));
     let selector = &first.unsigned.id_body;
     let newer = signed_event(
@@ -448,7 +494,7 @@ fn an_event_of_a_newer_kind_is_a_lane_link_with_an_opaque_body() {
         2,
         Some(first.unsigned.event_id),
         vec![first.unsigned.event_id],
-        RelationshipEventKind::from_code(9).unwrap(),
+        RelationshipEventKind::from_code(6).unwrap(),
         BoundedBytes::new(vec![0xa5; 5]).unwrap(),
     );
     assert!(!newer.unsigned.id_body.event_kind.is_known());

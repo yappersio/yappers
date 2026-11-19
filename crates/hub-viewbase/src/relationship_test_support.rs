@@ -231,7 +231,7 @@ fn removal_with(
     )
 }
 
-/// An event of a kind this build does not know, with an opaque body, citing `parent`.
+/// An event of an even kind this build does not know, with an opaque body, citing `parent`.
 pub(crate) fn unknown_kind(
     author: AccountId,
     peer: AccountId,
@@ -242,7 +242,7 @@ pub(crate) fn unknown_kind(
         author,
         peer,
         marker,
-        RelationshipEventKind::from_code(9).unwrap(),
+        RelationshipEventKind::from_code(6).unwrap(),
         vec![0xa5; 4],
         vec![event_id(parent)],
     )
