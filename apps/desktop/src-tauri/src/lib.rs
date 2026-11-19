@@ -72,6 +72,7 @@ mod log_redaction;
 mod mailbox_commands;
 mod mobile_audio_commands;
 mod network;
+mod notice_settings_commands;
 mod notification_gate_log;
 mod presence;
 mod projection;
@@ -540,6 +541,8 @@ pub fn run() {
             windows_startup::set_start_with_windows,
             mobile_audio_commands::mobile_audio_state,
             background_notify::set_background_notify_policy,
+            notice_settings_commands::set_account_notice_policy,
+            notice_settings_commands::set_account_notice_language,
             lock_settings_commands::lock_settings_status,
             lock_settings_commands::set_lock_calls_require_unlock,
             lock_settings_commands::biometric_unlock_enable,

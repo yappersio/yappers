@@ -444,6 +444,8 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "send_direct_message",
     "send_dm_typing",
     "send_packet",
+    "set_account_notice_language",
+    "set_account_notice_policy",
     "set_backup_buddies",
     "set_backup_friends_enabled",
     "set_friend_request_sources",

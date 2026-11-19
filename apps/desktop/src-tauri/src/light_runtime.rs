@@ -27,6 +27,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::account_slots::{AccountEntry, SlotId};
 use crate::state::DesktopState;
+use crate::state::notice_settings::AccountNoticeSettings;
 
 /// How many DMs one page of a notice read inspects; the read pages until the read mark.
 const NOTICE_PAGE_MESSAGES: usize = 50;
@@ -176,6 +177,61 @@ impl LightNoticeSink for AppLightSink {
     }
 }
 
+/// The account's notice settings applied to the sink: whether a chat may notice at all, the
+/// content policy, and the language of the fixed words.
+struct LightNotices {
+    sink: Arc<dyn LightNoticeSink>,
+    slot: SlotId,
+    settings: AccountNoticeSettings,
+}
+
+impl LightNotices {
+    /// A new direct message, with the body hidden by the app lock or a locked chat.
+    fn direct_message(&self, peer: AccountId, text: &str, hidden: bool) {
+        if !self.allows(peer) {
+            return;
+        }
+        let body = if hidden {
+            String::new()
+        } else if self.settings.show_content {
+            text.to_owned()
+        } else {
+            self.settings.language().new_message().to_owned()
+        };
+        self.show(body);
+    }
+
+    /// A ringing direct call, with the body hidden by the app lock.
+    fn call(&self, peer: AccountId, video: bool, hidden: bool) {
+        if !self.allows(peer) {
+            return;
+        }
+        let body = if hidden {
+            String::new()
+        } else if video {
+            self.settings.language().incoming_video_call().to_owned()
+        } else {
+            self.settings.language().incoming_call().to_owned()
+        };
+        self.show(body);
+    }
+
+    /// Unread counts keep moving even while the policy suppresses the notice itself.
+    fn activity(&self, count: u32) {
+        self.sink.activity(&self.slot, count);
+    }
+
+    fn allows(&self, peer: AccountId) -> bool {
+        let chat = format!("dm:{}", crate::state::encode_id(peer.as_bytes()));
+        self.settings.notifies() && !self.settings.chat_muted(&chat)
+    }
+
+    fn show(&self, body: String) {
+        let title = self.sink.title(&self.slot);
+        self.sink.show(&title, &body);
+    }
+}
+
 /// One inactive account's light runtime.
 pub(crate) struct LightRuntime {
     slot: SlotId,
@@ -259,18 +315,22 @@ impl LightRuntime {
             shut_down_failed_start(server).await;
             return Err(LightRuntimeError::Start(error.to_string()));
         }
+        let notices = Arc::new(LightNotices {
+            sink,
+            slot: slot.clone(),
+            settings: crate::state::notice_settings::read(directory),
+        });
         let read_gate = Arc::new(tokio::sync::Semaphore::new(1));
         let tasks = vec![
             spawn_dm_watcher(
-                Arc::clone(&sink),
-                slot.clone(),
+                Arc::clone(&notices),
                 Arc::clone(&state),
                 account,
                 Arc::clone(&device),
                 Arc::clone(&read_gate),
                 now_ms,
             ),
-            spawn_call_watcher(Arc::clone(&sink), slot.clone(), Arc::clone(&state), account),
+            spawn_call_watcher(notices, Arc::clone(&state), account),
         ];
         Ok(Self {
             slot,
@@ -344,8 +404,7 @@ impl LightRuntime {
 /// Follows the account's DM invalidations and turns each newly stored incoming DM into the
 /// existing host notice and an unread mark. Runs on the same endpoint the mailbox poll uses.
 fn spawn_dm_watcher(
-    sink: Arc<dyn LightNoticeSink>,
-    slot: SlotId,
+    notices: Arc<LightNotices>,
     state: Arc<DesktopState>,
     account: AccountId,
     device: Arc<DeviceKeyBundle>,
@@ -399,12 +458,10 @@ fn spawn_dm_watcher(
                 };
                 told.insert(peer, next_cursor(&fresh));
                 let count = u32::try_from(fresh.len()).unwrap_or(u32::MAX);
-                let hidden = sink.content_hidden()
+                let hidden = notices.sink.content_hidden()
                     || state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer));
-                let body = notice_body(hidden, &newest.text);
-                let title = sink.title(&slot);
-                sink.show(&title, &body);
-                sink.activity(&slot, count);
+                notices.direct_message(peer, &newest.text, hidden);
+                notices.activity(count);
             }
         }
     })
@@ -491,15 +548,6 @@ fn notice_title(label: String, hidden: bool) -> String {
     if hidden { "Yappers".to_owned() } else { label }
 }
 
-/// The body a light notice may carry: nothing while the whole-app lock or that chat is locked.
-fn notice_body(hidden: bool, text: &str) -> String {
-    if hidden {
-        String::new()
-    } else {
-        text.to_owned()
-    }
-}
-
 /// Whether an incoming DM is past both of the page's read marks.
 fn unread_after(
     archive_seq: u64,
@@ -515,8 +563,7 @@ fn unread_after(
 /// in the light runtime's state; opening the account hands the ringing call to the full
 /// runtime's own state only after the old runtime has stopped.
 fn spawn_call_watcher(
-    sink: Arc<dyn LightNoticeSink>,
-    slot: SlotId,
+    notices: Arc<LightNotices>,
     state: Arc<DesktopState>,
     _account: AccountId,
 ) -> tauri::async_runtime::JoinHandle<()> {
@@ -538,17 +585,12 @@ fn spawn_call_watcher(
             let Some(view) = ring else {
                 continue;
             };
-            let body = notice_body(
-                sink.content_hidden(),
-                if view.video {
-                    "Incoming video call"
-                } else {
-                    "Incoming call"
-                },
+            notices.call(
+                view.peer_account_id,
+                view.video,
+                notices.sink.content_hidden(),
             );
-            let title = sink.title(&slot);
-            sink.show(&title, &body);
-            sink.activity(&slot, 1);
+            notices.activity(1);
         }
     })
 }
@@ -569,6 +611,37 @@ mod tests {
         }
         fn show(&self, _title: &str, _body: &str) {}
         fn activity(&self, _slot: &SlotId, _count: u32) {}
+    }
+
+    #[derive(Default)]
+    struct RecordingSink {
+        notices: std::sync::Mutex<Vec<(String, String)>>,
+    }
+
+    impl LightNoticeSink for RecordingSink {
+        fn title(&self, _slot: &SlotId) -> String {
+            "Work".to_owned()
+        }
+        fn content_hidden(&self) -> bool {
+            false
+        }
+        fn show(&self, title: &str, body: &str) {
+            self.notices
+                .lock()
+                .unwrap()
+                .push((title.to_owned(), body.to_owned()));
+        }
+        fn activity(&self, _slot: &SlotId, _count: u32) {}
+    }
+
+    fn notices_with(settings: AccountNoticeSettings) -> (Arc<LightNotices>, Arc<RecordingSink>) {
+        let sink = Arc::new(RecordingSink::default());
+        let notices = Arc::new(LightNotices {
+            sink: Arc::clone(&sink) as Arc<dyn LightNoticeSink>,
+            slot: SlotId::parse("0001020304050607").unwrap(),
+            settings,
+        });
+        (notices, sink)
     }
 
     fn entry(account_id: Option<&str>, failure: Option<&str>) -> AccountEntry {
@@ -656,11 +729,87 @@ mod tests {
         );
     }
 
-    /// The whole-app lock (or a locked chat) never lets a light notice carry its text.
+    /// A policy of none keeps every light notice off the screen; unread counts still move.
     #[test]
-    fn a_locked_light_notice_keeps_the_label_and_no_content() {
-        assert_eq!(notice_body(true, "a private message"), "");
-        assert_eq!(notice_body(false, "a private message"), "a private message");
+    fn a_none_policy_posts_no_light_notice() {
+        use crate::state::notice_settings::NoticePolicy;
+
+        let (notices, sink) = notices_with(AccountNoticeSettings {
+            policy: NoticePolicy::None,
+            ..AccountNoticeSettings::default()
+        });
+        let peer = AccountId::from_bytes([7; 32]);
+        notices.direct_message(peer, "a private message", false);
+        notices.call(peer, false, false);
+        notices.activity(3);
+        assert!(
+            sink.notices.lock().unwrap().is_empty(),
+            "a none policy posted a notice"
+        );
+    }
+
+    /// The account's Turkish language reaches the fixed notice words, not only the page.
+    #[test]
+    fn a_turkish_account_notice_is_written_in_turkish() {
+        use crate::state::notice_settings::NoticeLanguage;
+
+        let (notices, sink) = notices_with(AccountNoticeSettings {
+            language: Some(NoticeLanguage::Tr),
+            ..AccountNoticeSettings::default()
+        });
+        let peer = AccountId::from_bytes([8; 32]);
+        notices.call(peer, false, false);
+        notices.call(peer, true, false);
+        notices.direct_message(peer, "a private message", false);
+        assert_eq!(
+            sink.notices.lock().unwrap().as_slice(),
+            [
+                ("Work".to_owned(), "Gelen arama".to_owned()),
+                ("Work".to_owned(), "Görüntülü arama".to_owned()),
+                ("Work".to_owned(), "a private message".to_owned()),
+            ]
+        );
+    }
+
+    /// Content off says only that there is a new message, in the account's language.
+    #[test]
+    fn content_off_uses_the_localized_new_message_text() {
+        use crate::state::notice_settings::NoticeLanguage;
+
+        let (notices, sink) = notices_with(AccountNoticeSettings {
+            show_content: false,
+            language: Some(NoticeLanguage::Tr),
+            ..AccountNoticeSettings::default()
+        });
+        notices.direct_message(AccountId::from_bytes([9; 32]), "secret", false);
+        assert_eq!(
+            sink.notices.lock().unwrap().as_slice(),
+            [("Work".to_owned(), "Yeni mesaj".to_owned())]
+        );
+    }
+
+    /// A muted direct chat and a locked page both suppress the notice; the lock also empties
+    /// its body while the sink still decides the hidden title.
+    #[test]
+    fn a_muted_chat_posts_nothing_and_a_locked_page_hides_the_body() {
+        use crate::state::notice_settings::NoticeLanguage;
+
+        let peer = AccountId::from_bytes([10; 32]);
+        let mut settings = AccountNoticeSettings {
+            language: Some(NoticeLanguage::Tr),
+            ..AccountNoticeSettings::default()
+        };
+        settings.muted_chats = vec![format!("dm:{}", crate::state::encode_id(peer.as_bytes()))];
+        let (notices, sink) = notices_with(settings);
+        notices.direct_message(peer, "secret", false);
+        assert!(sink.notices.lock().unwrap().is_empty());
+
+        let (notices, sink) = notices_with(AccountNoticeSettings::default());
+        notices.direct_message(peer, "secret", true);
+        assert_eq!(
+            sink.notices.lock().unwrap().as_slice(),
+            [("Work".to_owned(), String::new())]
+        );
     }
 
     /// The same lock also hides the account label, exactly as `accounts_list` does.

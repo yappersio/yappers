@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { saveAccountNoticeLanguage } from "../bridge/accountNoticeBridge";
 import { syncTrayLocale } from "../bridge/trayLocaleBridge";
 
 import { enCatalog } from "./catalogs/en";
@@ -57,6 +58,8 @@ export function I18nProvider({
       systemLocale,
       setPreference: (next: LocalePreference) => {
         writeLocalePreference(next);
+        // The active account's light notices follow its own language; "system" stores none.
+        void saveAccountNoticeLanguage(next === "system" ? null : next);
         const resolved = resolveLocalePreference(next, systemLanguages);
         const apply = () => {
           setPreferenceState(next);

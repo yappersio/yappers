@@ -349,6 +349,7 @@ mod scoped_spaces;
 pub use scoped_dashboard::ScopedSpacesDashboardResponse;
 mod scoped_targeted_invites;
 pub use scoped_targeted_invites::ScopedTargetedInvitesResponse;
+pub(crate) mod notice_settings;
 mod push_settings;
 pub(crate) mod salvage;
 mod scoped_voice;

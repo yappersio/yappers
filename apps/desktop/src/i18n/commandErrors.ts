@@ -19,6 +19,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["account_remove_unregister_failed", "Couldn't turn off its notifications. Try again, or remove it anyway.", "Bildirimleri kapatılamadı. Tekrar dene ya da yine de kaldır."],
   ["account_remove_wipe_failed", "The account's data could not be wiped. Restart Yappers and try again.", "Hesabın verileri silinemedi. Yappers'ı yeniden başlatıp tekrar dene."],
   ["accounts_registry_write_failed", "The account list could not be saved. Check disk space and try again.", "Hesap listesi kaydedilemedi. Disk alanını kontrol edip tekrar dene."],
+  ["account_notice_settings_write_failed", "The account's notification settings could not be saved. Check disk space and try again.", "Hesabın bildirim ayarları kaydedilemedi. Disk alanını kontrol edip tekrar dene."],
   ["account_duplicate_on_device", "This account is already on this device.", "Bu hesap bu cihazda zaten var."],
   ["state_unavailable", "Local state is unavailable. Restart Yappers and try again.", "Yerel veriler okunamıyor. Yappers'ı yeniden başlatıp tekrar dene."],
   ["history_share_not_friend", "Chat history can only be requested from an accepted friend.", "Sohbet geçmişi yalnızca kabul edilmiş bir arkadaştan istenebilir."],
