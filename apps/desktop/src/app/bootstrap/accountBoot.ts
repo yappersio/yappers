@@ -1,13 +1,15 @@
-// The page's account boot (#156): the first call is `accounts_bind_ui`, the
-// slot mirror is corrected (with one reload) before any account UI reads it,
-// and data left by slots the device no longer lists is swept. Until this has
-// answered, `get_app_snapshot` and the lock status wait, so the page never
-// reads another account's shell.
+// The page's account boot (#156): the pending page-storage purges run first, then
+// `accounts_bind_ui`, the slot mirror is corrected (with one reload) before any account UI
+// reads it, and data left by slots the device no longer lists is swept. Until this has
+// answered, `get_app_snapshot` and the lock status wait, so the page never reads another
+// account's shell.
 
 import {
   accountsBindUi,
   accountsList,
   listenForAccountsPhase,
+  webStoragePurgeAck,
+  webStoragePurgePending,
   type AccountBinding,
   type AccountSlotEntry,
 } from "../../bridge/accountsBridge";
@@ -17,6 +19,7 @@ import {
   deviceSessionStorage,
   deviceStorage,
   MIRROR_RELOAD_KEY,
+  purgeSlotStorage,
   sweepForeignSlots,
 } from "../../shared/storage/scopedStorage";
 import { beginHostSwitching } from "../../features/accounts/switchingStore";
@@ -29,6 +32,9 @@ export interface AccountBootResult {
 }
 
 export interface AccountBootDependencies {
+  purgePending(): Promise<string[]>;
+  purgeStorage(slots: readonly string[]): Promise<void>;
+  acknowledgePurge(slots: readonly string[]): Promise<void>;
   bind(): Promise<AccountBinding>;
   list(): Promise<AccountSlotEntry[]>;
   mirrorMatches(slot: string): boolean;
@@ -65,6 +71,9 @@ function clearGuard(): void {
 }
 
 const realDependencies: AccountBootDependencies = {
+  purgePending: webStoragePurgePending,
+  purgeStorage: purgeSlotStorage,
+  acknowledgePurge: webStoragePurgeAck,
   bind: accountsBindUi,
   list: accountsList,
   mirrorMatches: (slot) => {
@@ -85,11 +94,17 @@ const realDependencies: AccountBootDependencies = {
 };
 
 /**
- * Binds, then corrects the slot mirror once (one reload) and sweeps the
- * slots `accounts_list` no longer names. A root-scope failure answers no slot
- * and is left for the startup screen.
+ * Purges the slots a wipe left behind (the host refuses to bind until they are
+ * acknowledged), then binds, corrects the slot mirror once (one reload) and
+ * sweeps the slots `accounts_list` no longer names. A root-scope failure
+ * answers no slot and is left for the startup screen.
  */
 export async function runAccountBoot(deps: AccountBootDependencies): Promise<AccountBootResult> {
+  const pending = await deps.purgePending();
+  if (pending.length > 0) {
+    await deps.purgeStorage(pending);
+    await deps.acknowledgePurge(pending);
+  }
   const binding = await deps.bind();
   if (binding.slot === "") {
     // The picker or a root failure: there is no account scope to mirror, but the list still

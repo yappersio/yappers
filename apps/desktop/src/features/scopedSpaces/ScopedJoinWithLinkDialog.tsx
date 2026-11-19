@@ -37,7 +37,7 @@ import { formatShortCodeInput, isInlineCodeError, parseInviteInput } from "../sh
 import { redeemScopedLinkAction } from "./scopedMemberActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { useInvitePreviewSession, type InvitePreviewSession } from "../messageBody/invitePreviewSession";
-import { createScopedJoinPreview, joinPreviewInput, scopedJoinPreviewIsFull, type JoinPreviewState } from "./scopedJoinPreview";
+import { createScopedJoinPreview, joinPreviewInput, joinPreviewShowsHistory, scopedJoinPreviewIsFull, type JoinPreviewState } from "./scopedJoinPreview";
 import { ScopedJoinPreviewView } from "./ScopedJoinPreviewView";
 import { JOIN_HISTORY_DEFAULT } from "./JoinHistoryField";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -293,9 +293,9 @@ function ScopedJoinOpening({ accountId, prefill, prefillHistory, session, onClos
   // The note goes only with a request the owner decides.
   const asksApproval = preview.phase === "ready" && answer?.status === "open" &&
     answer.details?.admission === "approval";
-  // Every joinable Space offers the history window; it is stored right before the join.
-  const showHistory = preview.phase === "ready" && answer?.status === "open" &&
-    answer.spaceId !== null && answer.details?.admission !== "invite_only";
+  // A joinable Space offers the history window unless its joiners hold from
+  // their grant; a chosen window is stored right before the join.
+  const showHistory = joinPreviewShowsHistory(preview);
   const canSubmit = !full && joinSubmitReady(preview, state.note);
 
   return (

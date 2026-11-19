@@ -17,7 +17,7 @@ import { PreProductChrome } from "../../app/shell/WindowChromeStrip";
 import { useI18n } from "../../i18n/I18nProvider";
 import { registerDefaultDecor, useDecor } from "../../shared/theme/decorSlots";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { onboardingPlace } from "../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { PanicPrompt } from "../deadhand/PanicPrompt";
@@ -85,15 +85,17 @@ export function LockFrame({ children, plain = false, chooser = false }: {
 /** An opaque loading surface until the lock is known; no app data or controls mount beneath it. */
 export function LockCover() {
   const { messages } = useI18n();
-  return <div data-scope="lock" data-part="cover" role="status" aria-label={messages.common.loading}
+  const Stage = useDecor("OnboardingStage");
+  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
+  const place = onboardingPlace(look);
+  const loading = <HubLoading size="screen" label={messages.common.loading} announce={false} />;
+  return <div data-scope="lock" data-part="cover" role="status" aria-busy="true"
+    aria-label={messages.common.loading}
     className="hub-has-scope hub-scope-lock hub-has-part hub-part-cover"
   >
-    <div data-scope="lock" data-part="loading"
-      className="hub-has-scope hub-scope-lock hub-has-part hub-part-loading"
-    >
-      <HubSpinner size={24} />
-      <span>{messages.common.loading}</span>
-    </div>
+    <LockBoundary fallback={<PreProductRoot role="lock"><DefaultOnboardingStage step="startup_loading" place={place}>{loading}</DefaultOnboardingStage></PreProductRoot>}>
+      <PreProductRoot role="lock"><Stage step="startup_loading" place={place}>{loading}</Stage></PreProductRoot>
+    </LockBoundary>
   </div>;
 }
 

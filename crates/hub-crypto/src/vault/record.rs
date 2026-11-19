@@ -122,11 +122,19 @@ impl VaultRecord {
             return Err(VaultError::InvalidRecord);
         }
         let body = &encoded[MAGIC.len()..];
-        let (wire, trailing) = postcard::take_from_bytes::<VaultRecordWire>(body)
-            .map_err(|_| VaultError::InvalidRecord)?;
-        if wire.version > Self::VERSION {
+        // The version is the first field, so a newer record is named before its
+        // closed protector enum is parsed: an unknown protector is good newer
+        // data, not a reason to offer Start fresh.
+        let (version, _) =
+            postcard::take_from_bytes::<u16>(body).map_err(|_| VaultError::InvalidRecord)?;
+        if version > Self::VERSION {
             return Err(VaultError::NeedsNewerApp("a vault record"));
         }
+        if version != Self::VERSION {
+            return Err(VaultError::InvalidRecord);
+        }
+        let (wire, trailing) = postcard::take_from_bytes::<VaultRecordWire>(body)
+            .map_err(|_| VaultError::InvalidRecord)?;
         if !trailing.is_empty() {
             return Err(VaultError::InvalidRecord);
         }

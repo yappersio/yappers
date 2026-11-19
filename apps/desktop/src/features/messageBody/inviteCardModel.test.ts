@@ -16,6 +16,7 @@ const DETAILS: ScopedJoinPreviewDetails = {
   inviterName: "Mira",
   admission: "invite",
   expiresAtMs: 5_000_000,
+  historyPolicy: "all",
 };
 
 function answer(
@@ -73,6 +74,7 @@ describe("the card for each answer", () => {
       inviter: "Mira",
       expiresAtMs: 5_000_000,
       approval: false,
+      historyPolicy: "all",
       spaceId: SPACE,
       action: "join",
       actionDisabled: false,
@@ -84,6 +86,15 @@ describe("the card for each answer", () => {
       inviteCardFacts(answer("open", { details: { ...DETAILS, admission } }));
     expect(admitting("approval").approval).toBe(true);
     expect(admitting("open").approval).toBe(false);
+  });
+
+  it("carries a from-grant history policy so the surface can hide the line", () => {
+    const fromGrant = inviteCardFacts(answer("open", {
+      details: { ...DETAILS, historyPolicy: "fromGrant" },
+    }));
+    expect(fromGrant.historyPolicy).toBe("fromGrant");
+    expect(inviteCardFacts(answer("open")).historyPolicy).toBe("all");
+    expect(inviteCardFacts(answer("expired", { details: null })).historyPolicy).toBeNull();
   });
 
   it("keeps an unknown count unknown rather than zero", () => {

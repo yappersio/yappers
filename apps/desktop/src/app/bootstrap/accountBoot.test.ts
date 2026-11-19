@@ -28,12 +28,27 @@ function harness(options: {
   entries?: AccountSlotEntry[];
   mirror?: string | null;
   guard?: boolean;
+  pending?: string[];
+  failPurges?: number;
 } = {}) {
   const order: string[] = [];
   let mirror = options.mirror ?? SLOT_A;
   let guard = options.guard ?? false;
   let reloads = 0;
+  let purges = 0;
   const deps: AccountBootDependencies = {
+    async purgePending() {
+      order.push("purge-pending");
+      return options.pending ?? [];
+    },
+    async purgeStorage(slots) {
+      order.push(`purge:${slots.join(",")}`);
+      purges += 1;
+      if (purges <= (options.failPurges ?? 0)) throw new Error("storage refused");
+    },
+    async acknowledgePurge(slots) {
+      order.push(`ack:${slots.join(",")}`);
+    },
     async bind() {
       order.push("bind");
       return options.binding ?? { slot: SLOT_A, sessionId: "1" };
@@ -52,17 +67,17 @@ function harness(options: {
     useReloadGuard: () => { guard = true; },
     clearReloadGuard: () => { guard = false; },
   };
-  return { deps, order, reloads: () => reloads, guard: () => guard };
+  return { deps, order, reloads: () => reloads, guard: () => guard, purges: () => purges };
 }
 
 describe("the account boot", () => {
-  it("binds first, then lists and sweeps the listed slots", async () => {
+  it("purges before the bind, then lists and sweeps the listed slots", async () => {
     const test = harness();
     await expect(runAccountBoot(test.deps)).resolves.toEqual({
       binding: { slot: SLOT_A, sessionId: "1" },
       reloaded: false,
     });
-    expect(test.order).toEqual(["bind", "list", `sweep:${SLOT_A},${SLOT_B}`]);
+    expect(test.order).toEqual(["purge-pending", "bind", "list", `sweep:${SLOT_A},${SLOT_B}`]);
   });
 
   it("corrects a different mirror and reloads once, without listing or sweeping", async () => {
@@ -70,7 +85,7 @@ describe("the account boot", () => {
     await expect(runAccountBoot(test.deps)).resolves.toMatchObject({ reloaded: true });
     expect(test.reloads()).toBe(1);
     expect(test.guard()).toBe(true);
-    expect(test.order).toEqual(["bind", "reload"]);
+    expect(test.order).toEqual(["purge-pending", "bind", "reload"]);
   });
 
   it("does not reload twice while the one-shot guard stands", async () => {
@@ -78,7 +93,12 @@ describe("the account boot", () => {
     await expect(runAccountBoot(test.deps)).resolves.toMatchObject({ reloaded: false });
     expect(test.reloads()).toBe(0);
     // The guard stays: a mirror that will not stick must not start a reload loop.
-    expect(test.order).toEqual(["bind", "list", `sweep:${SLOT_A},${SLOT_B}`]);
+    expect(test.order).toEqual([
+      "purge-pending",
+      "bind",
+      "list",
+      `sweep:${SLOT_A},${SLOT_B}`,
+    ]);
   });
 
   it("clears the one-shot guard once the mirror agrees", async () => {
@@ -93,6 +113,51 @@ describe("the account boot", () => {
       binding: { slot: "", sessionId: "0" },
       reloaded: false,
     });
-    expect(test.order).toEqual(["bind", "list", `sweep:${SLOT_A},${SLOT_B}`]);
+    expect(test.order).toEqual(["purge-pending", "bind", "list", `sweep:${SLOT_A},${SLOT_B}`]);
+  });
+
+  it("purges a pending slot before the bind and acknowledges only after it", async () => {
+    const test = harness({ pending: [SLOT_B] });
+    await runAccountBoot(test.deps);
+    expect(test.order).toEqual([
+      "purge-pending",
+      `purge:${SLOT_B}`,
+      `ack:${SLOT_B}`,
+      "bind",
+      "list",
+      `sweep:${SLOT_A},${SLOT_B}`,
+    ]);
+  });
+
+  it("purges before the picker's list too", async () => {
+    const test = harness({ binding: { slot: "", sessionId: "0" }, pending: [SLOT_A] });
+    await runAccountBoot(test.deps);
+    expect(test.order).toEqual([
+      "purge-pending",
+      `purge:${SLOT_A}`,
+      `ack:${SLOT_A}`,
+      "bind",
+      "list",
+      `sweep:${SLOT_A},${SLOT_B}`,
+    ]);
+  });
+
+  it("does not bind or acknowledge a failed purge, and retries it at the next boot", async () => {
+    const test = harness({ pending: [SLOT_B], failPurges: 1 });
+    await expect(runAccountBoot(test.deps)).rejects.toThrow("storage refused");
+    expect(test.order).toEqual(["purge-pending", `purge:${SLOT_B}`]);
+    expect(test.purges()).toBe(1);
+
+    await runAccountBoot(test.deps);
+    expect(test.order).toEqual([
+      "purge-pending",
+      `purge:${SLOT_B}`,
+      "purge-pending",
+      `purge:${SLOT_B}`,
+      `ack:${SLOT_B}`,
+      "bind",
+      "list",
+      `sweep:${SLOT_A},${SLOT_B}`,
+    ]);
   });
 });

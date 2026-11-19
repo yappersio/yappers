@@ -74,6 +74,45 @@ export const VOICE_SCENARIOS = [
     { kind: "seed-call-media", cameras: 1, roster: 1, group: true },
     { kind: "assert-call-media", cameras: 1 },
   ] },
+  // M6 round 4: calls with no picture at all and a mixed call. Every tile keeps one box in every
+  // look, centred above the call bar, with the avatar whole inside it.
+  ...[1, 2, 4, 8].map(roster => ({ id: `call-media-voice-${roster + 1}`,
+    world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+      { kind: "seed-call-media", cameras: 0, roster },
+      { kind: "assert-call-roster", count: roster + 1 },
+      { kind: "wait", ms: 400 },
+    ] })),
+  { id: "call-media-voice-mixed", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    // The page's screen-share listener stands before a seed announces its pictures; the stage
+    // mounts again on the announced streams so the two cameras bind.
+    { kind: "wait", ms: 1200 },
+    { kind: "seed-call-media", cameras: 2, roster: 4 },
+    { kind: "wait", ms: 1000 },
+    { kind: "navigate", route: "/devices" },
+    { kind: "wait", ms: 400 },
+    { kind: "navigate", route: TOKYO_LOUNGE_ROUTE },
+    { kind: "assert-call-media", cameras: 2 },
+    { kind: "assert-call-roster", count: 5 },
+    { kind: "wait", ms: 400 },
+  ] },
+  // The owner's case: a Space voice channel with two connected and no cameras, the chat folded
+  // away for the whole stage width.
+  { id: "call-media-voice-owner", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 0, roster: 1 },
+    { kind: "assert-call-roster", count: 2 },
+    { kind: "ensure-context-closed" },
+    { kind: "ensure-call-chat", open: false },
+    { kind: "wait", ms: 400 },
+  ] },
+  // The same voice channel before this device joins: the stage's own participant cards, with a
+  // narrow stage (members open) and a long name on the fifth tile.
+  ...[[2, "2"], [5, "5"]].map(([roster, id]) => ({ id: `call-media-voice-stage-${id}`,
+    world: "default", route: TOKYO_LOUNGE_ROUTE, steps: [
+      { kind: "seed-call-media", cameras: 0, roster, joined: false },
+      { kind: "ensure-context-open" },
+      { kind: "wait-for", selector: ".hub-part-tiles > .hub-scope-voice-tile" },
+      { kind: "wait", ms: 600 },
+    ] })),
   { id: "call-media-space-consent", world: "default", route: TOKYO_LOUNGE_ROUTE, steps: [
     { kind: "seed-call-media", cameras: 3, joined: false },
     { kind: "wait-for", selector: ".call-join-actions" },
@@ -207,6 +246,19 @@ export const VOICE_SCENARIOS = [
     { kind: "wait", ms: 400 },
     { kind: "fold-call-chat" },
     { kind: "wait", ms: 300 },
+  ] },
+  // M6 round 4: the layout folds the chat, and the Chat key opens it anyway; the stage shrinks.
+  { id: "call-media-chat-forced", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
+    { kind: "wait-for", selector: LIVE_SCREEN },
+    { kind: "wait-for", selector: LIVE_CAMERA },
+    { kind: "ensure-context-open" },
+    { kind: "wait", ms: 400 },
+    { kind: "fold-call-chat" },
+    { kind: "wait", ms: 300 },
+    { kind: "ensure-call-chat", open: true },
+    { kind: "wait", ms: 400 },
+    { kind: "assert-call-layout" },
   ] },
   // The Canvas panel (one floating call panel per Canvas) and the classic host it outranks.
   { id: "call-media-canvas", world: "workspaces-three", route: "/workspaces", steps: [

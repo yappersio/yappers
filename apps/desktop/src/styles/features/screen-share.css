@@ -284,6 +284,19 @@
   display: none;
 }
 
+/* The Window card's one-line tip: its label and (?) sit just under the cards. */
+.hub-scope-go-live.hub-part-window-tip {
+  display: flex;
+  align-items: center;
+  margin-block-start: calc(var(--hub-space-2) - var(--hub-space-4));
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+}
+
+.hub-scope-go-live.hub-part-window-tip-label {
+  color: inherit;
+}
+
 .hub-scope-go-live.hub-part-art {
   inline-size: 100%;
   block-size: 100%;
