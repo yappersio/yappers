@@ -1,5 +1,6 @@
 //! Bounded restart discovery exposes independent damaged/future rows without hiding later intents.
 use super::*;
+
 /// Opaque exclusive/inclusive position that can skip malformed key branches without skipping valid work.
 #[derive(Clone, Copy)]
 pub struct RequestOutboxCursor {
@@ -82,13 +83,17 @@ impl MailboxRepository<'_> {
             return Ok(finished);
         }
         drop(read);
+        #[cfg(test)]
+        super::super::test_hooks::run(self.store);
         let tx = crate::durable_write(&database)?;
         for (_, peer, _, row_hash) in &candidates {
             let current = crate::account_view::rows::read_peer_row_in_write(&tx, account, *peer)?
                 .map(|row| row.row_hash);
+            // The header is part of the read's precondition: an account-wide touch between the
+            // read and this write drops it and must refuse the completion.
             if current != Some(*row_hash)
-                || crate::account_view::rows::read_dirty_mark_in_write(&tx, account, *peer)?
-                    .is_some()
+                || crate::account_evidence::accepted_status_in_write(&tx, account, *peer)?
+                    != Some(true)
             {
                 return Err(MailboxError::StateChanged);
             }

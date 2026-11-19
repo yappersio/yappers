@@ -590,6 +590,140 @@ fn retired_pairs_do_not_fill_the_live_catalog_or_friend_slots() {
         .expect("retired pairs take no live slot and no catalog entry");
 }
 
+/// MEDIUM: the request-outbox writer rechecks the header, so an account-wide touch between the
+/// read and the write is seen and the request stays open.
+#[test]
+fn finish_accepted_direct_requests_rechecks_the_header_in_its_writer() {
+    use hub_core::{
+        codec::CanonicalBytes,
+        mailbox::{
+            request::RequestPlain,
+            storage_types::client_request::{ClientRequestIntent, RequestIntentPhase},
+        },
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let identity = Identity::new(1);
+    let requester = Identity::new(120);
+    identity.install(&store);
+    reserve(&store, identity.account, requester.account);
+    let card = hub_core::hub_card::HubCard {
+        version: WireVersion::new(),
+        unsigned: hub_core::hub_card::HubCardUnsigned {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            account_id: identity.account,
+            rotation_epoch: 1,
+            signer_device_id: hub_core::ids::DeviceId::from_bytes([2; 32]),
+            signer_device_generation: 1,
+            signer_public_key: hub_core::wire::Ed25519PublicKey::from_bytes([3; 32]),
+            iroh_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
+            route: None,
+            manifest_id: ManifestId::from_bytes([5; 32]),
+            manifest_generation: 1,
+            inline_manifest_proof: None,
+        },
+        device_signature: Ed25519Signature::from_bytes([0; 64]),
+    };
+    let request = RequestPlain {
+        request_id: [7; 16],
+        sender: identity.account,
+        name: BoundedBytes::new(Vec::new()).unwrap(),
+        recipient: requester.account,
+        greeting: BoundedBytes::new(Vec::new()).unwrap(),
+        created_at: 1,
+        signature: Ed25519Signature::from_bytes([0; 64]),
+        ext: hub_core::mailbox::request::RequestPlainExtensions {
+            author_manifest_id: Some(card.unsigned.manifest_id.into_bytes()),
+            direct_card: Some(
+                BoundedBytes::new(hub_core::codec::encode_canonical_body(&card).unwrap()).unwrap(),
+            ),
+            ..Default::default()
+        },
+    };
+    let event_id =
+        hub_core::relationship_publication::derive_relationship_mailbox_request_id(&request)
+            .unwrap();
+    let provenance = |marker: u8, event_account| hub_core::view::RelationshipEventProvenance {
+        version: WireVersion::new(),
+        event_id: if marker == 4 {
+            event_id
+        } else {
+            hub_core::ids::RelationshipEventId::from_bytes([marker; 32])
+        },
+        event_account,
+        author_manifest_id: ManifestId::from_bytes([marker; 32]),
+        governance_heads: hub_core::view::RelationshipGovernanceHeads::new(Vec::new()).unwrap(),
+        freeze_governance_ids: hub_core::view::RelationshipFreezeGovernanceIds::new(Vec::new())
+            .unwrap(),
+    };
+    let contact = ContactView {
+        version: WireVersion::new(),
+        peer_account: requester.account,
+        state: hub_core::wire::ContactState::ACCEPTED,
+        request_id: Some(hub_core::ids::FriendRequestId::from_bytes(
+            request.request_id,
+        )),
+        requested: Some(provenance(4, identity.account)),
+        accepted: Some(provenance(5, requester.account)),
+        private_policy_operation_id: None,
+    };
+    identity.publish_checkpoint_with_contacts(&store, vec![contact]);
+    let intent = ClientRequestIntent {
+        account: identity.account,
+        peer: requester.account,
+        request_id: request.request_id,
+        request: CanonicalBytes::from_value(&request).unwrap(),
+        seed: [0; 32],
+        destinations: BoundedVec::new(Vec::new()).unwrap(),
+        not_after: 100,
+        authority_fingerprint: [0; 32],
+        phase: RequestIntentPhase::OPEN,
+        ext: Default::default(),
+    };
+    let key = [
+        b"request-out/".as_slice(),
+        identity.account.as_bytes(),
+        &request.request_id,
+    ]
+    .concat();
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(crate::mailbox::schema::MAILBOX_CONTROL)
+        .unwrap()
+        .insert(
+            key.as_slice(),
+            hub_core::codec::encode_canonical_body(&intent)
+                .unwrap()
+                .as_slice(),
+        )
+        .unwrap();
+    write.commit().unwrap();
+
+    crate::mailbox::requests::test_hooks::set_before_write(Box::new(move |store: &Store| {
+        let write = store.database().begin_write().unwrap();
+        account_evidence::touch_account_in_write(&write, identity.account).unwrap();
+        write.commit().unwrap();
+    }));
+    let result = store
+        .mailbox()
+        .finish_accepted_direct_requests(identity.account, std::slice::from_ref(&intent));
+    assert!(
+        matches!(result, Err(crate::mailbox::MailboxError::StateChanged)),
+        "the writer must see the header the read required: {result:?}"
+    );
+    assert_eq!(
+        store
+            .mailbox()
+            .request_intent(identity.account, intent.request_id)
+            .unwrap()
+            .unwrap()
+            .phase,
+        RequestIntentPhase::OPEN
+    );
+}
+
 #[test]
 fn current_checkpoint_is_read_without_loading_evidence() {
     let temp = tempfile::tempdir().unwrap();
