@@ -195,11 +195,12 @@ pub(crate) fn note_live_held_in_write(
     let mut rows = u32::from(existing.is_none());
     let mut charged = held.clone();
     charged.ext.peer_share = Some(true);
-    let mut bytes = if existing.is_none() {
+    let held_bytes = if existing.is_none() {
         key.len() + encode_canonical_body(&charged)?.len()
     } else {
         0
     };
+    let mut bytes = held_bytes;
     let mut wanted = Vec::new();
     for ack in &plan.acks {
         let mut ack = ack.clone();
@@ -235,7 +236,15 @@ pub(crate) fn note_live_held_in_write(
         storage::RECEIVE,
         rows,
         u64::try_from(bytes).map_err(|_| MailboxError::Integrity("live identity bytes"))?,
-    )? || existing.is_none() && !storage::can_add_at(tx, share, &share_key, 1, 0)?
+    )? || existing.is_none()
+        && !storage::can_add_at(
+            tx,
+            share,
+            &share_key,
+            1,
+            u64::try_from(held_bytes)
+                .map_err(|_| MailboxError::Integrity("live identity bytes"))?,
+        )?
     {
         return Ok(false);
     }

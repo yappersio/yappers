@@ -22,6 +22,8 @@ import {
   parseAccountBinding,
   parseAccountSlotEntry,
   parseAccountSlots,
+  webStoragePurgeAck,
+  webStoragePurgePending,
 } from "./accountsBridge";
 import { BridgeValidationError } from "./commandErrors";
 
@@ -213,6 +215,20 @@ describe("the account commands", () => {
     vi.mocked(invoke).mockResolvedValueOnce(null);
     await expect(accountsAvatar(SLOT_A)).resolves.toBeNull();
     expect(invoke).toHaveBeenLastCalledWith("accounts_avatar", { slot: SLOT_A });
+
+    vi.mocked(invoke).mockResolvedValueOnce([SLOT_A, SLOT_B]);
+    await expect(webStoragePurgePending()).resolves.toEqual([SLOT_A, SLOT_B]);
+    expect(invoke).toHaveBeenLastCalledWith("web_storage_purge_pending");
+    vi.mocked(invoke).mockResolvedValueOnce(null);
+    await expect(webStoragePurgeAck([SLOT_A])).resolves.toBeUndefined();
+    expect(invoke).toHaveBeenLastCalledWith("web_storage_purge_ack", { slots: [SLOT_A] });
+  });
+
+  it("never sends a slot that is not one in a purge acknowledgement", async () => {
+    for (const slot of ["../x", "0123456789ABCDEF", "0123456789abcde"]) {
+      await expect(webStoragePurgeAck([SLOT_A, slot])).rejects.toThrow(BridgeValidationError);
+    }
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("never sends a slot that is not one", async () => {

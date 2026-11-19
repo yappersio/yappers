@@ -3293,17 +3293,24 @@ fn admission_batch_publishes_once_per_affected_channel_deduplicated() {
             StateInvalidationScope::SpaceDashboard { room_id }
         ]
     );
+    // B4 splits the Space-scope record's publish from the channels' own:
+    // one Space event, then one event naming each affected channel once.
+    let space = invalidations.try_recv().expect("space invalidation");
+    assert_eq!(
+        space.scopes.as_ref(),
+        &[StateInvalidationScope::Space { room_id }]
+    );
     let invalidation = invalidations.try_recv().expect("admission invalidation");
     assert_eq!(invalidation.account_id, importer.account_id());
     let mut expected_channel_ids = vec![channel_a, channel_b];
     expected_channel_ids.sort_unstable();
-    let mut expected_scopes = vec![StateInvalidationScope::Space { room_id }];
-    expected_scopes.extend(expected_channel_ids.into_iter().map(|channel_id| {
-        StateInvalidationScope::SpaceChannel {
+    let expected_scopes: Vec<_> = expected_channel_ids
+        .into_iter()
+        .map(|channel_id| StateInvalidationScope::SpaceChannel {
             room_id,
             channel_id,
-        }
-    }));
+        })
+        .collect();
     assert_eq!(invalidation.scopes.as_ref(), expected_scopes.as_slice());
 
     assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));

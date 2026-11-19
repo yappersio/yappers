@@ -261,11 +261,11 @@ async fn a_start_with_a_password_reads_the_recovery_material_from_the_device_vau
     drop(app);
 
     let app = reopen(directory.path());
-    hub_crypto::reset_vault_open_counts_for_test();
+    app.store().vault().reset_vault_open_counts_for_test();
     app.unlock_app_password(password("recovery password"), 2_000)
         .await
         .unwrap();
-    let (root_opens, device_opens) = hub_crypto::vault_open_counts_for_test();
+    let (root_opens, device_opens) = app.store().vault().vault_open_counts_for_test();
     assert_eq!(
         root_opens, 1,
         "the unlock opens the root once for its grants"
@@ -273,12 +273,13 @@ async fn a_start_with_a_password_reads_the_recovery_material_from_the_device_vau
     assert_eq!(device_opens, 1, "the app password opens the device once");
     // The start itself opens neither: it reads the recovery material from the
     // device vault the unlock opened.
-    hub_crypto::reset_vault_open_counts_for_test();
-    let server = AccountProtocolServer::start(Arc::new(app), EndpointMode::LocalOnly)
+    app.store().vault().reset_vault_open_counts_for_test();
+    let app = Arc::new(app);
+    let server = AccountProtocolServer::start(Arc::clone(&app), EndpointMode::LocalOnly)
         .await
         .unwrap();
     assert_eq!(
-        hub_crypto::vault_open_counts_for_test(),
+        app.store().vault().vault_open_counts_for_test(),
         (0, 0),
         "a start never opens a vault"
     );
@@ -293,7 +294,7 @@ async fn a_start_with_a_password_reads_the_recovery_material_from_the_device_vau
 async fn a_password_unlock_issues_grants_and_holds_the_root_for_the_mailbox_resume() {
     let directory = tempfile::tempdir().unwrap();
     let (app, identity) = password_account(directory.path(), "unlock password");
-    hub_crypto::reset_vault_open_counts_for_test();
+    app.store().vault().reset_vault_open_counts_for_test();
     crate::account_restore::friends::reset_grant_issue_count_for_test();
     app.unlock_app_password(password("unlock password"), 1_000)
         .await
@@ -303,7 +304,7 @@ async fn a_password_unlock_issues_grants_and_holds_the_root_for_the_mailbox_resu
         1,
         "the unlock signs the restore grants due now"
     );
-    let (root_opens, _) = hub_crypto::vault_open_counts_for_test();
+    let (root_opens, _) = app.store().vault().vault_open_counts_for_test();
     assert_eq!(root_opens, 1, "the unlock opens the root once");
     assert!(
         app.app_password_open_root(identity.account_id())

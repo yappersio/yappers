@@ -76,6 +76,14 @@ fn row(store: &Store, account: AccountId, peer: AccountId, target: DeliveryId) -
         .map(|pin| pin.pinned)
 }
 
+/// A pin register row has its history log subject, so the audit counts it.
+#[test]
+fn a_pinned_dm_passes_the_archive_audit() {
+    let (_dir, store, account, peer, targets) = fixture(1);
+    apply(&store, account, peer, targets[0], true, 1_000, 10);
+    super::super::audit::audit(&store.database()).unwrap();
+}
+
 /// The later `(changed_at_ms, pin_delivery_id)` wins whatever order the
 /// records arrive in.
 #[test]
@@ -166,6 +174,92 @@ fn deleting_a_message_removes_its_pin() {
     .unwrap();
     write.commit().unwrap();
     assert_eq!(row(&store, account, peer, target), None);
+}
+
+/// Deleting a pinned message takes its pin's history log row, so the conversation's history
+/// page stays readable.
+#[test]
+fn deleting_a_pinned_message_keeps_the_history_page_readable() {
+    let (_dir, store, account, peer, targets) = fixture(1);
+    let target = targets[0];
+    apply(&store, account, peer, target, true, 2_000, 50);
+    let write = store.database().begin_write().unwrap();
+    write_tombstone_in_write(
+        &write,
+        account,
+        target,
+        Tombstone {
+            peer_account_id: peer,
+            author_account_id: account,
+            deleted_at_ms: 3_000,
+        },
+    )
+    .unwrap();
+    write.commit().unwrap();
+    let page = store
+        .message_archive()
+        .history_page(account, 0, 64, 1 << 20)
+        .unwrap();
+    assert!(
+        page.entries
+            .iter()
+            .all(|entry| !matches!(entry, crate::MessageArchiveHistoryEntry::Pin { .. }))
+    );
+}
+
+/// A friend cannot grow one conversation's pin register without bound; a full register drops
+/// the new target, while a held target can still change.
+#[test]
+fn a_pin_register_past_its_cap_is_dropped() {
+    let (_dir, store, account, peer, _targets) = fixture(1);
+    let write = store.database().begin_write().unwrap();
+    {
+        let mut table = write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS).unwrap();
+        for index in 0..super::super::pins::MAX_DM_PIN_ROWS {
+            let mut bytes = [0_u8; 16];
+            bytes[..2].copy_from_slice(&(index as u16).to_be_bytes());
+            let target = DeliveryId::from_bytes(bytes);
+            let pin = ArchivedPin {
+                target,
+                pinned: index % 2 == 0,
+                changed_at_ms: 1_000 + index as u64,
+                pin_delivery_id: DeliveryId::from_bytes([200; 16]),
+                actor: account,
+            };
+            table
+                .insert(
+                    super::super::pins::key(account, peer, target).as_slice(),
+                    super::super::pins::encode_for_test(&pin).as_slice(),
+                )
+                .unwrap();
+        }
+    }
+    write.commit().unwrap();
+
+    assert_eq!(
+        apply(
+            &store,
+            account,
+            peer,
+            DeliveryId::from_bytes([201; 16]),
+            false,
+            9_000,
+            99,
+        ),
+        PinOutcome::OverCap
+    );
+    assert_eq!(
+        apply(
+            &store,
+            account,
+            peer,
+            DeliveryId::from_bytes([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            false,
+            9_000,
+            100,
+        ),
+        PinOutcome::Applied
+    );
 }
 
 #[test]

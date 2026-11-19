@@ -278,7 +278,7 @@ async fn a_revoked_device_reset_moves_the_data_aside_and_starts_onboarding() {
     let data_dir = state.app.store().data_dir().to_path_buf();
     let parent = data_dir.parent().unwrap().to_path_buf();
     let name = data_dir.file_name().unwrap().to_string_lossy().into_owned();
-    crate::startup_recovery::confirm_fresh_start(&data_dir).unwrap();
+    crate::startup_recovery::confirm_fresh_start(&data_dir, false).unwrap();
     state.shutdown_network().await;
     crate::log_capture::release();
     drop(state);

@@ -9,13 +9,16 @@ use redb::{ReadableDatabase, ReadableTable};
 use super::{
     changes::{record_in_write, tombstone_in_write},
     codec::{CHECKSUM_BYTES, SliceReader, checksum},
-    history::{LogSubject, append_log_in_write},
+    history::{LogSubject, append_log_in_write, remove_log_subject_if_present_in_write},
     model::{MessageArchiveStoreError, RecordMetadata},
 };
 use crate::{Store, schema};
 
 const KEY_BYTES: usize = 32 + 32 + 16;
 const VALUE_FIXED_BYTES: usize = 2 + 1 + 8 + 16 + 32;
+/// The most pin register rows one conversation keeps, pinned and unpinned together: a remote
+/// pin names any target it likes, so the registers need a bound of their own.
+pub(super) const MAX_DM_PIN_ROWS: usize = 4_096;
 const CHECKSUM_CONTEXT: &str = "hub.message-archive-dm-pin.v1";
 const ROW_VERSION: u16 = 1;
 
@@ -35,6 +38,8 @@ pub enum PinOutcome {
     Applied,
     Older,
     MissingTarget,
+    /// This conversation's pin register is full; the record is dropped.
+    OverCap,
 }
 
 /// One page of pinned targets, newest change first.
@@ -76,6 +81,11 @@ fn index_key(
     key
 }
 
+#[cfg(test)]
+pub(super) fn encode_for_test(pin: &ArchivedPin) -> Vec<u8> {
+    encode(pin)
+}
+
 fn encode(pin: &ArchivedPin) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(VALUE_FIXED_BYTES + CHECKSUM_BYTES);
     bytes.extend_from_slice(&ROW_VERSION.to_be_bytes());
@@ -88,12 +98,40 @@ fn encode(pin: &ArchivedPin) -> Vec<u8> {
     bytes
 }
 
-pub(super) fn decode(key: &[u8], value: &[u8]) -> Result<ArchivedPin, MessageArchiveStoreError> {
-    if key.len() != KEY_BYTES || value.len() != VALUE_FIXED_BYTES + CHECKSUM_BYTES {
+/// The account, peer and target a pin register key names.
+pub(super) fn decode_key(
+    key: &[u8],
+) -> Result<(AccountId, AccountId, DeliveryId), MessageArchiveStoreError> {
+    if key.len() != KEY_BYTES {
         return Err(MessageArchiveStoreError::Corrupt(
             "DM pin row has the wrong length",
         ));
     }
+    let account_id = AccountId::from_bytes(
+        key[..32]
+            .try_into()
+            .map_err(|_| MessageArchiveStoreError::Corrupt("DM pin account is invalid"))?,
+    );
+    let peer_account_id = AccountId::from_bytes(
+        key[32..64]
+            .try_into()
+            .map_err(|_| MessageArchiveStoreError::Corrupt("DM pin peer is invalid"))?,
+    );
+    let target = DeliveryId::from_bytes(
+        key[64..]
+            .try_into()
+            .map_err(|_| MessageArchiveStoreError::Corrupt("DM pin target is invalid"))?,
+    );
+    Ok((account_id, peer_account_id, target))
+}
+
+pub(super) fn decode(key: &[u8], value: &[u8]) -> Result<ArchivedPin, MessageArchiveStoreError> {
+    if value.len() != VALUE_FIXED_BYTES + CHECKSUM_BYTES {
+        return Err(MessageArchiveStoreError::Corrupt(
+            "DM pin row has the wrong length",
+        ));
+    }
+    let (_, _, target) = decode_key(key)?;
     let (body, sum) = value.split_at(VALUE_FIXED_BYTES);
     if checksum(CHECKSUM_CONTEXT, body).as_bytes() != sum {
         return Err(MessageArchiveStoreError::Corrupt(
@@ -116,11 +154,8 @@ pub(super) fn decode(key: &[u8], value: &[u8]) -> Result<ArchivedPin, MessageArc
     let changed_at_ms = reader.u64()?;
     let pin_delivery_id = DeliveryId::from_bytes(reader.array::<16>()?);
     let actor = AccountId::from_bytes(reader.array::<32>()?);
-    let target: [u8; 16] = key[KEY_BYTES - 16..]
-        .try_into()
-        .map_err(|_| MessageArchiveStoreError::Corrupt("DM pin target is invalid"))?;
     Ok(ArchivedPin {
-        target: DeliveryId::from_bytes(target),
+        target,
         pinned,
         changed_at_ms,
         pin_delivery_id,
@@ -154,6 +189,20 @@ pub(super) fn apply_pin_in_write(
         .get(row_key.as_slice())?
         .map(|row| decode(row_key.as_slice(), row.value()))
         .transpose()?;
+    if held.is_none() {
+        let prefix = conversation_prefix(account, peer);
+        let mut rows = 0_usize;
+        for row in table.range(prefix.as_slice()..)? {
+            let (key, _) = row?;
+            if !key.value().starts_with(&prefix) {
+                break;
+            }
+            rows += 1;
+            if rows >= MAX_DM_PIN_ROWS {
+                return Ok(PinOutcome::OverCap);
+            }
+        }
+    }
     if held.is_some_and(|held| {
         (pin.changed_at_ms, pin.pin_delivery_id) <= (held.changed_at_ms, held.pin_delivery_id)
     }) {
@@ -217,6 +266,14 @@ pub(super) fn remove_target_in_write(
                 index_key(account, peer, held.changed_at_ms, held.pin_delivery_id).as_slice(),
             )?;
     }
+    remove_log_subject_if_present_in_write(
+        write,
+        LogSubject::Pin {
+            account_id: account,
+            peer_account_id: peer,
+            target,
+        },
+    )?;
     Ok(())
 }
 

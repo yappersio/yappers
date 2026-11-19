@@ -118,9 +118,11 @@ mod update_commands;
 mod voice_audio;
 #[cfg(any(target_os = "android", test))]
 mod voice_idle;
+mod web_storage_purge;
 mod webview_environment;
 mod webview_profile;
 mod webxdc;
+mod webxdc_catalog;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_bounds;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -428,6 +430,18 @@ pub fn run() {
             .open_js_links_on_click(false)
             .build(),
     );
+    // The macOS/Linux probe has no debugger endpoint on the native child view,
+    // so an unsigned runtime-e2e build can drive the hostile fixture from the
+    // main page and write its live state to the harness's report path.
+    #[cfg(all(desktop, feature = "runtime-e2e"))]
+    let builder = match webxdc::platform_probe_script() {
+        Some(script) => builder.plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("webxdc-platform-probe")
+                .js_init_script(script)
+                .build(),
+        ),
+        None => builder,
+    };
     #[cfg(all(feature = "runtime-e2e", feature = "webdriver", target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init_with_port(
         std::env::var(tauri_plugin_wdio_webdriver::PORT_ENV_VAR)
@@ -536,6 +550,8 @@ pub fn run() {
             startup_notice_commands::acknowledge_startup_store_notice,
             account_slots_commands::accounts_bind_ui,
             account_slots_commands::accounts_list,
+            account_slots_commands::web_storage_purge_pending,
+            account_slots_commands::web_storage_purge_ack,
             account_slots_commands::accounts_add,
             account_slots_commands::accounts_switch,
             account_slots_commands::accounts_remove,
@@ -563,12 +579,20 @@ pub fn run() {
             webxdc::webxdc_set_visible,
             webxdc::webxdc_status,
             webxdc::webxdc_forget_instance,
-            #[cfg(all(windows, feature = "runtime-e2e"))]
+            webxdc_catalog::webxdc_catalog_fetch,
+            webxdc_catalog::webxdc_catalog_download,
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_open_hostile,
-            #[cfg(all(windows, feature = "runtime-e2e"))]
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_deliver_update,
-            #[cfg(all(windows, feature = "runtime-e2e"))]
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_updates,
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_probe_snapshot,
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_probe_proxy,
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_write_report,
             commands::get_app_snapshot,
             state::mirror_spaces::scoped_mirror_spaces,
             state::mirror_spaces::scoped_set_mirror_space,
@@ -1160,7 +1184,6 @@ fn register_appimage_deep_links(app: &tauri::App) {
 /// account at the moment they act and do nothing when there is none.
 fn start_app_services(app: &AppHandle) {
     heap_trim::start();
-    window_lifecycle::spawn_dormancy_watch(app.clone());
     #[cfg(target_os = "ios")]
     ios_push::ready();
     #[cfg(target_os = "ios")]
@@ -1184,6 +1207,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     typing_events::spawn_events(app.clone(), runtime);
     state::mirror_spaces::spawn_revocation_events(app.clone(), runtime);
     screen_share_commands::spawn_events(app.clone(), runtime);
+    window_lifecycle::spawn_dormancy_watch(app.clone(), runtime);
     deadhand_commands::install(app, runtime);
     spawn_restore_progress(app.clone(), runtime);
     spawn_network_start(app.clone(), runtime);

@@ -71,6 +71,8 @@ pub(crate) struct AccountHost {
     step_hook: Mutex<Option<StepHook>>,
     #[cfg(test)]
     unregister_times_out: AtomicBool,
+    #[cfg(test)]
+    bind_ui_delay_ms: AtomicU64,
 }
 
 enum Phase {
@@ -242,16 +244,6 @@ impl InFlight {
     }
 }
 
-/// The WebView profile a slot's start sweep takes: only a slot with a pending wipe may delete
-/// the profile, because every account shares it.
-fn webview_profile_for_sweep<'a>(
-    directory: &Path,
-    now_ms: u64,
-    profile: Option<&'a Path>,
-) -> Option<&'a Path> {
-    profile.filter(|_| hub_app::deadhand_wipe_pending(directory, now_ms))
-}
-
 /// Tries to take the only reference until `deadline`; a holder that drops within the bound is
 /// not a drain failure.
 async fn unwrap_within<T>(mut value: Arc<T>, deadline: tokio::time::Instant) -> Result<T, Arc<T>> {
@@ -334,6 +326,8 @@ impl AccountHost {
             step_hook: Mutex::new(None),
             #[cfg(test)]
             unregister_times_out: AtomicBool::new(false),
+            #[cfg(test)]
+            bind_ui_delay_ms: AtomicU64::new(0),
         };
         // A whole-device wipe that a kill interrupted owns every slot: open and adopt
         // nothing until prepare_startup finishes it.
@@ -366,6 +360,33 @@ impl AccountHost {
     /// The session the page is bound to; 0 while no page is bound.
     pub(crate) fn ui_session(&self) -> u64 {
         self.ui_session.load(Ordering::Acquire)
+    }
+
+    /// The accounts root this host opened.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Records that a slot wipe owes its page storage a purge; a failure only delays it.
+    fn mark_page_storage_purge(&self, slot: &SlotId) {
+        if let Err(error) = crate::web_storage_purge::mark(&self.root, slot) {
+            tracing::warn!(
+                slot = %slot.as_str(),
+                %error,
+                "the page storage purge marker could not be written"
+            );
+        }
+    }
+
+    /// Drops a purge mark whose wipe never started: the account survives, so its page data must.
+    fn discard_page_storage_purge(&self, slot: &SlotId) {
+        if let Err(error) = crate::web_storage_purge::discard(&self.root, slot) {
+            tracing::warn!(
+                slot = %slot.as_str(),
+                %error,
+                "the page storage purge marker could not be rolled back"
+            );
+        }
     }
 
     /// Records that an open attempt failed.
@@ -439,9 +460,30 @@ impl AccountHost {
         }
     }
 
+    /// Binds the loaded page to the current account while no swap can start between the wait
+    /// and the binding: the first call of a freshly loaded page. A slot whose page storage is
+    /// still waiting for its purge refuses the bind, so no command reads the old page's data.
+    pub(crate) async fn bind_ui_after_swap(&self) -> Result<(String, u64), &'static str> {
+        let _swap = self.swap.lock().await;
+        let pending_bind = self
+            .current_slot()
+            .is_some_and(|slot| crate::web_storage_purge::pending(&self.root).contains(&slot));
+        if pending_bind {
+            return Err("account_storage_purge_pending");
+        }
+        Ok(self.bind_ui())
+    }
+
     /// Binds the loaded page to the current account; the picker and a failed slot bind with
     /// no session. The picker binds no slot: every row is inert until one is chosen.
     pub(crate) fn bind_ui(&self) -> (String, u64) {
+        #[cfg(test)]
+        {
+            let delay = self.bind_ui_delay_ms.load(Ordering::Acquire);
+            if delay > 0 {
+                std::thread::sleep(Duration::from_millis(delay));
+            }
+        }
         let phase = self.read();
         if matches!(&*phase, Phase::Picker) {
             self.ui_session.store(0, Ordering::Release);
@@ -963,16 +1005,24 @@ impl AccountHost {
             (listed, unlisted)
         };
         let mut wiped = Vec::new();
-        let webview_profile = crate::webview_profile::current();
         for (slot, directory) in listed {
-            let profile = webview_profile_for_sweep(&directory, now_ms, webview_profile.as_deref());
-            match hub_app::deadhand_start(&directory, now_ms, &[], profile).await {
+            // Only a whole-device wipe takes the one WebView profile every account shares; a
+            // slot's own wipe or Start fresh leaves it for the other accounts. Its page
+            // storage is named here before the wipe, so a kill mid-wipe leaves the purge due.
+            let wiping = hub_app::deadhand_wipe_pending(&directory, now_ms);
+            if wiping {
+                self.mark_page_storage_purge(&slot);
+            }
+            match hub_app::deadhand_start(&directory, now_ms, &[], None).await {
                 Ok(hub_app::DeadhandStart::Continue) => {}
                 Ok(_) => {
                     tracing::info!(slot = %slot.as_str(), "a start sweep finished this slot");
                     wiped.push(slot);
                 }
                 Err(error) => {
+                    if wiping && !hub_app::deadhand_wipe_pending(&directory, now_ms) {
+                        self.discard_page_storage_purge(&slot);
+                    }
                     tracing::warn!(slot = %slot.as_str(), %error, "a start sweep could not finish");
                 }
             }
@@ -987,7 +1037,19 @@ impl AccountHost {
                 );
                 continue;
             }
+            let slot = directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| SlotId::parse(name).ok());
+            if let Some(slot) = &slot {
+                self.mark_page_storage_purge(slot);
+            }
             if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
+                if let Some(slot) = &slot
+                    && !hub_app::deadhand_wipe_pending(&directory, now_ms)
+                {
+                    self.discard_page_storage_purge(slot);
+                }
                 tracing::warn!(%error, "an unlisted account slot could not be wiped at start");
             }
         }
@@ -1263,8 +1325,15 @@ impl AccountHost {
         let directory = self
             .slot_dir(slot)
             .ok_or_else(|| CommandError::from_code("account_slot_unknown"))?;
+        // The page storage lives in the shared WebView profile, so its purge is recorded
+        // before the directory can go. A mark that cannot be written refuses the wipe.
+        crate::web_storage_purge::mark(&self.root, slot).map_err(|error| {
+            tracing::warn!(slot = %slot.as_str(), %error, "the page storage purge marker could not be written");
+            CommandError::from_code("account_remove_wipe_failed")
+        })?;
         if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
             if !hub_app::wipe_pending(&directory) {
+                self.discard_page_storage_purge(slot);
                 tracing::warn!(slot = %slot.as_str(), %error, "the removed slot could not be wiped");
                 return Err(CommandError::from_code("account_remove_wipe_failed"));
             }
@@ -1347,13 +1416,15 @@ impl AccountHost {
         Ok(())
     }
 
-    /// Deletes `accounts.json` and `push-routes.json`, answering whether both are gone. The
-    /// next start rebuilds a new registry from the directories that survived.
+    /// Deletes `accounts.json`, `push-routes.json` and the page-storage purge list, answering
+    /// whether all are gone. A whole-device wipe clears the shared profile, so no slot purge
+    /// remains to run; the next start rebuilds a new registry from the directories that survived.
     pub(crate) fn delete_registry_files(&self) -> bool {
         let mut deleted = true;
         for name in [
             crate::account_slots::ACCOUNTS_FILE,
             crate::account_slots::PUSH_ROUTES_FILE,
+            crate::web_storage_purge::WEB_STORAGE_PURGE_FILE,
         ] {
             let path = self.root.join(name);
             match std::fs::remove_file(&path) {
@@ -1646,15 +1717,15 @@ impl AccountHost {
             .is_some_and(|slots| slots.accounts().iter().any(|entry| entry.push_enabled))
     }
 
-    /// The active slot's push route, as the registration extension carries it.
+    /// One slot's push route, as the registration extension carries it. The caller passes the
+    /// slot whose state it registers, so a swap between the two lookups cannot mix accounts.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
-    pub(crate) fn active_push_route(&self) -> Option<[u8; 8]> {
-        let slot = self.current_runtime()?.slot().clone();
+    pub(crate) fn push_route(&self, slot: &SlotId) -> Option<[u8; 8]> {
         let route = self
             .slots
             .lock_unpoisoned()
             .as_ref()
-            .and_then(|slots| slots.entry(&slot).cloned())?
+            .and_then(|slots| slots.entry(slot).cloned())?
             .push_route;
         route_bytes(&route)
     }
@@ -1960,6 +2031,10 @@ impl AccountHost {
             tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
             self.reopen_after_registry_failure(&old_slot, platform)
                 .await;
+            // The registry and the phase name A again, but the page's session was closed at
+            // step 2: reload so it binds A instead of answering every command with
+            // `account_switching`.
+            platform.reload_page(&old_slot);
             return Err(CommandError::from_code("accounts_registry_write_failed"));
         }
         self.step(SwapStep::RegistryWritten);
@@ -2104,6 +2179,7 @@ impl AccountHost {
         if let Err(error) = self.set_active(&target, now) {
             tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
             self.reopen_after_registry_failure(old_slot, platform).await;
+            platform.reload_page(old_slot);
             return Err(CommandError::from_code("accounts_registry_write_failed"));
         }
         self.step(SwapStep::RegistryWritten);
@@ -2173,6 +2249,10 @@ impl AccountHost {
             slot = %target.as_str(),
             "the old account could not drain; Retry runs the drain again"
         );
+        // The page still shows the switching modal. Reload it against the slot the registry
+        // now names: the bind answers that slot (or its failure) with session 0, and the
+        // startup error screen offers Retry and "Switch account" without killing the app.
+        platform.reload_page(&target);
         Ok(SwapReport {
             drained: false,
             restarted: false,
@@ -2297,6 +2377,7 @@ impl AccountHost {
             return;
         }
         self.record_ready(target, runtime.state());
+        platform.start_app_services();
         platform.start_services(&runtime);
         platform.privacy_cover(runtime.state());
         platform.apply_foreground(runtime.state(), self.foreground());
@@ -2323,7 +2404,12 @@ impl AccountHost {
         let mut slots = self.slots.lock_unpoisoned();
         let slots = slots.as_mut().ok_or(AccountSlotsError::UnknownSlot)?;
         slots.set_active(slot, now_ms)?;
-        slots.write_push_routes()
+        // The route snapshot is for external push tooling; a failed write must not turn a
+        // committed registry choice into a failed swap.
+        if let Err(error) = slots.write_push_routes() {
+            tracing::warn!(slot = %slot.as_str(), %error, "the push route list could not be rewritten after a swap");
+        }
+        Ok(())
     }
 
     /// Clears every process-level cache the old account left. Each line is a leak test.
@@ -2447,6 +2533,13 @@ impl AccountHost {
     pub(crate) fn set_drain_timeout(&self, timeout: Duration) {
         self.drain_timeout_ms
             .store(timeout.as_millis() as u64, Ordering::Release);
+    }
+
+    /// Delays the binding inside the swap lock, so a test can queue a switch behind it.
+    #[cfg(test)]
+    pub(crate) fn set_bind_ui_delay(&self, delay: Duration) {
+        self.bind_ui_delay_ms
+            .store(delay.as_millis() as u64, Ordering::Release);
     }
 
     /// Makes the next push unregistration turn the local choice off and never hear an
@@ -2673,6 +2766,7 @@ pub(crate) trait SwapPlatform: Send + Sync {
     fn record_open_failure(&self, failure: DesktopStartupFailure);
     fn emit_switching(&self);
     fn reload_page(&self, slot: &SlotId);
+    fn start_app_services(&self);
     fn start_services(&self, runtime: &Arc<AccountRuntime>);
     fn uninstall_global_shortcuts(&self);
     fn clear_notifications(&self);
@@ -2685,6 +2779,16 @@ pub(crate) trait SwapPlatform: Send + Sync {
     fn resource_dir(&self) -> Option<PathBuf>;
     /// Reconciles the inactive slots' light runtimes after the page reloads.
     fn light_after_open(&self) {}
+}
+
+/// The script a swap runs before the page reloads: the slot mirror is written for the next
+/// page load, and the reload runs even when the storage write throws (a full or disabled
+/// `localStorage`), so the page never stays on the old account's session.
+fn reload_script(slot: &SlotId) -> String {
+    format!(
+        "try {{ localStorage.setItem('yappers.active-slot.v1','{}'); }} finally {{ location.reload(); }}",
+        slot.as_str()
+    )
 }
 
 struct AppPlatform<'a>(&'a AppHandle);
@@ -2707,15 +2811,18 @@ impl SwapPlatform for AppPlatform<'_> {
     }
 
     fn reload_page(&self, slot: &SlotId) {
-        let script = format!(
-            "localStorage.setItem('yappers.active-slot.v1','{}');location.reload()",
-            slot.as_str()
-        );
+        let script = reload_script(slot);
         let Some(window) = self.0.get_webview_window("main") else {
             return;
         };
         if window.eval(&script).is_err() {
             let _ = window.reload();
+        }
+    }
+
+    fn start_app_services(&self) {
+        if let Some(startup) = self.0.try_state::<DesktopStartup>() {
+            startup.start_app_services_once(self.0);
         }
     }
 
@@ -2794,6 +2901,7 @@ mod tests {
         restart: AtomicBool,
         ios: bool,
         spawn_probe: bool,
+        app_services: AtomicBool,
         startup: Option<Arc<DesktopStartup>>,
     }
 
@@ -2804,6 +2912,7 @@ mod tests {
                 restart: AtomicBool::new(false),
                 ios: false,
                 spawn_probe: false,
+                app_services: AtomicBool::new(false),
                 startup: None,
             }
         }
@@ -2814,6 +2923,7 @@ mod tests {
                 restart: AtomicBool::new(false),
                 ios: true,
                 spawn_probe: false,
+                app_services: AtomicBool::new(false),
                 startup: None,
             }
         }
@@ -2842,6 +2952,11 @@ mod tests {
 
         fn reload_page(&self, slot: &SlotId) {
             self.record(&format!("reload:{}", slot.as_str()));
+        }
+
+        fn start_app_services(&self) {
+            self.app_services.store(true, Ordering::Release);
+            self.record("app-services");
         }
 
         fn start_services(&self, runtime: &Arc<AccountRuntime>) {
@@ -3300,7 +3415,7 @@ mod tests {
         assert!(file.contains(&route));
         assert!(file.contains("\"notify\":true"));
         let active_route = host
-            .active_push_route()
+            .push_route(&host.current_slot().unwrap())
             .expect("the active slot has a route");
         assert_eq!(
             Some(active_route),
@@ -3311,6 +3426,36 @@ mod tests {
                     .push_route
             )
         );
+    }
+
+    /// Finding 7: a token callback keeps the route of the slot whose state it registers, even
+    /// while a swap has already closed the current account. Finding 13's shared-token guard
+    /// reads the registry the same way, so it still sees the other slot's push choice.
+    #[test]
+    fn a_push_route_and_the_other_slots_push_choice_survive_the_switching_phase() {
+        let (_root, host, a, b) = two_slots();
+        let host = Arc::new(host);
+        host.set_push_enabled(&b, true).unwrap();
+        let route_a = host.push_route(&a).expect("A has a route");
+        let held = host.active().unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let swapping = Arc::clone(&host);
+        let running = tauri::async_runtime::spawn(async move {
+            swapping.swap_for_test(b, false, &platform).await
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while host.ui_session() != 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            host.current_runtime().is_none(),
+            "the swap closed the phase"
+        );
+        assert_eq!(host.push_route(&a), Some(route_a));
+        assert!(host.another_slot_has_push(&a));
+        drop(held);
+        tauri::async_runtime::block_on(running).unwrap().unwrap();
     }
 
     #[test]
@@ -3491,6 +3636,13 @@ mod tests {
         let platform = TestPlatform::ios(Arc::clone(&log));
         let report = swap(&host, &b, &platform);
         assert!(report.timed_out && !report.drained && !report.restarted);
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|line| line == &format!("reload:{}", b.as_str())),
+            "the iOS timeout reloads the page against the new slot: {log:?}"
+        );
         assert_eq!(
             host.failure(),
             Some(DesktopStartupFailure::AccountSwitchDrainTimeout)
@@ -3511,6 +3663,16 @@ mod tests {
             !tauri::async_runtime::block_on(host.light_running_for_test(&b)),
             "Retry opened the target while its light runtime still held the store"
         );
+    }
+
+    /// Finding 5: a `localStorage.setItem` that throws must not skip the reload that binds the
+    /// page to the new account.
+    #[test]
+    fn the_reload_script_reloads_even_when_the_slot_mirror_write_throws() {
+        let slot = SlotId::parse("0001020304050607").unwrap();
+        let script = reload_script(&slot);
+        assert!(script.contains("try {"));
+        assert!(script.contains("finally { location.reload(); }"));
     }
 
     /// Finding 11: leaving a failed slot after a drain timeout first finishes that drain,
@@ -3596,11 +3758,44 @@ mod tests {
         let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
         let report = swap(&host, &b, &platform);
         assert!(report.drained);
+        assert!(
+            platform.app_services.load(Ordering::Acquire),
+            "the picker's open starts the app-level services too"
+        );
         assert_eq!(host.current_slot(), Some(b.clone()));
         let (slot, session) = host.bind_ui();
         assert_eq!(slot, b.as_str());
         assert_ne!(session, 0);
         assert!(host.active().is_ok());
+    }
+
+    /// Finding 11: a switch queued behind a page bind waits until the binding is stored, so the
+    /// boot cannot bind session 0 to a slot that is already switching. The bind runs on its own
+    /// thread so the queued switch can actually run during the delayed binding on the old code.
+    #[test]
+    fn a_switch_cannot_slip_between_waiting_for_and_binding_the_page() {
+        let (_root, host, a, b) = two_slots();
+        let host = Arc::new(host);
+        host.set_bind_ui_delay(Duration::from_millis(150));
+        let held = tauri::async_runtime::block_on(host.swap.lock());
+        let binding_host = Arc::clone(&host);
+        let binding = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(binding_host.bind_ui_after_swap())
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
+        let switching_host = Arc::clone(&host);
+        let target = b.clone();
+        let switching = tauri::async_runtime::spawn(async move {
+            switching_host.swap_for_test(target, false, &platform).await
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        drop(held);
+        let (slot, session) = binding.join().unwrap().unwrap();
+        assert_eq!(slot, a.as_str());
+        assert_ne!(session, 0, "the bind saw the account it waited for");
+        tauri::async_runtime::block_on(switching).unwrap().unwrap();
+        assert_eq!(host.current_slot().unwrap(), b);
     }
 
     /// Adding an account on the picker reuses the first start's empty slot instead of
@@ -3777,10 +3972,23 @@ mod tests {
         std::fs::write(a_dir.join("deadhand.wipe"), b"HUBWIPE1").unwrap();
         std::fs::write(b_dir.join("kept-b"), b"b").unwrap();
         std::fs::write(c_dir.join("kept-c"), b"c").unwrap();
+        std::fs::write(
+            root.path()
+                .join(crate::web_storage_purge::WEB_STORAGE_PURGE_FILE),
+            b"[]",
+        )
+        .unwrap();
         tauri::async_runtime::block_on(host.wipe_whole_device_slots(&a)).unwrap();
         assert!(!b_dir.exists());
         assert!(!c_dir.exists());
         assert!(!root.path().join("accounts.json").exists());
+        assert!(
+            !root
+                .path()
+                .join(crate::web_storage_purge::WEB_STORAGE_PURGE_FILE)
+                .exists(),
+            "the whole profile cleared every pending slot purge"
+        );
         drop(host);
 
         let fresh = AccountHost::open(root.path(), 0);
@@ -3830,24 +4038,6 @@ mod tests {
         );
     }
 
-    /// Finding 13: the start sweep hands the shared WebView profile to a slot wipe only when
-    /// that slot really has a pending marker.
-    #[test]
-    fn a_slot_wipe_takes_the_webview_profile_only_while_a_marker_is_pending() {
-        let directory = tempfile::tempdir().unwrap();
-        let profile = directory.path().join("profile");
-        std::fs::create_dir(&profile).unwrap();
-        assert_eq!(
-            webview_profile_for_sweep(directory.path(), 0, Some(&profile)),
-            None
-        );
-        std::fs::write(directory.path().join("deadhand.wipe"), b"HUBWIPE1").unwrap();
-        assert_eq!(
-            webview_profile_for_sweep(directory.path(), 0, Some(&profile)),
-            Some(profile.as_path())
-        );
-    }
-
     /// Finding 3: a root-scope Start fresh leaves a full old account beside the root; the
     /// whole-device wipe destroys it with the slots.
     #[test]
@@ -3865,6 +4055,53 @@ mod tests {
         std::fs::write(moved.join("kept"), b"old account").unwrap();
         tauri::async_runtime::block_on(host.wipe_whole_device_slots(&a)).unwrap();
         assert!(!moved.exists());
+    }
+
+    /// Finding 6: a `push-routes.json` that cannot be written must not fail a committed swap;
+    /// the registry is the authority and the route snapshot is best effort.
+    #[test]
+    fn a_refused_push_route_write_does_not_fail_the_swap() {
+        let (root, host, _a, b) = two_slots();
+        let routes = root.path().join(crate::account_slots::PUSH_ROUTES_FILE);
+        std::fs::remove_file(&routes).unwrap();
+        std::fs::create_dir(&routes).unwrap();
+        let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
+        let report = swap(&host, &b, &platform);
+        assert!(report.drained);
+        assert_eq!(host.current_slot().unwrap(), b);
+        assert!(
+            host.active().is_err(),
+            "the page has not bound the new account yet"
+        );
+        let (slot, _) = host.bind_ui();
+        assert_eq!(slot, b.as_str());
+    }
+
+    /// Finding 6: a swap whose registry write fails reopens A and reloads its page, so the
+    /// page binds a session instead of answering `account_switching` forever.
+    #[test]
+    fn a_swap_that_cannot_write_the_registry_reloads_the_reopened_account() {
+        let (root, host, a, b) = two_slots();
+        let registry = root.path().join(crate::account_slots::ACCOUNTS_FILE);
+        std::fs::remove_file(&registry).unwrap();
+        std::fs::create_dir(&registry).unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let error =
+            tauri::async_runtime::block_on(host.swap_for_test(b, false, &platform)).unwrap_err();
+        assert_eq!(error.code(), "accounts_registry_write_failed");
+        assert_eq!(host.current_slot().unwrap(), a);
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|line| line == &format!("reload:{}", a.as_str())),
+            "the reopened account's page reloads: {log:?}"
+        );
+        let (slot, session) = host.bind_ui();
+        assert_eq!(slot, a.as_str());
+        assert_ne!(session, 0, "the reloaded page binds a working session");
+        assert!(host.active().is_ok());
     }
 
     /// Finding 1: a kill after the active slot's wipe marker and before the slow shutdown
@@ -3923,6 +4160,12 @@ mod tests {
         tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
         assert!(!has_webview_storage(&root));
         assert!(!root.join(WHOLE_DEVICE_WIPE_FILE).exists());
+        assert!(
+            !root
+                .join(crate::web_storage_purge::WEB_STORAGE_PURGE_FILE)
+                .exists(),
+            "the whole-device start wipe records no slot purge"
+        );
         assert!(!fresh.slot_dir(&a).unwrap().exists());
         assert!(!fresh.slot_dir(&b).unwrap().exists());
         assert_eq!(fresh.entries().unwrap().len(), 1);
@@ -4078,6 +4321,60 @@ mod tests {
         assert_eq!(error.code(), "account_remove_inactive");
         assert!(host.slot_dir(&b).unwrap().exists());
         assert!(host.entry_for_test(&b).is_some());
+    }
+
+    /// A slot wipe records the slot in the root page-storage purge list before its directory goes.
+    #[test]
+    fn a_slot_wipe_marks_its_page_storage_for_purge() {
+        let (root, host, _a, b) = two_slots();
+        tauri::async_runtime::block_on(host.remove_inactive_slot(&b)).unwrap();
+        let list =
+            std::fs::read_to_string(root.path().join("web-storage-purge.json")).unwrap_or_default();
+        assert!(list.contains(b.as_str()), "no purge recorded in {list:?}");
+    }
+
+    /// A start sweep that finishes a slot's deadhand wipe records that slot too.
+    #[test]
+    fn a_start_sweep_that_wipes_a_slot_marks_its_page_storage_for_purge() {
+        let (root, host, _a, b) = two_slots();
+        std::fs::write(
+            host.slot_dir(&b).unwrap().join("deadhand.wipe"),
+            b"HUBWIPE1",
+        )
+        .unwrap();
+        tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        let list =
+            std::fs::read_to_string(root.path().join("web-storage-purge.json")).unwrap_or_default();
+        assert!(list.contains(b.as_str()), "no purge recorded in {list:?}");
+    }
+
+    /// A whole-device wipe sends the whole WebView profile, so it records no slot purge.
+    #[test]
+    fn a_whole_device_wipe_does_not_mark_page_storage_for_purge() {
+        let (root, host, a, _b) = two_slots();
+        host.mark_whole_device_wipe().unwrap();
+        let _ = tauri::async_runtime::block_on(host.wipe_whole_device_slots(&a));
+        assert!(
+            !root.path().join("web-storage-purge.json").exists(),
+            "a whole-device wipe left a slot purge list"
+        );
+    }
+
+    /// A slot whose page storage is still pending cannot bind the page until it is acknowledged.
+    #[test]
+    fn a_pending_page_storage_purge_refuses_the_bind_until_acknowledged() {
+        let (root, host, a, _b) = two_slots();
+        std::fs::write(
+            root.path().join("web-storage-purge.json"),
+            format!(r#"{{"version":1,"value":["{}"]}}"#, a.as_str()),
+        )
+        .unwrap();
+        let error = tauri::async_runtime::block_on(host.bind_ui_after_swap()).unwrap_err();
+        assert_eq!(error, "account_storage_purge_pending");
+        std::fs::remove_file(root.path().join("web-storage-purge.json")).unwrap();
+        let (slot, session) = tauri::async_runtime::block_on(host.bind_ui_after_swap()).unwrap();
+        assert_eq!(slot, a.as_str());
+        assert_ne!(session, 0);
     }
 
     /// P9: an inactive setup slot is dropped and wiped at once.
