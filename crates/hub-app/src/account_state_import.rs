@@ -25,7 +25,10 @@ use crate::{
     sync::{AccountDocumentDescriptor, DocumentActor, DocumentLimits},
 };
 use hub_core::{
-    account_backup::{AccountBackupVersion, MAX_ACCOUNT_BACKUP_BYTES, decode_account_backup},
+    account_backup::{
+        AccountBackupFormatError, AccountBackupVersion, MAX_ACCOUNT_BACKUP_BYTES,
+        decode_account_backup,
+    },
     account_state_export::{
         ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport, ExportPreferences, ExportRelationship,
     },
@@ -108,6 +111,14 @@ pub enum AccountBackupImportError {
     AccountView(#[from] crate::RebuildAccountViewError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+fn map_backup_format_error(error: AccountBackupFormatError) -> AccountBackupImportError {
+    match error {
+        AccountBackupFormatError::NeedsNewerApp => AccountBackupImportError::Unsupported,
+        AccountBackupFormatError::TooLarge => AccountBackupImportError::TooLarge,
+        AccountBackupFormatError::Invalid => AccountBackupImportError::Malformed,
+    }
 }
 
 /// Opens the exact file and admits its length before allocating. The bounded read also catches
@@ -258,7 +269,7 @@ impl HubApp {
                     .account_id
             }
         };
-        let parts = decode_account_backup(blob).map_err(|_| AccountBackupImportError::Malformed)?;
+        let parts = decode_account_backup(blob).map_err(map_backup_format_error)?;
         if parts.envelope.unsigned.metadata.owner != account {
             return Err(AccountBackupImportError::OwnerMismatch);
         }
@@ -308,7 +319,7 @@ impl HubApp {
         }
         // A valid file of another account is not a damaged one: name the mismatch before the
         // owner-bound signature check can report it as a verification failure.
-        let parts = decode_account_backup(blob).map_err(|_| AccountBackupImportError::Malformed)?;
+        let parts = decode_account_backup(blob).map_err(map_backup_format_error)?;
         if parts.envelope.unsigned.metadata.owner != owner {
             return Err(AccountBackupImportError::OwnerMismatch);
         }

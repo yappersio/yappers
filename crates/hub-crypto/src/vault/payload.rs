@@ -13,6 +13,8 @@ use super::{
 const PAYLOAD_AAD_DOMAIN: &[u8] = b"hub.vault-payload-aad.v1";
 const PASSWORD_WRAP_AAD_DOMAIN: &[u8] = b"hub.vault-password-wrap-aad.v1";
 const DPAPI_ENTROPY_DOMAIN: &[u8] = b"hub.vault-dpapi-entropy.v1";
+/// The device payload layout this build writes.
+const DEVICE_PAYLOAD_VERSION: u16 = 1;
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 struct RootPayload {
@@ -42,6 +44,19 @@ struct DevicePayloadRef<'a> {
     encryption_secret: &'a [u8; 32],
     iroh_endpoint_secret: &'a [u8; 32],
     recovery: Option<&'a DeviceRecoveryMaterial>,
+}
+
+/// The 0.0.1 device payload shape. This build never opens it: parsing it only
+/// lets [`decode_device_session`] name the pre-release generation instead of
+/// reporting good data as damaged.
+#[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
+struct PreBaselineDevicePayload {
+    version: u16,
+    device_id: [u8; 32],
+    device_generation: u32,
+    signing_seed: [u8; 32],
+    encryption_secret: [u8; 32],
+    iroh_endpoint_secret: [u8; 32],
 }
 
 #[derive(Serialize)]
@@ -92,9 +107,7 @@ pub(super) fn encode_device_payload(
     let (signing_seed, encryption_secret) = device.secret_parts();
     let endpoint_secret = iroh_endpoint_secret.to_bytes();
     encode_secret(&DevicePayloadRef {
-        // Version 2 adds the device-held recovery material. An older payload
-        // is invalid, as the local layout has no migration.
-        version: 1,
+        version: DEVICE_PAYLOAD_VERSION,
         device_id: device.device_id().into_bytes(),
         device_generation: device.generation(),
         signing_seed: &signing_seed,
@@ -141,15 +154,29 @@ pub(super) fn decode_device_session(
     account_id: AccountId,
     plaintext: &[u8],
 ) -> Result<DeviceVaultSession, VaultError> {
-    let mut payload = decode_secret::<DevicePayload>(plaintext)?;
-    if payload.version > 1 {
+    let (version, _) =
+        postcard::take_from_bytes::<u16>(plaintext).map_err(|_| VaultError::InvalidPayload)?;
+    if version > DEVICE_PAYLOAD_VERSION {
         return Err(VaultError::NeedsNewerApp("a device vault payload"));
     }
-    if payload.version != 1
-        || payload
-            .recovery
-            .as_ref()
-            .is_some_and(|recovery| recovery.account_id() != account_id)
+    if version != DEVICE_PAYLOAD_VERSION {
+        return Err(VaultError::InvalidPayload);
+    }
+    let mut payload = match decode_secret::<DevicePayload>(plaintext) {
+        Ok(payload) => payload,
+        Err(error) => {
+            if is_pre_baseline_device_payload(plaintext) {
+                return Err(VaultError::OlderFormat(
+                    "a pre-release device vault payload",
+                ));
+            }
+            return Err(error);
+        }
+    };
+    if payload
+        .recovery
+        .as_ref()
+        .is_some_and(|recovery| recovery.account_id() != account_id)
     {
         return Err(VaultError::InvalidPayload);
     }
@@ -179,6 +206,14 @@ pub(super) fn validate_plaintext(
         VaultRecordKind::Root => decode_root_session(account_id, plaintext).map(|_| ()),
         VaultRecordKind::Device => decode_device_session(account_id, plaintext).map(|_| ()),
     }
+}
+
+/// Whether `plaintext` is exactly the 0.0.1 six-field device payload. It is
+/// recognized only to answer the typed older-format error, never opened.
+fn is_pre_baseline_device_payload(plaintext: &[u8]) -> bool {
+    postcard::take_from_bytes::<PreBaselineDevicePayload>(plaintext).is_ok_and(
+        |(payload, trailing)| payload.version == DEVICE_PAYLOAD_VERSION && trailing.is_empty(),
+    )
 }
 
 fn decode_secret<T>(plaintext: &[u8]) -> Result<T, VaultError>

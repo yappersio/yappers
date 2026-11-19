@@ -190,7 +190,8 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
             if crate::account_host::current(app.app_handle()).is_none() {
                 notified.await;
             }
-            let state = crate::account_host::current(app.app_handle())?;
+            let runtime = crate::account_host::current_runtime(app.app_handle())?;
+            let state = runtime.state();
             match event {
                 Event::Tokens {
                     environment,
@@ -199,7 +200,7 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
                 } => {
                     let route = app
                         .try_state::<crate::account_host::AccountHost>()
-                        .and_then(|host| host.active_push_route());
+                        .and_then(|host| host.push_route(runtime.slot()));
                     let _ = state.push_token_updated(1, environment, alert, Some(voip), route);
                     Some(serde_json::json!({"ok": true}))
                 }
@@ -210,7 +211,7 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
                     authorized,
                     video,
                 } => Some(
-                    crate::ios_callkit::action(&state, &action, &call_id, muted, authorized, video)
+                    crate::ios_callkit::action(state, &action, &call_id, muted, authorized, video)
                         .await,
                 ),
                 _ => None,

@@ -392,19 +392,19 @@ const fn should_sleep_in_tray(hidden: bool, live: bool) -> bool {
 
 /// P3: follows the DM call, voice and screen-share changes while the window sits in the tray, so
 /// a call that starts ringing or goes live wakes the webview and one that ends lets it sleep.
-pub(crate) fn spawn_dormancy_watch(app: AppHandle) {
-    let (mut call, mut voice, mut share, mut groups) = {
-        let Some(state) = crate::account_host::current(app.app_handle()) else {
-            return;
-        };
-        (
-            state.subscribe_dm_call(),
-            state.subscribe_voice_changes(),
-            state.subscribe_screen_share(),
-            state.subscribe_group_calls(),
-        )
-    };
-    crate::crash_capture::spawn_logged(async move {
+/// One watch belongs to one account's runtime and ends with it; a swap starts the next account's.
+pub(crate) fn spawn_dormancy_watch(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let (mut call, mut voice, mut share, mut groups) = (
+        state.subscribe_dm_call(),
+        state.subscribe_voice_changes(),
+        state.subscribe_screen_share(),
+        state.subscribe_group_calls(),
+    );
+    runtime.spawn("dormancy-watch", async move {
         loop {
             tokio::select! {
                 changed = call.changed() => if changed.is_err() { return; },
@@ -566,6 +566,32 @@ mod tests {
         assert!(!should_sleep_in_tray(true, true));
         assert!(!should_sleep_in_tray(false, false));
         assert!(!should_sleep_in_tray(false, true));
+    }
+
+    /// Finding 8: the dormancy watcher follows one account's runtime, so a swap tears down A's
+    /// watch and starts B's. It must not be a once-per-process app service.
+    #[test]
+    fn the_dormancy_watch_is_started_per_account_not_once_per_process() {
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let app_services = source
+            .split_once("fn start_app_services(")
+            .unwrap()
+            .1
+            .split_once("fn start_account_services(")
+            .unwrap()
+            .0;
+        assert!(!app_services.contains("spawn_dormancy_watch"));
+        let account_services = source
+            .split_once("fn start_account_services(")
+            .unwrap()
+            .1
+            .split_once("fn spawn_device_cleanup_resume(")
+            .unwrap()
+            .0;
+        assert!(
+            account_services
+                .contains("window_lifecycle::spawn_dormancy_watch(app.clone(), runtime)")
+        );
     }
 
     #[test]

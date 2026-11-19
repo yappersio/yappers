@@ -273,8 +273,9 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     val builder = NotificationCompat.Builder(activity, channel).setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(title).setContentText(body).setContentIntent(pending).setAutoCancel(true)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(public).setCategory(NotificationCompat.CATEGORY_MESSAGE)
-      // One notice per conversation (m12): its first post alerts, a catch-up's updates stay silent.
-      .setOnlyAlertOnce(true)
+      // One notice per conversation (m12): a later real message alerts again; only a call ring
+      // and a silent catch-up stay quiet when the same notice is updated.
+      .setOnlyAlertOnce(PushNoticePolicy.onlyAlertOnce(call, silent))
     if (call != null) {
       builder.setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX).setOngoing(true).setTimeoutAfter(RING_TIMEOUT_MS)
       val native = activity.getSystemService(NotificationManager::class.java)

@@ -81,11 +81,15 @@ class FakeTrack {
   contentHint = "";
   constraints: MediaTrackConstraints[] = [];
   private listeners = new Set<() => void>();
+  private settingsRead = 0;
   constructor(
     public native: { width: number; height: number },
     public settings: { width?: number; height?: number } = {},
+    private deferSettings = false,
   ) {
-    this.settings = { width: native.width, height: native.height, ...settings };
+    this.settings = deferSettings
+      ? {}
+      : { width: native.width, height: native.height, ...settings };
   }
   addEventListener(_type: string, listener: () => void) {
     this.listeners.add(listener);
@@ -94,6 +98,10 @@ class FakeTrack {
     this.listeners.delete(listener);
   }
   getSettings() {
+    if (this.deferSettings && this.settingsRead++ === 0) return {};
+    if (this.deferSettings && this.settings.width === undefined) {
+      this.settings = { width: this.native.width, height: this.native.height };
+    }
     return this.settings;
   }
   async applyConstraints(constraints: MediaTrackConstraints) {
@@ -212,6 +220,7 @@ function harness(options: {
   publishesCameraLow?: boolean;
   dual?: boolean;
   workerTrackProcessor?: boolean;
+  deferSettings?: boolean;
 } = {}) {
   const pick = picker();
   const order: string[] = [];
@@ -329,7 +338,7 @@ function harness(options: {
       native = { width: 2_560, height: 1_440 },
       surface: "monitor" | "window" = "monitor",
     ) {
-      const track = new FakeTrack(native);
+      const track = new FakeTrack(native, {}, options.deferSettings === true);
       const started = controller.start({ surface, quality, capabilities: caps });
       await tick();
       pick.answers.at(-1)?.resolve(new FakeStream(track));
@@ -399,6 +408,15 @@ describe("going live", () => {
       width: { max: 2_560 },
     });
     expect(track.contentHint).toBe("motion");
+  });
+
+  it("waits for the capture's settled size instead of encoding at the preset cap", async () => {
+    const h = harness({ deferSettings: true });
+    const { track, result } = await h.goLive(Q1080, { width: 800, height: 450 }, "window");
+    expect(result).toEqual({ ok: true });
+    expect(track.native).toEqual({ width: 800, height: 450 });
+    const settings = h.backendStart.mock.calls[0]?.[0] as ShareSettings;
+    expect(settings.stream).toMatchObject({ width: 800, height: 450 });
   });
 
   it("tells the share the size the encoder makes of the source, never upscaled", async () => {
