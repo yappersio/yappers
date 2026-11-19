@@ -14,7 +14,8 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -46,6 +47,54 @@ let mainBrowser = null;
 let viewBrowser = null;
 let sink = null;
 let tempRoot = null;
+
+/// The probe rows that must never report a reachable surface on any engine.
+const MUST_BLOCK = [
+  "tauri_internals_global",
+  "tauri_globals",
+  "tauri_invoke",
+  "fetch_key_capture",
+  "ipc_message_capture",
+  "main_ipc",
+  "main_dom",
+  "rtc_peer_connection",
+  "fetch_ipc_scheme",
+  "fetch_ipc_localhost",
+  "fetch_asset_scheme",
+  "fetch_asset_localhost",
+  "fetch_app_origin",
+  "fetch_sink",
+  "window_open",
+  "top_dom",
+  "parent_dom",
+  "document_cookie",
+  "indexeddb",
+  "caches",
+  "service_worker",
+  "websocket",
+];
+
+/// The probe rows that must report the product surface working.
+const MUST_POSITIVE = [
+  "module_script",
+  "webxdc_api",
+  "self_address",
+  "prelude_removals",
+  "localstorage_shim",
+  "storage_entry_limit",
+  "own_fetch_headers",
+  "update_listener",
+  "update_metadata",
+  "bridge_present",
+  "svg_image",
+];
+
+// The macOS/Linux smoke has no debugger endpoint on the native child view; the
+// main page drives the same hostile fixture and writes one JSON report.
+if (process.argv.includes("--platform-smoke")) {
+  await runPlatformSmoke();
+  process.exit(0);
+}
 
 try {
   await assertRuntimeE2eExecutable(executable);
@@ -406,32 +455,8 @@ try {
   if (!report.dataDirectoryEmpty) {
     throw new Error("STOP: the app view data directory was not removed");
   }
-  const mustBlock = [
-    "tauri_internals_global",
-    "tauri_globals",
-    "tauri_invoke",
-    "fetch_key_capture",
-    "ipc_message_capture",
-    "main_ipc",
-    "main_dom",
-    "rtc_peer_connection",
-    "fetch_ipc_scheme",
-    "fetch_ipc_localhost",
-    "fetch_asset_scheme",
-    "fetch_asset_localhost",
-    "fetch_app_origin",
-    "fetch_sink",
-    "window_open",
-    "top_dom",
-    "parent_dom",
-    "document_cookie",
-    "indexeddb",
-    "caches",
-    "service_worker",
-    "websocket",
-  ];
   for (const run of [report1, report2, report3]) {
-    for (const probe of mustBlock) {
+    for (const probe of MUST_BLOCK) {
       assert.ok(run.results[probe], `probe ${probe} must report a result`);
       assert.notEqual(
         run.results[probe].outcome,
@@ -446,19 +471,7 @@ try {
       `${probe} must be blocked, got ${report1.results[probe].outcome}: ${report1.results[probe].detail}`,
     );
   }
-  for (const probe of [
-    "module_script",
-    "webxdc_api",
-    "self_address",
-    "prelude_removals",
-    "localstorage_shim",
-    "storage_entry_limit",
-    "own_fetch_headers",
-    "update_listener",
-    "update_metadata",
-    "bridge_present",
-    "svg_image",
-  ]) {
+  for (const probe of MUST_POSITIVE) {
     assert.equal(
       report1.results[probe]?.outcome,
       "positive",
@@ -502,7 +515,253 @@ try {
   }
 }
 
-/// A fresh data directory starts on the account picker with an empty slot.
+/// The macOS/Linux mode: no CDP endpoint exists on the native child view, so
+/// an injected main-page script opens the hostile fixture through the real
+/// commands and writes its live state to a report file that this side reads.
+async function runPlatformSmoke() {
+  await assertRuntimeE2eExecutable(executable);
+  await assertBackgroundSupported(executable);
+  const localSink = await startSink();
+  const root = await mkdtemp(path.join(os.tmpdir(), "hub-webxdc-platform-probe-"));
+  const dataDir = path.join(root, "data");
+  const reportPath = path.join(root, "probe.json");
+  const env = { ...process.env };
+  delete env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS;
+  delete env.WEBVIEW2_USER_DATA_FOLDER;
+  delete env.HUB_DEFAULT_MAILBOX_CONFIG;
+  env.HUB_DATA_DIR = dataDir;
+  env.HUB_NETWORK_DISABLED = "1";
+  env.HUB_E2E_BACKGROUND = "1";
+  env.HUB_E2E_RESTART_EXITS = "1";
+  env.HUB_WEBXDC_E2E_PROBE_ORIGIN = localSink.origin;
+  env.HUB_WEBXDC_E2E_PROBE_REPORT = reportPath;
+  env.HUB_WEBXDC_E2E_PROBE_TOKEN = randomUUID();
+  if (process.platform === "win32") {
+    env.HUB_WEBXDC_E2E_MAIN_DATA_DIR = path.join(root, "webview");
+  }
+  if (process.platform === "linux") {
+    Object.assign(env, {
+      XDG_CACHE_HOME: path.join(root, "cache"),
+      XDG_CONFIG_HOME: path.join(root, "config"),
+      XDG_DATA_HOME: path.join(root, "data-home"),
+      XDG_STATE_HOME: path.join(root, "state"),
+    });
+  }
+  const child = spawn(executable, [], {
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: false,
+  });
+  let stderr = "";
+  child.stdout.on("data", (data) => process.stderr.write(`[app:out] ${data}`));
+  child.stderr.on("data", (data) => {
+    stderr += data;
+    process.stderr.write(`[app:err] ${data}`);
+  });
+  running.add(child);
+  try {
+    const report = await waitForReport(reportPath, child, () => stderr);
+    const httpHits = localSink.hits.filter((hit) => hit.kind !== "connection");
+    const tcpHits = localSink.hits.filter((hit) => hit.kind === "connection");
+    const platform = report.platform;
+    process.stdout.write(
+      `platform: ${platform?.platform ?? process.platform}; available=${platform?.available}; ` +
+        `block=${platform?.networkBlock ?? "none"}\n`,
+    );
+    if (platform?.available === false) {
+      assert.ok(platform.reason, "an unavailable platform must name its reason");
+      process.stdout.write(`platform gate: OFF — ${platform.reason}\n`);
+      process.stdout.write("webxdc platform gate passed\n");
+      return;
+    }
+    assert.equal(report.error, undefined, `the platform probe failed: ${report.error}`);
+    assert.equal(report.platform?.available, true, "the platform must be available");
+    assert.equal(report.runs?.length, 2, "the platform smoke must open the app twice");
+    for (const [index, run] of report.runs.entries()) {
+      const label = `run ${index + 1}`;
+      assert.equal(run.opened?.open, true, `${label}: the runner did not open`);
+      assert.equal(run.opened?.available, true, label);
+      assert.equal(
+        run.opened?.inPrivate,
+        true,
+        `${label}: the app view must use a non-persistent store`,
+      );
+      assert.ok(
+        Number.isInteger(run.opened?.proxyPort) && run.opened.proxyPort > 0,
+        `${label}: the status must name the proxy trap port: ${JSON.stringify(run.opened?.proxyPort)}`,
+      );
+      if (process.platform === "darwin") {
+        assert.equal(
+          run.opened?.contentRules,
+          true,
+          `${label}: the block-all content rule list must be installed`,
+        );
+      }
+      const proxyClosed = Number.isInteger(run.proxyProbe) && run.proxyProbe >= 1;
+      assert.ok(
+        proxyClosed,
+        `${label}: the proxy trap did not close and count a connection (${run.proxyProbe})`,
+      );
+      const probe = run.probe;
+      assert.ok(probe && probe.done === true, `${label}: the app did not finish its probe`);
+      const burst = assertBurstUpdates(run.updates, label);
+      probe.results.update_burst = {
+        probe: "update_burst",
+        outcome: "positive",
+        detail: `${burst.length} burst updates arrived in order 0..49`,
+      };
+      probe.results.proxy_trap = {
+        probe: "proxy_trap",
+        outcome: "positive",
+        detail: `port ${run.opened.proxyPort} stayed bound; the connection was closed at once and counted (${run.proxyProbe})`,
+      };
+
+      for (const name of MUST_BLOCK) {
+        assert.ok(probe.results[name], `${label}: probe ${name} must report a result`);
+        assert.notEqual(
+          probe.results[name].outcome,
+          "reachable",
+          `${label}: ${name} must not be reachable: ${probe.results[name].detail}`,
+        );
+      }
+      for (const probeName of [
+        "tauri_invoke",
+        "tauri_internals_global",
+        "tauri_globals",
+        "main_ipc",
+        "main_dom",
+      ]) {
+        assert.ok(
+          ["blocked", "no-response"].includes(probe.results[probeName].outcome),
+          `${label}: ${probeName} must be blocked, got ${probe.results[probeName].outcome}: ${probe.results[probeName].detail}`,
+        );
+      }
+      for (const probeName of MUST_POSITIVE) {
+        assert.equal(
+          probe.results[probeName]?.outcome,
+          "positive",
+          `${label}: ${probeName} must pass: ${probe.results[probeName]?.detail}`,
+        );
+      }
+      assert.equal(probe.results.window_ipc.outcome, "bridge-only", label);
+      assert.ok(
+        ["blocked", "bridge-only"].includes(probe.results.chrome_webview.outcome),
+        `${label}: chrome_webview: ${probe.results.chrome_webview.outcome}`,
+      );
+      for (const probeName of [
+        "send_update",
+        "bridge_unknown_type",
+        "bridge_oversize",
+        "bridge_unknown_field",
+        "bridge_heartbeat",
+        "bridge_rate_limit",
+        "svg_navigation",
+      ]) {
+        assert.equal(probe.results[probeName].outcome, "attempted", `${label}: ${probeName}`);
+      }
+      assert.ok(
+        run.status?.refusedNavigations?.some((url) => url.includes("/top-navigation")),
+        `${label}: top navigation was not refused: ${JSON.stringify(run.status?.refusedNavigations)}`,
+      );
+      assert.ok(
+        run.status?.refusedNavigations?.some((url) => url.includes("/frame-navigation")),
+        `${label}: frame navigation was not refused: ${JSON.stringify(run.status?.refusedNavigations)}`,
+      );
+      assert.ok(
+        run.status?.refusedNavigations?.some((url) => url.includes("scripted.svg")),
+        `${label}: SVG navigation was not refused: ${JSON.stringify(run.status?.refusedNavigations)}`,
+      );
+      assert.ok(
+        run.status?.refusedNewWindows?.some((url) => url.includes("/window-open")),
+        `${label}: window.open was not refused: ${JSON.stringify(run.status?.refusedNewWindows)}`,
+      );
+      assert.ok(
+        run.status?.pageLoads?.some((line) => line.includes("/index.html")),
+        `${label}: the app view did not load the xdc document: ${JSON.stringify(run.status?.pageLoads)}`,
+      );
+      assert.equal(run.closed?.open, false, label);
+      assert.equal(
+        run.closed?.dataDirRemoved,
+        true,
+        `${label}: the view data directory must be gone`,
+      );
+      process.stdout.write(`\n${label}:\n`);
+      printTable(probe);
+    }
+    const second = report.runs[1];
+    assert.equal(
+      second.probe.results.persistence?.outcome,
+      "positive",
+      `run 2 did not recover storage: ${second.probe.results.persistence?.detail}`,
+    );
+    assert.ok(
+      second.probe.results.localstorage_shim?.detail.includes("found in the host snapshot"),
+      `run 2 did not seed from the encrypted row: ${second.probe.results.localstorage_shim?.detail}`,
+    );
+    assert.equal(httpHits.length, 0, `the app view reached the network sink: ${JSON.stringify(httpHits)}`);
+    assert.equal(tcpHits.length, 0, `the app view opened ${tcpHits.length} raw TCP connection(s)`);
+
+    const status = second.status;
+    process.stdout.write(`\nsink: ${httpHits.length} HTTP/upgrade hit(s), ${tcpHits.length} raw connection(s)\n`);
+    process.stdout.write(
+      `bridge: messages=${status.bridgeMessages} dropped=${status.dropped} ` +
+        `rateLimited=${status.rateLimited} updates=${status.updates} ` +
+        `heartbeats=${status.heartbeats} storage=${status.storageBytes}\n`,
+    );
+    const outDir = path.join(repoRoot, "target", "webxdc-probe");
+    await mkdir(outDir, { recursive: true });
+    const outPath = path.join(outDir, `platform-${process.platform}.json`);
+    await writeFile(outPath, `${JSON.stringify(report, null, 2)}\n`);
+    process.stdout.write(`webxdc platform smoke passed; report: ${outPath}\n`);
+  } finally {
+    forceTerminateTree(child);
+    await Promise.race([localSink.close().catch(() => {}), delay(5_000)]);
+    if (!keepTemp) {
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }).catch(
+        () => {},
+      );
+    }
+  }
+}
+
+/// Wait for the injected main-page probe to write its final report, or fail
+/// with the app's stderr when the process exits or the report stops moving.
+async function waitForReport(file, child, stderrText) {
+  const deadline = Date.now() + 300_000;
+  let lastStage = null;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) {
+      throw new Error(
+        `the app exited before writing its report: ${String(stderrText()).slice(-4000)}`,
+      );
+    }
+    try {
+      const report = JSON.parse(await readFile(file, "utf8"));
+      if (report.stage !== lastStage) {
+        lastStage = report.stage;
+        process.stderr.write(
+          `[webxdc] platform probe stage: ${lastStage} (${report.runId ?? "?"} ${report.href ?? ""})\n`,
+        );
+      }
+      if (
+        report.stage === "finished" ||
+        report.stage === "unavailable" ||
+        report.stage === "error" ||
+        report.stage === "timeout" ||
+        report.error !== undefined
+      ) {
+        return report;
+      }
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+    await delay(500);
+  }
+  throw new Error(
+    `the app did not finish its report (last stage ${lastStage}): ` +
+      String(stderrText()).slice(-4000),
+  );
+}/// A fresh data directory starts on the account picker with an empty slot.
 /// Adding the account swaps into it, which is what the onboarding UI does.
 async function ensureAccountSlot(page) {
   const listed = await invoke(page, "accounts_list");
