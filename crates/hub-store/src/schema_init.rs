@@ -8,16 +8,17 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 pub const FIRST_SCHEMA_VERSION: u64 = 1;
 
 /// The current schema. A fresh (empty) store creates every table `open_current_tables` names and
-/// stamps this version. A store stamped at exactly this version opens with a read alone: its
-/// tables were all created by the write that stamped it. A store at an older shipped version is
-/// migrated step by step by [`MIGRATIONS`], in one immediate-durability transaction, and stamped
-/// with this version. A store at a newer version opens only when its
-/// [`MIN_READER_SCHEMA_VERSION`] stamp this build meets; then this build creates any table it
-/// lacks and leaves the newer stamp in place. Any other store is refused (`MissingSchema`,
-/// `UnsupportedSchema`, `NeedsNewerApp`) without touching the file. A table this build does not
-/// know is left alone: a dropped table never refuses a store, and an older build never wipes a
-/// newer build's table. The baseline includes every pre-release table and row format, including
-/// the governance-checkpoint rows added before the set-root format.
+/// stamps this version. A store stamped at exactly this version opens without a durable write
+/// when it holds every current table; one stamped by an earlier build of this version gains any
+/// table added since it was stamped. A store at an older shipped version is migrated step by step
+/// by [`MIGRATIONS`], in one immediate-durability transaction, and stamped with this version. A
+/// store at a newer version opens only when its [`MIN_READER_SCHEMA_VERSION`] stamp this build
+/// meets; then this build creates any table it lacks and leaves the newer stamp in place. Any
+/// other store is refused (`MissingSchema`, `UnsupportedSchema`, `NeedsNewerApp`) without
+/// touching the file. A table this build does not know is left alone: a dropped table never
+/// refuses a store, and an older build never wipes a newer build's table. The baseline includes
+/// every pre-release table and row format, including the governance-checkpoint rows added before
+/// the set-root format.
 pub const CURRENT_SCHEMA_VERSION: u64 = 1;
 
 /// The forward marker: the oldest schema version whose builds read a store this build writes.
@@ -86,9 +87,15 @@ fn initialize_with(
     if !fresh {
         let stamp = read_stamp(database)?;
         check_stamp(stamp, current, migrations)?;
-        // S-8: the write that stamps a store also creates every table of its version.
-        // Opening the same version again has nothing to create and must not fsync.
+        // A store stamped at this version can still lack a table added to this version after
+        // it was stamped (an earlier build of the same pre-release version). Opening each
+        // current table in one write transaction creates every missing one; when they all
+        // exist the commit writes nothing, so an unchanged store still opens without a
+        // durable write (S-8).
         if stamp.version == current {
+            let write = database.begin_write()?;
+            open_current_tables(&write)?;
+            write.commit()?;
             return Ok(());
         }
         if stamp.version < current {

@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
 
-use hub_store::{CURRENT_SCHEMA_VERSION, Store, StoreError};
+use hub_core::ids::{AccountId, DeliveryId, DeviceId, PacketId};
+use hub_crypto::{DeviceKeyBundle, LocalMessageDirection, OsEntropy};
+use hub_store::{
+    CURRENT_SCHEMA_VERSION, CopiedArchiveMessage, MessageArchiveInsertOutcome, Store, StoreError,
+};
 use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -541,11 +545,89 @@ fn the_reader_level_is_stamped_and_unknown_meta_keys_are_tolerated() {
     ));
 }
 
-/// S-8: a store stamped at this version opens read-only, so a table missing from it stays
-/// missing and a table this build does not know stays as it was: the table set never refuses
-/// a store.
+/// A store stamped at this version by an earlier build of it can lack a table added since; the
+/// next open creates every missing current table, so a DM history page that joins the mini app
+/// update table reads instead of failing.
 #[test]
-fn an_unknown_table_is_kept_and_a_missing_table_is_not_added_to_a_same_stamp_store() {
+fn a_same_stamp_store_without_the_mini_app_tables_gains_them_and_dm_history_loads() {
+    const TABLES: [&str; 5] = [
+        "webxdc_instances",
+        "webxdc_instance_messages",
+        "webxdc_updates",
+        "webxdc_update_authors",
+        "webxdc_update_cursors",
+    ];
+    let temp = tempfile::tempdir().unwrap();
+    let database = store_at_version(temp.path(), CURRENT_SCHEMA_VERSION);
+    let write = database.begin_write().unwrap();
+    for name in TABLES {
+        assert!(
+            write
+                .delete_table(TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap(),
+            "{name} must exist before the delete"
+        );
+    }
+    write.commit().unwrap();
+    drop(database);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    let account = AccountId::from_bytes([7; 32]);
+    let peer = AccountId::from_bytes([8; 32]);
+    let device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    let body = hub_core::direct_message::DirectMessage::encode_text("history row", None).unwrap();
+    let inserted = store
+        .message_archive()
+        .admit_copied(
+            &device,
+            account,
+            CopiedArchiveMessage {
+                sibling_device_id: DeviceId::from_bytes([3; 32]),
+                sibling_device_generation: 1,
+                peer_account_id: peer,
+                direction: LocalMessageDirection::Incoming,
+                delivery_id: DeliveryId::from_bytes([4; 16]),
+                packet_id: PacketId::from_bytes([5; 32]),
+                created_at_ms: 1_000,
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &body,
+            },
+            1_000,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    assert!(
+        matches!(inserted, MessageArchiveInsertOutcome::Inserted { .. }),
+        "the history row must be stored: {inserted:?}"
+    );
+    let page = store
+        .message_archive()
+        .history_page(account, 0, 64, usize::MAX)
+        .expect("DM history must load from a store that gained the mini app tables");
+    assert_eq!(
+        page.entries.len(),
+        1,
+        "the DM history page must hold its row"
+    );
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let read = database.begin_read().unwrap();
+    let names = read
+        .list_tables()
+        .unwrap()
+        .map(|table| table.name().to_owned())
+        .collect::<BTreeSet<_>>();
+    for name in TABLES {
+        assert!(names.contains(name), "{name} was not created on open");
+    }
+}
+
+/// S-8: a store stamped at this version keeps a table this build does not know and gains every
+/// current table it lacks: the table set never refuses a store.
+#[test]
+fn an_unknown_table_is_kept_and_a_missing_table_is_added_to_a_same_stamp_store() {
     let temp = tempfile::tempdir().unwrap();
     let database = store_at_version(temp.path(), CURRENT_SCHEMA_VERSION);
     let write = database.begin_write().unwrap();
@@ -578,9 +660,11 @@ fn an_unknown_table_is_kept_and_a_missing_table_is_not_added_to_a_same_stamp_sto
             .into_iter()
             .map(str::to_owned)
             .collect::<BTreeSet<_>>();
-        expected.remove("dm_sibling_carrier");
         expected.insert("outbox_v1".to_owned());
-        assert_eq!(names, expected);
+        assert_eq!(
+            names, expected,
+            "a deleted current table must be re-created and an unknown one kept"
+        );
         assert_eq!(
             read.open_table(unknown)
                 .unwrap()
