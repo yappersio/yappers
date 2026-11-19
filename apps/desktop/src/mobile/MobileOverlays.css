@@ -55,6 +55,7 @@
      dialog's whole width on one line (UI polish pass). */
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-role="alertdialog"] > .hub-part-header > .hub-part-close { display: none; }
   :root[data-mobile-runtime] .hub-scope-dialog.hub-part-title { font: var(--hub-type-dialog-title); font-stretch: var(--hub-type-dialog-title-stretch); letter-spacing: var(--hub-type-dialog-title-tracking); text-transform: none; min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-title[data-wrap] { white-space: normal; text-overflow: clip; overflow-wrap: break-word; }
   /* The footer's two buttons share one row in equal widths while both labels fit; when they do not,
      each takes a whole row, the action over Cancel. Three or more stack, the documented dialog
      pattern. A label never wraps (UI polish pass). */
