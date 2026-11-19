@@ -416,8 +416,12 @@ impl RunnerSlot {
             None => false,
         };
         let removed = match data_dir.as_deref() {
-            Some(path) => remove_data_directory(path).await,
-            None => true,
+            Some(path) => {
+                close_reports_data_dir_removed(Some(path), remove_data_directory(path).await)
+            }
+            // No view was taken, so this close removed nothing; saying the
+            // directory is gone would let the smoke pass without the action.
+            None => false,
         };
         lock_host(&self.host).meta = None;
         let mut status = self.status();
@@ -546,7 +550,7 @@ impl RunnerSlot {
     /// platform smoke has no debugger to run this while the view is open.
     #[cfg(feature = "runtime-e2e")]
     pub(crate) fn probe_proxy(&self) -> Result<u64, String> {
-        use std::{io::Read, time::Instant};
+        use std::io::Read;
 
         let (port, connections) = {
             let host = lock_host(&self.host);
@@ -556,6 +560,7 @@ impl RunnerSlot {
                 .ok_or_else(|| "the mini app view is not open".to_owned())?;
             (meta.proxy_port, Arc::clone(&meta.proxy_connections))
         };
+        let before = connections.load(Ordering::Relaxed);
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
             .map_err(|error| format!("the proxy trap refused its own port: {error}"))?;
         stream
@@ -575,11 +580,7 @@ impl RunnerSlot {
                 ));
             }
         }
-        let start = Instant::now();
-        while connections.load(Ordering::Relaxed) == 0 && start.elapsed() < Duration::from_secs(2) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        Ok(connections.load(Ordering::Relaxed))
+        wait_for_connection_after(&connections, before, Duration::from_secs(2))
     }
 
     pub(crate) fn status(&self) -> WebxdcStatus {
@@ -746,9 +747,37 @@ async fn remove_data_directory(path: &Path) -> bool {
     !path.exists()
 }
 
+/// A close only reports the directory gone when it took a view and removed it.
+fn close_reports_data_dir_removed(data_dir: Option<&Path>, removed: bool) -> bool {
+    data_dir.is_some() && removed
+}
+
 fn push_unique(slot: &mut Vec<String>, url: String) {
     if slot.len() < MAX_RECORDED_URLS && !slot.contains(&url) {
         slot.push(url);
+    }
+}
+
+/// Wait until the trap accepted one more connection than `before`, so a probe
+/// cannot pass on a connection some earlier view traffic already counted.
+#[cfg(feature = "runtime-e2e")]
+fn wait_for_connection_after(
+    connections: &AtomicU64,
+    before: u64,
+    timeout: Duration,
+) -> Result<u64, String> {
+    use std::time::Instant;
+
+    let start = Instant::now();
+    loop {
+        let after = connections.load(Ordering::Relaxed);
+        if after > before {
+            return Ok(after);
+        }
+        if start.elapsed() >= timeout {
+            return Err("the proxy trap did not count the host's connection".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -862,6 +891,37 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_close_without_a_view_did_not_remove_a_data_directory() {
+        assert!(!close_reports_data_dir_removed(None, true));
+        assert!(close_reports_data_dir_removed(
+            Some(Path::new("webxdc-view/run-1")),
+            true
+        ));
+        assert!(!close_reports_data_dir_removed(
+            Some(Path::new("webxdc-view/run-1")),
+            false
+        ));
+    }
+
+    #[cfg(feature = "runtime-e2e")]
+    #[test]
+    fn the_proxy_probe_waits_for_its_own_connection() {
+        let connections = Arc::new(AtomicU64::new(5));
+        let increment = Arc::clone(&connections);
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            increment.fetch_add(1, Ordering::Relaxed);
+        });
+        let after = wait_for_connection_after(&connections, 5, Duration::from_secs(2)).unwrap();
+        writer.join().unwrap();
+        assert_eq!(after, 6);
+        assert!(
+            wait_for_connection_after(&connections, 6, Duration::from_millis(100)).is_err(),
+            "an uncounted probe connection must fail, not pass on an old count"
+        );
     }
 
     #[test]

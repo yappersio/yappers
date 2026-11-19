@@ -26,10 +26,14 @@ export function assertPlatformRunStatus(run, label, platform) {
       `${label}: the block-all content rule list must be installed after the document loads`,
     );
   }
-  const proxyClosed = Number.isInteger(run.proxyProbe) && run.proxyProbe >= 1;
+  const proxyClosed =
+    Number.isInteger(run.proxyProbe) &&
+    Number.isInteger(run.status?.proxyConnections) &&
+    run.proxyProbe > run.status.proxyConnections;
   assert.ok(
     proxyClosed,
-    `${label}: the proxy trap did not close and count a connection (${run.proxyProbe})`,
+    `${label}: the proxy trap did not close and count the host's connection ` +
+      `(probe ${run.proxyProbe}, status ${run.status?.proxyConnections})`,
   );
   assert.equal(run.closed?.open, false, label);
   assert.equal(

@@ -661,6 +661,13 @@ async function runPlatformSmoke() {
       process.stdout.write(`\n${label}:\n`);
       printTable(probe);
     }
+    const viewRoot = path.join(dataDir, "webxdc-view");
+    const viewLeftovers = await listDirectory(viewRoot);
+    assert.deepEqual(
+      viewLeftovers,
+      [],
+      `the view data directories must be gone: ${JSON.stringify(viewLeftovers)}`,
+    );
     const second = report.runs[1];
     assert.equal(
       second.probe.results.persistence?.outcome,

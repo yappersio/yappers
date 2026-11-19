@@ -27,6 +27,14 @@ test("a healthy macOS run passes on the status fetched after the document loads"
   );
 });
 
+test("the proxy probe must prove the host's own connection was counted", () => {
+  const run = healthyRun({ status: { proxyConnections: 3 }, proxyProbe: 3 });
+  assert.throws(
+    () => assertPlatformRunStatus(run, "run 1", "linux"),
+    /did not close and count the host's connection/,
+  );
+});
+
 test("a partial report read is retried until the complete write lands", async () => {
   let reads = 0;
   const report = await waitForReport("report.json", { exitCode: null }, () => "", {
@@ -69,4 +77,15 @@ test("a busy or denied report read is retried too", async () => {
     assert.equal(report.stage, "finished");
     assert.equal(reads, 2);
   }
+});
+
+test("a persistent store or a surviving data directory fails the run", () => {
+  assert.throws(
+    () => assertPlatformRunStatus(healthyRun({ opened: { inPrivate: false } }), "run 1", "linux"),
+    /non-persistent store/,
+  );
+  assert.throws(
+    () => assertPlatformRunStatus(healthyRun({ closed: { dataDirRemoved: false } }), "run 1", "linux"),
+    /view data directory must be gone/,
+  );
 });
