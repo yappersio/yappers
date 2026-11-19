@@ -119,7 +119,7 @@ export async function sendScopedAttachmentsAction(
   replyTo: string | null = null,
   mentions: readonly string[] = [],
   references: readonly import("../../state/sendIntents").SpaceReference[] = [],
-  allowUnstrippedPhotos = false,
+  allowUnstripped = false,
 ): Promise<ScopedSendAttachmentsResult> {
   try {
     await scopedSendAttachments(
@@ -129,7 +129,7 @@ export async function sendScopedAttachmentsAction(
       {
         selectionToken: selection.selectionToken,
         generation: selection.generation,
-        ...(allowUnstrippedPhotos ? { allowUnstrippedPhotos: true as const } : {}),
+        ...(allowUnstripped ? { allowUnstripped: true as const } : {}),
       },
       replyTo,
       mentions,

@@ -820,7 +820,7 @@ pub fn run() {
             attachment_thumbnail_commands::attachment_selection_thumbnail,
             attachment_thumbnail_commands::attachment_stored_thumbnail,
             attachment_image_preview_commands::attachment_selection_image_preview,
-            attachment_image_preview_commands::attachment_selection_unstrippable_photos,
+            attachment_image_preview_commands::attachment_selection_unstrippable,
             attachment_image_preview_commands::attachment_stored_image_preview,
             attachment_safety_commands::attachment_content_safety,
             attachment_safety_commands::attachment_reveal_saved,

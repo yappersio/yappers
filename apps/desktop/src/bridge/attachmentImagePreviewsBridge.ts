@@ -47,9 +47,9 @@ export async function attachmentSelectionImagePreview(
   }));
 }
 
-/** File safety: the indexes of a selection's first `fileCount` files that are photos whose
- * metadata (their location among it) cannot be removed before they are sent. */
-export async function attachmentSelectionUnstrippablePhotos(
+/** File safety: the indexes of a selection's first `fileCount` files whose metadata (author,
+ * location, dates) cannot be removed before they are sent. */
+export async function attachmentSelectionUnstrippable(
   target: AttachmentThumbnailTarget,
   selection: { selectionToken: string; generation: number },
   fileCount: number,
@@ -58,11 +58,11 @@ export async function attachmentSelectionUnstrippablePhotos(
   assertSpaceAttachmentSelectionToken(selection.selectionToken);
   assertSafeCount(selection.generation, "generation", U32_MAX);
   assertSafeCount(fileCount, "fileCount", U32_MAX);
-  const value = await invoke<unknown>("attachment_selection_unstrippable_photos", {
+  const value = await invoke<unknown>("attachment_selection_unstrippable", {
     target, selectionToken: selection.selectionToken, generation: selection.generation, fileCount,
   });
   if (!Array.isArray(value) || value.some((index) => !Number.isSafeInteger(index) || index < 0 || index >= fileCount)) {
-    throw new BridgeValidationError("Unstrippable photos response is invalid");
+    throw new BridgeValidationError("Unstrippable files response is invalid");
   }
   return value as number[];
 }

@@ -60,6 +60,7 @@ mod archive_scan;
 mod attachment_downloads;
 mod attachment_fetch_deadline;
 mod attachment_fetch_intent;
+mod attachment_metadata;
 mod attachment_safety;
 mod attachment_swarm;
 mod attachment_thumbnail;
@@ -213,6 +214,9 @@ pub use attachment_fetch_deadline::AttachmentFetchPhase;
 pub use attachment_fetch_intent::{
     AUTO_ATTACHMENT_FETCH_BYTES, AttachmentFetchIntent, AttachmentFetchIntentError,
     AttachmentFetchMetadata, AttachmentFetchPurpose,
+};
+pub use attachment_metadata::{
+    AttachmentStrip, may_carry_metadata, strip_attachment_metadata, strip_named_attachment_metadata,
 };
 pub use attachment_safety::{
     ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS, ATTACHMENT_SAFETY_PREFIX_BYTES,

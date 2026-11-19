@@ -2946,6 +2946,7 @@ dependencies = [
  "iroh-blobs",
  "png 0.18.1",
  "postcard",
+ "quick-xml",
  "redb",
  "serde",
  "serde_json",
@@ -2958,6 +2959,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

@@ -213,7 +213,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["scoped_attachment_no_connected_peer", "Connected members cannot provide this file. Retry when a member with the file is online.", "Bağlı üyelerde bu dosya yok. Dosyası olan biri çevrimiçiyken tekrar dene."],
   ["scoped_attachment_newcomer_held", "Files like this from new members are held back for a while.", "Yeni üyelerin bu tür dosyaları bir süre gösterilmez."],
   ["scoped_attachment_peers_refused", "Members refused this file request. Ask someone to share the file again.", "Üyeler bu dosya isteğini reddetti. Birinden tekrar paylaşmasını iste."],
-  ["photo_metadata_unremovable", "A photo's location data couldn't be removed, so nothing was sent.", "Bir fotoğrafın konum bilgisi silinemediği için hiçbir şey gönderilmedi."],
+  ["attachment_metadata_unremovable", "This file's details couldn't be removed, so nothing was sent.", "Bu dosyanın bilgileri silinemediği için hiçbir şey gönderilmedi."],
   ["space_attachment_selection_invalid space_attachment_selection_expired", "The attachment selection is no longer valid. Select the files again.", "Seçilen ekler artık geçerli değil. Dosyaları tekrar seç."],
   ["space_attachment_selection_in_use", "These attachments are being used by another send. Wait for it to finish.", "Bu ekler başka bir gönderimde kullanılıyor. Bitmesini bekle."],
   ["space_attachment_selection_full", "The attachment limit is reached. Remove a file before adding another.", "Ek sınırına ulaşıldı. Yenisi için bir dosya kaldır."],

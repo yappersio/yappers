@@ -1,14 +1,18 @@
-//! A send's photos leave without their metadata (`hub_app::strip_photo_metadata`):
-//! no camera, time or location. A picked file is never changed; a photo that
-//! carries metadata is sent from a clean copy in a folder of its own beside
-//! the content staging, removed when the send is done.
+//! A send's files leave without their metadata: no camera, time or location,
+//! no PDF author or XMP, no Office author or editing history, no audio tags
+//! (`hub_app::strip_named_attachment_metadata`). A picked file is never
+//! changed; a file that carries metadata is sent from a clean copy in a
+//! folder of its own beside the content staging, removed when the send is
+//! done. Photos, videos and M4A audio have been stripped this way since
+//! M11; the module keeps its name for that first walk.
 //!
-//! The strip fails closed. A photo whose metadata cannot be removed -- one
-//! nothing here decodes (HEIC/HEIF, AVIF, TIFF), one too large or too broken
-//! to read, or one whose clean copy cannot be written -- refuses the send as
-//! `photo_metadata_unremovable` unless the sender agreed to send it as it is
-//! (`allow_unstripped`). The composer asks first
-//! ([`DesktopState::attachment_selection_unstrippable_photos`]).
+//! The strip fails closed. A file whose metadata cannot be removed -- a
+//! HEIC/AVIF/TIFF photo, a PDF or Office package or an audio file whose
+//! structure does not add up, one too large to read, or one whose clean copy
+//! cannot be written -- refuses the send as
+//! `attachment_metadata_unremovable` unless the sender agreed to send it as
+//! it is (`allow_unstripped`). The composer asks first
+//! ([`DesktopState::attachment_selection_unstrippable`]).
 
 use hub_core::sync::LockExt;
 use std::{
@@ -17,7 +21,7 @@ use std::{
 };
 
 use data_encoding::HEXLOWER;
-use hub_app::PhotoStrip;
+use hub_app::AttachmentStrip;
 
 use super::{
     DesktopState, DesktopStateError,
@@ -28,7 +32,8 @@ use super::{
     now_ms,
 };
 
-/// Larger photos are not read: no camera writes one this big.
+/// Larger files are not read: no camera, document or song this size is sent
+/// through a clean copy, and a file whose metadata cannot be checked asks.
 const STRIP_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The paths a send reads its files from, in selection order, and the
@@ -48,16 +53,16 @@ impl Drop for OutgoingSources {
 
 /// What a send does with one picked file.
 enum Prepared {
-    /// Not a photo, or one with nothing to strip.
+    /// No metadata this device knows how to remove.
     AsIs,
-    /// The photo without its metadata.
+    /// The file without its metadata.
     Clean(Vec<u8>),
-    /// A photo whose metadata cannot be removed.
+    /// A file whose metadata cannot be removed.
     Unstrippable,
 }
 
 fn prepare(path: &Path) -> Prepared {
-    // An unreadable file is no photo here: staging refuses it on its own.
+    // An unreadable file is no document here: staging refuses it on its own.
     let Ok(mut file) = std::fs::File::open(path) else {
         return Prepared::AsIs;
     };
@@ -68,7 +73,11 @@ fn prepare(path: &Path) -> Prepared {
     if !metadata.is_file() || (&mut file).take(16).read_to_end(&mut head).is_err() {
         return Prepared::AsIs;
     }
-    if !hub_app::is_photo(&head) {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    if !hub_app::may_carry_metadata(&head, name) {
         return Prepared::AsIs;
     }
     if metadata.len() > STRIP_MAX_BYTES {
@@ -78,14 +87,14 @@ fn prepare(path: &Path) -> Prepared {
     if file.read_to_end(&mut bytes).is_err() {
         return Prepared::Unstrippable;
     }
-    match hub_app::strip_photo_metadata(&bytes) {
-        PhotoStrip::Stripped(clean) => Prepared::Clean(clean),
-        PhotoStrip::AlreadyClean => Prepared::AsIs,
-        PhotoStrip::CannotStrip => Prepared::Unstrippable,
+    match hub_app::strip_named_attachment_metadata(&bytes, name) {
+        AttachmentStrip::Stripped(clean) => Prepared::Clean(clean),
+        AttachmentStrip::AlreadyClean => Prepared::AsIs,
+        AttachmentStrip::CannotStrip => Prepared::Unstrippable,
     }
 }
 
-/// The indexes of `files` that are photos whose metadata cannot be removed.
+/// The indexes of `files` whose metadata cannot be removed.
 fn unstrippable(files: &[PathBuf]) -> Vec<u32> {
     (0_u32..)
         .zip(files)
@@ -94,7 +103,7 @@ fn unstrippable(files: &[PathBuf]) -> Vec<u32> {
         .collect()
 }
 
-/// The sources for `files`, photos stripped; `Err` when a photo's metadata
+/// The sources for `files`, metadata stripped; `Err` when a file's metadata
 /// cannot be removed and `allow_unstripped` is false.
 fn clean_sources(
     files: Vec<PathBuf>,
@@ -114,7 +123,7 @@ fn clean_sources(
         match written {
             Some(source) => sources.paths.push(source),
             None if allow_unstripped => sources.paths.push(path),
-            None => return Err(DesktopStateError::PhotoMetadataUnremovable),
+            None => return Err(DesktopStateError::AttachmentMetadataUnremovable),
         }
     }
     Ok(sources)
@@ -130,10 +139,7 @@ fn write_copy(
         Some(folder) => folder.clone(),
         None => {
             let secret = random_nonzero_secret().ok()?;
-            let folder = staging.join(format!(
-                "outgoing-photos-{}",
-                HEXLOWER.encode(&secret[..16])
-            ));
+            let folder = staging.join(format!("outgoing-clean-{}", HEXLOWER.encode(&secret[..16])));
             std::fs::create_dir_all(&folder).ok()?;
             sources.folder = Some(folder.clone());
             folder
@@ -144,8 +150,8 @@ fn write_copy(
     Some(copy)
 }
 
-/// The sources for `files`, photos stripped, off the async executor. A
-/// photo that cannot be stripped -- or a strip that could not run at all --
+/// The sources for `files`, metadata stripped, off the async executor. A
+/// file that cannot be stripped -- or a strip that could not run at all --
 /// refuses the send unless `allow_unstripped`.
 pub(super) async fn outgoing_sources(
     files: &[SelectedAttachment],
@@ -163,16 +169,16 @@ pub(super) async fn outgoing_sources(
             folder: None,
             paths: fallback,
         }),
-        Err(_) => Err(DesktopStateError::PhotoMetadataUnremovable),
+        Err(_) => Err(DesktopStateError::AttachmentMetadataUnremovable),
     }
 }
 
 impl DesktopState {
-    /// The indexes of the first `file_count` files of a selection that are
-    /// photos whose metadata cannot be removed, so the composer can ask the
-    /// sender before a send that would otherwise be refused. Reads the files
-    /// without acquiring or consuming the selection.
-    pub(crate) async fn attachment_selection_unstrippable_photos(
+    /// The indexes of the first `file_count` files of a selection whose
+    /// metadata cannot be removed, so the composer can ask the sender before
+    /// a send that would otherwise be refused. Reads the files without
+    /// acquiring or consuming the selection.
+    pub(crate) async fn attachment_selection_unstrippable(
         &self,
         target: AttachmentThumbnailTarget,
         selection_token: String,
@@ -219,7 +225,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_photos_with_metadata_get_a_clean_copy_and_the_copies_go_on_drop() {
+    fn files_with_metadata_get_a_clean_copy_and_the_copies_go_on_drop() {
         let directory = tempfile::tempdir().unwrap();
         let staging = directory.path().join("staging");
         std::fs::create_dir_all(&staging).unwrap();
@@ -258,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn a_photo_whose_metadata_cannot_go_is_never_sent_silently() {
+    fn a_file_whose_metadata_cannot_go_is_never_sent_silently() {
         let directory = tempfile::tempdir().unwrap();
         let staging = directory.path().join("staging");
         std::fs::create_dir_all(&staging).unwrap();
@@ -266,16 +272,33 @@ mod tests {
         std::fs::write(&heic, b"\0\0\0\x18ftypheic\0\0\0\0mif1heic").unwrap();
         let broken = directory.path().join("broken.jpg");
         std::fs::write(&broken, [0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff]).unwrap();
+        let broken_pdf = directory.path().join("broken.pdf");
+        std::fs::write(&broken_pdf, b"%PDF-1.7\nno xref here").unwrap();
         let text = directory.path().join("notes.txt");
         std::fs::write(&text, b"plain").unwrap();
-        let files = vec![text.clone(), heic.clone(), broken.clone()];
-        assert_eq!(unstrippable(&files), vec![1, 2]);
+        let files = vec![
+            text.clone(),
+            heic.clone(),
+            broken.clone(),
+            broken_pdf.clone(),
+        ];
+        assert_eq!(unstrippable(&files), vec![1, 2, 3]);
         assert!(matches!(
             clean_sources(files.clone(), &staging, false),
-            Err(DesktopStateError::PhotoMetadataUnremovable)
+            Err(DesktopStateError::AttachmentMetadataUnremovable)
         ));
         // Agreed to: they go as they are.
         let sources = clean_sources(files, &staging, true).unwrap();
-        assert_eq!(sources.paths, vec![text, heic, broken]);
+        assert_eq!(sources.paths, vec![text, heic, broken, broken_pdf]);
+    }
+
+    #[test]
+    fn a_file_over_the_strip_bound_asks_without_being_read_whole() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("large.pdf");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(STRIP_MAX_BYTES + 1).unwrap();
+        drop(file);
+        assert!(matches!(prepare(&path), Prepared::Unstrippable));
     }
 }

@@ -37,6 +37,11 @@ png = "=0.18.1"
 gif = "=0.14.2"
 iroh.workspace = true
 iroh-blobs.workspace = true
+# OOXML and ODF are zip packages: rewrite the metadata parts, keep every other
+# entry's bytes. 9.x for the same extraction advisories as the desktop's copy.
+zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2"] }
+# Reads OOXML relationship parts; already locked through `plist`.
+quick-xml = "=0.41.0"
 postcard.workspace = true
 serde.workspace = true
 serde_json.workspace = true
