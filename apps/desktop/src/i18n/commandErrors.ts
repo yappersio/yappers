@@ -319,7 +319,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["salvage_source_missing", "The old data folder could not be found. Choose Recover data again.", "Eski veri klasörü bulunamadı. “Verileri kurtar”ı yeniden seç."],
   ["salvage_scan_failed", "The old data could not be read. Check that the folder is accessible, then try again.", "Eski veriler okunamadı. Klasöre erişilebildiğini kontrol edip tekrar dene."],
   ["salvage_keys_unreadable", "The account keys in the old data could not be read. Nothing was changed.", "Eski verilerdeki hesap anahtarları okunamadı. Hiçbir şey değişmedi."],
-  ["webxdc_unavailable", "Mini apps are not available on this platform yet. Open Yappers on Windows.", "Mini uygulamalar bu platformda henüz kullanılamıyor. Yappers'ı Windows'ta aç."],
+  ["webxdc_unavailable", "Mini apps are not available on this platform yet. Check the platform requirements and try again.", "Mini uygulamalar bu platformda henüz kullanılamıyor. Platform gereksinimlerini kontrol edip tekrar dene."],
   ["webxdc_invalid_request", "The mini app request is invalid. Close the pane and try again.", "Mini uygulama isteği geçersiz. Paneli kapatıp tekrar dene."],
   ["webxdc_invalid_bundle", "This file is not a valid mini app. Ask for a new .xdc file.", "Bu dosya geçerli bir mini uygulama değil. Yeni bir .xdc dosyası iste."],
   ["webxdc_open_failed", "The mini app could not be opened. Close other apps in this window and try again.", "Mini uygulama açılamadı. Bu penceredeki diğer uygulamaları kapatıp tekrar dene."],
