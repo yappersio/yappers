@@ -13,9 +13,9 @@ use crate::{
 use data_encoding::HEXLOWER;
 use hub_core::{
     account_backup::{
-        ACCOUNT_BACKUP_AAD_DOMAIN, ACCOUNT_BACKUP_HEADER_BYTES, ACCOUNT_BACKUP_TAG_BYTES,
-        AccountBackupVersion, MAX_ACCOUNT_BACKUP_BYTES, decode_account_backup,
-        encode_account_backup,
+        ACCOUNT_BACKUP_AAD_DOMAIN, ACCOUNT_BACKUP_FRAMING_VERSION, ACCOUNT_BACKUP_HEADER_BYTES,
+        ACCOUNT_BACKUP_TAG_BYTES, AccountBackupFormatError, AccountBackupVersion,
+        MAX_ACCOUNT_BACKUP_BYTES, decode_account_backup, encode_account_backup,
     },
     codec::encode_canonical_body,
     domains::{SignatureDomain, signature_preimage},
@@ -33,6 +33,10 @@ const AAD_HEX: &str = "6875622e6163636f756e742d6261636b75702d6161642e763101482ae
 const TRANSCRIPT_HEX: &str = "4855425349470000001f6875622e6163636f756e742d6261636b75702d7369676e61747572652e76310001002a0000007f01482ae61b521ff1718b53d552e2b8f9cdff820d30caaa9f63f0f1645931cb0b4b0921212121212121212121212121212121212121212121212121212121212121210701000102030405060708090a0b0c0d0e0f10111213141516179080040c7f56b3fd31a6b477b17a06bf02df82774d55513363e254f96b3ad8a7a285b8";
 const CIPHERTEXT_HASH_HEX: &str =
     "0c7f56b3fd31a6b477b17a06bf02df82774d55513363e254f96b3ad8a7a285b8";
+/// Fixed whole-file vector of the current framing, header and padding included. Any deliberate
+/// format change updates this vector in the same commit.
+const CURRENT_FORMAT_HEX: &str =
+    include_str!("../../../testdata/wire-v1/account-backup-framed-v1.hex");
 
 fn session(words: &str) -> RootVaultSession {
     let mnemonic = AccountMnemonic::import(words).unwrap();
@@ -120,6 +124,59 @@ fn a_padded_export_pins_domains_codec_aead_and_root_signature() {
             .unwrap()
             .capability()
             .as_bytes(),
+    );
+}
+
+/// The whole current file is pinned: the magic's framing version, the signed envelope and the
+/// padded ciphertext cannot change without breaking this test.
+#[test]
+fn the_current_framed_backup_is_pinned_by_a_fixed_vector() {
+    let root = session(WORDS);
+    let fixed = HEXLOWER
+        .decode(CURRENT_FORMAT_HEX.trim().as_bytes())
+        .unwrap();
+    let blob = sealed(&root);
+    assert_eq!(blob, fixed);
+    assert_eq!(blob[7], ACCOUNT_BACKUP_FRAMING_VERSION);
+    assert_eq!(
+        &root.open_account_backup(&fixed).unwrap()[..],
+        b"account-state"
+    );
+}
+
+/// A framing byte past this build's is a newer app's file, not damage.
+#[test]
+fn a_newer_plaintext_framing_asks_for_an_update() {
+    let root = session(WORDS);
+    let mut newer = sealed(&root);
+    newer[7] = ACCOUNT_BACKUP_FRAMING_VERSION + 1;
+    assert_eq!(
+        decode_account_backup(&newer).err().unwrap(),
+        AccountBackupFormatError::NeedsNewerApp
+    );
+}
+
+/// An AEAD this build does not know is a newer app's backup, not a corrupt one.
+#[test]
+fn an_unknown_aead_asks_for_an_update() {
+    let root = session(WORDS);
+    let blob = sealed(&root);
+    let parts = decode_account_backup(&blob).unwrap();
+    let mut unknown = parts.envelope.unsigned.metadata.clone();
+    unknown.aead = 2;
+    let original = postcard::to_allocvec(&parts.envelope.unsigned.metadata).unwrap();
+    let altered = postcard::to_allocvec(&unknown).unwrap();
+    assert_eq!(original.len(), altered.len());
+    let offset = original
+        .iter()
+        .zip(altered.iter())
+        .position(|(original, altered)| original != altered)
+        .unwrap();
+    let mut file = blob.clone();
+    file[ACCOUNT_BACKUP_HEADER_BYTES + offset] = 2;
+    assert_eq!(
+        decode_account_backup(&file).err().unwrap(),
+        AccountBackupFormatError::NeedsNewerApp
     );
 }
 
@@ -298,7 +355,7 @@ fn entire_encoded_file_boundary_is_exact_and_oversize_precedes_allocation() {
 }
 
 #[test]
-fn malformed_length_noncanonical_and_unknown_file_version_are_rejected() {
+fn malformed_length_noncanonical_and_newer_file_version_are_typed() {
     let root = session(WORDS);
     let blob = sealed(&root);
     let mut short = blob.clone();
@@ -310,9 +367,12 @@ fn malformed_length_noncanonical_and_unknown_file_version_are_rejected() {
     let mut malicious = blob.clone();
     malicious[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
     assert!(decode_account_backup(&malicious).is_err());
-    let mut unknown = blob.clone();
-    unknown[7] = 2;
-    assert!(decode_account_backup(&unknown).is_err());
+    let mut newer = blob.clone();
+    newer[7] = ACCOUNT_BACKUP_FRAMING_VERSION + 1;
+    assert_eq!(
+        decode_account_backup(&newer).err().unwrap(),
+        AccountBackupFormatError::NeedsNewerApp
+    );
     let mut noncanonical = blob.clone();
     // WireVersion 1 overlong varint, with a consistent framing length.
     noncanonical[12] = 0x81;

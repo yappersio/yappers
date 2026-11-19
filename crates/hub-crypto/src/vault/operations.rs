@@ -425,7 +425,7 @@ impl VaultRecord {
         self.require_kind(VaultRecordKind::Device)?;
         let plaintext = self.unlock_android_raw_with(store)?;
         decode_device_session(self.account_id, &plaintext)
-            .map_err(|_| VaultError::InvalidPayload)?
+            .map_err(Self::device_payload_error)?
             .bind_opened_record(self)
     }
 
@@ -912,14 +912,14 @@ impl VaultRecord {
         {
             let plaintext = self.unlock_linux_raw_with(&SystemLinuxDekStore).await?;
             decode_device_session(self.account_id, &plaintext)
-                .map_err(|_| VaultError::InvalidPayload)?
+                .map_err(Self::device_payload_error)?
                 .bind_opened_record(self)
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             let plaintext = self.unlock_macos_raw_with(&SYSTEM_DEK_STORE).await?;
             decode_device_session(self.account_id, &plaintext)
-                .map_err(|_| VaultError::InvalidPayload)?
+                .map_err(Self::device_payload_error)?
                 .bind_opened_record(self)
         }
         #[cfg(not(any(
@@ -1108,7 +1108,7 @@ impl VaultRecord {
                 throttle.reset();
                 session.bind_opened_record(self)
             }
-            Err(_) => Err(VaultError::InvalidPayload),
+            Err(error) => Err(Self::device_payload_error(error)),
         }
     }
 
@@ -1125,7 +1125,8 @@ impl VaultRecord {
         self.require_kind(VaultRecordKind::Device)?;
         let dek = self.password_dek(password, throttle, now_ms)?;
         match self.open_with_dek(&dek).and_then(|plaintext| {
-            decode_device_session(self.account_id, &plaintext).map_err(|_| VaultError::UnlockFailed)
+            decode_device_session(self.account_id, &plaintext)
+                .map_err(Self::device_unlock_payload_error)
         }) {
             Ok(_) => {
                 throttle.reset();
@@ -1145,7 +1146,7 @@ impl VaultRecord {
         }
         let plaintext = self.open_with_dek(dek)?;
         decode_device_session(self.account_id, &plaintext)
-            .map_err(|_| VaultError::UnlockFailed)?
+            .map_err(Self::device_unlock_payload_error)?
             .bind_opened_record(self)
     }
 
@@ -1180,8 +1181,26 @@ impl VaultRecord {
         self.require_kind(VaultRecordKind::Device)?;
         let plaintext = self.unlock_windows_raw()?;
         decode_device_session(self.account_id, &plaintext)
-            .map_err(|_| VaultError::InvalidPayload)?
+            .map_err(Self::device_payload_error)?
             .bind_opened_record(self)
+    }
+
+    /// A device payload this build can name as older or newer stays typed; any
+    /// other decode failure means the opened bytes are not a device payload.
+    fn device_payload_error(error: VaultError) -> VaultError {
+        match error {
+            error @ (VaultError::OlderFormat(_) | VaultError::NeedsNewerApp(_)) => error,
+            _ => VaultError::InvalidPayload,
+        }
+    }
+
+    /// [`Self::device_payload_error`] for an unlock that answers a wrong key
+    /// with `UnlockFailed`.
+    fn device_unlock_payload_error(error: VaultError) -> VaultError {
+        match error {
+            error @ (VaultError::OlderFormat(_) | VaultError::NeedsNewerApp(_)) => error,
+            _ => VaultError::UnlockFailed,
+        }
     }
 
     fn require_kind(&self, expected: VaultRecordKind) -> Result<(), VaultError> {
