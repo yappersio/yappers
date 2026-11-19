@@ -1801,6 +1801,8 @@ impl AccountHost {
                 .await;
         }
         let resource_dir = platform.resource_dir();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.stop_light_runtime(&target).await;
         self.open_target(&target, platform, resource_dir.as_deref())
             .await;
         platform.reload_page(&target);
@@ -3476,9 +3478,20 @@ mod tests {
         );
         assert_eq!(host.current_slot().unwrap(), b);
         std::thread::sleep(std::time::Duration::from_millis(400));
+        // The timed-out swap stopped before step 8, so the target's light is still running.
+        tauri::async_runtime::block_on(async {
+            host.light.lock().await.insert(b.clone(), LightHandle::Fake);
+        });
+        assert!(tauri::async_runtime::block_on(
+            host.light_running_for_test(&b)
+        ));
         tauri::async_runtime::block_on(host.retry_drain_locked(&platform)).unwrap();
         assert!(host.failure().is_none());
         assert_eq!(host.current_slot().unwrap(), b);
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&b)),
+            "Retry opened the target while its light runtime still held the store"
+        );
     }
 
     /// Finding 11: leaving a failed slot after a drain timeout first finishes that drain,
