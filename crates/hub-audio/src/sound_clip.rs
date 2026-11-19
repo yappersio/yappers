@@ -202,7 +202,14 @@ pub fn encode_sound_clip(clip: &SoundClip) -> Result<Vec<u8>, SoundClipError> {
     }
     packets.push(packet[..written].to_vec());
     let content_samples = usize::from(clip.duration_ms()) * SAMPLE_RATE_HZ as usize / 1_000;
-    let ogg = mux_ogg(&head, &tags, &packets, pre_skip, content_samples)?;
+    let ogg = mux_ogg(
+        CLIP_OGG_SERIAL,
+        &head,
+        &tags,
+        &packets,
+        pre_skip,
+        content_samples,
+    )?;
     if ogg.len() > SOUND_CLIP_MAX_BYTES {
         return Err(SoundClipError::TooLarge);
     }
@@ -215,7 +222,10 @@ pub fn decode_sound_clip(bytes: &[u8]) -> Result<SoundClip, SoundClipError> {
     if bytes.len() > SOUND_CLIP_MAX_BYTES {
         return Err(SoundClipError::TooLarge);
     }
-    let (head, packets, final_granule) = demux_ogg(bytes)?;
+    let (head, packets, final_granule, serial) = demux_ogg(bytes)?;
+    if serial != CLIP_OGG_SERIAL {
+        return Err(SoundClipError::Corrupt);
+    }
     let pre_skip = parse_opus_head(&head)?;
     if packets.is_empty() {
         return Err(SoundClipError::Corrupt);
@@ -265,7 +275,10 @@ pub fn decode_sound_clip(bytes: &[u8]) -> Result<SoundClip, SoundClipError> {
 
 /// The OpusHead pre-skip of an Ogg Opus clip, without decoding its audio.
 pub fn ogg_opus_pre_skip(bytes: &[u8]) -> Result<u16, SoundClipError> {
-    let (head, _, _) = demux_ogg(bytes)?;
+    let (head, _, _, serial) = demux_ogg(bytes)?;
+    if serial != CLIP_OGG_SERIAL {
+        return Err(SoundClipError::Corrupt);
+    }
     parse_opus_head(&head)
 }
 
@@ -306,31 +319,74 @@ fn parse_opus_head(head: &[u8]) -> Result<u16, SoundClipError> {
     Ok(pre_skip)
 }
 
+/// One upload's Opus head fields: the pre-skip and its channel count, which
+/// may be one or two. The input-rate and gain fields are informational; the
+/// decoder always produces 48 kHz, and normalisation replaces the gain.
+struct UploadHead {
+    pre_skip: u16,
+    channels: usize,
+}
+
+fn parse_upload_head(head: &[u8]) -> Result<UploadHead, SoundClipError> {
+    if head.len() != 19
+        || &head[..8] != b"OpusHead"
+        || head[8] != 1
+        || head[18] != 0
+        || !(1..=2).contains(&head[9])
+    {
+        return Err(SoundClipError::Corrupt);
+    }
+    Ok(UploadHead {
+        pre_skip: u16::from_le_bytes([head[10], head[11]]),
+        channels: usize::from(head[9]),
+    })
+}
+
 fn parse_opus_tags(tags: &[u8]) -> Result<(), SoundClipError> {
+    parse_opus_tags_with(tags, true)
+}
+
+/// An upload's tags: any vendor string and comments, including a picture,
+/// are read through and dropped. A malformed length is still corrupt.
+fn parse_upload_tags(tags: &[u8]) -> Result<(), SoundClipError> {
+    parse_opus_tags_with(tags, false)
+}
+
+fn parse_opus_tags_with(tags: &[u8], strict: bool) -> Result<(), SoundClipError> {
     if tags.len() < 16 || &tags[..8] != b"OpusTags" {
         return Err(SoundClipError::Corrupt);
     }
     let vendor = u32::from_le_bytes([tags[8], tags[9], tags[10], tags[11]]) as usize;
-    let after_vendor = 12_usize
+    let mut at = 12_usize
         .checked_add(vendor)
         .ok_or(SoundClipError::Corrupt)?;
-    let count_at = after_vendor;
-    if tags.len() < count_at + 4 {
+    if tags.len() < at + 4 {
         return Err(SoundClipError::Corrupt);
     }
-    let count = u32::from_le_bytes([
-        tags[count_at],
-        tags[count_at + 1],
-        tags[count_at + 2],
-        tags[count_at + 3],
-    ]);
-    if count != 0 || tags.len() != count_at + 4 {
+    let count = u32::from_le_bytes([tags[at], tags[at + 1], tags[at + 2], tags[at + 3]]);
+    at += 4;
+    if strict && count != 0 {
+        return Err(SoundClipError::Corrupt);
+    }
+    for _ in 0..count {
+        if tags.len() < at + 4 {
+            return Err(SoundClipError::Corrupt);
+        }
+        let length =
+            u32::from_le_bytes([tags[at], tags[at + 1], tags[at + 2], tags[at + 3]]) as usize;
+        at = at.checked_add(4 + length).ok_or(SoundClipError::Corrupt)?;
+        if at > tags.len() {
+            return Err(SoundClipError::Corrupt);
+        }
+    }
+    if at != tags.len() {
         return Err(SoundClipError::Corrupt);
     }
     Ok(())
 }
 
 fn mux_ogg(
+    serial: u32,
     head: &[u8],
     tags: &[u8],
     packets: &[Vec<u8>],
@@ -339,9 +395,9 @@ fn mux_ogg(
 ) -> Result<Vec<u8>, SoundClipError> {
     let mut ogg = Vec::new();
     let mut sequence = 0_u32;
-    ogg.extend_from_slice(&ogg_page(0x02, 0, CLIP_OGG_SERIAL, sequence, &[head])?);
+    ogg.extend_from_slice(&ogg_page(0x02, 0, serial, sequence, &[head])?);
     sequence += 1;
-    ogg.extend_from_slice(&ogg_page(0, 0, CLIP_OGG_SERIAL, sequence, &[tags])?);
+    ogg.extend_from_slice(&ogg_page(0, 0, serial, sequence, &[tags])?);
     sequence += 1;
     let mut granule = 0_u64;
     for (index, group) in packets.chunks(32).enumerate() {
@@ -355,7 +411,7 @@ fn mux_ogg(
             granule = content_samples as u64 + u64::from(pre_skip);
         }
         let flags = if last { 0x04 } else { 0 };
-        ogg.extend_from_slice(&ogg_page(flags, granule, CLIP_OGG_SERIAL, sequence, &page)?);
+        ogg.extend_from_slice(&ogg_page(flags, granule, serial, sequence, &page)?);
         sequence += 1;
     }
     Ok(ogg)
@@ -399,8 +455,8 @@ fn ogg_page(
 }
 
 /// One demuxed Ogg Opus stream: its OpusHead, its packets after the head,
-/// and its final granule position.
-type OggStream = (Vec<u8>, Vec<Vec<u8>>, u64);
+/// its final granule position, and the one serial every page named.
+type OggStream = (Vec<u8>, Vec<Vec<u8>>, u64, u32);
 
 fn demux_ogg(bytes: &[u8]) -> Result<OggStream, SoundClipError> {
     let mut at = 0;
@@ -409,6 +465,7 @@ fn demux_ogg(bytes: &[u8]) -> Result<OggStream, SoundClipError> {
     let mut continuation = false;
     let mut seen_eos = false;
     let mut final_granule = 0_u64;
+    let mut stream_serial: Option<u32> = None;
     while at < bytes.len() {
         if bytes.len() - at < OGG_PAGE_HEADER_BYTES || &bytes[at..at + 4] != b"OggS" {
             return Err(SoundClipError::Corrupt);
@@ -445,9 +502,10 @@ fn demux_ogg(bytes: &[u8]) -> Result<OggStream, SoundClipError> {
         }
         let mut check = bytes[at..payload_at + payload_len].to_vec();
         check[22..26].fill(0);
-        if ogg_crc(&check) != stored_crc || serial != CLIP_OGG_SERIAL {
+        if ogg_crc(&check) != stored_crc || stream_serial.is_some_and(|known| known != serial) {
             return Err(SoundClipError::Corrupt);
         }
+        stream_serial.get_or_insert(serial);
         if header_type & 0x01 != 0 && !continuation {
             return Err(SoundClipError::Corrupt);
         }
@@ -471,7 +529,8 @@ fn demux_ogg(bytes: &[u8]) -> Result<OggStream, SoundClipError> {
         return Err(SoundClipError::Corrupt);
     }
     let head = packets.remove(0);
-    Ok((head, packets, final_granule))
+    let serial = stream_serial.ok_or(SoundClipError::Corrupt)?;
+    Ok((head, packets, final_granule, serial))
 }
 
 fn decode_source(bytes: &[u8]) -> Result<(Vec<i16>, usize), SoundClipError> {
@@ -479,17 +538,66 @@ fn decode_source(bytes: &[u8]) -> Result<(Vec<i16>, usize), SoundClipError> {
         return Err(SoundClipError::TooLarge);
     }
     if bytes.starts_with(b"OggS") {
-        let clip = decode_sound_clip(bytes)?;
-        let mut pcm = Vec::with_capacity(clip.frames().len() * FRAME_SAMPLES_PER_CHANNEL);
-        for frame in clip.frames() {
-            pcm.extend_from_slice(frame);
-        }
-        return Ok((pcm, 1));
+        return decode_ogg_source(bytes);
     }
     if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
         return decode_wav_pcm16(bytes);
     }
     Err(SoundClipError::SourceFormat)
+}
+
+/// Decodes an uploaded Ogg Opus file: any one serial, one or two channels,
+/// any input-rate field, standard Opus frame durations and any tags. Stored
+/// clips still take the strict [`decode_sound_clip`] path.
+fn decode_ogg_source(bytes: &[u8]) -> Result<(Vec<i16>, usize), SoundClipError> {
+    let (head, packets, final_granule, _serial) = demux_ogg(bytes)?;
+    let head = parse_upload_head(&head)?;
+    if packets.is_empty() {
+        return Err(SoundClipError::Corrupt);
+    }
+    parse_upload_tags(&packets[0])?;
+    let content = final_granule.saturating_sub(u64::from(head.pre_skip));
+    let content = usize::try_from(content).map_err(|_| SoundClipError::Duration)?;
+    if content == 0 || content > usize::from(SOUND_CLIP_MAX_MS) * SAMPLE_RATE_HZ as usize / 1_000 {
+        return Err(SoundClipError::Duration);
+    }
+    // The shortest standard Opus frame is 2.5 ms; more packets than the
+    // longest clip can hold is malformed before its audio is decoded.
+    let max_audio_packets = usize::from(SOUND_CLIP_MAX_MS) * 2 / 5 + 1;
+    if packets.len() - 1 > max_audio_packets {
+        return Err(SoundClipError::Corrupt);
+    }
+    let channels = head.channels;
+    let mut decoder = Decoder::new(
+        SAMPLE_RATE_HZ,
+        if channels == 1 {
+            Channels::Mono
+        } else {
+            Channels::Stereo
+        },
+    )
+    .map_err(|_| SoundClipError::Decode)?;
+    let mut frame = vec![0_i16; 5_760 * channels];
+    let mut pcm: Vec<i16> = Vec::with_capacity(content * channels);
+    for packet in &packets[1..] {
+        let frames = decoder
+            .decode(packet, &mut frame, DecodeMode::Normal)
+            .map_err(|_| SoundClipError::Decode)?;
+        if !matches!(frames, 120 | 240 | 480 | 960 | 1_920 | 2_880) {
+            return Err(SoundClipError::Decode);
+        }
+        pcm.extend_from_slice(&frame[..frames * channels]);
+    }
+    let skip = usize::from(head.pre_skip) * channels;
+    if skip > pcm.len() {
+        return Err(SoundClipError::Corrupt);
+    }
+    let mut pcm = pcm.split_off(skip);
+    pcm.truncate(content * channels);
+    if pcm.is_empty() {
+        return Err(SoundClipError::Corrupt);
+    }
+    Ok((pcm, channels))
 }
 
 fn decode_wav_pcm16(bytes: &[u8]) -> Result<(Vec<i16>, usize), SoundClipError> {
@@ -885,6 +993,131 @@ mod tests {
         );
     }
 
+    fn upload_head(pre_skip: u16, channels: u8, input_rate: u32) -> Vec<u8> {
+        let mut head = b"OpusHead".to_vec();
+        head.push(1);
+        head.push(channels);
+        head.extend_from_slice(&pre_skip.to_le_bytes());
+        head.extend_from_slice(&input_rate.to_le_bytes());
+        head.extend_from_slice(&0_i16.to_le_bytes());
+        head.push(0);
+        head
+    }
+
+    fn upload_tags(comments: &[&[u8]]) -> Vec<u8> {
+        let mut tags = b"OpusTags".to_vec();
+        tags.extend_from_slice(&0_u32.to_le_bytes());
+        tags.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+        for comment in comments {
+            tags.extend_from_slice(&(comment.len() as u32).to_le_bytes());
+            tags.extend_from_slice(comment);
+        }
+        tags
+    }
+
+    fn upload_ogg(
+        serial: u32,
+        channels: Channels,
+        frame_ms: u16,
+        duration_ms: u16,
+        input_rate: u32,
+        comments: &[&[u8]],
+    ) -> Vec<u8> {
+        let frame_duration = if frame_ms == 10 {
+            FrameDuration::Ms10
+        } else {
+            FrameDuration::Ms20
+        };
+        let mut encoder = Encoder::builder(SAMPLE_RATE_HZ, channels, Application::Audio)
+            .frame_duration(frame_duration)
+            .bitrate(Bitrate::Bits(SOUND_CLIP_BITRATE_BPS))
+            .signal(Signal::Music)
+            .complexity(10)
+            .vbr(true)
+            .vbr_constraint(true)
+            .build()
+            .unwrap();
+        let pre_skip = u16::try_from(encoder.lookahead()).unwrap();
+        let frames_per_packet = usize::from(frame_ms) * SAMPLE_RATE_HZ as usize / 1_000;
+        let channel_count = channels.count();
+        let mut packets = Vec::new();
+        for packet_index in 0..usize::from(duration_ms) / usize::from(frame_ms) {
+            let mut frame = vec![0_i16; frames_per_packet * channel_count];
+            for (index, sample) in frame.iter_mut().enumerate() {
+                let at = (packet_index * frames_per_packet + index / channel_count) as f32
+                    / SAMPLE_RATE_HZ as f32;
+                *sample = (f32::sin(at * 440.0 * std::f32::consts::TAU) * 8_000.0) as i16;
+            }
+            let mut packet = [0_u8; MAX_MEDIA_PAYLOAD_BYTES];
+            let written = encoder.encode(&frame, &mut packet).unwrap();
+            packets.push(packet[..written].to_vec());
+        }
+        // One silent frame flushes the encoder's look-ahead, as a normal
+        // encoder does; the granule then marks the real content length.
+        let silence = vec![0_i16; frames_per_packet * channel_count];
+        let mut packet = [0_u8; MAX_MEDIA_PAYLOAD_BYTES];
+        let written = encoder.encode(&silence, &mut packet).unwrap();
+        packets.push(packet[..written].to_vec());
+        mux_ogg(
+            serial,
+            &upload_head(pre_skip, channel_count as u8, input_rate),
+            &upload_tags(comments),
+            &packets,
+            pre_skip,
+            usize::from(duration_ms) * SAMPLE_RATE_HZ as usize / 1_000,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_uploaded_ogg_opus_file_may_use_any_stream_serial() {
+        let ogg = upload_ogg(0x1234_5678, Channels::Mono, 20, 500, SAMPLE_RATE_HZ, &[]);
+        let prepared =
+            prepare_sound_clip(&ogg, SAMPLE_RATE_HZ, SoundClipTrim::new(0, 500)).unwrap();
+        assert_eq!(prepared.clip.duration_ms(), 500);
+    }
+
+    #[test]
+    fn an_uploaded_ogg_opus_file_may_carry_tags_comments_and_pictures() {
+        let ogg = upload_ogg(
+            CLIP_OGG_SERIAL,
+            Channels::Mono,
+            20,
+            500,
+            SAMPLE_RATE_HZ,
+            &[
+                b"ENCODER=test",
+                b"METADATA_BLOCK_PICTURE=not-really-a-picture",
+            ],
+        );
+        let prepared =
+            prepare_sound_clip(&ogg, SAMPLE_RATE_HZ, SoundClipTrim::new(0, 500)).unwrap();
+        assert_eq!(prepared.clip.duration_ms(), 500);
+    }
+
+    #[test]
+    fn an_uploaded_stereo_ogg_opus_file_downmixes_to_mono() {
+        let ogg = upload_ogg(CLIP_OGG_SERIAL, Channels::Stereo, 20, 500, 44_100, &[]);
+        let prepared =
+            prepare_sound_clip(&ogg, SAMPLE_RATE_HZ, SoundClipTrim::new(0, 500)).unwrap();
+        assert_eq!(prepared.clip.duration_ms(), 500);
+    }
+
+    #[test]
+    fn an_uploaded_ogg_opus_file_may_use_ten_millisecond_packets() {
+        let ogg = upload_ogg(
+            CLIP_OGG_SERIAL,
+            Channels::Mono,
+            10,
+            500,
+            SAMPLE_RATE_HZ,
+            &[],
+        );
+        let prepared =
+            prepare_sound_clip(&ogg, SAMPLE_RATE_HZ, SoundClipTrim::new(0, 500)).unwrap();
+        assert_eq!(prepared.clip.duration_ms(), 500);
+    }
+
     #[test]
     fn a_source_longer_than_the_bound_is_refused_before_resampling() {
         // One thousand 1 Hz samples are 1,000 s of audio. Resampling them
@@ -901,11 +1134,11 @@ mod tests {
     fn a_clip_with_more_packets_than_the_bound_is_refused_before_decoding() {
         let prepared = normalise(tone(4_800, 440.0, 0.2), 100).unwrap();
         let encoded = encode_sound_clip(&prepared.clip).unwrap();
-        let (head, mut packets, _) = demux_ogg(&encoded).unwrap();
+        let (head, mut packets, _, serial) = demux_ogg(&encoded).unwrap();
         let tags = packets.remove(0);
         let audio = packets[0].clone();
         let many = vec![audio; usize::from(SOUND_CLIP_MAX_MS) / 20 + 50];
-        let ogg = mux_ogg(&head, &tags, &many, 312, 4_800).unwrap();
+        let ogg = mux_ogg(serial, &head, &tags, &many, 312, 4_800).unwrap();
         assert!(ogg.len() <= SOUND_CLIP_MAX_BYTES);
         assert!(matches!(
             decode_sound_clip(&ogg),
