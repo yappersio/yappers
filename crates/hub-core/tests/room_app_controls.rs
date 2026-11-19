@@ -1,7 +1,9 @@
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     ids::CiphertextBlobHash,
-    limits::CHANNEL_APP_BUNDLE_MAX_BYTES,
+    limits::{
+        CHANNEL_APP_BUNDLE_MAX_BYTES, ROOM_CHANNEL_APP_SET_ACTION_BYTES, ROOM_CHANNEL_NAME_BYTES,
+    },
     room_app_controls::{
         CHANNEL_APP_SET_KIND_CODE, RoomChannelAppLedgerFlags, RoomChannelAppSetAction,
     },
@@ -58,25 +60,82 @@ fn channel_app_set_kind_code_and_body_have_exact_golden_bytes() {
     );
 }
 
-/// The ledger byte is open: a value this build does not know decodes and
-/// re-encodes unchanged rather than refusing the pin.
+/// The ledger byte's reserved bits are unknown, not ignorable: a later build
+/// may attach any meaning to them, so this build refuses the whole pin as an
+/// unknown body instead of judging it under its own rule.
 #[test]
-fn an_unknown_ledger_flag_value_is_kept() {
+fn an_unknown_ledger_flag_value_makes_the_pin_unknown() {
     let mut future = app(1);
     future.ledger = RoomChannelAppLedgerFlags::from_bits(0b1010_0000);
+    assert!(!future.ledger.is_known());
     assert!(!future.ledger.is_ledger());
-    let encoded = encode_canonical_body(&future).unwrap();
-    let decoded = decode_canonical_body::<RoomChannelAppSetAction>(&encoded).unwrap();
-    assert_eq!(decoded, future);
-    assert_eq!(decoded.ledger.bits(), 0b1010_0000);
-    let mut ledger = app(1);
-    ledger.ledger = RoomChannelAppLedgerFlags::LEDGER;
-    assert!(ledger.ledger.is_ledger());
-    let encoded = encode_canonical_body(&ledger).unwrap();
-    assert_eq!(
-        decode_canonical_body::<RoomChannelAppSetAction>(&encoded).unwrap(),
-        ledger
+    assert!(matches!(
+        encode_canonical_body(&future),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(0b1010_0000)))
+    ));
+    // The same byte on the wire, reached by editing one byte of a valid pin
+    // (`app(1)`'s ledger byte follows the version, bundle, size and epoch).
+    let mut encoded = encode_canonical_body(&app(1_000)).unwrap();
+    encoded[1 + 32 + 2 + 1] = 0b1010_0000;
+    assert!(matches!(
+        decode_canonical_body::<RoomChannelAppSetAction>(&encoded),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(0b1010_0000)))
+    ));
+    for flags in [
+        RoomChannelAppLedgerFlags::OFF,
+        RoomChannelAppLedgerFlags::LEDGER,
+    ] {
+        let mut pin = app(1);
+        pin.ledger = flags;
+        assert!(pin.ledger.is_known());
+        let encoded = encode_canonical_body(&pin).unwrap();
+        assert_eq!(
+            decode_canonical_body::<RoomChannelAppSetAction>(&encoded).unwrap(),
+            pin
+        );
+    }
+}
+
+/// The extension region is part of the body's max: a maximal pin plus an
+/// even (ignorable) ext field is accepted and round-trips, so a later build
+/// can add display-only fields within the declared 256-byte region.
+#[test]
+fn a_maximal_pin_keeps_its_full_extension_region() {
+    fn push_varint(mut value: usize, out: &mut Vec<u8>) {
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+    fn ext_region(field: u16, value_len: usize) -> hub_core::codec::OpaqueExtensions {
+        let mut content = Vec::new();
+        push_varint(usize::from(field), &mut content);
+        push_varint(value_len, &mut content);
+        content.resize(content.len() + value_len, 0x5a);
+        let mut framed = Vec::new();
+        push_varint(content.len(), &mut framed);
+        framed.extend_from_slice(&content);
+        postcard::from_bytes(&framed).unwrap()
+    }
+    let mut pin = app(1);
+    pin.size = CHANNEL_APP_BUNDLE_MAX_BYTES;
+    pin.state_epoch = u32::MAX;
+    pin.name = RoomChannelName::new("n".repeat(ROOM_CHANNEL_NAME_BYTES)).unwrap();
+    pin.icon_hash = Some(CiphertextBlobHash::from_bytes([2; 32]));
+    pin.ext = ext_region(2, 8);
+    let encoded = encode_canonical_body(&pin).unwrap();
+    assert!(
+        encoded.len() > ROOM_CHANNEL_APP_SET_ACTION_BYTES,
+        "the ext region pushes past the core-only max"
     );
+    let decoded = decode_canonical_body::<RoomChannelAppSetAction>(&encoded).unwrap();
+    assert_eq!(decoded, pin);
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), encoded);
 }
 
 #[test]

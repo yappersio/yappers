@@ -47,8 +47,10 @@ const _: () = assert!(
 
 /// How a pin sets the channel's ledger mode, one byte on the wire: bit 0
 /// says the channel's app updates are a ledger (see the module
-/// documentation); every other bit is reserved and kept exactly as received,
-/// so a value a later build defines is not refused or dropped here.
+/// documentation). Every other bit is unknown to this build, so a value that
+/// sets one is refused as a whole (`UnknownKind`): a later build may define
+/// any of them to change what a pin means, and silently ignoring it would
+/// let two builds judge the same pin differently.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct RoomChannelAppLedgerFlags(u8);
@@ -63,20 +65,28 @@ impl RoomChannelAppLedgerFlags {
     pub const LEDGER: Self = Self(1);
     const LEDGER_BIT: u8 = Self::LEDGER.0;
 
-    /// The byte as sent, reserved bits included.
+    /// The byte as sent.
     #[must_use]
     pub const fn bits(self) -> u8 {
         self.0
     }
 
-    /// The flags `bits` names; every value is accepted and kept.
+    /// The flags `bits` names; every value is accepted and kept, and
+    /// [`Self::is_known`] says whether this build can judge it.
     #[must_use]
     pub const fn from_bits(bits: u8) -> Self {
         Self(bits)
     }
 
-    /// Whether ledger mode is on. A reserved bit a later build defines does
-    /// not turn it on by itself.
+    /// Whether every bit set is one this build knows: only
+    /// [`Self::LEDGER`]'s. A reserved bit makes the whole pin unknown, so a
+    /// later build's mode restriction is never silently ignored here.
+    #[must_use]
+    pub const fn is_known(self) -> bool {
+        self.0 & !Self::LEDGER_BIT == 0
+    }
+
+    /// Whether ledger mode is on.
     #[must_use]
     pub const fn is_ledger(self) -> bool {
         self.0 & Self::LEDGER_BIT != 0
@@ -103,6 +113,11 @@ pub struct RoomChannelAppSetAction {
 
 impl RoomChannelAppSetAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if !self.ledger.is_known() {
+            return Err(RoomScopedControlShapeError::UnknownKind(u16::from(
+                self.ledger.bits(),
+            )));
+        }
         if self.bundle.as_bytes() == &[0; 32]
             || self
                 .icon_hash
@@ -124,8 +139,9 @@ impl RoomChannelAppSetAction {
 canonical_body!(
     RoomChannelAppSetAction,
     "room-channel-app-set-action-v1",
-    ROOM_CHANNEL_APP_SET_ACTION_BYTES,
+    ROOM_CHANNEL_APP_SET_ACTION_BYTES + crate::limits::SMALL_EXTENSION_BYTES,
     RoomChannelAppSetAction::validate_shape => |error| match error {
+        RoomScopedControlShapeError::UnknownKind(code) => CanonicalShapeError::unknown(code),
         RoomScopedControlShapeError::ZeroIdentifier => {
             CanonicalShapeError::new("channel app pin names a zero hash")
         }
