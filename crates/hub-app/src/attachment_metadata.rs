@@ -20,7 +20,7 @@ mod package;
 #[path = "attachment_metadata_pdf.rs"]
 mod pdf;
 
-/// What [`strip_attachment_metadata`] made of a file.
+/// What [`strip_named_attachment_metadata`] made of a file.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AttachmentStrip {
     /// The file without its metadata.
@@ -57,14 +57,9 @@ fn named_format(extension: Option<&str>) -> bool {
 pub fn may_carry_metadata(head: &[u8], file_name: &str) -> bool {
     is_photo(head)
         || pdf::is_pdf(head)
+        || package::is_zip(head)
         || audio::is_audio(head)
         || named_format(extension(file_name).as_deref())
-}
-
-/// `bytes` without its metadata (see [`AttachmentStrip`]). Blocking: call it
-/// off the async executor.
-pub fn strip_attachment_metadata(bytes: &[u8]) -> AttachmentStrip {
-    strip_named_attachment_metadata(bytes, "")
 }
 
 /// `bytes` without its metadata, using `file_name` to recognize a document
@@ -82,10 +77,10 @@ pub fn strip_named_attachment_metadata(bytes: &[u8], file_name: &str) -> Attachm
     if package::is_zip(bytes) {
         return match package::strip_package(bytes, extension) {
             Some(result) => walked(Some(result)),
-            // A zip header with no readable central directory: only a name
-            // that promises a document makes it a failed strip.
-            None if package::is_document_name(extension) => AttachmentStrip::CannotStrip,
-            None => AttachmentStrip::AlreadyClean,
+            // A zip header the package walk cannot read, a renamed package,
+            // or a package that mixes OOXML and ODF markers: ask the sender
+            // rather than send it as if it were clean.
+            None => AttachmentStrip::CannotStrip,
         };
     }
     if audio::is_audio(bytes) {
@@ -180,7 +175,7 @@ mod tests {
             strip_named_attachment_metadata(&bytes, "archive.zip"),
             AttachmentStrip::AlreadyClean
         );
-        assert!(!may_carry_metadata(b"PK\x03\x04", "archive.zip"));
+        assert!(may_carry_metadata(b"PK\x03\x04", "archive.zip"));
         assert_eq!(
             strip_named_attachment_metadata(&bytes, "unknown"),
             AttachmentStrip::AlreadyClean

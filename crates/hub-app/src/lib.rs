@@ -216,7 +216,7 @@ pub use attachment_fetch_intent::{
     AttachmentFetchMetadata, AttachmentFetchPurpose,
 };
 pub use attachment_metadata::{
-    AttachmentStrip, may_carry_metadata, strip_attachment_metadata, strip_named_attachment_metadata,
+    AttachmentStrip, may_carry_metadata, strip_named_attachment_metadata,
 };
 pub use attachment_safety::{
     ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS, ATTACHMENT_SAFETY_PREFIX_BYTES,

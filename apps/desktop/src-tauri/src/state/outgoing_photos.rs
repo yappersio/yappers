@@ -292,6 +292,58 @@ mod tests {
         assert_eq!(sources.paths, vec![text, heic, broken, broken_pdf]);
     }
 
+    fn zip_parts(parts: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            for (name, data) in parts {
+                zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(data).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    fn docx() -> Vec<u8> {
+        zip_parts(&[
+            (
+                "[Content_Types].xml",
+                br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>"#,
+            ),
+            (
+                "word/document.xml",
+                br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>the text stays</w:body></w:document>"#,
+            ),
+            (
+                "docProps/core.xml",
+                br#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>SWARM-DOC-AUTHOR</dc:creator></cp:coreProperties>"#,
+            ),
+        ])
+    }
+
+    #[test]
+    fn a_renamed_package_asks_instead_of_going_as_is() {
+        let directory = tempfile::tempdir().unwrap();
+        let renamed = directory.path().join("report.zip");
+        std::fs::write(&renamed, docx()).unwrap();
+        assert!(matches!(prepare(&renamed), Prepared::Unstrippable));
+
+        let named = directory.path().join("report.docx");
+        std::fs::write(&named, docx()).unwrap();
+        assert!(matches!(prepare(&named), Prepared::Clean(_)));
+
+        let plain = directory.path().join("archive.zip");
+        std::fs::write(&plain, zip_parts(&[("notes.txt", b"plain")])).unwrap();
+        assert!(matches!(prepare(&plain), Prepared::AsIs));
+
+        let broken = directory.path().join("broken.zip");
+        std::fs::write(&broken, b"PK\x03\x04not a zip").unwrap();
+        assert!(matches!(prepare(&broken), Prepared::Unstrippable));
+    }
+
     #[test]
     fn a_file_over_the_strip_bound_asks_without_being_read_whole() {
         let directory = tempfile::tempdir().unwrap();
