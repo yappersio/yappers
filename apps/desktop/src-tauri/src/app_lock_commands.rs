@@ -124,6 +124,8 @@ pub async fn app_lock(
     // #173 D5: the Locked chats session closes with the app lock.
     state.chat_lock_close();
     state.screen_share_lock_stop().await;
+    // A native mini app view cannot be covered by the lock screen's DOM.
+    crate::webxdc::hide_for_lock(&app).await;
     // App lock ends a shown pairing code; restore the standing cover.
     crate::commands::restore_pairing_code_capture(&app, &state);
     emit(&app, &state, status);

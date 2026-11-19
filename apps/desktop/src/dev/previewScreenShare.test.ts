@@ -122,13 +122,13 @@ async function watch(sharer: StreamPeer, decoders: Array<"vp8" | "h264_annexb"> 
     onNotice: (notice) => seen.notices.push(notice),
     onEnded: (reason) => seen.ended.push(reason),
   };
-  const handle = await subscribe(sharer, "screen", DEFAULT_WATCH_WANT, decoders, handlers);
+  const handle = await subscribe(sharer, "screen", DEFAULT_WATCH_WANT, decoders, 40, handlers);
   return { handle, seen };
 }
 
 const SHARE: ShareSettings = {
-  quality: { resolution: "p1080", frameRate: 30 },
-  stream: { codec: "vp8", width: 1_920, height: 1_080, fps: 30, audio: false },
+  quality: { resolution: "p1080", frameRate: 30, bestFor: "motion" },
+  stream: { codec: "vp8", width: 1_920, height: 1_080, fps: 30, audio: false, low: false },
 };
 
 async function share(settings: ShareSettings = SHARE) {
@@ -145,8 +145,10 @@ async function share(settings: ShareSettings = SHARE) {
     onViewers: (viewers) => seen.viewers.push(viewers),
     onEnded: (reason) => seen.ended.push(reason),
   };
-  const handle = await startPublication("screen", settings, handlers,
-    { codecString: "avc1.640028", hardware: true, temporalLayers: false });
+  const handle = await startPublication("screen", settings, handlers, {
+    encodings: [{ id: 0, codecString: "avc1.640028", hardwareAsked: true, hardwareSupported: true }],
+    cameraFrames: "page",
+  });
   return { handle, seen };
 }
 
@@ -396,7 +398,8 @@ describe("sharing", () => {
     expect(seen.viewers.at(-1)).toHaveLength(2);
     const state = await getScreenShareState();
     expect(state.live[0]?.viewers).toHaveLength(2);
-    expect(state.live[0]?.quality).toEqual({ resolution: "p1080", frameRate: 30 });
+    expect(state.live[0]?.quality).toEqual({ resolution: "p1080", frameRate: 30,
+      bestFor: "motion" });
   });
 
   it("shows this device among the streamers of its channel while it shares", async () => {
@@ -419,14 +422,15 @@ describe("sharing", () => {
     const { handle, seen } = await share();
     await settle(0);
     await handle.update({
-      quality: { resolution: "p720", frameRate: 15 },
-      stream: { codec: "vp8", width: 1_280, height: 720, fps: 15, audio: false },
+      quality: { resolution: "p720", frameRate: 15, bestFor: "motion" },
+      stream: { codec: "vp8", width: 1_280, height: 720, fps: 15, audio: false, low: false },
     });
     await settle(0);
     expect(seen.targets.at(-1)).toEqual({ encoding: 0, bitrateBps: 900_000, fps: 15, resolution: "p720" });
     expect((await getScreenShareState()).live[0]?.quality).toEqual({
       resolution: "p720",
       frameRate: 15,
+      bestFor: "motion",
     });
   });
 
@@ -468,7 +472,7 @@ describe("sharing", () => {
 describe("sharing from a Mac", () => {
   const request = {
     surface: "window",
-    quality: { resolution: "p720", frameRate: 15 },
+    quality: { resolution: "p720", frameRate: 15, bestFor: "motion" },
     sound: true,
   } as const;
   const handlers = (): SharerHandlers => ({
@@ -496,9 +500,10 @@ describe("sharing from a Mac", () => {
       height: 720,
       fps: 15,
       audio: true,
+      low: false,
     });
     await handle.changeSource();
-    await handle.update({ quality: { resolution: "p1080", frameRate: 30 }, sound: false });
+    await handle.update({ quality: { resolution: "p1080", frameRate: 30, bestFor: "motion" }, sound: false });
     expect((await getScreenShareState()).live[0]?.stream.audio).toBe(false);
     await handle.stop();
     expect((await getScreenShareState()).live).toHaveLength(0);

@@ -52,6 +52,13 @@ const SECOND_MNEMONIC: &str =
 const THIRD_MNEMONIC: &str =
     "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
 
+/// The two open packet selectors a test can vary.
+#[derive(Clone, Copy)]
+struct PacketRole {
+    kind: PacketKind,
+    payload_class: PayloadClass,
+}
+
 struct PatternEntropy(u8);
 
 struct FailOnThirdEntropy {
@@ -245,6 +252,33 @@ impl Fixture {
         marker: u8,
         now_ms: u64,
     ) -> Result<FriendPacketBody, hub_app::FriendPacketIngressError> {
+        self.try_receive_from_role(
+            sender,
+            PacketRole {
+                kind,
+                payload_class: PayloadClass::INLINE,
+            },
+            content_type,
+            payload,
+            marker,
+            now_ms,
+        )
+        .await
+    }
+
+    async fn try_receive_from_role(
+        &self,
+        sender: &LocalAccount,
+        role: PacketRole,
+        content_type: &str,
+        payload: &[u8],
+        marker: u8,
+        now_ms: u64,
+    ) -> Result<FriendPacketBody, hub_app::FriendPacketIngressError> {
+        let PacketRole {
+            kind,
+            payload_class,
+        } = role;
         let packet = encrypt_packet(
             &sender.device,
             &sender.manifest,
@@ -258,7 +292,7 @@ impl Fixture {
                 kind,
                 content_type: ContentType::new(content_type.to_owned()).unwrap(),
                 schema_version: 1,
-                payload_class: PayloadClass::INLINE,
+                payload_class,
             },
             payload,
             &mut PatternEntropy(marker.wrapping_add(40)),

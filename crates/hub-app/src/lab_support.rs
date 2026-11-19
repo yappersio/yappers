@@ -20,6 +20,19 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{HubApp, scoped_room::ScopedRoomSessionRuntime};
 
+/// The scale lab's first-screen history measurement: the page a peer would
+/// receive for `pull` and the index work spent to build it, without a
+/// session queue or the serving budget.
+pub fn history_first_page(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    peer: AccountId,
+    pull: &hub_core::room_scoped_session::RoomScopedHistoryPull,
+) -> Result<(hub_core::room_scoped_session::RoomScopedHistoryPage, usize), String> {
+    crate::scoped_room::lab_history_page(app, room, peer, pull)
+        .map_err(|error| format!("{error:?}"))
+}
+
 /// One account's scoped session runtime, as the account network runtime
 /// starts it, but over `dialer` and `listener`.
 pub struct LabSessionRuntime(ScopedRoomSessionRuntime);

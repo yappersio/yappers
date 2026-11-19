@@ -569,7 +569,6 @@ impl GeneratedViewerMember {
         let scope = authoring::space_scope(ticket.room_id);
         let header = hub_room::acceptance_header(
             invite_id,
-            &invite.operation.unsigned.id_body,
             &invite.header,
             &hub_room::GovernanceDraft {
                 scope,

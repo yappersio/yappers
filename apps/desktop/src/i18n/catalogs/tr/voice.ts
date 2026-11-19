@@ -15,7 +15,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
   cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
   cameraFocus: (name: string) => `Kamerayı büyüt: ${name}`,
   cameraUnfocus: (name: string) => `Kamerayı küçült: ${name}`,
-  personFocus: (name: string) => `Büyüt: ${name}`,
   callPeople: (count: number) => `Aramada ${count} kişi`,
 
   // Channel list.
@@ -42,6 +41,22 @@ export const voiceMessages: MessageCatalog["voice"] = {
   // Voice stage.
   stageMeta: (count: number) => `Ses · ${count} bağlı`,
   stageMetaHere: (count: number) => `Ses · ${count} kişi burada`,
+  // The call stage's tiles and cards (M6).
+  screenOf: (name: string) => `${name} ekranı`,
+  watch: "İzle",
+  switchStream: "Değiştir",
+  ownScreen: "Ekranını paylaşıyorsun",
+  screenPaused: "Arama akıcı kalsın diye video duraklatıldı",
+  cannotPlay: "Bu cihaz bu videoyu oynatamıyor",
+  shownInCallPanel: "Arama panelinde gösteriliyor",
+  statsTitle: "Yayın istatistikleri",
+  statsReceived: (fps: number) => `Alınan: ${fps} fps`,
+  statsDecoded: (fps: number) => `Çözülen: ${fps} fps`,
+  statsDelay: (ms: number) => `Gecikme: yaklaşık ${ms} ms`,
+  statsDelayUnknown: "Gecikme: ölçülmedi",
+  statsFrozen: (count: number, seconds: number) =>
+    count === 0 ? "Donma: hiç" : `Donma: ${count} kez, ${seconds} sn`,
+  statsPathUnknown: "Yol: ölçülmedi",
   live: "Canlı",
   liveFor: (minutes: number) =>
     minutes === 0 ? "Bir dakikadan az süredir canlı" : `${minutes} dakikadır canlı`,

@@ -503,8 +503,9 @@ impl CheckpointEntry {
 }
 
 /// The committed stub entry, independent of untrusted transport details:
-/// tag, operation id, chain ref, sequence, counted newest-loss ids, then
-/// depth:u32 and ORIGINAL canonical body_bytes:u32, big-endian.
+/// tag, operation id, chain ref, sequence, counted newest-loss ids,
+/// depth:u32, ORIGINAL canonical body_bytes:u32, then the digest of the
+/// stub's per-subject write clocks, big-endian.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckpointStubCommitment {
     pub operation: RoomOperationId,
@@ -513,6 +514,9 @@ pub struct CheckpointStubCommitment {
     pub newest_losses: Vec<RoomOperationId>,
     pub depth: u32,
     pub body_bytes: u32,
+    /// BLAKE3 derive-key digest of the stub's write clocks, in canonical
+    /// subject order (`hub_room::governance::stub::write_clocks_digest`).
+    pub write_clocks: [u8; 32],
 }
 
 impl CheckpointStubCommitment {
@@ -525,6 +529,7 @@ impl CheckpointStubCommitment {
             .ids(self.newest_losses.iter())
             .u32(self.depth)
             .u32(self.body_bytes)
+            .id(&self.write_clocks)
             .into_bytes()
     }
 
@@ -552,7 +557,7 @@ impl CheckpointStubCommitment {
         {
             return None;
         }
-        if bytes.len() != end.checked_add(8)? {
+        if bytes.len() != end.checked_add(40)? {
             return None;
         }
         let depth = u32::from_be_bytes(bytes.get(end..end + 4)?.try_into().ok()?);
@@ -562,6 +567,7 @@ impl CheckpointStubCommitment {
         {
             return None;
         }
+        let write_clocks = bytes.get(end + 8..end + 40)?.try_into().ok()?;
         Some(Self {
             operation,
             chain,
@@ -569,6 +575,7 @@ impl CheckpointStubCommitment {
             newest_losses,
             depth,
             body_bytes,
+            write_clocks,
         })
     }
 }
@@ -1062,15 +1069,37 @@ mod tests {
     }
 
     #[test]
-    fn stub_golden_binds_depth_and_original_bytes() {
-        let committed = CheckpointStubCommitment {
+    #[ignore = "manual governance checkpoint stub entry regeneration"]
+    fn print_governance_checkpoint_stub_entry() {
+        let committed = stub_commitment_sample();
+        let entry = committed.to_entry();
+        let mut output = String::new();
+        for byte in &entry {
+            use std::fmt::Write as _;
+            write!(output, "{byte:02x}").unwrap();
+        }
+        if let Some(path) = std::env::var_os("HUB_GOLDEN_OUTPUT") {
+            std::fs::write(path, output).unwrap();
+        } else {
+            print!("{output}");
+        }
+    }
+
+    fn stub_commitment_sample() -> CheckpointStubCommitment {
+        CheckpointStubCommitment {
             operation: RoomOperationId::from_bytes([0x11; 32]),
             chain: [0x22; 32],
             seq: 9,
             newest_losses: vec![RoomOperationId::from_bytes([0x33; 32])],
             depth: 7,
             body_bytes: 4096,
-        };
+            write_clocks: [0x44; 32],
+        }
+    }
+
+    #[test]
+    fn stub_golden_binds_depth_original_bytes_and_write_clocks() {
+        let committed = stub_commitment_sample();
         let entry = committed.to_entry();
         assert_eq!(
             entry,
@@ -1082,8 +1111,10 @@ mod tests {
             CheckpointStubCommitment::from_entry(&entry),
             Some(committed.clone())
         );
-        // An entry without the trailing depth and byte count is not one.
-        assert!(CheckpointStubCommitment::from_entry(&entry[..entry.len() - 8]).is_none());
+        // An entry without the trailing write-clock digest is not one.
+        assert!(CheckpointStubCommitment::from_entry(&entry[..entry.len() - 32]).is_none());
+        // Nor is one without the depth and byte count before it.
+        assert!(CheckpointStubCommitment::from_entry(&entry[..entry.len() - 40]).is_none());
         let mut set = CheckpointSet::new(CheckpointList::Stubs);
         set.add(&entry);
         let root = set.root();

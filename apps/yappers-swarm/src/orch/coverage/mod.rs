@@ -18,6 +18,7 @@ mod governance;
 mod groups;
 mod hidden;
 mod history;
+mod join_usable;
 mod mailbox;
 mod mailbox_switch;
 mod messages;
@@ -394,6 +395,7 @@ coverage_ranks! {
     36 => pairing::comparison_words(exec).await,
     37 => pairing::reverse_pairing(exec).await,
     38 => dm_history::dm_history_rerequest(exec).await,
+    39 => join_usable::run(exec).await,
 }
 
 #[cfg(test)]

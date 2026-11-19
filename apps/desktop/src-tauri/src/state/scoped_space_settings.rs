@@ -1346,7 +1346,10 @@ impl DesktopState {
 
     /// How far back this device holds the Space it is about to join
     /// (P-RANGED-HISTORY): `history` is one of `"last_7_days"`,
-    /// `"last_30_days"` or `"all"`, anything else `scoped_invalid_input`.
+    /// `"last_30_days"`, `"last_90_days"` or `"all"`, anything else
+    /// `scoped_invalid_input`. `"all"` is S8's [`RoomScopedHistoryChoice::AllNewestFirst`]:
+    /// a local choice with no wire value, which runs the whole history
+    /// through the newest-first pass so the first message shows at once.
     /// A local preference, stored before the join's redemption so the
     /// Space's first sync already follows it; it needs no membership.
     pub async fn scoped_choose_join_history(
@@ -1359,7 +1362,7 @@ impl DesktopState {
             "last_7_days" => RoomScopedHistoryChoice::Last7Days,
             "last_30_days" => RoomScopedHistoryChoice::Last30Days,
             "last_90_days" => RoomScopedHistoryChoice::Last90Days,
-            "all" => RoomScopedHistoryChoice::All,
+            "all" => RoomScopedHistoryChoice::AllNewestFirst,
             _ => return Err(scoped_invalid_input()),
         };
         let now = now_ms()?;
@@ -2370,6 +2373,50 @@ mod tests {
                 .await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
         ));
+    }
+
+    /// S8: choosing "all" at a join stores everything through the
+    /// newest-first pass (`AllNewestFirst`), not the ordinary-sync `All`,
+    /// and a shorter choice still stores its own window.
+    #[tokio::test]
+    async fn choosing_all_at_a_join_stores_the_newest_first_pass() {
+        let (_directory, state) = ready_state().await;
+        let created = state
+            .scoped_create_space("All join".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+        let room_id = parse_scoped_room_id(&space_id).unwrap();
+
+        state
+            .scoped_choose_join_history(space_id.clone(), "all".to_owned())
+            .await
+            .unwrap();
+        let window = state
+            .app
+            .store()
+            .room_scoped_history_window_row(room_id)
+            .unwrap()
+            .expect("a join choice stores a window");
+        assert_eq!(window.choice, RoomScopedHistoryChoice::AllNewestFirst);
+        assert_eq!(window.since_ms, 0);
+        assert!(window.windowed());
+
+        state
+            .scoped_choose_join_history(space_id, "last_7_days".to_owned())
+            .await
+            .unwrap();
+        assert_eq!(
+            state
+                .app
+                .store()
+                .room_scoped_history_window_row(room_id)
+                .unwrap()
+                .unwrap()
+                .choice,
+            RoomScopedHistoryChoice::Last7Days
+        );
     }
 
     /// ADR 0055 plan slice S17b: a join link cannot be created while this

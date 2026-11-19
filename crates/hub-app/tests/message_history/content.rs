@@ -383,6 +383,61 @@ async fn an_unknown_dm_type_is_receipted_parked_and_shown_only_when_visible() {
     assert!(conversation(&fixture).is_empty(), "nothing is archived");
 }
 
+/// An even payload class this build does not know, under a known packet kind, is still
+/// receipted and parked: a future class never drops the packet before its receipt.
+#[tokio::test]
+async fn an_unknown_payload_class_under_a_known_kind_is_receipted_and_parked() {
+    let fixture = Fixture::new().await;
+    let visible = "application/vnd.hub.direct-message.poll.v1";
+    let body = fixture
+        .try_receive_from_role(
+            &fixture.peer,
+            PacketRole {
+                kind: PacketKind::GENERIC,
+                payload_class: PayloadClass::from_code(4).expect("a future payload class"),
+            },
+            visible,
+            b"a newer payload class",
+            76,
+            3_200,
+        )
+        .await
+        .expect("an unknown payload class under a known kind is parked");
+    assert!(
+        fixture
+            .app
+            .store()
+            .inbox()
+            .lookup_receipt(body.packet.packet_id)
+            .unwrap()
+            .is_some(),
+        "the sender's delivery completes"
+    );
+
+    let parked = fixture
+        .app
+        .store()
+        .parked_unknown(
+            ParkedUnknownCategory::DirectMessageContent,
+            fixture.peer_account_id(),
+        )
+        .unwrap();
+    assert_eq!(parked.len(), 1, "the packet is kept for a newer build");
+    assert_eq!(parked[0].format_level, hub_core::FORMAT_LEVEL);
+    let placeholders = fixture
+        .app
+        .message_history()
+        .placeholders(fixture.local_account_id(), fixture.peer_account_id())
+        .unwrap();
+    assert_eq!(
+        placeholders.len(),
+        1,
+        "the visible kind shows an update row"
+    );
+    assert_eq!(placeholders[0].content_type, visible);
+    assert!(conversation(&fixture).is_empty(), "nothing is archived");
+}
+
 /// FC-16 / test 9: a packet-level kind this build does not know is receipted and parked, so the
 /// sender's outbox resolves, and a visible DM type shows the update row.
 #[tokio::test]

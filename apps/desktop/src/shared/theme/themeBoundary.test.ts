@@ -23,6 +23,9 @@ const ALLOWED_WORDS: Readonly<Record<string, readonly string[]>> = {
   "mobile/MobileHome.tsx": ["night"],
   "features/settings/SettingsNetworkSection.tsx": ["relay"],
   "features/settings/diagnosticsModel.ts": ["relay"],
+  // The media path value ("direct" | "relay"), not the Relay look.
+  "features/calls/CallTile.tsx": ["relay"],
+  "features/screenShare/watchController.ts": ["relay"],
 };
 
 function relative(key: string): string {

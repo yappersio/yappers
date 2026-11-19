@@ -232,9 +232,10 @@ impl FriendPacketIngress {
         }
         let artifact_governance =
             ValidatedArtifactGovernance::validate(&body.authority, authority)?;
-        // A packet-level kind this build does not know is opaque content whatever its content
-        // type says: it is parked and receipted so the sender's outbox resolves (FC-16).
-        let content = if envelope.kind.is_known() {
+        // A packet-level kind or payload class this build does not know is opaque content
+        // whatever its content type says: it is parked and receipted so the sender's outbox
+        // resolves (FC-16, P-FORWARD-COMPAT D9).
+        let content = if envelope.kind.is_known() && envelope.payload_class.is_known() {
             SupportedFriendPacketContent::validate(
                 envelope.content_type.as_str(),
                 envelope.schema_version,

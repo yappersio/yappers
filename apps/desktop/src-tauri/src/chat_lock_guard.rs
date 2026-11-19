@@ -989,6 +989,17 @@ pub(crate) const FREE: &[&str] = &[
     "update_profile",
     "use_default_server",
     "voice_devices_changed",
+    "webxdc_catalog_download",
+    "webxdc_catalog_fetch",
+    "webxdc_close",
+    "webxdc_e2e_deliver_update",
+    "webxdc_e2e_open_hostile",
+    "webxdc_e2e_updates",
+    "webxdc_forget_instance",
+    "webxdc_open",
+    "webxdc_platform_status",
+    "webxdc_set_visible",
+    "webxdc_status",
 ];
 
 /// The guard's whole decision for one command, so a test can run a command through it.

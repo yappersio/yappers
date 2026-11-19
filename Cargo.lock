@@ -3047,6 +3047,7 @@ dependencies = [
  "cc",
  "data-encoding",
  "dispatch2",
+ "ed25519-dalek",
  "hub-app",
  "hub-audio-platform",
  "hub-core",
@@ -3095,6 +3096,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-core 0.61.2",
  "windows-future 0.3.2",
+ "wry",
  "zeroize",
  "zip",
 ]
@@ -9848,6 +9850,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "711e8c9646791c49b7eb799a19c4ae70a9b8372ddc6a1fa4778defd1e2aa5d5e"
 dependencies = [
  "crc32fast",
+ "flate2",
  "indexmap 2.14.0",
  "memchr",
  "typed-path",

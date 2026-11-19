@@ -60,8 +60,8 @@ pub struct SwarmArgs {
     /// The minimum reader version to write with `--write-store-stamp`.
     #[arg(long, requires = "write_store_stamp")]
     pub min_reader: Option<u64>,
-    /// Directed coverage ranks, after normal convergence (comma separated).
-    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8))]
+    /// Directed coverage ranks or `join-usable`, after normal convergence (comma separated).
+    #[arg(long, value_delimiter = ',', value_parser = coverage_rank)]
     pub coverage: Vec<u8>,
     /// The small preset: about 5 people on 8 processes, a few minutes.
     /// `--spam-smoke` and `--faults` start from it anyway; `--chaos` is a
@@ -391,6 +391,16 @@ struct Outcome {
     converged_after_ms: Option<u64>,
     rounds: u32,
     extra: Vec<Finding>,
+}
+
+/// `join-usable` is coverage rank 39; every probe stays reachable by number.
+fn coverage_rank(value: &str) -> Result<u8, String> {
+    if value == "join-usable" {
+        return Ok(39);
+    }
+    value
+        .parse()
+        .map_err(|_| format!("unknown coverage rank {value}"))
 }
 
 /// Whether this plan's coverage ranks may run. The accepted ranks are the probes

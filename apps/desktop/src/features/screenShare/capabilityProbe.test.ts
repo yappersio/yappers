@@ -18,18 +18,19 @@ import {
 /** The twelve presets the host lists: four sizes at three frame rates. */
 function presets(): ScreenSharePreset[] {
   const sizes = [
-    ["p720", 1_280, 720, 1_500_000],
-    ["p1080", 1_920, 1_080, 2_500_000],
-    ["p1440", 2_560, 1_440, 4_000_000],
-    ["source", 2_560, 1_440, 4_000_000],
+    ["p720", 1_280, 720, 1_500_000, 900_000],
+    ["p1080", 1_920, 1_080, 2_500_000, 1_500_000],
+    ["p1440", 2_560, 1_440, 4_000_000, 2_400_000],
+    ["source", 2_560, 1_440, 4_000_000, 2_400_000],
   ] as const;
-  return sizes.flatMap(([resolution, maxWidth, maxHeight, targetBps]) =>
+  return sizes.flatMap(([resolution, maxWidth, maxHeight, targetBps, sharpTextBps]) =>
     ([15, 30, 60] as const).map((frameRate) => ({
       resolution,
       frameRate,
       maxWidth,
       maxHeight,
       targetBps,
+      sharpTextBps,
       directViewers: 3,
     })),
   );

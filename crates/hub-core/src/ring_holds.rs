@@ -16,6 +16,7 @@ use crate::{
     wire::WireVersion,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The most holds one device's record carries: the longest-lasting ones are kept.
 pub const MAX_RING_HOLDS: usize = 32;
@@ -66,21 +67,29 @@ impl CanonicalBody for RingHolds {
 }
 
 impl RingHolds {
-    /// A record of `holds` that end after `now_ms`: the [`MAX_RING_HOLDS`] longest-lasting,
-    /// sorted by caller.
+    /// A record of `holds` that end after `now_ms`: one hold per caller (the latest end), the
+    /// [`MAX_RING_HOLDS`] longest-lasting, sorted by caller.
     #[must_use]
     pub fn active(holds: impl IntoIterator<Item = RingHold>, now_ms: u64) -> Self {
-        let mut holds: Vec<RingHold> = holds
+        let mut latest: BTreeMap<AccountId, u64> = BTreeMap::new();
+        for hold in holds {
+            if hold.until_ms > now_ms {
+                let until_ms = latest.entry(hold.caller).or_insert(hold.until_ms);
+                *until_ms = (*until_ms).max(hold.until_ms);
+            }
+        }
+        let mut selected: Vec<RingHold> = latest
             .into_iter()
-            .filter(|hold| hold.until_ms > now_ms)
+            .map(|(caller, until_ms)| RingHold { caller, until_ms })
             .collect();
-        holds.sort_by_key(|hold| std::cmp::Reverse(hold.until_ms));
-        holds.dedup_by_key(|hold| hold.caller);
-        holds.truncate(MAX_RING_HOLDS);
-        holds.sort_by_key(|hold| hold.caller);
+        // Keep the 32 longest-lasting holds; equal ends break by caller so every
+        // device selects the same set.
+        selected.sort_by_key(|hold| (std::cmp::Reverse(hold.until_ms), hold.caller));
+        selected.truncate(MAX_RING_HOLDS);
+        selected.sort_by_key(|hold| hold.caller);
         Self {
             version: WireVersion::new(),
-            holds: BoundedVec::new(holds).unwrap_or_default(),
+            holds: BoundedVec::new(selected).unwrap_or_default(),
             ext: RingHoldsExt::default(),
         }
     }
@@ -151,6 +160,16 @@ mod tests {
         assert!(bytes.len() <= RING_HOLDS_BODY_BYTES);
         assert_eq!(bytes.len(), 2 + 32 * (32 + 10));
         assert!(BoundedVec::<RingHold, MAX_RING_HOLDS>::new(vec![hold(1, 1); 33]).is_err());
+    }
+
+    /// Two holds for one caller merge to its latest end before the longest-32 selection, so the
+    /// result keeps one hold per caller and still encodes.
+    #[test]
+    fn duplicate_callers_merge_before_the_longest_32_are_kept() {
+        let record = RingHolds::active([hold(1, 3_000), hold(2, 2_500), hold(1, 2_000)], 0);
+        assert_eq!(record.holds.as_slice(), &[hold(1, 3_000), hold(2, 2_500)]);
+        assert_eq!(record.hold(AccountId::from_bytes([1; 32]), 0), Some(3_000));
+        encode_canonical_body(&record).unwrap();
     }
 
     #[test]

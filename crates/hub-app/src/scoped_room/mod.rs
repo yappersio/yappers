@@ -514,6 +514,8 @@ pub use session_runtime::{
     ScopedInviteRedemptionError, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
 };
 pub(crate) use sync::ScopedMemberInviteError;
+#[cfg(feature = "scale-lab")]
+pub(crate) use sync::lab_history_page;
 pub use sync::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
     SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentPermitGrant,
@@ -3419,12 +3421,7 @@ impl ScopedRoomUseCases {
             author_seq,
             action: &decoded,
         };
-        let header = hub_room::acceptance_header(
-            invite_operation_id,
-            &invite.operation.unsigned.id_body,
-            &invite.header,
-            &draft,
-        )?;
+        let header = hub_room::acceptance_header(invite_operation_id, &invite.header, &draft)?;
         let record = GovernanceRecord {
             header,
             action: control,

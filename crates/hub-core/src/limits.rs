@@ -658,11 +658,6 @@ const _: () = assert!(
     GOVERNANCE_NAMED_IDS < 128,
     "a named-id list's length prefix must stay one Postcard varint byte"
 );
-/// Bound on `SubjectClock.entries`: one per device chain that wrote the
-/// subject, no pruning. A full clock alone already costs about 43 KB (see
-/// `SUBJECT_CLOCK_BYTES`); see `GOVERNANCE_HEADER_BODY_BYTES` for why a
-/// header cannot fill more than one or two clocks this far.
-pub const SUBJECT_CLOCK_ENTRIES: usize = 1_024;
 /// Exact maximum canonical `SubjectKey` (`room_scoped_governance.rs`): the
 /// closed tag byte plus the largest variant, `Access { channel_id, grantee
 /// }` -- a 32-byte channel id and the grantee's own tag byte and largest
@@ -673,41 +668,31 @@ pub const SUBJECT_KEY_BYTES: usize = 1 + 32 + 1 + 32 + 32;
 /// added later stays within `SUBJECT_KEY_BYTES` with its tag of up to three
 /// varint bytes and a one-byte length prefix = 98 - 3 - 1 = 94.
 pub const UNKNOWN_SUBJECT_BODY_BYTES: usize = SUBJECT_KEY_BYTES - 4;
-/// Exact maximum canonical `SubjectClock`: a two-byte Postcard varint length
-/// prefix (`SUBJECT_CLOCK_ENTRIES`, 1,024, needs a second varint byte) plus
-/// that many entries, each a 32-byte `ChainRef` and a maximum u64 varint
-/// (10), plus the one-byte `truncated` flag = 2 + 1,024 * (32 + 10) + 1 =
-/// 43,011.
-pub const SUBJECT_CLOCK_BYTES: usize = 2 + SUBJECT_CLOCK_ENTRIES * (32 + 10) + 1;
-/// Exact maximum canonical `SubjectWrite`/`SubjectRead`: a `SubjectKey` plus
-/// a one-byte length prefix (`GOVERNANCE_NAMED_IDS`, 8, stays inside the
-/// one-byte varint range) and that many 32-byte named ids, plus a full
-/// `SubjectClock` = 98 + 1 + 8 * 32 + 43,011 = 43,366. Both share this
-/// bound: `SubjectWrite.supersedes` and `SubjectRead.seen` are both bounded
-/// to `GOVERNANCE_NAMED_IDS`.
-pub const SUBJECT_WRITE_BYTES: usize =
-    SUBJECT_KEY_BYTES + 1 + GOVERNANCE_NAMED_IDS * 32 + SUBJECT_CLOCK_BYTES;
+/// Exact maximum canonical `SubjectWrite`/`SubjectRead` (design note 25, W2):
+/// a `SubjectKey` plus a one-byte length prefix (`GOVERNANCE_NAMED_IDS`, 8,
+/// stays inside the one-byte varint range) and that many 32-byte named ids =
+/// 98 + 1 + 8 * 32 = 355. Both share this bound: `SubjectWrite.supersedes`
+/// and `SubjectRead.seen` are both bounded to `GOVERNANCE_NAMED_IDS`; the
+/// subject clock is no longer on the wire.
+pub const SUBJECT_WRITE_BYTES: usize = SUBJECT_KEY_BYTES + 1 + GOVERNANCE_NAMED_IDS * 32;
 pub const SUBJECT_READ_BYTES: usize = SUBJECT_WRITE_BYTES;
-/// A governance header's own canonical-encoding ceiling: tighter than, and
-/// independent of, the structural bounds above. A header may declare up to
-/// `GOVERNANCE_HEADER_WRITES` (3) writes and `GOVERNANCE_HEADER_READS` (4)
-/// reads -- seven subjects in all -- each with its own clock of up to
-/// `SUBJECT_CLOCK_ENTRIES` (1,024) live entries. One such clock alone
-/// already costs about 43 KB (`SUBJECT_WRITE_BYTES`), so a header naming
-/// several subjects cannot fill every one of their clocks this far within
-/// this ceiling: most combinations the bounds above permit do not fit here,
-/// by design. A writer that would otherwise overflow this ceiling omits a
-/// clock's entries and sets that clock's `truncated` flag; the decoder
-/// accepts a clock with fewer entries than `SUBJECT_CLOCK_ENTRIES` either
-/// way.
+/// Exact maximum canonical `GovernanceHeader`: the three list prefixes, every
+/// write and read at its own bound, the authority list, and the header's
+/// extension-region bound = 1 + 3 * 355 + 1 + 4 * 355 + 1 + 8 * 32 + 256 =
+/// 3,000.
 ///
-/// FC-23: the ceiling leaves room for the largest action, so a governance
-/// record's header plus a maximum action always fits `ROOM_OPERATION_BODY_BYTES`.
-pub const GOVERNANCE_HEADER_BODY_BYTES: usize =
-    ROOM_OPERATION_BODY_BYTES - ROOM_SCOPED_CONTROL_ACTION_BYTES;
+/// The ceiling leaves room for the largest action, so a governance record's
+/// header plus a maximum action always fits `ROOM_OPERATION_BODY_BYTES`.
+pub const GOVERNANCE_HEADER_BODY_BYTES: usize = 1
+    + GOVERNANCE_HEADER_WRITES * SUBJECT_WRITE_BYTES
+    + 1
+    + GOVERNANCE_HEADER_READS * SUBJECT_READ_BYTES
+    + 1
+    + GOVERNANCE_NAMED_IDS * 32
+    + SMALL_EXTENSION_BYTES;
 const _: () = assert!(
     SUBJECT_WRITE_BYTES < GOVERNANCE_HEADER_BODY_BYTES,
-    "one fully populated subject clock must still fit a governance header on its own"
+    "one fully populated subject must still fit a governance header on its own"
 );
 const _: () = assert!(
     GOVERNANCE_HEADER_BODY_BYTES + ROOM_SCOPED_CONTROL_ACTION_BYTES <= ROOM_OPERATION_BODY_BYTES,

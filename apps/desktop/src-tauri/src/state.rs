@@ -356,6 +356,8 @@ mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;
 pub(crate) mod settings_file;
+#[cfg(windows)]
+pub(crate) mod webxdc;
 use push_settings::DesktopPushSettings;
 pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;
@@ -1359,6 +1361,9 @@ fn device_vault_failure(error: &hub_app::LocalDeviceUnlockError) -> Option<Deskt
             | VaultError::InvalidRecord
             | VaultError::WrongRecordKind
             | VaultError::RecordTooLarge
+            // The 0.0.1 pre-release layout is refused as that generation: Start fresh, never
+            // an app update.
+            | VaultError::OlderFormat(_)
             // S1: the record is sealed for a protector this device does not have; no retry can
             // bring that protector back.
             | VaultError::ProtectorMismatch,

@@ -121,7 +121,7 @@ describe("turning the sound of a share on or off", () => {
 });
 
 describe("changing the quality of a share", () => {
-  const quality = { resolution: "p720", frameRate: 15 } as const;
+  const quality = { resolution: "p720", frameRate: 15, bestFor: "motion" } as const;
 
   it("hands the quality to the controller and says nothing of a success", async () => {
     const { dependencies, notices, share } = setup();
