@@ -101,10 +101,37 @@ pub async fn accounts_bind_ui(app: AppHandle) -> Result<AccountBinding, CommandE
         startup.wait_for_open().await;
     }
     let host = app.state::<AccountHost>();
-    let (slot, session_id) = host.bind_ui_after_swap().await;
+    let (slot, session_id) = host
+        .bind_ui_after_swap()
+        .await
+        .map_err(CommandError::from_code)?;
     Ok(AccountBinding {
         slot,
         session_id: session_id.to_string(),
+    })
+}
+
+/// The slots whose page storage a wipe still owes; the page clears them before it binds.
+#[tauri::command]
+pub fn web_storage_purge_pending(app: AppHandle) -> Result<Vec<String>, CommandError> {
+    let host = app.state::<AccountHost>();
+    Ok(crate::web_storage_purge::pending(host.root())
+        .iter()
+        .map(|slot| slot.as_str().to_owned())
+        .collect())
+}
+
+/// Records the slots the page cleared. An id this command does not name stays pending.
+#[tauri::command]
+pub fn web_storage_purge_ack(slots: Vec<String>, app: AppHandle) -> Result<(), CommandError> {
+    let slots = slots
+        .iter()
+        .map(|slot| parse_slot(slot))
+        .collect::<Result<Vec<_>, _>>()?;
+    let host = app.state::<AccountHost>();
+    crate::web_storage_purge::acknowledge(host.root(), &slots).map_err(|error| {
+        tracing::warn!(%error, "the page storage purge could not be acknowledged");
+        CommandError::from_code("store_io_failed")
     })
 }
 

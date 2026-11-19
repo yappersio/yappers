@@ -310,6 +310,33 @@ impl AccountHost {
         self.ui_session.load(Ordering::Acquire)
     }
 
+    /// The accounts root this host opened.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Records that a slot wipe owes its page storage a purge; a failure only delays it.
+    fn mark_page_storage_purge(&self, slot: &SlotId) {
+        if let Err(error) = crate::web_storage_purge::mark(&self.root, slot) {
+            tracing::warn!(
+                slot = %slot.as_str(),
+                %error,
+                "the page storage purge marker could not be written"
+            );
+        }
+    }
+
+    /// Drops a purge mark whose wipe never started: the account survives, so its page data must.
+    fn discard_page_storage_purge(&self, slot: &SlotId) {
+        if let Err(error) = crate::web_storage_purge::discard(&self.root, slot) {
+            tracing::warn!(
+                slot = %slot.as_str(),
+                %error,
+                "the page storage purge marker could not be rolled back"
+            );
+        }
+    }
+
     /// Records that an open attempt failed.
     pub(crate) fn fail(&self, slot: Option<SlotId>, failure: DesktopStartupFailure) {
         *self.write() = Phase::Failed { slot, failure };
@@ -382,10 +409,17 @@ impl AccountHost {
     }
 
     /// Binds the loaded page to the current account while no swap can start between the wait
-    /// and the binding: the first call of a freshly loaded page.
-    pub(crate) async fn bind_ui_after_swap(&self) -> (String, u64) {
+    /// and the binding: the first call of a freshly loaded page. A slot whose page storage is
+    /// still waiting for its purge refuses the bind, so no command reads the old page's data.
+    pub(crate) async fn bind_ui_after_swap(&self) -> Result<(String, u64), &'static str> {
         let _swap = self.swap.lock().await;
-        self.bind_ui()
+        let pending_bind = self
+            .current_slot()
+            .is_some_and(|slot| crate::web_storage_purge::pending(&self.root).contains(&slot));
+        if pending_bind {
+            return Err("account_storage_purge_pending");
+        }
+        Ok(self.bind_ui())
     }
 
     /// Binds the loaded page to the current account; the picker and a failed slot bind with
@@ -663,7 +697,12 @@ impl AccountHost {
         let mut wiped = Vec::new();
         for (slot, directory) in listed {
             // Only a whole-device wipe takes the one WebView profile every account shares; a
-            // slot's own wipe or Start fresh leaves it for the other accounts.
+            // slot's own wipe or Start fresh leaves it for the other accounts. Its page
+            // storage is named here before the wipe, so a kill mid-wipe leaves the purge due.
+            let wiping = hub_app::deadhand_wipe_pending(&directory, now_ms);
+            if wiping {
+                self.mark_page_storage_purge(&slot);
+            }
             match hub_app::deadhand_start(&directory, now_ms, &[], None).await {
                 Ok(hub_app::DeadhandStart::Continue) => {}
                 Ok(_) => {
@@ -671,6 +710,9 @@ impl AccountHost {
                     wiped.push(slot);
                 }
                 Err(error) => {
+                    if wiping && !hub_app::deadhand_wipe_pending(&directory, now_ms) {
+                        self.discard_page_storage_purge(&slot);
+                    }
                     tracing::warn!(slot = %slot.as_str(), %error, "a start sweep could not finish");
                 }
             }
@@ -685,7 +727,19 @@ impl AccountHost {
                 );
                 continue;
             }
+            let slot = directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| SlotId::parse(name).ok());
+            if let Some(slot) = &slot {
+                self.mark_page_storage_purge(slot);
+            }
             if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
+                if let Some(slot) = &slot
+                    && !hub_app::deadhand_wipe_pending(&directory, now_ms)
+                {
+                    self.discard_page_storage_purge(slot);
+                }
                 tracing::warn!(%error, "an unlisted account slot could not be wiped at start");
             }
         }
@@ -958,8 +1012,15 @@ impl AccountHost {
         let directory = self
             .slot_dir(slot)
             .ok_or_else(|| CommandError::from_code("account_slot_unknown"))?;
+        // The page storage lives in the shared WebView profile, so its purge is recorded
+        // before the directory can go. A mark that cannot be written refuses the wipe.
+        crate::web_storage_purge::mark(&self.root, slot).map_err(|error| {
+            tracing::warn!(slot = %slot.as_str(), %error, "the page storage purge marker could not be written");
+            CommandError::from_code("account_remove_wipe_failed")
+        })?;
         if let Err(error) = hub_app::wipe_closed_data_dir(&directory).await {
             if !hub_app::wipe_pending(&directory) {
+                self.discard_page_storage_purge(slot);
                 tracing::warn!(slot = %slot.as_str(), %error, "the removed slot could not be wiped");
                 return Err(CommandError::from_code("account_remove_wipe_failed"));
             }
@@ -1042,13 +1103,15 @@ impl AccountHost {
         Ok(())
     }
 
-    /// Deletes `accounts.json` and `push-routes.json`, answering whether both are gone. The
-    /// next start rebuilds a new registry from the directories that survived.
+    /// Deletes `accounts.json`, `push-routes.json` and the page-storage purge list, answering
+    /// whether all are gone. A whole-device wipe clears the shared profile, so no slot purge
+    /// remains to run; the next start rebuilds a new registry from the directories that survived.
     pub(crate) fn delete_registry_files(&self) -> bool {
         let mut deleted = true;
         for name in [
             crate::account_slots::ACCOUNTS_FILE,
             crate::account_slots::PUSH_ROUTES_FILE,
+            crate::web_storage_purge::WEB_STORAGE_PURGE_FILE,
         ] {
             let path = self.root.join(name);
             match std::fs::remove_file(&path) {
@@ -3254,7 +3317,7 @@ mod tests {
         });
         std::thread::sleep(Duration::from_millis(30));
         drop(held);
-        let (slot, session) = binding.join().unwrap();
+        let (slot, session) = binding.join().unwrap().unwrap();
         assert_eq!(slot, a.as_str());
         assert_ne!(session, 0, "the bind saw the account it waited for");
         tauri::async_runtime::block_on(switching).unwrap().unwrap();
@@ -3435,10 +3498,23 @@ mod tests {
         std::fs::write(a_dir.join("deadhand.wipe"), b"HUBWIPE1").unwrap();
         std::fs::write(b_dir.join("kept-b"), b"b").unwrap();
         std::fs::write(c_dir.join("kept-c"), b"c").unwrap();
+        std::fs::write(
+            root.path()
+                .join(crate::web_storage_purge::WEB_STORAGE_PURGE_FILE),
+            b"[]",
+        )
+        .unwrap();
         tauri::async_runtime::block_on(host.wipe_whole_device_slots(&a)).unwrap();
         assert!(!b_dir.exists());
         assert!(!c_dir.exists());
         assert!(!root.path().join("accounts.json").exists());
+        assert!(
+            !root
+                .path()
+                .join(crate::web_storage_purge::WEB_STORAGE_PURGE_FILE)
+                .exists(),
+            "the whole profile cleared every pending slot purge"
+        );
         drop(host);
 
         let fresh = AccountHost::open(root.path(), 0);
@@ -3610,6 +3686,12 @@ mod tests {
         tauri::async_runtime::block_on(fresh.prepare_startup_for_test(0)).unwrap();
         assert!(!has_webview_storage(&root));
         assert!(!root.join(WHOLE_DEVICE_WIPE_FILE).exists());
+        assert!(
+            !root
+                .join(crate::web_storage_purge::WEB_STORAGE_PURGE_FILE)
+                .exists(),
+            "the whole-device start wipe records no slot purge"
+        );
         assert!(!fresh.slot_dir(&a).unwrap().exists());
         assert!(!fresh.slot_dir(&b).unwrap().exists());
         assert_eq!(fresh.entries().unwrap().len(), 1);
@@ -3765,6 +3847,60 @@ mod tests {
         assert_eq!(error.code(), "account_remove_inactive");
         assert!(host.slot_dir(&b).unwrap().exists());
         assert!(host.entry_for_test(&b).is_some());
+    }
+
+    /// A slot wipe records the slot in the root page-storage purge list before its directory goes.
+    #[test]
+    fn a_slot_wipe_marks_its_page_storage_for_purge() {
+        let (root, host, _a, b) = two_slots();
+        tauri::async_runtime::block_on(host.remove_inactive_slot(&b)).unwrap();
+        let list =
+            std::fs::read_to_string(root.path().join("web-storage-purge.json")).unwrap_or_default();
+        assert!(list.contains(b.as_str()), "no purge recorded in {list:?}");
+    }
+
+    /// A start sweep that finishes a slot's deadhand wipe records that slot too.
+    #[test]
+    fn a_start_sweep_that_wipes_a_slot_marks_its_page_storage_for_purge() {
+        let (root, host, _a, b) = two_slots();
+        std::fs::write(
+            host.slot_dir(&b).unwrap().join("deadhand.wipe"),
+            b"HUBWIPE1",
+        )
+        .unwrap();
+        tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
+        let list =
+            std::fs::read_to_string(root.path().join("web-storage-purge.json")).unwrap_or_default();
+        assert!(list.contains(b.as_str()), "no purge recorded in {list:?}");
+    }
+
+    /// A whole-device wipe sends the whole WebView profile, so it records no slot purge.
+    #[test]
+    fn a_whole_device_wipe_does_not_mark_page_storage_for_purge() {
+        let (root, host, a, _b) = two_slots();
+        host.mark_whole_device_wipe().unwrap();
+        let _ = tauri::async_runtime::block_on(host.wipe_whole_device_slots(&a));
+        assert!(
+            !root.path().join("web-storage-purge.json").exists(),
+            "a whole-device wipe left a slot purge list"
+        );
+    }
+
+    /// A slot whose page storage is still pending cannot bind the page until it is acknowledged.
+    #[test]
+    fn a_pending_page_storage_purge_refuses_the_bind_until_acknowledged() {
+        let (root, host, a, _b) = two_slots();
+        std::fs::write(
+            root.path().join("web-storage-purge.json"),
+            format!(r#"{{"version":1,"value":["{}"]}}"#, a.as_str()),
+        )
+        .unwrap();
+        let error = tauri::async_runtime::block_on(host.bind_ui_after_swap()).unwrap_err();
+        assert_eq!(error, "account_storage_purge_pending");
+        std::fs::remove_file(root.path().join("web-storage-purge.json")).unwrap();
+        let (slot, session) = tauri::async_runtime::block_on(host.bind_ui_after_swap()).unwrap();
+        assert_eq!(slot, a.as_str());
+        assert_ne!(session, 0);
     }
 
     /// P9: an inactive setup slot is dropped and wiped at once.

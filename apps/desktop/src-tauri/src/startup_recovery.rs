@@ -35,6 +35,7 @@ use std::sync::{
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::account_slots::SlotId;
 use crate::state::{DesktopStartupFailure, DesktopState};
 
 /// How many siblings a move tries when the time-named one is taken.
@@ -345,7 +346,19 @@ async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCo
     }
     let moved = tauri::async_runtime::spawn_blocking(move || {
         let data_dir = resolve_data_dir(data_dir)?;
-        let moved = move_aside_for_fresh_start(&data_dir, unix_seconds())?;
+        let slot = slot_page_storage(&data_dir);
+        if let Some((root, slot)) = &slot {
+            crate::web_storage_purge::mark(root, slot)?;
+        }
+        let moved = match move_aside_for_fresh_start(&data_dir, unix_seconds()) {
+            Ok(moved) => moved,
+            Err(error) => {
+                if let Some((root, slot)) = &slot {
+                    let _ = crate::web_storage_purge::discard(root, slot);
+                }
+                return Err(error);
+            }
+        };
         if recover {
             crate::state::salvage::write_move_request(&data_dir, &moved)?;
         }
@@ -504,7 +517,21 @@ fn finish_pending_fresh_start_with_profile(
                     )
                 })?;
             }
-            let moved = move_data_aside(data_dir, unix_seconds())?;
+            // A slot keeps its id and may hold a new account next: its old page storage is
+            // recorded before the move, so the boot clears it before the new account is read.
+            let slot = slot_page_storage(data_dir);
+            if let Some((root, slot)) = &slot {
+                crate::web_storage_purge::mark(root, slot)?;
+            }
+            let moved = match move_data_aside(data_dir, unix_seconds()) {
+                Ok(moved) => moved,
+                Err(error) => {
+                    if let Some((root, slot)) = &slot {
+                        let _ = crate::web_storage_purge::discard(root, slot);
+                    }
+                    return Err(error);
+                }
+            };
             if recover {
                 crate::state::salvage::write_move_request(data_dir, &moved)?;
             }
@@ -513,6 +540,16 @@ fn finish_pending_fresh_start_with_profile(
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+/// The accounts root and slot a slot's Start fresh must purge out of the shared profile.
+fn slot_page_storage(data_dir: &Path) -> Option<(PathBuf, SlotId)> {
+    if !is_slot_directory(data_dir) {
+        return None;
+    }
+    let slot = SlotId::parse(data_dir.file_name()?.to_str()?).ok()?;
+    let root = data_dir.parent()?.parent()?;
+    Some((root.to_path_buf(), slot))
 }
 
 /// The clock the desktop prepared its context with (see [`STARTUP_NOW_MS`]).
@@ -1350,6 +1387,38 @@ mod tests {
             .unwrap();
         assert!(moved.join("hub.redb").is_file());
         assert!(staged_profiles(&moved).is_empty());
+    }
+
+    /// A slot Start fresh records the slot in the root page-storage purge list before the move.
+    #[test]
+    fn a_slot_fresh_start_marks_its_page_storage_for_purge() {
+        let root = tempfile::tempdir().unwrap();
+        let slot = root.path().join("accounts").join("0001020304050607");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("hub.redb"), b"old slot").unwrap();
+        fs::write(slot.join(FRESH_START_MARKER), []).unwrap();
+
+        finish_pending_fresh_start_with_profile(&slot, None).unwrap();
+
+        let list =
+            fs::read_to_string(root.path().join("web-storage-purge.json")).unwrap_or_default();
+        assert!(
+            list.contains("0001020304050607"),
+            "no purge recorded in {list:?}"
+        );
+    }
+
+    /// A root Start fresh sends the whole WebView profile, so it records no slot purge.
+    #[test]
+    fn a_root_fresh_start_does_not_mark_page_storage_for_purge() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("store");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join(FRESH_START_MARKER), []).unwrap();
+
+        finish_pending_fresh_start_with_profile(&data, None).unwrap();
+
+        assert!(!root.path().join("web-storage-purge.json").exists());
     }
 
     #[test]

@@ -78,6 +78,9 @@ const ROOT_FILES: &[&str] = &[
     // A wipe could not move the WebView profile before its window opened; the
     // next pre-window step retries it.
     "webview-profile.pending",
+    // Slots whose page storage a wipe still owes a purge; the page reads it at boot.
+    crate::web_storage_purge::WEB_STORAGE_PURGE_FILE,
+    "web-storage-purge.json.tmp",
 ];
 
 /// What an accounts root holds before any store opens.
@@ -1247,6 +1250,13 @@ mod tests {
             "a managed recover marker is a known root file, not old data"
         );
         fs::remove_file(root.path().join(".recover-data-confirmed")).unwrap();
+        fs::write(root.path().join("web-storage-purge.json"), b"[]").unwrap();
+        assert_eq!(
+            inspect_layout(root.path()).unwrap(),
+            AccountLayout::Fresh,
+            "a pending page storage purge is a known root file, not old data"
+        );
+        fs::remove_file(root.path().join("web-storage-purge.json")).unwrap();
         fs::write(root.path().join("hub.redb"), b"old store").unwrap();
         assert_eq!(inspect_layout(root.path()).unwrap(), AccountLayout::Legacy);
         fs::remove_file(root.path().join("hub.redb")).unwrap();

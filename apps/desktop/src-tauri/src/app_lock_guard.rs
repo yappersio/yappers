@@ -170,6 +170,8 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "sync_status",
     "update_configuration",
     "voice_devices_changed",
+    "web_storage_purge_ack",
+    "web_storage_purge_pending",
     "webxdc_close",
     "webxdc_platform_status",
     "webxdc_set_visible",

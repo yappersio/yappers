@@ -116,6 +116,7 @@ mod update_commands;
 mod voice_audio;
 #[cfg(any(target_os = "android", test))]
 mod voice_idle;
+mod web_storage_purge;
 mod webview_environment;
 mod webview_profile;
 mod webxdc;
@@ -531,6 +532,8 @@ pub fn run() {
             startup_notice_commands::acknowledge_startup_store_notice,
             account_slots_commands::accounts_bind_ui,
             account_slots_commands::accounts_list,
+            account_slots_commands::web_storage_purge_pending,
+            account_slots_commands::web_storage_purge_ack,
             account_slots_commands::accounts_add,
             account_slots_commands::accounts_switch,
             account_slots_commands::accounts_remove,
