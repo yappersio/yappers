@@ -11,7 +11,6 @@ mod fetch;
 mod format;
 mod key;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use hub_core::ids::AccountId;
@@ -64,31 +63,22 @@ struct FetchedCatalog {
     apps: Vec<CatalogApp>,
 }
 
-/// Session memory: the privacy answer and the verified apps of the last fetch.
-/// It is deliberately not persisted: a restart asks again and re-verifies.
+/// Session memory: the verified apps of the last fetch. It is deliberately
+/// not persisted: a restart asks the account again and re-verifies.
 #[derive(Default)]
 struct CatalogSession {
-    ip_confirmed: AtomicBool,
     catalog: Mutex<Option<FetchedCatalog>>,
 }
 
 impl CatalogSession {
-    /// Record an explicit confirmation and answer whether one exists now.
-    fn confirm(&self, acknowledge: bool) -> bool {
-        if acknowledge {
-            self.ip_confirmed.store(true, Ordering::Release);
-        }
-        self.ip_confirmed.load(Ordering::Acquire)
-    }
-
-    /// Run `fetch` only when the session has a confirmation. The closure is not
-    /// called otherwise, so no request is even constructed.
+    /// Run `fetch` only when this account already answered the IP notice. The
+    /// closure is not called otherwise, so no request is even constructed.
     fn with_confirmation<T>(
         &self,
-        acknowledge: bool,
+        confirmed: bool,
         fetch: impl FnOnce() -> T,
     ) -> Result<T, CatalogError> {
-        if !self.confirm(acknowledge) {
+        if !confirmed {
             return Err(CatalogError::PrivacyRequired);
         }
         Ok(fetch())
@@ -144,8 +134,13 @@ pub(crate) async fn webxdc_catalog_fetch(
     if key::pinned_key().is_none() {
         return Err(command_error(CatalogError::NotConfigured));
     }
+    let confirmed = if request.acknowledge_ip {
+        state.confirm_webxdc_catalog_ip()
+    } else {
+        state.webxdc_catalog_ip_confirmed()
+    };
     let pending = session()
-        .with_confirmation(request.acknowledge_ip, fetch::fetch_catalog)
+        .with_confirmation(confirmed, fetch::fetch_catalog)
         .map_err(command_error)?;
     let (apps, catalog_sha256, key_fingerprint) = pending.await.map_err(command_error)?;
     let view = WebxdcCatalog {
@@ -167,7 +162,7 @@ pub(crate) async fn webxdc_catalog_download(
     let account = state
         .event_account_id()
         .ok_or_else(|| CommandError::from_code("account_no_open"))?;
-    if !session().confirm(false) {
+    if !state.webxdc_catalog_ip_confirmed() {
         return Err(command_error(CatalogError::PrivacyRequired));
     }
     let app = session()
@@ -227,8 +222,6 @@ mod tests {
         );
         assert!(!ran, "an unconfirmed fetch must not run");
         assert_eq!(session.with_confirmation(true, || 7), Ok(7));
-        assert!(session.confirm(false), "the session remembers the answer");
-        assert_eq!(session.with_confirmation(false, || 8), Ok(8));
     }
 
     #[test]
