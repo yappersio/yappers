@@ -611,5 +611,14 @@ mod tests {
             CatalogError::NeedsNewerApp.code(),
             "webxdc_catalog_needs_newer_app"
         );
+        assert_eq!(
+            CatalogError::OversizeCatalog.code(),
+            "webxdc_catalog_invalid"
+        );
+        assert_eq!(
+            CatalogError::OversizeSignature.code(),
+            "webxdc_catalog_signature"
+        );
+        assert_eq!(CatalogError::TooLarge.code(), "webxdc_catalog_too_large");
     }
 }

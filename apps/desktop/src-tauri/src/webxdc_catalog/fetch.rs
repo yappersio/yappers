@@ -35,8 +35,22 @@ const MAX_REDIRECTS: usize = 5;
 pub(crate) async fn fetch_catalog() -> Result<(Vec<CatalogApp>, String, String), CatalogError> {
     let key = key::pinned_key().ok_or(CatalogError::NotConfigured)?;
     let client = catalog_client()?;
-    let bytes = get_bytes(&client, CATALOG_JSON_URL, MAX_CATALOG_BYTES, catalog_host).await?;
-    let signature = get_bytes(&client, CATALOG_SIG_URL, MAX_SIGNATURE_BYTES, catalog_host).await?;
+    let bytes = get_bytes(
+        &client,
+        CATALOG_JSON_URL,
+        MAX_CATALOG_BYTES,
+        catalog_host,
+        CatalogError::OversizeCatalog,
+    )
+    .await?;
+    let signature = get_bytes(
+        &client,
+        CATALOG_SIG_URL,
+        MAX_SIGNATURE_BYTES,
+        catalog_host,
+        CatalogError::OversizeSignature,
+    )
+    .await?;
     let apps = format::verify_catalog(&bytes, &signature, &key)?;
     Ok((apps, format::sha256_hex(&bytes), key::fingerprint(&key)))
 }
@@ -50,6 +64,7 @@ pub(crate) async fn download_app(app: &CatalogApp) -> Result<Vec<u8>, CatalogErr
         &app.url,
         MAX_APP_BYTES as usize,
         format::is_release_asset,
+        CatalogError::TooLarge,
     )
     .await?;
     check_download(&bytes, app)?;
@@ -103,6 +118,7 @@ async fn get_bytes(
     url: &str,
     cap: usize,
     allow: fn(&Url) -> bool,
+    over_cap: CatalogError,
 ) -> Result<Vec<u8>, CatalogError> {
     let mut current = Url::parse(url).map_err(|_| CatalogError::WrongHost)?;
     if !allow(&current) {
@@ -128,7 +144,7 @@ async fn get_bytes(
         if !allow(response.url()) {
             return Err(CatalogError::WrongHost);
         }
-        return read_bounded(response, cap).await;
+        return read_bounded(response, cap, over_cap).await;
     }
     Err(CatalogError::Offline)
 }
@@ -149,17 +165,21 @@ fn checked_redirect(
 
 /// Keep at most `cap` body bytes. A longer `Content-Length` is refused before
 /// the body is read; a longer stream is refused on the chunk that crosses it.
-async fn read_bounded(mut response: Response, cap: usize) -> Result<Vec<u8>, CatalogError> {
+async fn read_bounded(
+    mut response: Response,
+    cap: usize,
+    over_cap: CatalogError,
+) -> Result<Vec<u8>, CatalogError> {
     if response
         .content_length()
         .is_some_and(|length| length > cap as u64)
     {
-        return Err(CatalogError::TooLarge);
+        return Err(over_cap);
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| CatalogError::Offline)? {
         if chunk.len() > cap.saturating_sub(bytes.len()) {
-            return Err(CatalogError::TooLarge);
+            return Err(over_cap);
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -313,7 +333,14 @@ mod tests {
         });
 
         let client = with_proxy_env(&format!("http://{proxy_address}"), catalog_client).unwrap();
-        let result = get_bytes(&client, &format!("http://{origin_address}/"), 16, |_| true).await;
+        let result = get_bytes(
+            &client,
+            &format!("http://{origin_address}/"),
+            16,
+            |_| true,
+            CatalogError::TooLarge,
+        )
+        .await;
         assert_eq!(result, Ok(b"ok".to_vec()));
         assert!(
             !proxy_hit.load(Ordering::SeqCst),
@@ -352,7 +379,13 @@ mod tests {
         let client = download_client().unwrap();
         let result = tokio::time::timeout(
             Duration::from_secs(60),
-            get_bytes(&client, &format!("http://{address}/"), 64, |_| true),
+            get_bytes(
+                &client,
+                &format!("http://{address}/"),
+                64,
+                |_| true,
+                CatalogError::TooLarge,
+            ),
         )
         .await
         .unwrap();
@@ -366,12 +399,52 @@ mod tests {
         let client = catalog_client().unwrap();
         let result = tokio::time::timeout(
             Duration::from_secs(60),
-            get_bytes(&client, &format!("http://{address}/"), 64, |_| true),
+            get_bytes(
+                &client,
+                &format!("http://{address}/"),
+                64,
+                |_| true,
+                CatalogError::TooLarge,
+            ),
         )
         .await
         .unwrap();
         assert_eq!(result, Err(CatalogError::Offline));
         server.await.unwrap();
+    }
+
+    /// Answer with a declared body length and no body; the client refuses on
+    /// `Content-Length` alone.
+    async fn content_length_only(
+        length: usize,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 2048];
+            let read = socket.read(&mut request).await.unwrap();
+            assert!(read > 0, "the request must have a header");
+            let headers =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+            socket.write_all(headers.as_bytes()).await.unwrap();
+        });
+        (address, server)
+    }
+
+    #[tokio::test]
+    async fn a_catalog_or_signature_over_cap_is_not_an_app_too_large() {
+        for (cap, over) in [
+            (MAX_CATALOG_BYTES, CatalogError::OversizeCatalog),
+            (MAX_SIGNATURE_BYTES, CatalogError::OversizeSignature),
+        ] {
+            let (address, server) = content_length_only(cap + 1).await;
+            let client = catalog_client().unwrap();
+            let result =
+                get_bytes(&client, &format!("http://{address}/"), cap, |_| true, over).await;
+            assert_eq!(result, Err(over));
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -426,7 +499,7 @@ mod tests {
                 .unwrap();
             let result = tokio::time::timeout(
                 std::time::Duration::from_secs(3),
-                read_bounded(response, cap),
+                read_bounded(response, cap, CatalogError::TooLarge),
             )
             .await
             .unwrap();
