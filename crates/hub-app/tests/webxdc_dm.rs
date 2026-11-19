@@ -560,6 +560,47 @@ async fn a_non_json_update_is_receipted_but_not_stored() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clearing_the_conversation_removes_the_instance_and_its_updates() {
+    let fixture = Fixture::new().await;
+    fixture
+        .receive(
+            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+            &fixture.instance_message(INSTANCE, SALT),
+            1,
+            1,
+            1_000,
+        )
+        .await
+        .unwrap();
+    fixture
+        .receive(
+            WEBXDC_UPDATE_CONTENT_TYPE,
+            &fixture.update(INSTANCE, 1, r#"{"n":1}"#),
+            1,
+            2,
+            1_100,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fixture.updates(INSTANCE).len(), 1);
+    let (removed, _) = fixture
+        .app
+        .store()
+        .message_archive()
+        .clear_conversation_with_outcome_at(fixture.local_account(), fixture.peer_account(), 1_200)
+        .unwrap();
+    assert!(removed >= 1, "the conversation had a message to clear");
+    assert!(
+        fixture.instance(INSTANCE).is_none(),
+        "the cleared conversation's mini app instance is gone"
+    );
+    assert!(
+        fixture.updates(INSTANCE).is_empty(),
+        "the cleared conversation's updates are gone"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deleting_the_instance_message_removes_the_instance_and_its_updates() {
     let fixture = Fixture::new().await;
     fixture

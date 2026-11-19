@@ -113,12 +113,17 @@ pub(super) fn persist_conversation_usage(
 }
 
 /// Removes one record and every row derived from it: its indexes, timeline row, history log
-/// row, edit overlay with its log row, file audience rows, and the read cursor or own-message
-/// floor that named it. The caller updates the usage counters.
+/// row, edit overlay with its log row, file audience rows, the mini app instance it carries,
+/// and the read cursor or own-message floor that named it. The caller updates the usage counters.
 pub(super) fn remove_record_in_write(
     write: &redb::WriteTransaction,
     record: &RecordMetadata,
 ) -> Result<(), MessageArchiveStoreError> {
+    // One physical-removal choke point, so a local clear and the late-block purge take the
+    // mini app instance, its updates, history rows and storage row with the DM. The reducers
+    // that also call the cascade remove the message index on the first call, making a second
+    // one a no-op.
+    crate::webxdc_state::delete_for_message_in_write(write, record.account_id, record.delivery_id)?;
     super::local_clear::record_removed(write, record)?;
     super::pins::record_removed(write, record)?;
     if record.direction == LocalMessageDirection::Incoming {
