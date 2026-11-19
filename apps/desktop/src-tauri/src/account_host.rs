@@ -725,6 +725,25 @@ impl AccountHost {
         }
     }
 
+    /// Stops every light runtime within one bound, for the quit deadline. A reconcile
+    /// that holds the light lock across an endpoint start cannot delay the exit forever.
+    pub(crate) async fn stop_all_light_runtimes_within(
+        &self,
+        timeout: std::time::Duration,
+    ) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            tokio::time::timeout(timeout, self.stop_all_light_runtimes())
+                .await
+                .is_ok()
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let _ = timeout;
+            true
+        }
+    }
+
     /// Stops every light runtime: the switch off, app quit, or a wipe.
     pub(crate) async fn stop_all_light_runtimes(&self) {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -4607,6 +4626,21 @@ mod tests {
             host.light_running_for_test(&other)
         ));
         tauri::async_runtime::block_on(host.stop_all_light_runtimes());
+        assert_eq!(
+            tauri::async_runtime::block_on(host.light_task_count_for_test()),
+            0
+        );
+    }
+
+    #[test]
+    fn the_quit_stop_is_bounded_and_stops_every_light_runtime() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(tauri::async_runtime::block_on(
+            host.stop_all_light_runtimes_within(Duration::from_secs(1))
+        ));
         assert_eq!(
             tauri::async_runtime::block_on(host.light_task_count_for_test()),
             0
