@@ -4759,6 +4759,11 @@ fn reconcile_directory(
     authored: &mut BTreeSet<DirectoryRecordKey>,
     rooms: Option<&BTreeSet<RoomId>>,
 ) {
+    // Multi-account Seeder: leaves and directory records are authored; a serving-only app
+    // keeps neither.
+    if app.serving_only() {
+        return;
+    }
     let Some(now_ms) = current_time_ms() else {
         return;
     };
@@ -7653,6 +7658,32 @@ async fn run_inbound_accept_inner(
         None
     };
     let (slot, evict) = slot.map_or((None, None), |(slot, evict)| (Some(slot), evict));
+    // Multi-account Seeder: an issuer pays the joiner's key seals, which is authoring, so a
+    // serving-only app answers an `Invitee` or a `Requester` with the typed `BUSY` and the
+    // joiner tries another member.
+    if app.serving_only()
+        && matches!(
+            session.visibility,
+            ScopedSessionVisibility::Invitee | ScopedSessionVisibility::Requester
+        )
+    {
+        tracing::info!(
+            account = ?local_account_id,
+            room = ?room_id,
+            peer = ?peer_account_id,
+            reason = "serving_only",
+            "scoped session runtime: this account is not in use here; refusing a join"
+        );
+        if let Err(error) = sync::refuse_inbound_member_busy(&link).await {
+            tracing::debug!(
+                account = ?local_account_id,
+                room = ?room_id,
+                ?error,
+                "scoped session runtime: refusing a join with BUSY failed"
+            );
+        }
+        return None;
+    }
     // ADR 0055 plan slice S25b2, owner decision 23: a `Requester` peer runs
     // the join-link exchange instead of `establish_and_join_scoped_session`
     // -- that function's own dispatch only ever fires for `Invitee`, so a

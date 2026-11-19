@@ -44,6 +44,10 @@ pub enum AccountProtocolProfile {
     /// An inactive account's light runtime: the DM, call and mailbox protocols only.
     /// Space, voice, backup, device-sync and history-share are declined at once.
     Light,
+    /// Multi-account Seeder: an inactive account that also serves. Everything the light profile
+    /// serves, plus device sync, history share, backups, the Space session and preview ALPNs and
+    /// the blob protocol; voice links stay declined (no calls while not in use).
+    Seeder,
 }
 
 impl AccountProtocolProfile {
@@ -51,7 +55,7 @@ impl AccountProtocolProfile {
     #[must_use]
     pub const fn serves(self, protocol: HubProtocol) -> bool {
         match self {
-            Self::Full => true,
+            Self::Full | Self::Seeder => true,
             Self::Light => !matches!(
                 protocol,
                 HubProtocol::DeviceSync | HubProtocol::DmHistoryShare | HubProtocol::AccountBackup
@@ -59,10 +63,22 @@ impl AccountProtocolProfile {
         }
     }
 
-    /// Whether this profile accepts the raw Space session/preview and voice-link ALPNs.
+    /// Whether this profile accepts the raw Space session and preview ALPNs.
     #[must_use]
-    pub const fn serves_space_and_voice_links(self) -> bool {
+    pub const fn serves_space_sessions(self) -> bool {
+        matches!(self, Self::Full | Self::Seeder)
+    }
+
+    /// Whether this profile accepts the voice-link ALPN.
+    #[must_use]
+    pub const fn serves_voice_links(self) -> bool {
         matches!(self, Self::Full)
+    }
+
+    /// Whether the router closes every protocol this profile leaves out at once, instead of
+    /// refusing it in the handshake.
+    const fn declines_unserved(self) -> bool {
+        !matches!(self, Self::Full)
     }
 }
 
@@ -160,14 +176,34 @@ impl AccountProtocolServer {
 
         content: &AccountContentRuntimeConfig,
     ) -> Result<(Self, ContentServePolicyRuntime), AccountProtocolServerError> {
-        let (server, runtime) = Self::start_inner(
-            app,
-            mode,
-            relays,
-            Some(content),
-            AccountProtocolProfile::Full,
-        )
-        .await?;
+        Self::start_content_profile(app, mode, relays, content, AccountProtocolProfile::Full).await
+    }
+
+    /// Multi-account Seeder: the endpoint, router and content serving of an inactive account
+    /// that serves ([`AccountProtocolProfile::Seeder`]). `app` must already be serving-only
+    /// ([`HubApp::serving_only`]); a full app is refused before anything binds.
+    pub(crate) async fn start_seeder(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        relays: &RelayChoice,
+        content: &AccountContentRuntimeConfig,
+    ) -> Result<(Self, ContentServePolicyRuntime), AccountProtocolServerError> {
+        if !app.serving_only() {
+            return Err(AccountProtocolServerError::SeederNeedsServingOnly);
+        }
+        Self::start_content_profile(app, mode, relays, content, AccountProtocolProfile::Seeder)
+            .await
+    }
+
+    async fn start_content_profile(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        relays: &RelayChoice,
+        content: &AccountContentRuntimeConfig,
+        profile: AccountProtocolProfile,
+    ) -> Result<(Self, ContentServePolicyRuntime), AccountProtocolServerError> {
+        let (server, runtime) =
+            Self::start_inner(app, mode, relays, Some(content), profile).await?;
         let Some(runtime) = runtime else {
             server.shutdown().await?;
             return Err(AccountProtocolServerError::ContentRuntimeUnavailable);
@@ -235,7 +271,8 @@ impl AccountProtocolServer {
         content: Option<&AccountContentRuntimeConfig>,
         profile: AccountProtocolProfile,
     ) -> Result<(Self, Option<ContentServePolicyRuntime>), AccountProtocolServerError> {
-        let full = profile == AccountProtocolProfile::Full;
+        let spaces = profile.serves_space_sessions();
+        let voice_links = profile.serves_voice_links();
         let unlocked = app.unlock_local_device_platform_user().await?;
         let recovery_material = unlocked.vault().recovery_material().cloned();
         run_protocol_bind_hook(&app, unlocked.identity().account_id())?;
@@ -317,7 +354,7 @@ impl AccountProtocolServer {
         // builder closure below) so `scoped_room_receiver` survives to be
         // stored on `Self`, exactly why `incoming_audio` above is also
         // split from its own handler at this same point.
-        let (scoped_room_handler, scoped_room_receiver) = if full {
+        let (scoped_room_handler, scoped_room_receiver) = if spaces {
             let (handler, receiver) = IrohScopedAcceptHandler::channel();
             (Some(handler), Some(receiver))
         } else {
@@ -325,7 +362,7 @@ impl AccountProtocolServer {
         };
         // Test round 1, T8: Space join previews get their own ALPN beside
         // the session; the app answers them once the router runs.
-        let (join_preview_handler, join_preview_receiver) = if full {
+        let (join_preview_handler, join_preview_receiver) = if spaces {
             let (handler, receiver) = IrohScopedAcceptHandler::channel();
             (Some(handler), Some(receiver))
         } else {
@@ -335,7 +372,7 @@ impl AccountProtocolServer {
         // the app's voice links drain the receiver once the router runs.
         // BE-01: the router admits each link into the device's capacity
         // before anything is done for it.
-        let (voice_link_handler, voice_link_receiver) = if full {
+        let (voice_link_handler, voice_link_receiver) = if voice_links {
             let (handler, receiver) =
                 IrohVoiceLinkAcceptHandler::channel(crate::scoped_room::voice_link_capacity(&app));
             (Some(handler), Some(receiver))
@@ -353,7 +390,7 @@ impl AccountProtocolServer {
         ));
         let invitation_ingress = PairingInvitationIngress::new(Arc::clone(&invitation_registry));
         let shutdown_endpoint = endpoint.clone();
-        let voice_link_dialer = full.then(|| IrohVoiceLinkDialer::new(endpoint.clone()));
+        let voice_link_dialer = voice_links.then(|| IrohVoiceLinkDialer::new(endpoint.clone()));
         let builder = (|| -> Result<HubRouterBuilder, hub_net::HubRouterBuildError> {
             let mut builder = HubRouterBuilder::new(endpoint.clone())
                 // R-NET-1: the account's devices, contacts and Space members
@@ -445,22 +482,16 @@ impl AccountProtocolServer {
             // handshake, S27's inbound fan-out cap) and needs the
             // bare Iroh connection `accept_raw` hands its handler,
             // never a resource-bounded `HubConnection`.
-            if profile.serves_space_and_voice_links()
-                && let Some(handler) = scoped_room_handler
-            {
+            if let Some(handler) = scoped_room_handler {
                 builder = builder.accept_raw(ALPN_ROOM_SCOPED_SESSION, handler)?;
             }
-            if profile.serves_space_and_voice_links()
-                && let Some(handler) = join_preview_handler
-            {
+            if let Some(handler) = join_preview_handler {
                 builder = builder.accept_raw(ALPN_ROOM_SCOPED_PREVIEW, handler)?;
             }
-            if profile.serves_space_and_voice_links()
-                && let Some(handler) = voice_link_handler
-            {
+            if let Some(handler) = voice_link_handler {
                 builder = builder.accept_voice_link(handler)?;
             }
-            if profile == AccountProtocolProfile::Light {
+            if profile.declines_unserved() {
                 // A dialer of a protocol this profile leaves out is closed at
                 // once as not served now, never queued inside this server.
                 builder = builder.decline_unserved_protocols();
@@ -778,6 +809,9 @@ pub enum AccountProtocolServerError {
     /// The requested optional content worker was not constructed.
     #[error("requested content runtime is unavailable")]
     ContentRuntimeUnavailable,
+    /// Multi-account Seeder: a seeder server starts only for a serving-only app.
+    #[error("a seeder server needs a serving-only app")]
+    SeederNeedsServingOnly,
     #[error(transparent)]
     DmTyping(#[from] crate::DmTypingError),
     #[error("account network runtime failed to shut down")]
@@ -962,8 +996,69 @@ mod tests {
                 "the light server serves {protocol:?}"
             );
         }
-        assert!(!light.serves_space_and_voice_links());
-        assert!(full.serves_space_and_voice_links());
+        assert!(!light.serves_space_sessions());
+        assert!(!light.serves_voice_links());
+        assert!(full.serves_space_sessions());
+        assert!(full.serves_voice_links());
+    }
+
+    /// Multi-account Seeder: a seeder serves everything a light server serves, plus device
+    /// sync, history share, backups and the Space session/preview ALPNs; voice links stay
+    /// declined, and the router closes them at once.
+    #[test]
+    fn a_seeder_server_serves_spaces_and_files_but_no_voice_links() {
+        let seeder = AccountProtocolProfile::Seeder;
+        for protocol in hub_net::HubProtocol::ALL {
+            assert!(seeder.serves(protocol), "the seeder serves {protocol:?}");
+        }
+        assert!(seeder.serves_space_sessions());
+        assert!(!seeder.serves_voice_links());
+        assert!(seeder.declines_unserved());
+        assert!(AccountProtocolProfile::Light.declines_unserved());
+        assert!(!AccountProtocolProfile::Full.declines_unserved());
+    }
+
+    /// Multi-account Seeder: a seeder server is refused for an app that may still author.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_seeder_server_needs_a_serving_only_app() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        app.create_account(InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let (_signals, signals) = tokio::sync::watch::channel(crate::ContentResourceSignals {
+            network: crate::ContentResourceCondition::Allowed,
+            battery: crate::ContentResourceCondition::Allowed,
+        });
+        let blobs_dir = tempfile::tempdir().unwrap();
+        let blobs = hub_net::FilesystemBlobStore::load(blobs_dir.path())
+            .await
+            .unwrap();
+        let content = crate::AccountContentRuntimeConfig::new(blobs.clone(), signals);
+        let refused = AccountProtocolServer::start_seeder(
+            Arc::clone(&app),
+            EndpointMode::LocalOnly,
+            &hub_net::RelayChoice::Default,
+            &content,
+        )
+        .await;
+        assert!(matches!(
+            refused,
+            Err(crate::AccountProtocolServerError::SeederNeedsServingOnly)
+        ));
+        app.set_serving_only();
+        let (server, runtime) = AccountProtocolServer::start_seeder(
+            app,
+            EndpointMode::LocalOnly,
+            &hub_net::RelayChoice::Default,
+            &content,
+        )
+        .await
+        .unwrap();
+        assert_eq!(server.profile(), AccountProtocolProfile::Seeder);
+        runtime.shutdown().await;
+        server.shutdown().await.unwrap();
+        blobs.shutdown().await.unwrap();
     }
 
     /// The light constructor selects the light profile; the full constructor keeps

@@ -825,6 +825,12 @@ impl ScopedSweeps {
     ) {
         // Watchers `unwatch` ended are reaped here.
         while self.watchers.try_join_next().is_some() {}
+        // Multi-account Seeder: every sweep step authors (records, rotations, seals, checkpoints,
+        // attestations, past fixes, invite expiries), so a serving-only app watches no room; an
+        // owed rotation stays owed for the next full open.
+        if app.serving_only() {
+            return;
+        }
         for room_id in room_ids {
             if let btree_map::Entry::Vacant(entry) = self.watched.entry(room_id) {
                 entry.insert(self.watchers.spawn(watch_room(
@@ -835,6 +841,12 @@ impl ScopedSweeps {
                 )));
             }
         }
+    }
+
+    /// How many rooms have a watcher.
+    #[cfg(test)]
+    pub(super) fn watched_rooms(&self) -> usize {
+        self.watched.len()
     }
 
     /// ADR 0055 plan slice S37c: ends the watcher of each of `room_ids`, a
@@ -1322,6 +1334,10 @@ fn attest_checkpoints(
 /// ([`ScopedRoomUseCases::complete_device_past_fixes`]); else the next equal
 /// digest from a peer of another account does. A failure is logged.
 pub(super) fn fix_device_pasts(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: RoomId) {
+    // Multi-account Seeder: a fix is authored; it waits for the account to be open again.
+    if app.serving_only() {
+        return;
+    }
     let Some(now_ms) = current_time_ms() else {
         return;
     };

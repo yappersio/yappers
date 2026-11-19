@@ -893,6 +893,9 @@ pub struct HubApp {
     store_audits: store_audits::DeferredStoreAudits,
     /// #37: this device's clock against our servers', for message stamps.
     message_clock: message_clock::MessageClock,
+    /// Multi-account Seeder: set once, before any runtime starts, for an inactive account's
+    /// app. It then authors no signed record ([`Self::serving_only`]).
+    serving_only: std::sync::atomic::AtomicBool,
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
     #[cfg(test)]
     account_view_refresh_count: std::sync::atomic::AtomicU64,
@@ -1097,6 +1100,7 @@ impl HubApp {
             unlock_root_held: std::sync::atomic::AtomicBool::new(false),
             store_audits: store_audits::DeferredStoreAudits::default(),
             message_clock: message_clock::MessageClock::default(),
+            serving_only: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             account_view_refresh_count: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
@@ -2070,6 +2074,22 @@ impl HubApp {
             .manifests()
             .promote_candidate(&manifest)
             .map_err(PersistValidatedManifestError::Store)
+    }
+
+    /// Multi-account Seeder: makes this app serving-only for the rest of its life. The host calls
+    /// it right after opening an inactive account's store, before any runtime starts; there is
+    /// no way back, a full open opens a new app.
+    pub fn set_serving_only(&self) {
+        self.serving_only
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether this app serves only: it answers, relays and stores what peers send, and authors
+    /// no signed record of its own (no Space or channel operation, key seal, rotation,
+    /// checkpoint or account-log record).
+    #[must_use]
+    pub fn serving_only(&self) -> bool {
+        self.serving_only.load(std::sync::atomic::Ordering::Acquire)
     }
 
     #[must_use]

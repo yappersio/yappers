@@ -1439,6 +1439,10 @@ fn sign_with_pending(
     allow_pending: bool,
     excluding: Option<authoring::RemovedDevice>,
 ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
+    // Multi-account Seeder: a serving-only app signs no governance record.
+    if app.serving_only() {
+        return Err(ScopedRoomError::ServingOnly);
+    }
     let room_id = scope.room_id;
     let account_id = author.account_id();
     // P-SPACE-AUTHZ section 1: a channel-scope record names the Space
