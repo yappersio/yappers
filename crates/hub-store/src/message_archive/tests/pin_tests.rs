@@ -207,6 +207,61 @@ fn deleting_a_pinned_message_keeps_the_history_page_readable() {
     );
 }
 
+/// A friend cannot grow one conversation's pin register without bound; a full register drops
+/// the new target, while a held target can still change.
+#[test]
+fn a_pin_register_past_its_cap_is_dropped() {
+    let (_dir, store, account, peer, _targets) = fixture(1);
+    let write = store.database().begin_write().unwrap();
+    {
+        let mut table = write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS).unwrap();
+        for index in 0..super::super::pins::MAX_DM_PIN_ROWS {
+            let mut bytes = [0_u8; 16];
+            bytes[..2].copy_from_slice(&(index as u16).to_be_bytes());
+            let target = DeliveryId::from_bytes(bytes);
+            let pin = ArchivedPin {
+                target,
+                pinned: index % 2 == 0,
+                changed_at_ms: 1_000 + index as u64,
+                pin_delivery_id: DeliveryId::from_bytes([200; 16]),
+                actor: account,
+            };
+            table
+                .insert(
+                    super::super::pins::key(account, peer, target).as_slice(),
+                    super::super::pins::encode_for_test(&pin).as_slice(),
+                )
+                .unwrap();
+        }
+    }
+    write.commit().unwrap();
+
+    assert_eq!(
+        apply(
+            &store,
+            account,
+            peer,
+            DeliveryId::from_bytes([201; 16]),
+            false,
+            9_000,
+            99,
+        ),
+        PinOutcome::OverCap
+    );
+    assert_eq!(
+        apply(
+            &store,
+            account,
+            peer,
+            DeliveryId::from_bytes([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            false,
+            9_000,
+            100,
+        ),
+        PinOutcome::Applied
+    );
+}
+
 #[test]
 fn clearing_a_conversation_removes_its_pins() {
     let (_dir, store, account, peer, targets) = fixture(2);

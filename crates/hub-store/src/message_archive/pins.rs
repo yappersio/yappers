@@ -16,6 +16,9 @@ use crate::{Store, schema};
 
 const KEY_BYTES: usize = 32 + 32 + 16;
 const VALUE_FIXED_BYTES: usize = 2 + 1 + 8 + 16 + 32;
+/// The most pin register rows one conversation keeps, pinned and unpinned together: a remote
+/// pin names any target it likes, so the registers need a bound of their own.
+pub(super) const MAX_DM_PIN_ROWS: usize = 4_096;
 const CHECKSUM_CONTEXT: &str = "hub.message-archive-dm-pin.v1";
 const ROW_VERSION: u16 = 1;
 
@@ -35,6 +38,8 @@ pub enum PinOutcome {
     Applied,
     Older,
     MissingTarget,
+    /// This conversation's pin register is full; the record is dropped.
+    OverCap,
 }
 
 /// One page of pinned targets, newest change first.
@@ -74,6 +79,11 @@ fn index_key(
     key.extend_from_slice(&changed_at_ms.to_be_bytes());
     key.extend_from_slice(pin_delivery_id.as_bytes());
     key
+}
+
+#[cfg(test)]
+pub(super) fn encode_for_test(pin: &ArchivedPin) -> Vec<u8> {
+    encode(pin)
 }
 
 fn encode(pin: &ArchivedPin) -> Vec<u8> {
@@ -179,6 +189,20 @@ pub(super) fn apply_pin_in_write(
         .get(row_key.as_slice())?
         .map(|row| decode(row_key.as_slice(), row.value()))
         .transpose()?;
+    if held.is_none() {
+        let prefix = conversation_prefix(account, peer);
+        let mut rows = 0_usize;
+        for row in table.range(prefix.as_slice()..)? {
+            let (key, _) = row?;
+            if !key.value().starts_with(&prefix) {
+                break;
+            }
+            rows += 1;
+            if rows >= MAX_DM_PIN_ROWS {
+                return Ok(PinOutcome::OverCap);
+            }
+        }
+    }
     if held.is_some_and(|held| {
         (pin.changed_at_ms, pin.pin_delivery_id) <= (held.changed_at_ms, held.pin_delivery_id)
     }) {
