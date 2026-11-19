@@ -1,0 +1,409 @@
+import { Image, Smile, Sticker } from "lucide-react";
+import { useEffect, useId, useRef, useState, type MouseEventHandler } from "react";
+import { createPortal } from "react-dom";
+
+import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { anatomyProps } from "../../shared/ui/anatomy";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubPopover } from "../../shared/ui/primitive/HubPopover";
+import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
+import { useLayer } from "../../shared/ui/overlay/layerStack";
+import { playMorph } from "../../shared/ui/overlay/useHubFloating";
+import { useLayerRoot } from "../../shared/ui/overlay/useLayerRoot";
+import { mobileHaptic } from "../../mobile/mobileHaptic";
+import { mobileReducedMotion } from "../../mobile/mobileSpring";
+import { EmojiPickerBody } from "../composer/EmojiPicker";
+import {
+  EXPRESSION_TABS,
+  useExpressionSession,
+  type ExpressionTab,
+} from "./expressionSessionStore";
+import "./expressions.css";
+
+/** One GIF the picker picked, as GIPHY named it. */
+export interface PickedGif {
+  id: string;
+  title: string;
+  animatedUrl: string;
+  stillUrl: string;
+  width: number;
+  height: number;
+}
+
+export interface ExpressionPickerProps {
+  onPickEmoji(emoji: string): void;
+  /** Sends the pick immediately as its own message; the draft stays. */
+  onSendGif?(gif: PickedGif): void | Promise<void>;
+  disabled?: boolean;
+  onOpenChange?(open: boolean): void;
+  portal?: boolean;
+  defaultOpen?: boolean;
+  /** Test and preview seam: the tab a fresh body shows. */
+  initialTab?: ExpressionTab;
+}
+
+const TAB_ICONS = { gif: Image, sticker: Sticker, emoji: Smile } as const;
+const TAB_LABEL_KEYS = { gif: "gif", sticker: "stickers", emoji: "emoji" } as const;
+
+/**
+ * The composer's one expressions trigger: a popover on desktop and a sheet on
+ * a phone, with GIFs, Stickers and Emoji tabs. The emoji tab is the existing
+ * emoji body unchanged; the last tab is remembered for the session only.
+ */
+export function ExpressionPicker({
+  onPickEmoji,
+  onSendGif,
+  disabled = false,
+  onOpenChange,
+  portal = true,
+  defaultOpen = false,
+  initialTab,
+}: ExpressionPickerProps) {
+  const { messages } = useI18n();
+  const text = messages.expressions;
+  const [open, setOpen] = useState(defaultOpen);
+  const change = (value: boolean) => {
+    setOpen(value);
+    onOpenChange?.(value);
+  };
+  useEffect(() => {
+    if (disabled && open) change(false);
+  }, [disabled, open]);
+  if (isMobileRuntime() && portal) {
+    return (
+      <>
+        <TriggerButton
+          disabled={disabled}
+          open={open}
+          onClick={() => change(!open)}
+          label={text.trigger}
+        />
+        {open && (
+          <MobileExpressionSheet
+            onClose={() => change(false)}
+            onPickEmoji={onPickEmoji}
+            onSendGif={onSendGif}
+            initialTab={initialTab}
+          />
+        )}
+      </>
+    );
+  }
+  return (
+    <HubPopover
+      label={text.pickerLabel}
+      size="lg"
+      disabled={disabled}
+      portal={portal}
+      lightFocus
+      defaultOpen={defaultOpen}
+      onOpenChange={change}
+      trigger={{
+        render: (props) => (
+          <button
+            {...anatomyProps("button", {
+              ...props,
+              className: "hub-icon-button hub-icon-button-md",
+              "data-scope": "icon-button",
+              "data-part": "root",
+              "data-size": "md",
+              "data-tone": "neutral",
+              "data-action": "emoji",
+              "aria-label": text.trigger,
+            })}
+            disabled={disabled}
+          >
+            <span
+              data-scope="icon-button"
+              data-part="icon"
+              aria-hidden="true"
+              className="hub-has-scope hub-scope-icon-button hub-has-part hub-part-icon"
+            >
+              <Smile />
+            </span>
+          </button>
+        ),
+      }}
+      renderContent={({ close }) => (
+        <ExpressionPickerBody
+          onClose={(options) => close(options)}
+          onPickEmoji={onPickEmoji}
+          onSendGif={onSendGif}
+          initialTab={initialTab}
+        />
+      )}
+    />
+  );
+}
+
+function TriggerButton({
+  disabled,
+  open,
+  onClick,
+  label,
+  ...props
+}: {
+  disabled?: boolean;
+  open?: boolean;
+  onClick?: MouseEventHandler<HTMLButtonElement>;
+  label: string;
+  [key: string]: unknown;
+}) {
+  return (
+    <button
+      {...anatomyProps("button", {
+        ...props,
+        className: "hub-icon-button hub-icon-button-md",
+        "data-scope": "icon-button",
+        "data-part": "root",
+        "data-size": "md",
+        "data-tone": "neutral",
+        "data-action": "emoji",
+        "aria-label": label,
+        "aria-haspopup": "dialog",
+        "aria-expanded": open === true,
+      })}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <span
+        data-scope="icon-button"
+        data-part="icon"
+        aria-hidden="true"
+        className="hub-has-scope hub-scope-icon-button hub-has-part hub-part-icon"
+      >
+        <Smile />
+      </span>
+    </button>
+  );
+}
+
+/** Tabs plus the active tab's body. Each tab owns its search. */
+export function ExpressionPickerBody({
+  onPickEmoji,
+  onSendGif,
+  onClose,
+  initialTab,
+}: {
+  onPickEmoji(emoji: string): void;
+  onSendGif?(gif: PickedGif): void | Promise<void>;
+  onClose?(options?: { focus?: "preserve" | "trigger" }): void;
+  initialTab?: ExpressionTab;
+}) {
+  const { messages } = useI18n();
+  const text = messages.expressions;
+  const storedTab = useExpressionSession((state) => state.lastTab);
+  const setTab = useExpressionSession((state) => state.setLastTab);
+  const tab = initialTab ?? storedTab;
+  return (
+    <div
+      data-scope="expression-picker"
+      data-part="root"
+      className="hub-has-scope hub-scope-expression-picker hub-has-part hub-part-root"
+    >
+      <div
+        data-scope="expression-picker"
+        data-part="tabs"
+        className="hub-has-scope hub-scope-expression-picker hub-has-part hub-part-tabs"
+      >
+        <HubSegmented
+          label={text.pickerLabel}
+          value={tab}
+          onValueChange={(value) => {
+            const next = EXPRESSION_TABS.find((candidate) => candidate === value);
+            if (next !== undefined) setTab(next);
+          }}
+          options={EXPRESSION_TABS.map((value) => {
+            const Icon = TAB_ICONS[value];
+            return {
+              value,
+              label: (
+                <>
+                  <Icon aria-hidden="true" />
+                  <span>{text.tabs[TAB_LABEL_KEYS[value]]}</span>
+                </>
+              ),
+            };
+          })}
+        />
+      </div>
+      <div
+        data-scope="expression-picker"
+        data-part="body"
+        className="hub-has-scope hub-scope-expression-picker hub-has-part hub-part-body"
+      >
+        {tab === "emoji" ? (
+          <EmojiPickerBody
+            onPick={onPickEmoji}
+            onClose={onClose === undefined ? undefined : () => onClose()}
+          />
+        ) : tab === "gif" ? (
+          <GifTab onSendGif={onSendGif} onClose={onClose} />
+        ) : (
+          <StickerTab />
+        )}
+      </div>
+      {tab === "gif" && (
+        <div
+          data-scope="expression-picker"
+          data-part="attribution"
+          className="hub-has-scope hub-scope-expression-picker hub-has-part hub-part-attribution"
+        >
+          {text.gif.attribution}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GifTab({
+  onSendGif,
+  onClose,
+}: {
+  onSendGif?(gif: PickedGif): void | Promise<void>;
+  onClose?(options?: { focus?: "preserve" | "trigger" }): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.expressions;
+  // D7 replaces this with the GIPHY client. A build without a key never
+  // requests anything and says so here.
+  return (
+    <div
+      data-scope="expression-picker"
+      data-part="gif-empty"
+      className="hub-has-scope hub-scope-expression-picker hub-has-part hub-part-gif-empty"
+    >
+      <p>{text.gif.unavailable}</p>
+      {onSendGif === undefined || onClose === undefined ? null : null}
+    </div>
+  );
+}
+
+function StickerTab() {
+  const { messages } = useI18n();
+  const text = messages.expressions;
+  return (
+    <div
+      data-scope="expression-picker"
+      data-part="sticker-empty"
+      className="hub-has-scope hub-scope-expression-picker hub-has-part hub-part-sticker-empty"
+    >
+      <p>{text.sticker.none}</p>
+    </div>
+  );
+}
+
+/** The phone's expressions sheet: the same tabs in the existing sheet chrome. */
+function MobileExpressionSheet({
+  onClose,
+  onPickEmoji,
+  onSendGif,
+  initialTab,
+}: {
+  onClose(): void;
+  onPickEmoji(emoji: string): void;
+  onSendGif?(gif: PickedGif): void | Promise<void>;
+  initialTab?: ExpressionTab;
+}) {
+  const { messages } = useI18n();
+  const root = useLayerRoot("modal");
+  const surface = useRef<HTMLDivElement>(null);
+  const picked = useRef(false);
+  const drag = useRef<{ y: number; delta: number } | null>(null);
+  const id = useId();
+  const input = useRef(
+    document.querySelector<HTMLTextAreaElement>('form[data-scope="composer"] textarea'),
+  );
+  useLayer(true, {
+    kind: "sheet",
+    modal: true,
+    element: () => surface.current,
+    onDismiss: onClose,
+    returnFocus: () => !picked.current || input.current === null,
+  });
+  useEffect(() => {
+    (document.activeElement instanceof HTMLElement ? document.activeElement : null)?.blur();
+    const element = surface.current;
+    element?.focus({ preventScroll: true });
+    if (element === null || mobileReducedMotion()) return undefined;
+    const morph = playMorph(element, element.getBoundingClientRect());
+    return () => morph?.cancel();
+  }, []);
+  const content = (
+    <div className="mobile-emoji-overlay" data-mobile-layer="sheet">
+      <button
+        type="button"
+        tabIndex={-1}
+        className="mobile-emoji-scrim"
+        aria-label={messages.common.close}
+        onClick={onClose}
+      />
+      <div
+        ref={surface}
+        id={id}
+        role="dialog"
+        aria-modal="true"
+        aria-label={messages.expressions.pickerLabel}
+        tabIndex={-1}
+        className="mobile-emoji-sheet mobile-expression-sheet"
+      >
+        <button
+          type="button"
+          className="mobile-emoji-grabber"
+          aria-label={messages.common.close}
+          onClick={(event) => {
+            if (event.detail === 0) onClose();
+          }}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            drag.current = { y: event.clientY, delta: 0 };
+          }}
+          onPointerMove={(event) => {
+            if (!drag.current || !surface.current) return;
+            drag.current.delta = Math.max(0, event.clientY - drag.current.y);
+            surface.current.style.transform = `translateY(${drag.current.delta}px)`;
+          }}
+          onPointerUp={() => {
+            const delta = drag.current?.delta ?? 0;
+            drag.current = null;
+            if (delta > 80) onClose();
+            else if (surface.current) {
+              surface.current.style.transform = "";
+              if (!mobileReducedMotion())
+                surface.current.animate(
+                  [
+                    { transform: `translateY(${delta}px)` },
+                    { transform: "translateY(0)" },
+                  ],
+                  { duration: 140, easing: "ease-out" },
+                );
+            }
+          }}
+          onPointerCancel={() => {
+            drag.current = null;
+            if (surface.current) surface.current.style.transform = "";
+          }}
+        >
+          <span aria-hidden="true" />
+        </button>
+        <ExpressionPickerBody
+          onPickEmoji={(emoji) => {
+            mobileHaptic("toggle");
+            picked.current = true;
+            onClose();
+            onPickEmoji(emoji);
+            requestAnimationFrame(() => {
+              if (input.current?.isConnected) input.current.focus({ preventScroll: true });
+            });
+          }}
+          onSendGif={onSendGif}
+          onClose={onClose}
+          initialTab={initialTab}
+        />
+      </div>
+    </div>
+  );
+  return root ? createPortal(content, root) : content;
+}

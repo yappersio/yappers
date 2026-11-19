@@ -10,6 +10,9 @@ import type { ContactSnapshot, SpaceAttachmentSelection } from "../../bridge/bac
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedChannelSummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { scopedSendGif } from "../../bridge/scopedMessagesBridge";
+import { commandErrorMessage } from "../../i18n/commandErrors";
+import { toast } from "../../shared/ui/overlay/toast";
 import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -39,7 +42,7 @@ import {
   type PastedSource,
 } from "../composer/composerFiles";
 import { DropOverlay } from "../composer/DropOverlay";
-import { EmojiPicker } from "../composer/EmojiPicker";
+import { ExpressionPicker, type PickedGif } from "../expressions/ExpressionPicker";
 import { mentionCandidates } from "../composer/mentionModel";
 import { channelCandidates } from "../composer/channelModel";
 import { referencesForSend } from "../composer/referenceModel";
@@ -512,6 +515,18 @@ export function ScopedComposer({
     onDrop: (paths) => void dropFiles(paths),
   });
 
+  function sendGif(gif: PickedGif) {
+    const replyTo = strip.reply?.targetId ?? null;
+    strip.clear();
+    void scopedSendGif(spaceId, channelId, gif, replyTo).catch((error) => {
+      toast.show({
+        tone: "danger",
+        title: commandErrorMessage(locale, commandErrorCode(error)),
+        owner: "expressions",
+      });
+    });
+  }
+
   function insertEmoji(emoji: string) {
     const { start, end } = currentSelection(input.current, latestValue.current);
     const inserted = insertText(latestValue.current, emoji, start, end);
@@ -837,7 +852,7 @@ export function ScopedComposer({
         inputRef={mergedInput}
         attachIcon={glyphs?.attach}
         sendIcon={glyphs?.send}
-        trailing={<EmojiPicker onPick={insertEmoji} />}
+        trailing={<ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} />}
         onPaste={onPaste}
         onInputKeyDown={mention.onKeyDown}
         onInputSelect={mention.onSelect}

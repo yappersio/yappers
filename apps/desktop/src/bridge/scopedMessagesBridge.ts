@@ -326,6 +326,20 @@ export async function scopedSendMessage(
   }).then(parseScopedMessageSentResponse);
 }
 
+/** Sends one GIPHY GIF reference as its own Space message. */
+export async function scopedSendGif(
+  spaceId: string,
+  channelId: string,
+  gif: import("./backend").GifInput,
+  replyTo: string | null = null,
+): Promise<ScopedMessageSentResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertOptionalScopedId(replyTo, "replyTo");
+  return invoke<unknown>("scoped_send_gif", { spaceId, channelId, gif, replyTo })
+    .then(parseScopedMessageSentResponse);
+}
+
 export async function scopedEditMessage(
   spaceId: string,
   channelId: string,

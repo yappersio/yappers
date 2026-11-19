@@ -1277,6 +1277,26 @@ export function sendDirectMessage(
   }).then(parsePacketDelivery);
 }
 
+/** One GIF the picker picked, as GIPHY's response named it. */
+export interface GifInput {
+  id: string;
+  title: string;
+  animatedUrl: string;
+  stillUrl: string;
+  width: number;
+  height: number;
+}
+
+/** Sends one GIPHY GIF reference as a DM; the host validates it (`gif_invalid`). */
+export function sendDirectGif(
+  peerAccountId: string,
+  gif: GifInput,
+  replyTo: string | null = null,
+): Promise<PacketDeliveryResponse> {
+  return invoke<unknown>("dm_send_gif", { peerAccountId, gif, replyTo })
+    .then(parsePacketDelivery);
+}
+
 export function markConversationRead(
   peerAccountId: string,
   archiveSeq: string,

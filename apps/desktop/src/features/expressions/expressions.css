@@ -1,0 +1,82 @@
+/* The expressions picker: one shell, three tabs, every look from tokens. */
+.hub-scope-expression-picker.hub-part-root {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  inline-size: min(360px, calc(100vw - 2 * var(--hub-space-4)));
+  max-block-size: min(520px, var(--hub-available-height, 600px));
+  min-inline-size: 0;
+}
+
+.hub-scope-expression-picker.hub-part-tabs {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: var(--hub-layer-local-raised);
+  padding-block-end: var(--hub-space-2);
+  background: var(--hub-surface-overlay-solid, var(--hub-surface-content));
+  border-block-end: 1px solid var(--hub-border-subtle);
+}
+
+.hub-scope-expression-picker.hub-part-tabs .hub-scope-segmented {
+  inline-size: 100%;
+}
+
+.hub-scope-expression-picker.hub-part-tabs .hub-part-item-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+}
+
+.hub-scope-expression-picker.hub-part-tabs svg {
+  inline-size: var(--hub-icon-sm);
+  block-size: var(--hub-icon-sm);
+}
+
+.hub-scope-expression-picker.hub-part-body {
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.hub-scope-expression-picker.hub-part-attribution {
+  position: sticky;
+  inset-block-end: 0;
+  padding-block: var(--hub-space-2);
+  text-align: center;
+  color: var(--hub-text-secondary);
+  background: var(--hub-surface-overlay-solid, var(--hub-surface-content));
+  border-block-start: 1px solid var(--hub-border-subtle);
+}
+
+.hub-scope-expression-picker.hub-part-gif-empty,
+.hub-scope-expression-picker.hub-part-sticker-empty {
+  display: grid;
+  place-content: center;
+  min-block-size: 252px;
+  padding: var(--hub-space-4);
+  text-align: center;
+  color: var(--hub-text-secondary);
+  background: var(--hub-surface-content-muted);
+  border-radius: var(--hub-radius-control);
+}
+
+.mobile-expression-sheet .hub-scope-expression-picker.hub-part-root {
+  inline-size: 100%;
+  max-block-size: none;
+}
+
+.mobile-expression-sheet .hub-scope-expression-picker.hub-part-body {
+  padding-block-end: env(safe-area-inset-bottom, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-scope-expression-picker * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .hub-scope-expression-picker.hub-part-gif-empty,
+  .hub-scope-expression-picker.hub-part-sticker-empty {
+    border: 1px solid CanvasText;
+  }
+}
