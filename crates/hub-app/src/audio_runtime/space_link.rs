@@ -553,8 +553,16 @@ fn spawn_space_link_tasks(
                     // A soundboard play is a call-wide control the voice
                     // session takes: this carrier slice forwards nothing into
                     // the media path, so it is skipped until the play path
-                    // consumes it.
-                    Ok(VoiceLinkControl::Soundboard(_play)) => continue,
+                    // consumes it. It shares the stream-control budget, so a
+                    // flood of valid plays closes only this link.
+                    Ok(VoiceLinkControl::Soundboard(_play)) => {
+                        if !stream_admission.admit(tokio::time::Instant::now()) {
+                            link.close(hub_core::voice_link::VoiceLinkCloseReason::DONE)
+                                .await;
+                            return;
+                        }
+                        continue;
+                    }
                     Err(error) => {
                         report_failure(&events, id, error).await;
                         return;
