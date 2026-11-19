@@ -9,11 +9,13 @@
 //! only maps its results and the sticker import errors to stable command
 //! codes.
 
-use std::path::{Path, PathBuf};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::path::Path;
+use std::path::PathBuf;
 
-use hub_app::{
-    STICKER_SOURCE_MAX_BYTES, StickerImportError, import_sticker, validate_sticker_bytes,
-};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use hub_app::{STICKER_SOURCE_MAX_BYTES, import_sticker};
+use hub_app::{StickerImportError, validate_sticker_bytes};
 use hub_core::{
     giphy::GiphyRating,
     sticker::{STICKER_MAX_BYTES, StickerMarker, StickerTitle},
@@ -109,6 +111,7 @@ impl DesktopState {
     /// Imports the picture at `source_path` as a personal sticker: a fresh
     /// bounded decode, an orientation, a fit inside 320 x 320 and a lossless
     /// WebP re-encode (which strips metadata), stored once by BLAKE3 id.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn expressions_import(
         &self,
         source_path: &Path,
