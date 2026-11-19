@@ -1630,6 +1630,14 @@ async fn an_offline_friend_is_dialed_on_the_backoff_schedule_not_once_per_event(
         )
         .unwrap();
     wait_for_pull_attempts(new_request_id, 1).await;
+    // Shutdown now cancels a pull promptly, so let the accepted dial land before it.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while dials.load(Ordering::SeqCst) < 5 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the new grant's dial reached the friend");
 
     runtime.shutdown().await.unwrap();
     let _ = router.shutdown().await;
