@@ -400,9 +400,16 @@ impl HubApp {
             }
         }
         // #58/#59: this device's state now builds on this copy; its next backup names it.
-        self.store()
-            .own_account_backup_versions()
-            .observe_adopted(owner, version)?;
+        // A merge that leaves any of the copy's records out is no descendant: naming the copy
+        // while exporting without them would let a holder trade its richer copy for ours.
+        let observe_adoption = || {
+            self.store()
+                .own_account_backup_versions()
+                .observe_adopted(owner, version)
+        };
+        if mode == AdoptionMode::Restore {
+            observe_adoption()?;
+        }
         let evidence = self.backup_adoption_evidence(owner);
         let (account_records_merged, mut left_out) =
             self.merge_backup_account_records(identity, &snapshot, evidence.as_ref());
@@ -559,6 +566,14 @@ impl HubApp {
                     .any(|current| current.room_id == space.room_id)
             })
             .count();
+        let filtered = returning
+            .as_ref()
+            .is_some_and(|returning| !returning.pairs_left_alone.is_empty())
+            || !left_out.is_empty()
+            || lanes_left > 0;
+        if mode == AdoptionMode::Merge && !filtered {
+            observe_adoption()?;
+        }
         Ok(AccountBackupAdoption {
             owner,
             version,

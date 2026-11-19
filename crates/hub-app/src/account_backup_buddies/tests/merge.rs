@@ -213,6 +213,16 @@ async fn a_peer_blocked_after_the_copy_gets_no_relationship_records() {
         "the blocked peer's pair takes no record from the copy"
     );
     assert!(!friends_of(&target, local).contains(&friend_server.account()));
+    assert!(
+        target
+            .store()
+            .own_account_backup_versions()
+            .state(local)
+            .unwrap()
+            .adopted_floor
+            .is_none(),
+        "a merge that left the blocked pair alone is not a descendant of the copy"
+    );
     bounded(target_server.shutdown()).await;
     bounded(friend_server.shutdown()).await;
     bounded(owner_server.shutdown()).await;
