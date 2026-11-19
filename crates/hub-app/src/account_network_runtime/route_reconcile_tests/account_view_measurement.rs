@@ -542,6 +542,25 @@ fn one_friend_request_reduces_one_peer_and_no_account_fold() {
         "a timed refresh must not run the oracle"
     );
     assert_rows_match_oracle(fixture.app.store(), local);
+
+    // MEDIUM: the action read mints its validated view from the rows the request refresh
+    // published, instead of running the monolithic rebuild and publishing every row again.
+    let _ = take_account_view_bytes_for_test();
+    let (_, receipt) = fixture.app.action_projection(local).unwrap();
+    assert!(
+        fixture
+            .app
+            .store()
+            .account_views()
+            .receipt_is_current(&receipt)
+            .unwrap(),
+        "the action read's receipt is current"
+    );
+    assert_eq!(
+        take_account_view_bytes_for_test(),
+        0,
+        "an action read must not publish every row"
+    );
 }
 
 #[test]
