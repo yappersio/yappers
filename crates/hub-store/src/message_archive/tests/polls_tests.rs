@@ -770,7 +770,7 @@ fn poll_earliest_end_wins_and_closes_late_votes() {
             &vote(target, 0b10),
             2_000_000,
         ),
-        ChangeOutcome::Dropped
+        ChangeOutcome::Applied
     );
     assert_eq!(
         store
@@ -779,9 +779,20 @@ fn poll_earliest_end_wins_and_closes_late_votes() {
             .unwrap()
             .unwrap()
             .choices(),
-        0b01,
-        "the late vote did not replace the held vote"
+        0b10,
+        "the newest vote is kept by order alone"
     );
+    let tally = store
+        .message_archive()
+        .poll_tally(account, peer, target)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        tally.counts(),
+        &[0; 10],
+        "a vote cast after the end does not count"
+    );
+    assert_eq!(tally.voters(), 0);
 
     let earlier = poll_packet(
         &device,
@@ -1003,4 +1014,200 @@ fn poll_target_removal_deletes_every_poll_row_and_subject() {
             | MessageArchiveHistoryEntry::PollVote { .. }
             | MessageArchiveHistoryEntry::PollEnd { .. }
     )));
+}
+
+/// Admits one poll packet of `content_type` from `direction` with `body`.
+#[allow(clippy::too_many_arguments)]
+fn admit_poll(
+    store: &Store,
+    device: &DeviceKeyBundle,
+    account: AccountId,
+    peer: AccountId,
+    direction: LocalMessageDirection,
+    content_type: &str,
+    marker: u8,
+    at_ms: u64,
+    body: &[u8],
+) -> ChangeOutcome {
+    let packet = poll_packet(
+        device,
+        account,
+        peer,
+        direction,
+        content_type,
+        [marker; 16],
+        at_ms,
+    );
+    admit(store, device, account, direction, &packet, body, at_ms)
+}
+
+/// The tally and the stored choices a DM poll ends with when the peer's
+/// early vote, its change after the author's end and the end itself arrive
+/// in `order` (0 = first vote, 1 = changed vote, 2 = end).
+fn dm_tally_after(order: [usize; 3]) -> ([u32; 10], u32, u16) {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(21);
+    let account = test_account(41);
+    let peer = test_account(42);
+    let delivery = [141; 16];
+    let target = DeliveryId::from_bytes(delivery);
+    insert_poll_message(
+        &store,
+        &device,
+        account,
+        peer,
+        LocalMessageDirection::Outgoing,
+        delivery,
+        "Order",
+    );
+    admit_poll(
+        &store,
+        &device,
+        account,
+        peer,
+        LocalMessageDirection::Outgoing,
+        DIRECT_MESSAGE_POLL_CONTENT_TYPE,
+        142,
+        20_000,
+        &definition(target, "Order", &["One", "Two"], false, None),
+    );
+    for step in order {
+        let outcome = match step {
+            0 => admit_poll(
+                &store,
+                &device,
+                account,
+                peer,
+                LocalMessageDirection::Incoming,
+                DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE,
+                143,
+                900_000,
+                &vote(target, 0b01),
+            ),
+            1 => admit_poll(
+                &store,
+                &device,
+                account,
+                peer,
+                LocalMessageDirection::Incoming,
+                DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE,
+                144,
+                2_000_000,
+                &vote(target, 0b10),
+            ),
+            _ => admit_poll(
+                &store,
+                &device,
+                account,
+                peer,
+                LocalMessageDirection::Outgoing,
+                DIRECT_MESSAGE_POLL_END_CONTENT_TYPE,
+                145,
+                1_000_000,
+                &end(target),
+            ),
+        };
+        assert_eq!(outcome, ChangeOutcome::Applied, "step {step} of {order:?}");
+    }
+    let tally = store
+        .message_archive()
+        .poll_tally(account, peer, target)
+        .unwrap()
+        .unwrap();
+    let held = store
+        .message_archive()
+        .poll_vote(account, peer, target, peer)
+        .unwrap()
+        .unwrap()
+        .choices();
+    (*tally.counts(), tally.voters(), held)
+}
+
+/// H2 (opus-branch-polls): a vote changed after the author's end gives the
+/// same tally whichever arrives first: the newest vote is kept by order
+/// alone and counts only if it was cast before the end.
+#[test]
+fn poll_change_after_the_end_gives_one_tally_in_any_arrival_order() {
+    let end_first = dm_tally_after([0, 2, 1]);
+    let change_first = dm_tally_after([0, 1, 2]);
+    assert_eq!(end_first, change_first);
+    assert_eq!(end_first, ([0; 10], 0, 0b10));
+}
+
+/// M7 (opus-branch-polls): after a smaller definition drops a vote it no
+/// longer fits, the voter's next change recounts instead of subtracting
+/// bits that were never counted.
+#[test]
+fn poll_change_after_a_smaller_definition_does_not_underflow() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(22);
+    let account = test_account(43);
+    let peer = test_account(44);
+    let delivery = [151; 16];
+    let target = DeliveryId::from_bytes(delivery);
+    insert_poll_message(
+        &store,
+        &device,
+        account,
+        peer,
+        LocalMessageDirection::Incoming,
+        delivery,
+        "Shrink",
+    );
+    admit_poll(
+        &store,
+        &device,
+        account,
+        peer,
+        LocalMessageDirection::Incoming,
+        DIRECT_MESSAGE_POLL_CONTENT_TYPE,
+        152,
+        20_000,
+        &definition(target, "Shrink", &["One", "Two", "Three"], false, None),
+    );
+    assert_eq!(
+        admit_poll(
+            &store,
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Outgoing,
+            DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE,
+            153,
+            30_000,
+            &vote(target, 0b100),
+        ),
+        ChangeOutcome::Applied
+    );
+    assert_eq!(
+        admit_poll(
+            &store,
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Incoming,
+            DIRECT_MESSAGE_POLL_CONTENT_TYPE,
+            154,
+            15_000,
+            &definition(target, "Shrink", &["One", "Two"], false, None),
+        ),
+        ChangeOutcome::Applied
+    );
+    assert_eq!(
+        admit_poll(
+            &store,
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Outgoing,
+            DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE,
+            155,
+            40_000,
+            &vote(target, 0b01),
+        ),
+        ChangeOutcome::Applied
+    );
+    assert_tally_matches_votes(&store, account, peer, target);
 }

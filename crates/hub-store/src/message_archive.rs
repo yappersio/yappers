@@ -43,8 +43,10 @@ pub use carrier::{
 };
 pub use pending_cleanup::PendingArchiveCleanupProgress;
 pub use polls::{
-    ArchivedPollDefinition, ArchivedPollEnd, ArchivedPollTally, ArchivedPollVote, MAX_DM_POLL_VOTES,
+    ArchivedPollDefinition, ArchivedPollEnd, ArchivedPollTally, ArchivedPollVote,
+    MAX_DM_POLL_VOTES, OwedPollDefinition,
 };
+pub(crate) use polls::{prepare_owed_poll, put_owed_poll_in_write};
 pub(crate) use reactions::incoming_history_suppressed;
 pub use reactions::{ArchivedReaction, MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS};
 

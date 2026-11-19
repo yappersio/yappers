@@ -83,6 +83,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "message_archive_pending",
     "message_archive_pending_cleanup",
     "message_archive_poll_ends",
+    "message_archive_poll_owed",
     "message_archive_poll_tallies",
     "message_archive_poll_votes",
     "message_archive_polls",
@@ -336,7 +337,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            229 + crate::mailbox::schema::TABLES.len()
+            230 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

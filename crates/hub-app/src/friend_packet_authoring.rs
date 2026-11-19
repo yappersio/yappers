@@ -93,6 +93,37 @@ impl<'app> FriendPacketAuthoring<'app> {
         )
     }
 
+    /// Polls: a poll's fallback message, whose enqueue keeps the definition
+    /// it owes, sealed, in the same write until a definition of it is held.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_owing_poll<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        peer_account: AccountId,
+        content_type: ContentType,
+        payload: &[u8],
+        created_at_ms: u64,
+        owed_poll: &hub_core::direct_message::DirectMessagePoll,
+        entropy: &mut E,
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
+        self.enqueue_completing_send_attempt(
+            device,
+            local_manifest_authority,
+            peer_account,
+            content_type,
+            PayloadClass::INLINE,
+            payload,
+            created_at_ms,
+            None,
+            None,
+            None,
+            Some(owed_poll),
+            entropy,
+            true,
+        )
+    }
+
     /// #182: an inline friend packet that expires at `expires_at_ms`, for a test fixture.
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
@@ -117,6 +148,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             created_at_ms,
             None,
             Some(expires_at_ms),
+            None,
             None,
             entropy,
             true,
@@ -149,6 +181,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             None,
             Some(expires_at_ms),
             Some(hub_store::DmHistoryShareCommit::Approval(approval)),
+            None,
             entropy,
             true,
         )
@@ -179,6 +212,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             None,
             Some(expires_at_ms),
             Some(hub_store::DmHistoryShareCommit::Request(request)),
+            None,
             entropy,
             true,
         )
@@ -212,6 +246,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             completes,
             None,
             None,
+            None,
             entropy,
             true,
         )
@@ -230,6 +265,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         completes: Option<hub_store::PendingSendRequest>,
         expires_at_ms: Option<u64>,
         share: Option<hub_store::DmHistoryShareCommit<'_>>,
+        owed_poll: Option<&hub_core::direct_message::DirectMessagePoll>,
         entropy: &mut E,
         retry_view_invalidation: bool,
     ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
@@ -390,7 +426,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             crate::friend_test_hooks::app(self.app),
             self.app,
         );
-        if !archive_text && completes.is_some() {
+        if !archive_text && (completes.is_some() || owed_poll.is_some()) {
             return Err(FriendPacketAuthoringError::UnsupportedFriendPacketContent);
         }
         let mut intent_seed = [0; 32];
@@ -418,6 +454,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                     admitted_at_ms: created_at_ms,
                     completes,
                     carry_to_siblings,
+                    owed_poll,
                     mailbox,
                 },
                 entropy,
@@ -513,6 +550,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                     completes,
                     expires_at_ms,
                     share,
+                    None,
                     entropy,
                     false,
                 );
@@ -616,6 +654,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             PayloadClass::INLINE,
             payload,
             created_at_ms,
+            None,
             None,
             None,
             None,

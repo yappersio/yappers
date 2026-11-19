@@ -5,9 +5,14 @@
 //! wins by `(created_at_ms, delivery)`, a vote by `(voted_at_ms, delivery)`
 //! and the earliest end wins. A vote uses its signed time as-is: an offline
 //! vote delivered late must still be judged against the poll's deadline. The
-//! tally moves by the difference between the old and the new bit set, so a
-//! vote touches one vote row, one tally row and one history row, never another
-//! voter.
+//! newest vote is kept by order alone; the tally is recounted from the target's
+//! at most two vote rows, counting a vote only if it fits the definition and was
+//! cast before the effective end, so every arrival order gives one tally.
+//!
+//! This device's own poll message keeps the definition it still owes in an
+//! owed row, sealed to the device and written in the same commit as the
+//! message, until a definition of the message is held: a crash or a failed
+//! definition send between the two packets is finished on retry or restart.
 
 use super::{
     changes::{record_in_write, tombstone_in_write},
@@ -44,6 +49,9 @@ const VOTE_KEY_BYTES: usize = TARGET_KEY_BYTES + 32;
 const POLL_ROW_VERSION: u16 = 1;
 /// The local seal slot of a poll body: distinct from a record, edit and reaction.
 const POLL_SEAL_SLOT: u64 = u64::MAX - 2;
+/// The archive slot an owed definition's seal binds; no archived record uses it.
+const POLL_OWED_SEAL_SLOT: u64 = u64::MAX - 3;
+const OWED_ROW_VERSION: u8 = 1;
 const DEFINITION_CHECKSUM_CONTEXT: &str = "hub.message-archive-poll-definition.v1";
 const VOTE_CHECKSUM_CONTEXT: &str = "hub.message-archive-poll-vote.v1";
 const END_CHECKSUM_CONTEXT: &str = "hub.message-archive-poll-end.v1";
@@ -91,7 +99,6 @@ pub(super) enum PollOutcome {
     WrongConversation,
     Tombstoned,
     Invalid,
-    Closed,
     RetryPrepared,
 }
 
@@ -595,6 +602,13 @@ pub(super) fn apply_stored_poll_definition_in_write(
             DefinitionTarget::Match => PollOutcome::Applied,
         });
     }
+    // A held definition settles what the author's own message owed.
+    remove_owed_poll_in_write(
+        write,
+        definition.account_id,
+        definition.peer_account_id,
+        definition.target,
+    )?;
     let current = definition_row(
         &write.open_table(schema::MESSAGE_ARCHIVE_POLLS)?,
         definition.account_id,
@@ -794,19 +808,9 @@ fn apply_stored_poll_vote_in_write(
     if !vote_fits_poll(vote.choices, &definition) {
         return Ok(PollOutcome::Invalid);
     }
-    let end = end_row(
-        &write.open_table(schema::MESSAGE_ARCHIVE_POLL_ENDS)?,
-        vote.account_id,
-        vote.peer_account_id,
-        vote.target,
-    )?
-    .map(|value| {
-        ArchivedPollEnd::decode(vote.account_id, vote.peer_account_id, vote.target, &value)
-    })
-    .transpose()?;
-    if !vote_before_end(vote.voted_at_ms, &definition, end.as_ref()) {
-        return Ok(PollOutcome::Closed);
-    }
+    // The newest vote is kept by order alone, whatever end this device holds;
+    // the recount below counts it only if it was cast before the end, so
+    // every arrival order ends with the same tally.
     let current = vote_row(
         &write.open_table(schema::MESSAGE_ARCHIVE_POLL_VOTES)?,
         vote.account_id,
@@ -830,28 +834,6 @@ fn apply_stored_poll_vote_in_write(
     {
         return Ok(PollOutcome::Older);
     }
-    let old_choices = current.as_ref().map_or(0, |old| old.choices);
-    let mut tally = poll_tally_row(
-        &write.open_table(schema::MESSAGE_ARCHIVE_POLL_TALLIES)?,
-        vote.account_id,
-        vote.peer_account_id,
-        vote.target,
-    )?
-    .map(|value| {
-        ArchivedPollTally::decode(vote.account_id, vote.peer_account_id, vote.target, &value)
-    })
-    .transpose()?
-    .unwrap_or(ArchivedPollTally {
-        account_id: vote.account_id,
-        peer_account_id: vote.peer_account_id,
-        target: vote.target,
-        option_count: definition.poll.options.len() as u8,
-        counts: [0; POLL_OPTIONS],
-        voters: 0,
-        ended_at_ms: 0,
-    });
-    move_tally(&mut tally, old_choices, vote.choices)?;
-    tally.option_count = definition.poll.options.len() as u8;
     write
         .open_table(schema::MESSAGE_ARCHIVE_POLL_VOTES)?
         .insert(
@@ -864,7 +846,7 @@ fn apply_stored_poll_vote_in_write(
             .as_slice(),
             vote.encode()?.as_slice(),
         )?;
-    write_tally(write, &tally)?;
+    recount_target_tally_in_write(write, vote.account_id, vote.peer_account_id, vote.target)?;
     append_log_in_write(write, prepared_vote_subject(vote))?;
     Ok(PollOutcome::Applied)
 }
@@ -1072,7 +1054,6 @@ pub(super) fn apply_waiting_poll_votes_and_ends_in_write(
                 PollOutcome::Applied
                     | PollOutcome::Older
                     | PollOutcome::Invalid
-                    | PollOutcome::Closed
                     | PollOutcome::Tombstoned
                     | PollOutcome::WrongConversation
             ),
@@ -1146,6 +1127,7 @@ pub(super) fn remove_target_in_write(
     write
         .open_table(schema::MESSAGE_ARCHIVE_POLL_TALLIES)?
         .remove(key.as_slice())?;
+    remove_owed_poll_in_write(write, account, peer, target)?;
     Ok(())
 }
 
@@ -1572,45 +1554,6 @@ fn add_choices(
     Ok(())
 }
 
-fn move_tally(
-    tally: &mut ArchivedPollTally,
-    old: PollChoices,
-    new: PollChoices,
-) -> Result<(), MessageArchiveStoreError> {
-    for option in 0..POLL_OPTIONS {
-        let bit = 1 << option;
-        match (old & bit != 0, new & bit != 0) {
-            (true, false) => {
-                tally.counts[option] = tally.counts[option]
-                    .checked_sub(1)
-                    .ok_or(MessageArchiveStoreError::Corrupt("poll tally underflow"))?;
-            }
-            (false, true) => {
-                tally.counts[option] = tally.counts[option]
-                    .checked_add(1)
-                    .ok_or(MessageArchiveStoreError::Corrupt("poll tally overflow"))?;
-            }
-            _ => {}
-        }
-    }
-    if old == 0 && new != 0 {
-        tally.voters = tally
-            .voters
-            .checked_add(1)
-            .ok_or(MessageArchiveStoreError::Corrupt(
-                "poll voter count overflow",
-            ))?;
-    } else if old != 0 && new == 0 {
-        tally.voters = tally
-            .voters
-            .checked_sub(1)
-            .ok_or(MessageArchiveStoreError::Corrupt(
-                "poll voter count underflow",
-            ))?;
-    }
-    Ok(())
-}
-
 fn direction_for(
     account: AccountId,
     peer: AccountId,
@@ -1708,6 +1651,117 @@ fn poll_binding(
         scope.admitted_at_ms,
         POLL_SEAL_SLOT,
     ))
+}
+
+/// A definition this device's own poll message still owes its peer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwedPollDefinition {
+    pub peer_account_id: AccountId,
+    pub poll: DirectMessagePoll,
+}
+
+fn owed_binding(
+    device: &DeviceKeyBundle,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    created_at_ms: u64,
+) -> LocalMessageBinding {
+    let mut hash = blake3::Hasher::new_derive_key("hub.local-poll-owed-seal-id.v1");
+    hash.update(account.as_bytes());
+    hash.update(peer.as_bytes());
+    hash.update(target.as_bytes());
+    LocalMessageBinding::new(
+        device,
+        account,
+        peer,
+        LocalMessageDirection::Outgoing,
+        target,
+        PacketId::from_bytes(*hash.finalize().as_bytes()),
+        created_at_ms,
+        created_at_ms,
+        POLL_OWED_SEAL_SLOT,
+    )
+}
+
+/// The owed row of the poll message `target` this device is sending: `poll`
+/// naming `target`, sealed to `device`.
+pub(crate) fn prepare_owed_poll(
+    device: &DeviceKeyBundle,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    poll: &DirectMessagePoll,
+    created_at_ms: u64,
+    entropy: &mut impl EntropySource,
+) -> Result<Vec<u8>, MessageArchiveStoreError> {
+    let mut body = poll.clone();
+    body.target = target;
+    body.validate_shape()
+        .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+    if account == peer || created_at_ms == 0 {
+        return Err(MessageArchiveStoreError::InvalidEnvelope);
+    }
+    let canonical =
+        encode_canonical_body(&body).map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+    let binding = owed_binding(device, account, peer, target, created_at_ms);
+    let sealed = seal_local_message_body(device, &binding, &canonical, entropy)?.encode()?;
+    let mut row = vec![OWED_ROW_VERSION];
+    row.extend_from_slice(&created_at_ms.to_be_bytes());
+    row.extend_from_slice(&sealed);
+    Ok(row)
+}
+
+/// Keeps the owed row `prepare_owed_poll` made, in the message's own commit.
+pub(crate) fn put_owed_poll_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    row: &[u8],
+) -> Result<(), MessageArchiveStoreError> {
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_POLL_OWED)?
+        .insert(target_key(account, peer, target).as_slice(), row)?;
+    Ok(())
+}
+
+fn remove_owed_poll_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+) -> Result<(), MessageArchiveStoreError> {
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_POLL_OWED)?
+        .remove(target_key(account, peer, target).as_slice())?;
+    Ok(())
+}
+
+fn open_owed_poll(
+    device: &DeviceKeyBundle,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    row: &[u8],
+) -> Result<DirectMessagePoll, MessageArchiveStoreError> {
+    if row.first() != Some(&OWED_ROW_VERSION) || row.len() < 9 {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    let created_at_ms = u64::from_be_bytes(
+        row[1..9]
+            .try_into()
+            .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+    );
+    let sealed = SealedLocalMessage::decode(&row[9..])?;
+    let binding = owed_binding(device, account, peer, target, created_at_ms);
+    let canonical = open_local_message_body(device, &binding, &sealed)?;
+    let poll = decode_canonical_body::<DirectMessagePoll>(&canonical)
+        .map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
+    if poll.target != target {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    Ok(poll)
 }
 
 pub(super) fn target_key(
@@ -2313,7 +2367,6 @@ impl PreparedPendingPolls {
                     PollOutcome::Applied
                         | PollOutcome::Older
                         | PollOutcome::Invalid
-                        | PollOutcome::Closed
                         | PollOutcome::Tombstoned
                         | PollOutcome::WrongConversation
                 ),
@@ -2349,6 +2402,49 @@ pub(super) fn apply_pending_poll_end_in_write(
 }
 
 impl MessageArchiveRepository<'_> {
+    /// Every definition this device's own poll messages of `account` still
+    /// owe, opened with `device`. A row this device cannot open is skipped:
+    /// it was sealed to another device generation and can never be sent.
+    pub fn owed_poll_definitions(
+        &self,
+        device: &DeviceKeyBundle,
+        account: AccountId,
+    ) -> Result<Vec<OwedPollDefinition>, MessageArchiveStoreError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::MESSAGE_ARCHIVE_POLL_OWED)?;
+        let mut owed = Vec::new();
+        for row in table.range(account.as_bytes().as_slice()..)? {
+            let (key, value) = row?;
+            if !key.value().starts_with(account.as_bytes()) {
+                break;
+            }
+            let (_, peer, target) = decode_target_key(key.value())?;
+            if let Ok(poll) = open_owed_poll(device, account, peer, target, value.value()) {
+                owed.push(OwedPollDefinition {
+                    peer_account_id: peer,
+                    poll,
+                });
+            }
+        }
+        Ok(owed)
+    }
+
+    /// The definition this device's own poll message `target` still owes, if
+    /// it owes one.
+    pub fn owed_poll_definition(
+        &self,
+        device: &DeviceKeyBundle,
+        account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+    ) -> Result<Option<DirectMessagePoll>, MessageArchiveStoreError> {
+        let read = self.store.database().begin_read()?;
+        read.open_table(schema::MESSAGE_ARCHIVE_POLL_OWED)?
+            .get(target_key(account, peer, target).as_slice())?
+            .map(|value| open_owed_poll(device, account, peer, target, value.value()))
+            .transpose()
+    }
+
     pub fn poll_definition(
         &self,
         account: AccountId,

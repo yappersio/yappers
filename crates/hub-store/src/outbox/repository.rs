@@ -175,6 +175,7 @@ impl<'store> OutboxRepository<'store> {
                     admitted_at_ms,
                     completes,
                     carry_to_siblings,
+                    owed_poll: None,
                 }),
             }),
         )
@@ -438,6 +439,26 @@ impl<'store> OutboxRepository<'store> {
                 )
             })
             .transpose()?;
+        // Polls: only a plain DM, the poll's fallback message, owes a definition.
+        let prepared_owed_poll = message_archive
+            .and_then(|hook| hook.owed_poll.map(|poll| (hook, poll)))
+            .map(|(hook, poll)| {
+                if envelope.content_type.as_str()
+                    != hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE
+                {
+                    return Err(crate::MessageArchiveStoreError::ChangeRefused);
+                }
+                crate::message_archive::prepare_owed_poll(
+                    hook.local_device,
+                    sender.account_id,
+                    to_account,
+                    envelope.delivery_id,
+                    poll,
+                    hook.admitted_at_ms,
+                    entropy,
+                )
+            })
+            .transpose()?;
         let pending_files = if envelope.content_type.as_str()
             == hub_core::direct_message::DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
         {
@@ -588,6 +609,15 @@ impl<'store> OutboxRepository<'store> {
                 crate::message_archive::apply_prepared_direct_message_in_write(&write, prepared)?;
             if outcome != crate::message_archive::ChangeOutcome::Applied {
                 return Err(crate::MessageArchiveStoreError::ChangeRefused.into());
+            }
+            if let Some(row) = prepared_owed_poll.as_deref() {
+                crate::message_archive::put_owed_poll_in_write(
+                    &write,
+                    sender.account_id,
+                    to_account,
+                    allocation.delivery_id,
+                    row,
+                )?;
             }
             if let Some(mark) = carrier {
                 // The carrier's due time is on this device's clock too, not the DM's stamp.

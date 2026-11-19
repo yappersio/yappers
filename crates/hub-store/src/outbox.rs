@@ -192,6 +192,9 @@ struct MessageArchiveHook<'message> {
     /// P-SIBLING-MAILBOX-CARRIER: the change's sibling carrier intent is noted in the same
     /// write; true while the current own manifest lists another active device.
     carry_to_siblings: bool,
+    /// Polls: the definition this poll message owes, kept sealed in the same write until a
+    /// definition of the message is held.
+    owed_poll: Option<&'message hub_core::direct_message::DirectMessagePoll>,
 }
 
 /// Optional effects share allocation and the final outbox transaction.

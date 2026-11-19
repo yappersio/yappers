@@ -14,8 +14,7 @@ use hub_core::{
         DirectMessageEdit, DirectMessageExt, DirectMessagePoll, DirectMessagePollEnd,
         DirectMessagePollVote, DirectMessageReaction, DirectMessageText, POLL_CHOICE_BITS,
         POLL_OPTIONS, PollChoices, PollExt, PollMarker, PollOptions, PollQuestion,
-        poll_fallback_text, poll_question_from_fallback, validate_poll_options,
-        validate_poll_question,
+        poll_fallback_text, validate_poll_options, validate_poll_question,
     },
     dm_history::{
         DecodedDmHistoryEntry, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt, DmHistoryEntry,
@@ -293,6 +292,13 @@ pub struct DirectMessageDraft {
     pub payload: Vec<u8>,
 }
 
+/// A poll's fallback message and the definition it owes, which the
+/// message's own commit keeps until the definition is held.
+pub struct PollMessageDraft {
+    pub message: DirectMessageDraft,
+    pub owed: DirectMessagePoll,
+}
+
 pub struct MessageHistoryUseCases<'app> {
     app: &'app HubApp,
 }
@@ -548,16 +554,29 @@ impl<'app> MessageHistoryUseCases<'app> {
 
     /// Frames the fallback message of a new poll: a normal DM whose text is
     /// exactly `Poll: <question> (update to vote)` and whose even extension
-    /// field 8 marks it for this build.
+    /// field 8 marks it for this build, with the definition it owes. Every
+    /// bound is checked here, before anything is sent; the definition's
+    /// target is set when the message's delivery is allocated.
+    #[allow(clippy::too_many_arguments)]
     pub fn poll_message_draft(
         &self,
         local_account: AccountId,
         peer: AccountId,
         question: &str,
-    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        options: Vec<String>,
+        multiple: bool,
+        show_voters: bool,
+        ends_at_ms: Option<u64>,
+    ) -> Result<PollMessageDraft, MessageHistoryError> {
         let _ = (local_account, peer);
         let question = PollQuestion::new(question.to_owned())?;
         validate_poll_question(&question)?;
+        let mut options_bounded = Vec::with_capacity(options.len());
+        for option in options {
+            options_bounded.push(hub_core::bounded::BoundedString::new(option)?);
+        }
+        let options: PollOptions = BoundedVec::new(options_bounded)?;
+        validate_poll_options(&options)?;
         let message = DirectMessage {
             version: WireVersion::new(),
             reply_to: None,
@@ -569,73 +588,65 @@ impl<'app> MessageHistoryUseCases<'app> {
                 ..Default::default()
             },
         };
-        Ok(DirectMessageDraft {
-            content_type: ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned())?,
-            payload: encode_canonical_body(&message)?,
+        Ok(PollMessageDraft {
+            message: DirectMessageDraft {
+                content_type: ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned())?,
+                payload: encode_canonical_body(&message)?,
+            },
+            owed: DirectMessagePoll {
+                version: WireVersion::new(),
+                target: DeliveryId::from_bytes([0; 16]),
+                question,
+                options,
+                multiple,
+                show_voters,
+                ends_at_ms,
+                ext: PollExt::default(),
+            },
         })
     }
 
-    /// Frames the definition of the poll whose fallback message is `target`.
-    /// Only the message's author defines it, its text must reproduce the
-    /// fallback line, and one definition per message is final.
-    #[allow(clippy::too_many_arguments)]
+    /// Frames the definition the own poll message `target` still owes: only
+    /// a message this device sent with an owed definition has one, and a
+    /// message that holds a definition owes nothing.
     pub fn poll_definition_draft(
         &self,
         device: &DeviceKeyBundle,
         local_account: AccountId,
         peer: AccountId,
         target: DeliveryId,
-        question: &str,
-        options: Vec<String>,
-        multiple: bool,
-        show_voters: bool,
-        ends_at_ms: Option<u64>,
     ) -> Result<DirectMessageDraft, MessageHistoryError> {
-        let message = self
-            .app
-            .store()
-            .message_archive()
-            .message(local_account, target)?
-            .filter(|message| message.peer_account_id() == peer)
-            .ok_or(MessageHistoryError::PollTargetUnavailable)?;
-        if message.direction() != LocalMessageDirection::Outgoing {
-            return Err(MessageHistoryError::PollNotAuthor);
-        }
-        let opened = open_archived(device, &message)?;
-        if poll_question_from_fallback(&opened.text) != Some(question) {
-            return Err(MessageHistoryError::PollTargetUnavailable);
-        }
-        if self
-            .app
-            .store()
-            .message_archive()
+        let archive = self.app.store().message_archive();
+        if archive
             .poll_definition(local_account, peer, target)?
             .is_some()
         {
             return Err(MessageHistoryError::PollAlreadyDefined);
         }
-        let question = PollQuestion::new(question.to_owned())?;
-        validate_poll_question(&question)?;
-        let mut options_bounded = Vec::with_capacity(options.len());
-        for option in options {
-            options_bounded.push(hub_core::bounded::BoundedString::new(option)?);
-        }
-        let options: PollOptions = BoundedVec::new(options_bounded)?;
-        validate_poll_options(&options)?;
-        let body = DirectMessagePoll {
-            version: WireVersion::new(),
-            target,
-            question,
-            options,
-            multiple,
-            show_voters,
-            ends_at_ms,
-            ext: PollExt::default(),
-        };
+        let body = archive
+            .owed_poll_definition(device, local_account, peer, target)?
+            .ok_or(MessageHistoryError::PollTargetUnavailable)?;
         Ok(DirectMessageDraft {
             content_type: ContentType::new(DIRECT_MESSAGE_POLL_CONTENT_TYPE.to_owned())?,
             payload: encode_canonical_body(&body)?,
         })
+    }
+
+    /// The (peer, poll message) pairs whose definition this device still
+    /// owes, for a start that finishes them.
+    pub fn owed_poll_targets(
+        &self,
+        device: &DeviceKeyBundle,
+        local_account: AccountId,
+    ) -> Result<Vec<(AccountId, DeliveryId)>, MessageHistoryError> {
+        Ok(self
+            .app
+            .store()
+            .message_archive()
+            .owed_poll_definitions(device, local_account)?
+            .into_iter()
+            .map(|owed| (owed.peer_account_id, owed.poll.target))
+            .collect())
     }
 
     /// Frames this account's whole current choice set for the poll message

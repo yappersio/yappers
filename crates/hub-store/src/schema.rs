@@ -459,6 +459,11 @@ pub(crate) const MESSAGE_ARCHIVE_POLL_TALLIES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_poll_tallies");
 pub(crate) const MESSAGE_ARCHIVE_POLL_ENDS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_poll_ends");
+// Polls: the definition this device's own poll message still owes, sealed to
+// the device, written in the same commit as the message and removed once a
+// definition of that message is held.
+pub(crate) const MESSAGE_ARCHIVE_POLL_OWED: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_poll_owed");
 // #142: one pin register row per (account, peer, target), and the pinned
 // targets by change time for the newest-first page.
 pub(crate) const MESSAGE_ARCHIVE_DM_PINS: TableDefinition<&[u8], &[u8]> =

@@ -6,7 +6,18 @@ use hub_core::direct_message::{
     DirectMessagePollVote, poll_fallback_text,
 };
 
-fn poll_message(fixture: &Fixture, question: &str, now_ms: u64, entropy: u8) -> DeliveryId {
+/// Sends the fallback message of a poll with `options`, keeping the
+/// definition it owes in the message's own commit.
+#[allow(clippy::too_many_arguments)]
+fn poll_message(
+    fixture: &Fixture,
+    question: &str,
+    options: &[&str],
+    multiple: bool,
+    ends_at_ms: Option<u64>,
+    now_ms: u64,
+    entropy: u8,
+) -> DeliveryId {
     let draft = fixture
         .app
         .message_history()
@@ -14,9 +25,26 @@ fn poll_message(fixture: &Fixture, question: &str, now_ms: u64, entropy: u8) -> 
             fixture.local_account_id(),
             fixture.peer_account_id(),
             question,
+            options.iter().map(|option| (*option).to_owned()).collect(),
+            multiple,
+            true,
+            ends_at_ms,
         )
         .unwrap();
-    fixture.send_outgoing_as(draft.content_type.as_str(), &draft.payload, now_ms, entropy);
+    fixture
+        .app
+        .friend_packet_authoring()
+        .enqueue_owing_poll(
+            &fixture.local.device,
+            proof_bytes(&fixture.local),
+            fixture.peer_account_id(),
+            draft.message.content_type.clone(),
+            &draft.message.payload,
+            now_ms,
+            &draft.owed,
+            &mut PatternEntropy(entropy),
+        )
+        .unwrap();
     conversation(fixture)
         .into_iter()
         .find(|message| message.text == poll_fallback_text(question))
@@ -24,17 +52,8 @@ fn poll_message(fixture: &Fixture, question: &str, now_ms: u64, entropy: u8) -> 
         .delivery_id
 }
 
-#[allow(clippy::too_many_arguments)]
-fn send_definition(
-    fixture: &Fixture,
-    target: DeliveryId,
-    question: &str,
-    options: &[&str],
-    multiple: bool,
-    ends_at_ms: Option<u64>,
-    now_ms: u64,
-    entropy: u8,
-) {
+/// Sends the definition the own poll message `target` owes.
+fn send_definition(fixture: &Fixture, target: DeliveryId, now_ms: u64, entropy: u8) {
     let draft = fixture
         .app
         .message_history()
@@ -43,11 +62,6 @@ fn send_definition(
             fixture.local_account_id(),
             fixture.peer_account_id(),
             target,
-            question,
-            options.iter().map(|option| (*option).to_owned()).collect(),
-            multiple,
-            true,
-            ends_at_ms,
         )
         .unwrap();
     fixture.send_outgoing_as(draft.content_type.as_str(), &draft.payload, now_ms, entropy);
@@ -86,7 +100,15 @@ fn poll_of(fixture: &Fixture) -> Option<hub_app::ConversationPoll> {
 #[tokio::test]
 async fn the_fallback_shows_until_the_definition_arrives_and_a_vote_waits_for_it() {
     let fixture = Fixture::new().await;
-    let target = poll_message(&fixture, "Lunch?", 2000, 91);
+    let target = poll_message(
+        &fixture,
+        "Lunch?",
+        &["Pizza", "Sushi"],
+        false,
+        None,
+        2000,
+        91,
+    );
     let marked = conversation(&fixture)
         .into_iter()
         .find(|message| message.delivery_id == target)
@@ -99,16 +121,7 @@ async fn the_fallback_shows_until_the_definition_arrives_and_a_vote_waits_for_it
     receive_vote(&fixture, target, 0b1, 70, 2500).await;
     assert!(poll_of(&fixture).is_none());
 
-    send_definition(
-        &fixture,
-        target,
-        "Lunch?",
-        &["Pizza", "Sushi"],
-        false,
-        None,
-        3000,
-        5,
-    );
+    send_definition(&fixture, target, 3000, 5);
     let poll = poll_of(&fixture).expect("the late definition opens the poll card");
     assert_eq!(poll.question, "Lunch?");
     assert_eq!(poll.options, vec!["Pizza", "Sushi"]);
@@ -123,17 +136,16 @@ async fn the_fallback_shows_until_the_definition_arrives_and_a_vote_waits_for_it
 #[tokio::test]
 async fn a_vote_changes_and_withdraws_and_the_author_end_fences_later_votes() {
     let fixture = Fixture::new().await;
-    let target = poll_message(&fixture, "Where?", 2000, 91);
-    send_definition(
+    let target = poll_message(
         &fixture,
-        target,
         "Where?",
         &["Beach", "Mountains", "City"],
         true,
         None,
-        3000,
-        5,
+        2000,
+        91,
     );
+    send_definition(&fixture, target, 3000, 5);
     receive_vote(&fixture, target, 0b001, 70, 4000).await;
     assert_eq!(poll_of(&fixture).unwrap().counts, vec![1, 0, 0]);
 
@@ -172,10 +184,14 @@ async fn a_vote_changes_and_withdraws_and_the_author_end_fences_later_votes() {
     assert!(!poll.can_end);
     assert_eq!(poll.counts, vec![0, 0, 1]);
 
-    // A vote signed past the effective end plus the accepted skew cannot add
-    // or remove anything.
-    receive_vote(&fixture, target, 0, 74, 6000 + 300_001).await;
-    assert_eq!(poll_of(&fixture).unwrap().counts, vec![0, 0, 1]);
+    // A vote signed past the effective end plus the accepted skew is kept as
+    // the newest state by order alone and counts nothing, so the tally is
+    // the same whichever of the end and the change arrived first
+    // (opus-branch-polls H2).
+    receive_vote(&fixture, target, 0b010, 74, 6000 + 300_001).await;
+    let poll = poll_of(&fixture).unwrap();
+    assert_eq!(poll.counts, vec![0, 0, 0]);
+    assert_eq!(poll.total_votes, 0);
 
     let refused = fixture
         .app
@@ -204,7 +220,7 @@ async fn a_vote_changes_and_withdraws_and_the_author_end_fences_later_votes() {
 #[tokio::test]
 async fn only_the_author_defines_and_ends_and_choices_stay_inside_the_poll() {
     let fixture = Fixture::new().await;
-    let target = poll_message(&fixture, "Pick", 2000, 91);
+    let target = poll_message(&fixture, "Pick", &["A", "B"], false, None, 2000, 91);
 
     let peer_fallback = DirectMessage {
         version: WireVersion::new(),
@@ -239,16 +255,14 @@ async fn only_the_author_defines_and_ends_and_choices_stay_inside_the_poll() {
             fixture.local_account_id(),
             fixture.peer_account_id(),
             peer_target,
-            "Peer",
-            vec!["A".to_owned(), "B".to_owned()],
-            false,
-            true,
-            None,
         )
         .unwrap_err();
-    assert!(matches!(refused, MessageHistoryError::PollNotAuthor));
+    assert!(matches!(
+        refused,
+        MessageHistoryError::PollTargetUnavailable
+    ));
 
-    send_definition(&fixture, target, "Pick", &["A", "B"], false, None, 3000, 5);
+    send_definition(&fixture, target, 3000, 5);
     let refused = fixture
         .app
         .message_history()
@@ -293,11 +307,6 @@ async fn only_the_author_defines_and_ends_and_choices_stay_inside_the_poll() {
             fixture.local_account_id(),
             fixture.peer_account_id(),
             target,
-            "Pick",
-            vec!["A".to_owned(), "B".to_owned()],
-            false,
-            true,
-            None,
         )
         .unwrap_err();
     assert!(matches!(
@@ -309,17 +318,8 @@ async fn only_the_author_defines_and_ends_and_choices_stay_inside_the_poll() {
 #[tokio::test]
 async fn a_vote_is_archived_and_encoded_as_a_poll_history_entry() {
     let fixture = Fixture::new().await;
-    let target = poll_message(&fixture, "History", 2000, 91);
-    send_definition(
-        &fixture,
-        target,
-        "History",
-        &["Yes", "No"],
-        false,
-        None,
-        3000,
-        5,
-    );
+    let target = poll_message(&fixture, "History", &["Yes", "No"], false, None, 2000, 91);
+    send_definition(&fixture, target, 3000, 5);
     receive_vote(&fixture, target, 0b1, 70, 4000).await;
     let end = fixture
         .app
@@ -358,4 +358,41 @@ async fn a_vote_is_archived_and_encoded_as_a_poll_history_entry() {
             .iter()
             .any(|entry| matches!(entry, hub_store::MessageArchiveHistoryEntry::PollEnd { .. }))
     );
+}
+
+/// M1 (opus-branch-polls): the fallback message keeps the definition it owes
+/// in its own commit, so a quit or a failed send between the two packets is
+/// finished from the owed row; a held definition settles it.
+#[tokio::test]
+async fn a_poll_message_keeps_its_owed_definition_until_one_is_held() {
+    let fixture = Fixture::new().await;
+    let target = poll_message(&fixture, "Owed?", &["A", "B"], false, None, 2000, 91);
+    let owed = || {
+        fixture
+            .app
+            .message_history()
+            .owed_poll_targets(&fixture.local.device, fixture.local_account_id())
+            .unwrap()
+    };
+    assert_eq!(owed(), vec![(fixture.peer_account_id(), target)]);
+    assert!(poll_of(&fixture).is_none());
+
+    send_definition(&fixture, target, 3000, 5);
+    assert!(
+        owed().is_empty(),
+        "the held definition settles what was owed"
+    );
+    let poll = poll_of(&fixture).expect("the definition from the owed row opens the card");
+    assert_eq!(poll.question, "Owed?");
+    let again = fixture
+        .app
+        .message_history()
+        .poll_definition_draft(
+            &fixture.local.device,
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            target,
+        )
+        .unwrap_err();
+    assert!(matches!(again, MessageHistoryError::PollAlreadyDefined));
 }

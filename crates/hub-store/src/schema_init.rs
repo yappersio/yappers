@@ -270,6 +270,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MESSAGE_ARCHIVE_POLL_VOTES)?;
     write.open_table(schema::MESSAGE_ARCHIVE_POLL_TALLIES)?;
     write.open_table(schema::MESSAGE_ARCHIVE_POLL_ENDS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_POLL_OWED)?;
     write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_DM_PINNED_BY_TIME)?;
     write.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;

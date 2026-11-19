@@ -170,7 +170,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["poll_not_author", "Only the poll's author can end it.", "Anketi yalnızca sahibi bitirebilir."],
   ["poll_invalid_choices", "That choice does not fit this poll. Pick again.", "Bu seçim ankete uymuyor. Yeniden seç."],
   ["poll_option_out_of_range", "That option is no longer part of this poll. Refresh the conversation.", "Bu seçenek artık ankette yok. Sohbeti yenile."],
-  ["poll_setup_failed", "The poll message was sent but its options did not. Retry the poll setup.", "Anket mesajı gönderildi ama seçenekleri gönderilemedi. Anket kurulumunu yeniden dene."],
+  ["poll_setup_failed", "The poll message was sent but its options did not. They're sent again the next time Yappers starts.", "Anket mesajı gönderildi ama seçenekleri gönderilemedi. Yappers bir sonraki açılışında yeniden gönderilir."],
   ["dm_pin_target_missing", "That message is gone.", "Bu mesaj artık yok."],
   ["content_resource_policy_stale", "The file policy changed. Refresh its settings before saving.", "Dosya ayarları değişti. Kaydetmeden önce yenile."],
   ["content_resource_policy_refresh_pending", "The file policy was saved. Refresh the view to see it.", "Dosya ayarları kaydedildi. Görmek için ekranı yenile."],

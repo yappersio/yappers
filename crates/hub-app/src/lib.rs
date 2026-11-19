@@ -398,7 +398,8 @@ pub use friend_packet_authoring::{
 pub use friend_packet_ingress::{FriendPacketIngress, FriendPacketIngressError};
 pub use friend_packet_outbound::{
     FriendPacketDelivery, FriendPacketOutboundError, enqueue_friend_packet_completing_send,
-    enqueue_friend_packet_for_retry, retry_friend_deliveries, send_friend_packet,
+    enqueue_friend_packet_for_retry, enqueue_friend_packet_owing_poll, retry_friend_deliveries,
+    send_friend_packet,
 };
 pub use friend_private_decision::{
     FriendBlockOutcome, FriendPrivateDecisionAuthoring, FriendPrivateDecisionError,
@@ -452,6 +453,7 @@ pub use message_history::{
     ConversationPlaceholder, ConversationPoll, ConversationReaction, ConversationReply,
     ConversationReplyState, DirectMessageDraft, DirectMessageSharedContentPage,
     DirectMessageSharedEntry, DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases,
+    PollMessageDraft,
 };
 pub use own_devices::{INACTIVE_AFTER_MS, OwnDeviceReview, UNUSED_AFTER_MS};
 pub use pairing_admission::{PairingApproverAdmissionError, VerifiedPairingApproverProof};

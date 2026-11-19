@@ -538,11 +538,13 @@ impl DesktopState {
         self.send_packet_for_request(peer, draft, None).await
     }
 
-    /// Polls: sends a poll's fallback message and its definition, or, when
-    /// `target_delivery_id` names a fallback this device already sent, only
-    /// the definition again. A definition the local send refuses after the
-    /// message went out answers `setup_failed`, so the caller can offer a
-    /// retry without sending a second message.
+    /// Polls: sends a poll's fallback message, which keeps the definition it
+    /// owes in the same commit, then the definition; or, when
+    /// `target_delivery_id` names a fallback this device sent, only the owed
+    /// definition again. A definition that does not go out after the message
+    /// did answers `setup_failed` with the message: the owed definition stays
+    /// and goes out on a retry or on the next start
+    /// ([`Self::resume_owed_poll_definitions`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn send_direct_poll(
         &self,
@@ -559,35 +561,87 @@ impl DesktopState {
             .as_deref()
             .map(parse_delivery_id)
             .transpose()?;
-        let mut message = None;
-        let delivery = match target {
-            Some(target) => target,
+        let (message, delivery) = match target {
+            Some(target) => (self.sent_poll_message(peer, target)?, target),
             None => {
-                let (device, binding) = self
-                    .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
-                    .await?;
-                let draft = {
-                    let _operation = self.operations.write().await;
-                    if !self.device_binding_is_current(&binding, &device) {
-                        device.lock();
-                        return Err(DesktopStateError::MessageHistory);
-                    }
-                    let draft = hub_app::run_store_work(|| {
-                        self.app.message_history().poll_message_draft(
-                            device.identity().account_id(),
-                            peer,
-                            &question,
-                        )
-                    });
-                    device.lock();
-                    draft.map_err(map_change_error)?
+                let ready = self.ready_account()?;
+                let StartupAccount::Ready(identity) = ready else {
+                    unreachable!("ready_account returned a non-ready account")
                 };
-                let sent = self.send_packet_for_request(peer, draft, None).await?;
+                let draft = hub_app::run_store_work(|| {
+                    self.app.message_history().poll_message_draft(
+                        identity.account_id(),
+                        peer,
+                        &question,
+                        options,
+                        multiple,
+                        show_voters,
+                        ends_at_ms,
+                    )
+                })
+                .map_err(map_change_error)?;
+                let sent = self
+                    .send_packet_owing_poll(peer, draft.message, None, Some(&draft.owed))
+                    .await?;
                 let delivery = parse_delivery_id(&sent.delivery_id)?;
-                message = Some(sent);
-                delivery
+                (sent, delivery)
             }
         };
+        match self.send_owed_poll_definition(peer, delivery).await {
+            Ok(definition) => Ok(DirectPollResponse {
+                message,
+                definition_delivery_id: Some(definition.delivery_id),
+                setup_failed: false,
+            }),
+            Err(error) => {
+                tracing::warn!(?error, "dm poll: the owed definition did not go out");
+                Ok(DirectPollResponse {
+                    message,
+                    definition_delivery_id: None,
+                    setup_failed: true,
+                })
+            }
+        }
+    }
+
+    /// The delivery of the poll message `target` this device sent to `peer`.
+    fn sent_poll_message(
+        &self,
+        peer: hub_core::ids::AccountId,
+        target: hub_core::ids::DeliveryId,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        let account = identity.account_id();
+        let message =
+            hub_app::run_store_work(|| self.app.store().message_archive().message(account, target))
+                .map_err(|_| DesktopStateError::MessageHistory)?
+                .filter(|message| {
+                    message.peer_account_id() == peer
+                        && message.direction() == hub_crypto::LocalMessageDirection::Outgoing
+                })
+                .ok_or(DesktopStateError::MessageHistory)?;
+        Ok(hub_app::run_store_work(|| {
+            self.packet_delivery_response(
+                account,
+                hub_app::FriendPacketDelivery {
+                    peer_account: peer,
+                    delivery_id: target,
+                    packet_id: message.packet_id(),
+                    path: hub_app::FriendDeliveryPath::Deferred,
+                    delivery_state_degraded: false,
+                },
+            )
+        }))
+    }
+
+    /// Sends the definition the own poll message `target` owes `peer`.
+    async fn send_owed_poll_definition(
+        &self,
+        peer: hub_core::ids::AccountId,
+        target: hub_core::ids::DeliveryId,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
             .await?;
@@ -603,31 +657,49 @@ impl DesktopState {
                     device.signing_device(),
                     account,
                     peer,
-                    delivery,
-                    &question,
-                    options,
-                    multiple,
-                    show_voters,
-                    ends_at_ms,
+                    target,
                 )
             });
             device.lock();
             draft.map_err(map_change_error)?
         };
-        match self.send_packet_for_request(peer, draft, None).await {
-            Ok(definition) => Ok(DirectPollResponse {
-                message: message.ok_or(DesktopStateError::MessageHistory)?,
-                definition_delivery_id: Some(definition.delivery_id),
-                setup_failed: false,
-            }),
-            Err(error) => match message {
-                Some(message) => Ok(DirectPollResponse {
-                    message,
-                    definition_delivery_id: None,
-                    setup_failed: true,
-                }),
-                None => Err(error),
-            },
+        self.send_packet_for_request(peer, draft, None).await
+    }
+
+    /// Polls: sends every definition this device's own poll messages still
+    /// owe, as a start does after a quit or crash between the two packets.
+    /// A definition that fails stays owed for the next start or a retry.
+    pub async fn resume_owed_poll_definitions(&self) {
+        let owed = match self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await
+        {
+            Ok((device, _binding)) => {
+                let account = device.identity().account_id();
+                let owed = hub_app::run_store_work(|| {
+                    self.app
+                        .message_history()
+                        .owed_poll_targets(device.signing_device(), account)
+                });
+                device.lock();
+                owed
+            }
+            Err(error) => {
+                tracing::debug!(?error, "dm poll: no device to resume owed definitions");
+                return;
+            }
+        };
+        let owed = match owed {
+            Ok(owed) => owed,
+            Err(error) => {
+                tracing::warn!(?error, "dm poll: reading the owed definitions failed");
+                return;
+            }
+        };
+        for (peer, target) in owed {
+            if let Err(error) = self.send_owed_poll_definition(peer, target).await {
+                tracing::warn!(?error, "dm poll: an owed definition stays owed");
+            }
         }
     }
 
