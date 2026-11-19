@@ -176,12 +176,25 @@ impl LogSubject {
 
     /// The subject index key bytes. Every subject keys on its header; a share decision's
     /// details stay in the row value so a newer decision replaces the older one per contact.
-    fn key_bytes(&self) -> Vec<u8> {
+    pub(super) fn key_bytes(&self) -> Vec<u8> {
         let encoded = self.encode();
         match self {
             Self::ShareDecision { .. } => encoded[..SUBJECT_HEADER_BYTES].to_vec(),
             _ => encoded,
         }
+    }
+
+    /// Checks that `encoded` is a subject index key: a full subject, except a share decision,
+    /// whose index key is its header alone.
+    pub(super) fn validate_index_key(encoded: &[u8]) -> Result<(), MessageArchiveStoreError> {
+        if encoded.first() == Some(&SHARE_DECISION_KIND) {
+            return if encoded.len() == SUBJECT_HEADER_BYTES {
+                Ok(())
+            } else {
+                Err(MessageArchiveStoreError::InvalidRecord)
+            };
+        }
+        Self::decode(encoded).map(|_| ())
     }
 
     pub(super) fn decode(encoded: &[u8]) -> Result<Self, MessageArchiveStoreError> {

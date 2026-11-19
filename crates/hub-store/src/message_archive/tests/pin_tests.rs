@@ -76,6 +76,14 @@ fn row(store: &Store, account: AccountId, peer: AccountId, target: DeliveryId) -
         .map(|pin| pin.pinned)
 }
 
+/// A pin register row has its history log subject, so the audit counts it.
+#[test]
+fn a_pinned_dm_passes_the_archive_audit() {
+    let (_dir, store, account, peer, targets) = fixture(1);
+    apply(&store, account, peer, targets[0], true, 1_000, 10);
+    super::super::audit::audit(&store.database()).unwrap();
+}
+
 /// The later `(changed_at_ms, pin_delivery_id)` wins whatever order the
 /// records arrive in.
 #[test]

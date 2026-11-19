@@ -88,12 +88,40 @@ fn encode(pin: &ArchivedPin) -> Vec<u8> {
     bytes
 }
 
-pub(super) fn decode(key: &[u8], value: &[u8]) -> Result<ArchivedPin, MessageArchiveStoreError> {
-    if key.len() != KEY_BYTES || value.len() != VALUE_FIXED_BYTES + CHECKSUM_BYTES {
+/// The account, peer and target a pin register key names.
+pub(super) fn decode_key(
+    key: &[u8],
+) -> Result<(AccountId, AccountId, DeliveryId), MessageArchiveStoreError> {
+    if key.len() != KEY_BYTES {
         return Err(MessageArchiveStoreError::Corrupt(
             "DM pin row has the wrong length",
         ));
     }
+    let account_id = AccountId::from_bytes(
+        key[..32]
+            .try_into()
+            .map_err(|_| MessageArchiveStoreError::Corrupt("DM pin account is invalid"))?,
+    );
+    let peer_account_id = AccountId::from_bytes(
+        key[32..64]
+            .try_into()
+            .map_err(|_| MessageArchiveStoreError::Corrupt("DM pin peer is invalid"))?,
+    );
+    let target = DeliveryId::from_bytes(
+        key[64..]
+            .try_into()
+            .map_err(|_| MessageArchiveStoreError::Corrupt("DM pin target is invalid"))?,
+    );
+    Ok((account_id, peer_account_id, target))
+}
+
+pub(super) fn decode(key: &[u8], value: &[u8]) -> Result<ArchivedPin, MessageArchiveStoreError> {
+    if value.len() != VALUE_FIXED_BYTES + CHECKSUM_BYTES {
+        return Err(MessageArchiveStoreError::Corrupt(
+            "DM pin row has the wrong length",
+        ));
+    }
+    let (_, _, target) = decode_key(key)?;
     let (body, sum) = value.split_at(VALUE_FIXED_BYTES);
     if checksum(CHECKSUM_CONTEXT, body).as_bytes() != sum {
         return Err(MessageArchiveStoreError::Corrupt(
@@ -116,11 +144,8 @@ pub(super) fn decode(key: &[u8], value: &[u8]) -> Result<ArchivedPin, MessageArc
     let changed_at_ms = reader.u64()?;
     let pin_delivery_id = DeliveryId::from_bytes(reader.array::<16>()?);
     let actor = AccountId::from_bytes(reader.array::<32>()?);
-    let target: [u8; 16] = key[KEY_BYTES - 16..]
-        .try_into()
-        .map_err(|_| MessageArchiveStoreError::Corrupt("DM pin target is invalid"))?;
     Ok(ArchivedPin {
-        target: DeliveryId::from_bytes(target),
+        target,
         pinned,
         changed_at_ms,
         pin_delivery_id,
