@@ -395,6 +395,32 @@ pub(super) fn remove_log_subject_in_write(
     remove_row(&mut log, history_seq, &subject.key_bytes())
 }
 
+/// Removes `subject`'s row and subject index row when either is held; a subject the log never
+/// held is a no-op, as removing a pin target that had no pin is.
+pub(super) fn remove_log_subject_if_present_in_write(
+    write: &redb::WriteTransaction,
+    subject: LogSubject,
+) -> Result<(), MessageArchiveStoreError> {
+    let mut log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
+    let Some(history_seq) = log
+        .remove(log_subject_key(&subject.key_bytes()).as_slice())?
+        .map(|previous| decode_sequence(previous.value()))
+        .transpose()?
+    else {
+        return Ok(());
+    };
+    let Some(removed) = log.remove(log_row_key(history_seq).as_slice())? else {
+        return Ok(());
+    };
+    let stored = LogSubject::decode(removed.value())?;
+    if stored.key_bytes() != subject.key_bytes() {
+        return Err(MessageArchiveStoreError::Corrupt(
+            "history log row does not match its subject",
+        ));
+    }
+    Ok(())
+}
+
 fn remove_row(
     log: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     history_seq: u64,

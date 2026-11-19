@@ -9,7 +9,7 @@ use redb::{ReadableDatabase, ReadableTable};
 use super::{
     changes::{record_in_write, tombstone_in_write},
     codec::{CHECKSUM_BYTES, SliceReader, checksum},
-    history::{LogSubject, append_log_in_write},
+    history::{LogSubject, append_log_in_write, remove_log_subject_if_present_in_write},
     model::{MessageArchiveStoreError, RecordMetadata},
 };
 use crate::{Store, schema};
@@ -242,6 +242,14 @@ pub(super) fn remove_target_in_write(
                 index_key(account, peer, held.changed_at_ms, held.pin_delivery_id).as_slice(),
             )?;
     }
+    remove_log_subject_if_present_in_write(
+        write,
+        LogSubject::Pin {
+            account_id: account,
+            peer_account_id: peer,
+            target,
+        },
+    )?;
     Ok(())
 }
 

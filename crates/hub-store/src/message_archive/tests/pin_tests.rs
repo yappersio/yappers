@@ -176,6 +176,37 @@ fn deleting_a_message_removes_its_pin() {
     assert_eq!(row(&store, account, peer, target), None);
 }
 
+/// Deleting a pinned message takes its pin's history log row, so the conversation's history
+/// page stays readable.
+#[test]
+fn deleting_a_pinned_message_keeps_the_history_page_readable() {
+    let (_dir, store, account, peer, targets) = fixture(1);
+    let target = targets[0];
+    apply(&store, account, peer, target, true, 2_000, 50);
+    let write = store.database().begin_write().unwrap();
+    write_tombstone_in_write(
+        &write,
+        account,
+        target,
+        Tombstone {
+            peer_account_id: peer,
+            author_account_id: account,
+            deleted_at_ms: 3_000,
+        },
+    )
+    .unwrap();
+    write.commit().unwrap();
+    let page = store
+        .message_archive()
+        .history_page(account, 0, 64, 1 << 20)
+        .unwrap();
+    assert!(
+        page.entries
+            .iter()
+            .all(|entry| !matches!(entry, crate::MessageArchiveHistoryEntry::Pin { .. }))
+    );
+}
+
 #[test]
 fn clearing_a_conversation_removes_its_pins() {
     let (_dir, store, account, peer, targets) = fixture(2);
