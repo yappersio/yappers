@@ -252,9 +252,11 @@ class MainActivity : TauriActivity() {
 
   private fun acceptNotificationIntent(source: Intent) {
     if (source.action == ColdPushNotifications.OPEN_NEWEST) {
-      notificationEngine?.queueNewest()
       val slot = source.getStringExtra(ColdPushNotifications.EXTRA_SLOT)
         ?.takeIf(PushPayload::isSlot)
+      // A routed notice belongs to one account and one target; only the generic hint opens
+      // the newest conversation of whichever account ends up active.
+      if (PushNoticePolicy.opensNewest(slot)) notificationEngine?.queueNewest()
       // The slot waits for the page; a mounted page also hears the event and takes it.
       pendingRoutedSlot = slot
       val view = activeWebView ?: return
