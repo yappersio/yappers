@@ -435,13 +435,16 @@ struct ScopedSpaceAvatarSummaryDto {
 }
 
 /// What a channel carries, by its stable wire name (plan milestone M12, ADR
-/// 0055 owner decision 43): messages, or live voice. Its creation names it
-/// for good.
+/// 0055 owner decision 43): messages, live voice, or -- plan slice S1 -- an
+/// app room. Its creation names it for good. This build renders an app room
+/// as the "needs a newer Yappers" card (`ScopedChannelType::App`), and
+/// refuses to create one through the channel command.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopedChannelType {
     Text,
     Voice,
+    App,
 }
 
 /// Only a channel the local account reads is listed; `mode` is how it may
@@ -790,16 +793,18 @@ fn scoped_space_summary_dto(summary: ScopedSpaceSummary) -> ScopedSpaceSummaryDt
     }
 }
 
-/// `RoomChannelType` decodes only through its own two named consts
-/// (`hub_core::room_scoped_control`'s `closed_kind!` macro), as
-/// `scoped_channel_mode_dto` states for the access mode.
-fn scoped_channel_type(channel_type: RoomChannelType) -> ScopedChannelType {
+/// `RoomChannelType` is an open kind: this build knows `TEXT`, `VOICE` and
+/// (plan slice S1) `APP`, and a later build may add more. A code this build
+/// does not know cannot reach a folded channel (its creation validates the
+/// type), but the mapping still never panics on remote data; anything but
+/// text or voice renders as the app-room update card.
+pub(super) fn scoped_channel_type(channel_type: RoomChannelType) -> ScopedChannelType {
     if channel_type == RoomChannelType::TEXT {
         ScopedChannelType::Text
     } else if channel_type == RoomChannelType::VOICE {
         ScopedChannelType::Voice
     } else {
-        unreachable!("closed channel type")
+        ScopedChannelType::App
     }
 }
 
@@ -1785,6 +1790,7 @@ impl DesktopState {
         let (kind, writes) = match channel_type {
             ScopedChannelType::Text => (RoomChannelType::TEXT, true),
             ScopedChannelType::Voice => (RoomChannelType::VOICE, false),
+            ScopedChannelType::App => (RoomChannelType::APP, true),
         };
         let channel_id =
             scoped.create_channel_of_type(signing, room_id, name, kind, icon, access, now)?;
@@ -2591,6 +2597,38 @@ mod tests {
     }
 
     use super::*;
+
+    /// Plan slice S1: an app room is a real channel the core admits, so a
+    /// Space that contains one must serialize without panicking (the old
+    /// mapping had no arm for it) and say what it is. The dashboard maps the
+    /// type through the same function.
+    #[test]
+    fn an_app_room_serializes_as_an_app_channel() {
+        let summary = |channel_type| ScopedChannelSummary {
+            channel_id: RoomChannelId::from_bytes([7; 32]),
+            name: hub_core::room_channel::RoomChannelName::new("app".to_owned()).unwrap(),
+            topic: None,
+            icon: None,
+            pinned_count: 0,
+            is_private: false,
+            mode: RoomChannelAccessMode::READ_WRITE,
+            channel_type,
+            voice_standing: None,
+            chat_channel_id: None,
+            unread_count: 0,
+            category_id: None,
+            order_key: hub_core::fractional_index::OrderKey::first(),
+            removed_member_may_read: false,
+        };
+        for (channel_type, expected) in [
+            (RoomChannelType::TEXT, "text"),
+            (RoomChannelType::VOICE, "voice"),
+            (RoomChannelType::APP, "app"),
+        ] {
+            let dto = scoped_channel_summary_dto(summary(channel_type));
+            assert_eq!(serde_json::to_value(dto).unwrap()["channelType"], expected);
+        }
+    }
 
     /// Mirrors the established `state/*` test-harness convention (see e.g.
     /// `state/device_unlock_lock_tests.rs`'s own `ready_state`): a fresh

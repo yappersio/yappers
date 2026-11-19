@@ -698,6 +698,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   noChannelsTitle: "Henüz kanal yok",
   channelMissingTitle: "Bu kanal burada değil",
   channelMissingDescription: "Silindi ya da artık erişimin yok.",
+  channelAppUpdateTitle: "Bu uygulama odası daha yeni bir Yappers istiyor",
+  channelAppUpdateDescription: "Uygulama odası bir mini uygulamadır. Açmak için Yappers'ı güncelle.",
   spaceDepartedTitle: "Artık üye değilsin",
   invitePeople: "Kişi davet et",
   markAllRead: "Tümünü okundu işaretle",
