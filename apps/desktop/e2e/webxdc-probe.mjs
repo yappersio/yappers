@@ -15,7 +15,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -28,6 +28,7 @@ import {
   assertRuntimeE2eExecutable,
   runtimeTargetDirectory,
 } from "./runtime/runtime-feature.mjs";
+import { assertPlatformRunStatus, waitForReport } from "./webxdc-platform-checks.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
@@ -579,29 +580,7 @@ async function runPlatformSmoke() {
     assert.equal(report.runs?.length, 2, "the platform smoke must open the app twice");
     for (const [index, run] of report.runs.entries()) {
       const label = `run ${index + 1}`;
-      assert.equal(run.opened?.open, true, `${label}: the runner did not open`);
-      assert.equal(run.opened?.available, true, label);
-      assert.equal(
-        run.opened?.inPrivate,
-        true,
-        `${label}: the app view must use a non-persistent store`,
-      );
-      assert.ok(
-        Number.isInteger(run.opened?.proxyPort) && run.opened.proxyPort > 0,
-        `${label}: the status must name the proxy trap port: ${JSON.stringify(run.opened?.proxyPort)}`,
-      );
-      if (process.platform === "darwin") {
-        assert.equal(
-          run.opened?.contentRules,
-          true,
-          `${label}: the block-all content rule list must be installed`,
-        );
-      }
-      const proxyClosed = Number.isInteger(run.proxyProbe) && run.proxyProbe >= 1;
-      assert.ok(
-        proxyClosed,
-        `${label}: the proxy trap did not close and count a connection (${run.proxyProbe})`,
-      );
+      assertPlatformRunStatus(run, label, process.platform);
       const probe = run.probe;
       assert.ok(probe && probe.done === true, `${label}: the app did not finish its probe`);
       const burst = assertBurstUpdates(run.updates, label);
@@ -679,12 +658,6 @@ async function runPlatformSmoke() {
         run.status?.pageLoads?.some((line) => line.includes("/index.html")),
         `${label}: the app view did not load the xdc document: ${JSON.stringify(run.status?.pageLoads)}`,
       );
-      assert.equal(run.closed?.open, false, label);
-      assert.equal(
-        run.closed?.dataDirRemoved,
-        true,
-        `${label}: the view data directory must be gone`,
-      );
       process.stdout.write(`\n${label}:\n`);
       printTable(probe);
     }
@@ -724,44 +697,7 @@ async function runPlatformSmoke() {
   }
 }
 
-/// Wait for the injected main-page probe to write its final report, or fail
-/// with the app's stderr when the process exits or the report stops moving.
-async function waitForReport(file, child, stderrText) {
-  const deadline = Date.now() + 300_000;
-  let lastStage = null;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(
-        `the app exited before writing its report: ${String(stderrText()).slice(-4000)}`,
-      );
-    }
-    try {
-      const report = JSON.parse(await readFile(file, "utf8"));
-      if (report.stage !== lastStage) {
-        lastStage = report.stage;
-        process.stderr.write(
-          `[webxdc] platform probe stage: ${lastStage} (${report.runId ?? "?"} ${report.href ?? ""})\n`,
-        );
-      }
-      if (
-        report.stage === "finished" ||
-        report.stage === "unavailable" ||
-        report.stage === "error" ||
-        report.stage === "timeout" ||
-        report.error !== undefined
-      ) {
-        return report;
-      }
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-    }
-    await delay(500);
-  }
-  throw new Error(
-    `the app did not finish its report (last stage ${lastStage}): ` +
-      String(stderrText()).slice(-4000),
-  );
-}/// A fresh data directory starts on the account picker with an empty slot.
+/// A fresh data directory starts on the account picker with an empty slot.
 /// Adding the account swaps into it, which is what the onboarding UI does.
 async function ensureAccountSlot(page) {
   const listed = await invoke(page, "accounts_list");

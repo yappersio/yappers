@@ -1,0 +1,92 @@
+// The platform smoke's pure report checks, shared with `webxdc-platform-checks.test.mjs`:
+// the run assertions and the report polling must be testable without an app.
+
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+
+/// Assert one platform run's host status rows.
+export function assertPlatformRunStatus(run, label, platform) {
+  assert.equal(run.opened?.open, true, `${label}: the runner did not open`);
+  assert.equal(run.opened?.available, true, label);
+  assert.equal(
+    run.opened?.inPrivate,
+    true,
+    `${label}: the app view must use a non-persistent store`,
+  );
+  assert.ok(
+    Number.isInteger(run.opened?.proxyPort) && run.opened.proxyPort > 0,
+    `${label}: the status must name the proxy trap port: ${JSON.stringify(run.opened?.proxyPort)}`,
+  );
+  if (platform === "darwin") {
+    // The WKContentRuleList compile is async: the open status is captured
+    // before it finishes, so only the status after the document loads has it.
+    assert.equal(
+      run.status?.contentRules,
+      true,
+      `${label}: the block-all content rule list must be installed after the document loads`,
+    );
+  }
+  const proxyClosed = Number.isInteger(run.proxyProbe) && run.proxyProbe >= 1;
+  assert.ok(
+    proxyClosed,
+    `${label}: the proxy trap did not close and count a connection (${run.proxyProbe})`,
+  );
+  assert.equal(run.closed?.open, false, label);
+  assert.equal(
+    run.closed?.dataDirRemoved,
+    true,
+    `${label}: the view data directory must be gone`,
+  );
+}
+
+/// Wait for the injected main-page probe to write its final report, or fail
+/// with the app's stderr when the process exits or the report stops moving.
+export async function waitForReport(
+  file,
+  child,
+  stderrText,
+  {
+    readText = (path) => readFile(path, "utf8"),
+    wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+    now = Date.now,
+    deadlineMs = 300_000,
+    onStage = (stage, report) => {
+      process.stderr.write(
+        `[webxdc] platform probe stage: ${stage} (${report.runId ?? "?"} ${report.href ?? ""})\n`,
+      );
+    },
+  } = {},
+) {
+  const deadline = now() + deadlineMs;
+  let lastStage = null;
+  while (now() < deadline) {
+    if (child.exitCode !== null) {
+      throw new Error(
+        `the app exited before writing its report: ${String(stderrText()).slice(-4000)}`,
+      );
+    }
+    try {
+      const report = JSON.parse(await readText(file));
+      if (report.stage !== lastStage) {
+        lastStage = report.stage;
+        onStage(lastStage, report);
+      }
+      if (
+        report.stage === "finished" ||
+        report.stage === "unavailable" ||
+        report.stage === "error" ||
+        report.stage === "timeout" ||
+        report.error !== undefined
+      ) {
+        return report;
+      }
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+    await wait(500);
+  }
+  throw new Error(
+    `the app did not finish its report (last stage ${lastStage}): ` +
+      String(stderrText()).slice(-4000),
+  );
+}
