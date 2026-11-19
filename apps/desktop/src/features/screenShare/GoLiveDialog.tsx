@@ -10,6 +10,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubChoiceCards } from "../../shared/ui/primitive/HubChoiceCards";
+import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 
 import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
@@ -215,6 +216,18 @@ export function GoLiveDialogView({
             },
           ]}
         />
+        {choice.surface === "window" && (
+          <div data-scope="go-live" data-part="window-tip"
+            className="hub-has-scope hub-scope-go-live hub-has-part hub-part-window-tip"
+          >
+            <span data-scope="go-live" data-part="window-tip-label"
+              className="hub-has-scope hub-scope-go-live hub-has-part hub-part-window-tip-label"
+            >
+              {text.windowTipLead}
+            </span>
+            <HubInfoTip label={text.windowTipLabel}>{text.windowTip}</HubInfoTip>
+          </div>
+        )}
         {loading ? (
           <p data-scope="go-live" data-part="loading" role="status"
             className="hub-has-scope hub-scope-go-live hub-has-part hub-part-loading"
