@@ -363,6 +363,9 @@ mod space_presence;
 pub use space_presence::ScopedContactPresence;
 #[cfg(test)]
 mod space_presence_tests;
+mod sticker_authoring;
+#[cfg(test)]
+mod sticker_tests;
 // ADR 0055 plan slice S34d, owner decisions 29, 32 and 33: the sweep that
 // completes, in a channel, the keys, records and rotations a batch admitted
 // from elsewhere could not carry there.
@@ -461,9 +464,9 @@ pub use projection::{
     ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageView,
     ScopedOwnershipOfferSummary, ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary,
     ScopedReplyState, ScopedRoleSummary, ScopedSpaceAvatarSummary, ScopedSpaceMember,
-    ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage, ScopedSpaceSummary, ScopedSyncingSpace,
-    ScopedSyncingState, ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus,
-    ScopedVoiceParticipant,
+    ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage, ScopedSpaceSummary, ScopedStickerPackItem,
+    ScopedSyncingSpace, ScopedSyncingState, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
+    ScopedVoiceLinkStatus, ScopedVoiceParticipant,
 };
 pub use purge::{ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow};
 pub use reactions::{MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_REACTION_CHIPS};
@@ -1197,6 +1200,26 @@ pub enum ScopedRoomError {
     /// A sticker marker or its attachment does not satisfy the sticker rules.
     #[error("the sticker does not satisfy the sticker rules")]
     InvalidSticker,
+    /// A sticker's canonical bytes are over the 512 KiB bound.
+    #[error("the sticker is over its size bound")]
+    StickerTooLarge,
+    /// The local account holds no `MANAGE_EXPRESSIONS` in the Space whose
+    /// hidden expressions channel it tried to write.
+    #[error("room {room_id:?} account {account_id:?} lacks manage_expressions")]
+    ExpressionsPermission {
+        room_id: RoomId,
+        account_id: AccountId,
+    },
+    /// The Space has no expressions channel yet and this device may not
+    /// create one.
+    #[error("room {room_id:?} has not enabled stickers")]
+    ExpressionsNotEnabled { room_id: RoomId },
+    /// The Space's sticker pack already lists the maximum number of items.
+    #[error("the Space sticker pack is full ({max} items)")]
+    ExpressionsFull { max: usize },
+    /// A Space pack item could not be read or verified on this device.
+    #[error("the Space sticker pack item is unavailable")]
+    ExpressionsUnavailable,
     #[error(transparent)]
     Durable(#[from] hub_store::RoomScopedDurableStoreError),
     /// ADR 0055 plan slice S7a: a fault from the local, per-device
@@ -3974,6 +3997,19 @@ impl ScopedRoomUseCases {
             .map(|target| self.require_reply_target(room_id, channel_id, target))
             .transpose()?;
         require_text_channel(&context_state, channel_id)?;
+        let expressions_channel = context_state
+            .channel(channel_id)
+            .is_some_and(|channel| channel.expressions);
+        if expressions_channel
+            && !context_state.permission_of(account_id).is_some_and(|mask| {
+                mask.contains(hub_core::room_permissions::RoomPermissions::MANAGE_EXPRESSIONS)
+            })
+        {
+            return Err(ScopedRoomError::ExpressionsPermission {
+                room_id,
+                account_id,
+            });
+        }
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
@@ -4548,49 +4584,60 @@ impl ScopedRoomUseCases {
             });
         }
         if message.author_account_id != account_id {
-            // Where the tombstone would lie: this device's next position in
-            // its lane, standing as the fold would judge it.
-            let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
-            let (author_seq, _) = authoring::next_author_step(
-                self.app.store(),
-                writer,
-                account_id,
-                device.device_id(),
-                device.generation(),
-            )?;
-            let lane = LaneChainId {
-                channel_id,
-                account_id,
-                membership,
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-            };
-            // The lane was anchored at this device's governance just now
-            // (`Self::ensure_writer_lane`), so the position's anchor holds
-            // every loss of the lane this device holds; the content index
-            // has the last word (`index::require_content`).
-            let anchors = hub_room::ChainAnchors {
-                anchored_from: Some(author_seq),
-                holds_from: hub_room::lane_losses(&*state, &lane)
-                    .into_iter()
-                    .map(|loss| (loss, author_seq))
-                    .collect(),
-            };
-            let standing = hub_room::lane_standing_at(
-                &*state,
-                &anchors,
-                &lane.at(author_seq),
-                StatementReading::Kept,
-            );
-            match standing.verdict(ContentNeed::ModDelete) {
-                ScopedAuthorization::Admit => {}
-                ScopedAuthorization::Pending { missing } => {
-                    return Err(ScopedRoomError::Pending {
-                        missing: missing.len(),
-                    });
-                }
-                ScopedAuthorization::NoEffect(reason) | ScopedAuthorization::Reject(reason) => {
-                    return Err(ScopedRoomError::Rejected(*reason));
+            // Test round 1, GIFs, design decision 7.2: inside the hidden
+            // expressions channel a `MANAGE_EXPRESSIONS` holder removes any
+            // pack item, without the ordinary `delete_others_messages` bit.
+            let expressions_manager = state
+                .channel(channel_id)
+                .is_some_and(|channel| channel.expressions)
+                && state.permission_of(account_id).is_some_and(|mask| {
+                    mask.contains(hub_core::room_permissions::RoomPermissions::MANAGE_EXPRESSIONS)
+                });
+            if !expressions_manager {
+                // Where the tombstone would lie: this device's next position in
+                // its lane, standing as the fold would judge it.
+                let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
+                let (author_seq, _) = authoring::next_author_step(
+                    self.app.store(),
+                    writer,
+                    account_id,
+                    device.device_id(),
+                    device.generation(),
+                )?;
+                let lane = LaneChainId {
+                    channel_id,
+                    account_id,
+                    membership,
+                    device_id: device.device_id(),
+                    device_generation: device.generation(),
+                };
+                // The lane was anchored at this device's governance just now
+                // (`Self::ensure_writer_lane`), so the position's anchor holds
+                // every loss of the lane this device holds; the content index
+                // has the last word (`index::require_content`).
+                let anchors = hub_room::ChainAnchors {
+                    anchored_from: Some(author_seq),
+                    holds_from: hub_room::lane_losses(&*state, &lane)
+                        .into_iter()
+                        .map(|loss| (loss, author_seq))
+                        .collect(),
+                };
+                let standing = hub_room::lane_standing_at(
+                    &*state,
+                    &anchors,
+                    &lane.at(author_seq),
+                    StatementReading::Kept,
+                );
+                match standing.verdict(ContentNeed::ModDelete) {
+                    ScopedAuthorization::Admit => {}
+                    ScopedAuthorization::Pending { missing } => {
+                        return Err(ScopedRoomError::Pending {
+                            missing: missing.len(),
+                        });
+                    }
+                    ScopedAuthorization::NoEffect(reason) | ScopedAuthorization::Reject(reason) => {
+                        return Err(ScopedRoomError::Rejected(*reason));
+                    }
                 }
             }
         }

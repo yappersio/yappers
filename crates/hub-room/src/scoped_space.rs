@@ -45,6 +45,8 @@ mod fingerprint;
 #[cfg(any(test, feature = "fold-oracle"))]
 mod fold;
 pub(crate) mod judge;
+#[cfg(test)]
+mod judge_tests;
 mod profile;
 
 pub use fingerprint::content_fingerprint;
@@ -584,6 +586,8 @@ pub enum ScopedRejectReason {
     PinAlreadyLive,
     #[error("issuer lacks add_reactions permission")]
     ReactionPermissionDenied,
+    #[error("issuer lacks manage_expressions permission in the expressions channel")]
+    ExpressionsPermissionDenied,
     #[error("author lacks attach_files permission")]
     AttachPermissionDenied,
     #[error("reaction does not name a message create of its own channel")]

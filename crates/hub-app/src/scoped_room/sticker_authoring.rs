@@ -1,0 +1,429 @@
+//! Sticker authoring and the Space pack (test round 1, GIFs, design slice
+//! D8).
+//!
+//! A sticker message is an ordinary attachment message carrying exactly one
+//! still WebP and the even `sticker` marker, so an older client sees a plain
+//! image file. The Space pack reuses the hidden expressions channel: every
+//! item is one such message there, listed up to
+//! [`hub_core::limits::SPACE_EXPRESSIONS_MAX_ITEMS`] and removed by deleting
+//! its message. Sending a pack item into a channel makes the one encrypted
+//! copy that channel and epoch need; a later send of the same sticker in the
+//! same context reuses that attachment origin, so the pack is one blob per
+//! item and a channel is one blob per sticker.
+//!
+//! The expressions channel has its own write rule: `manage_expressions`
+//! alone, never `send_message` or `attach_files` stacked on top (the channel
+//! exists only to hold the pack). Outside it, a sticker needs both ordinary
+//! bits like any attachment.
+
+use std::path::PathBuf;
+
+use hub_core::{
+    bounded::BoundedVec,
+    channel_message_payload::{
+        ChannelMessageAttachmentReference, ChannelMessagePayload, ChannelMessagePayloadExt,
+    },
+    channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
+    content::ContentFileName,
+    ids::{RoomChannelId, RoomId, RoomOperationId},
+    room_permissions::RoomPermissions,
+    sticker::{STICKER_MAX_BYTES, StickerMarker},
+    wire::{ContentType, WireVersion},
+};
+use hub_crypto::DeviceKeyBundle;
+use hub_net::FilesystemBlobStore;
+
+use super::projection::{ScopedMessageContent, ScopedStickerPackItem};
+use super::{
+    ScopedMessagePageRequest, ScopedMessageSent, ScopedProjectionError, ScopedRoomError,
+    ScopedRoomUseCases, authoring, governance, index, require_text_channel,
+};
+
+impl ScopedRoomUseCases {
+    /// Sends one personal or pack sticker's canonical bytes (the caller
+    /// imported or read them) as a sticker message in `channel_id`.
+    /// `marker.pack_item` names provenance only; the bytes travel in this
+    /// message's own attachment.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_sticker(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        bytes: Vec<u8>,
+        marker: StickerMarker,
+        reply_to: Option<RoomOperationId>,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        marker
+            .validate()
+            .map_err(|_| ScopedRoomError::InvalidSticker)?;
+        if bytes.is_empty() || bytes.len() as u64 > STICKER_MAX_BYTES {
+            return Err(ScopedRoomError::StickerTooLarge);
+        }
+        if *blake3::hash(&bytes).as_bytes() != marker.sticker_id {
+            return Err(ScopedRoomError::InvalidSticker);
+        }
+        let (width, height) =
+            crate::validate_sticker_bytes(&bytes).map_err(|_| ScopedRoomError::InvalidSticker)?;
+        if (width, height) != (marker.width, marker.height) {
+            return Err(ScopedRoomError::InvalidSticker);
+        }
+        let state = governance::state(&self.app, room_id)?;
+        require_text_channel(&state, channel_id)?;
+        if let Some(reference) =
+            self.reusable_sticker_reference(device, room_id, channel_id, marker.sticker_id, &state)?
+        {
+            return self.author_sticker_reference(
+                device, room_id, channel_id, marker, reference, reply_to, now_ms,
+            );
+        }
+        let file = tempfile::Builder::new()
+            .prefix("yappers-sticker-")
+            .suffix(".webp")
+            .tempfile()?;
+        std::fs::write(file.path(), &bytes)?;
+        // Close the handle before the staging path opens it: Windows refuses
+        // a second open of a file another handle still holds.
+        let path = file.into_temp_path();
+        let result = self
+            .send_sticker_file(
+                device,
+                blobs,
+                room_id,
+                channel_id,
+                path.to_path_buf(),
+                marker,
+                reply_to,
+                now_ms,
+            )
+            .await;
+        drop(path);
+        result
+    }
+
+    /// [`Self::send_sticker`] from a file already on disk (a personal
+    /// sticker's canonical copy), without reading it into memory again.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_sticker_from_file(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        path: PathBuf,
+        marker: StickerMarker,
+        reply_to: Option<RoomOperationId>,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        marker
+            .validate()
+            .map_err(|_| ScopedRoomError::InvalidSticker)?;
+        let size = std::fs::metadata(&path)?.len();
+        if size == 0 || size > STICKER_MAX_BYTES {
+            return Err(ScopedRoomError::StickerTooLarge);
+        }
+        self.send_sticker_file(
+            device, blobs, room_id, channel_id, path, marker, reply_to, now_ms,
+        )
+        .await
+    }
+
+    /// Sends one live item of `room_id`'s Space pack into `channel_id`:
+    /// decrypts the pack item, verifies its identity and dimensions, and
+    /// authors the per-context copy. The item body's marker names the item
+    /// as provenance.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_pack_sticker(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        pack_item: RoomOperationId,
+        reply_to: Option<RoomOperationId>,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        let (bytes, mut marker) = self
+            .pack_item_bytes(device, blobs, room_id, pack_item)
+            .await?;
+        marker.pack_item = Some(pack_item);
+        self.send_sticker(
+            device, blobs, room_id, channel_id, bytes, marker, reply_to, now_ms,
+        )
+        .await
+    }
+
+    /// Adds `bytes` as one item of `room_id`'s Space sticker pack: enables
+    /// the hidden expressions channel when this device may create channels,
+    /// refuses the 121st item, and authors the item message with
+    /// `pack_item: None` (it is the canonical copy, not a use of another
+    /// item).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn expressions_add_sticker(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        bytes: Vec<u8>,
+        mut marker: StickerMarker,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        let account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        if !state
+            .permission_of(account_id)
+            .is_some_and(|mask| mask.contains(RoomPermissions::MANAGE_EXPRESSIONS))
+        {
+            return Err(ScopedRoomError::ExpressionsPermission {
+                room_id,
+                account_id,
+            });
+        }
+        let channel_id = match self
+            .expressions_channel(room_id)
+            .map_err(pack_projection_error)?
+        {
+            Some(channel_id) => channel_id,
+            None => {
+                if !state
+                    .permission_of(account_id)
+                    .is_some_and(|mask| mask.contains(RoomPermissions::MANAGE_CHANNELS))
+                {
+                    return Err(ScopedRoomError::ExpressionsNotEnabled { room_id });
+                }
+                self.create_expressions_channel(device, room_id, now_ms)?
+            }
+        };
+        let pack = self
+            .expression_pack(device, room_id)
+            .map_err(pack_projection_error)?;
+        let max = hub_core::limits::SPACE_EXPRESSIONS_MAX_ITEMS;
+        if pack.len() >= max {
+            return Err(ScopedRoomError::ExpressionsFull { max });
+        }
+        marker.pack_item = None;
+        self.send_sticker(
+            device, blobs, room_id, channel_id, bytes, marker, None, now_ms,
+        )
+        .await
+    }
+
+    /// Removes one item from `room_id`'s Space sticker pack by deleting its
+    /// message. The reducer admits the tombstone for the item's author or a
+    /// `manage_expressions` holder.
+    pub fn expressions_remove_sticker(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        pack_item: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let Some(channel_id) = self
+            .expressions_channel(room_id)
+            .map_err(pack_projection_error)?
+        else {
+            return Err(ScopedRoomError::ExpressionsNotEnabled { room_id });
+        };
+        self.delete_message(device, room_id, channel_id, pack_item, now_ms)
+    }
+
+    /// The live items of `room_id`'s Space sticker pack.
+    pub fn expressions_pack(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+    ) -> Result<Vec<ScopedStickerPackItem>, ScopedProjectionError> {
+        self.expression_pack(device, room_id)
+    }
+
+    /// One pack item's canonical WebP, verified against its marker, for a
+    /// picker tile.
+    pub async fn expressions_item_bytes(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        pack_item: RoomOperationId,
+    ) -> Result<Vec<u8>, ScopedRoomError> {
+        self.pack_item_bytes(device, blobs, room_id, pack_item)
+            .await
+            .map(|(bytes, _)| bytes)
+    }
+
+    /// Reads and verifies one pack item's canonical WebP and marker.
+    pub(super) async fn pack_item_bytes(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        pack_item: RoomOperationId,
+    ) -> Result<(Vec<u8>, StickerMarker), ScopedRoomError> {
+        let Some(channel_id) = self
+            .expressions_channel(room_id)
+            .map_err(pack_projection_error)?
+        else {
+            return Err(ScopedRoomError::ExpressionsNotEnabled { room_id });
+        };
+        let view = self
+            .scoped_message_view(device, room_id, channel_id, pack_item)
+            .map_err(pack_projection_error)?
+            .ok_or(ScopedRoomError::ExpressionsUnavailable)?;
+        let ScopedMessageContent::Available {
+            sticker: Some(marker),
+            attachments,
+            ..
+        } = &view.content
+        else {
+            return Err(ScopedRoomError::ExpressionsUnavailable);
+        };
+        if marker.validate().is_err() || attachments.len() != 1 {
+            return Err(ScopedRoomError::ExpressionsUnavailable);
+        }
+        let attachment = &attachments[0];
+        if attachment.state == super::ScopedAttachmentState::Invalid {
+            return Err(ScopedRoomError::ExpressionsUnavailable);
+        }
+        let bytes = self
+            .preview_scoped_attachment(
+                device,
+                blobs,
+                room_id,
+                channel_id,
+                attachment.origin_operation_id,
+                STICKER_MAX_BYTES,
+            )
+            .await?;
+        if *blake3::hash(&bytes).as_bytes() != marker.sticker_id {
+            return Err(ScopedRoomError::ExpressionsUnavailable);
+        }
+        let (width, height) = crate::validate_sticker_bytes(&bytes)
+            .map_err(|_| ScopedRoomError::ExpressionsUnavailable)?;
+        if (width, height) != (marker.width, marker.height) {
+            return Err(ScopedRoomError::ExpressionsUnavailable);
+        }
+        Ok((bytes, marker.as_ref().clone()))
+    }
+
+    /// A live sticker message of `channel_id` whose marker names
+    /// `sticker_id` and whose attachment origin binds the channel's current
+    /// epoch: sending the same sticker again in this context reuses that
+    /// exact attachment instead of encrypting a second copy.
+    fn reusable_sticker_reference(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        sticker_id: [u8; 32],
+        state: &hub_room::GovernanceState,
+    ) -> Result<Option<ChannelMessageAttachmentReference>, ScopedRoomError> {
+        let Some(current) = state
+            .channel_key_epoch(channel_id)
+            .map(|epoch| epoch.epoch_id)
+        else {
+            return Ok(None);
+        };
+        let mut before = None;
+        for _ in 0..3 {
+            let page = self
+                .messages(
+                    device,
+                    room_id,
+                    channel_id,
+                    ScopedMessagePageRequest { before, limit: 100 },
+                )
+                .map_err(pack_projection_error)?;
+            for message in &page.messages {
+                let ScopedMessageContent::Available {
+                    sticker: Some(marker),
+                    attachments,
+                    ..
+                } = &message.content
+                else {
+                    continue;
+                };
+                if marker.sticker_id != sticker_id || attachments.len() != 1 {
+                    continue;
+                }
+                let attachment = &attachments[0];
+                if attachment.state == super::ScopedAttachmentState::Invalid {
+                    continue;
+                }
+                let Some(origin) =
+                    index::attachment_origin(self.app.store(), attachment.origin_operation_id)?
+                else {
+                    continue;
+                };
+                let Ok(publication) = decode_scoped_channel_publication(&origin) else {
+                    continue;
+                };
+                if publication.kind != ChannelPublicationKind::ATTACHMENT
+                    || publication.epoch_id != current
+                {
+                    continue;
+                }
+                let Ok(file_name) = ContentFileName::new(attachment.file_name.clone()) else {
+                    continue;
+                };
+                let Ok(media_type) = ContentType::new(attachment.media_type.clone()) else {
+                    continue;
+                };
+                return Ok(Some(ChannelMessageAttachmentReference {
+                    version: WireVersion::new(),
+                    origin_operation_id: attachment.origin_operation_id,
+                    content_id: attachment.content_id,
+                    ciphertext_blob_hash: attachment.ciphertext_blob_hash,
+                    ciphertext_bytes: attachment.ciphertext_bytes,
+                    plaintext_bytes: attachment.plaintext_bytes,
+                    file_name,
+                    media_type,
+                    ext: Default::default(),
+                }));
+            }
+            let Some(next) = page.next_cursor else {
+                return Ok(None);
+            };
+            before = Some(next);
+        }
+        Ok(None)
+    }
+
+    /// Authors one sticker message from an attachment reference this context
+    /// already holds, without encrypting another copy.
+    #[allow(clippy::too_many_arguments)]
+    fn author_sticker_reference(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        marker: StickerMarker,
+        reference: ChannelMessageAttachmentReference,
+        reply_to: Option<RoomOperationId>,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        let payload = ChannelMessagePayload {
+            version: WireVersion::new(),
+            text: None,
+            attachments: BoundedVec::new(vec![reference])?,
+            ext: ChannelMessagePayloadExt {
+                sticker: Some(marker),
+                ..Default::default()
+            },
+        };
+        self.author_message(
+            device, room_id, channel_id, "", payload, reply_to, None, now_ms, false,
+        )
+    }
+}
+
+/// A pack listing's projection failure as the authoring error a caller can
+/// act on: a room refusal stays itself, anything else means the pack could
+/// not be read here.
+fn pack_projection_error(error: ScopedProjectionError) -> ScopedRoomError {
+    match error {
+        ScopedProjectionError::Room(error) => error,
+        _ => ScopedRoomError::ExpressionsUnavailable,
+    }
+}

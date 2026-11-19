@@ -231,6 +231,43 @@ enum PinRepair {
     NoOwner,
 }
 
+/// The write permission an attachment message needs at its channel: inside
+/// the hidden expressions channel `MANAGE_EXPRESSIONS` alone (the channel
+/// exists only to hold the Space pack, and its managers may hold neither
+/// `send_message` nor `attach_files`), and `attach_files` everywhere else.
+fn require_attachment_write(
+    state: &hub_room::GovernanceState,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    account_id: hub_core::ids::AccountId,
+) -> Result<(), ScopedRoomError> {
+    if state
+        .channel(channel_id)
+        .is_some_and(|channel| channel.expressions)
+    {
+        if state.permission_of(account_id).is_some_and(|mask| {
+            mask.contains(hub_core::room_permissions::RoomPermissions::MANAGE_EXPRESSIONS)
+        }) {
+            return Ok(());
+        }
+        return Err(ScopedRoomError::ExpressionsPermission {
+            room_id,
+            account_id,
+        });
+    }
+    if state
+        .channel_permissions(account_id, channel_id)
+        .is_some_and(|mask| {
+            mask.contains(hub_core::room_permissions::RoomPermissions::ATTACH_FILES)
+        })
+    {
+        return Ok(());
+    }
+    Err(ScopedRoomError::Rejected(
+        hub_room::ScopedRejectReason::AttachPermissionDenied,
+    ))
+}
+
 /// One attachment's staged custody (ADR 0055 plan slice S23b2): its
 /// ciphertext already imported and temporarily held by
 /// [`ScopedRoomUseCases::stage_attachments`], with exactly what
@@ -298,6 +335,61 @@ impl ScopedRoomUseCases {
         if let Err(error) = completed {
             // BE-03: committed; the pin is named on a later repair pass.
             tracing::warn!(?error, "attachment message sent; a pin waits for repair");
+        }
+        Ok(sent)
+    }
+
+    /// Sends one sticker (test round 1, GIFs, design slice D8): a normal
+    /// attachment message carrying exactly one still WebP and the even
+    /// sticker marker, so an older client shows a plain `.webp` attachment.
+    /// The marker's identity is checked against the canonical bytes by the
+    /// caller; this checks its shape and the sticker's size bound before
+    /// anything is staged. `reply_to` makes it a reply like any attachment
+    /// message's.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_sticker_file(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        source_path: PathBuf,
+        marker: hub_core::sticker::StickerMarker,
+        reply_to: Option<RoomOperationId>,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        marker
+            .validate()
+            .map_err(|_| ScopedRoomError::InvalidSticker)?;
+        let file_bytes = std::fs::metadata(&source_path)?.len();
+        if file_bytes == 0 || file_bytes > hub_core::sticker::STICKER_MAX_BYTES {
+            return Err(ScopedRoomError::StickerTooLarge);
+        }
+        let file_name = ContentFileName::new("sticker.webp".to_owned())
+            .map_err(|_| ScopedRoomError::InvalidSticker)?;
+        let media_type = ContentType::new("image/webp".to_owned())
+            .map_err(|_| ScopedRoomError::InvalidSticker)?;
+        let attachment = ScopedOutgoingAttachment {
+            source_path,
+            file_name,
+            media_type,
+        };
+        let mut staged = self
+            .stage_attachments(
+                device,
+                blobs,
+                room_id,
+                channel_id,
+                vec![attachment],
+                now_ms,
+                None,
+            )
+            .await?;
+        let result = self.commit_staged_sticker(device, &mut staged, marker, reply_to, now_ms);
+        let completed = self.finish_staged_attachments(blobs, staged).await;
+        let sent = result?;
+        if let Err(error) = completed {
+            tracing::warn!(?error, "sticker sent; a pin waits for repair");
         }
         Ok(sent)
     }
@@ -374,31 +466,13 @@ impl ScopedRoomUseCases {
         authoring::require_space_member(&preflight, room_id, preflight_account)?;
         require_text_channel(&preflight, channel_id)?;
         authoring::writing_membership(&preflight, room_id, channel_id, preflight_account)?;
-        if !preflight
-            .channel_permissions(preflight_account, channel_id)
-            .is_some_and(|mask| {
-                mask.contains(hub_core::room_permissions::RoomPermissions::ATTACH_FILES)
-            })
-        {
-            return Err(ScopedRoomError::Rejected(
-                hub_room::ScopedRejectReason::AttachPermissionDenied,
-            ));
-        }
+        require_attachment_write(&preflight, room_id, channel_id, preflight_account)?;
         self.refresh_channel_epoch_under_room_lock(device, room_id, channel_id, now_ms)?;
         let account_id = self.local_account_authority(room_id)?.account_id();
         let context_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
         require_text_channel(&context_state, channel_id)?;
-        if !context_state
-            .channel_permissions(account_id, channel_id)
-            .is_some_and(|mask| {
-                mask.contains(hub_core::room_permissions::RoomPermissions::ATTACH_FILES)
-            })
-        {
-            return Err(ScopedRoomError::Rejected(
-                hub_room::ScopedRejectReason::AttachPermissionDenied,
-            ));
-        }
+        require_attachment_write(&context_state, room_id, channel_id, account_id)?;
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
@@ -721,6 +795,40 @@ impl ScopedRoomUseCases {
         reply_to: Option<RoomOperationId>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        self.commit_staged_message(device, staged, text, refs, reply_to, None, now_ms)
+    }
+
+    /// Signs and commits what [`Self::stage_attachments`] staged as one
+    /// sticker message: exactly one attachment and the given marker, no
+    /// caption. Everything [`Self::commit_staged_attachments`] documents
+    /// applies unchanged.
+    pub(super) fn commit_staged_sticker(
+        &self,
+        device: &DeviceKeyBundle,
+        staged: &mut ScopedStagedAttachments,
+        marker: hub_core::sticker::StickerMarker,
+        reply_to: Option<RoomOperationId>,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        if staged.attachments.len() != 1
+            || staged.attachments[0].media_type.as_str() != "image/webp"
+        {
+            return Err(ScopedRoomError::InvalidSticker);
+        }
+        self.commit_staged_message(device, staged, "", &[], reply_to, Some(marker), now_ms)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_staged_message(
+        &self,
+        device: &DeviceKeyBundle,
+        staged: &mut ScopedStagedAttachments,
+        text: &str,
+        refs: &[TextRef],
+        reply_to: Option<RoomOperationId>,
+        sticker: Option<hub_core::sticker::StickerMarker>,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let room_id = staged.room_id;
         let channel_id = staged.channel_id;
         let membership = staged.membership;
@@ -739,6 +847,7 @@ impl ScopedRoomUseCases {
                 version: WireVersion::new(),
                 target_operation_id,
             }),
+            sticker.clone(),
         )?;
 
         // The room lock, held for exactly the remaining synchronous work:
@@ -767,16 +876,7 @@ impl ScopedRoomUseCases {
             .map(|target| self.require_reply_target(room_id, channel_id, target))
             .transpose()?;
         require_text_channel(&context_state, channel_id)?;
-        if !context_state
-            .channel_permissions(account_id, channel_id)
-            .is_some_and(|mask| {
-                mask.contains(hub_core::room_permissions::RoomPermissions::ATTACH_FILES)
-            })
-        {
-            return Err(ScopedRoomError::Rejected(
-                hub_room::ScopedRejectReason::AttachPermissionDenied,
-            ));
-        }
+        require_attachment_write(&context_state, room_id, channel_id, account_id)?;
         let current_membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         // P-MODERATION-SCALE: never signed earlier than the lane's last
@@ -928,7 +1028,8 @@ impl ScopedRoomUseCases {
             object_nonce,
             message: Some(message_id_body),
         };
-        let payload_bytes = attachment_message_body(caption, attachment_refs, &refs, reply_to)?;
+        let payload_bytes =
+            attachment_message_body(caption, attachment_refs, &refs, reply_to, sticker)?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
             &object_identity,
@@ -1023,9 +1124,11 @@ fn attachment_message_body(
     references: Vec<ChannelMessageAttachmentReference>,
     text_refs: &[TextRef],
     reply_to: Option<ChannelMessageReplyReference>,
+    sticker: Option<hub_core::sticker::StickerMarker>,
 ) -> Result<Vec<u8>, ScopedRoomError> {
     let mut ext = ChannelMessagePayloadExt::default();
     ext.set_text_refs(text_refs);
+    ext.sticker = sticker;
     let payload = ChannelMessagePayload {
         ext,
         version: WireVersion::new(),

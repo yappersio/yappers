@@ -247,6 +247,50 @@ impl ScopedRoomUseCases {
         )
     }
 
+    /// The Space's current GIPHY content rating (test round 1, GIFs, design
+    /// slice D2), the `pg-13` default when no update carries one.
+    pub fn giphy_rating(
+        &self,
+        room_id: RoomId,
+    ) -> Result<hub_core::giphy::GiphyRating, ScopedRoomError> {
+        Ok(governance::state(&self.app, room_id)?.giphy_rating())
+    }
+
+    /// Sets the Space's GIPHY content rating (test round 1, GIFs, design
+    /// slice D2): one `SPACE_UPDATED` carrying only the even extension field
+    /// 2, so a Space can change its rating without renaming itself. Needs
+    /// `manage_space`, which the reducer decides. Returns the update's own
+    /// operation id.
+    pub fn set_giphy_rating(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        rating: hub_core::giphy::GiphyRating,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let action = RoomSpaceUpdatedAction {
+            version: WireVersion::new(),
+            name: None,
+            description: None,
+            ext: hub_core::room_scoped_control::RoomSpaceUpdatedExt {
+                giphy_rating: Some(rating),
+                ..Default::default()
+            },
+        };
+        action.validate_shape()?;
+        let control = RoomScopedControlAction::space_updated(&action)?;
+        self.author_space_setting(
+            device,
+            room_id,
+            &control,
+            vec![
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::Space { room_id },
+            ],
+            now_ms,
+        )
+    }
+
     /// Deletes the Space for everyone (`SPACE_ARCHIVED`, ADR 0055 owner
     /// decision 72): only its owner may, which the reducer decides, and it
     /// is terminal -- see the module doc's "Deletion". Every channel this

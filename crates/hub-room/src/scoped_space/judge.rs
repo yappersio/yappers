@@ -78,6 +78,12 @@ pub trait GovernanceView {
 
     /// A channel's type, `None` for a channel this governance does not hold.
     fn channel_kind(&self, channel_id: RoomChannelId) -> Option<RoomChannelType>;
+    /// Whether the channel is the hidden expressions channel that holds the
+    /// Space sticker pack. There `manage_expressions` alone authorizes a
+    /// message, an edit or an attachment.
+    fn channel_expressions(&self, _channel_id: RoomChannelId) -> bool {
+        false
+    }
     fn channel_permission_override(
         &self,
         _channel: RoomChannelId,
@@ -350,12 +356,17 @@ impl ContentNeed {
     }
 
     /// This need's verdict for an author standing at `standing` in its lane.
-    fn verdict(self, standing: &Standing) -> ScopedAuthorization {
+    /// `expressions` is whether the channel is the hidden Space sticker
+    /// pack's: there `manage_expressions` is the whole write permission.
+    fn verdict(self, standing: &Standing, expressions: bool) -> ScopedAuthorization {
         let reads = || {
             standing
                 .access
                 .verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied)
         };
+        if expressions && matches!(self, Self::WriteSend | Self::WriteAttach | Self::ModDelete) {
+            return expression_write_verdict(standing);
+        }
         match self {
             Self::Lane | Self::Tombstone => ScopedAuthorization::Admit,
             Self::Read => reads(),
@@ -436,6 +447,7 @@ pub(super) fn need_verdicts<G: GovernanceView>(
     reading: StatementReading,
 ) -> [ScopedAuthorization; ContentNeed::COUNT] {
     let voice = view.channel_kind(position.chain.channel_id) == Some(RoomChannelType::VOICE);
+    let expressions = view.channel_expressions(position.chain.channel_id);
     let standing = lane_permission_at(view, anchors, position, reading);
     ContentNeed::ALL.map(|need| {
         let voiceless = matches!(
@@ -450,10 +462,31 @@ pub(super) fn need_verdicts<G: GovernanceView>(
             return ScopedAuthorization::Reject(ScopedRejectReason::VoiceChannelContent);
         }
         match &standing {
-            Ok(standing) => need.verdict(standing),
+            Ok(standing) => need.verdict(standing, expressions),
             Err(verdict) => verdict.clone(),
         }
     })
+}
+
+/// The write verdict inside the hidden expressions channel: a
+/// `manage_expressions` holder may write, one whose grant took the bit away
+/// is admitted without effect, and one who never held it is admitted without
+/// effect too rather than refused, so its writer lane never wedges on a
+/// channel it has no business writing. Authoring refuses all three before it
+/// signs.
+fn expression_write_verdict(standing: &Standing) -> ScopedAuthorization {
+    match standing.verdict(
+        RoomPermissions::MANAGE_EXPRESSIONS,
+        ScopedRejectReason::ExpressionsPermissionDenied,
+    ) {
+        ScopedAuthorization::Admit => ScopedAuthorization::Admit,
+        ScopedAuthorization::Pending { .. } => ScopedAuthorization::Pending {
+            missing: Vec::new(),
+        },
+        ScopedAuthorization::NoEffect(_) | ScopedAuthorization::Reject(_) => {
+            ScopedAuthorization::NoEffect(ScopedRejectReason::ExpressionsPermissionDenied)
+        }
+    }
 }
 
 /// How a statement of the loss `loss_id` judges `position`: at or below its

@@ -106,6 +106,7 @@ mod own_devices;
 mod runtime_actor;
 pub mod sibling_wake;
 mod space_waker;
+mod sticker_image;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
 mod dm_pin_reconciliation;
 mod friend_code_resolution;
@@ -229,6 +230,10 @@ pub use clean_image::{
     clean_image, clean_image_cache, clean_image_cache_key, image_dimensions, is_gif,
 };
 pub use photo_metadata::{PhotoStrip, is_photo, strip_photo_metadata, undecodable_photo};
+pub use sticker_image::{
+    ImportedSticker, STICKER_SOURCE_MAX_BYTES, StickerImportError, import_sticker,
+    validate_sticker_bytes,
+};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -580,11 +585,11 @@ pub use scoped_room::{
     ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan,
     ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage,
     ScopedSpaceMemberSearchPage, ScopedSpaceModeration, ScopedSpaceSummary,
-    ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle, ScopedSyncingSpace,
-    ScopedSyncingState, ScopedTextReference, ScopedTextReferenceTarget, ScopedTypingChange,
-    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError,
-    ScopedVoiceParticipant, establish_and_join_scoped_session, scoped_attachment_caption,
-    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
+    ScopedStagedAttachments, ScopedStickerPackItem, ScopedSyncError, ScopedSyncHandle,
+    ScopedSyncingSpace, ScopedSyncingState, ScopedTextReference, ScopedTextReferenceTarget,
+    ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus,
+    ScopedVoiceMediaError, ScopedVoiceParticipant, establish_and_join_scoped_session,
+    scoped_attachment_caption, scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
 };
 pub use scoped_room::{
     MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,

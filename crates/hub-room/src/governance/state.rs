@@ -281,6 +281,9 @@ pub struct GovernanceState {
     title_tops: BTreeMap<(AccountId, DeviceId, u32), (u64, RoomOperationId)>,
     name: Option<RoomName>,
     description: Option<hub_core::room_scoped_control::RoomDescription>,
+    /// The Space-wide GIPHY rating the current `SPACE_UPDATED` sets, `None`
+    /// while no update carries one (the default is `pg-13`).
+    giphy_rating: Option<hub_core::giphy::GiphyRating>,
     archived: bool,
     /// Whether a stored record this build cannot apply is critical
     /// (P-FORWARD-COMPAT slice 4): this build then writes no governance here.
@@ -423,6 +426,7 @@ impl GovernanceState {
             title_tops: BTreeMap::new(),
             name: None,
             description: None,
+            giphy_rating: None,
             archived: false,
             update_required: false,
             avatar: None,
@@ -1290,6 +1294,15 @@ impl GovernanceState {
     }
     pub fn description(&self) -> Option<&str> {
         self.description.as_ref().map(|text| text.as_str())
+    }
+
+    /// The Space's GIPHY content rating (test round 1, GIFs, design slice
+    /// D2), `pg-13` unless a `SPACE_UPDATED` set one.
+    #[must_use]
+    pub fn giphy_rating(&self) -> hub_core::giphy::GiphyRating {
+        self.giphy_rating
+            .unwrap_or(hub_core::giphy::GiphyRating::PG_13)
+            .effective()
     }
     pub fn genesis_operation_id(&self) -> Option<RoomOperationId> {
         self.genesis.as_ref().map(|genesis| genesis.operation_id)
@@ -3127,6 +3140,11 @@ impl GovernanceView for GovernanceState {
     }
     fn channel_kind(&self, channel_id: RoomChannelId) -> Option<RoomChannelType> {
         self.view.channel_kind(channel_id)
+    }
+
+    fn channel_expressions(&self, channel_id: RoomChannelId) -> bool {
+        self.channel(channel_id)
+            .is_some_and(|channel| channel.expressions)
     }
 
     fn account_incarnations(&self, account_id: AccountId) -> impl Iterator<Item = RoomOperationId> {

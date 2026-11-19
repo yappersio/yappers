@@ -988,6 +988,23 @@ pub struct ScopedMessageView {
     pub references: Vec<ScopedTextReference>,
 }
 
+/// One live item of a Space's sticker pack (test round 1, GIFs, design
+/// slice D8): a message in the hidden expressions channel that carries one
+/// valid sticker marker and exactly one attachment. `create_operation_id` is
+/// the pack item's own id; the attachment is fetched through the ordinary
+/// scoped attachment path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedStickerPackItem {
+    pub message_id: RoomMessageId,
+    pub create_operation_id: RoomOperationId,
+    pub title: String,
+    pub width: u16,
+    pub height: u16,
+    pub sticker_id: [u8; 32],
+    pub origin_operation_id: RoomOperationId,
+    pub created_at_ms: u64,
+}
+
 /// One message's typed Space-wake targets (#170), resolved before the due
 /// pass chooses registrations.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1480,6 +1497,66 @@ impl ScopedRoomUseCases {
                     && state.channel_access(local, *channel_id).is_some()
             })
             .map(|(channel_id, _)| channel_id))
+    }
+
+    /// The live items of `room_id`'s Space sticker pack, newest first
+    /// (test round 1, GIFs, design slice D8): messages in the hidden
+    /// expressions channel that carry a valid sticker marker and exactly one
+    /// attachment, capped at [`hub_core::limits::SPACE_EXPRESSIONS_MAX_ITEMS`].
+    pub fn expression_pack(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+    ) -> Result<Vec<ScopedStickerPackItem>, ScopedProjectionError> {
+        let Some(channel_id) = self.expressions_channel(room_id)? else {
+            return Ok(Vec::new());
+        };
+        let max = hub_core::limits::SPACE_EXPRESSIONS_MAX_ITEMS;
+        let mut items = Vec::new();
+        let mut before = None;
+        loop {
+            let page = self.messages(
+                device,
+                room_id,
+                channel_id,
+                ScopedMessagePageRequest { before, limit: 100 },
+            )?;
+            for message in page.messages {
+                let ScopedMessageContent::Available {
+                    sticker: Some(marker),
+                    attachments,
+                    ..
+                } = &message.content
+                else {
+                    continue;
+                };
+                if marker.validate().is_err() || attachments.len() != 1 {
+                    continue;
+                }
+                let attachment = &attachments[0];
+                if attachment.state == ScopedAttachmentState::Invalid {
+                    continue;
+                }
+                items.push(ScopedStickerPackItem {
+                    message_id: message.message_id,
+                    create_operation_id: message.create_operation_id,
+                    title: marker.title.as_str().to_owned(),
+                    width: marker.width,
+                    height: marker.height,
+                    sticker_id: marker.sticker_id,
+                    origin_operation_id: attachment.origin_operation_id,
+                    created_at_ms: message.created_at_ms,
+                });
+                if items.len() >= max {
+                    return Ok(items);
+                }
+            }
+            let Some(next) = page.next_cursor else {
+                break;
+            };
+            before = Some(next);
+        }
+        Ok(items)
     }
 
     pub(super) fn project_channel_summary(
