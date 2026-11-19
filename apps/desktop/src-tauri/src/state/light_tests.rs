@@ -240,10 +240,49 @@ async fn mailbox_light_runtime_stores_an_incoming_dm_and_updates_the_badge() {
             assert_eq!(notices[0].1, "hello light runtime");
         }
 
-        // App lock: the same watcher path keeps the label and drops the body. The notice text
-        // was already recorded; the content check is the light runtime's own rule.
+        // App lock: the same watcher path keeps the label and drops the body. A second DM
+        // delivered after the lock is what proves the watcher reads the hidden state.
         sink.hidden.store(true, Ordering::Release);
         assert!(sink.content_hidden());
+        let packet = state_a
+            .send_packet(
+                account_b_id.clone(),
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
+                hub_core::direct_message::DirectMessage::encode_text("hidden body", None).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            packet.delivery_path,
+            FriendDeliveryPathSnapshot::Deferred
+                | FriendDeliveryPathSnapshot::MailboxSubmitted
+                | FriendDeliveryPathSnapshot::DirectDelivered
+                | FriendDeliveryPathSnapshot::DirectOnly
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let _ = light.poll_now().await;
+                if sink.notices.lock().unwrap().len() >= 2 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+        })
+        .await
+        .expect("the locked watcher raises the second notice");
+        {
+            let notices = sink.notices.lock().unwrap();
+            assert_eq!(notices.len(), 2);
+            assert_eq!(
+                notices[1].1, "",
+                "a locked light notice carries no message body"
+            );
+        }
+        assert_eq!(
+            host.entry_for_test(&slot).unwrap().unread_count,
+            2,
+            "the locked notice still counts the unread DM"
+        );
 
         light.stop().await;
 
@@ -262,7 +301,11 @@ async fn mailbox_light_runtime_stores_an_incoming_dm_and_updates_the_badge() {
             .await
             .unwrap();
         let page = serde_json::to_value(page).unwrap();
-        assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            page["messages"].as_array().unwrap().len(),
+            2,
+            "both the unlocked-arrival DM and the locked-arrival DM survive the handover"
+        );
         let _ = state_a.shutdown_network().await;
         let _ = state_b.shutdown_network().await;
     })
@@ -341,6 +384,10 @@ async fn light_runtime_cost_stays_flat_for_one_and_five_accounts() {
     .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let (one_rss, one_threads) = measure();
+    assert!(
+        one_rss > 0.0 && one_threads > 0,
+        "the process measurement must work, got {one_rss} MiB/{one_threads} threads"
+    );
     assert_eq!(one.task_count(), 2, "one watcher pair per light runtime");
     one.stop().await;
 
@@ -363,6 +410,24 @@ async fn light_runtime_cost_stays_flat_for_one_and_five_accounts() {
     let (five_rss, five_threads) = measure();
     let tasks: usize = five.iter().map(LightRuntime::task_count).sum();
     assert_eq!(tasks, 10, "the host tasks stay two per light runtime");
+    assert!(
+        five_rss > 0.0 && five_threads > 0,
+        "the process measurement must work, got {five_rss} MiB/{five_threads} threads"
+    );
+    // Four more light runtimes share the process: a bounded number of endpoint threads and
+    // memory, not a per-account polling thread or a full second runtime. The measurement is
+    // process-wide and other tests run in parallel, so the bound leaves noise headroom while
+    // still failing on a runaway per-account cost.
+    assert!(
+        five_threads <= one_threads.saturating_add(128),
+        "four more light runtimes added {} threads ({one_threads} -> {five_threads})",
+        five_threads.saturating_sub(one_threads)
+    );
+    assert!(
+        five_rss <= one_rss + 512.0,
+        "four more light runtimes added {:.1} MiB ({one_rss:.1} -> {five_rss:.1})",
+        five_rss - one_rss
+    );
     println!(
         "light runtime cost: baseline {baseline_rss:.1} MiB/{baseline_threads} threads; \
          one {one_rss:.1} MiB/{one_threads} threads; five {five_rss:.1} MiB/{five_threads} threads; \

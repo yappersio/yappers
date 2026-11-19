@@ -618,6 +618,44 @@ mod tests {
         assert!(!slot_is_eligible(&entry(Some("11"), None), &path, 0));
     }
 
+    /// A real `PasswordArgon2id` device vault, not an empty directory: the slot stays
+    /// push-only and the light start refuses it before opening the store.
+    #[tokio::test]
+    async fn a_password_sealed_device_vault_keeps_the_slot_push_only() {
+        use hub_net::EndpointMode;
+
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state
+            .create_account_with_password(Some("correct horse battery".to_owned()))
+            .await
+            .expect("the password account is created");
+        drop(state);
+
+        assert!(
+            vault_needs_password(directory.path()),
+            "the fixture's device vault is sealed with the app password"
+        );
+        assert!(!slot_is_eligible(
+            &entry(Some("11"), None),
+            directory.path(),
+            hub_core::time::unix_now_ms_saturating()
+        ));
+        let result = LightRuntime::start_with_sink(
+            SlotId::parse("0001020304050607").unwrap(),
+            directory.path(),
+            None,
+            Some(EndpointMode::LocalOnly),
+            hub_core::time::unix_now_ms_saturating(),
+            Arc::new(SilentSink),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(LightRuntimeError::PasswordSealed)),
+            "a password-sealed slot must never open a light store"
+        );
+    }
+
     /// The whole-app lock (or a locked chat) never lets a light notice carry its text.
     #[test]
     fn a_locked_light_notice_keeps_the_label_and_no_content() {
