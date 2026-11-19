@@ -3204,6 +3204,60 @@ async fn nothing_queued_for_a_banned_member_is_written() {
     );
 }
 
+/// Owner decision 2026-11-19 (SEC-1): a kick stops honest peers serving the
+/// removed member at once -- it is in no visible scope -- and the writer
+/// drops every frame queued for it.
+#[tokio::test(start_paused = true)]
+async fn a_kicked_member_is_served_no_scope_and_its_queued_answer_is_cut() {
+    use hub_core::room_scope::RoomScopeKind;
+
+    let owner = TestAccount::create("sec1-kick-serve-owner").await;
+    let member = TestAccount::create("sec1-kick-serve-member").await;
+    let (room_id, general) = join_space_with_members(&owner, &[&member], 1_000);
+    let visible = sync::visible_scopes_for_peer(&owner.app, room_id, member.account_id())
+        .expect("read the member's visible scopes");
+    assert!(
+        visible.iter().any(|scope| {
+            scope.kind == RoomScopeKind::CHANNEL_AUTHORITY && scope.channel_id == Some(general)
+        }),
+        "a member reads the channel before the kick: {visible:?}"
+    );
+
+    let (mut peer, owner_session) =
+        StalledPeer::connect(&owner, &member, room_id, general, 1_600).await;
+    let later = short_messages(&owner, room_id, general, "later", 1_700);
+    peer.write(want_ops(&later)).await;
+    settle().await;
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, member.account_id(), 2_200)
+        .expect("the owner kicks the member");
+    settle().await;
+    let visible = sync::visible_scopes_for_peer(&owner.app, room_id, member.account_id())
+        .expect("read the kicked member's visible scopes");
+    assert!(
+        visible.is_empty(),
+        "a kicked member may see no scope: {visible:?}"
+    );
+
+    let stopping = tokio::spawn(owner_session.stop_revoked());
+    settle().await;
+    let (frames, ended) = peer.read_all().await;
+    let _ = stopping.await.expect("the owner's stop does not panic");
+    assert!(ended, "the owner's writer outlived the session");
+    assert!(
+        frames.last().is_some_and(closes_done),
+        "the session's close is the last frame: {:?}",
+        frames.last()
+    );
+    let carried = carried(&frames);
+    assert!(
+        later.iter().all(|id| !carried.contains(id)),
+        "an answer queued before the kick reached the kicked member"
+    );
+}
+
 /// Test round 1, N2: stopping a session for its peer's lost authority -- as
 /// the runtime stops a revoked device's, with no topic withheld -- cuts what
 /// its writer still holds, whatever its class. The owner's writer is held on
