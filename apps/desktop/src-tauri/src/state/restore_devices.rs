@@ -254,7 +254,7 @@ impl DesktopState {
         // Held across the native setters, relay checks included, on purpose: a second read waits
         // and gets this read's result instead of applying the same settings again.
         let mut delivered = self.restore_preferences.lock().await;
-        let Some(hash) = self
+        let Some(pending_hash) = self
             .app
             .pending_account_backup_adoption()
             .ok()
@@ -265,6 +265,10 @@ impl DesktopState {
             *delivered = None;
             return (None, None, Vec::new());
         };
+        let installed = self.app.restore_backup_preferences();
+        // Deliver with the hash of the copy whose settings these are: a newer offer can replace
+        // the journal row meanwhile, and finishing that row would drop a copy never installed.
+        let hash = installed.as_ref().map_or(pending_hash, |(hash, _)| *hash);
         if let Some(held) = delivered.as_ref()
             && held.ciphertext_hash == hash
         {
@@ -275,8 +279,8 @@ impl DesktopState {
             );
         }
         let mut settings_skipped = Vec::new();
-        let preferences = match self.app.restore_backup_preferences() {
-            Some(preferences) => Some(
+        let preferences = match installed {
+            Some((_, preferences)) => Some(
                 self.install_native_preferences(&preferences, &mut settings_skipped)
                     .await,
             ),

@@ -595,7 +595,11 @@ impl HubApp {
             .store()
             .account_backup_adoptions()
             .finish(identity.account_id(), ciphertext_hash)?;
-        self.forget_restore_backup_preferences();
+        // A journal row that is no longer this copy's (a newer offer replaced it) was not
+        // finished, so the settings that were delivered must stay readable.
+        if finished {
+            self.forget_restore_backup_preferences();
+        }
         Ok(finished)
     }
 
