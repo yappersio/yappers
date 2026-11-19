@@ -243,16 +243,10 @@ impl HubApp {
         {
             return true;
         }
-        let ignored_or_blocked = self.current_account_view(local).is_ok_and(|view| {
-            view.snapshot
-                .id_body
-                .contacts
-                .as_slice()
-                .iter()
-                .any(|contact| {
-                    contact.peer_account == peer
-                        && matches!(contact.state, ContactState::IGNORED | ContactState::BLOCKED)
-                })
+        let ignored_or_blocked = self.current_view(local).is_ok_and(|view| {
+            view.contact(peer).is_some_and(|contact| {
+                matches!(contact.state, ContactState::IGNORED | ContactState::BLOCKED)
+            })
         });
         ignored_or_blocked
             || crate::relationship_freeze_evidence::pair_ended_by_removal(self, local, peer)
