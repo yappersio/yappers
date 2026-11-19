@@ -306,7 +306,13 @@ export function accountNoticePolicy(
     policy:
       preferences.desktop && !preferences.doNotDisturb ? "direct" : "none",
     showContent: preferences.showContent,
-    mutedChats: activeTimedChatMutes(preferences, now),
+    // The end time travels with the mute: a light runtime of this account reads it after the
+    // page is gone, so the mute must expire without the page saving it again.
+    mutedUntil: Object.fromEntries(
+      Object.entries(preferences.mutedUntil)
+        .filter(([key, until]) => key.startsWith("chat:") && until > now)
+        .map(([key, until]) => [key.slice("chat:".length), until]),
+    ),
   };
 }
 

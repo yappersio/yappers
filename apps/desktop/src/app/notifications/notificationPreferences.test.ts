@@ -159,7 +159,7 @@ describe("the notification preferences store", () => {
     expect(save).toHaveBeenCalledWith({
       policy: "none",
       showContent: true,
-      mutedChats: [],
+      mutedUntil: {},
     });
 
     save.mockClear();
@@ -173,12 +173,15 @@ describe("the notification preferences store", () => {
     expect(save).toHaveBeenCalledWith({
       policy: "none",
       showContent: true,
-      mutedChats: ["dm:peer"],
+      mutedUntil: { "dm:peer": until },
     });
   });
 
   it("derives direct notices from desktop notifications and Do Not Disturb", () => {
-    expect(accountNoticePolicy(DEFAULT_NOTIFICATION_PREFERENCES).policy).toBe("direct");
+    expect(accountNoticePolicy(DEFAULT_NOTIFICATION_PREFERENCES)).toMatchObject({
+      policy: "direct",
+      mutedUntil: {},
+    });
     expect(
       accountNoticePolicy({
         ...DEFAULT_NOTIFICATION_PREFERENCES,

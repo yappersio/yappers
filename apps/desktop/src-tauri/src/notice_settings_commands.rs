@@ -14,7 +14,7 @@ pub struct AccountNoticePolicyInput {
     policy: NoticePolicy,
     show_content: bool,
     #[serde(default)]
-    muted_chats: Vec<String>,
+    muted_until: std::collections::BTreeMap<String, u64>,
 }
 
 /// Saves what the account's notification settings allow its light runtime to raise.
@@ -27,7 +27,7 @@ pub fn set_account_notice_policy(
     notice_settings::update(&directory, |settings| {
         settings.policy = policy.policy;
         settings.show_content = policy.show_content;
-        settings.muted_chats = policy.muted_chats;
+        settings.muted_until = policy.muted_until;
     })
     .map_err(|error| {
         tracing::warn!(%error, "the account notice policy could not be saved");

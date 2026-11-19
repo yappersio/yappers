@@ -223,7 +223,10 @@ impl LightNotices {
 
     fn allows(&self, peer: AccountId) -> bool {
         let chat = format!("dm:{}", crate::state::encode_id(peer.as_bytes()));
-        self.settings.notifies() && !self.settings.chat_muted(&chat)
+        self.settings.notifies()
+            && !self
+                .settings
+                .chat_muted(&chat, hub_core::time::unix_now_ms_saturating())
     }
 
     fn show(&self, body: String) {
@@ -799,7 +802,10 @@ mod tests {
             language: Some(NoticeLanguage::Tr),
             ..AccountNoticeSettings::default()
         };
-        settings.muted_chats = vec![format!("dm:{}", crate::state::encode_id(peer.as_bytes()))];
+        settings.muted_until.insert(
+            format!("dm:{}", crate::state::encode_id(peer.as_bytes())),
+            hub_core::time::unix_now_ms_saturating() + 60_000,
+        );
         let (notices, sink) = notices_with(settings);
         notices.direct_message(peer, "secret", false);
         assert!(sink.notices.lock().unwrap().is_empty());

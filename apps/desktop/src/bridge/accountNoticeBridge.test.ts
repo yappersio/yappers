@@ -19,13 +19,13 @@ it("saves the active account's notice policy", async () => {
   await saveAccountNoticePolicy({
     policy: "none",
     showContent: false,
-    mutedChats: ["dm:peer"],
+    mutedUntil: { "dm:other": 42 },
   });
   expect(invoke).toHaveBeenCalledExactlyOnceWith("set_account_notice_policy", {
     policy: {
       policy: "none",
       showContent: false,
-      mutedChats: ["dm:peer"],
+      mutedUntil: { "dm:other": 42 },
     },
   });
 });
@@ -46,7 +46,7 @@ it("keeps a refused save from breaking the settings page", async () => {
     saveAccountNoticePolicy({
       policy: "direct",
       showContent: true,
-      mutedChats: [],
+      mutedUntil: {},
     }),
   ).resolves.toBeUndefined();
   await expect(saveAccountNoticeLanguage("en")).resolves.toBeUndefined();

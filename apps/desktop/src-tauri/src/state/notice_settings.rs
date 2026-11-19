@@ -7,7 +7,7 @@
 //! notices are on, content shows, and the system language applies. A light runtime only serves
 //! direct messages and calls, so "direct" is the only open policy it can use.
 
-use std::{io, path::Path, sync::Mutex};
+use std::{collections::BTreeMap, io, path::Path, sync::Mutex};
 
 use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
@@ -18,8 +18,9 @@ use super::settings_file::{read_settings_file_with_limit, write_settings_file};
 pub(crate) const NOTICE_SETTINGS_FILE: &str = "notice-settings.json";
 /// The bound on one read; a policy is a few booleans and a bounded mute list.
 const MAX_BYTES: u64 = 256 * 1_024;
-/// The most muted chats a policy may carry, matching the webview's document bound.
-const MAX_MUTED_CHATS: usize = 4_096;
+/// The most muted chats a policy may carry; 1024 keys of the 200-byte bound stay under
+/// [`MAX_BYTES`], and the webview stores at most 512.
+const MAX_MUTED_CHATS: usize = 1_024;
 const MAX_CHAT_KEY: usize = 200;
 
 /// Which notices an account allows. The light runtime serves direct messages and calls only.
@@ -71,8 +72,9 @@ impl NoticeLanguage {
 pub(crate) struct AccountNoticeSettings {
     pub(crate) policy: NoticePolicy,
     pub(crate) show_content: bool,
+    /// Timed chat mutes by chat key (`dm:<peer>` or `group:<id>`), ending at Unix milliseconds.
     #[serde(default)]
-    pub(crate) muted_chats: Vec<String>,
+    pub(crate) muted_until: BTreeMap<String, u64>,
     /// `None` follows the system language.
     #[serde(default)]
     pub(crate) language: Option<NoticeLanguage>,
@@ -83,7 +85,7 @@ impl Default for AccountNoticeSettings {
         Self {
             policy: NoticePolicy::Direct,
             show_content: true,
-            muted_chats: Vec::new(),
+            muted_until: BTreeMap::new(),
             language: None,
         }
     }
@@ -95,9 +97,11 @@ impl AccountNoticeSettings {
         self.policy == NoticePolicy::Direct
     }
 
-    /// Whether `chat` (`dm:<peer>` or `group:<id>`) is muted.
-    pub(crate) fn chat_muted(&self, chat: &str) -> bool {
-        self.muted_chats.iter().any(|key| key == chat)
+    /// Whether `chat` (`dm:<peer>` or `group:<id>`) is muted at `now_ms`.
+    pub(crate) fn chat_muted(&self, chat: &str, now_ms: u64) -> bool {
+        self.muted_until
+            .get(chat)
+            .is_some_and(|until| *until > now_ms)
     }
 
     /// The account's own language, else the system's.
@@ -107,11 +111,14 @@ impl AccountNoticeSettings {
 
     /// Keeps a page-supplied document within the file's bounds and in one canonical order.
     fn bounded(mut self) -> Self {
-        self.muted_chats
-            .retain(|key| !key.is_empty() && key.len() <= MAX_CHAT_KEY);
-        self.muted_chats.sort_unstable();
-        self.muted_chats.dedup();
-        self.muted_chats.truncate(MAX_MUTED_CHATS);
+        self.muted_until
+            .retain(|key, _| !key.is_empty() && key.len() <= MAX_CHAT_KEY);
+        while self.muted_until.len() > MAX_MUTED_CHATS {
+            let Some(last) = self.muted_until.keys().next_back().cloned() else {
+                break;
+            };
+            self.muted_until.remove(&last);
+        }
         self
     }
 }
@@ -196,7 +203,7 @@ mod tests {
         let settings = read(directory.path());
         assert_eq!(settings.policy, NoticePolicy::Direct);
         assert!(settings.show_content);
-        assert!(settings.muted_chats.is_empty());
+        assert!(settings.muted_until.is_empty());
         assert_eq!(settings.language, None);
         assert!(settings.notifies());
     }
@@ -207,14 +214,17 @@ mod tests {
         update(directory.path(), |settings| {
             settings.policy = NoticePolicy::None;
             settings.show_content = false;
-            settings.muted_chats = vec!["dm:aa".to_owned(), "dm:aa".to_owned()];
+            settings.muted_until.insert("dm:bb".to_owned(), 2_000);
             settings.language = Some(NoticeLanguage::Tr);
         })
         .unwrap();
         let settings = read(directory.path());
         assert_eq!(settings.policy, NoticePolicy::None);
         assert!(!settings.show_content);
-        assert_eq!(settings.muted_chats, ["dm:aa"]);
+        assert_eq!(settings.muted_until.get("dm:bb"), Some(&2_000));
+        assert!(settings.chat_muted("dm:bb", 1_999));
+        assert!(!settings.chat_muted("dm:bb", 2_000));
+        assert!(!settings.chat_muted("dm:cc", 1_000));
         assert_eq!(settings.language, Some(NoticeLanguage::Tr));
         assert!(!settings.notifies());
         assert_eq!(settings.language(), NoticeLanguage::Tr);

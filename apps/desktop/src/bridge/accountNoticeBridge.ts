@@ -5,8 +5,8 @@ export interface AccountNoticePolicy {
   /** Direct-message notices on or off; a light runtime serves direct messages and calls. */
   policy: "none" | "direct";
   showContent: boolean;
-  /** `dm:<peer>` chats muted right now, so their notices stay quiet. */
-  mutedChats: string[];
+  /** Timed chat mutes (`dm:<peer>` or `group:<id>`) ending at epoch milliseconds. */
+  mutedUntil: Record<string, number>;
 }
 
 /** The language for the fixed notice words; `null` follows the system language. */
