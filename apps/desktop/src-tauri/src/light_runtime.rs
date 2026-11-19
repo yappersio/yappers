@@ -28,7 +28,7 @@ use tauri::{AppHandle, Manager};
 use crate::account_slots::{AccountEntry, SlotId};
 use crate::state::DesktopState;
 
-/// How many DMs one notice read inspects: the newest page, as the background watcher reads.
+/// How many DMs one page of a notice read inspects; the read pages until the read mark.
 const NOTICE_PAGE_MESSAGES: usize = 50;
 /// The bound on stopping one light runtime's tasks.
 const LIGHT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -227,6 +227,7 @@ impl LightRuntime {
                 Arc::clone(&state),
                 account,
                 Arc::clone(&device),
+                now_ms,
             ),
             spawn_call_watcher(Arc::clone(&sink), slot.clone(), Arc::clone(&state), account),
         ];
@@ -298,6 +299,7 @@ fn spawn_dm_watcher(
     state: Arc<DesktopState>,
     account: AccountId,
     device: Arc<DeviceKeyBundle>,
+    started_at_ms: u64,
 ) -> tauri::async_runtime::JoinHandle<()> {
     let mut invalidations = state.subscribe_state_invalidations();
     tauri::async_runtime::spawn(async move {
@@ -314,42 +316,33 @@ fn spawn_dm_watcher(
                 };
                 let peer = *peer_account_id;
                 let from = told.get(&peer).copied().unwrap_or(0);
-                let page = {
+                let pages = {
                     let app = Arc::clone(state.app());
                     let device = Arc::clone(&device);
                     tokio::task::spawn_blocking(move || {
-                        app.message_history().page(
-                            &device,
-                            account,
-                            peer,
-                            None,
-                            NOTICE_PAGE_MESSAGES,
-                        )
+                        load_pages(|before| {
+                            app.message_history().page(
+                                &device,
+                                account,
+                                peer,
+                                before,
+                                NOTICE_PAGE_MESSAGES,
+                            )
+                        })
                     })
                     .await
                 };
-                let Ok(Ok(page)) = page else {
+                let Ok(Ok(pages)) = pages else {
                     continue;
                 };
-                let fresh = page
-                    .messages
+                let fresh = fresh_messages(&pages, started_at_ms, from);
+                let Some(newest) = fresh
                     .iter()
-                    .filter(|message| {
-                        message.direction == LocalMessageDirection::Incoming
-                            && !message.friend_copy
-                            && message.admitted_at_ms >= from
-                            && unread_after(
-                                message.archive_seq,
-                                message.created_at_ms,
-                                page.read_through_seq,
-                                page.read_through_created_at_ms,
-                            )
-                    })
-                    .collect::<Vec<_>>();
-                let Some(newest) = fresh.iter().max_by_key(|message| message.admitted_at_ms) else {
+                    .max_by_key(|message| (message.admitted_at_ms, message.archive_seq))
+                else {
                     continue;
                 };
-                told.insert(peer, newest.admitted_at_ms.saturating_add(1));
+                told.insert(peer, next_cursor(&fresh));
                 let count = u32::try_from(fresh.len()).unwrap_or(u32::MAX);
                 let hidden = sink.content_hidden()
                     || state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer));
@@ -360,6 +353,69 @@ fn spawn_dm_watcher(
             }
         }
     })
+}
+
+/// Reads newest-first pages until the conversation's read mark or its oldest page.
+fn load_pages<E>(
+    mut load: impl FnMut(Option<&str>) -> Result<hub_app::ConversationHistoryPage, E>,
+) -> Result<Vec<hub_app::ConversationHistoryPage>, E> {
+    let mut pages = Vec::new();
+    let mut before: Option<String> = None;
+    loop {
+        let page = load(before.as_deref())?;
+        let done = page.messages.is_empty() || page.next_before.is_none() || read_reached(&page);
+        before.clone_from(&page.next_before);
+        pages.push(page);
+        if done {
+            return Ok(pages);
+        }
+    }
+}
+
+/// Whether the page's oldest DM is at or before the conversation's read mark, so
+/// every older page is read too.
+fn read_reached(page: &hub_app::ConversationHistoryPage) -> bool {
+    page.read_through_created_at_ms.is_some_and(|through| {
+        page.messages
+            .last()
+            .is_some_and(|oldest| oldest.created_at_ms <= through)
+    })
+}
+
+/// The incoming unread DMs of `pages` newer than the last told archive sequence
+/// and admitted since this light runtime started. Pre-existing unread is not news.
+fn fresh_messages(
+    pages: &[hub_app::ConversationHistoryPage],
+    started_at_ms: u64,
+    from: u64,
+) -> Vec<&hub_app::ConversationMessage> {
+    pages
+        .iter()
+        .flat_map(|page| {
+            page.messages.iter().filter(|message| {
+                message.direction == LocalMessageDirection::Incoming
+                    && !message.friend_copy
+                    && message.archive_seq > from
+                    && message.admitted_at_ms >= started_at_ms
+                    && unread_after(
+                        message.archive_seq,
+                        message.created_at_ms,
+                        page.read_through_seq,
+                        page.read_through_created_at_ms,
+                    )
+            })
+        })
+        .collect()
+}
+
+/// The cursor after the messages just told: the newest archive sequence, which is
+/// unique per admission, unlike a millisecond timestamp.
+fn next_cursor(fresh: &[&hub_app::ConversationMessage]) -> u64 {
+    fresh
+        .iter()
+        .map(|message| message.archive_seq)
+        .max()
+        .unwrap_or(0)
 }
 
 /// The body a light notice may carry: nothing while the whole-app lock or that chat is locked.
@@ -520,6 +576,106 @@ mod tests {
         assert_eq!(
             light_mode_override(Some(EndpointMode::Public), false),
             Some(EndpointMode::Public)
+        );
+    }
+
+    fn notice_message(archive_seq: u64, admitted_at_ms: u64) -> hub_app::ConversationMessage {
+        hub_app::ConversationMessage {
+            peer_account_id: AccountId::from_bytes([9; 32]),
+            direction: LocalMessageDirection::Incoming,
+            delivery_id: hub_core::ids::DeliveryId::from_bytes([archive_seq as u8; 16]),
+            packet_id: hub_core::ids::PacketId::from_bytes([archive_seq as u8; 32]),
+            created_at_ms: admitted_at_ms,
+            admitted_at_ms,
+            archive_seq,
+            page_cursor: String::new(),
+            text: format!("message {archive_seq}"),
+            edited_at_ms: None,
+            unreadable: false,
+            reply_to: None,
+            attachments: Vec::new(),
+            reactions: Vec::new(),
+            pinned: false,
+            pinned_at_ms: 0,
+            pinned_by_me: false,
+            friend_copy: false,
+        }
+    }
+
+    fn notice_page(
+        messages: Vec<hub_app::ConversationMessage>,
+        next_before: Option<&str>,
+    ) -> hub_app::ConversationHistoryPage {
+        hub_app::ConversationHistoryPage {
+            messages,
+            next_before: next_before.map(str::to_owned),
+            read_through_seq: None,
+            read_through_created_at_ms: None,
+        }
+    }
+
+    /// The five unread DMs were already in the store when the light runtime started; a
+    /// read receipt must not turn them into a new notice or badge increment.
+    #[test]
+    fn pre_existing_unread_is_not_retold_when_a_light_runtime_starts() {
+        let page = notice_page(
+            (1..=5)
+                .map(|seq| notice_message(seq, 1_000 + seq))
+                .collect(),
+            None,
+        );
+        let pages = [page];
+        let fresh = fresh_messages(&pages, 2_000, 0);
+        assert!(
+            fresh.is_empty(),
+            "the light start retold {} pre-existing unread DMs",
+            fresh.len()
+        );
+    }
+
+    /// Two DMs committed separately in the same millisecond have distinct archive
+    /// sequences; the cursor must not filter the second one.
+    #[test]
+    fn two_dms_in_the_same_millisecond_are_both_told() {
+        let first = notice_page(vec![notice_message(10, 5_000)], None);
+        let first_pages = [first];
+        let fresh = fresh_messages(&first_pages, 4_000, 0);
+        assert_eq!(fresh.len(), 1);
+        let cursor = next_cursor(&fresh);
+        let second = notice_page(vec![notice_message(11, 5_000)], None);
+        let second_pages = [second];
+        let next = fresh_messages(&second_pages, 4_000, cursor);
+        assert_eq!(
+            next.len(),
+            1,
+            "a DM admitted in the same millisecond was missed"
+        );
+    }
+
+    /// Sixty unread DMs fill two pages; the notice count is the whole unread set, not 50.
+    #[test]
+    fn a_notice_read_pages_past_the_first_fifty_until_the_oldest_page() {
+        let newest = (1..=50)
+            .map(|seq| notice_message(seq, 5_000 + seq))
+            .collect();
+        let older = (51..=60)
+            .map(|seq| notice_message(seq, 5_000 + seq))
+            .collect();
+        let first = notice_page(newest, Some("older"));
+        let second = notice_page(older, None);
+        let pages = load_pages(|before| {
+            Ok::<_, std::convert::Infallible>(if before.is_some() {
+                second.clone()
+            } else {
+                first.clone()
+            })
+        })
+        .unwrap();
+        let fresh = fresh_messages(&pages, 4_000, 0);
+        assert_eq!(
+            fresh.len(),
+            60,
+            "the notice count stopped at one page instead of the whole unread set"
         );
     }
 
