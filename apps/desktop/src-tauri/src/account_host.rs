@@ -1357,15 +1357,15 @@ impl AccountHost {
             .is_some_and(|slots| slots.accounts().iter().any(|entry| entry.push_enabled))
     }
 
-    /// The active slot's push route, as the registration extension carries it.
+    /// One slot's push route, as the registration extension carries it. The caller passes the
+    /// slot whose state it registers, so a swap between the two lookups cannot mix accounts.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
-    pub(crate) fn active_push_route(&self) -> Option<[u8; 8]> {
-        let slot = self.current_runtime()?.slot().clone();
+    pub(crate) fn push_route(&self, slot: &SlotId) -> Option<[u8; 8]> {
         let route = self
             .slots
             .lock_unpoisoned()
             .as_ref()
-            .and_then(|slots| slots.entry(&slot).cloned())?
+            .and_then(|slots| slots.entry(slot).cloned())?
             .push_route;
         route_bytes(&route)
     }
@@ -2913,7 +2913,7 @@ mod tests {
         assert!(file.contains(&route));
         assert!(file.contains("\"notify\":true"));
         let active_route = host
-            .active_push_route()
+            .push_route(&host.current_slot().unwrap())
             .expect("the active slot has a route");
         assert_eq!(
             Some(active_route),
@@ -2924,6 +2924,36 @@ mod tests {
                     .push_route
             )
         );
+    }
+
+    /// Finding 7: a token callback keeps the route of the slot whose state it registers, even
+    /// while a swap has already closed the current account. Finding 13's shared-token guard
+    /// reads the registry the same way, so it still sees the other slot's push choice.
+    #[test]
+    fn a_push_route_and_the_other_slots_push_choice_survive_the_switching_phase() {
+        let (_root, host, a, b) = two_slots();
+        let host = Arc::new(host);
+        host.set_push_enabled(&b, true).unwrap();
+        let route_a = host.push_route(&a).expect("A has a route");
+        let held = host.active().unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let swapping = Arc::clone(&host);
+        let running = tauri::async_runtime::spawn(async move {
+            swapping.swap_for_test(b, false, &platform).await
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while host.ui_session() != 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            host.current_runtime().is_none(),
+            "the swap closed the phase"
+        );
+        assert_eq!(host.push_route(&a), Some(route_a));
+        assert!(host.another_slot_has_push(&a));
+        drop(held);
+        tauri::async_runtime::block_on(running).unwrap().unwrap();
     }
 
     #[test]
