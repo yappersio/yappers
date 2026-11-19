@@ -1663,7 +1663,7 @@ async fn enter_network_operation_gate(
 
 impl DesktopState {
     /// The shared application core, for host-only bridges that act on its state.
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     pub(crate) fn app(&self) -> &Arc<HubApp> {
         &self.app
     }
