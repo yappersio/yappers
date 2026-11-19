@@ -766,6 +766,20 @@ async fn a_switch_renews_a_pending_sent_request_onto_the_new_stores() {
     assert_eq!(contact.state, ContactState::PENDING);
     let new_id = *contact.request_id.unwrap().as_bytes();
     assert_ne!(new_id, old_id);
+    let new_intent = app
+        .store()
+        .mailbox()
+        .request_intent(account, new_id)
+        .unwrap()
+        .expect("the renewed request is queued for sending");
+    assert_eq!(
+        new_intent.phase,
+        hub_core::mailbox::storage_types::client_request::RequestIntentPhase::OPEN
+    );
+    assert!(
+        !new_intent.destinations.is_empty(),
+        "the renewed request has its recipient-store copies"
+    );
     let node_id = contact.requested.as_ref().unwrap().event_id;
     let exact = app
         .store()
