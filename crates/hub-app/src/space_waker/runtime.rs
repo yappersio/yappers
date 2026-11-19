@@ -222,12 +222,9 @@ impl SpaceWaker {
         let Some(index) = room_index(&self.app, &mut self.rooms, room_id, now_ms) else {
             return;
         };
-        let online = app
-            .scoped_rooms()
-            .space_wake_online_accounts(room_id, now_ms);
         let targets = app
             .scoped_rooms()
-            .space_wake_targets(room_id, channel_id, &facts, index, &online, now_ms);
+            .space_wake_targets(room_id, channel_id, &facts, index, now_ms);
         if targets.is_empty() {
             return;
         }

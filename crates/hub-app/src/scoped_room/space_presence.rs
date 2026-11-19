@@ -1866,35 +1866,26 @@ impl ScopedSpacePresence {
         result
     }
 
-    /// Every account the book shows online in `room_id` at `now_ms`.
-    pub(super) fn online_accounts(&self, room_id: RoomId, now_ms: u64) -> BTreeSet<AccountId> {
+    /// Whether the book shows `account_id` online in `room_id` at `now_ms`:
+    /// one point read of the account's held devices and sessions, never a
+    /// walk of every account.
+    pub(super) fn online(&self, room_id: RoomId, account_id: AccountId, now_ms: u64) -> bool {
         let book = self.state();
         let Some(room) = book.rooms.get(&room_id) else {
-            return BTreeSet::new();
+            return false;
         };
-        let mut result = BTreeSet::new();
-        for ((account, _), held) in &room.held {
-            if held.is_online(now_ms) {
-                result.insert(*account);
-            }
-        }
-        for account in room.sessions.keys() {
-            if room.session_online(*account, now_ms) {
-                result.insert(*account);
-            }
-        }
-        if let Some(local) = book.local.as_ref()
-            && let Some(own) = room.own.as_ref()
-            && book.sharing.is_on()
-            && !book.offline
-            && room.started > 0
-            && local.is_current(own)
-            && is_live_at(&own.unsigned, now_ms)
-            && !own.unsigned.flags.contains(PresenceFlags::OFFLINE)
-        {
-            result.insert(local.account_id);
-        }
-        result
+        let local = book.local.as_ref().is_some_and(|local| {
+            local.account_id == account_id
+                && room.own.as_ref().is_some_and(|own| {
+                    book.sharing.is_on()
+                        && !book.offline
+                        && room.started > 0
+                        && local.is_current(own)
+                        && is_live_at(&own.unsigned, now_ms)
+                        && !own.unsigned.flags.contains(PresenceFlags::OFFLINE)
+                })
+        });
+        local || room.online(account_id, now_ms)
     }
 
     /// [`Self::mirrored_accounts`] among `accounts` alone: one bounded range of

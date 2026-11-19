@@ -335,6 +335,51 @@ async fn a_mention_wakes_an_asleep_member_once_and_ordinary_messages_do_not() {
     assert_eq!(records.lock().unwrap().len(), 1);
 }
 
+/// Review scoped-room-rest: an ordinary message with no reference and no
+/// `ALL` registration checks no channel reader set; the waker's work grows
+/// with the message's targets, not with the member count.
+#[tokio::test]
+async fn an_ordinary_message_builds_no_channel_reader_set() {
+    let owner = TestAccount::create("space-waker-cost-owner");
+    let member = TestAccount::create("space-waker-cost-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room_id]));
+    owner
+        .app
+        .store()
+        .set_space_wake_registration(
+            room_id,
+            member.account_id(),
+            member.device_id(),
+            &registration(room_id),
+        )
+        .unwrap();
+    let (delivery, records) = SpaceWakeDelivery::recording();
+    let session = owner.unlocked.duplicate_vault_session().unwrap();
+    let (device, _endpoint) = session.into_parts();
+    let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
+    hub_room::GovernanceState::take_channel_reader_calls_for_test();
+
+    let ordinary = send(&owner, room_id, channel_id, "just talking", None, 1_100);
+    waker
+        .wake_message(
+            (room_id, channel_id, ordinary),
+            1_101,
+            11_101,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert!(records.lock().unwrap().is_empty());
+    assert_eq!(
+        hub_room::GovernanceState::take_channel_reader_calls_for_test(),
+        0,
+        "the waker materialised the channel's readers for an untargeted message"
+    );
+}
+
 /// S10: an expired registration is not a target and is pruned from the store.
 #[tokio::test]
 async fn an_expired_registration_is_skipped_and_pruned() {

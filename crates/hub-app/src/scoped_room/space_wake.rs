@@ -79,18 +79,6 @@ impl ScopedRoomUseCases {
         })
     }
 
-    /// #170: the accounts the Space's presence book shows online now.
-    pub(crate) fn space_wake_online_accounts(
-        &self,
-        room_id: RoomId,
-        now_ms: u64,
-    ) -> BTreeSet<AccountId> {
-        self.app
-            .scoped_room_runtime
-            .space_presence()
-            .online_accounts(room_id, now_ms)
-    }
-
     /// #170: announces or clears this device's waker hint in one Space.
     pub(crate) fn set_space_waker_hint(&self, room_id: RoomId, waker: bool) {
         super::space_presence::waker_changed(&self.app, room_id, waker);
@@ -131,25 +119,28 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         facts: &SpaceWakeMessageFacts,
         index: &RoomRegistrationIndex,
-        online: &BTreeSet<AccountId>,
         now_ms: u64,
     ) -> Vec<(AccountId, SpaceWakeTargetClass)> {
-        let Ok(state) = governance::state(&self.app, room_id) else {
-            return Vec::new();
-        };
-        let readers = state.channel_readers(channel_id);
         let mut candidates: BTreeSet<AccountId> = facts.member_refs.iter().copied().collect();
         candidates.extend(facts.reply_author);
         for role in &facts.role_refs {
             candidates.extend(index.role_accounts(*role).iter().copied());
         }
         candidates.extend(index.all_accounts(channel_id));
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let Ok(state) = governance::state(&self.app, room_id) else {
+            return Vec::new();
+        };
+        let presence = self.app.scoped_room_runtime.space_presence();
         let mut targets: BTreeMap<AccountId, SpaceWakeTargetClass> = BTreeMap::new();
         for account in candidates {
+            // Point reads per candidate: neither the channel's reader set nor
+            // every online account is materialised for one message.
             if account == facts.author
-                || online.contains(&account)
-                || !readers.contains(&account)
-                || !state.is_member(account)
+                || presence.online(room_id, account, now_ms)
+                || state.channel_lane_basis(channel_id, account).is_none()
             {
                 continue;
             }
