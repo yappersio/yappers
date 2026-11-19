@@ -582,6 +582,191 @@ impl ScopedRoomUseCases {
         Ok(target.create_operation_id)
     }
 
+    /// The scale lab's seam: stores `voters.len()` counted votes at one
+    /// revision each, sealed with a throwaway device. This measures the
+    /// tally, storage and read cost of a 5,000-voter poll; the records are
+    /// deliberately not admitted through the signature path.
+    #[cfg(feature = "scale-lab")]
+    pub fn lab_seed_poll_votes(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        target: RoomOperationId,
+        voters: &[AccountId],
+        choices: u16,
+        now_ms: u64,
+    ) -> Result<usize, ScopedRoomError> {
+        use hub_core::room_scoped_poll::SealedPollVote;
+        let topic = index::channel_topic(room_id, channel_id)?;
+        let device = DeviceKeyBundle::generate(1, &mut OsEntropy)?;
+        let owner = self.room_owner(room_id)?;
+        let guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut batch = index::IndexBatch::new(&self.app, room_id);
+        for (index, voter) in voters.iter().enumerate() {
+            let sealed = SealedPollVote {
+                nonce: [0; 24],
+                ciphertext: hub_core::bounded::BoundedBytes::new(vec![0; 34])?,
+            };
+            let record =
+                device.sign_room_scoped_poll_vote_state(RoomScopedPollVoteStateUnsigned {
+                    version: WireVersion::new(),
+                    room_id,
+                    channel_id,
+                    target_create_operation_id: target,
+                    voter_account_id: *voter,
+                    membership_operation_id: RoomOperationId::from_bytes([1; 32]),
+                    device_id: device.device_id(),
+                    device_generation: device.generation(),
+                    revision: u64::try_from(index + 1)
+                        .map_err(|_| DirectMessagePollError::InvalidOption)?,
+                    voted_at_ms: now_ms.max(1),
+                    sealed,
+                    ext: Default::default(),
+                })?;
+            poll_states::put_vote(
+                batch.rows(),
+                topic,
+                target,
+                &poll_states::StoredVote {
+                    counted: choices,
+                    choices,
+                    record,
+                },
+            )?;
+        }
+        let delta = batch.into_delta()?;
+        self.app.store().commit_room_scoped_index(&delta)?;
+        drop(guard);
+        Ok(voters.len())
+    }
+
+    /// The scale lab's seam: one page of `target`'s stored votes, as a
+    /// `PollStates` frame would carry them.
+    #[cfg(feature = "scale-lab")]
+    pub fn lab_poll_vote_page(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        target: RoomOperationId,
+        limit: usize,
+    ) -> Result<Vec<hub_core::room_scoped_poll::RoomScopedPollVoteState>, ScopedRoomError> {
+        let topic = index::channel_topic(room_id, channel_id)?;
+        let (start, end) = poll_states::pair_range(topic, target);
+        Ok(self
+            .app
+            .store()
+            .room_scoped_index_range(
+                hub_store::RoomScopedIndexTable::PollVotes,
+                &start,
+                &end,
+                limit,
+            )?
+            .into_iter()
+            .map(|(_, value)| poll_states::StoredVote::decode(&value).map(|stored| stored.record))
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// The scale lab's seam: the stored poll row counts of `target`.
+    #[cfg(feature = "scale-lab")]
+    pub fn lab_poll_rows(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        target: RoomOperationId,
+    ) -> Result<(usize, usize, usize, usize), ScopedRoomError> {
+        let topic = index::channel_topic(room_id, channel_id)?;
+        let store = self.app.store();
+        let (start, end) = poll_states::pair_range(topic, target);
+        let votes = store
+            .room_scoped_index_range(
+                hub_store::RoomScopedIndexTable::PollVotes,
+                &start,
+                &end,
+                usize::MAX,
+            )?
+            .len();
+        let definitions = usize::from(
+            store
+                .room_scoped_index_get(
+                    hub_store::RoomScopedIndexTable::PollDefinitions,
+                    &hub_store::poll_definitions_key(topic, target),
+                )?
+                .is_some(),
+        );
+        let tallies = usize::from(
+            store
+                .room_scoped_index_get(
+                    hub_store::RoomScopedIndexTable::PollTallies,
+                    &hub_store::poll_tallies_key(topic, target),
+                )?
+                .is_some(),
+        );
+        let ends = usize::from(
+            store
+                .room_scoped_index_get(
+                    hub_store::RoomScopedIndexTable::PollEnds,
+                    &hub_store::poll_tallies_key(topic, target),
+                )?
+                .is_some(),
+        );
+        Ok((votes, definitions, tallies, ends))
+    }
+
+    /// The scale lab's seam: removes every poll row of `target` in bounded
+    /// pages, as the cleanup job does.
+    #[cfg(feature = "scale-lab")]
+    pub fn lab_drop_poll(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        target: RoomOperationId,
+    ) -> Result<(), ScopedRoomError> {
+        let topic = index::channel_topic(room_id, channel_id)?;
+        let owner = self.room_owner(room_id)?;
+        let guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let mut batch = index::IndexBatch::new(&self.app, room_id);
+            let (start, end) = poll_states::pair_range(topic, target);
+            let page = batch.rows().range(
+                hub_store::RoomScopedIndexTable::PollVotes,
+                &start,
+                &end,
+                256,
+            )?;
+            if page.is_empty() {
+                batch.rows().delete(
+                    hub_store::RoomScopedIndexTable::PollDefinitions,
+                    &hub_store::poll_definitions_key(topic, target),
+                );
+                batch.rows().delete(
+                    hub_store::RoomScopedIndexTable::PollTallies,
+                    &hub_store::poll_tallies_key(topic, target),
+                );
+                batch.rows().delete(
+                    hub_store::RoomScopedIndexTable::PollEnds,
+                    &hub_store::poll_tallies_key(topic, target),
+                );
+                self.app
+                    .store()
+                    .commit_room_scoped_index(&batch.into_delta()?)?;
+                break;
+            }
+            for (key, _) in &page {
+                let voter = AccountId::from_bytes(
+                    key.get(64..96)
+                        .and_then(|id| id.try_into().ok())
+                        .ok_or_else(|| hub_store::StoreError::Corrupt("poll vote key"))?,
+                );
+                poll_states::delete_vote(batch.rows(), topic, target, voter)?;
+            }
+            self.app
+                .store()
+                .commit_room_scoped_index(&batch.into_delta()?)?;
+        }
+        drop(guard);
+        Ok(())
+    }
+
     /// The message `message_id` names in `channel_id` as `account_id`'s
     /// history of the channel shows it.
     fn poll_visible_message(

@@ -281,6 +281,8 @@ mod polls;
 mod polls_tests;
 mod projection;
 pub use dashboard::{ScopedDashboardChannel, ScopedDashboardParticipant, ScopedSpaceDashboard};
+#[cfg(feature = "scale-lab")]
+pub use poll_states::{lab_poll_view_reads, lab_poll_view_reads_reset};
 pub use polls::{MAX_SCOPED_POLL_VOTERS, ScopedPollOption, ScopedPollView, ScopedPollVotersPage};
 #[cfg(test)]
 mod projection_tests;

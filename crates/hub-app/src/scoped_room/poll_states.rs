@@ -34,6 +34,8 @@
 //! the decrypt queue, so each transaction commits a page.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "scale-lab")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
@@ -77,6 +79,22 @@ const HIDDEN: &[u8] = b"hub.poll-hidden.v1";
 const SUMMARY: &[u8] = b"hub.poll-vote-summary.v1";
 const ZERO_ID: [u8; 32] = [0; 32];
 
+/// The store point reads a rendered poll card made since the last reset.
+#[cfg(feature = "scale-lab")]
+static POLL_VIEW_READS: AtomicUsize = AtomicUsize::new(0);
+
+/// Resets the rendered-card read counter.
+#[cfg(feature = "scale-lab")]
+pub fn lab_poll_view_reads_reset() {
+    POLL_VIEW_READS.store(0, Ordering::Relaxed);
+}
+
+/// How many store point reads the rendered-card path made since the reset.
+#[cfg(feature = "scale-lab")]
+pub fn lab_poll_view_reads() -> usize {
+    POLL_VIEW_READS.load(Ordering::Relaxed)
+}
+
 fn corrupt() -> ScopedRoomError {
     hub_store::StoreError::Corrupt("room scoped poll row").into()
 }
@@ -93,7 +111,7 @@ fn after(key: &[u8]) -> Vec<u8> {
     next
 }
 
-fn pair_range(topic: RoomScopeId, target: RoomOperationId) -> (Vec<u8>, Vec<u8>) {
+pub(super) fn pair_range(topic: RoomScopeId, target: RoomOperationId) -> (Vec<u8>, Vec<u8>) {
     (
         pair(topic, target),
         [pair(topic, target), vec![255; 64]].concat(),
@@ -169,7 +187,7 @@ impl StoredVote {
         Ok(out)
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
+    pub(super) fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
         if bytes.len() < 4 {
             return Err(corrupt());
         }
@@ -684,6 +702,8 @@ pub(super) fn view(
     state: &GovernanceState,
     channel: RoomChannelId,
 ) -> Result<Option<ScopedPollView>, ScopedRoomError> {
+    #[cfg(feature = "scale-lab")]
+    POLL_VIEW_READS.fetch_add(1, Ordering::Relaxed);
     if store
         .room_scoped_index_get(
             Table::IndexMeta,
@@ -693,6 +713,8 @@ pub(super) fn view(
     {
         return Ok(None);
     }
+    #[cfg(feature = "scale-lab")]
+    POLL_VIEW_READS.fetch_add(1, Ordering::Relaxed);
     let Some(definition) = store
         .room_scoped_index_get(Table::PollDefinitions, &poll_definitions_key(topic, target))?
         .map(|raw| StoredDefinition::decode(&raw))
@@ -700,6 +722,8 @@ pub(super) fn view(
     else {
         return Ok(None);
     };
+    #[cfg(feature = "scale-lab")]
+    POLL_VIEW_READS.fetch_add(1, Ordering::Relaxed);
     let tally = store
         .room_scoped_index_get(Table::PollTallies, &poll_tallies_key(topic, target))?
         .map(|raw| Tally::decode(&raw))
@@ -707,6 +731,8 @@ pub(super) fn view(
         .unwrap_or_else(|| {
             Tally::zero(u8::try_from(definition.payload.options.len()).unwrap_or(0))
         });
+    #[cfg(feature = "scale-lab")]
+    POLL_VIEW_READS.fetch_add(1, Ordering::Relaxed);
     let own = store
         .room_scoped_index_get(Table::PollVotes, &poll_votes_key(topic, target, reader))?
         .map(|raw| StoredVote::decode(&raw))

@@ -25,6 +25,7 @@ mod messages;
 mod offline_signup;
 mod ownership;
 mod pairing;
+mod polls;
 mod pressure;
 mod push;
 mod recover;
@@ -396,6 +397,7 @@ coverage_ranks! {
     37 => pairing::reverse_pairing(exec).await,
     38 => dm_history::dm_history_rerequest(exec).await,
     39 => join_usable::run(exec).await,
+    40 => polls::polls(exec).await,
 }
 
 #[cfg(test)]
