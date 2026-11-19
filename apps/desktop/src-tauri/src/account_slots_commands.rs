@@ -101,10 +101,7 @@ pub async fn accounts_bind_ui(app: AppHandle) -> Result<AccountBinding, CommandE
         startup.wait_for_open().await;
     }
     let host = app.state::<AccountHost>();
-    {
-        let _swap = host.swap.lock().await;
-    }
-    let (slot, session_id) = host.bind_ui();
+    let (slot, session_id) = host.bind_ui_after_swap().await;
     Ok(AccountBinding {
         slot,
         session_id: session_id.to_string(),
