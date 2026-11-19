@@ -67,7 +67,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 257] = [
+const EXPECTED_TABLES: [&str; 258] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -325,6 +325,7 @@ const EXPECTED_TABLES: [&str; 257] = [
     "webxdc_updates",
     "webxdc_update_authors",
     "webxdc_update_cursors",
+    "webxdc_update_rates",
 ];
 
 fn table_names(path: std::path::PathBuf) -> BTreeSet<String> {

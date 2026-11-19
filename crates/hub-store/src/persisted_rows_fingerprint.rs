@@ -219,6 +219,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "webxdc_updates",
     "webxdc_update_authors",
     "webxdc_update_cursors",
+    "webxdc_update_rates",
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistedRowsFingerprint {

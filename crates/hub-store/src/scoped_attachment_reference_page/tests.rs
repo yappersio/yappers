@@ -315,6 +315,7 @@ fn exact_origin_prefix_includes_malformed_short_and_all_ff_overlong_rows() {
             Err(ScopedAttachmentReferencePageError::InvalidRecord)
         ));
         let read = store.database().begin_read().unwrap();
+        let empty: &[u8] = &[];
         assert_eq!(
             read.open_table(schema::ROOM_SCOPED_ATTACHMENT_REFS)
                 .unwrap()
@@ -322,7 +323,7 @@ fn exact_origin_prefix_includes_malformed_short_and_all_ff_overlong_rows() {
                 .unwrap()
                 .unwrap()
                 .value(),
-            &[][..]
+            empty
         );
     }
 }

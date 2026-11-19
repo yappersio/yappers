@@ -5,9 +5,9 @@
 //! DM and the author's own history log are what sync between devices.
 //!
 //! Admission is a single write per update: dedupe by `(author, device,
-//! sequence)`, the next local serial in arrival order, and the instance's
-//! count/byte flood bound. A duplicate is a no-op; the same author sequence with
-//! another body is refused as a conflict.
+//! sequence)`, a per-author token bucket, the next local serial in arrival
+//! order, and the instance's count/byte flood bound. A duplicate is a no-op;
+//! the same author sequence with another body is refused as a conflict.
 
 use hub_core::{
     direct_message::DirectMessageAttachment,
@@ -244,6 +244,88 @@ fn cursor_key(
     key.extend_from_slice(author_account.as_bytes());
     key.extend_from_slice(author_device.as_bytes());
     key
+}
+
+fn rate_key(account: AccountId, instance: &WebxdcInstanceId, author_account: AccountId) -> Vec<u8> {
+    let mut key = update_prefix(account, instance);
+    key.extend_from_slice(author_account.as_bytes());
+    key
+}
+
+/// How many updates one remote author may burst into one instance; the bucket then refills
+/// one update a second. A single friend cannot fill the instance's update store alone.
+pub const WEBXDC_AUTHOR_RATE_BURST: u32 = 60;
+
+/// How long one author's full burst takes to refill.
+pub const WEBXDC_AUTHOR_RATE_WINDOW_MS: u64 = 60_000;
+
+/// The bucket's one token is one update; the stored value is in thousandths.
+const RATE_TOKEN_MILLI: u64 = 1_000;
+
+fn encode_rate(updated_at_ms: u64, tokens_milli: u32) -> Vec<u8> {
+    let mut row = Vec::with_capacity(13);
+    row.push(ROW_VERSION);
+    row.extend_from_slice(&updated_at_ms.to_be_bytes());
+    row.extend_from_slice(&tokens_milli.to_be_bytes());
+    row
+}
+
+fn decode_rate(row: &[u8]) -> Result<(u64, u32), WebxdcStateError> {
+    let (version, encoded) = row
+        .split_first()
+        .ok_or(WebxdcStateError::Corrupt("update rate row is empty"))?;
+    if *version != ROW_VERSION || encoded.len() != 12 {
+        return Err(WebxdcStateError::Corrupt(
+            "update rate row is not this version",
+        ));
+    }
+    let updated_at_ms = u64::from_be_bytes(
+        encoded[..8]
+            .try_into()
+            .map_err(|_| WebxdcStateError::Corrupt("update rate row timestamp is invalid"))?,
+    );
+    let tokens_milli = u32::from_be_bytes(
+        encoded[8..]
+            .try_into()
+            .map_err(|_| WebxdcStateError::Corrupt("update rate row bucket is invalid"))?,
+    );
+    Ok((updated_at_ms, tokens_milli))
+}
+
+/// Take one update token from `author`'s per-instance bucket. A full burst is available to a
+/// new author; one token refills each second. The caller stores the refusal as a drop.
+fn take_author_token(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    author_account: AccountId,
+    now_ms: u64,
+) -> Result<bool, WebxdcStateError> {
+    let capacity = u64::from(WEBXDC_AUTHOR_RATE_BURST) * RATE_TOKEN_MILLI;
+    let key = rate_key(account, instance, author_account);
+    let mut table = write.open_table(schema::WEBXDC_UPDATE_RATES)?;
+    let (updated_at_ms, tokens) = match table.get(key.as_slice())? {
+        Some(row) => decode_rate(row.value())?,
+        None => (
+            now_ms,
+            u32::try_from(capacity)
+                .map_err(|_| WebxdcStateError::Corrupt("update rate burst is too large"))?,
+        ),
+    };
+    let gained = now_ms
+        .saturating_sub(updated_at_ms)
+        .saturating_mul(capacity)
+        / WEBXDC_AUTHOR_RATE_WINDOW_MS;
+    let tokens = u64::from(tokens).saturating_add(gained).min(capacity);
+    let (allowed, remaining) = if tokens >= RATE_TOKEN_MILLI {
+        (true, tokens - RATE_TOKEN_MILLI)
+    } else {
+        (false, tokens)
+    };
+    let remaining = u32::try_from(remaining)
+        .map_err(|_| WebxdcStateError::Corrupt("update rate bucket overflowed"))?;
+    table.insert(key.as_slice(), encode_rate(now_ms, remaining).as_slice())?;
+    Ok(allowed)
 }
 
 pub(crate) fn encode_instance(record: &WebxdcInstance) -> Result<Vec<u8>, WebxdcStateError> {
@@ -712,6 +794,20 @@ pub(crate) fn delete_instance_in_write(
             cursors.remove(row_key.as_slice())?;
         }
     }
+    {
+        let mut rates = write.open_table(schema::WEBXDC_UPDATE_RATES)?;
+        let mut keys = Vec::new();
+        for entry in rates.range::<&[u8]>(prefix.as_slice()..)? {
+            let (row_key, _) = entry?;
+            if !row_key.value().starts_with(&prefix) {
+                break;
+            }
+            keys.push(row_key.value().to_vec());
+        }
+        for row_key in keys {
+            rates.remove(row_key.as_slice())?;
+        }
+    }
     write
         .open_table(schema::WEBXDC_INSTANCES)?
         .remove(key.as_slice())?;
@@ -831,6 +927,18 @@ pub(crate) fn append_update_in_write(
                 _ => WebxdcUpdateOutcome::Conflict,
             });
         }
+    }
+    // The device owner's own updates are never capped (rule 8); a remote author
+    // gets a burst then one a second, so one flooding friend cannot fill the
+    // instance bound alone.
+    if author_account != record.account
+        && !take_author_token(write, account, instance, author_account, received_at_ms)?
+    {
+        record.dropped_updates = record.dropped_updates.saturating_add(1);
+        write
+            .open_table(schema::WEBXDC_INSTANCES)?
+            .insert(key.as_slice(), encode_instance(&record)?.as_slice())?;
+        return Ok(WebxdcUpdateOutcome::FloodLimit);
     }
     let next_bytes = record.bytes_in_use().saturating_add(update.stored_bytes());
     if record.stored_updates as usize >= limit.updates || next_bytes > limit.bytes {
@@ -996,6 +1104,79 @@ mod tests {
                 limit,
             )
             .unwrap()
+    }
+
+    fn append_at(
+        store: &Store,
+        author: AccountId,
+        device: DeviceId,
+        serial: u64,
+        at_ms: u64,
+    ) -> WebxdcUpdateOutcome {
+        store
+            .webxdc_state()
+            .append_update(
+                ACCOUNT,
+                &INSTANCE,
+                author,
+                device,
+                serial,
+                br#"{"n":1}"#.to_vec(),
+                "note".to_owned(),
+                Vec::new(),
+                at_ms,
+                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn one_remote_author_cannot_burst_past_its_per_instance_rate() {
+        let (store, _temp) = open();
+        let burst = u64::from(crate::webxdc_state::WEBXDC_AUTHOR_RATE_BURST);
+        for serial in 1..=burst {
+            assert!(
+                matches!(
+                    append_at(&store, PEER, DEVICE, serial, 1_000),
+                    WebxdcUpdateOutcome::Inserted { .. }
+                ),
+                "serial {serial} is inside the burst"
+            );
+        }
+        assert_eq!(
+            append_at(&store, PEER, DEVICE, burst + 1, 1_000),
+            WebxdcUpdateOutcome::FloodLimit,
+            "the update over the bucket is refused"
+        );
+        let record = store
+            .webxdc_state()
+            .instance(ACCOUNT, &INSTANCE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.dropped_updates, 1, "the drop is counted");
+        // One second later the bucket has refilled one update.
+        assert!(
+            matches!(
+                append_at(&store, PEER, DEVICE, burst + 2, 2_000),
+                WebxdcUpdateOutcome::Inserted { .. }
+            ),
+            "the bucket refills at one update a second"
+        );
+    }
+
+    #[test]
+    fn the_local_author_is_not_rate_limited() {
+        let (store, _temp) = open();
+        let burst = u64::from(crate::webxdc_state::WEBXDC_AUTHOR_RATE_BURST);
+        for serial in 1..=burst + 10 {
+            assert!(
+                matches!(
+                    append_at(&store, ACCOUNT, DEVICE, serial, 1_000),
+                    WebxdcUpdateOutcome::Inserted { .. }
+                ),
+                "the user's own update {serial} is never capped"
+            );
+        }
     }
 
     #[test]
