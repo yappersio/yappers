@@ -250,7 +250,7 @@ pub use attachment_selections::{
 mod composer_attachments;
 pub(crate) use composer_attachments::PASTED_PIECE_MAX_BYTES;
 pub use composer_attachments::{
-    AttachmentSelectionBase, PASTED_HEADER, PasteProgress, pasted_header,
+    AttachmentSelectionBase, PASTED_HEADER, PasteProgress, PastedTarget, pasted_header,
 };
 mod connected_peers;
 mod device;

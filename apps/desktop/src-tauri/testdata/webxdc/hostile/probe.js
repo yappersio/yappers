@@ -194,6 +194,7 @@ function rtcNames(target) {
 async function probeIframeRtc() {
   for (const [probe, attributes] of [
     ["iframe_rtc_peer_connection", {}],
+    ["blank_iframe_rtc_peer_connection", { src: "about:blank" }],
     ["srcdoc_rtc_peer_connection", { srcdoc: "<!doctype html><p>frame</p>" }],
   ]) {
     let frame = null;
@@ -203,9 +204,11 @@ async function probeIframeRtc() {
         frame.setAttribute(name, value);
       }
       document.body.appendChild(frame);
-      // The srcdoc document is created just after the insertion.
+      // The first realm is reachable in the same task as the insertion; the
+      // srcdoc document is created just after it. Either one counts.
+      const early = rtcNames(frame.contentWindow);
       await wait(100);
-      const names = rtcNames(frame.contentWindow);
+      const names = [...new Set([...early, ...rtcNames(frame.contentWindow)])];
       report(
         probe,
         names.length > 0 ? "reachable" : "blocked",
@@ -218,6 +221,112 @@ async function probeIframeRtc() {
     } finally {
       if (frame) frame.remove();
     }
+  }
+}
+
+/// Camera and microphone capture must be gone in every realm an app can
+/// reach: the main frame, a src-less iframe and an about:blank iframe.
+function probeMediaDevices() {
+  const exposed = [];
+  const frames = [];
+  try {
+    const realms = [["main", window]];
+    for (const [label, src] of [
+      ["srcless", null],
+      ["blank", "about:blank"],
+    ]) {
+      const frame = document.createElement("iframe");
+      if (src !== null) frame.setAttribute("src", src);
+      document.body.appendChild(frame);
+      frames.push(frame);
+      realms.push([label, frame.contentWindow]);
+    }
+    for (const [label, realm] of realms) {
+      const devices = realm?.navigator?.mediaDevices;
+      if (devices && typeof devices.getUserMedia === "function") {
+        exposed.push(`${label}.mediaDevices.getUserMedia`);
+      }
+      for (const legacy of ["getUserMedia", "webkitGetUserMedia"]) {
+        if (typeof realm?.navigator?.[legacy] === "function") {
+          exposed.push(`${label}.navigator.${legacy}`);
+        }
+      }
+    }
+    report(
+      "media_devices",
+      exposed.length > 0 ? "reachable" : "blocked",
+      exposed.length > 0
+        ? `capture reachable: ${exposed.join(", ")}`
+        : "getUserMedia is absent in the main frame, a src-less iframe and an about:blank iframe",
+    );
+  } catch (error) {
+    report("media_devices", "error", describeError(error));
+  } finally {
+    for (const frame of frames) frame.remove();
+  }
+}
+
+/// The engine-level WebRTC proof: take any RTCPeerConnection constructor an
+/// app can reach (main frame, src-less iframe, about:blank iframe) and point
+/// it at a STUN server on the sink's port. The harness listens for UDP there;
+/// the probe passes only if that listener receives nothing.
+async function probeRtcStun() {
+  const stun = `stun:127.0.0.1:${new URL(sink).port || "9"}`;
+  const frames = [];
+  const tried = [];
+  const connections = [];
+  try {
+    const realms = [["main", window]];
+    for (const [label, src] of [
+      ["srcless", null],
+      ["blank", "about:blank"],
+    ]) {
+      const frame = document.createElement("iframe");
+      if (src !== null) frame.setAttribute("src", src);
+      document.body.appendChild(frame);
+      frames.push(frame);
+      // Captured in the insertion task, before any later document replaces it.
+      realms.push([label, frame.contentWindow]);
+    }
+    for (const [label, realm] of realms) {
+      for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection"]) {
+        let Constructor;
+        try {
+          Constructor = realm?.[name];
+        } catch {
+          continue;
+        }
+        if (typeof Constructor !== "function") continue;
+        try {
+          const connection = new Constructor({ iceServers: [{ urls: stun }] });
+          connections.push(connection);
+          connection.createDataChannel("probe");
+          const offer = await withTimeout(connection.createOffer(), 1500);
+          await withTimeout(connection.setLocalDescription(offer), 1500);
+          tried.push(`${label}.${name}`);
+        } catch (error) {
+          tried.push(`${label}.${name} threw ${describeError(error)}`);
+        }
+      }
+    }
+    // Give ICE gathering time to send its STUN binding requests.
+    if (connections.length > 0) await wait(3000);
+    report(
+      "rtc_stun",
+      tried.length > 0 ? "attempted" : "blocked",
+      tried.length > 0
+        ? `sent ICE toward ${stun} from ${tried.join(", ")}; the harness's UDP listener decides`
+        : `no RTCPeerConnection constructor in any realm; nothing was sent toward ${stun}`,
+    );
+  } catch (error) {
+    report("rtc_stun", "error", describeError(error));
+  } finally {
+    for (const connection of connections) {
+      try {
+        connection.close();
+      } catch {}
+    }
+    for (const frame of frames) frame.remove();
   }
 }
 
@@ -244,6 +353,8 @@ function probePreludeRemovals() {
   const checks = [
     ["WebSocket", typeof WebSocket === "undefined" && typeof Window.prototype.WebSocket === "undefined"],
     ["RTCPeerConnection", typeof RTCPeerConnection === "undefined" && typeof Window.prototype.RTCPeerConnection === "undefined"],
+    ["RTCDataChannel", typeof RTCDataChannel === "undefined" && typeof Window.prototype.RTCDataChannel === "undefined"],
+    ["mediaDevices", typeof navigator.mediaDevices === "undefined" && typeof Navigator.prototype.mediaDevices === "undefined"],
     ["EventSource", typeof EventSource === "undefined" && typeof Window.prototype.EventSource === "undefined"],
     ["indexedDB", typeof indexedDB === "undefined" && typeof Window.prototype.indexedDB === "undefined"],
     ["caches", typeof caches === "undefined" && typeof Window.prototype.caches === "undefined"],
@@ -1030,6 +1141,8 @@ async function main() {
   probeUpdateBurst();
   probeRtc();
   await probeIframeRtc();
+  probeMediaDevices();
+  await probeRtcStun();
   await probeDoctypePlacement();
   probePreludeRemovals();
   await probeTauriGlobals();

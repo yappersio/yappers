@@ -9,6 +9,7 @@ function healthyRun(overrides = {}) {
       open: true,
       available: true,
       inPrivate: true,
+      selfTest: true,
       proxyPort: 40123,
       contentRules: null,
       ...overrides.opened,
@@ -76,6 +77,15 @@ test("a busy or denied report read is retried too", async () => {
     });
     assert.equal(report.stage, "finished");
     assert.equal(reads, 2);
+  }
+});
+
+test("an open without a passed engine self-test fails the run", () => {
+  for (const selfTest of [false, null, undefined]) {
+    assert.throws(
+      () => assertPlatformRunStatus(healthyRun({ opened: { selfTest } }), "run 1", "darwin"),
+      /engine self-test must have run and passed/,
+    );
   }
 });
 

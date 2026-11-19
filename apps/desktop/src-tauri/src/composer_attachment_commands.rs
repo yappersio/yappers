@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use tauri::http::HeaderMap;
 use tauri::ipc::{InvokeBody, Request};
 
 use crate::account_host::Active;
@@ -26,17 +27,7 @@ pub async fn stage_pasted_attachment(
     request: Request<'_>,
     state: Active,
 ) -> Result<PasteProgress, CommandError> {
-    let header = request
-        .headers()
-        .get(PASTED_HEADER)
-        .and_then(|value| value.to_str().ok());
-    let header = match request.body() {
-        InvokeBody::Json(value) => {
-            header.or_else(|| value.get("header").and_then(|header| header.as_str()))
-        }
-        InvokeBody::Raw(_) => header,
-    };
-    let piece = pasted_header(header)?;
+    let piece = pasted_header(paste_header(request.headers(), request.body()))?;
     let bytes;
     let bytes: &[u8] = match request.body() {
         InvokeBody::Raw(bytes) => bytes,
@@ -48,6 +39,21 @@ pub async fn stage_pasted_attachment(
         }
     };
     state.stage_pasted(piece, bytes).map_err(Into::into)
+}
+
+/// The text of a paste's header: the `x-yappers-paste` request header, or, where the webview
+/// has no raw body (Android), the JSON body's `header` string. The command and the chat-lock
+/// guard both read the target from here, so they can never disagree on it.
+pub(crate) fn paste_header<'a>(headers: &'a HeaderMap, body: &'a InvokeBody) -> Option<&'a str> {
+    let header = headers
+        .get(PASTED_HEADER)
+        .and_then(|value| value.to_str().ok());
+    match body {
+        InvokeBody::Json(value) => {
+            header.or_else(|| value.get("header").and_then(|header| header.as_str()))
+        }
+        InvokeBody::Raw(_) => header,
+    }
 }
 
 /// Adds the files at `paths`, dropped on a Space channel, to the selection `base` names, or

@@ -127,6 +127,21 @@ impl XdcArchive {
         None
     }
 
+    /// The engine self-test's one-page archive. It carries an empty initial
+    /// state, so the prelude it gets is the one every app gets.
+    pub(crate) fn self_test(page: &str) -> Self {
+        Self {
+            entries: BTreeMap::from([("index.html".to_owned(), page.as_bytes().to_vec())]),
+            initial: js::InitialData::new(
+                String::new(),
+                String::new(),
+                "dm".to_owned(),
+                false,
+                BTreeMap::new(),
+            ),
+        }
+    }
+
     /// The prelude this instance carries, for the view's initialization
     /// scripts in every frame.
     pub(crate) fn prelude(&self) -> String {

@@ -9,6 +9,11 @@ export function assertPlatformRunStatus(run, label, platform) {
   assert.equal(run.opened?.open, true, `${label}: the runner did not open`);
   assert.equal(run.opened?.available, true, label);
   assert.equal(
+    run.opened?.selfTest,
+    true,
+    `${label}: the engine self-test must have run and passed before the app opened`,
+  );
+  assert.equal(
     run.opened?.inPrivate,
     true,
     `${label}: the app view must use a non-persistent store`,
