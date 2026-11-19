@@ -320,20 +320,26 @@ impl Store {
         }
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::Immediate)?;
-        let held = {
+        let key = waker_key(room_id, account, device);
+        let floor = {
             let table = write.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
-            let key = waker_key(room_id, account, device);
-            let existing = table
+            let held = table
                 .get(key.as_slice())?
                 .map(|value| decode_registration(value.value()))
-                .transpose()?;
-            existing.map_or(0, |existing| existing.revision)
+                .transpose()?
+                .map_or(0, |existing| existing.revision);
+            let cleared = write
+                .open_table(schema::SPACE_WAKE_CLEARED_REGISTRATIONS)?
+                .get(key.as_slice())?
+                .map(|value| decode_cleared(value.value()))
+                .transpose()?
+                .unwrap_or(0);
+            held.max(cleared)
         };
-        if held >= registration.revision {
-            return Ok(held);
+        if floor >= registration.revision {
+            return Ok(floor);
         }
         let mut table = write.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
-        let key = waker_key(room_id, account, device);
         let new = table.get(key.as_slice())?.is_none();
         if new {
             let counts = write.open_table(schema::SPACE_WAKE_REGISTRATION_COUNTS)?;
@@ -380,35 +386,46 @@ impl Store {
         }
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::Immediate)?;
-        let mut table = write.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
         let key = waker_key(room_id, account, device);
-        let held = table
-            .get(key.as_slice())?
-            .map(|value| decode_registration(value.value()).map(|row| row.revision))
-            .transpose()?;
-        match held {
-            Some(held) if held >= revision => return Ok(held),
-            None => return Ok(revision),
-            Some(_) => {}
+        let (held, cleared) = {
+            let table = write.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
+            let held = table
+                .get(key.as_slice())?
+                .map(|value| decode_registration(value.value()).map(|row| row.revision))
+                .transpose()?;
+            let cleared = write
+                .open_table(schema::SPACE_WAKE_CLEARED_REGISTRATIONS)?
+                .get(key.as_slice())?
+                .map(|value| decode_cleared(value.value()))
+                .transpose()?;
+            (held, cleared)
+        };
+        // M6: the cleared revision is a floor, so a replay below it never revives the row.
+        let floor = held.unwrap_or(0).max(cleared.unwrap_or(0));
+        if floor >= revision {
+            return Ok(floor);
         }
-        table.remove(key.as_slice())?;
-        drop(table);
-        let mut counts = write.open_table(schema::SPACE_WAKE_REGISTRATION_COUNTS)?;
-        let count = counts
-            .get(room_id.as_bytes().as_slice())?
-            .map(|value| decode_count(value.value()))
-            .transpose()?
-            .unwrap_or(0)
-            .saturating_sub(1);
-        if count == 0 {
-            counts.remove(room_id.as_bytes().as_slice())?;
-        } else {
-            counts.insert(
-                room_id.as_bytes().as_slice(),
-                count.to_be_bytes().as_slice(),
-            )?;
+        if held.is_some() {
+            write
+                .open_table(schema::SPACE_WAKE_REGISTRATIONS)?
+                .remove(key.as_slice())?;
+            let mut counts = write.open_table(schema::SPACE_WAKE_REGISTRATION_COUNTS)?;
+            let count = counts
+                .get(room_id.as_bytes().as_slice())?
+                .map(|value| decode_count(value.value()))
+                .transpose()?
+                .unwrap_or(0)
+                .saturating_sub(1);
+            if count == 0 {
+                counts.remove(room_id.as_bytes().as_slice())?;
+            } else {
+                counts.insert(
+                    room_id.as_bytes().as_slice(),
+                    count.to_be_bytes().as_slice(),
+                )?;
+            }
         }
-        drop(counts);
+        record_cleared_floor(&write, room_id, key.as_slice(), revision)?;
         write.commit()?;
         Ok(revision)
     }
@@ -440,22 +457,37 @@ impl Store {
     ) -> Result<(), SpaceWakeStoreError> {
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::Immediate)?;
-        {
+        let rows: Vec<(Vec<u8>, Option<u32>)> = {
             let mut table = write.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
             let prefix = room_id.as_bytes().to_vec();
-            let keys: Vec<Vec<u8>> = table
+            let rows = table
                 .range(prefix.as_slice()..)?
                 .take_while(|row| {
                     row.as_ref()
                         .is_ok_and(|(key, _)| key.value().starts_with(prefix.as_slice()))
                 })
-                .filter_map(|row| row.ok().map(|(key, _)| key.value().to_vec()))
-                .collect();
-            for key in keys {
+                .filter_map(|row| {
+                    row.ok().map(|(key, value)| {
+                        (
+                            key.value().to_vec(),
+                            decode_registration(value.value())
+                                .ok()
+                                .map(|registration| registration.revision),
+                        )
+                    })
+                })
+                .collect::<Vec<_>>();
+            for (key, _) in &rows {
                 table.remove(key.as_slice())?;
             }
+            rows
+        };
+        {
             let mut counts = write.open_table(schema::SPACE_WAKE_REGISTRATION_COUNTS)?;
             counts.remove(room_id.as_bytes().as_slice())?;
+        }
+        if !rows.is_empty() {
+            raise_cleared_floors(&write, room_id, rows)?;
         }
         write.commit()?;
         Ok(())
@@ -599,6 +631,129 @@ fn decode_route(encoded: &[u8]) -> Result<[u8; 8], SpaceWakeStoreError> {
         return Err(SpaceWakeStoreError::Corrupt);
     }
     Ok(*route)
+}
+
+fn decode_cleared(encoded: &[u8]) -> Result<u32, SpaceWakeStoreError> {
+    let revision: [u8; 4] = encoded
+        .try_into()
+        .map_err(|_| SpaceWakeStoreError::Corrupt)?;
+    let revision = u32::from_be_bytes(revision);
+    if revision == 0 {
+        return Err(SpaceWakeStoreError::Corrupt);
+    }
+    Ok(revision)
+}
+
+/// Records `revision` as the cleared floor of one member device, keeping the newest
+/// [`MAX_SPACE_WAKE_REGISTRATIONS_PER_ROOM`] floors per room.
+fn record_cleared_floor(
+    write: &redb::WriteTransaction,
+    room_id: RoomId,
+    key: &[u8],
+    revision: u32,
+) -> Result<(), SpaceWakeStoreError> {
+    let mut table = write.open_table(schema::SPACE_WAKE_CLEARED_REGISTRATIONS)?;
+    if table.get(key)?.is_some() {
+        table.insert(key, revision.to_be_bytes().as_slice())?;
+        return Ok(());
+    }
+    let mut counts = write.open_table(schema::SPACE_WAKE_CLEARED_REGISTRATION_COUNTS)?;
+    let count = counts
+        .get(room_id.as_bytes().as_slice())?
+        .map(|value| decode_count(value.value()))
+        .transpose()?
+        .unwrap_or(0);
+    let cap =
+        u64::try_from(MAX_SPACE_WAKE_REGISTRATIONS_PER_ROOM).expect("space wake bound fits u64");
+    if count >= cap {
+        // The bound keeps the newest floors: the lowest one gives way.
+        let prefix = room_id.as_bytes().as_slice();
+        let mut lowest: Option<(u32, Vec<u8>)> = None;
+        for row in table.range(prefix..)? {
+            let (row_key, value) = row?;
+            if !row_key.value().starts_with(prefix) {
+                break;
+            }
+            let floor = decode_cleared(value.value())?;
+            if lowest.as_ref().is_none_or(|(low, _)| floor < *low) {
+                lowest = Some((floor, row_key.value().to_vec()));
+            }
+        }
+        if let Some((_, lowest_key)) = lowest {
+            table.remove(lowest_key.as_slice())?;
+        }
+    } else {
+        counts.insert(
+            room_id.as_bytes().as_slice(),
+            count.saturating_add(1).to_be_bytes().as_slice(),
+        )?;
+    }
+    table.insert(key, revision.to_be_bytes().as_slice())?;
+    Ok(())
+}
+
+/// Records each dropped device's revision as its cleared floor after a whole-room clear,
+/// keeping the newest floors up to the per-room bound.
+fn raise_cleared_floors(
+    write: &redb::WriteTransaction,
+    room_id: RoomId,
+    rows: Vec<(Vec<u8>, Option<u32>)>,
+) -> Result<(), SpaceWakeStoreError> {
+    let prefix = room_id.as_bytes().as_slice();
+    let mut floors = std::collections::BTreeMap::new();
+    {
+        let table = write.open_table(schema::SPACE_WAKE_CLEARED_REGISTRATIONS)?;
+        for row in table.range(prefix..)? {
+            let (key, value) = row?;
+            if !key.value().starts_with(prefix) {
+                break;
+            }
+            floors.insert(key.value().to_vec(), decode_cleared(value.value())?);
+        }
+    }
+    for (key, revision) in rows {
+        let Some(revision) = revision else {
+            continue;
+        };
+        floors
+            .entry(key)
+            .and_modify(|floor| *floor = (*floor).max(revision))
+            .or_insert(revision);
+    }
+    while floors.len() > MAX_SPACE_WAKE_REGISTRATIONS_PER_ROOM {
+        let Some(lowest) = floors
+            .iter()
+            .min_by_key(|(_, floor)| **floor)
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        floors.remove(&lowest);
+    }
+    let mut table = write.open_table(schema::SPACE_WAKE_CLEARED_REGISTRATIONS)?;
+    let existing: Vec<Vec<u8>> = table
+        .range(prefix..)?
+        .take_while(|row| {
+            row.as_ref()
+                .is_ok_and(|(key, _)| key.value().starts_with(prefix))
+        })
+        .filter_map(|row| row.ok().map(|(key, _)| key.value().to_vec()))
+        .collect();
+    for key in existing {
+        table.remove(key.as_slice())?;
+    }
+    for (key, floor) in &floors {
+        table.insert(key.as_slice(), floor.to_be_bytes().as_slice())?;
+    }
+    drop(table);
+    let mut counts = write.open_table(schema::SPACE_WAKE_CLEARED_REGISTRATION_COUNTS)?;
+    if floors.is_empty() {
+        counts.remove(prefix)?;
+    } else {
+        let count = u64::try_from(floors.len()).unwrap_or(u64::MAX);
+        counts.insert(prefix, count.to_be_bytes().as_slice())?;
+    }
+    Ok(())
 }
 
 fn ensure_capacity(count: u64, maximum: usize) -> Result<(), SpaceWakeStoreError> {
@@ -794,6 +949,119 @@ mod tests {
             None
         );
         assert!(store.space_wake_registration_rooms().unwrap().is_empty());
+    }
+
+    /// M6: after a clear, a replayed older registration must not revive the row.
+    #[test]
+    fn a_cleared_registration_refuses_a_replayed_older_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let room = RoomId::from_bytes([6; 32]);
+        let account = AccountId::from_bytes([7; 32]);
+        let device = DeviceId::from_bytes([8; 32]);
+        assert_eq!(
+            store
+                .set_space_wake_registration(room, account, device, &waker_registration(4))
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            store
+                .clear_space_wake_registration(room, account, device, 5)
+                .unwrap(),
+            5
+        );
+        assert_eq!(
+            store
+                .space_wake_registration(room, account, device)
+                .unwrap(),
+            None
+        );
+        // A delayed or replayed registration at the cleared revision changes nothing.
+        assert_eq!(
+            store
+                .set_space_wake_registration(room, account, device, &waker_registration(4))
+                .unwrap(),
+            5
+        );
+        assert_eq!(
+            store
+                .space_wake_registration(room, account, device)
+                .unwrap(),
+            None
+        );
+        // A newer registration still returns.
+        assert_eq!(
+            store
+                .set_space_wake_registration(room, account, device, &waker_registration(6))
+                .unwrap(),
+            6
+        );
+        assert_eq!(
+            store
+                .space_wake_registration(room, account, device)
+                .unwrap(),
+            Some(waker_registration(6))
+        );
+    }
+
+    /// M6: a whole-room clear keeps each dropped device's revision floor, and a clear before
+    /// any set records one too.
+    #[test]
+    fn a_room_clear_and_a_clear_before_set_refuse_replayed_registrations() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let room = RoomId::from_bytes([6; 32]);
+        let account = AccountId::from_bytes([7; 32]);
+        let device = DeviceId::from_bytes([8; 32]);
+        let other = DeviceId::from_bytes([9; 32]);
+        assert_eq!(
+            store
+                .set_space_wake_registration(room, account, device, &waker_registration(4))
+                .unwrap(),
+            4
+        );
+        store.clear_space_wake_registrations(room).unwrap();
+        assert!(store.space_wake_registrations(room).unwrap().is_empty());
+        assert_eq!(
+            store
+                .set_space_wake_registration(room, account, device, &waker_registration(4))
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            store
+                .space_wake_registration(room, account, device)
+                .unwrap(),
+            None
+        );
+        // A clear that arrives before any set is a floor for the next registrations.
+        assert_eq!(
+            store
+                .clear_space_wake_registration(room, account, other, 7)
+                .unwrap(),
+            7
+        );
+        assert_eq!(
+            store
+                .set_space_wake_registration(room, account, other, &waker_registration(6))
+                .unwrap(),
+            7
+        );
+        assert_eq!(
+            store.space_wake_registration(room, account, other).unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .set_space_wake_registration(room, account, other, &waker_registration(8))
+                .unwrap(),
+            8
+        );
+        assert_eq!(
+            store.space_wake_registration(room, account, other).unwrap(),
+            Some(waker_registration(8))
+        );
     }
 
     /// The member cap is one account's, not the device's: a filled account never refuses

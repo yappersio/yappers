@@ -473,16 +473,6 @@ impl Store {
                     );
                 }
                 if self.complete_owner_locator_index(cancel) {
-                    // S-7: the weekly unused-space walk is bounded to a background pass,
-                    // and it only asks the next start to compact.
-                    if !cancel.load(Ordering::Acquire)
-                        && let Err(error) = crate::startup_compaction::check_after_open(
-                            &self.database(),
-                            &self.database_path(),
-                        )
-                    {
-                        tracing::warn!(%error, "store compaction check failed");
-                    }
                     self.store_health
                         .deferred_done
                         .store(true, Ordering::Release);

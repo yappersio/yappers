@@ -205,6 +205,11 @@ impl DatabaseHandle {
             drop(first);
             first = open()?;
         }
+        // M5: the weekly unused-space walk holds redb's only writer, so it runs here, while
+        // this start still owns the file, and only records the decision for the next start.
+        if let Err(error) = crate::startup_compaction::check_at_start(&first.database, &path) {
+            tracing::warn!(%error, "startup compaction check failed");
+        }
         let first = Arc::new(first);
         let repaired = AtomicBool::new(initially_repaired || first.repaired);
         Ok(Self {
