@@ -23,6 +23,7 @@ use hub_core::{
     ids::{AccountId, AudioSessionId, ManifestId, RoomChannelId, RoomId},
     limits::{VOICE_LINK_HEARTBEAT_INTERVAL_MS, VOICE_LINK_HEARTBEAT_TIMEOUT_MS},
     message::MessageType,
+    soundboard::SoundboardPlay,
     video_media::StreamControl,
     voice_link::{
         ForwardControl, SignedVoiceLinkProof, VoiceLinkCloseReason, VoiceLinkFrame,
@@ -611,6 +612,8 @@ pub enum VoiceLinkControl {
     VideoKey(SignedMediaKeyGrant),
     /// P-VOICE-FORWARDERS: one forward attachment control.
     Forward(ForwardControl),
+    /// Soundboard: one sender-signed soundboard play.
+    Soundboard(SoundboardPlay),
     /// P-FORWARD-COMPAT D6: the peer does not know a control this side sent,
     /// of tag `tag`.
     Unsupported {
@@ -822,6 +825,12 @@ impl VoiceLink {
         self.send_frame(VoiceLinkFrameKind::Forward(control)).await
     }
 
+    /// Sends one sender-signed soundboard play. A hop verifies its origin
+    /// signature; this link carries it unchanged.
+    pub async fn send_soundboard(&self, play: SoundboardPlay) -> Result<(), VoiceLinkError> {
+        self.send_frame(VoiceLinkFrameKind::Soundboard(play)).await
+    }
+
     /// Sends this side's report on the media it received.
     pub async fn send_receiver_report(
         &self,
@@ -946,6 +955,7 @@ impl VoiceLink {
                 Ok(VoiceLinkControl::VideoKey(grant))
             }
             VoiceLinkFrameKind::Forward(control) => Ok(VoiceLinkControl::Forward(control)),
+            VoiceLinkFrameKind::Soundboard(play) => Ok(VoiceLinkControl::Soundboard(play)),
             VoiceLinkFrameKind::Unsupported { tag } => Ok(VoiceLinkControl::Unsupported { tag }),
             VoiceLinkFrameKind::Unknown { tag } => Err(VoiceLinkError::UnknownControl { tag }),
         }

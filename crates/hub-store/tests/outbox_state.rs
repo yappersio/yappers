@@ -1229,7 +1229,9 @@ fn revision_quota_and_multi_revision_cancel_are_bounded() {
         .outbox()
         .enqueue_new(sender(), recipient(), &mut first_entropy, build_envelope)
         .unwrap();
-    for revision in 1..8_u8 {
+    // The quota is MAX_REVISIONS_PER_DELIVERY (64): revisions 0..=63 are
+    // usable, and the refresh that would create revision 64 is refused.
+    for revision in 1..64_u8 {
         let mut entropy = TwoFillEntropy::new(170 + revision, 180 + revision);
         let refreshed = store
             .outbox()
@@ -1254,7 +1256,7 @@ fn revision_quota_and_multi_revision_cancel_are_bounded() {
             .unwrap()
             .envelope
             .delivery_revision,
-        7
+        63
     );
     assert_eq!(
         store

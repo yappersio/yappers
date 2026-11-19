@@ -308,6 +308,7 @@ fn signature_domain_registry_is_exact() {
         SignatureDomain::CheckpointAttestation,
         SignatureDomain::VideoFrame,
         SignatureDomain::VoiceFrame,
+        SignatureDomain::SoundboardPlay,
         SignatureDomain::RoomJoinLinkPossession,
         SignatureDomain::RoomJoinLinkRequest,
         SignatureDomain::PushWakeBatch,
@@ -585,6 +586,11 @@ fn signature_domain_registry_is_exact() {
         (
             SignatureDomain::VoiceFrame,
             b"hub.voice-frame-signature.v1".as_slice(),
+            MessageType::LiveAudio,
+        ),
+        (
+            SignatureDomain::SoundboardPlay,
+            b"hub.soundboard-play-signature.v1".as_slice(),
             MessageType::LiveAudio,
         ),
         (
@@ -1132,6 +1138,7 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::CheckpointAttestation,
         SignatureDomain::VideoFrame,
         SignatureDomain::VoiceFrame,
+        SignatureDomain::SoundboardPlay,
         SignatureDomain::RoomJoinLinkPossession,
         SignatureDomain::RoomJoinLinkRequest,
         SignatureDomain::PushWakeBatch,

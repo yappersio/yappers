@@ -425,6 +425,8 @@ export const scopedSpacesMessages = {
         return "Speak";
       case "stream":
         return "Stream";
+      case "use_soundboard":
+        return "Use the soundboard";
       case "delete_others_messages":
         return "Delete others' messages";
       case "kick":
@@ -441,6 +443,8 @@ export const scopedSpacesMessages = {
         return "Manage channels";
       case "manage_roles":
         return "Manage roles";
+      case "manage_sounds":
+        return "Manage sounds";
       case "manage_space":
         return "Manage Space";
       case "mirror_space":

@@ -228,6 +228,7 @@ export const SCOPED_PERMISSIONS = [
   "kick",
   "manage_channels",
   "manage_roles",
+  "manage_sounds",
   "manage_space",
   "mirror_space",
   "moderate_messages",
@@ -236,6 +237,7 @@ export const SCOPED_PERMISSIONS = [
   "speak",
   "stream",
   "unban",
+  "use_soundboard",
   "view_channel",
 ] as const;
 

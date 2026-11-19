@@ -69,21 +69,37 @@ struct PeerGain {
 /// mix either; so is a watched stream's sound (see
 /// [`Self::set_stream_volume`]). `K` names a sender: the caller's key for a
 /// remote speaker, whichever link its frames arrive on.
-pub struct VoiceMixer<K> {
+pub struct VoiceMixer<K, S = K> {
     gain: f32,
     sum: Vec<i32>,
     peers: BTreeMap<K, PeerGain>,
     stream: PeerGain,
+    sounds: BTreeMap<S, PeerGain>,
+    sound_master: PeerGain,
 }
 
-impl<K: Ord + Copy> VoiceMixer<K> {
+impl<K: Ord + Copy> VoiceMixer<K, K> {
+    /// A mixer whose sound senders share the voice sender type.
     #[must_use]
     pub fn new() -> Self {
+        Self::new_with_sounds()
+    }
+}
+
+impl<K: Ord + Copy, S: Ord + Copy> VoiceMixer<K, S> {
+    /// A mixer with a separate key type for soundboard senders.
+    #[must_use]
+    pub fn new_with_sounds() -> Self {
         Self {
             gain: 1.0,
             sum: vec![0; FRAME_SAMPLES_PER_CHANNEL],
             peers: BTreeMap::new(),
             stream: PeerGain {
+                current: 1.0,
+                target: 1.0,
+            },
+            sounds: BTreeMap::new(),
+            sound_master: PeerGain {
                 current: 1.0,
                 target: 1.0,
             },
@@ -115,13 +131,49 @@ impl<K: Ord + Copy> VoiceMixer<K> {
         self.stream.target = volume.factor();
     }
 
+    /// Plays one sender's soundboard clips at `volume` from the next frame
+    /// on. This gain is separate from the sender's voice volume.
+    pub fn set_sound_volume(&mut self, sender: S, volume: PeerVolume) {
+        let target = volume.factor();
+        self.sounds
+            .entry(sender)
+            .and_modify(|sound| sound.target = target)
+            .or_insert(PeerGain {
+                current: target,
+                target,
+            });
+    }
+
+    /// Forgets one sender's sound volume, as it leaves the call.
+    pub fn forget_sound(&mut self, sender: S) {
+        self.sounds.remove(&sender);
+    }
+
+    /// Plays every soundboard clip at `volume` from the next frame on, on top
+    /// of each sender's own sound volume.
+    pub fn set_sound_master_volume(&mut self, volume: PeerVolume) {
+        self.sound_master.target = volume.factor();
+    }
+
     /// Mixes one 20 ms frame per contributing sender, and the watched
     /// stream's sound when it has a frame, into one playback frame, or
     /// returns `None` when nothing contributed.
     pub fn mix<'a>(
         &mut self,
         frames: impl IntoIterator<Item = (K, &'a [i16])>,
-        stream: Option<&[i16]>,
+        stream: Option<&'a [i16]>,
+    ) -> Result<Option<Vec<i16>>, VoiceMediaError> {
+        self.mix_with_sounds(frames, stream, std::iter::empty())
+    }
+
+    /// [`Self::mix`] with soundboard clips as a third source list. Each sound
+    /// is scaled by the master sound gain and its sender's own sound gain;
+    /// either mute makes it silent. The same peak limiter covers the sum.
+    pub fn mix_with_sounds<'a>(
+        &mut self,
+        frames: impl IntoIterator<Item = (K, &'a [i16])>,
+        stream: Option<&'a [i16]>,
+        sounds: impl IntoIterator<Item = (S, &'a [i16])>,
     ) -> Result<Option<Vec<i16>>, VoiceMediaError> {
         self.sum.fill(0);
         let mut contributors = 0_usize;
@@ -142,6 +194,26 @@ impl<K: Ord + Copy> VoiceMixer<K> {
             add_scaled(&mut self.sum, frame, &mut self.stream);
             contributors += 1;
         }
+        let master_start = self.sound_master.current;
+        let master_target = self.sound_master.target;
+        for (sender, frame) in sounds {
+            if frame.len() != FRAME_SAMPLES_PER_CHANNEL {
+                return Err(VoiceMediaError::MixFrameSize(frame.len()));
+            }
+            let sound = self.sounds.entry(sender).or_insert(PeerGain {
+                current: 1.0,
+                target: 1.0,
+            });
+            add_ramped(
+                &mut self.sum,
+                frame,
+                master_start * sound.current,
+                master_target * sound.target,
+            );
+            sound.current = sound.target;
+            contributors += 1;
+        }
+        self.sound_master.current = master_target;
         if contributors == 0 {
             return Ok(None);
         }
@@ -195,9 +267,9 @@ impl<K: Ord + Copy> VoiceMixer<K> {
     }
 }
 
-impl<K: Ord + Copy> Default for VoiceMixer<K> {
+impl<K: Ord + Copy, S: Ord + Copy> Default for VoiceMixer<K, S> {
     fn default() -> Self {
-        Self::new()
+        Self::new_with_sounds()
     }
 }
 
@@ -225,5 +297,88 @@ fn add_ramped(sum: &mut [i32], frame: &[i16], start: f32, end: f32) {
     for (index, (total, sample)) in sum.iter_mut().zip(frame).enumerate() {
         let factor = start + step * (index + 1) as f32;
         *total = total.saturating_add((f32::from(*sample) * factor).round() as i32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAME: [i16; FRAME_SAMPLES_PER_CHANNEL] = [1_000; FRAME_SAMPLES_PER_CHANNEL];
+
+    fn mixed(mixer: &mut VoiceMixer<u8, u16>, sounds: &[(u16, &[i16])]) -> Vec<i16> {
+        mixer
+            .mix_with_sounds(std::iter::empty(), None, sounds.iter().copied())
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_sound_is_scaled_by_master_and_sender_gain() {
+        let mut mixer = VoiceMixer::<u8, u16>::new_with_sounds();
+        assert_eq!(*mixed(&mut mixer, &[(1, &FRAME)]).last().unwrap(), 1_000);
+
+        mixer.set_sound_volume(
+            1,
+            PeerVolume {
+                gain_percent: 50,
+                muted: false,
+            },
+        );
+        assert_eq!(*mixed(&mut mixer, &[(1, &FRAME)]).last().unwrap(), 500);
+
+        mixer.set_sound_master_volume(PeerVolume {
+            gain_percent: 200,
+            muted: false,
+        });
+        assert_eq!(*mixed(&mut mixer, &[(1, &FRAME)]).last().unwrap(), 1_000);
+
+        mixer.set_sound_volume(
+            1,
+            PeerVolume {
+                gain_percent: 100,
+                muted: true,
+            },
+        );
+        assert_eq!(*mixed(&mut mixer, &[(1, &FRAME)]).last().unwrap(), 0);
+        mixer.set_sound_master_volume(PeerVolume {
+            gain_percent: 100,
+            muted: true,
+        });
+        assert_eq!(*mixed(&mut mixer, &[(1, &FRAME)]).last().unwrap(), 0);
+    }
+
+    #[test]
+    fn two_senders_mix_and_the_limiter_still_clamps() {
+        let mut mixer = VoiceMixer::<u8, u16>::new_with_sounds();
+        let loud = [20_000_i16; FRAME_SAMPLES_PER_CHANNEL];
+        let out = mixed(&mut mixer, &[(1, &loud), (2, &loud)]);
+        assert_eq!(out[0], MAX_MIX_SAMPLE);
+        assert!(out.iter().all(|sample| *sample <= MAX_MIX_SAMPLE));
+    }
+
+    #[test]
+    fn an_empty_sound_list_leaves_voice_and_stream_unchanged() {
+        let voice = [500_i16; FRAME_SAMPLES_PER_CHANNEL];
+        let stream = [300_i16; FRAME_SAMPLES_PER_CHANNEL];
+        let expected = vec![800_i16; FRAME_SAMPLES_PER_CHANNEL];
+
+        let mut with = VoiceMixer::<u8, u16>::new_with_sounds();
+        assert_eq!(
+            with.mix_with_sounds(
+                std::iter::once((1_u8, voice.as_slice())),
+                Some(&stream),
+                std::iter::empty::<(u16, &[i16])>(),
+            )
+            .unwrap(),
+            Some(expected.clone())
+        );
+        let mut without = VoiceMixer::<u8, u16>::new_with_sounds();
+        assert_eq!(
+            without
+                .mix(std::iter::once((1_u8, voice.as_slice())), Some(&stream))
+                .unwrap(),
+            Some(expected)
+        );
     }
 }

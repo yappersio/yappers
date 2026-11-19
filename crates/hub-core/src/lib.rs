@@ -118,6 +118,7 @@ pub mod room_scoped_writer;
 pub mod room_target_join;
 pub mod sender_authority;
 pub mod sibling_wake;
+pub mod soundboard;
 pub mod space_blob_get;
 pub mod space_infrastructure;
 pub mod space_wake;

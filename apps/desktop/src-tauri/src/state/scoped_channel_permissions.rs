@@ -418,7 +418,7 @@ mod tests {
         let (space_id, channel_id) = owned_channel(&owner).await;
 
         let before = permissions_of(&owner, &space_id, &channel_id).await;
-        assert_eq!(before["permissions"].as_array().unwrap().len(), 20);
+        assert_eq!(before["permissions"].as_array().unwrap().len(), 22);
         assert_eq!(before["overrides"], json!([]));
 
         let set = owner

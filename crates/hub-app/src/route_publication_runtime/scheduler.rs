@@ -62,7 +62,7 @@ impl RereadRequest {
 mod policy;
 pub(super) use policy::{
     FailedAttempts, StartupReplyGate, consume_due, earliest_deadline, publication_due,
-    record_prepare_failure, refresh_deadline, retry_delay_ms,
+    publication_progressed, record_prepare_failure, refresh_deadline, retry_delay_ms,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -452,10 +452,7 @@ async fn publish_authority(
     Ok(RoutePublicationReport {
         route_generation: prepared.route.unsigned.route_generation,
         authority_published: report.complete(),
-        progressed: report.pages > 0
-            || report.control_progress
-            || report.owner_sync_needed
-            || report.union_pending,
+        progressed: publication_progressed(&report),
         attempts: attempt,
         ..RoutePublicationReport::default()
     })

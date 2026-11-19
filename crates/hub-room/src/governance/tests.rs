@@ -9425,11 +9425,11 @@ fn the_scale_fixtures_keep_their_verdicts() {
     let concurrent = concurrent_checkpoints_fixture(80);
     let mut concurrent_inputs = concurrent.before;
     concurrent_inputs.push(GovernanceInput::from_operation(Arc::new(concurrent.above)).unwrap());
-    // Plan slice S1: the two checkpoint fixtures' id-keyed pins moved because
-    // their ids bind the state root, whose owner MEMBER row now commits
-    // INSTALL_APP. The label-keyed pins did not move, and the 20-member
-    // control, which has no checkpoint, did not move either, so no verdict of
-    // a non-checkpoint record changed.
+    // Plan slice S1 and the soundboard: the two checkpoint fixtures' id-keyed
+    // pins moved because their ids bind the state root, whose owner MEMBER
+    // row now commits INSTALL_APP and the soundboard bits. The label-keyed
+    // pins did not move, and the 20-member control, which has no checkpoint,
+    // did not move either, so no verdict of a non-checkpoint record changed.
     for (name, inputs, expected, expected_labels) in [
         (
             "20-member many writers",
@@ -9440,13 +9440,13 @@ fn the_scale_fixtures_keep_their_verdicts() {
         (
             "12 checkpoints",
             &chain,
-            "8213160ce79c9400adaa72c993ae1c407ab75b344092e9bcffee463d25b4f89d",
+            "2073dea6cd57edfef74014373b771ea6065b556bf0bfae52b0a9f6dc4811a2b9",
             "fd7ec1c1442cd4b1f5f1e4d498e615f884cf3219402b779b28d1168bd0d142e4",
         ),
         (
             "80 concurrent checkpoints",
             &concurrent_inputs,
-            "10ecd518641c2cf3707f9c7cbeb2cd83de456816426d8daec67bea8d80e9921d",
+            "f757ffd24ddc332a752c5302bdc6d51b39a7cbed024d5c55474b795f6f4abd07",
             "791d7366a1a9b72c8312c9799fc3cb9005849b988fdf86d8095b4771668512ab",
         ),
     ] {

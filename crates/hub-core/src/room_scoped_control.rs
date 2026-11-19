@@ -59,12 +59,14 @@ use crate::{
         ROOM_SCOPED_GENESIS_ID_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
         ROOM_SPACE_ARCHIVED_ACTION_BYTES, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
         ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES,
-        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES, ROOM_SPACE_UPDATED_ACTION_BYTES,
-        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
-        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
-        ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES, ROOM_WORD_FILTER_ENTRY_BYTES,
-        ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES, ROOM_WORD_FILTER_PRESETS,
-        ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES, SPACE_TITLE_RECORD_SIGNED_BYTES,
+        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES, ROOM_SPACE_SOUND_ADDED_ACTION_BYTES,
+        ROOM_SPACE_SOUND_REMOVED_ACTION_BYTES, ROOM_SPACE_SOUND_UPDATED_ACTION_BYTES,
+        ROOM_SPACE_UPDATED_ACTION_BYTES, ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
+        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
+        ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS, ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES,
+        ROOM_WORD_FILTER_ENTRY_BYTES, ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES,
+        ROOM_WORD_FILTER_PRESETS, ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES,
+        SPACE_TITLE_RECORD_SIGNED_BYTES,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -268,10 +270,15 @@ open_kind!(
     DEVICE_PAST_FIXED = 57,
     OWNERSHIP_ACCEPTED = 59,
     OWNERSHIP_OFFER_CLOSED = 61,
+    // Soundboard (2026-11-18): a Space's pack, one record per sound, in
+    // SPACE_GOVERNANCE.
+    SPACE_SOUND_ADDED = 62,
     // Plan slice S1 (note 33 section 5): an app room's pin, one latest-state
     // record per channel. Odd: it changes which app and state epoch its
     // readers run, so a build that does not know it stops managing the Space.
-    CHANNEL_APP_SET = 63
+    CHANNEL_APP_SET = 63,
+    SPACE_SOUND_UPDATED = 64,
+    SPACE_SOUND_REMOVED = 65
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
 // word's start, for suffixed forms -- and what a match does: masks the
@@ -565,6 +572,24 @@ canonical!(
     ROOM_ROLE_UNASSIGNED_ACTION_BYTES
 );
 canonical!(
+    RoomSpaceSoundAddedAction,
+    "room-space-sound-added-action-v1",
+    ROOM_SPACE_SOUND_ADDED_ACTION_BYTES,
+    "invalid sound pack record"
+);
+canonical!(
+    RoomSpaceSoundUpdatedAction,
+    "room-space-sound-updated-action-v1",
+    ROOM_SPACE_SOUND_UPDATED_ACTION_BYTES,
+    "invalid sound pack record"
+);
+canonical!(
+    RoomSpaceSoundRemovedAction,
+    "room-space-sound-removed-action-v1",
+    ROOM_SPACE_SOUND_REMOVED_ACTION_BYTES,
+    "invalid sound pack record"
+);
+canonical!(
     RoomAdminAppointedAction,
     "room-admin-appointed-action-v1",
     ROOM_ADMIN_APPOINTED_ACTION_BYTES
@@ -719,6 +744,12 @@ pub enum RoomScopedControlShapeError {
     InvalidRoleColor,
     #[error("icon id is not kebab-case ASCII within its bound")]
     InvalidIconId,
+    #[error("sound name is empty, padded or holds control characters")]
+    InvalidSoundName,
+    #[error("sound emoji is empty, padded, control-bearing or more than one grapheme")]
+    InvalidSoundEmoji,
+    #[error("sound clip reference is outside its size or duration bounds")]
+    InvalidSoundClip,
     #[error("word filter entry is padded, holds a control character or `*`, or no letter")]
     InvalidWordFilterEntry,
     #[error("word filter presets are not strictly ascending by list")]
@@ -875,6 +906,8 @@ mod settings;
 pub use settings::*;
 mod roles;
 pub use roles::*;
+mod sounds;
+pub use sounds::*;
 mod dispatch;
 pub use dispatch::*;
 mod context;
