@@ -1912,6 +1912,13 @@ impl Book {
     /// A chain no peer could fill counts the serving peer as tried and asks
     /// another session within [`MAX_ROUNDS`] ([`Room::ran_out`],
     /// [`Self::rearm`]).
+    /// Whether a finished pass must look for holes below its floors: a
+    /// channel found floored, or one whose check the work bound ended (it
+    /// cannot prove the channel whole, so it is taken as floored).
+    fn pass_may_have_holes(floored: Option<bool>) -> bool {
+        floored != Some(false)
+    }
+
     pub(super) fn finished_pass(
         &self,
         app: &Arc<HubApp>,
@@ -1946,8 +1953,13 @@ impl Book {
             Err(ScopedRoomError::ActionAdmissionUnavailable) => false,
             Err(error) => return Err(error.into()),
         };
-        let floored =
-            index::channel_floored(store, room_id, channel, above, PASS_CHECK_WORK)? == Some(true);
+        let floored = Self::pass_may_have_holes(index::channel_floored(
+            store,
+            room_id,
+            channel,
+            above,
+            PASS_CHECK_WORK,
+        )?);
         if !holds_none && !floored {
             return Ok(());
         }
@@ -3412,6 +3424,19 @@ mod tests {
             !state.tails_page(id, channel),
             "the pass ends after {limit} pages"
         );
+    }
+
+    /// M2: a floor check the work bound ended (`None`) is not "not floored":
+    /// the channel is taken as floored and the pass queues hole repairs and a
+    /// new round instead of ending silently incomplete.
+    #[test]
+    fn a_bound_exhausted_floor_check_still_looks_for_holes() {
+        assert!(
+            Book::pass_may_have_holes(None),
+            "a channel too large to check is taken as floored"
+        );
+        assert!(Book::pass_may_have_holes(Some(true)));
+        assert!(!Book::pass_may_have_holes(Some(false)));
     }
 
     /// M1: a chain page settled because its window changed leaves no job in
