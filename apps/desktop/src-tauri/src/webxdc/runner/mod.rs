@@ -716,6 +716,10 @@ fn webview_builder<'a>(
         .with_visible(true)
         .with_focused(false)
         .with_incognito(true)
+        // Every frame, not just the main document: a src-less iframe's first
+        // about:blank realm never passes the navigation handler, so only an
+        // engine-injected script reaches it before its own code runs.
+        .with_initialization_script_for_main_only(archive.prelude(), false)
         .with_asynchronous_custom_protocol(
             archive::SCHEME.to_owned(),
             move |_id, request, responder| {

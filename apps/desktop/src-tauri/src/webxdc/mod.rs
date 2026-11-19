@@ -792,16 +792,15 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         {
-            use objc2_foundation::NSProcessInfo;
-
-            let major = NSProcessInfo::processInfo()
-                .operatingSystemVersion()
-                .majorVersion;
-            assert_eq!(
-                base_status().available,
-                major >= 14,
-                "macOS availability must follow the version gate"
+            let status = base_status();
+            // WKWebView has no supported WebRTC switch, so the feature stays
+            // off until a Mac proves the engine-level block.
+            assert!(!status.available, "macOS mini apps must stay off");
+            assert!(
+                status.reason.is_some(),
+                "an unavailable platform must name its reason"
             );
+            assert_eq!(status.network_block, "none");
         }
         #[cfg(target_os = "linux")]
         {
