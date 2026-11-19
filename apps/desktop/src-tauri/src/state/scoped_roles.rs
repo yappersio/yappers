@@ -901,6 +901,7 @@ mod tests {
                 "send_message",
                 "speak",
                 "stream",
+                "use_soundboard",
                 "view_channel"
             ])
         );
@@ -1043,6 +1044,7 @@ mod tests {
                 "send_message",
                 "speak",
                 "stream",
+                "use_soundboard",
                 "view_channel"
             ])
         );
@@ -1179,6 +1181,7 @@ mod tests {
                 "send_message",
                 "speak",
                 "stream",
+                "use_soundboard",
                 "view_channel"
             ])
         );
