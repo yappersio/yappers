@@ -853,19 +853,22 @@ fn biquad(samples: &[f32], b: [f32; 3], a: [f32; 3]) -> Vec<f32> {
     out
 }
 
+/// True peak in dBFS: the sample peak beside a four-times oversampled
+/// reconstruction, so an inter-sample crest above the samples is measured.
 fn true_peak_dbfs(pcm: &[i16]) -> f32 {
-    let mut peak = 0.0_f32;
-    let mut previous = 0.0_f32;
-    for sample in pcm {
-        let value = f32::from(*sample) / 32768.0;
-        peak = peak.max(value.abs());
-        for step in 1..=4 {
-            let fraction = step as f32 / 4.0;
-            let between = previous + (value - previous) * fraction;
-            peak = peak.max(between.abs());
-        }
-        previous = value;
-    }
+    let sample_peak = pcm
+        .iter()
+        .map(|sample| f32::from(*sample).abs() / 32768.0)
+        .fold(0.0_f32, f32::max);
+    let oversampled_peak = resample_float(pcm, SAMPLE_RATE_HZ, SAMPLE_RATE_HZ * 4)
+        .map(|values| {
+            values
+                .iter()
+                .map(|sample| sample.abs())
+                .fold(0.0_f32, f32::max)
+        })
+        .unwrap_or(sample_peak);
+    let peak = sample_peak.max(oversampled_peak);
     if peak <= 0.0 {
         f32::NEG_INFINITY
     } else {
@@ -1208,6 +1211,45 @@ mod tests {
             decode_sound_clip(&ogg),
             Err(SoundClipError::Corrupt)
         ));
+    }
+
+    #[test]
+    fn true_peak_sees_inter_sample_overshoot() {
+        // EBU Tech 3341's phase-shifted sine: samples sit at +/-0.707, but
+        // the analogue waveform through them peaks at 1.0.
+        let mut pcm = Vec::with_capacity(48_000);
+        for index in 0..48_000 {
+            let at = index as f32 / SAMPLE_RATE_HZ as f32;
+            let phase = at * 12_000.0 * std::f32::consts::TAU + std::f32::consts::FRAC_PI_4;
+            pcm.push((phase.sin() * 32_767.0) as i16);
+        }
+        let peak = true_peak_dbfs(&pcm);
+        assert!(peak > -0.5, "true peak reported {peak} dBFS");
+    }
+
+    #[test]
+    fn normalisation_keeps_an_inter_sample_peak_under_the_ceiling() {
+        // A 10 ms high-frequency burst in a second of silence has a low
+        // integrated loudness but a high peak, so the peak ceiling decides
+        // the one gain.
+        let mut pcm = vec![0_i16; 48_000];
+        for (index, sample) in pcm.iter_mut().take(480).enumerate() {
+            let phase = index as f32 / SAMPLE_RATE_HZ as f32 * 12_000.0 * std::f32::consts::TAU
+                + std::f32::consts::FRAC_PI_4;
+            *sample = (phase.sin() * 32_767.0) as i16;
+        }
+        let prepared = normalise(pcm, 1_000).unwrap();
+        let output: Vec<i16> = prepared
+            .clip
+            .frames()
+            .iter()
+            .flat_map(|frame| frame.iter().copied())
+            .collect();
+        assert!(
+            true_peak_dbfs(&output) <= SOUND_CLIP_TRUE_PEAK_DBTP + 0.1,
+            "true peak {} dBTP",
+            true_peak_dbfs(&output)
+        );
     }
 
     #[test]
