@@ -144,6 +144,7 @@ pub(super) async fn forward_viewer_events(
                 ViewerMessage::Event(ViewerEventDto::info(info))
             }
             ViewerEvent::Notice(notice) => ViewerMessage::Event(ViewerEventDto::notice(notice)),
+            ViewerEvent::Serving(serving) => ViewerMessage::Event(ViewerEventDto::serving(serving)),
             ViewerEvent::Ended(end) => {
                 let delivered = sink(
                     subscription,
@@ -341,6 +342,51 @@ pub(super) mod tests {
             forward_sharer_events(receiver, &gone).await,
             ForwardEnd::SinkClosed
         );
+    }
+
+    #[tokio::test]
+    async fn a_watch_forwards_the_encoding_the_publisher_serves() {
+        let (events, receiver) = mpsc::channel(8);
+        let (sink, seen) = recording_sink(usize::MAX);
+        let (_acks, acked) = FrameAcks::new();
+        let cancel = Notify::new();
+        events.send(ViewerEvent::Info(info(7))).await.unwrap();
+        events
+            .send(ViewerEvent::Serving(hub_core::video_media::StreamServing {
+                generation: 7,
+                encoding: Some(1),
+                reason: hub_core::video_media::StreamServing::UPLOAD,
+                ext: hub_core::codec::OpaqueExtensions::empty(),
+            }))
+            .await
+            .unwrap();
+        events
+            .send(ViewerEvent::Ended(WatchEnd::StreamEnded))
+            .await
+            .unwrap();
+        let end = forward_viewer_events(
+            0,
+            receiver,
+            &sink,
+            acked,
+            &cancel,
+            hub_core::video_media::TrackKind::CAMERA,
+        )
+        .await;
+        assert_eq!(end, ForwardEnd::Ended);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(matches!(
+            seen[1],
+            (
+                0,
+                ViewerMessage::Event(ViewerEventDto::Serving {
+                    encoding: Some(1),
+                    reason: hub_core::video_media::StreamServing::UPLOAD,
+                    ..
+                })
+            )
+        ));
     }
 
     #[tokio::test]

@@ -138,74 +138,67 @@ fn t4_an_acceptance_that_had_seen_the_handover_is_late() {
     assert_eq!(evaluator.owner(), Some(MEMBER));
 }
 
-/// T5: the OWNER clocks on an offer and the acceptance that takes it decide
-/// nothing. Given clocks that claim each other's dot, or omit it, the same
-/// handover stands or the existing clock shape check refuses the record;
-/// no clock changes who owns the Space.
+/// T5: the OWNER heads an offer and the acceptance that takes it name decide
+/// nothing. A non-owner's earlier offer leaves the subject's previous OWNER
+/// head without effect; the owner's offer names or omits it, and the
+/// acceptance names or omits the offer's OWNER head. Every combination hands
+/// the Space to MEMBER.
 #[test]
-fn t5_owner_clocks_decide_nothing() {
-    use hub_core::room_scoped_governance::{SpaceField, SubjectClock, SubjectKey, SubjectWrite};
+fn t5_owner_heads_decide_nothing() {
+    fn name_owner_heads(
+        inputs: &mut [GovernanceInput],
+        id: RoomOperationId,
+        supersedes: Vec<RoomOperationId>,
+    ) {
+        let input = inputs
+            .iter_mut()
+            .find(|input| input.operation.unsigned.operation_id == id)
+            .expect("the record");
+        let mut writes = input.header.writes.clone().into_inner();
+        let write = writes
+            .iter_mut()
+            .find(|write| write.subject == SubjectKey::SpaceField(SpaceField::Owner))
+            .expect("an OWNER write");
+        write.supersedes = BoundedVec::new(supersedes).expect("at most eight heads");
+        input.header.writes = BoundedVec::new(writes).expect("the header's writes");
+    }
+
     let cast = cast();
     let mut story = Story::new(&cast, 6305, member_bits());
     let (member, third) = join_both(&mut story);
+    let stray = story.offer(4, THIRD, third, vec![member, third]);
     let offer = story.offer(0, MEMBER, member, vec![member, third]);
     let accepted = story.accept_offer(2, offer, vec![offer]);
-    let baseline = evaluate(&story.inputs());
-    effective(&baseline, offer);
-    effective(&baseline, accepted);
-    assert_eq!(baseline.owner(), Some(MEMBER));
-
-    let mut inputs = story.inputs();
-    let offer_chain = inputs
-        .iter()
-        .find(|input| input.operation.unsigned.operation_id == offer)
-        .map(|input| chain_ref_of(&input.operation))
-        .unwrap();
-    let accepted_chain = inputs
-        .iter()
-        .find(|input| input.operation.unsigned.operation_id == accepted)
-        .map(|input| chain_ref_of(&input.operation))
-        .unwrap();
-    for input in &mut inputs {
-        let id = input.operation.unsigned.operation_id;
-        if id != offer && id != accepted {
-            continue;
-        }
-        let mut writes = input.header.writes.clone().into_inner();
-        for write in &mut writes {
-            if write.subject == SubjectKey::SpaceField(SpaceField::Owner) {
-                let mut entries = write.clock.entries.as_slice().to_vec();
-                if id == offer {
-                    entries.push((accepted_chain, 1));
-                    entries.sort_unstable();
-                    entries.dedup();
+    for offer_names_stray in [false, true] {
+        for acceptance_names_offer in [false, true] {
+            let mut inputs = story.inputs();
+            name_owner_heads(
+                &mut inputs,
+                offer,
+                if offer_names_stray {
+                    vec![stray]
                 } else {
-                    entries.retain(|(chain, _)| *chain != offer_chain);
-                }
-                *write = SubjectWrite {
-                    subject: write.subject,
-                    supersedes: write.supersedes.clone(),
-                    clock: SubjectClock {
-                        entries: BoundedVec::new(entries).unwrap(),
-                        truncated: write.clock.truncated,
-                    },
-                };
-            }
-        }
-        input.header.writes = BoundedVec::new(writes).unwrap();
-    }
-    let changed = evaluate(&inputs);
-    if verdict(&changed, offer) == GovernanceVerdict::Effective {
-        effective(&changed, accepted);
-        assert_eq!(changed.owner(), Some(MEMBER));
-    } else {
-        for id in [offer, accepted] {
-            assert!(
-                !verdict(&changed, id).is_effective(),
-                "a clock the shape check refuses never decides an owner"
+                    Vec::new()
+                },
+            );
+            name_owner_heads(
+                &mut inputs,
+                accepted,
+                if acceptance_names_offer {
+                    vec![offer]
+                } else {
+                    Vec::new()
+                },
+            );
+            let evaluator = evaluate(&inputs);
+            effective(&evaluator, offer);
+            effective(&evaluator, accepted);
+            assert_eq!(
+                evaluator.owner(),
+                Some(MEMBER),
+                "offer names stray={offer_names_stray}, acceptance names offer={acceptance_names_offer}"
             );
         }
-        assert_eq!(changed.owner(), Some(OWNER));
     }
 }
 

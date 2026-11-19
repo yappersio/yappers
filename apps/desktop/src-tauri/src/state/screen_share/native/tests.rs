@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use hub_app::{ShareFrameRate, ShareResolution};
+use hub_app::{ShareBestFor, ShareFrameRate, ShareResolution};
 use serde_json::json;
 use tokio::{sync::oneshot, time::timeout};
 
@@ -210,6 +210,7 @@ fn quality(resolution: ShareResolution, frame_rate: ShareFrameRate) -> ShareQual
     ShareQuality {
         resolution,
         frame_rate,
+        best_for: ShareBestFor::Motion,
     }
 }
 
@@ -629,7 +630,7 @@ fn with_platform(state: &DesktopState) -> Arc<FakePlatform> {
 fn start_input(surface: &str, sound: bool) -> NativeShareInput {
     serde_json::from_value(json!({
         "surface": surface,
-        "quality": { "resolution": "p1080", "frameRate": 30 },
+        "quality": { "resolution": "p1080", "frameRate": 30, "bestFor": "motion" },
         "sound": sound,
     }))
     .unwrap()
@@ -637,7 +638,7 @@ fn start_input(surface: &str, sound: bool) -> NativeShareInput {
 
 fn update_input() -> NativeUpdateInput {
     serde_json::from_value(json!({
-        "quality": { "resolution": "p720", "frameRate": 15 },
+        "quality": { "resolution": "p720", "frameRate": 15, "bestFor": "text" },
         "sound": false,
     }))
     .unwrap()

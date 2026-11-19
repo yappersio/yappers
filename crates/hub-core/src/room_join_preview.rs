@@ -21,11 +21,15 @@ use crate::wire::open_u16_registry;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, UnknownPart, WireBody, private},
+    codec::{
+        CanonicalBody, CanonicalShapeError, ExtensionRegion, UnknownPart, WireBody, extensions,
+        private,
+    },
     domain::ProfileDisplayName,
     ids::{RoomId, RoomOperationId},
     message::MessageType,
     room::RoomName,
+    room_permissions::RoomHistoryEntitlement,
     room_scoped_control::RoomScopedJoinPolicy,
     wire::WireVersion,
 };
@@ -83,6 +87,20 @@ open_u16_registry!(
     }
 );
 
+extensions! {
+    /// A preview card's own region (P-FORWARD-COMPAT): a later build may add
+    /// fields here without changing the response carrier.
+    pub struct RoomJoinPreviewExt {
+        /// The history a member joining under this answer reads (ADR 0055
+        /// slice S35): every epoch the channel retains (`ALL_RETAINED`) or
+        /// only what follows its grant (`FROM_GRANT`). Even field 2 is
+        /// ignorable: an older requester keeps the bytes and shows the
+        /// history line, as it does when the field is absent. A code this
+        /// build does not know reads as absent too.
+        2 => history_policy: RoomHistoryEntitlement,
+    }
+}
+
 /// What an open link joins, as the answering device sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomJoinPreview {
@@ -98,7 +116,7 @@ pub struct RoomJoinPreview {
     pub invite_expires_at_ms: Option<u64>,
     /// A preview card's own region: a later build may add fields here without
     /// changing the response carrier.
-    pub ext: crate::codec::OpaqueExtensions,
+    pub ext: RoomJoinPreviewExt,
 }
 
 impl RoomJoinPreview {
@@ -202,6 +220,19 @@ impl CanonicalBody for RoomJoinPreviewResponse {
     const BODY_NAME: &'static str = "room-join-preview-response-v1";
     const MAX_BODY_BYTES: usize = ROOM_JOIN_PREVIEW_RESPONSE_BYTES;
 
+    /// The preview's own region is held to its cap, and a critical field
+    /// this build does not know in it makes the preview unknown.
+    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        match &self.preview {
+            Some(preview) => crate::codec::validate_nested_region(
+                &preview.ext,
+                crate::limits::SMALL_EXTENSION_BYTES,
+                "room-join-preview-v1",
+            ),
+            None => Ok(()),
+        }
+    }
+
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         if !self.status.is_known() {
             return Err(CanonicalShapeError::unknown(self.status.code()));
@@ -248,10 +279,14 @@ pub enum RoomJoinPreviewShapeError {
 
 #[cfg(test)]
 mod tests {
-    use crate::codec::decode_canonical_body;
+    use serde::{Deserialize, Serialize};
+
+    use crate::codec::{CanonicalWireError, decode_canonical_body};
     use crate::region_growth::encode_canonical_body;
 
     use super::*;
+
+    const GOLDEN: &str = include_str!("../../../testdata/wire-v1/room-join-preview-vectors.txt");
 
     fn request(invite: Option<u8>) -> RoomJoinPreviewRequest {
         RoomJoinPreviewRequest {
@@ -270,8 +305,54 @@ mod tests {
             inviter_name: Some(ProfileDisplayName::new("Ada".to_owned()).unwrap()),
             join_policy: RoomScopedJoinPolicy::APPROVAL,
             invite_expires_at_ms: Some(1_800_000_000_000),
-            ext: Default::default(),
+            ext: RoomJoinPreviewExt {
+                history_policy: Some(RoomHistoryEntitlement::FROM_GRANT),
+                ..Default::default()
+            },
         }
+    }
+
+    fn with_history(history: Option<RoomHistoryEntitlement>) -> RoomJoinPreviewResponse {
+        RoomJoinPreviewResponse::open(RoomJoinPreview {
+            ext: RoomJoinPreviewExt {
+                history_policy: history,
+                ..Default::default()
+            },
+            ..preview()
+        })
+    }
+
+    fn hex(text: &str) -> Vec<u8> {
+        let text = text.trim();
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn vectors() -> Vec<(&'static str, Vec<u8>)> {
+        let unknown = postcard::from_bytes::<RoomHistoryEntitlement>(&[3])
+            .expect("a future policy code decodes as its value");
+        vec![
+            (
+                "response-with-from-grant",
+                encode_canonical_body(&with_history(Some(RoomHistoryEntitlement::FROM_GRANT)))
+                    .unwrap(),
+            ),
+            (
+                "response-with-all-retained",
+                encode_canonical_body(&with_history(Some(RoomHistoryEntitlement::ALL_RETAINED)))
+                    .unwrap(),
+            ),
+            (
+                "response-without-history",
+                encode_canonical_body(&with_history(None)).unwrap(),
+            ),
+            (
+                "response-with-unknown-history",
+                encode_canonical_body(&with_history(Some(unknown))).unwrap(),
+            ),
+        ]
     }
 
     #[test]
@@ -306,6 +387,142 @@ mod tests {
                 decode_canonical_body(&encoded).expect("decode response");
             assert_eq!(decoded, response);
         }
+    }
+
+    /// The checked-in bytes pin the history field's presence, absence and
+    /// unknown code. Regenerate through `print_join_preview_vectors`.
+    #[test]
+    fn join_preview_response_vectors_are_exact() {
+        let expected: std::collections::BTreeMap<&str, Vec<u8>> = GOLDEN
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(|line| {
+                let (name, value) = line.split_once('=').expect("golden NAME=HEX line");
+                (name, hex(value))
+            })
+            .collect();
+        let actual = vectors();
+        assert_eq!(expected.len(), actual.len(), "golden vector count changed");
+        for (name, bytes) in actual {
+            assert_eq!(
+                expected.get(name).unwrap(),
+                &bytes,
+                "vector changed: {name}"
+            );
+            let decoded: RoomJoinPreviewResponse =
+                decode_canonical_body(&bytes).expect("a golden response decodes");
+            assert_eq!(
+                encode_canonical_body(&decoded).unwrap(),
+                bytes,
+                "golden vector re-encodes: {name}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "manual golden fixture regeneration"]
+    fn print_join_preview_vectors() {
+        let mut output = String::from("# Hub room join preview response vectors.\n");
+        for (name, bytes) in vectors() {
+            output.push_str(name);
+            output.push('=');
+            for byte in bytes {
+                output.push_str(&format!("{byte:02x}"));
+            }
+            output.push('\n');
+        }
+        if let Some(path) = std::env::var_os("HUB_GOLDEN_OUTPUT") {
+            std::fs::write(path, output).expect("write requested golden output");
+        } else {
+            print!("{output}");
+        }
+    }
+
+    /// P-FORWARD-COMPAT: an older response decoder has no field 2. It keeps
+    /// those bytes in its opaque region and shows the history line, as it did
+    /// before the field existed.
+    #[test]
+    fn an_older_decoder_ignores_the_history_field() {
+        #[derive(Serialize, Deserialize)]
+        struct OlderPreview {
+            space_name: RoomName,
+            member_count: u32,
+            online_count: Option<u32>,
+            inviter_name: Option<ProfileDisplayName>,
+            join_policy: RoomScopedJoinPolicy,
+            invite_expires_at_ms: Option<u64>,
+            ext: crate::codec::OpaqueExtensions,
+        }
+
+        #[derive(Serialize, Deserialize)]
+        struct OlderResponse {
+            version: WireVersion,
+            status: RoomJoinPreviewStatus,
+            preview: Option<OlderPreview>,
+            ext: crate::codec::OpaqueExtensions,
+        }
+
+        let bytes = encode_canonical_body(&with_history(Some(RoomHistoryEntitlement::FROM_GRANT)))
+            .expect("encode the newer response");
+        // An old canonical decode retries a body that ends after a nested
+        // region with the top-level region byte it never wrote.
+        let mut as_older_wire = bytes.clone();
+        as_older_wire.push(0);
+        let older: OlderResponse =
+            postcard::from_bytes(&as_older_wire).expect("an older decoder reads the body");
+        let preview = older
+            .preview
+            .as_ref()
+            .expect("the older response carries its preview");
+        let kept: Vec<(u16, Vec<u8>)> = preview
+            .ext
+            .unknown
+            .iter()
+            .map(|(field, value)| (field, value.to_vec()))
+            .collect();
+        assert_eq!(
+            kept,
+            vec![(
+                2,
+                postcard::to_allocvec(&RoomHistoryEntitlement::FROM_GRANT).unwrap()
+            )],
+            "the older decoder keeps field 2 verbatim"
+        );
+        assert_eq!(
+            postcard::to_allocvec(&older).expect("re-encode as the older build"),
+            as_older_wire,
+            "the older decoder gives the field back unchanged"
+        );
+    }
+
+    /// An unknown history code is informational only: like an absent field it
+    /// leaves the request to show the history line, never makes the preview
+    /// malformed.
+    #[test]
+    fn an_unknown_history_code_reads_as_absent() {
+        let unknown = postcard::from_bytes::<RoomHistoryEntitlement>(&[3])
+            .expect("a future policy code decodes as its value");
+        let response = with_history(Some(unknown));
+        let bytes = encode_canonical_body(&response).expect("an even field stays ignorable");
+        let decoded: RoomJoinPreviewResponse =
+            decode_canonical_body(&bytes).expect("the response stays readable");
+        let history = decoded.preview.expect("the preview").ext.history_policy;
+        assert_eq!(history.map(RoomHistoryEntitlement::code), Some(3));
+        assert!(history.is_some_and(|history| !history.is_known()));
+    }
+
+    #[test]
+    fn a_preview_region_over_its_cap_is_refused() {
+        let mut oversized = preview();
+        oversized
+            .ext
+            .unknown
+            .push(4, vec![0; crate::limits::SMALL_EXTENSION_BYTES]);
+        let response = RoomJoinPreviewResponse::open(oversized);
+        assert!(matches!(
+            encode_canonical_body(&response),
+            Err(CanonicalWireError::ExtensionTooLarge { .. })
+        ));
     }
 
     #[test]

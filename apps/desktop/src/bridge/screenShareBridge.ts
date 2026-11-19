@@ -97,11 +97,15 @@ export const SCREEN_SHARE_ERROR_CODES = [
 ] as const;
 
 /** The size presets, smallest first; "source" is the display's own size, up to 1440p. */
-export const SHARE_RESOLUTIONS = ["p720", "p1080", "p1440", "source"] as const;
+export const SHARE_RESOLUTIONS = ["p360", "p720", "p1080", "p1440", "source"] as const;
 export type ShareResolution = (typeof SHARE_RESOLUTIONS)[number];
 
 export const SHARE_FRAME_RATES = [15, 30, 60] as const;
 export type ShareFrameRate = (typeof SHARE_FRAME_RATES)[number];
+
+/** The screen's bitrate column: Smooth motion (games, video) or Sharp text (documents, code). */
+export const SHARE_BEST_FOR = ["motion", "text"] as const;
+export type ShareBestFor = (typeof SHARE_BEST_FOR)[number];
 
 /** What the sharer is told when the share lowers its quality. */
 export const SHARE_NOTICES = ["slow_upload", "relay_budget"] as const;
@@ -181,6 +185,8 @@ export interface StreamInfo {
 export interface ShareQuality {
   resolution: ShareResolution;
   frameRate: ShareFrameRate;
+  /** The bitrate column: Smooth motion or Sharp text. */
+  bestFor: ShareBestFor;
 }
 
 /** What the encoder produces. */
@@ -190,6 +196,8 @@ export interface StreamSettings {
   height: number;
   fps: number;
   audio: boolean;
+  /** A camera publishes its low encoding beside the main one (`0` and `1`). */
+  low: boolean;
 }
 
 /** What a subscription asks for: the encoding (`null` keeps the place, no video), and limits. */
@@ -205,15 +213,29 @@ export interface WatchWant {
 /** Main encoding, no temporal or size limit. */
 export const DEFAULT_WATCH_WANT: WatchWant = { encoding: 0, maxTemporal: 0, maxHeight: 0 };
 
+/** Where a camera's frames are read (MD-13): the encode worker, the page, or video callbacks. */
+export const CAMERA_FRAME_PATHS = ["worker", "page", "video"] as const;
+export type CameraFramePath = (typeof CAMERA_FRAME_PATHS)[number];
+
+/** One encoding the page runs, for the log (test 0.0.1 #47). */
+export interface EncoderEncodingReport {
+  /** `0` main, `1` a camera's low encoding. */
+  id: number;
+  /** Its WebCodecs codec string. */
+  codecString: string;
+  /** Whether the encoder was asked to run in hardware. */
+  hardwareAsked: boolean;
+  /** Whether the hardware-accelerated configuration was supported. */
+  hardwareSupported: boolean;
+}
+
 /**
- * The encoder a share runs on, for the log (test 0.0.1 #47): its WebCodecs codec string, whether
- * it was asked to run in hardware (a choice the probe made only where the webview has one), and
- * whether it makes two temporal layers.
+ * The encoders a share runs on, for the log (test 0.0.1 #47): each encoding's WebCodecs codec
+ * string and hardware answer, and where the camera's frames are read.
  */
 export interface EncoderReport {
-  codecString: string;
-  hardware: boolean;
-  temporalLayers: boolean;
+  encodings: EncoderEncodingReport[];
+  cameraFrames: CameraFramePath;
 }
 
 /** What going live, or changing a live share, asks for. */
@@ -229,8 +251,10 @@ export interface ScreenSharePreset {
   /** The largest size the preset encodes at, keeping the aspect and never upscaling. */
   maxWidth: number;
   maxHeight: number;
-  /** The bitrate the preset aims for, in bits a second. */
+  /** The bitrate the preset aims for in the Smooth motion column, in bits a second. */
   targetBps: number;
+  /** The bitrate the preset aims for in the Sharp text column. */
+  sharpTextBps: number;
   /** How many viewers this device's upload feeds directly at it. */
   directViewers: number;
 }
@@ -360,6 +384,18 @@ export interface MediaStats {
   bitrateBps: number;
   keyframes: number;
   droppedFrames: number;
+  /** The capture's delivered size, when it reports one. */
+  deliveredWidth: number | null;
+  deliveredHeight: number | null;
+  /** The size the encoding aims at. */
+  askedWidth: number;
+  askedHeight: number;
+  /** Frames turned back by the encoder's queue, the page's pipeline and the host. */
+  droppedEncoderQueue: number;
+  droppedPipeline: number;
+  droppedHost: number;
+  /** The measured bitrate over the encoding's pixels a second. */
+  bitsPerPixel: number;
   receivedFps: number;
   decodedFps: number;
   delayMs: number;
@@ -450,28 +486,32 @@ function parseFrameRate(value: unknown, context: string): ShareFrameRate {
 
 function parseQuality(value: unknown, context: string): ShareQuality {
   const quality = record(value, context);
-  exactKeys(quality, ["resolution", "frameRate"], context);
+  exactKeys(quality, ["resolution", "frameRate", "bestFor"], context);
   assertClosedValue(quality.resolution, SHARE_RESOLUTIONS, `${context} resolution`);
+  assertClosedValue(quality.bestFor, SHARE_BEST_FOR, `${context} bestFor`);
   return {
     resolution: quality.resolution,
     frameRate: parseFrameRate(quality.frameRate, `${context} frameRate`),
+    bestFor: quality.bestFor,
   };
 }
 
 function parseStreamSettings(value: unknown, context: string): StreamSettings {
   const stream = record(value, context);
-  exactKeys(stream, ["codec", "width", "height", "fps", "audio"], context);
+  exactKeys(stream, ["codec", "width", "height", "fps", "audio", "low"], context);
   assertClosedValue(stream.codec, SCREEN_SHARE_CODECS, `${context} codec`);
   assertRange(stream.width, 1, MAX_DIMENSION, `${context} width`);
   assertRange(stream.height, 1, MAX_DIMENSION, `${context} height`);
   assertRange(stream.fps, 1, MAX_FPS, `${context} fps`);
   assertBoolean(stream.audio, `${context} audio`);
+  assertBoolean(stream.low, `${context} low`);
   return {
     codec: stream.codec,
     width: stream.width,
     height: stream.height,
     fps: stream.fps,
     audio: stream.audio,
+    low: stream.low,
   };
 }
 
@@ -487,13 +527,14 @@ function parsePreset(value: unknown): ScreenSharePreset {
   const preset = record(value, "Screen share preset");
   exactKeys(
     preset,
-    ["resolution", "frameRate", "maxWidth", "maxHeight", "targetBps", "directViewers"],
+    ["resolution", "frameRate", "maxWidth", "maxHeight", "targetBps", "sharpTextBps", "directViewers"],
     "Screen share preset",
   );
   assertClosedValue(preset.resolution, SHARE_RESOLUTIONS, "Screen share preset resolution");
   assertRange(preset.maxWidth, 1, MAX_DIMENSION, "Screen share preset maxWidth");
   assertRange(preset.maxHeight, 1, MAX_DIMENSION, "Screen share preset maxHeight");
   assertSafeCount(preset.targetBps, "Screen share preset targetBps");
+  assertSafeCount(preset.sharpTextBps, "Screen share preset sharpTextBps");
   assertSafeCount(preset.directViewers, "Screen share preset directViewers", 255);
   return {
     resolution: preset.resolution,
@@ -501,6 +542,7 @@ function parsePreset(value: unknown): ScreenSharePreset {
     maxWidth: preset.maxWidth,
     maxHeight: preset.maxHeight,
     targetBps: preset.targetBps,
+    sharpTextBps: preset.sharpTextBps,
     directViewers: preset.directViewers,
   };
 }
@@ -697,6 +739,7 @@ export function parseSharerEvent(value: unknown): SharerEvent | null {
 export type ViewerEvent =
   | { type: "info"; info: StreamInfo }
   | { type: "notice"; notice: ViewerNotice }
+  | { type: "serving"; generation: string; encoding: number | null; reason: number }
   | { type: "ended"; reason: WatchEndReason };
 
 /** The event a subscription carried, or `null` when it is malformed. */
@@ -711,6 +754,14 @@ export function parseViewerEvent(value: unknown): ViewerEvent | null {
         exactKeys(event, ["type", "notice"], "Viewer event");
         assertClosedValue(event.notice, VIEWER_NOTICES, "Viewer event notice");
         return { type: "notice", notice: event.notice };
+      case "serving": {
+        exactKeys(event, ["type", "generation", "encoding", "reason"], "Viewer event");
+        assertGeneration(event.generation, "Viewer event generation");
+        if (event.encoding !== null) assertSafeCount(event.encoding, "Viewer event encoding", 2);
+        assertSafeCount(event.reason, "Viewer event reason", 65_535);
+        return { type: "serving", generation: event.generation,
+          encoding: event.encoding as number | null, reason: event.reason };
+      }
       case "ended":
         exactKeys(event, ["type", "reason"], "Viewer event");
         assertClosedValue(event.reason, WATCH_END_REASONS, "Viewer event reason");
@@ -943,6 +994,8 @@ export interface ShareHandle {
    * each, in order. An empty batch sends nothing.
    */
   push(messages: readonly ArrayBuffer[]): Promise<PushOutcome[]>;
+  /** Hands the share one already-laid-out batch (`screenShareFrame.ts`), untouched. */
+  pushBatch(batch: ArrayBuffer): Promise<PushOutcome[]>;
   /** The quality, or what the encoder produces, changed, or the sound was turned on or off. */
   update(settings: ShareSettings): Promise<void>;
   /** Stops this publication; a share that is over already is no error. */
@@ -1059,21 +1112,28 @@ export async function startPublication(
     throw error;
   }
   channel.opened();
+  /** Hands one laid-out batch to the host and reads one outcome per record. */
+  const pushRaw = async (batch: ArrayBuffer): Promise<PushOutcome[]> => {
+    if (channel.isOver()) return [];
+    const outcomes = await invoke<unknown>(
+      "screen_share_push_frames",
+      isAndroidRuntime() ? { frames: encodeBase64(new Uint8Array(batch)) } : batch,
+    );
+    const answer = array(outcomes, "Screen share push outcomes");
+    return answer.map((outcome) => {
+      assertClosedValue(outcome, PUSH_OUTCOMES, "Screen share push outcome");
+      return outcome as PushOutcome;
+    });
+  };
   return {
     track,
     generation,
     async push(messages) {
       if (channel.isOver() || messages.length === 0) return [];
-      const batch = pushBatch(messages);
-      const outcomes = await invoke<unknown>(
-        "screen_share_push_frames",
-        isAndroidRuntime() ? { frames: encodeBase64(new Uint8Array(batch)) } : batch,
-      );
-      const answer = array(outcomes, "Screen share push outcomes");
-      return answer.map((outcome) => {
-        assertClosedValue(outcome, PUSH_OUTCOMES, "Screen share push outcome");
-        return outcome as PushOutcome;
-      });
+      return pushRaw(pushBatch(messages));
+    },
+    pushBatch(batch) {
+      return pushRaw(batch);
     },
     async update(next) {
       await invoke<unknown>("screen_share_update", {
@@ -1198,6 +1258,8 @@ export interface WatchHandlers {
   onInfo(info: StreamInfo): void;
   onFrame(frame: ViewerFrame): void;
   onNotice(notice: ViewerNotice): void;
+  /** The publisher lowered this subscription from what it asked. */
+  onServing?(serving: { generation: string; encoding: number | null; reason: number }): void;
   /** The subscription is over, whichever way; no other handler is called after it. */
   onEnded(reason: WatchEndReason): void;
 }
@@ -1213,8 +1275,8 @@ export interface WatchHandle {
   requestKeyframe(): Promise<void>;
   /** The subscription's path, counted frames and measured bitrate. */
   status(): Promise<SubscriptionStatus>;
-  /** How many frames wait in the decoder now; sent in the next acknowledgement. */
-  reportDecoder(queuedFrames: number): void;
+  /** How many frames wait in the decoder and how many it has drawn; sent in the next acknowledgement. */
+  reportDecoder(queuedFrames: number, decodedFrames?: number): void;
   /** Stops watching. Nothing is delivered afterwards; one that is over already is no error. */
   stop(): Promise<void>;
 }
@@ -1230,6 +1292,9 @@ interface Subscription {
   acknowledgedDelivered: number;
   /** The decoder's queue as last reported, for the next acknowledgement. */
   queued: number | null;
+  /** The decoder's drawn pictures as last reported, and what was acknowledged. */
+  decoded: number | null;
+  acknowledgedDecoded: number;
 }
 
 const subscriptions = new Map<number, Subscription>();
@@ -1274,9 +1339,13 @@ function acknowledge(batch: number, subscriptionsInBatch: readonly number[]): vo
   const report = [...queues].flatMap((id) => {
     const subscription = subscriptions.get(id);
     if (subscription === undefined) return [];
-    const decoded = subscription.delivered - subscription.acknowledgedDelivered;
-    const entry = { subscription: id, queued: subscription.queued ?? 0, decoded };
+    const delivered = subscription.delivered - subscription.acknowledgedDelivered;
+    const decoded = subscription.decoded === null
+      ? delivered
+      : Math.max(0, subscription.decoded - subscription.acknowledgedDecoded);
     subscription.acknowledgedDelivered = subscription.delivered;
+    if (subscription.decoded !== null) subscription.acknowledgedDecoded = subscription.decoded;
+    const entry = { subscription: id, queued: subscription.queued ?? 0, decoded };
     subscription.queued = null;
     return [entry];
   });
@@ -1482,14 +1551,15 @@ export async function subscribe(
   track: MediaTrack,
   want: WatchWant,
   decoders: readonly ScreenShareCodec[],
+  h264Level: number,
   handlers: WatchHandlers,
 ): Promise<WatchHandle> {
   try {
-    return await subscribeOnce(sharer, track, want, decoders, handlers);
+    return await subscribeOnce(sharer, track, want, decoders, h264Level, handlers);
   } catch (error) {
     if (commandErrorCode(error) !== "screen_share_no_frames_channel") throw error;
     closeScreenShareFrames();
-    return subscribeOnce(sharer, track, want, decoders, handlers);
+    return subscribeOnce(sharer, track, want, decoders, h264Level, handlers);
   }
 }
 
@@ -1498,11 +1568,13 @@ async function subscribeOnce(
   track: MediaTrack,
   want: WatchWant,
   decoders: readonly ScreenShareCodec[],
+  h264Level: number,
   handlers: WatchHandlers,
 ): Promise<WatchHandle> {
   const peer = parsePeer({ ...sharer }, "sharer");
   assertClosedValue(track, MEDIA_TRACKS, "track");
   const asked = wantArgument({ ...want });
+  assertSafeCount(h264Level, "H.264 level", 255);
   for (const codec of decoders) assertClosedValue(codec, SCREEN_SHARE_CODECS, "decoder");
   await ensureFramesChannel();
   const subscription = parseSubscription(
@@ -1511,7 +1583,7 @@ async function subscribeOnce(
       track,
       want: asked,
       decoders: [...decoders],
-      h264Level: 40,
+      h264Level,
     }),
   );
   const entry: Subscription = {
@@ -1528,6 +1600,10 @@ async function subscribeOnce(
         case "notice":
           handlers.onNotice(event.notice);
           return;
+        case "serving":
+          handlers.onServing?.({ generation: event.generation, encoding: event.encoding,
+            reason: event.reason });
+          return;
         case "ended":
           entry.over = true;
           subscriptions.delete(subscription);
@@ -1539,6 +1615,8 @@ async function subscribeOnce(
     delivered: 0,
     acknowledgedDelivered: 0,
     queued: null,
+    decoded: null,
+    acknowledgedDecoded: 0,
   };
   subscriptions.set(subscription, entry);
   afterCaller(() => {
@@ -1563,8 +1641,11 @@ async function subscribeOnce(
     async status() {
       return invoke<unknown>("screen_share_subscription_status", { subscription }).then(parseStatus);
     },
-    reportDecoder(queuedFrames) {
+    reportDecoder(queuedFrames, decodedFrames) {
       entry.queued = Math.min(Math.max(Math.trunc(queuedFrames), 0), 65_535);
+      if (decodedFrames !== undefined) {
+        entry.decoded = Math.min(Math.max(Math.trunc(decodedFrames), 0), Number.MAX_SAFE_INTEGER);
+      }
     },
     async stop() {
       entry.over = true;

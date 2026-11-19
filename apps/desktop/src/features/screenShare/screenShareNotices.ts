@@ -17,7 +17,9 @@
 import type { MessageCatalog } from "../../i18n/types";
 
 import type { ShareFailure, ShareControllerState, ShareEndedReason } from "./shareController";
-import type { WatchEndedReason, WatchFailure, WatchState } from "./watchController";
+import type {
+  MediaEndedReason, MediaEntryState, MediaWantResult,
+} from "./watchController";
 
 type Text = MessageCatalog["screenShare"];
 
@@ -37,7 +39,7 @@ export function shareEndedNotice(text: Text, reason: ShareEndedReason): ScreenSh
 }
 
 /** The viewer's ending as a notice. */
-export function watchEndedNotice(text: Text, reason: WatchEndedReason): ScreenShareNotice {
+export function watchEndedNotice(text: Text, reason: MediaEndedReason): ScreenShareNotice {
   return {
     tone: reason === "stream_ended" || reason === "not_live" ? "info" : "warning",
     title: text.watchEnded(reason),
@@ -73,8 +75,9 @@ export function shareFailureText(text: Text, failure: ShareFailure): string | nu
 }
 
 /** Why a watch did not start; `null` when the person took it back themselves. */
-export function watchFailureText(text: Text, failure: WatchFailure): string | null {
-  return failure.reason === "cancelled" ? null : text.watchFailure(failure.code);
+export function watchFailureText(text: Text, failure: MediaWantResult): string | null {
+  if (failure.ok || failure.reason === "cancelled") return null;
+  return text.watchFailure(failure.code);
 }
 
 // -- The desk -------------------------------------------------------------------------------------
@@ -90,7 +93,7 @@ export interface NoticeDeskDependencies {
 
 export interface NoticeDesk {
   /** The controllers' states as they are now; call at every change. */
-  observe(share: ShareControllerState, watch: WatchState): void;
+  observe(share: ShareControllerState, entries: readonly MediaEntryState[]): void;
   /** The lock changed: notices that waited come out once it is open. */
   lockChanged(): void;
 }
@@ -99,7 +102,7 @@ export function createNoticeDesk(dependencies: NoticeDeskDependencies): NoticeDe
   let started = false;
   let lastNoticeSeq = 0;
   let lastShareEnded: ShareControllerState["ended"] = null;
-  let lastWatchEndedSeq = 0;
+  const lastWatchEnded = new Map<string, number>();
   let waiting: ScreenShareNotice[] = [];
 
   const raise = (notice: ScreenShareNotice) => {
@@ -118,14 +121,16 @@ export function createNoticeDesk(dependencies: NoticeDeskDependencies): NoticeDe
   };
 
   return {
-    observe(share, watch) {
+    observe(share, entries) {
       const text = dependencies.text();
       if (!started) {
         // What was already there when the desk opened was told before, or is no news.
         started = true;
         lastNoticeSeq = share.notice?.seq ?? 0;
         lastShareEnded = share.ended;
-        lastWatchEndedSeq = watch.ended?.seq ?? 0;
+        for (const entry of entries) {
+          if (entry.ended !== null) lastWatchEnded.set(entry.key, entry.ended.seq);
+        }
         return;
       }
       if (share.notice !== null && share.notice.seq !== lastNoticeSeq) {
@@ -137,10 +142,12 @@ export function createNoticeDesk(dependencies: NoticeDeskDependencies): NoticeDe
         const notice = share.ended === null ? null : shareEndedNotice(text, share.ended.reason);
         if (notice !== null) raise(notice);
       }
-      if (watch.ended !== null && watch.ended.seq !== lastWatchEndedSeq) {
-        lastWatchEndedSeq = watch.ended.seq;
-        if (watch.ended.reason === "app_locked" || !dependencies.stageShown()) {
-          raise(watchEndedNotice(text, watch.ended.reason));
+      for (const entry of entries) {
+        if (entry.ended === null) continue;
+        if (lastWatchEnded.get(entry.key) === entry.ended.seq) continue;
+        lastWatchEnded.set(entry.key, entry.ended.seq);
+        if (entry.ended.reason === "app_locked" || !dependencies.stageShown()) {
+          raise(watchEndedNotice(text, entry.ended.reason));
         }
       }
       flush();

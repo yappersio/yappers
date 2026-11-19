@@ -7,7 +7,6 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useSingleFlight } from "../../shared/hooks/singleFlight";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton, HubIconButton, type HubButtonState } from "../../shared/ui/primitive/HubButton";
-import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { SCOPED_SPACE_LIST_KEY } from "../scopedSpaces/scopedSpaceQueryRuntime";
 import { useScopedSpaceQuery } from "../scopedSpaces/scopedSpaceQueryStore";
@@ -23,7 +22,7 @@ import {
 } from "./diagnosticsModel";
 import type { AttachmentTransferDiagnostic } from "../../bridge/diagnosticsBridge";
 import { runSaveLogs, saveLogsNotice } from "./saveLogs";
-import { SettingsGroup, SettingsResult, SettingsRow } from "./SettingsPage";
+import { SettingsGroup, SettingsLoading, SettingsResult, SettingsRow } from "./SettingsPage";
 
 const NO_SPACES: readonly string[] = [];
 
@@ -189,12 +188,7 @@ export function DiagnosticsView({
       </SettingsGroup>
       {copyState === "failed" && <SettingsResult tone="error">{text.copyFailed}</SettingsResult>}
       {snapshot === null ? (
-        <p role="status" data-scope="settings-page" data-part="loading"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
-        >
-          <HubSpinner size={16} />
-          {text.loading}
-        </p>
+        <SettingsLoading label={text.loading} />
       ) : (
         <>
           <BuildGroup snapshot={snapshot} />

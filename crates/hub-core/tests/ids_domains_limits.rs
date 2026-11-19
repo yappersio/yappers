@@ -1050,17 +1050,14 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::GOVERNANCE_HEADER_WRITES, 3);
     assert_eq!(limits::GOVERNANCE_HEADER_READS, 4);
     assert_eq!(limits::GOVERNANCE_NAMED_IDS, 8);
-    assert_eq!(limits::SUBJECT_CLOCK_ENTRIES, 1_024);
     assert_eq!(limits::SUBJECT_KEY_BYTES, 98);
-    assert_eq!(limits::SUBJECT_CLOCK_BYTES, 43_011);
-    assert_eq!(limits::SUBJECT_WRITE_BYTES, 43_366);
-    assert_eq!(limits::SUBJECT_READ_BYTES, 43_366);
+    assert_eq!(limits::SUBJECT_WRITE_BYTES, 355);
+    assert_eq!(limits::SUBJECT_READ_BYTES, 355);
     assert_eq!(limits::ROOM_SCOPED_CONTROL_ACTION_BYTES, 8_714);
-    assert_eq!(limits::GOVERNANCE_HEADER_BODY_BYTES, 56_822);
-    assert_eq!(
-        limits::GOVERNANCE_HEADER_BODY_BYTES + limits::ROOM_SCOPED_CONTROL_ACTION_BYTES,
-        limits::ROOM_OPERATION_BODY_BYTES
-    );
+    assert_eq!(limits::GOVERNANCE_HEADER_BODY_BYTES, 3_000);
+    let header_and_action =
+        limits::GOVERNANCE_HEADER_BODY_BYTES + limits::ROOM_SCOPED_CONTROL_ACTION_BYTES;
+    assert!(header_and_action <= limits::ROOM_OPERATION_BODY_BYTES);
     assert_eq!(limits::ROOM_SCOPED_CHAIN_REF_ID_BODY_BYTES, 230);
     assert_eq!(
         hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,

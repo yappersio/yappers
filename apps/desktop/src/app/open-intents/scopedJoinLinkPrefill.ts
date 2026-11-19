@@ -19,10 +19,16 @@ import type { useNavigate } from "react-router";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
+import type { ScopedJoinHistoryChoice } from "../../bridge/scopedHistoryBridge";
 import { buildProductRoute, productLocationState } from "../router/routeDescriptors";
 
 interface ScopedJoinLinkPrefillState {
-  pending: { accountId: string; link: string } | null;
+  /** `history`: the window a direct-message invitation card chose before it opened the dialog. */
+  pending: {
+    accountId: string;
+    link: string;
+    history: ScopedJoinHistoryChoice | null;
+  } | null;
 }
 
 type ScopedJoinLinkPrefillStore = StoreApi<ScopedJoinLinkPrefillState>;
@@ -33,14 +39,24 @@ function createScopedJoinLinkPrefillStore(): ScopedJoinLinkPrefillStore {
 
 const scopedJoinLinkPrefillStore = createScopedJoinLinkPrefillStore();
 
-export function setScopedJoinLinkPrefill(accountId: string, link: string): void {
-  scopedJoinLinkPrefillStore.setState({ pending: { accountId, link } });
+export function setScopedJoinLinkPrefill(
+  accountId: string,
+  link: string,
+  history: ScopedJoinHistoryChoice | null = null,
+): void {
+  scopedJoinLinkPrefillStore.setState({ pending: { accountId, link, history } });
 }
 
 /** A plain, non-reactive read -- mirrors `friendRequestPrefill.ts`'s own `readFriendRequestPrefill` for callers (and tests) that just need the current value once. */
 export function readScopedJoinLinkPrefill(accountId: string): string {
   const pending = scopedJoinLinkPrefillStore.getState().pending;
   return pending?.accountId === accountId ? pending.link : "";
+}
+
+/** The window that came with the pending link, `null` when the caller named none. */
+export function readScopedJoinLinkHistory(accountId: string): ScopedJoinHistoryChoice | null {
+  const pending = scopedJoinLinkPrefillStore.getState().pending;
+  return pending?.accountId === accountId ? pending.history : null;
 }
 
 export function clearScopedJoinLinkPrefill(accountId?: string): void {
@@ -68,8 +84,9 @@ export function openScopedSpaceJoin(
   accountId: string,
   link: string,
   navigate: ReturnType<typeof useNavigate>,
+  history: ScopedJoinHistoryChoice | null = null,
 ): void {
-  setScopedJoinLinkPrefill(accountId, link);
+  setScopedJoinLinkPrefill(accountId, link, history);
   void navigate(buildProductRoute({ kind: "spaces" }), {
     state: productLocationState(accountId),
   });

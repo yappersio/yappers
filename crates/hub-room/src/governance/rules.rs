@@ -499,15 +499,6 @@ fn chain_positions(
             .iter()
             .find(|write| SubjectId::of(&write.subject) == subject)?
             .supersedes;
-        // A stub's clock was never checked against this record's: the version
-        // it stands in for may be another head, so the history is not a chain.
-        if supersedes
-            .as_slice()
-            .iter()
-            .any(|id| graph.stubs.contains_key(id))
-        {
-            return None;
-        }
         let superseded: Vec<NodeId> = supersedes
             .as_slice()
             .iter()
@@ -599,16 +590,6 @@ pub(super) fn maxima_for_test(
     versions: &[NodeId],
 ) -> Vec<NodeId> {
     maxima_of(graph, subject, versions)
-}
-
-/// Test-only: the chain fast path's positions, for the stub test.
-#[cfg(test)]
-pub(super) fn chain_positions_for_test(
-    graph: &Graph,
-    subject: SubjectId,
-    versions: &[NodeId],
-) -> Option<BTreeMap<NodeId, usize>> {
-    chain_positions(graph, subject, versions)
 }
 
 /// The Everyone subject's effective versions and what a reader derives from

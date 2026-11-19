@@ -26,7 +26,6 @@ import { HubStatusDialog } from "../../shared/ui/overlay/HubStatusDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
-import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { keepShortCodeCaret } from "../shortCodes/keepShortCodeCaret";
@@ -38,8 +37,9 @@ import { formatShortCodeInput, isInlineCodeError, parseInviteInput } from "../sh
 import { redeemScopedLinkAction } from "./scopedMemberActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { useInvitePreviewSession, type InvitePreviewSession } from "../messageBody/invitePreviewSession";
-import { createScopedJoinPreview, joinPreviewInput, scopedJoinPreviewIsFull, type JoinPreviewState } from "./scopedJoinPreview";
+import { createScopedJoinPreview, joinPreviewInput, joinPreviewShowsHistory, scopedJoinPreviewIsFull, type JoinPreviewState } from "./scopedJoinPreview";
 import { ScopedJoinPreviewView } from "./ScopedJoinPreviewView";
+import { JOIN_HISTORY_DEFAULT } from "./JoinHistoryField";
 import { toast } from "../../shared/ui/overlay/toast";
 import { refreshScopedJoins } from "./useScopedJoinsOwner";
 
@@ -90,7 +90,7 @@ export const JOIN_DIALOG_START: JoinDialogState = {
   link: "",
   displayName: "",
   note: "",
-  history: "last_30_days",
+  history: JOIN_HISTORY_DEFAULT,
   linkError: null,
 };
 
@@ -217,18 +217,21 @@ export function ScopedJoinWithLinkDialog({
   accountId,
   open,
   prefill,
+  prefillHistory = null,
   onClose,
 }: {
   accountId: string;
   open: boolean;
   /** A link to start from (a deep link or a direct-message card). */
   prefill: string;
+  /** The window a direct-message invitation card chose, else the 30-day default. */
+  prefillHistory?: ScopedJoinHistoryChoice | null;
   onClose(): void;
 }) {
   const session = useInvitePreviewSession();
   if (!open || session?.accountId !== accountId) return null;
   return <ScopedJoinOpening key={`${session.epoch}:${prefill}`} accountId={accountId}
-    prefill={prefill} session={session} onClose={onClose} />;
+    prefill={prefill} prefillHistory={prefillHistory} session={session} onClose={onClose} />;
 }
 
 /** The reader's own profile name cut to what a join request carries, or empty while there is none. */
@@ -240,8 +243,12 @@ function ownProfileName(): string {
   return clampUtf8Bytes(name, DISPLAY_NAME_MAX_BYTES);
 }
 
-function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
-  accountId: string; prefill: string; session: InvitePreviewSession; onClose(): void;
+function ScopedJoinOpening({ accountId, prefill, prefillHistory, session, onClose }: {
+  accountId: string;
+  prefill: string;
+  prefillHistory: ScopedJoinHistoryChoice | null;
+  session: InvitePreviewSession;
+  onClose(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -252,6 +259,7 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
     ...JOIN_DIALOG_START,
     link: formatShortCodeInput(prefill),
     displayName: ownName,
+    history: prefillHistory ?? JOIN_HISTORY_DEFAULT,
   });
   // The redemption gets the shared status stage (#184) while it runs; a failure comes back to
   // the form with its message in the feedback slot, as the form dialog would have shown it.
@@ -285,9 +293,9 @@ function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
   // The note goes only with a request the owner decides.
   const asksApproval = preview.phase === "ready" && answer?.status === "open" &&
     answer.details?.admission === "approval";
-  // Every joinable Space offers the history window; it is stored right before the join.
-  const showHistory = preview.phase === "ready" && answer?.status === "open" &&
-    answer.spaceId !== null && answer.details?.admission !== "invite_only";
+  // A joinable Space offers the history window unless its joiners hold from
+  // their grant; a chosen window is stored right before the join.
+  const showHistory = joinPreviewShowsHistory(preview);
   const canSubmit = !full && joinSubmitReady(preview, state.note);
 
   return (
@@ -540,7 +548,15 @@ export function ScopedJoinDialogView({
                 caption={messages.shortCodes.connecting}
               />
             ) : (
-              <ScopedJoinPreviewView preview={preview} full={full || scopedJoinPreviewIsFull(preview)} showFullNotice={!fullNoticeInFeedback} onRetry={onRetry ?? (() => undefined)} />
+              <ScopedJoinPreviewView
+                preview={preview}
+                full={full || scopedJoinPreviewIsFull(preview)}
+                showFullNotice={!fullNoticeInFeedback}
+                onRetry={onRetry ?? (() => undefined)}
+                showHistory={showHistory}
+                history={state.history}
+                onHistoryChange={onHistoryChange}
+              />
             ))}
           {/* #21: only the fields that apply: the name goes with a request the owner decides. */}
           {showNote && (
@@ -554,20 +570,6 @@ export function ScopedJoinDialogView({
                 value={state.displayName}
                 maxLength={DISPLAY_NAME_MAX_BYTES}
                 onChange={(event) => onNameChange(clampUtf8Bytes(event.target.value, DISPLAY_NAME_MAX_BYTES))}
-              />
-            </HubField>
-          )}
-          {showHistory && (
-            <HubField label={text.joinHistoryLabel}>
-              <HubSegmented
-                value={state.history}
-                options={[
-                  { value: "last_7_days", label: text.joinHistoryLast7Days },
-                  { value: "last_30_days", label: text.joinHistoryLast30Days },
-                  { value: "last_90_days", label: text.joinHistoryLast90Days },
-                  { value: "all", label: text.joinHistoryAll },
-                ]}
-                onValueChange={(value) => onHistoryChange?.(value as ScopedJoinHistoryChoice)}
               />
             </HubField>
           )}

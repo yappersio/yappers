@@ -35,8 +35,8 @@ function goLive() {
     live: [{
       track: "screen",
       generation: "1",
-      quality: { resolution: "p720", frameRate: 30 },
-      stream: { codec: "vp8", width: 1280, height: 720, fps: 30, audio: false },
+      quality: { resolution: "p720", frameRate: 30, bestFor: "motion" },
+      stream: { codec: "vp8", width: 1280, height: 720, fps: 30, audio: false, low: false },
       viewers: [],
     }],
   });

@@ -18,6 +18,7 @@ import { useGroupLabel } from "../groups/groupMembers";
 import { useLiveKeys } from "../screenShare/streamersStore";
 import { useAnnouncedStreams } from "../screenShare/screenShareStore";
 import { useShareState } from "../screenShare/useScreenShare";
+import { cameraPublisher } from "../screenShare/publishers";
 import { callPeople } from "./callPeopleModel";
 import { useHeldVoicePresence } from "../scopedSpaces/voicePresenceStore";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
@@ -50,6 +51,7 @@ export function useCallStrip() {
   const presence = useHeldVoicePresence(channel?.spaceId ?? "", channel?.channelId ?? "");
   const liveScreens = useLiveKeys(channel?.spaceId ?? "", channel?.channelId ?? "");
   const streams = useAnnouncedStreams(), share = useShareState();
+  const cameraShare = useShareState(cameraPublisher);
   const adapter = useMemo(() => callStripAdapter(owner, accountId, messages),
     [owner, accountId, messages]);
   const key = adapter?.key ?? "";
@@ -63,10 +65,10 @@ export function useCallStrip() {
       person => voiceParticipantName(person, naming), liveScreens, streams, presence.links);
     if (owner?.kind !== "dm") return [];
     return dmCallPeople(owner.call, owner.state.state, accountId, selfName, peerName,
-      share, streams);
+      share, cameraShare, streams);
   }, [participants, ready, naming, liveScreens, streams, presence.links, channel !== undefined,
     call, accountId, selfName, peerName, adapter?.muted, adapter?.deafened, share.surface,
-    share.phase]);
+    share.phase, cameraShare.surface, cameraShare.phase]);
   if (!session || !adapter) return null;
   const name = channel ? (group ? groupLabel(group) : null) ?? (channels?.kind === "channels" ?
     channels.channels.find(c => c.channelId === channel.channelId)?.name : null)

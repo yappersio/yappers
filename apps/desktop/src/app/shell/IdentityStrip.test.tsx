@@ -66,8 +66,8 @@ describe("the identity strip friend code", () => {
 
   it("masks every trace of the code while this device is live", () => {
     screenShareStore.getState().applyEvent({ ...NO_SCREEN_SHARE, live: [{
-      track: "screen", generation: "1", quality: { resolution: "p720", frameRate: 30 },
-      stream: { codec: "vp8", width: 1280, height: 720, fps: 30, audio: false }, viewers: [],
+      track: "screen", generation: "1", quality: { resolution: "p720", frameRate: 30, bestFor: "motion" },
+      stream: { codec: "vp8", width: 1280, height: 720, fps: 30, audio: false, low: false }, viewers: [],
     }] });
     const html = draw(strip());
     expect(html).not.toContain(CODE);

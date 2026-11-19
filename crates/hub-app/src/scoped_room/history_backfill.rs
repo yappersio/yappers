@@ -126,10 +126,13 @@ use tokio::time::Instant;
 
 pub(super) const ACTIVATED: bool = true;
 /// Whether this device backfills `room`'s channels to their start under
-/// `window`: while it mirrors the Space, whatever its window, and under
-/// `All`, whose pass fills what an earlier window left below its floors.
+/// `window`: while it mirrors the Space, whatever its window; under `All`,
+/// whose pass fills what an earlier window left below its floors; and under
+/// a join's `AllNewestFirst`, whose epoch start is the same whole history.
 pub(super) fn to_start(app: &Arc<HubApp>, room: RoomId, window: RoomScopedHistoryWindow) -> bool {
-    !window.windowed() || app.scoped_rooms().is_mirrored(room)
+    !window.windowed()
+        || window.choice == hub_store::RoomScopedHistoryChoice::AllNewestFirst
+        || app.scoped_rooms().is_mirrored(room)
 }
 /// Whether `cursor` ends its channel's backfill for the pass `full` names:
 /// a mirror's once its own cursor is done; the window's once either cursor
@@ -911,6 +914,8 @@ impl Book {
         generation: u32,
         now: Instant,
     ) {
+        #[cfg(feature = "swarm-hooks")]
+        crate::swarm_hooks::note_governance_closed();
         let on_screen = {
             let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
             let state = rooms.entry(room).or_insert_with(|| Room::new(now));
@@ -1778,6 +1783,21 @@ impl Book {
         let RoomScopedFrameKind::HistoryPage(page) = frame.kind else {
             unreachable!("the frame was built from a history page");
         };
+        // The probe's per-page seed time: the lowest created time among the
+        // page's seeds, before the page moves into its hold.
+        #[cfg(feature = "swarm-hooks")]
+        let lowest_seed_ms = page
+            .floors
+            .as_slice()
+            .iter()
+            .filter_map(|floor| {
+                page.operations
+                    .as_slice()
+                    .iter()
+                    .find(|operation| operation.unsigned.operation_id == floor.operation_id)
+                    .map(|operation| operation.unsigned.id_body.created_at_ms)
+            })
+            .min();
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(room) = rooms.get_mut(&room_id) else {
             return Ok(false);
@@ -1791,6 +1811,8 @@ impl Book {
         if page.ext.request_nonce != Some(selected.nonce) || room.held.is_some() {
             return Ok(false);
         }
+        #[cfg(feature = "swarm-hooks")]
+        let walk_page = selected.chain.is_none() && selected.phase == RoomScopedBackfillPhase::Walk;
         let target = selected.target;
         room.replenish(now);
         room.debt = room.debt.saturating_add(bytes);
@@ -1807,7 +1829,7 @@ impl Book {
         room.waiting_source = None;
         drop(rooms);
         #[cfg(feature = "swarm-hooks")]
-        crate::swarm_hooks::note_history_page(bytes);
+        crate::swarm_hooks::note_history_page(bytes, if walk_page { lowest_seed_ms } else { None });
         self.wake(room_id).notify_waiters();
         Ok(true)
     }
@@ -1861,6 +1883,8 @@ impl Book {
             }
             if complete && selected.chain.is_none() {
                 room.topics.remove(&selected.topic);
+                #[cfg(feature = "swarm-hooks")]
+                crate::swarm_hooks::note_pass_done();
             }
         }
         drop(rooms);

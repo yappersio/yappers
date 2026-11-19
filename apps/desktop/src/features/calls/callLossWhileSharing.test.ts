@@ -6,7 +6,7 @@ import { enCatalog } from "../../i18n/catalogs/en";
 import { createNoticeDesk } from "../screenShare/screenShareNotices";
 import { screenPublisher } from "../screenShare/publishers";
 import type { ShareControllerState } from "../screenShare/shareController";
-import { watchController, type WatchState } from "../screenShare/watchController";
+import type { MediaEntryState } from "../screenShare/watchController";
 import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
 import { DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE } from "../scopedSpaces/scopedVoiceKeyBinding";
@@ -36,7 +36,7 @@ const SHARE_ENDED_WITH_THE_CALL: ShareControllerState = {
   phase: "idle",
   ended: { reason: "call_left" },
 };
-const WATCH_IDLE: WatchState = watchController.getState();
+const NO_WATCHES: readonly MediaEntryState[] = [];
 
 function voiceIn(channelId: string | null): ScopedVoiceState {
   return {
@@ -79,7 +79,7 @@ function harness() {
     locked: () => false,
     stageShown: () => false,
   });
-  desk.observe(SHARE_LIVE, WATCH_IDLE);
+  desk.observe(SHARE_LIVE, NO_WATCHES);
   const stop = watchVoiceLoss({
     store,
     queryStore,
@@ -105,7 +105,7 @@ describe("a call that ends under the person's own screen share", () => {
     h.apply(voiceIn(LOUNGE));
     // The backend drops the device from the call and ends the share with it.
     h.apply(voiceIn(null));
-    h.desk.observe(SHARE_ENDED_WITH_THE_CALL, WATCH_IDLE);
+    h.desk.observe(SHARE_ENDED_WITH_THE_CALL, NO_WATCHES);
     await h.settle();
     expect(h.said).toEqual(["The voice call in Lounge ended: you're no longer in Tokyo Crew."]);
     h.stop();
@@ -114,9 +114,9 @@ describe("a call that ends under the person's own screen share", () => {
   it("stays quiet about the share when the person leaves the call themselves", async () => {
     const h = harness();
     h.apply(voiceIn(LOUNGE));
-    h.desk.observe(SHARE_LIVE, WATCH_IDLE);
+    h.desk.observe(SHARE_LIVE, NO_WATCHES);
     // The person's own leave stops the share first, then leaves (the call arbiter's order).
-    h.desk.observe({ ...SHARE_LIVE, phase: "idle", ended: null }, WATCH_IDLE);
+    h.desk.observe({ ...SHARE_LIVE, phase: "idle", ended: null }, NO_WATCHES);
     h.store.getState().begin("leave");
     h.apply(voiceIn(null));
     h.store.getState().finish(null);

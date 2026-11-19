@@ -10553,27 +10553,21 @@ fn history_page_step(
     Ok(None)
 }
 
-/// One page of `pull`'s channel (P-RANGED-HISTORY, the join history window),
-/// read afresh from the store: no merge or page is kept between requests.
-///
-/// Order 1 walks the channel's recorded anchors newest first by creation
-/// time (W1), each segment read up its chain to the position below the next
-/// anchor; order 2 serves each chain's one segment that crosses the window's
-/// start; a pull with `chain` serves that chain alone (W3), and `within`
-/// finishes a segment a page stopped inside (W2). A page carries at most
-/// `max_ops` operations, names every run's seed in `floors`, and continues
-/// at most one run. Reading one costs a bounded number of index rows
-/// ([`HISTORY_SERVE_WORK`]).
-fn serve_history_pull(
+/// The page `pull` answers with for `peer_account`, its charged cost and the
+/// index work it spent, before anything is queued.
+fn build_history_page(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account: AccountId,
-    queue: &WriterQueue,
-    peer: &mut PeerKnowledge,
-    pull: hub_core::room_scoped_session::RoomScopedHistoryPull,
-) -> Result<(), ScopedSyncError> {
-    #[cfg(any(test, feature = "swarm-hooks"))]
-    let _timer = super::metrics::Timer::start(super::metrics::Phase::HistoryServe);
+    pull: &hub_core::room_scoped_session::RoomScopedHistoryPull,
+) -> Result<
+    (
+        hub_core::room_scoped_session::RoomScopedHistoryPage,
+        u64,
+        usize,
+    ),
+    ScopedSyncError,
+> {
     // Resolve this topic by one durable point read; never enumerate every
     // channel/member lane in the room.
     let channel_scope = app
@@ -10605,9 +10599,6 @@ fn serve_history_pull(
         ScopedSyncError::Protocol("history topic lacks read entitlement"),
     )?;
     let since = pull.since_ms.max(from);
-    if !peer.history_budget.ready(tokio::time::Instant::now()) {
-        return Err(ScopedRoomError::Pending { missing: 0 }.into());
-    }
     let store = app.store();
     let limit = usize::from(pull.max_ops).min(ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH);
     let mut work = HISTORY_SERVE_WORK;
@@ -10622,18 +10613,18 @@ fn serve_history_pull(
     let parts = if let Some((scope, _, _)) = pull.ext.chain {
         require_history_chain(store, room_id, channel, scope)?;
         if pull.ext.within.is_some() {
-            serve_history_within(store, &pull, channel, since, limit, &mut work)?
+            serve_history_within(store, pull, channel, since, limit, &mut work)?
                 .unwrap_or_else(HistoryPageParts::empty)
         } else {
-            serve_history_chain(store, &pull, channel, since, limit, &mut work)?
+            serve_history_chain(store, pull, channel, since, limit, &mut work)?
         }
     } else if pull.ext.within.is_some() {
-        serve_history_within(store, &pull, channel, since, limit, &mut work)?
+        serve_history_within(store, pull, channel, since, limit, &mut work)?
             .unwrap_or_else(HistoryPageParts::empty)
     } else if order == 1 {
-        serve_history_walk(store, &pull, since, limit, &mut work)?
+        serve_history_walk(store, pull, since, limit, &mut work)?
     } else {
-        serve_history_tails(store, room_id, channel, &pull, since, limit, &mut work)?
+        serve_history_tails(store, room_id, channel, pull, since, limit, &mut work)?
     };
     let operations = parts.operations;
     let mut seeds = parts.seeds;
@@ -10662,6 +10653,47 @@ fn serve_history_pull(
             ..Default::default()
         },
     };
+    Ok((page, cost, HISTORY_SERVE_WORK.saturating_sub(work)))
+}
+
+/// The scale lab's first-screen measurement: the page a peer would receive
+/// and the index work spent to build it, with no queue and no budget.
+#[cfg(feature = "scale-lab")]
+pub(crate) fn lab_history_page(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account: AccountId,
+    pull: &hub_core::room_scoped_session::RoomScopedHistoryPull,
+) -> Result<(hub_core::room_scoped_session::RoomScopedHistoryPage, usize), ScopedSyncError> {
+    let (page, _, spent) = build_history_page(app, room_id, peer_account, pull)?;
+    Ok((page, spent))
+}
+
+/// One page of `pull`'s channel (P-RANGED-HISTORY, the join history window),
+/// read afresh from the store: no merge or page is kept between requests.
+///
+/// Order 1 walks the channel's recorded anchors newest first by creation
+/// time (W1), each segment read up its chain to the position below the next
+/// anchor; order 2 serves each chain's one segment that crosses the window's
+/// start; a pull with `chain` serves that chain alone (W3), and `within`
+/// finishes a segment a page stopped inside (W2). A page carries at most
+/// `max_ops` operations, names every run's seed in `floors`, and continues
+/// at most one run. Reading one costs a bounded number of index rows
+/// ([`HISTORY_SERVE_WORK`]).
+fn serve_history_pull(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account: AccountId,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    pull: hub_core::room_scoped_session::RoomScopedHistoryPull,
+) -> Result<(), ScopedSyncError> {
+    #[cfg(any(test, feature = "swarm-hooks"))]
+    let _timer = super::metrics::Timer::start(super::metrics::Phase::HistoryServe);
+    if !peer.history_budget.ready(tokio::time::Instant::now()) {
+        return Err(ScopedRoomError::Pending { missing: 0 }.into());
+    }
+    let (page, cost, _spent) = build_history_page(app, room_id, peer_account, &pull)?;
     // #51: the page's messages' reaction states follow it.
     let targets: Vec<RoomOperationId> =
         page.operations
