@@ -210,6 +210,19 @@ impl DesktopState {
         key: &WebxdcStorageKey,
         local: &BTreeMap<String, String>,
     ) -> Result<(), WebxdcHostError> {
+        // A delete cascade removes the instance, updates and storage row together. If the
+        // view closes after that, its in-memory map must not bring the orphan row back.
+        let instance_id =
+            decode_instance_hex(instance).ok_or(WebxdcHostError::InstanceUnavailable)?;
+        if self
+            .app
+            .webxdc()
+            .instance(account, &instance_id)
+            .map_err(|_| WebxdcHostError::StateUnavailable)?
+            .is_none()
+        {
+            return Ok(());
+        }
         if storage_bytes(local) > WEBXDC_STORAGE_QUOTA_BYTES {
             return Err(WebxdcHostError::Storage);
         }
@@ -482,4 +495,38 @@ pub(crate) fn storage_bytes(local: &BTreeMap<String, String>) -> usize {
         .iter()
         .map(|(key, value)| key.len().saturating_add(value.len()))
         .fold(0_usize, usize::saturating_add)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_app::webxdc::encode_instance_hex;
+    use std::collections::BTreeMap;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_close_save_for_a_deleted_instance_writes_no_orphan_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let account = state.event_account_id().unwrap();
+        let device = hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+        let key = WebxdcStorageKey::for_device(&device);
+        let instance = encode_instance_hex(&[0x11; 16]);
+        let mut local = BTreeMap::new();
+        local.insert("key".to_owned(), "value".to_owned());
+
+        state
+            .webxdc_storage_save(account, &instance, &key, &local)
+            .unwrap();
+
+        assert!(
+            state
+                .store_for_test()
+                .webxdc_storage()
+                .load(account, &instance)
+                .unwrap()
+                .is_none(),
+            "a save after the instance was deleted must not re-create its storage row"
+        );
+    }
 }
