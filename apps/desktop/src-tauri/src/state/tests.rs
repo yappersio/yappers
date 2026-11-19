@@ -700,6 +700,21 @@ fn a_keystore_refusal_is_retried_first_and_damage_offers_a_fresh_start() {
         device_vault_failure(&damage),
         Some(DesktopStartupFailure::StoreCorrupt)
     );
+    let pre_release = Unlock::Vault(Access::Vault(VaultError::OlderFormat(
+        "a pre-release device vault payload",
+    )));
+    assert_eq!(
+        device_vault_failure(&pre_release),
+        Some(DesktopStartupFailure::StoreCorrupt),
+        "the 0.0.1 layout is refused as that generation, not as a newer app"
+    );
+    let newer = Unlock::Vault(Access::Vault(VaultError::NeedsNewerApp(
+        "a device vault payload",
+    )));
+    assert_eq!(
+        device_vault_failure(&newer),
+        Some(DesktopStartupFailure::NewerAppRequired)
+    );
     assert_eq!(
         device_vault_failure(&Unlock::DeviceIdentityMismatch),
         Some(DesktopStartupFailure::StoreCorrupt)
