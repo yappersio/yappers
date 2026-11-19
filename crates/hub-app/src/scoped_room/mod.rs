@@ -2846,15 +2846,25 @@ impl ScopedRoomUseCases {
             }
         }
 
-        let mut authorities = BTreeMap::new();
-        authorities.insert((room_id, account_id), local_authority);
         // ADR 0055 plan slice S18/S20: a placement changes this Space's own
         // grouped/ordered channel list (`Space`, same as `create_category`)
         // and this one channel's own category/order fields on
         // `ScopedChannelSummary` -- the latter is exactly
         // `Self::grant_channel_access`'s own "a channel-specific attribute
         // changed" reasoning for also publishing `SpaceChannel`.
-        self.commit_operations(room_id, batch, Vec::new(), &authorities, scopes)?;
+        if synced {
+            // A sync can hand the channel's permissions to the category, a
+            // loss: the batch records it and rotates when its author manages
+            // channels and the line is old enough.
+            let rotate = state
+                .permission_of(account_id)
+                .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+            self.author_loss_batch(device, local_authority, batch, rotate, scopes, now_ms)?;
+        } else {
+            let mut authorities = BTreeMap::new();
+            authorities.insert((room_id, account_id), local_authority);
+            self.commit_operations(room_id, batch, Vec::new(), &authorities, scopes)?;
+        }
 
         Ok((operation_id, synced))
     }

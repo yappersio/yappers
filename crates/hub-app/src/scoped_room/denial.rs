@@ -150,9 +150,9 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
     room_scoped_control::{
-        RoomObservedUnbanAction, RoomRevocationCutoffAction, RoomScopedChainCutoff,
-        RoomScopedChainCutoffs, RoomScopedControlAction, RoomScopedDenialAction,
-        RoomScopedDenialKind,
+        DecodedRoomScopedControlAction, RoomObservedUnbanAction, RoomRevocationCutoffAction,
+        RoomScopedChainCutoff, RoomScopedChainCutoffs, RoomScopedControlAction,
+        RoomScopedDenialAction, RoomScopedDenialKind, decode_room_scoped_control_action,
     },
     room_scoped_operation::SignedRoomScopedOperation,
     wire::WireVersion,
@@ -697,16 +697,29 @@ impl ScopedRoomUseCases {
                     && before.channel_lane_basis(*channel_id, account_id).is_some()
             })
             .collect();
+        // A sync applies the category's (or its own) permission layer, whose
+        // loss ids the batch does not name: it records every unrecorded loss
+        // in the channel, as a manager's sweep would.
+        let record_every_loss = revocations.last().is_some_and(|revocation| {
+            matches!(
+                decode_room_scoped_control_action(revocation),
+                Ok(DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_))
+            )
+        });
         // P-SPACE-AUTHZ decision D5: a batch past the bound is refused before
         // any record is signed, counted from the records the channels wait on.
         let mut planned = revocations.len();
         for channel_id in &seen {
             let (state, lanes) = self.fetch_loss_state(room_id, *channel_id)?;
-            planned += state
-                .unrecorded_losses_among(*channel_id, &lanes)
-                .iter()
-                .filter(|(revocation_id, _)| revocation_ids.contains(revocation_id))
-                .count();
+            let unrecorded = state.unrecorded_losses_among(*channel_id, &lanes);
+            planned += if record_every_loss {
+                unrecorded.len()
+            } else {
+                unrecorded
+                    .iter()
+                    .filter(|(revocation_id, _)| revocation_ids.contains(revocation_id))
+                    .count()
+            };
             if planned > loss_batch_limit() {
                 return Err(loss_batch_too_large(room_id));
             }
@@ -723,7 +736,7 @@ impl ScopedRoomUseCases {
                 device,
                 &author,
                 channel_id,
-                Some(&revocation_ids),
+                (!record_every_loss).then_some(&revocation_ids),
                 &context,
                 now_ms,
             )?;

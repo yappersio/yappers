@@ -254,7 +254,8 @@ impl ScopedRoomUseCases {
             channel_id,
         });
         if reduces || detach {
-            self.author_loss_batch(device, author, batch, false, invalidations, now_ms)?;
+            let rotate = manages_channels(&state, account_id);
+            self.author_loss_batch(device, author, batch, rotate, invalidations, now_ms)?;
         } else {
             let mut authorities = BTreeMap::new();
             authorities.insert((room_id, account_id), author);
@@ -488,15 +489,12 @@ impl ScopedRoomUseCases {
             room_id,
             channel_id,
         });
-        let mut authorities = BTreeMap::new();
-        authorities.insert((room_id, account_id), author);
-        self.commit_operations(
-            room_id,
-            vec![operation],
-            Vec::new(),
-            &authorities,
-            invalidations,
-        )?;
+        // A sync can hand the channel's permissions to its category, which may
+        // deny a bit its own layer allowed: commit it as a loss batch so a
+        // manager's device records the loss and rotates when the line is old,
+        // and a non-manager's change is swept by a manager's watcher.
+        let rotate = manages_channels(&state, account_id);
+        self.author_loss_batch(device, author, vec![operation], rotate, invalidations, now_ms)?;
         Ok(operation_id)
     }
 
