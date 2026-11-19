@@ -57,6 +57,9 @@ struct Row {
     block_ms: f64,
     block_peers: usize,
     block_folds: usize,
+    unblock_ms: f64,
+    unblock_peers: usize,
+    unblock_folds: usize,
 }
 
 fn ms(start: Instant) -> f64 {
@@ -385,17 +388,35 @@ fn measure(size: usize) -> Row {
     );
 
     reset_counters();
-    let start = Instant::now();
-    fixture
-        .app
-        .friend_private_decisions()
-        .block(fixture.device.as_ref(), first_peer, 30_000)
-        .unwrap();
-    with_row_oracle_disabled(|| fixture.app.current_view(local).unwrap());
-    let block_ms = ms(start);
+    let block_ms = with_row_oracle_disabled(|| {
+        let start = Instant::now();
+        fixture
+            .app
+            .friend_private_decisions()
+            .block(fixture.device.as_ref(), first_peer, 30_000)
+            .unwrap();
+        fixture.app.current_view(local).unwrap();
+        ms(start)
+    });
     let block_peers = take_peer_reductions_for_test();
     let block_folds = take_full_peer_folds_for_test();
     assert_eq!(block_folds, 0, "a block must not rebuild every peer");
+    assert_rows_match_oracle(fixture.app.store(), local);
+
+    reset_counters();
+    let unblock_ms = with_row_oracle_disabled(|| {
+        let start = Instant::now();
+        fixture
+            .app
+            .friend_private_decisions()
+            .unblock(fixture.device.as_ref(), first_peer, 40_000)
+            .unwrap();
+        fixture.app.current_view(local).unwrap();
+        ms(start)
+    });
+    let unblock_peers = take_peer_reductions_for_test();
+    let unblock_folds = take_full_peer_folds_for_test();
+    assert_eq!(unblock_folds, 0, "an unblock must not rebuild every peer");
     assert_rows_match_oracle(fixture.app.store(), local);
 
     Row {
@@ -417,6 +438,9 @@ fn measure(size: usize) -> Row {
         block_ms,
         block_peers,
         block_folds,
+        unblock_ms,
+        unblock_peers,
+        unblock_folds,
     }
 }
 
@@ -498,15 +522,16 @@ fn account_view_at_1000_2000_and_3000_friends_reports_per_peer_cost() {
     }
     println!();
     println!(
-        "| friends | request commit ms | request refresh ms | peers reduced | account folds | rows written B | durable writes | file growth B |"
+        "| friends | request commit ms | request refresh ms | request end-to-end ms | peers reduced | account folds | rows written B | durable writes | file growth B |"
     );
-    println!("| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+    println!("| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
     for row in &rows {
         println!(
-            "| {} | {:.2} | {:.2} | {} | {} | {} | {} | {} |",
+            "| {} | {:.2} | {:.2} | {:.2} | {} | {} | {} | {} | {} |",
             row.size,
             row.request_commit_ms,
             row.request_refresh_ms,
+            row.request_commit_ms + row.request_refresh_ms,
             row.request_peers,
             row.request_folds,
             row.request_bytes,
@@ -515,12 +540,20 @@ fn account_view_at_1000_2000_and_3000_friends_reports_per_peer_cost() {
         );
     }
     println!();
-    println!("| friends | block ms | peers reduced | full peer folds |");
-    println!("| ---: | ---: | ---: | ---: |");
+    println!(
+        "| friends | block ms | peers reduced | full peer folds | unblock ms | peers reduced | full peer folds |"
+    );
+    println!("| ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
     for row in &rows {
         println!(
-            "| {} | {:.2} | {} | {} |",
-            row.size, row.block_ms, row.block_peers, row.block_folds,
+            "| {} | {:.2} | {} | {} | {:.2} | {} | {} |",
+            row.size,
+            row.block_ms,
+            row.block_peers,
+            row.block_folds,
+            row.unblock_ms,
+            row.unblock_peers,
+            row.unblock_folds,
         );
     }
 }
