@@ -994,8 +994,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
             let view = match self
                 .app
-                .settled_read(account_id, wait, || self.app.current_view(account_id))
-            {
+                .settled_peer_read(account_id, peer_account, wait, || {
+                    self.app.current_view(account_id)
+                }) {
                 // Lost to another evidence write: the next try rebuilds, as after a moved head.
                 Err(error) if lost_view_publication(&error) => continue,
                 prepared => prepared?,

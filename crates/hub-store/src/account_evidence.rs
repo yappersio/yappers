@@ -141,6 +141,7 @@ fn accepted_status(
     }
     if database.header(local_account)?.is_none()
         || database.dirty_mark(local_account, peer_account)?.is_some()
+        || database.publication_gate(local_account, peer_account)? != 0
     {
         return Ok(None);
     }
@@ -175,6 +176,12 @@ trait ReadView {
         account_id: AccountId,
         peer_account: AccountId,
     ) -> Result<Option<AccountViewPeerRow>, StoreError>;
+    /// The pair's durable relationship publication gate count.
+    fn publication_gate(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<u32, StoreError>;
 }
 
 impl ReadView for ReadTransaction {
@@ -196,6 +203,19 @@ impl ReadView for ReadTransaction {
         peer_account: AccountId,
     ) -> Result<Option<AccountViewPeerRow>, StoreError> {
         rows::read_peer_row(self, account_id, peer_account)
+    }
+
+    fn publication_gate(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<u32, StoreError> {
+        reservation::publication_gate_in_read(self, account_id, peer_account).map_err(|error| {
+            match error {
+                crate::RelationshipStoreError::Store(error) => error,
+                _ => StoreError::Corrupt("relationship reservation gate is unreadable"),
+            }
+        })
     }
 }
 
@@ -238,6 +258,19 @@ impl ReadView for WriteTransaction {
                     .map_err(|_| StoreError::Corrupt("account-view peer row is invalid"))
             })
             .transpose()
+    }
+
+    fn publication_gate(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<u32, StoreError> {
+        reservation::publication_gate_in_write(self, account_id, peer_account).map_err(|error| {
+            match error {
+                crate::RelationshipStoreError::Store(error) => error,
+                _ => StoreError::Corrupt("relationship reservation gate is unreadable"),
+            }
+        })
     }
 }
 

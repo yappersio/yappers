@@ -72,6 +72,17 @@ impl<'store> RelationshipRepository<'store> {
         Self { store }
     }
 
+    /// `local_account`'s durable publication gate count for `peer_account`: non-zero while a
+    /// relationship publication for the pair is staged and its own view is not published.
+    pub fn peer_publication_gate(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> Result<u32, RelationshipStoreError> {
+        let read = self.store.database().begin_read()?;
+        reservation::publication_gate_in_read(&read, local_account, peer_account)
+    }
+
     pub fn append_verified_lane(
         &self,
         local_account: AccountId,

@@ -112,6 +112,37 @@ impl HubApp {
         }
     }
 
+    /// [`Self::settled_read`] for a decision about one peer: while that pair's relationship
+    /// publication gate is held, the read is refused as `PublicationInFlight` and waits like a
+    /// refused rebuild, so a decision never validates against the pre-publication contact.
+    pub(crate) fn settled_peer_read<T>(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+        wait: SettleWait,
+        mut read: impl FnMut() -> Result<T, RebuildAccountViewError>,
+    ) -> Result<T, RebuildAccountViewError> {
+        self.settled_read(account_id, wait, || {
+            let gate = self
+                .store()
+                .relationships()
+                .peer_publication_gate(account_id, peer_account)
+                .map_err(|error| {
+                    RebuildAccountViewError::Store(
+                        hub_store::AccountViewCheckpointStoreError::Relationship(error),
+                    )
+                })?;
+            if gate != 0 {
+                return Err(RebuildAccountViewError::Prepare(Box::new(
+                    AccountViewPublicationError::Store(
+                        hub_store::AccountViewEvidenceStoreError::PublicationInFlight,
+                    ),
+                )));
+            }
+            read()
+        })
+    }
+
     /// The one read of `account_id`'s current view and its receipt a friend operation makes
     /// before it writes: the published view while current, else rebuilt, behind publications
     /// in flight as `wait` says. After its own durable write it reads

@@ -477,7 +477,8 @@ pub use account_view::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use account_view::{
-    checkpoint_row_bytes, install_account_checkpoint_for_test, reserve_relationship_peers_for_test,
+    checkpoint_row_bytes, hold_relationship_publication_gate_for_test,
+    install_account_checkpoint_for_test, reserve_relationship_peers_for_test,
     take_account_view_bytes_for_test, touch_account_evidence_for_test,
 };
 #[cfg(any(test, feature = "test-support"))]

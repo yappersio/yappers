@@ -3010,6 +3010,18 @@ pub fn install_account_checkpoint_for_test(store: &Store, checkpoint: &AccountVi
             .collect(),
     );
 }
+/// Test-only: holds one relationship publication gate on the pair, as a staged publication does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn hold_relationship_publication_gate_for_test(
+    store: &Store,
+    local: AccountId,
+    peer: AccountId,
+) {
+    let write = store.database().begin_write().unwrap();
+    crate::relationship::reservation::hold_publication_gate_for_test(&write, local, peer);
+    write.commit().unwrap();
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn reserve_relationship_peers_for_test(store: &Store, local: AccountId, peers: &[AccountId]) {
     let write = store.database().begin_write().unwrap();
