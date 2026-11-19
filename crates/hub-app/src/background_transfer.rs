@@ -137,9 +137,9 @@ pub struct BackgroundTransfer<'a> {
 
 impl Drop for BackgroundTransfer<'_> {
     fn drop(&mut self) {
-        if self.transfers.active.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.transfers.signal();
-        } else if !self.transfers.is_paused() {
+        // The last end releases the window even while paused; any other end renews the count.
+        let last = self.transfers.active.fetch_sub(1, Ordering::AcqRel) == 1;
+        if last || !self.transfers.is_paused() {
             self.transfers.signal();
         }
     }
