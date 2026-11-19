@@ -324,6 +324,7 @@ impl RunnerSlot {
         let key = Arc::new(prepared.key);
         let state = crate::account_host::current(app)
             .ok_or_else(|| CommandError::from_code("webxdc_open_failed"))?;
+        let drain_state = Arc::clone(&state);
         let scope = BridgeScope {
             account: prepared.account,
             instance: input.instance.clone(),
@@ -400,6 +401,12 @@ impl RunnerSlot {
             tracing::warn!(%error, "the mini app view UI-thread task failed");
             CommandError::from_code("webxdc_open_failed")
         })?;
+        // An update that landed while the view was building had its notice
+        // consumed before the metadata existed; drain everything after the
+        // snapshot now, so no update waits for another notice or a reopen.
+        if let Err(error) = self.deliver_all_pending(app, &drain_state).await {
+            tracing::warn!(%error, "mini app updates could not be drained after open");
+        }
         Ok(self.status())
     }
 

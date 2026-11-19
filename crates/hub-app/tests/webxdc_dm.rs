@@ -445,6 +445,55 @@ async fn an_update_without_its_instance_is_not_stored() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_open_snapshot_pages_every_stored_update() {
+    let fixture = Fixture::new().await;
+    fixture
+        .receive(
+            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+            &fixture.instance_message(INSTANCE, SALT),
+            1,
+            1,
+            1_000,
+        )
+        .await
+        .unwrap();
+    for serial in 1..=100 {
+        let outcome = fixture
+            .app
+            .store()
+            .webxdc_state()
+            .append_update(
+                fixture.local_account(),
+                &INSTANCE,
+                fixture.peer_account(),
+                fixture.peer.device.device_id(),
+                serial,
+                br#"{"n":1}"#.to_vec(),
+                String::new(),
+                Vec::new(),
+                1_000 + serial,
+                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            hub_store::WebxdcUpdateOutcome::Inserted { .. }
+        ));
+    }
+    let snapshot = fixture
+        .app
+        .webxdc()
+        .open_snapshot(fixture.local_account(), &INSTANCE, 64)
+        .unwrap();
+    assert_eq!(
+        snapshot.updates.len(),
+        100,
+        "the open snapshot must page past the first read to every stored update"
+    );
+    assert_eq!(snapshot.updates.last().unwrap().serial, 100);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_non_json_update_is_receipted_but_not_stored() {
     let fixture = Fixture::new().await;
     fixture

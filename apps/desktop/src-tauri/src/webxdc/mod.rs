@@ -899,10 +899,28 @@ pub(crate) fn spawn_update_forwarder(
         loop {
             match notices.recv().await {
                 Ok(notice) => {
-                    let _ = status_slot()
-                        .runner
-                        .deliver_pending(&app, &state, notice)
-                        .await;
+                    // A failed evaluation leaves the serial unadvanced, so the
+                    // same notice is retried here instead of waiting for the
+                    // next update the friend happens to send.
+                    let mut attempt = 0;
+                    loop {
+                        match status_slot()
+                            .runner
+                            .deliver_pending(&app, &state, notice.clone())
+                            .await
+                        {
+                            Ok(()) => break,
+                            Err(error) if attempt < 2 => {
+                                attempt += 1;
+                                tracing::warn!(%error, attempt, "mini app update delivery failed");
+                                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "mini app update delivery failed");
+                                break;
+                            }
+                        }
+                    }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     let _ = status_slot().runner.deliver_all_pending(&app, &state).await;

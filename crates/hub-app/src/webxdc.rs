@@ -168,7 +168,22 @@ impl<'app> WebxdcUseCases<'app> {
         let record = self
             .instance(account, instance)?
             .ok_or(WebxdcError::UnknownInstance)?;
-        let updates = self.updates(&record, record.last_seen_serial, limit)?;
+        // `limit` bounds one read, not the snapshot: an app opened after a long
+        // absence must receive every stored update, not only the first page.
+        let mut updates = Vec::new();
+        let mut after = record.last_seen_serial;
+        while updates.len() < hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT.updates {
+            let page = self.updates(&record, after, limit)?;
+            let Some(last) = page.last().map(|update| update.serial) else {
+                break;
+            };
+            let short = page.len() < limit;
+            updates.extend(page);
+            after = last;
+            if short {
+                break;
+            }
+        }
         Ok(WebxdcOpenSnapshot {
             max_serial: record.next_serial.saturating_sub(1),
             instance: record,
