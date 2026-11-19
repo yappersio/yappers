@@ -408,6 +408,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Yasakları kaldır";
       case "invite":
         return "Kişi davet et";
+      case "install_app":
+        return "Uygulama yükle";
       case "manage_channels":
         return "Kanalları yönet";
       case "manage_roles":

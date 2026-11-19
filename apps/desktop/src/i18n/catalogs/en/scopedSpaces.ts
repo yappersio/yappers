@@ -435,6 +435,8 @@ export const scopedSpacesMessages = {
         return "Unban members";
       case "invite":
         return "Invite people";
+      case "install_app":
+        return "Install apps";
       case "manage_channels":
         return "Manage channels";
       case "manage_roles":
