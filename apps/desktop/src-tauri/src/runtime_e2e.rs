@@ -88,6 +88,7 @@ pub(crate) struct RuntimeE2eStoreFingerprint {
     data_row_count: u64,
     data_digest: String,
     data_table_names: Vec<String>,
+    operational_table_names: Vec<String>,
     migration_marker: Option<u64>,
     table_digests: std::collections::BTreeMap<String, String>,
 }
@@ -115,6 +116,9 @@ pub(crate) fn runtime_e2e_store_fingerprint(
         data_digest: data_encoding::HEXLOWER.encode(&data.digest),
         data_table_names: store
             .persisted_data_table_names()
+            .map_err(|_| unavailable())?,
+        operational_table_names: store
+            .persisted_operational_table_names()
             .map_err(|_| unavailable())?,
         migration_marker: store
             .diagnostic_meta_u64(hub_store::UPDATER_GATE_MIGRATION_KEY)

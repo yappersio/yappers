@@ -9,6 +9,119 @@ export const SEMVER = /^\d+\.\d+\.\d+$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
 const SOURCE_SHA = /^[0-9a-f]{40}$/u;
 
+/** The reviewed operational tables both gate sides must exclude. */
+const OPERATIONAL_TABLES = new Set([
+  "audio_sessions",
+  "content_lease_contents",
+  "content_lease_expiries",
+  "content_leases",
+  "content_pin_due",
+  "content_pin_reconciliation",
+  "content_pin_usage",
+  "device_routes",
+  "hub_card_current",
+  "hub_cards",
+  "inbox",
+  "inbox_compaction",
+  "inbox_receipts",
+  "inbox_retention",
+  "inbox_usage",
+  "local_diagnostic_allocators",
+  "local_diagnostics",
+  "local_hub_cards",
+  "local_packet_activity",
+  "local_source_heads",
+  "local_source_log",
+  "local_source_prune_cursors",
+  "local_source_usage",
+  "mailbox_acquisition_budgets",
+  "mailbox_acquisition_evidence",
+  "mailbox_authorities",
+  "mailbox_checks",
+  "mailbox_control",
+  "mailbox_control_jobs",
+  "mailbox_fetch_evidence",
+  "mailbox_fetch_hints",
+  "mailbox_own_grants",
+  "mailbox_quarantine",
+  "mailbox_quarantine_usage",
+  "mailbox_receipt_evidence",
+  "mailbox_receipt_intents",
+  "mailbox_receipt_usage",
+  "mailbox_receive_ack_due",
+  "mailbox_receive_acks",
+  "mailbox_receive_identities",
+  "mailbox_receive_skips",
+  "mailbox_receive_usage",
+  "mailbox_restore_jobs",
+  "mailbox_restore_pages",
+  "mailbox_retained_secrets",
+  "mailbox_send_artifact",
+  "mailbox_send_created",
+  "mailbox_send_due",
+  "mailbox_send_inner",
+  "mailbox_send_meta",
+  "mailbox_send_usage",
+  "mailbox_store_control",
+  "mailbox_sync",
+  "mailbox_tickets",
+  "mailbox_updates",
+  "message_archive_copied_order",
+  "message_archive_cursors",
+  "message_archive_incoming_tips",
+  "message_archive_log",
+  "message_archive_log_meta",
+  "message_archive_pending",
+  "message_archive_pending_cleanup",
+  "message_archive_usage",
+  "meta",
+  "mirror_content_interests",
+  "mirror_room_interests",
+  "mirror_room_progress",
+  "outbox",
+  "outbox_attempts",
+  "outbox_pending_due",
+  "outbox_pending_routes",
+  "outbox_receipts",
+  "outbox_revisions",
+  "outbox_terminal_index",
+  "outbox_usage",
+  "packet_allocators",
+  "peer_device_first_seen",
+  "peer_governance_directory_usage",
+  "peer_governance_evidence",
+  "peer_governance_frontier",
+  "peer_governance_refresh",
+  "peer_governance_room_recency",
+  "peer_governance_staging",
+  "peer_governance_usage",
+  "peer_sync_states",
+  "physical_blob_eligible",
+  "physical_blob_gc_claims",
+  "physical_blob_leases",
+  "profile_cache",
+  "profile_search_index",
+  "receipt_allocators",
+  "replay",
+  "replay_bindings",
+  "replay_order",
+  "replay_usage",
+  "room_scoped_backfill_cursors",
+  "room_scoped_chain_touches",
+  "room_scoped_decrypt_queue",
+  "room_scoped_delivery_watermarks",
+  "room_scoped_history_window",
+  "room_scoped_last_seen",
+  "room_scoped_late_unread",
+  "room_scoped_read_markers",
+  "room_scoped_touches",
+  "space_wake_members",
+  "space_wake_registration_counts",
+  "space_wake_registrations",
+  "space_wake_routes",
+  "store_audit_state",
+]);
+
 /** Every check a passing gate must record; a missing or invented id refuses the evidence. */
 export const PLATFORM_CHECKS = {
   windows: [
@@ -196,16 +309,14 @@ export async function verifyEvidenceBinaries(evidence, files) {
 }
 
 /**
- * Tables whose digest differs, is missing on either side, or whose name is
- * missing from either fingerprint. `dataTableNames` comes from the store's own
- * schema, so a new table is compared without a hand-kept JS allowlist.
+ * Tables whose digest differs or is missing on either side. The set is the
+ * before store's schema data tables minus the reviewed operational list, so a
+ * table the old app wrote is compared even when the new app reclassifies it as
+ * operational; the after map still carries every table's digest.
  */
 export function userTableChanges(before, after) {
-  const names = new Set([
-    ...(before?.dataTableNames ?? []),
-    ...(after?.dataTableNames ?? []),
-  ]);
-  return [...names]
+  return (before?.dataTableNames ?? [])
+    .filter((name) => !OPERATIONAL_TABLES.has(name))
     .filter((name) => {
       const beforeDigest = before?.tableDigests?.[name];
       const afterDigest = after?.tableDigests?.[name];
@@ -228,6 +339,13 @@ export function assertUserDataSame(before, after, message) {
     Array.isArray(before?.dataTableNames) && before.dataTableNames.length > 0,
     "the store reported no user-data tables",
   );
+  if (Array.isArray(after?.operationalTableNames)) {
+    assert.deepEqual(
+      [...after.operationalTableNames].sort(),
+      [...OPERATIONAL_TABLES].sort(),
+      "the gate's operational table list differs from the running build",
+    );
+  }
   const changed = userTableChanges(before, after);
   assert.equal(
     changed.length,

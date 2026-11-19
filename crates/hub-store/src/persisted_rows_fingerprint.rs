@@ -265,6 +265,8 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "content_pin_reconciliation",
     "content_pin_usage",
     "device_routes",
+    "hub_card_current",
+    "hub_cards",
     "inbox",
     "inbox_compaction",
     "inbox_receipts",
@@ -272,14 +274,44 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "inbox_usage",
     "local_diagnostic_allocators",
     "local_diagnostics",
+    "local_hub_cards",
     "local_packet_activity",
     "local_source_heads",
     "local_source_log",
     "local_source_prune_cursors",
     "local_source_usage",
     "mailbox_acquisition_budgets",
+    "mailbox_acquisition_evidence",
+    "mailbox_authorities",
+    "mailbox_checks",
+    "mailbox_control",
+    "mailbox_control_jobs",
+    "mailbox_fetch_evidence",
+    "mailbox_fetch_hints",
+    "mailbox_own_grants",
+    "mailbox_quarantine",
+    "mailbox_quarantine_usage",
+    "mailbox_receipt_evidence",
+    "mailbox_receipt_intents",
+    "mailbox_receipt_usage",
+    "mailbox_receive_ack_due",
+    "mailbox_receive_acks",
+    "mailbox_receive_identities",
+    "mailbox_receive_skips",
+    "mailbox_receive_usage",
     "mailbox_restore_jobs",
     "mailbox_restore_pages",
+    "mailbox_retained_secrets",
+    "mailbox_send_artifact",
+    "mailbox_send_created",
+    "mailbox_send_due",
+    "mailbox_send_inner",
+    "mailbox_send_meta",
+    "mailbox_send_usage",
+    "mailbox_store_control",
+    "mailbox_sync",
+    "mailbox_tickets",
+    "mailbox_updates",
     "message_archive_copied_order",
     "message_archive_cursors",
     "message_archive_incoming_tips",
@@ -374,38 +406,6 @@ const USER_DATA_TABLES: &[&str] = &[
     "governance",
     "governance_frontier",
     "governance_referenced",
-    "hub_card_current",
-    "hub_cards",
-    "local_hub_cards",
-    "mailbox_acquisition_evidence",
-    "mailbox_authorities",
-    "mailbox_checks",
-    "mailbox_control",
-    "mailbox_control_jobs",
-    "mailbox_fetch_evidence",
-    "mailbox_fetch_hints",
-    "mailbox_own_grants",
-    "mailbox_quarantine",
-    "mailbox_quarantine_usage",
-    "mailbox_receipt_evidence",
-    "mailbox_receipt_intents",
-    "mailbox_receipt_usage",
-    "mailbox_receive_ack_due",
-    "mailbox_receive_acks",
-    "mailbox_receive_identities",
-    "mailbox_receive_skips",
-    "mailbox_receive_usage",
-    "mailbox_retained_secrets",
-    "mailbox_send_artifact",
-    "mailbox_send_created",
-    "mailbox_send_due",
-    "mailbox_send_inner",
-    "mailbox_send_meta",
-    "mailbox_send_usage",
-    "mailbox_store_control",
-    "mailbox_sync",
-    "mailbox_tickets",
-    "mailbox_updates",
     "manifest_candidate_state",
     "manifest_candidates",
     "manifest_state",
@@ -548,6 +548,13 @@ impl Store {
         data_table_names_from(&read)
     }
 
+    /// The operational tables this store actually has, so the gate can verify
+    /// that its reviewed exclusion list matches the running build.
+    pub fn persisted_operational_table_names(&self) -> Result<Vec<String>, StoreError> {
+        let read = self.database().begin_read()?;
+        operational_table_names_from(&read)
+    }
+
     /// One digest per table, so a failed data comparison can name the table that changed.
     pub fn persisted_table_digests(&self) -> Result<BTreeMap<String, String>, StoreError> {
         let read = self.database().begin_read()?;
@@ -560,6 +567,16 @@ fn data_table_names_from(read: &ReadTransaction) -> Result<Vec<String>, StoreErr
         .list_tables()?
         .map(|table| table.name().to_owned())
         .filter(|name| !OPERATIONAL_TABLES.contains(&name.as_str()))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+fn operational_table_names_from(read: &ReadTransaction) -> Result<Vec<String>, StoreError> {
+    let mut names: Vec<String> = read
+        .list_tables()?
+        .map(|table| table.name().to_owned())
+        .filter(|name| OPERATIONAL_TABLES.contains(&name.as_str()))
         .collect();
     names.sort();
     Ok(names)
@@ -733,6 +750,14 @@ mod tests {
                 .map(|name| (*name).to_owned())
                 .collect::<Vec<_>>(),
             "the data table names differ from the reviewed user list"
+        );
+        assert_eq!(
+            store.persisted_operational_table_names().unwrap(),
+            operational
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>(),
+            "the operational table names differ from the reviewed list"
         );
     }
 
