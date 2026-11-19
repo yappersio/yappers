@@ -144,6 +144,36 @@ async fn on_disk(owner: &TestAccount, reference: &ScopedMessageAttachmentReferen
     )
 }
 
+/// Review scoped-room-rest: when content admission is unavailable the worker
+/// keeps the room noted instead of dropping it until the six-hour sweep.
+#[tokio::test]
+async fn an_unavailable_content_operation_keeps_the_release_noted() {
+    let owner = TestAccount::create("p6s4-busy-release").await;
+    let (room, channel) = setup_owned_channel(&owner, 1_000);
+    let (create, _reference) = send_file(&owner, room, channel, &[42; 4_096], 1_100).await;
+    delete(&owner, room, channel, create);
+    assert_eq!(release_rows(&owner, room), 1);
+
+    owner.app.close_content_operations();
+    assert_eq!(
+        release_deleted_attachments(&owner.app, RELEASE_MS)
+            .await
+            .unwrap(),
+        0,
+        "closed content admission releases nothing"
+    );
+    assert_eq!(release_rows(&owner, room), 1, "the row still waits");
+    assert!(
+        owner
+            .app
+            .scoped_room_runtime
+            .attachment_releases
+            .pending_rooms_for_test()
+            .contains(&room),
+        "the room stays noted for the next pass"
+    );
+}
+
 /// The author deletes its message: the release drops its own upload's owner
 /// and its row, the file is no longer held, and once the grace is over a
 /// collection pass removes the ciphertext from the disk.
