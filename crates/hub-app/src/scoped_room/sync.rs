@@ -4687,7 +4687,7 @@ pub(super) fn topic_heads_digest(
             .room_scoped_heads(scope_id, generation_id)
             .map_err(ScopedRoomError::from)?;
         let heads = if scope.kind == RoomScopeKind::WRITER_LANE && heads.len() > 1 {
-            index::lane_sync_heads(store, room_id, scope_id)?.map_or(heads, |lane| lane.digest)
+            index::lane_sync_heads(store, scope_id)?.map_or(heads, |lane| lane.digest)
         } else {
             heads
         };
@@ -4804,8 +4804,7 @@ pub(super) fn frontier_frames(
         .room_scoped_heads(scope_id, generation_id)
         .map_err(ScopedRoomError::from)?;
     if scope.kind == RoomScopeKind::WRITER_LANE && heads.len() > 1 {
-        heads = index::lane_sync_heads(store, scope.room_id, scope_id)?
-            .map_or(heads, |lane| lane.listed);
+        heads = index::lane_sync_heads(store, scope_id)?.map_or(heads, |lane| lane.listed);
     }
     let parents = |operation_id| -> Result<Vec<RoomOperationId>, ScopedSyncError> {
         Ok(store

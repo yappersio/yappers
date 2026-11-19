@@ -1711,7 +1711,7 @@ fn an_unforked_lane_scope_has_no_sync_heads_of_its_own() {
     let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
     let scope_id = hub_core::room_scope::derive_room_scope_id(&scope).unwrap();
     assert!(
-        index::lane_sync_heads(owner.app.store(), room_id, scope_id)
+        index::lane_sync_heads(owner.app.store(), scope_id)
             .unwrap()
             .is_none()
     );
@@ -1786,7 +1786,7 @@ fn a_forked_chain_lists_its_fork_proof_and_digests_its_floor() {
         .scoped_rooms()
         .admit_batch(room_id, vec![fork], Vec::new())
         .unwrap();
-    let heads = index::lane_sync_heads(owner.app.store(), room_id, scope_id)
+    let heads = index::lane_sync_heads(owner.app.store(), scope_id)
         .unwrap()
         .expect("the chain is forked");
     let mut proof = vec![stored_at_floor, fork_id];
@@ -1883,10 +1883,10 @@ fn the_digest_of_a_forked_chain_ignores_which_forks_are_held() {
         .scoped_rooms()
         .admit_batch(room_id, vec![high_b], Vec::new())
         .unwrap();
-    let owner_heads = index::lane_sync_heads(owner.app.store(), room_id, scope_id)
+    let owner_heads = index::lane_sync_heads(owner.app.store(), scope_id)
         .unwrap()
         .expect("the chain is forked");
-    let observer_heads = index::lane_sync_heads(observer.app.store(), room_id, scope_id)
+    let observer_heads = index::lane_sync_heads(observer.app.store(), scope_id)
         .unwrap()
         .expect("the chain is forked");
     assert_eq!(owner_heads.digest, observer_heads.digest);

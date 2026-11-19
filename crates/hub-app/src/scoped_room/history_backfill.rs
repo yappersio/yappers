@@ -1399,6 +1399,7 @@ impl Book {
             room.tails_pages.clear();
             room.walk_pages.clear();
             room.seal_targeted.clear();
+            room.join_hint = None;
             room.recheck = true;
         }
         drop(rooms);
@@ -2108,12 +2109,10 @@ impl Book {
             }
             let sources = room.sources.entry(channel).or_default();
             sources.rounds = sources.rounds.saturating_add(1);
-            let rounds = sources.rounds;
             let session = room.sessions.get(&id).map(|(peer, _)| (id, *peer));
             if let Some((_, peer)) = session {
                 sources.tried.insert(peer);
             }
-            let _ = rounds;
             room.serial = room
                 .serial
                 .checked_add(1)
@@ -3771,6 +3770,28 @@ mod tests {
             due > start,
             "the loop sleeps until the live quiet ends, not wakes now"
         );
+    }
+
+    /// M9: a cancel forgets the join hint with the seal targets, so a later
+    /// selection cannot target an old device or generation.
+    #[test]
+    fn cancel_forgets_the_join_hint() {
+        let book = Book::default();
+        let room = RoomId::from_bytes([0x81; 32]);
+        let start = Instant::now();
+        {
+            let mut rooms = book.rooms.lock().unwrap();
+            let state = rooms.entry(room).or_insert_with(|| Room::new(start));
+            state.join_hint = Some((
+                AccountId::from_bytes([0x82; 32]),
+                DeviceId::from_bytes([0x83; 32]),
+                2,
+                start,
+            ));
+        }
+        book.cancel(room);
+        let rooms = book.rooms.lock().unwrap();
+        assert_eq!(rooms.get(&room).unwrap().join_hint, None);
     }
 
     /// S1: a pass that lands a new chain's seed page after page keeps going:

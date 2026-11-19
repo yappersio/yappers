@@ -7846,10 +7846,8 @@ pub(super) struct LaneSyncHeads {
 /// contributes its tip. `None` while no chain of the scope is forked.
 pub(super) fn lane_sync_heads(
     store: &Store,
-    room_id: RoomId,
     lane_scope: RoomScopeId,
 ) -> Result<Option<LaneSyncHeads>, ScopedRoomError> {
-    let _ = room_id;
     let (start, end) = (
         lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0),
         lane_chain_key(lane_scope, DeviceId::from_bytes(MAX_ID), u32::MAX),
