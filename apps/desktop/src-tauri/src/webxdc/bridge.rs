@@ -630,6 +630,11 @@ mod tests {
         let instance = [0x11; 16];
         state
             .store_for_test()
+            .set_webxdc_storage_key(Some(WebxdcStorageKey::for_device(
+                &hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap(),
+            )));
+        state
+            .store_for_test()
             .webxdc_state()
             .insert_instance(&WebxdcInstance {
                 account,

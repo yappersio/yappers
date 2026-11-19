@@ -708,6 +708,10 @@ impl<'store> InboxRepository<'store> {
         })?;
         let author_account = envelope.from_account;
         let author_device = envelope.from_device;
+        let webxdc_key = self
+            .store
+            .webxdc_storage_key()
+            .map_err(|error| InboxStoreError::MessageArchive(error.into()))?;
         self.receive_with_prepared_authority_kind_hook(
             verified,
             prepared_authority,
@@ -731,6 +735,7 @@ impl<'store> InboxRepository<'store> {
                 }
                 let _ = crate::webxdc_state::append_update_in_write(
                     write,
+                    &webxdc_key,
                     envelope.to_account,
                     &update.instance,
                     author_account,

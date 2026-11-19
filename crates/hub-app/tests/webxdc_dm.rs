@@ -127,6 +127,10 @@ impl Fixture {
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
         let local = LocalAccount::new_with(MNEMONIC, 10);
         local.install(&app);
+        app.store()
+            .set_webxdc_storage_key(Some(hub_crypto::WebxdcStorageKey::for_device(
+                &local.device,
+            )));
         let peer = content_friend::establish_accepted_peer_account_with(
             &app,
             &local,

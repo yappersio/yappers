@@ -429,7 +429,10 @@ fn prepare_validated_record(
                 encoded,
                 entropy,
             )?
-            .with_webxdc(prepared_webxdc(body, account_id, &identity)));
+            .with_webxdc(
+                prepared_webxdc(body, account_id, &identity),
+                hub_crypto::WebxdcStorageKey::for_device(device),
+            ));
         }
         load_global_usage_in_read(&read)?
     };
@@ -448,7 +451,10 @@ fn prepare_validated_record(
     Ok(
         PreparedMessageArchiveInsert::insert(global, message, encoded, body.attachments.clone())
             .with_pending_reactions(pending)?
-            .with_webxdc(prepared_webxdc(body, account_id, &identity)),
+            .with_webxdc(
+                prepared_webxdc(body, account_id, &identity),
+                hub_crypto::WebxdcStorageKey::for_device(device),
+            ),
     )
 }
 
@@ -556,7 +562,10 @@ fn prepare_validated_record_in_write(
             encoded,
             entropy,
         )?
-        .with_webxdc(prepared_webxdc(body, account_id, &identity)));
+        .with_webxdc(
+            prepared_webxdc(body, account_id, &identity),
+            hub_crypto::WebxdcStorageKey::for_device(device),
+        ));
     }
     let global = load_global_usage_in_write(write)?;
     let (message, encoded) = seal_new_record(
@@ -574,7 +583,10 @@ fn prepare_validated_record_in_write(
     Ok(
         PreparedMessageArchiveInsert::insert(global, message, encoded, body.attachments.clone())
             .with_pending_reactions(pending)?
-            .with_webxdc(prepared_webxdc(body, account_id, &identity)),
+            .with_webxdc(
+                prepared_webxdc(body, account_id, &identity),
+                hub_crypto::WebxdcStorageKey::for_device(device),
+            ),
     )
 }
 
@@ -584,13 +596,16 @@ fn prepare_validated_record_in_write(
 fn apply_webxdc_in_write(
     write: &redb::WriteTransaction,
     webxdc: Option<&PreparedWebxdcInstance>,
+    webxdc_key: Option<&hub_crypto::WebxdcStorageKey>,
     now_ms: u64,
 ) -> Result<(), MessageArchiveStoreError> {
     let Some(webxdc) = webxdc else {
         return Ok(());
     };
+    let key = webxdc_key.ok_or(MessageArchiveStoreError::PreparedStateChanged)?;
     crate::webxdc_state::insert_instance_in_write_at(
         write,
+        key,
         &crate::WebxdcInstance {
             account: webxdc.account,
             instance: webxdc.instance,
@@ -667,7 +682,12 @@ fn apply_prepared_in_write(
             return Ok(MessageArchiveInsertOutcome::Deleted);
         }
         apply_replacement_in_write(write, &replacement)?;
-        apply_webxdc_in_write(write, prepared.webxdc(), message.admitted_at_ms)?;
+        apply_webxdc_in_write(
+            write,
+            prepared.webxdc(),
+            prepared.webxdc_key(),
+            message.admitted_at_ms,
+        )?;
         return Ok(MessageArchiveInsertOutcome::Inserted {
             archive_seq: message.archive_seq,
         });
@@ -684,7 +704,12 @@ fn apply_prepared_in_write(
         if let Some(plan) = prepared.pending_reactions() {
             plan.apply_in_write(write)?;
         }
-        apply_webxdc_in_write(write, prepared.webxdc(), message.admitted_at_ms)?;
+        apply_webxdc_in_write(
+            write,
+            prepared.webxdc(),
+            prepared.webxdc_key(),
+            message.admitted_at_ms,
+        )?;
         return Ok(outcome);
     }
     let Some(PreparedRecord {
@@ -842,7 +867,12 @@ fn apply_prepared_in_write(
         plan.apply_in_write(write)?;
     }
     super::pending_cleanup::enqueue_in_write(write, message.account_id, message.delivery_id)?;
-    apply_webxdc_in_write(write, prepared.webxdc(), message.admitted_at_ms)?;
+    apply_webxdc_in_write(
+        write,
+        prepared.webxdc(),
+        prepared.webxdc_key(),
+        message.admitted_at_ms,
+    )?;
     Ok(MessageArchiveInsertOutcome::Inserted {
         archive_seq: message.archive_seq,
     })

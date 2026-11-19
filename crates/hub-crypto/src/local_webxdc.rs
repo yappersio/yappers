@@ -33,6 +33,12 @@ pub const MAX_WEBXDC_INSTANCE_BYTES: usize = 64;
 /// device's encryption secret. It never leaves memory and is never stored.
 pub struct WebxdcStorageKey(Zeroizing<[u8; 32]>);
 
+impl Clone for WebxdcStorageKey {
+    fn clone(&self) -> Self {
+        Self(Zeroizing::new(*self.0))
+    }
+}
+
 impl fmt::Debug for WebxdcStorageKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("WebxdcStorageKey([REDACTED])")

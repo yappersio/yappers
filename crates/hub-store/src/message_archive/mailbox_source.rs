@@ -15,6 +15,7 @@ use hub_core::ids::AccountId;
 
 pub(crate) fn current_history_source(
     read: &redb::ReadTransaction,
+    webxdc_key: &hub_crypto::WebxdcStorageKey,
     account: AccountId,
     history_seq: u64,
     now_ms: u64,
@@ -37,7 +38,7 @@ pub(crate) fn current_history_source(
     if current != Some(history_seq) {
         return Ok(None);
     }
-    Ok(HistoryEntryTables::open(read)?
+    Ok(HistoryEntryTables::open(read, webxdc_key)?
         .entry(history_seq, subject, now_ms)?
         .map(|(entry, _)| entry))
 }

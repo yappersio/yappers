@@ -500,10 +500,14 @@ pub(super) struct HistoryEntryTables {
     pins: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     read_watermarks: redb::ReadOnlyTable<&'static [u8], u64>,
     webxdc_updates: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+    webxdc_key: hub_crypto::WebxdcStorageKey,
 }
 
 impl HistoryEntryTables {
-    pub(super) fn open(read: &redb::ReadTransaction) -> Result<Self, MessageArchiveStoreError> {
+    pub(super) fn open(
+        read: &redb::ReadTransaction,
+        webxdc_key: &hub_crypto::WebxdcStorageKey,
+    ) -> Result<Self, MessageArchiveStoreError> {
         let open = |table| read.open_table(table).map_err(StoreError::from);
         let open_u64 = |table| read.open_table(table).map_err(StoreError::from);
         Ok(Self {
@@ -517,6 +521,7 @@ impl HistoryEntryTables {
             cleared: open(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
             read_watermarks: open_u64(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?,
             webxdc_updates: open(schema::WEBXDC_UPDATES)?,
+            webxdc_key: webxdc_key.clone(),
         })
     }
 
@@ -787,8 +792,13 @@ impl HistoryEntryTables {
                         "history log names a mini app update the store does not hold",
                     ),
                 )?;
-                let update = crate::webxdc_state::decode_update(value.value())
-                    .map_err(|_| MessageArchiveStoreError::Corrupt("mini app update row"))?;
+                let update = crate::webxdc_state::decode_update(
+                    value.value(),
+                    &self.webxdc_key,
+                    account_id,
+                    &instance,
+                )
+                .map_err(|_| MessageArchiveStoreError::Corrupt("mini app update row"))?;
                 (
                     MessageArchiveHistoryEntry::AppUpdate {
                         history_seq,
@@ -930,8 +940,13 @@ impl MessageArchiveRepository<'_> {
             return Err(MessageArchiveStoreError::InvalidHistoryRequest);
         }
         let author_serial = record.next_sequence;
+        let webxdc_key = self
+            .store
+            .webxdc_storage_key()
+            .map_err(MessageArchiveStoreError::Webxdc)?;
         let outcome = crate::webxdc_state::append_update_in_write(
             &write,
+            &webxdc_key,
             account,
             instance,
             account,
@@ -994,7 +1009,14 @@ impl MessageArchiveRepository<'_> {
             let table = write.open_table(schema::WEBXDC_UPDATES)?;
             table
                 .get(crate::webxdc_state::update_key(account, instance, serial).as_slice())?
-                .map(|value| crate::webxdc_state::decode_update(value.value()))
+                .map(|value| {
+                    crate::webxdc_state::decode_update(
+                        value.value(),
+                        &webxdc_key,
+                        account,
+                        instance,
+                    )
+                })
                 .transpose()?
                 .ok_or(MessageArchiveStoreError::Corrupt(
                     "authored mini app update row is missing",
@@ -1058,7 +1080,11 @@ impl MessageArchiveRepository<'_> {
             return Ok(page);
         }
         let log = read.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
-        let tables = HistoryEntryTables::open(&read)?;
+        let webxdc_key = self
+            .store
+            .webxdc_storage_key()
+            .map_err(MessageArchiveStoreError::Webxdc)?;
+        let tables = HistoryEntryTables::open(&read, &webxdc_key)?;
         let start = log_row_key(after_seq + 1);
         let end = log_row_key(u64::MAX);
         let mut consumed = after_seq;

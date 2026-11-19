@@ -364,7 +364,56 @@ fn pending_key(
     key
 }
 
-fn decode_pending(row: &[u8]) -> Result<WebxdcPendingUpdate, WebxdcStateError> {
+#[derive(Serialize, Deserialize)]
+struct SealedPendingRow {
+    author_account: AccountId,
+    author_device: DeviceId,
+    author_serial: u64,
+    received_at_ms: u64,
+    sealed: Vec<u8>,
+}
+
+fn encode_pending(
+    update: &WebxdcPendingUpdate,
+    key: &hub_crypto::WebxdcStorageKey,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+) -> Result<Vec<u8>, WebxdcStateError> {
+    let plaintext = postcard::to_allocvec(&SealedUpdateContent {
+        payload: update.payload.clone(),
+        summary: update.summary.clone(),
+        seen: update.seen.clone(),
+    })
+    .map_err(|_| WebxdcStateError::Corrupt("pending update row could not be encoded"))?;
+    let instance_hex = data_encoding::HEXLOWER.encode(instance);
+    let sealed = key
+        .seal(
+            account,
+            &instance_hex,
+            &plaintext,
+            &mut hub_crypto::OsEntropy,
+        )
+        .map_err(|_| WebxdcStateError::Corrupt("pending update row could not be sealed"))?;
+    let row = postcard::to_allocvec(&SealedPendingRow {
+        author_account: update.author_account,
+        author_device: update.author_device,
+        author_serial: update.author_serial,
+        received_at_ms: update.received_at_ms,
+        sealed,
+    })
+    .map_err(|_| WebxdcStateError::Corrupt("pending update row could not be encoded"))?;
+    let mut encoded = Vec::with_capacity(1 + row.len());
+    encoded.push(ROW_VERSION);
+    encoded.extend_from_slice(&row);
+    Ok(encoded)
+}
+
+fn decode_pending(
+    row: &[u8],
+    key: &hub_crypto::WebxdcStorageKey,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+) -> Result<WebxdcPendingUpdate, WebxdcStateError> {
     let (version, encoded) = row
         .split_first()
         .ok_or(WebxdcStateError::Corrupt("pending update row is empty"))?;
@@ -373,8 +422,23 @@ fn decode_pending(row: &[u8]) -> Result<WebxdcPendingUpdate, WebxdcStateError> {
             "pending update row version is unsupported",
         ));
     }
-    let update: WebxdcPendingUpdate = postcard::from_bytes(encoded)
+    let stored: SealedPendingRow = postcard::from_bytes(encoded)
         .map_err(|_| WebxdcStateError::Corrupt("pending update row does not decode"))?;
+    let instance_hex = data_encoding::HEXLOWER.encode(instance);
+    let plaintext = key
+        .open(account, &instance_hex, &stored.sealed)
+        .map_err(|_| WebxdcStateError::Corrupt("pending update row could not be opened"))?;
+    let content: SealedUpdateContent = postcard::from_bytes(&plaintext)
+        .map_err(|_| WebxdcStateError::Corrupt("pending update row content does not decode"))?;
+    let update = WebxdcPendingUpdate {
+        author_account: stored.author_account,
+        author_device: stored.author_device,
+        author_serial: stored.author_serial,
+        payload: content.payload,
+        summary: content.summary,
+        seen: content.seen,
+        received_at_ms: stored.received_at_ms,
+    };
     if update.author_serial == 0
         || all_zero(update.author_account.as_bytes())
         || all_zero(update.author_device.as_bytes())
@@ -393,6 +457,7 @@ fn decode_pending(row: &[u8]) -> Result<WebxdcPendingUpdate, WebxdcStateError> {
 /// old rows expire, so a sender that never sends the instance cannot grow the store.
 fn buffer_pending_update(
     write: &redb::WriteTransaction,
+    key_for_row: &hub_crypto::WebxdcStorageKey,
     account: AccountId,
     instance: &WebxdcInstanceId,
     update: WebxdcPendingUpdate,
@@ -408,7 +473,7 @@ fn buffer_pending_update(
             if !key.value().starts_with(&prefix) {
                 break;
             }
-            let stored = decode_pending(value.value())?;
+            let stored = decode_pending(value.value(), key_for_row, account, instance)?;
             if update.received_at_ms.saturating_sub(stored.received_at_ms)
                 > WEBXDC_PENDING_UPDATE_TTL_MS
             {
@@ -445,15 +510,11 @@ fn buffer_pending_update(
     if live >= WEBXDC_PENDING_UPDATES_PER_INSTANCE {
         return Ok(WebxdcUpdateOutcome::PendingLimit);
     }
-    let row = postcard::to_allocvec(&update)
-        .map_err(|_| WebxdcStateError::Corrupt("pending update row could not be encoded"))?;
-    let mut encoded = Vec::with_capacity(1 + row.len());
-    encoded.push(ROW_VERSION);
-    encoded.extend_from_slice(&row);
-    let key = pending_key(account, instance, &update);
+    let encoded = encode_pending(&update, key_for_row, account, instance)?;
+    let row_key = pending_key(account, instance, &update);
     write
         .open_table(schema::WEBXDC_PENDING_UPDATES)?
-        .insert(key.as_slice(), encoded.as_slice())?;
+        .insert(row_key.as_slice(), encoded.as_slice())?;
     Ok(WebxdcUpdateOutcome::Pending)
 }
 
@@ -461,6 +522,7 @@ fn buffer_pending_update(
 /// A row past its TTL is deleted without applying.
 fn replay_pending_updates(
     write: &redb::WriteTransaction,
+    seal_key: &hub_crypto::WebxdcStorageKey,
     record: &WebxdcInstance,
     now_ms: u64,
 ) -> Result<(), WebxdcStateError> {
@@ -473,7 +535,10 @@ fn replay_pending_updates(
             if !key.value().starts_with(&prefix) {
                 break;
             }
-            pending.push((key.value().to_vec(), decode_pending(value.value())?));
+            pending.push((
+                key.value().to_vec(),
+                decode_pending(value.value(), seal_key, record.account, &record.instance)?,
+            ));
         }
     }
     pending.sort_by_key(|(_, update)| {
@@ -496,6 +561,7 @@ fn replay_pending_updates(
         }
         match append_update_in_write(
             write,
+            seal_key,
             record.account,
             &record.instance,
             update.author_account,
@@ -545,17 +611,68 @@ pub(crate) fn decode_instance(row: &[u8]) -> Result<WebxdcInstance, WebxdcStateE
     Ok(record)
 }
 
-fn encode_update(update: &WebxdcUpdate) -> Result<Vec<u8>, WebxdcStateError> {
-    update.validate()?;
-    let encoded = postcard::to_allocvec(update)
-        .map_err(|_| WebxdcStateError::Corrupt("update row could not be encoded"))?;
-    let mut row = Vec::with_capacity(1 + encoded.len());
-    row.push(ROW_VERSION);
-    row.extend_from_slice(&encoded);
-    Ok(row)
+/// The app content of one update row, sealed with the device key. Only the indexing
+/// metadata (serial, author, time) stays clear.
+#[derive(Serialize, Deserialize)]
+struct SealedUpdateContent {
+    payload: Vec<u8>,
+    summary: String,
+    seen: Vec<WebxdcSeen>,
 }
 
-pub(crate) fn decode_update(row: &[u8]) -> Result<WebxdcUpdate, WebxdcStateError> {
+#[derive(Serialize, Deserialize)]
+struct SealedUpdateRow {
+    local_serial: u64,
+    author_account: AccountId,
+    author_device: DeviceId,
+    author_serial: u64,
+    received_at_ms: u64,
+    sealed: Vec<u8>,
+}
+
+fn encode_update(
+    update: &WebxdcUpdate,
+    key: &hub_crypto::WebxdcStorageKey,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+) -> Result<Vec<u8>, WebxdcStateError> {
+    update.validate()?;
+    let plaintext = postcard::to_allocvec(&SealedUpdateContent {
+        payload: update.payload.clone(),
+        summary: update.summary.clone(),
+        seen: update.seen.clone(),
+    })
+    .map_err(|_| WebxdcStateError::Corrupt("update row could not be encoded"))?;
+    let instance_hex = data_encoding::HEXLOWER.encode(instance);
+    let sealed = key
+        .seal(
+            account,
+            &instance_hex,
+            &plaintext,
+            &mut hub_crypto::OsEntropy,
+        )
+        .map_err(|_| WebxdcStateError::Corrupt("update row could not be sealed"))?;
+    let row = postcard::to_allocvec(&SealedUpdateRow {
+        local_serial: update.local_serial,
+        author_account: update.author_account,
+        author_device: update.author_device,
+        author_serial: update.author_serial,
+        received_at_ms: update.received_at_ms,
+        sealed,
+    })
+    .map_err(|_| WebxdcStateError::Corrupt("update row could not be encoded"))?;
+    let mut encoded = Vec::with_capacity(1 + row.len());
+    encoded.push(ROW_VERSION);
+    encoded.extend_from_slice(&row);
+    Ok(encoded)
+}
+
+pub(crate) fn decode_update(
+    row: &[u8],
+    key: &hub_crypto::WebxdcStorageKey,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+) -> Result<WebxdcUpdate, WebxdcStateError> {
     let (version, encoded) = row
         .split_first()
         .ok_or(WebxdcStateError::Corrupt("update row is empty"))?;
@@ -564,8 +681,24 @@ pub(crate) fn decode_update(row: &[u8]) -> Result<WebxdcUpdate, WebxdcStateError
             "update row version is unsupported",
         ));
     }
-    let update: WebxdcUpdate = postcard::from_bytes(encoded)
+    let stored: SealedUpdateRow = postcard::from_bytes(encoded)
         .map_err(|_| WebxdcStateError::Corrupt("update row does not decode"))?;
+    let instance_hex = data_encoding::HEXLOWER.encode(instance);
+    let plaintext = key
+        .open(account, &instance_hex, &stored.sealed)
+        .map_err(|_| WebxdcStateError::Corrupt("update row could not be opened"))?;
+    let content: SealedUpdateContent = postcard::from_bytes(&plaintext)
+        .map_err(|_| WebxdcStateError::Corrupt("update row content does not decode"))?;
+    let update = WebxdcUpdate {
+        local_serial: stored.local_serial,
+        author_account: stored.author_account,
+        author_device: stored.author_device,
+        author_serial: stored.author_serial,
+        payload: content.payload,
+        summary: content.summary,
+        seen: content.seen,
+        received_at_ms: stored.received_at_ms,
+    };
     update.validate()?;
     Ok(update)
 }
@@ -638,6 +771,7 @@ impl<'store> WebxdcStateRepository<'store> {
         if limit == 0 || limit > WEBXDC_INSTANCE_UPDATE_LIMIT.updates {
             return Err(WebxdcStateError::InvalidLimit);
         }
+        let seal_key = self.store.webxdc_storage_key()?;
         let read = self.store.database().begin_read()?;
         let table = read.open_table(schema::WEBXDC_UPDATES)?;
         let prefix = update_prefix(account, instance);
@@ -648,7 +782,7 @@ impl<'store> WebxdcStateRepository<'store> {
             if !key.value().starts_with(&prefix) {
                 break;
             }
-            updates.push(decode_update(value.value())?);
+            updates.push(decode_update(value.value(), &seal_key, account, instance)?);
             if updates.len() == limit {
                 break;
             }
@@ -663,6 +797,7 @@ impl<'store> WebxdcStateRepository<'store> {
         account: AccountId,
         instance: &WebxdcInstanceId,
     ) -> Result<Vec<WebxdcPendingUpdate>, WebxdcStateError> {
+        let seal_key = self.store.webxdc_storage_key()?;
         let read = self.store.database().begin_read()?;
         let table = read.open_table(schema::WEBXDC_PENDING_UPDATES)?;
         let prefix = update_prefix(account, instance);
@@ -672,7 +807,7 @@ impl<'store> WebxdcStateRepository<'store> {
             if !key.value().starts_with(&prefix) {
                 break;
             }
-            updates.push(decode_pending(value.value())?);
+            updates.push(decode_pending(value.value(), &seal_key, account, instance)?);
         }
         updates.sort_by_key(|update| {
             (
@@ -767,8 +902,9 @@ impl<'store> WebxdcStateRepository<'store> {
 
     /// Insert an instance record unless this device already holds the instance.
     pub fn insert_instance(&self, record: &WebxdcInstance) -> Result<bool, WebxdcStateError> {
+        let key = self.store.webxdc_storage_key()?;
         let write = crate::durable_write(&self.store.database())?;
-        let inserted = insert_instance_in_write(&write, record)?;
+        let inserted = insert_instance_in_write(&write, &key, record)?;
         write.commit()?;
         Ok(inserted)
     }
@@ -790,9 +926,11 @@ impl<'store> WebxdcStateRepository<'store> {
         received_at_ms: u64,
         limit: WebxdcUpdateLimit,
     ) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
+        let key = self.store.webxdc_storage_key()?;
         let write = crate::durable_write(&self.store.database())?;
         let outcome = append_update_in_write(
             &write,
+            &key,
             account,
             instance,
             author_account,
@@ -831,9 +969,11 @@ impl<'store> WebxdcStateRepository<'store> {
         author_device: DeviceId,
         admitted_at_ms: u64,
     ) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
+        let key = self.store.webxdc_storage_key()?;
         let write = crate::durable_write(&self.store.database())?;
         let outcome = append_update_in_write(
             &write,
+            &key,
             account,
             &update.instance,
             account,
@@ -891,14 +1031,16 @@ pub(crate) fn instance_in_write(
 /// created the instance wins.
 pub(crate) fn insert_instance_in_write(
     write: &redb::WriteTransaction,
+    key: &hub_crypto::WebxdcStorageKey,
     record: &WebxdcInstance,
 ) -> Result<bool, WebxdcStateError> {
-    insert_instance_in_write_at(write, record, hub_core::time::unix_now_ms_saturating())
+    insert_instance_in_write_at(write, key, record, hub_core::time::unix_now_ms_saturating())
 }
 
 /// The instance insert with the caller's clock, so a test can prove a waiting update's TTL.
 pub(crate) fn insert_instance_in_write_at(
     write: &redb::WriteTransaction,
+    seal_key: &hub_crypto::WebxdcStorageKey,
     record: &WebxdcInstance,
     now_ms: u64,
 ) -> Result<bool, WebxdcStateError> {
@@ -919,7 +1061,7 @@ pub(crate) fn insert_instance_in_write_at(
     )?;
     // An update that arrived before this DM was receipted and kept; it applies now, in
     // arrival order, before any later update.
-    replay_pending_updates(write, record, now_ms)?;
+    replay_pending_updates(write, seal_key, record, now_ms)?;
     Ok(true)
 }
 
@@ -965,23 +1107,35 @@ pub(crate) fn delete_instance_in_write(
     let mut updates_seen = Vec::new();
     let mut author_keys = Vec::new();
     {
+        // The local serial is the key's last eight bytes, so a delete never needs the
+        // sealing key to open rows it is about to remove.
         let updates = write.open_table(schema::WEBXDC_UPDATES)?;
         for entry in updates.range::<&[u8]>(prefix.as_slice()..)? {
-            let (row_key, value) = entry?;
+            let (row_key, _) = entry?;
+            let key = row_key.value();
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            update_keys.push(key.to_vec());
+            if let Some(serial) = key.get(key.len().saturating_sub(8)..) {
+                if let Ok(serial) = <[u8; 8]>::try_from(serial) {
+                    updates_seen.push(u64::from_be_bytes(serial));
+                }
+            }
+            if update_keys.len() > WEBXDC_INSTANCE_UPDATE_LIMIT.updates {
+                break;
+            }
+        }
+    }
+    {
+        let authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
+        for entry in authors.range::<&[u8]>(prefix.as_slice()..)? {
+            let (row_key, _) = entry?;
             if !row_key.value().starts_with(&prefix) {
                 break;
             }
-            update_keys.push(row_key.value().to_vec());
-            let update = decode_update(value.value())?;
-            updates_seen.push(update.local_serial);
-            author_keys.push(author_key(
-                account,
-                instance,
-                update.author_account,
-                update.author_device,
-                update.author_serial,
-            ));
-            if update_keys.len() > WEBXDC_INSTANCE_UPDATE_LIMIT.updates {
+            author_keys.push(row_key.value().to_vec());
+            if author_keys.len() > WEBXDC_INSTANCE_UPDATE_LIMIT.updates {
                 break;
             }
         }
@@ -1055,6 +1209,7 @@ pub(crate) fn delete_instance_in_write(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn append_update_in_write(
     write: &redb::WriteTransaction,
+    seal_key: &hub_crypto::WebxdcStorageKey,
     account: AccountId,
     instance: &WebxdcInstanceId,
     author_account: AccountId,
@@ -1089,6 +1244,7 @@ pub(crate) fn append_update_in_write(
         }
         return buffer_pending_update(
             write,
+            seal_key,
             account,
             instance,
             WebxdcPendingUpdate {
@@ -1141,7 +1297,7 @@ pub(crate) fn append_update_in_write(
         seen,
         received_at_ms,
     };
-    let row = encode_update(&update)?;
+    let row = encode_update(&update, seal_key, account, instance)?;
     let dedupe_key = author_key(
         account,
         instance,
@@ -1160,7 +1316,7 @@ pub(crate) fn append_update_in_write(
             let updates = write.open_table(schema::WEBXDC_UPDATES)?;
             let existing_row = updates
                 .get(update_key(account, instance, existing_serial).as_slice())?
-                .map(|value| decode_update(value.value()))
+                .map(|value| decode_update(value.value(), seal_key, account, instance))
                 .transpose()?;
             return Ok(match existing_row {
                 Some(existing)
@@ -1272,6 +1428,8 @@ pub enum WebxdcStateError {
     AuthorNotInConversation,
     #[error("mini app update limit request is invalid")]
     InvalidLimit,
+    #[error("the device's mini app sealing key is not available")]
+    KeyUnavailable,
 }
 
 store_error_from_redb!(WebxdcStateError);
@@ -1321,9 +1479,16 @@ mod tests {
         }
     }
 
+    fn test_key() -> hub_crypto::WebxdcStorageKey {
+        hub_crypto::WebxdcStorageKey::for_device(
+            &hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap(),
+        )
+    }
+
     fn open() -> (Store, tempfile::TempDir) {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
+        store.set_webxdc_storage_key(Some(test_key()));
         store.webxdc_state().insert_instance(&record()).unwrap();
         (store, temp)
     }
@@ -1377,9 +1542,51 @@ mod tests {
     }
 
     #[test]
+    fn update_payloads_and_summaries_are_sealed_at_rest() {
+        let (store, _temp) = open();
+        assert!(matches!(
+            append(
+                &store,
+                DEVICE,
+                1,
+                r#"{"secret":"vote"}"#,
+                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT
+            ),
+            WebxdcUpdateOutcome::Inserted { .. }
+        ));
+        let read = store.database().begin_read().unwrap();
+        let row = read
+            .open_table(schema::WEBXDC_UPDATES)
+            .unwrap()
+            .get(update_key(ACCOUNT, &INSTANCE, 1).as_slice())
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec();
+        let text = String::from_utf8_lossy(&row);
+        assert!(
+            !text.contains("secret") && !text.contains("vote"),
+            "the app payload is plaintext at rest"
+        );
+        assert!(
+            !text.contains("note"),
+            "the app summary is plaintext at rest"
+        );
+        let updates = store
+            .webxdc_state()
+            .updates(ACCOUNT, &INSTANCE, 0, 10)
+            .unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].payload, br#"{"secret":"vote"}"#.to_vec());
+        assert_eq!(updates[0].summary, "note");
+    }
+
+    #[test]
     fn pending_updates_are_bounded_per_instance_and_all_apply_when_the_instance_lands() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
+        let key = test_key();
+        store.set_webxdc_storage_key(Some(key.clone()));
         let burst = crate::webxdc_state::WEBXDC_PENDING_UPDATES_PER_INSTANCE as u64;
         for serial in 1..=burst {
             assert_eq!(
@@ -1403,7 +1610,7 @@ mod tests {
             "the per-instance pending buffer is bounded"
         );
         let write = crate::durable_write(&store.database()).unwrap();
-        insert_instance_in_write_at(&write, &record(), 1_000).unwrap();
+        insert_instance_in_write_at(&write, &key, &record(), 1_000).unwrap();
         write.commit().unwrap();
         assert_eq!(
             store
@@ -1428,6 +1635,8 @@ mod tests {
     fn a_waiting_update_past_its_ttl_is_deleted_instead_of_applied() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
+        let key = test_key();
+        store.set_webxdc_storage_key(Some(key.clone()));
         assert_eq!(
             append_at(&store, PEER, DEVICE, 1, 1_000),
             WebxdcUpdateOutcome::Pending
@@ -1435,6 +1644,7 @@ mod tests {
         let write = crate::durable_write(&store.database()).unwrap();
         insert_instance_in_write_at(
             &write,
+            &key,
             &record(),
             1_000 + crate::webxdc_state::WEBXDC_PENDING_UPDATE_TTL_MS + 1,
         )

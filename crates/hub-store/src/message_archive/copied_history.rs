@@ -296,6 +296,7 @@ pub(crate) fn apply_copied_history_in_write(
         Effect::AppUpdate(update) => matches!(
             crate::webxdc_state::append_update_in_write(
                 write,
+                &store.webxdc_storage_key()?,
                 source.account,
                 &update.instance,
                 source.account,

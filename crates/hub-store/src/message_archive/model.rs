@@ -542,6 +542,9 @@ pub(crate) struct PreparedMessageArchiveInsert {
     /// Note 33, S3: the mini app instance a DM with app metadata names, written
     /// in the same commit as the DM. Derived from the body, never caller input.
     webxdc: Option<Box<PreparedWebxdcInstance>>,
+    /// The device key that seals a waiting mini app update replayed when this DM
+    /// creates its instance.
+    webxdc_key: Option<hub_crypto::WebxdcStorageKey>,
 }
 
 /// The instance row an admitted DM with app metadata writes beside the DM.
@@ -597,6 +600,7 @@ impl PreparedMessageArchiveInsert {
             pending_reactions: None,
             pending_digest: None,
             webxdc: None,
+            webxdc_key: None,
         }
     }
 
@@ -619,6 +623,7 @@ impl PreparedMessageArchiveInsert {
             pending_reactions: None,
             pending_digest: None,
             webxdc: None,
+            webxdc_key: None,
         }
     }
 
@@ -640,6 +645,7 @@ impl PreparedMessageArchiveInsert {
             pending_reactions: None,
             pending_digest: None,
             webxdc: None,
+            webxdc_key: None,
         }
     }
 
@@ -664,9 +670,18 @@ impl PreparedMessageArchiveInsert {
     }
 
     /// Note 33, S3: write the DM's mini app instance row in the same commit.
-    pub(super) fn with_webxdc(mut self, webxdc: Option<PreparedWebxdcInstance>) -> Self {
+    pub(super) fn with_webxdc(
+        mut self,
+        webxdc: Option<PreparedWebxdcInstance>,
+        key: hub_crypto::WebxdcStorageKey,
+    ) -> Self {
         self.webxdc = webxdc.map(Box::new);
+        self.webxdc_key = self.webxdc.as_ref().map(|_| key);
         self
+    }
+
+    pub(super) fn webxdc_key(&self) -> Option<&hub_crypto::WebxdcStorageKey> {
+        self.webxdc_key.as_ref()
     }
 
     pub(super) fn pending_reactions(&self) -> Option<&super::reactions::PreparedPendingReactions> {

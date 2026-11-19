@@ -62,8 +62,13 @@ impl MailboxRepository<'_> {
             current_target_manifest,
         )?;
         let read = database.begin_read()?;
+        let webxdc_key = self
+            .store
+            .webxdc_storage_key()
+            .map_err(crate::MessageArchiveStoreError::Webxdc)?;
         let source = crate::message_archive::current_history_source(
             &read,
+            &webxdc_key,
             row.account,
             row.source_revision,
             now_ms,
