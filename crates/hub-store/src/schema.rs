@@ -59,6 +59,13 @@ pub(crate) const SPACE_WAKE_REGISTRATIONS: TableDefinition<&[u8], &[u8]> =
 // and the per-room cap never scan the registration table.
 pub(crate) const SPACE_WAKE_REGISTRATION_COUNTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("space_wake_registration_counts");
+// M6: the cleared revision floor of each member device the waker dropped, by
+// room, account and device, so a replayed older registration never revives it.
+pub(crate) const SPACE_WAKE_CLEARED_REGISTRATIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("space_wake_cleared_registrations");
+// M6: how many cleared floors each room holds, so the per-room bound on them is one read.
+pub(crate) const SPACE_WAKE_CLEARED_REGISTRATION_COUNTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("space_wake_cleared_registration_counts");
 // Plan slice S47b (ADR 0039): each member account's newest verified room
 // member profile card, by room and account (schema 71).
 pub(crate) const ROOM_SCOPED_MEMBER_PROFILES: TableDefinition<&[u8], &[u8]> =
