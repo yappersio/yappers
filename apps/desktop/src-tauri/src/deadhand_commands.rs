@@ -180,28 +180,34 @@ pub(crate) async fn wipe_and_restart(
     if let Some(alias) = biometric_alias {
         crate::ios_biometric::delete(alias);
     }
-    if let (Some(active), Some(next)) = (active_slot.as_ref(), next_slot) {
-        let active = active.clone();
-        // Swap on a task of its own: the old runtime's timer task (this one) is
-        // aborted by the swap, and the removal must outlive it.
-        let app = app.clone();
-        let swap = tauri::async_runtime::spawn(async move {
-            let host = app.state::<crate::account_host::AccountHost>();
-            if let Err(error) = host.swap_to(&app, next, true).await {
-                tracing::warn!(
-                    ?error,
-                    "the swap after an inactivity wipe failed; restarting"
-                );
-                crate::restart_app(&app).await;
-                return;
-            }
-            let _ = host.remove_inactive_slot(&active).await;
-        });
-        let _ = swap.await;
-        return Ok(());
-    }
-    crate::restart_app(app).await;
-    std::future::pending().await
+    // The runner still holds the wiped account's state and shows its view. Close it
+    // (which writes its final storage row) before the swap shuts the network down,
+    // and before a whole-device restart takes the process.
+    crate::webxdc::close_then(crate::webxdc::close_for_account_change(app), async {
+        if let (Some(active), Some(next)) = (active_slot.as_ref(), next_slot) {
+            let active = active.clone();
+            // Swap on a task of its own: the old runtime's timer task (this one) is
+            // aborted by the swap, and the removal must outlive it.
+            let app = app.clone();
+            let swap = tauri::async_runtime::spawn(async move {
+                let host = app.state::<crate::account_host::AccountHost>();
+                if let Err(error) = host.swap_to(&app, next, true).await {
+                    tracing::warn!(
+                        ?error,
+                        "the swap after an inactivity wipe failed; restarting"
+                    );
+                    crate::restart_app(&app).await;
+                    return;
+                }
+                let _ = host.remove_inactive_slot(&active).await;
+            });
+            let _ = swap.await;
+            return Ok(());
+        }
+        crate::restart_app(app).await;
+        std::future::pending().await
+    })
+    .await
 }
 
 /// Whether a wipe restarts the process: only leaving the last slot does. An inactivity wipe

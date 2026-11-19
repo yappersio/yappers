@@ -673,6 +673,16 @@ pub(crate) fn platform_probe_script() -> Option<String> {
     )
 }
 
+/// Run `next` only after the runner has closed: its inline storage save and
+/// native teardown must finish before the account's network and tasks stop.
+pub(crate) async fn close_then<F, T>(close: impl std::future::Future<Output = ()>, next: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    close.await;
+    next.await
+}
+
 /// Close the running app view before the account changes: its bridge is bound
 /// to the account that is leaving, and its native child would otherwise stay
 /// on screen over the next account's page.
@@ -708,6 +718,28 @@ pub(crate) async fn hide_for_lock(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_runner_close_finishes_before_the_network_shutdown_and_task_stop() {
+        let steps = std::sync::Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+        let record = |step: &'static str| {
+            steps
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(step);
+        };
+        close_then(async { record("runner-close") }, async {
+            record("network-shutdown");
+            record("task-stop");
+        })
+        .await;
+        assert_eq!(
+            *steps
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ["runner-close", "network-shutdown", "task-stop"]
+        );
+    }
 
     #[test]
     fn only_the_xdc_origin_and_about_blank_may_navigate() {

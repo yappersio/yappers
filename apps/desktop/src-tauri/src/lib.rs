@@ -223,6 +223,8 @@ fn mobile_store_dir(app_data_dir: &std::path::Path) -> std::path::PathBuf {
 /// in a new process; iOS allows no relaunch, so the app ends and the next launch is a fresh
 /// start; the desktop restarts as before.
 pub(crate) async fn restart_app(app: &AppHandle) {
+    // No native mini-app child and no pending storage save may outlive the process.
+    crate::webxdc::close_for_account_change(app).await;
     // H1: a harness run owns the restart and starts the client again itself.
     #[cfg(feature = "runtime-e2e")]
     if runtime_e2e::restart_exits() {
