@@ -221,6 +221,19 @@ pub fn decode_sound_clip(bytes: &[u8]) -> Result<SoundClip, SoundClipError> {
         return Err(SoundClipError::Corrupt);
     }
     parse_opus_tags(&packets[0])?;
+    // The granule position gives the real duration before one packet is
+    // decoded, so an over-long stream costs no PCM buffer.
+    let content =
+        usize::try_from(final_granule.saturating_sub(u64::from(pre_skip))).unwrap_or(usize::MAX);
+    if content > usize::from(SOUND_CLIP_MAX_MS) * SAMPLE_RATE_HZ as usize / 1_000 {
+        return Err(SoundClipError::Duration);
+    }
+    // This decoder takes only 20 ms packets; anything past the longest
+    // clip's count is malformed before its audio is decoded.
+    let max_audio_packets = usize::from(SOUND_CLIP_MAX_MS) / 20 + 1;
+    if packets.len() - 1 > max_audio_packets {
+        return Err(SoundClipError::Corrupt);
+    }
     let mut decoder =
         Decoder::new(SAMPLE_RATE_HZ, Channels::Mono).map_err(|_| SoundClipError::Decode)?;
     let mut pcm: Vec<i16> = Vec::new();
@@ -238,8 +251,6 @@ pub fn decode_sound_clip(bytes: &[u8]) -> Result<SoundClip, SoundClipError> {
     let mut pcm = pcm.split_off(skip);
     // The final packet is padded with silence to a whole frame; the granule
     // position says where the real content ends.
-    let content =
-        usize::try_from(final_granule.saturating_sub(u64::from(pre_skip))).unwrap_or(usize::MAX);
     if content > 0 && content < pcm.len() {
         pcm.truncate(content);
     }
@@ -522,6 +533,11 @@ fn decode_wav_pcm16(bytes: &[u8]) -> Result<(Vec<i16>, usize), SoundClipError> {
     if data.len() % (2 * channels) != 0 {
         return Err(SoundClipError::Corrupt);
     }
+    let frames = data.len() / (2 * channels);
+    let duration_ms = (frames as u64) * 1_000 / u64::from(sample_rate);
+    if duration_ms > u64::from(SOUND_CLIP_MAX_MS) {
+        return Err(SoundClipError::Duration);
+    }
     let pcm = data
         .chunks_exact(2)
         .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
@@ -551,7 +567,8 @@ fn resample_linear(pcm: &[i16], from_hz: u32, to_hz: u32) -> Result<Vec<i16>, So
         return Err(SoundClipError::SourceFormat);
     }
     let ratio = f64::from(to_hz) / f64::from(from_hz);
-    let out_len = ((pcm.len() as f64) * ratio).round() as usize;
+    let max_out = usize::from(SOUND_CLIP_MAX_MS) * to_hz as usize / 1_000;
+    let out_len = (((pcm.len() as f64) * ratio).round() as usize).min(max_out);
     let mut out = Vec::with_capacity(out_len);
     for index in 0..out_len {
         let source = index as f64 / ratio;
@@ -776,17 +793,26 @@ mod tests {
     }
 
     fn wav_stereo(pcm: &[i16], rate: u32) -> Vec<u8> {
+        wav(pcm, rate, 2)
+    }
+
+    fn wav_mono(pcm: &[i16], rate: u32) -> Vec<u8> {
+        wav(pcm, rate, 1)
+    }
+
+    fn wav(pcm: &[i16], rate: u32, channels: u16) -> Vec<u8> {
         let data_len = u32::try_from(pcm.len() * 2).unwrap();
+        let block_align = channels * 2;
         let mut wav = Vec::new();
         wav.extend_from_slice(b"RIFF");
         wav.extend_from_slice(&(36 + data_len).to_le_bytes());
         wav.extend_from_slice(b"WAVEfmt ");
         wav.extend_from_slice(&16_u32.to_le_bytes());
         wav.extend_from_slice(&1_u16.to_le_bytes());
-        wav.extend_from_slice(&2_u16.to_le_bytes());
+        wav.extend_from_slice(&channels.to_le_bytes());
         wav.extend_from_slice(&rate.to_le_bytes());
-        wav.extend_from_slice(&(rate * 4).to_le_bytes());
-        wav.extend_from_slice(&4_u16.to_le_bytes());
+        wav.extend_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
+        wav.extend_from_slice(&block_align.to_le_bytes());
         wav.extend_from_slice(&16_u16.to_le_bytes());
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&data_len.to_le_bytes());
@@ -857,6 +883,34 @@ mod tests {
                     .collect::<Vec<_>>()
             ) <= SOUND_CLIP_TRUE_PEAK_DBTP + 0.1
         );
+    }
+
+    #[test]
+    fn a_source_longer_than_the_bound_is_refused_before_resampling() {
+        // One thousand 1 Hz samples are 1,000 s of audio. Resampling them
+        // first would allocate about 96 MB for a clip that can never pass
+        // the five-second bound.
+        let wav = wav_mono(&vec![0_i16; 1_000], 1);
+        assert!(matches!(
+            prepare_sound_clip(&wav, 1, SoundClipTrim::new(0, 500)),
+            Err(SoundClipError::Duration)
+        ));
+    }
+
+    #[test]
+    fn a_clip_with_more_packets_than_the_bound_is_refused_before_decoding() {
+        let prepared = normalise(tone(4_800, 440.0, 0.2), 100).unwrap();
+        let encoded = encode_sound_clip(&prepared.clip).unwrap();
+        let (head, mut packets, _) = demux_ogg(&encoded).unwrap();
+        let tags = packets.remove(0);
+        let audio = packets[0].clone();
+        let many = vec![audio; usize::from(SOUND_CLIP_MAX_MS) / 20 + 50];
+        let ogg = mux_ogg(&head, &tags, &many, 312, 4_800).unwrap();
+        assert!(ogg.len() <= SOUND_CLIP_MAX_BYTES);
+        assert!(matches!(
+            decode_sound_clip(&ogg),
+            Err(SoundClipError::Corrupt)
+        ));
     }
 
     #[test]
