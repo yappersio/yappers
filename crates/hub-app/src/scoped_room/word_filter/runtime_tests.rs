@@ -1047,3 +1047,95 @@ fn backdating_beyond_the_signed_anchor_bound_uses_current_rules() {
         );
     }
 }
+
+/// A GIF whose title is `title`.
+fn gif_titled(title: &str) -> hub_core::giphy::GiphyGif {
+    use hub_core::giphy::{GiphyGif, GiphyGifId, GiphyMediaUrl, GiphyTitle};
+    GiphyGif {
+        id: GiphyGifId::parse("abc123").expect("a GIF id"),
+        title: GiphyTitle::sanitized(title),
+        animated_url: GiphyMediaUrl::parse("https://media.giphy.com/media/abc123/giphy.gif")
+            .expect("an animated URL"),
+        still_url: GiphyMediaUrl::parse("https://media.giphy.com/media/abc123/giphy_s.gif")
+            .expect("a still URL"),
+        width: 480,
+        height: 270,
+    }
+}
+
+/// The title of the GIF message `create_operation_id` as `account` reads it.
+fn gif_title_of(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create_operation_id: RoomOperationId,
+) -> String {
+    match view_of(account, room_id, channel_id, create_operation_id)
+        .expect("the GIF shows")
+        .content
+    {
+        ScopedMessageContent::Available { gif: Some(gif), .. } => gif.gif.title.as_str().to_owned(),
+        other => panic!("the message is no GIF: {other:?}"),
+    }
+}
+
+/// Review M9: a GIF title is the sender's own text: every reader masks it
+/// like message text, and an honest sender refuses a blocked one.
+#[test]
+fn a_gif_title_is_masked_and_a_blocked_one_refused() {
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let base = base_ms();
+    let (room_id, channel_id) = room_with_member(&owner, &member, base);
+    let rule = entries_rule(vec![
+        entry(
+            "salak",
+            RoomWordFilterMatch::PREFIX,
+            RoomWordFilterAction::MASK,
+        ),
+        entry(
+            "scam",
+            RoomWordFilterMatch::WORD,
+            RoomWordFilterAction::BLOCK,
+        ),
+    ]);
+    owner
+        .rooms()
+        .set_word_filter(owner.device(), room_id, &rule, base + MINUTE_MS)
+        .expect("set the word filter");
+    catch_up(&owner, &member, room_id, channel_id);
+    let rooms = member.rooms();
+    rooms
+        .ensure_writer_lane(member.device(), room_id, channel_id, base + 2 * MINUTE_MS)
+        .expect("open the member's writer lane");
+    let sent = rooms
+        .send_gif(
+            member.device(),
+            room_id,
+            channel_id,
+            gif_titled("you are a SALAK friend"),
+            None,
+            base + 2 * MINUTE_MS,
+        )
+        .expect("send a GIF")
+        .operation_id;
+    catch_up(&member, &owner, room_id, channel_id);
+    for account in [&owner, &member] {
+        assert_eq!(
+            gif_title_of(account, room_id, channel_id, sent),
+            "you are a *** friend"
+        );
+    }
+    let refused = rooms.send_gif(
+        member.device(),
+        room_id,
+        channel_id,
+        gif_titled("a scam link"),
+        None,
+        base + 3 * MINUTE_MS,
+    );
+    assert!(
+        matches!(refused, Err(ScopedRoomError::WordFilterBlocked { .. })),
+        "{refused:?}"
+    );
+}

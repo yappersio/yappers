@@ -396,3 +396,284 @@ async fn join(owner: &TestAccount, member: &TestAccount, room_id: RoomId, at_ms:
     let state = governance::state(&member.app, room_id).expect("member governance");
     assert!(state.is_member(member.account_id()));
 }
+
+/// Registers each account's authority for `room_id` with the other.
+fn register_each_other(first: &TestAccount, second: &TestAccount, room_id: RoomId) {
+    for (a, b) in [(first, second), (second, first)] {
+        a.app.scoped_rooms().register_account_authority(
+            b.app
+                .scoped_rooms()
+                .local_account_authority(room_id)
+                .expect("peer local authority"),
+        );
+    }
+}
+
+/// Imports `from`'s Space scope, `channel_id`'s scope and its writer lanes
+/// into `to`.
+fn catch_up(from: &TestAccount, to: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) {
+    import_scope(from, to, room_id, authoring::space_scope(room_id));
+    import_scope(
+        from,
+        to,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    for lane in authoring::channel_writer_scopes(&from.app, room_id, channel_id)
+        .expect("list the channel's writer lanes")
+    {
+        import_scope(from, to, room_id, lane);
+    }
+}
+
+/// A Space `owner` created with `member` in it, then one channel whose key
+/// reached both. Consumes `at_ms ..= at_ms + 40`.
+async fn room_with_member(
+    owner: &TestAccount,
+    member: &TestAccount,
+    at_ms: u64,
+) -> (RoomId, RoomChannelId) {
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(owner.device(), "Sticker Space", at_ms)
+        .expect("create space")
+        .room_id;
+    register_each_other(owner, member, room_id);
+    join(owner, member, room_id, at_ms + 10).await;
+    let channel_id = rooms
+        .create_channel(owner.device(), room_id, "general", at_ms + 40)
+        .expect("create channel");
+    catch_up(owner, member, room_id, channel_id);
+    (room_id, channel_id)
+}
+
+/// The marker of `sticker` with no pack item.
+fn marker_of(sticker: &crate::ImportedSticker) -> hub_core::sticker::StickerMarker {
+    hub_core::sticker::StickerMarker {
+        title: sticker.title.clone(),
+        width: sticker.width,
+        height: sticker.height,
+        sticker_id: sticker.sticker_id,
+        pack_item: None,
+    }
+}
+
+/// The attachment of the sticker message `operation_id` as `account` reads it.
+fn sticker_attachment(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    operation_id: hub_core::ids::RoomOperationId,
+) -> super::ScopedMessageAttachmentReference {
+    let view = account
+        .app
+        .scoped_rooms()
+        .scoped_message_view(account.device(), room_id, channel_id, operation_id)
+        .expect("read the message")
+        .expect("the message shows");
+    let ScopedMessageContent::Available { attachments, .. } = view.content else {
+        panic!("a sticker message carries content");
+    };
+    attachments.into_iter().next().expect("one attachment")
+}
+
+/// Review H2: a sticker another member posted in the channel is never
+/// reused; the sender always stages its own copy, authored by itself.
+#[tokio::test]
+async fn a_sticker_send_never_reuses_another_members_attachment() {
+    let owner = TestAccount::create("sticker-h2-owner").await;
+    let member = TestAccount::create("sticker-h2-member").await;
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000).await;
+    let sticker = sticker();
+    let owners = owner
+        .app
+        .scoped_rooms()
+        .send_sticker(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            sticker.bytes.clone(),
+            marker_of(&sticker),
+            None,
+            1_100,
+        )
+        .await
+        .expect("the owner sends the sticker");
+    catch_up(&owner, &member, room_id, channel_id);
+    let owner_origin =
+        sticker_attachment(&member, room_id, channel_id, owners.operation_id).origin_operation_id;
+    let members = member
+        .app
+        .scoped_rooms()
+        .send_sticker(
+            member.device(),
+            &member.blobs,
+            room_id,
+            channel_id,
+            sticker.bytes.clone(),
+            marker_of(&sticker),
+            None,
+            1_200,
+        )
+        .await
+        .expect("the member sends the same sticker");
+    let attachment = sticker_attachment(&member, room_id, channel_id, members.operation_id);
+    assert_ne!(attachment.origin_operation_id, owner_origin);
+    assert_eq!(attachment.origin_account_id, Some(member.account_id()));
+}
+
+/// Review H2: a reused sticker send still runs the newcomer probation check
+/// the staging path makes; a member put on probation cannot post its own
+/// earlier sticker again by reference.
+#[tokio::test]
+async fn a_reused_sticker_send_still_refuses_a_newcomer() {
+    let owner = TestAccount::create("sticker-h2p-owner").await;
+    let member = TestAccount::create("sticker-h2p-member").await;
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000).await;
+    let sticker = sticker();
+    let rooms = member.app.scoped_rooms();
+    rooms
+        .send_sticker(
+            member.device(),
+            &member.blobs,
+            room_id,
+            channel_id,
+            sticker.bytes.clone(),
+            marker_of(&sticker),
+            None,
+            1_100,
+        )
+        .await
+        .expect("the member sends before any wait exists");
+    owner
+        .app
+        .scoped_rooms()
+        .set_new_member_wait(owner.device(), room_id, 10, 1_200)
+        .expect("set the new-member wait");
+    catch_up(&owner, &member, room_id, channel_id);
+    let refused = rooms
+        .send_sticker(
+            member.device(),
+            &member.blobs,
+            room_id,
+            channel_id,
+            sticker.bytes.clone(),
+            marker_of(&sticker),
+            None,
+            1_000 + 700_000,
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(ScopedRoomError::NewcomerProbation { .. })),
+        "{refused:?}"
+    );
+}
+
+/// Review M2: the pack lives only in a live text channel every member reads.
+/// A voice channel or a restricted channel carrying the marker never becomes
+/// the Space's expressions channel, however small its id.
+#[tokio::test]
+async fn the_pack_ignores_a_voice_or_restricted_channel_with_the_marker() {
+    use hub_core::room_scoped_control::{
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType,
+    };
+    let owner = TestAccount::create("sticker-m2").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(owner.device(), "Sticker Space", 1_000)
+        .expect("create space")
+        .room_id;
+    rooms
+        .create_channel_inner(
+            owner.device(),
+            room_id,
+            "Voice",
+            RoomChannelType::VOICE,
+            None,
+            &[(
+                RoomChannelAccessGrantee::Everyone,
+                RoomChannelAccessMode::READ_WRITE,
+            )],
+            1_010,
+            true,
+        )
+        .expect("a voice channel with the marker");
+    rooms
+        .create_channel_inner(
+            owner.device(),
+            room_id,
+            "Hidden",
+            RoomChannelType::TEXT,
+            None,
+            &[],
+            1_020,
+            true,
+        )
+        .expect("a restricted channel with the marker");
+    assert_eq!(rooms.expressions_channel(room_id).unwrap(), None);
+    let expressions = rooms
+        .create_expressions_channel(owner.device(), room_id, 1_030)
+        .expect("the real expressions channel");
+    assert_eq!(
+        rooms.expressions_channel(room_id).unwrap(),
+        Some(expressions)
+    );
+}
+
+/// Review M1: a sticker marker on a file that cannot be a sticker (here one
+/// over the sticker size bound) is no sticker; the message shows its
+/// ordinary attachment.
+#[tokio::test]
+async fn a_marker_on_a_file_over_the_sticker_bound_is_no_sticker() {
+    let owner = TestAccount::create("sticker-m1").await;
+    let (room_id, channel_id, _) = setup_owned_channels(&owner, 1_000);
+    let sticker = sticker();
+    let source = owner._dir.path().join("big.webp");
+    let size = usize::try_from(hub_core::sticker::STICKER_MAX_BYTES).unwrap() + 1_024;
+    std::fs::write(&source, vec![0x5a; size]).expect("write the file");
+    let rooms = owner.app.scoped_rooms();
+    let mut staged = rooms
+        .stage_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            vec![super::ScopedOutgoingAttachment {
+                source_path: source,
+                file_name: hub_core::content::ContentFileName::new("big.webp".to_owned()).unwrap(),
+                media_type: hub_core::wire::ContentType::new("image/webp".to_owned()).unwrap(),
+            }],
+            1_100,
+            None,
+        )
+        .await
+        .expect("stage the file");
+    let sent = rooms
+        .commit_staged_sticker(
+            owner.device(),
+            &mut staged,
+            marker_of(&sticker),
+            None,
+            1_100,
+        )
+        .expect("a hostile sender signs the marker on a file too large");
+    let _ = rooms.finish_staged_attachments(&owner.blobs, staged).await;
+    let view = rooms
+        .scoped_message_view(owner.device(), room_id, channel_id, sent.operation_id)
+        .expect("read the message")
+        .expect("the message shows");
+    let ScopedMessageContent::Available {
+        attachments,
+        sticker,
+        ..
+    } = view.content
+    else {
+        panic!("the message carries content");
+    };
+    assert!(
+        sticker.is_none(),
+        "a file over the bound is never a sticker"
+    );
+    assert_eq!(attachments.len(), 1);
+}

@@ -7,16 +7,15 @@
 //! item is one such message there, listed up to
 //! [`hub_core::limits::SPACE_EXPRESSIONS_MAX_ITEMS`] and removed by deleting
 //! its message. Sending a pack item into a channel makes the one encrypted
-//! copy that channel and epoch need; a later send of the same sticker in the
-//! same context reuses that attachment origin, so the pack is one blob per
-//! item and a channel is one blob per sticker.
+//! copy that channel and epoch need; a later send of the same sticker by the
+//! same account in the same context reuses that account's own attachment
+//! origin once its bytes check out, so the pack is one blob per item and a
+//! channel is one blob per sticker and sender.
 //!
 //! The expressions channel has its own write rule: `manage_expressions`
 //! alone, never `send_message` or `attach_files` stacked on top (the channel
 //! exists only to hold the pack). Outside it, a sticker needs both ordinary
 //! bits like any attachment.
-
-use std::path::PathBuf;
 
 use hub_core::{
     bounded::BoundedVec,
@@ -72,60 +71,27 @@ impl ScopedRoomUseCases {
         }
         let state = governance::state(&self.app, room_id)?;
         require_text_channel(&state, channel_id)?;
-        if let Some(reference) =
-            self.reusable_sticker_reference(device, room_id, channel_id, marker.sticker_id, &state)?
+        if self
+            .reusable_sticker_reference(device, blobs, room_id, channel_id, &bytes, &state)
+            .await?
+            .is_some()
         {
-            return self.author_sticker_reference(
-                device, room_id, channel_id, marker, reference, reply_to, now_ms,
-            );
+            // Review H2: a send by reference makes every check a staged send
+            // makes (attach rule, probation, pacing, the writer lane), then
+            // looks again, since the rotation hook may have moved the epoch.
+            self.prepare_attachment_reference(device, room_id, channel_id, now_ms)?;
+            let state = governance::state(&self.app, room_id)?;
+            if let Some(reference) = self
+                .reusable_sticker_reference(device, blobs, room_id, channel_id, &bytes, &state)
+                .await?
+            {
+                return self.author_sticker_reference(
+                    device, room_id, channel_id, marker, reference, reply_to, now_ms,
+                );
+            }
         }
-        let file = tempfile::Builder::new()
-            .prefix("yappers-sticker-")
-            .suffix(".webp")
-            .tempfile()?;
-        std::fs::write(file.path(), &bytes)?;
-        // Close the handle before the staging path opens it: Windows refuses
-        // a second open of a file another handle still holds.
-        let path = file.into_temp_path();
-        let result = self
-            .send_sticker_file(
-                device,
-                blobs,
-                room_id,
-                channel_id,
-                path.to_path_buf(),
-                marker,
-                reply_to,
-                now_ms,
-            )
-            .await;
-        drop(path);
-        result
-    }
-
-    /// [`Self::send_sticker`] from a file already on disk (a personal
-    /// sticker's canonical copy), without reading it into memory again.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn send_sticker_from_file(
-        &self,
-        device: &DeviceKeyBundle,
-        blobs: &FilesystemBlobStore,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        path: PathBuf,
-        marker: StickerMarker,
-        reply_to: Option<RoomOperationId>,
-        now_ms: u64,
-    ) -> Result<ScopedMessageSent, ScopedRoomError> {
-        marker
-            .validate()
-            .map_err(|_| ScopedRoomError::InvalidSticker)?;
-        let size = std::fs::metadata(&path)?.len();
-        if size == 0 || size > STICKER_MAX_BYTES {
-            return Err(ScopedRoomError::StickerTooLarge);
-        }
-        self.send_sticker_file(
-            device, blobs, room_id, channel_id, path, marker, reply_to, now_ms,
+        self.send_sticker_bytes(
+            device, blobs, room_id, channel_id, bytes, marker, reply_to, now_ms,
         )
         .await
     }
@@ -267,8 +233,26 @@ impl ScopedRoomUseCases {
         else {
             return Err(ScopedRoomError::ExpressionsNotEnabled { room_id });
         };
+        self.sticker_message_bytes(device, blobs, room_id, channel_id, pack_item)
+            .await
+    }
+
+    /// The canonical WebP and marker of the sticker message
+    /// `create_operation_id` of `channel_id`, only once its bytes hash to
+    /// the marker's id and decode to the marker's dimensions (review H2:
+    /// every reader checks what the marker claims); anything else is
+    /// [`ScopedRoomError::ExpressionsUnavailable`] and the row shows the
+    /// ordinary attachment.
+    pub async fn sticker_message_bytes(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+    ) -> Result<(Vec<u8>, StickerMarker), ScopedRoomError> {
         let view = self
-            .scoped_message_view(device, room_id, channel_id, pack_item)
+            .scoped_message_view(device, room_id, channel_id, create_operation_id)
             .map_err(pack_projection_error)?
             .ok_or(ScopedRoomError::ExpressionsUnavailable)?;
         let ScopedMessageContent::Available {
@@ -307,16 +291,20 @@ impl ScopedRoomUseCases {
         Ok((bytes, marker.as_ref().clone()))
     }
 
-    /// A live sticker message of `channel_id` whose marker names
-    /// `sticker_id` and whose attachment origin binds the channel's current
-    /// epoch: sending the same sticker again in this context reuses that
-    /// exact attachment instead of encrypting a second copy.
-    fn reusable_sticker_reference(
+    /// A live sticker message of `channel_id` the local account itself
+    /// authored, with an attachment origin the local account authored too,
+    /// that binds the channel's current epoch and decrypts here to exactly
+    /// `bytes`: sending the same sticker again in this context reuses that
+    /// exact attachment instead of encrypting a second copy. Another
+    /// member's message is never reused (review H2): its marker is only its
+    /// author's claim.
+    async fn reusable_sticker_reference(
         &self,
         device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        sticker_id: [u8; 32],
+        bytes: &[u8],
         state: &hub_room::GovernanceState,
     ) -> Result<Option<ChannelMessageAttachmentReference>, ScopedRoomError> {
         let Some(current) = state
@@ -325,6 +313,8 @@ impl ScopedRoomUseCases {
         else {
             return Ok(None);
         };
+        let local_account = self.local_account_id()?;
+        let sticker_id = *blake3::hash(bytes).as_bytes();
         let mut before = None;
         for _ in 0..3 {
             let page = self
@@ -336,6 +326,9 @@ impl ScopedRoomUseCases {
                 )
                 .map_err(pack_projection_error)?;
             for message in &page.messages {
+                if message.author_account_id != local_account {
+                    continue;
+                }
                 let ScopedMessageContent::Available {
                     sticker: Some(marker),
                     attachments,
@@ -348,7 +341,9 @@ impl ScopedRoomUseCases {
                     continue;
                 }
                 let attachment = &attachments[0];
-                if attachment.state == super::ScopedAttachmentState::Invalid {
+                if attachment.state != super::ScopedAttachmentState::Available
+                    || attachment.origin_account_id != Some(local_account)
+                {
                     continue;
                 }
                 let Some(origin) =
@@ -370,6 +365,23 @@ impl ScopedRoomUseCases {
                 let Ok(media_type) = ContentType::new(attachment.media_type.clone()) else {
                     continue;
                 };
+                // The bytes this context holds must be the sticker's own.
+                let Ok(held) = self
+                    .preview_scoped_attachment(
+                        device,
+                        blobs,
+                        room_id,
+                        channel_id,
+                        attachment.origin_operation_id,
+                        STICKER_MAX_BYTES,
+                    )
+                    .await
+                else {
+                    continue;
+                };
+                if held != bytes {
+                    continue;
+                }
                 return Ok(Some(ChannelMessageAttachmentReference {
                     version: WireVersion::new(),
                     origin_operation_id: attachment.origin_operation_id,

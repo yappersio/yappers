@@ -70,7 +70,7 @@ use super::index::PermissionTarget;
 use std::{
     collections::{BTreeMap, VecDeque},
     io::{Seek, SeekFrom},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, PoisonError, atomic::Ordering},
 };
 
@@ -89,7 +89,8 @@ use hub_core::{
     codec::encode_canonical_body,
     content::{CONTENT_MAX_PLAINTEXT_BYTES, ContentFileName},
     ids::{
-        ChannelKeyEpochId, CiphertextBlobHash, ContentId, RoomChannelId, RoomId, RoomOperationId,
+        AccountId, ChannelKeyEpochId, CiphertextBlobHash, ContentId, RoomChannelId, RoomId,
+        RoomOperationId,
     },
     limits::CHANNEL_OBJECT_IDENTITY_BYTES,
     room_operation::RoomOperationKind,
@@ -186,6 +187,42 @@ pub struct ScopedOutgoingAttachment {
     pub source_path: PathBuf,
     pub file_name: ContentFileName,
     pub media_type: ContentType,
+}
+
+/// Where one staged attachment's plaintext is read from: a file the person
+/// picked, or bytes already in memory (a sticker, review M7: decrypted pack
+/// bytes never touch a temporary file).
+#[derive(Clone)]
+enum StagingSource {
+    File(PathBuf),
+    Memory(Arc<[u8]>),
+}
+
+impl StagingSource {
+    /// The plaintext byte count.
+    fn byte_len(&self) -> Result<u64, ScopedRoomError> {
+        Ok(match self {
+            Self::File(path) => std::fs::metadata(path)?.len(),
+            Self::Memory(bytes) => bytes.len() as u64,
+        })
+    }
+}
+
+/// One attachment to stage: its source and the names it travels under.
+struct StagingInput {
+    source: StagingSource,
+    file_name: ContentFileName,
+    media_type: ContentType,
+}
+
+impl From<ScopedOutgoingAttachment> for StagingInput {
+    fn from(attachment: ScopedOutgoingAttachment) -> Self {
+        Self {
+            source: StagingSource::File(attachment.source_path),
+            file_name: attachment.file_name,
+            media_type: attachment.media_type,
+        }
+    }
 }
 
 /// Every attachment of one outgoing message, staged by
@@ -339,43 +376,35 @@ impl ScopedRoomUseCases {
         Ok(sent)
     }
 
-    /// Sends one sticker (test round 1, GIFs, design slice D8): a normal
-    /// attachment message carrying exactly one still WebP and the even
-    /// sticker marker, so an older client shows a plain `.webp` attachment.
-    /// The marker's identity is checked against the canonical bytes by the
-    /// caller; this checks its shape and the sticker's size bound before
-    /// anything is staged. `reply_to` makes it a reply like any attachment
-    /// message's.
+    /// Stages and sends one sticker (test round 1, GIFs, design slice D8)
+    /// from its canonical bytes in memory: a normal attachment message
+    /// carrying exactly one still WebP and the even sticker marker, so an
+    /// older client shows a plain `.webp` attachment. The caller checked the
+    /// marker against the bytes. `reply_to` makes it a reply like any
+    /// attachment message's.
     #[allow(clippy::too_many_arguments)]
-    pub async fn send_sticker_file(
+    pub(super) async fn send_sticker_bytes(
         &self,
         device: &DeviceKeyBundle,
         blobs: &FilesystemBlobStore,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        source_path: PathBuf,
+        bytes: Vec<u8>,
         marker: hub_core::sticker::StickerMarker,
         reply_to: Option<RoomOperationId>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
-        marker
-            .validate()
-            .map_err(|_| ScopedRoomError::InvalidSticker)?;
-        let file_bytes = std::fs::metadata(&source_path)?.len();
-        if file_bytes == 0 || file_bytes > hub_core::sticker::STICKER_MAX_BYTES {
-            return Err(ScopedRoomError::StickerTooLarge);
-        }
         let file_name = ContentFileName::new("sticker.webp".to_owned())
             .map_err(|_| ScopedRoomError::InvalidSticker)?;
         let media_type = ContentType::new("image/webp".to_owned())
             .map_err(|_| ScopedRoomError::InvalidSticker)?;
-        let attachment = ScopedOutgoingAttachment {
-            source_path,
+        let attachment = StagingInput {
+            source: StagingSource::Memory(Arc::from(bytes)),
             file_name,
             media_type,
         };
         let mut staged = self
-            .stage_attachments(
+            .stage_inputs(
                 device,
                 blobs,
                 room_id,
@@ -392,6 +421,115 @@ impl ScopedRoomUseCases {
             tracing::warn!(?error, "sticker sent; a pin waits for repair");
         }
         Ok(sent)
+    }
+
+    /// The checks every attachment send makes first, staged or by reference:
+    /// the send path's rotation hook, the one step here under the room lock
+    /// (ADR 0055 plan slice S32), around read-only resolution of Space
+    /// membership, a text channel, write access and the attach rule, with no
+    /// room lock -- matches every other read in this module; the commit
+    /// re-checks the grant and the epoch under the room lock before it signs
+    /// anything. Returns the local account, the state it was checked against
+    /// and the writing membership.
+    fn attachment_write_context(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        now_ms: u64,
+    ) -> Result<(AccountId, Arc<hub_room::GovernanceState>, RoomOperationId), ScopedRoomError> {
+        let preflight_account = self.local_account_authority(room_id)?.account_id();
+        let preflight = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&preflight, room_id, preflight_account)?;
+        require_text_channel(&preflight, channel_id)?;
+        authoring::writing_membership(&preflight, room_id, channel_id, preflight_account)?;
+        require_attachment_write(&preflight, room_id, channel_id, preflight_account)?;
+        self.refresh_channel_epoch_under_room_lock(device, room_id, channel_id, now_ms)?;
+        let account_id = self.local_account_authority(room_id)?.account_id();
+        let context_state = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&context_state, room_id, account_id)?;
+        require_text_channel(&context_state, channel_id)?;
+        require_attachment_write(&context_state, room_id, channel_id, account_id)?;
+        let membership =
+            authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
+        Ok((account_id, context_state, membership))
+    }
+
+    /// Opens this device's writer lane and its signed anchor for an
+    /// attachment send, and refuses one the commit would refuse as paced or
+    /// as a newcomer's files, before anything is encrypted, imported or
+    /// referenced: each retry would otherwise leave one more copy of every
+    /// file behind for collection. The commit checks both again. Returns the
+    /// writer lane.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_attachment_lane(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        context_state: &hub_room::GovernanceState,
+        account_id: AccountId,
+        membership: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<RoomScopeIdBody, ScopedRoomError> {
+        let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
+        let stamp = index::message_stamp(&self.app, room_id, channel_id, now_ms);
+        let lane_now_ms = self.lane_time(context_state, writer, account_id, device, stamp)?;
+        self.refuse_paced_send(
+            context_state,
+            channel_id,
+            account_id,
+            membership,
+            lane_now_ms,
+        )?;
+        // Prepare the same signed anchor the commit will use before allocating ciphertext.
+        crate::run_store_work(|| {
+            self.ensure_writer_lane(device, room_id, channel_id, lane_now_ms)?;
+            let owner = self.room_owner(room_id)?;
+            let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+            let state = governance::state(&self.app, room_id)?;
+            let author = self.local_account_authority(room_id)?;
+            self.anchor_lane(
+                device,
+                &author,
+                &state,
+                LaneChainId {
+                    channel_id,
+                    account_id,
+                    membership,
+                    device_id: device.device_id(),
+                    device_generation: device.generation(),
+                },
+                lane_now_ms,
+            )?;
+            let until = self.authoring_newcomer_until(device, writer, lane_now_ms)?;
+            self.refuse_newcomer_attachments(room_id, until)
+        })?;
+        Ok(writer)
+    }
+
+    /// Prepares a send that references an attachment this account already
+    /// posted in `channel_id` (a reused sticker): the same checks and lane
+    /// preparation staging makes, short of encrypting anything.
+    pub(super) fn prepare_attachment_reference(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        let (account_id, context_state, membership) =
+            self.attachment_write_context(device, room_id, channel_id, now_ms)?;
+        self.prepare_attachment_lane(
+            device,
+            room_id,
+            channel_id,
+            &context_state,
+            account_id,
+            membership,
+            now_ms,
+        )
+        .map(drop)
     }
 
     /// Stages `attachments` for [`Self::commit_staged_attachments`] (ADR
@@ -435,6 +573,30 @@ impl ScopedRoomUseCases {
         now_ms: u64,
         progress: Option<AttachmentUploadProgress>,
     ) -> Result<ScopedStagedAttachments, ScopedRoomError> {
+        self.stage_inputs(
+            device,
+            blobs,
+            room_id,
+            channel_id,
+            attachments.into_iter().map(StagingInput::from).collect(),
+            now_ms,
+            progress,
+        )
+        .await
+    }
+
+    /// [`Self::stage_attachments`] for sources in files or in memory.
+    #[allow(clippy::too_many_arguments)]
+    async fn stage_inputs(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        attachments: Vec<StagingInput>,
+        now_ms: u64,
+        progress: Option<AttachmentUploadProgress>,
+    ) -> Result<ScopedStagedAttachments, ScopedRoomError> {
         // FT-08: staging encrypts and imports the whole file before the message exists, so it
         // holds the phone's background window for as long as the work runs.
         let _transfer = self.app.begin_attachment_transfer();
@@ -446,7 +608,7 @@ impl ScopedRoomUseCases {
             });
         }
         for attachment in &attachments {
-            let file_bytes = std::fs::metadata(&attachment.source_path)?.len();
+            let file_bytes = attachment.source.byte_len()?;
             if file_bytes == 0 || file_bytes > SCOPED_ATTACHMENT_MAX_FILE_BYTES {
                 return Err(ScopedRoomError::AttachmentFileSizeInvalid {
                     max: SCOPED_ATTACHMENT_MAX_FILE_BYTES,
@@ -455,26 +617,10 @@ impl ScopedRoomUseCases {
             }
         }
 
-        // The send path's rotation hook, the one step here under the room
-        // lock (ADR 0055 plan slice S32). Then read-only resolution: channel
-        // access, the channel's current epoch and this device's own opened
-        // key for it, with no room lock -- matches every other read in this
-        // module; the commit re-checks the grant and the epoch under the
-        // room lock before it signs anything.
-        let preflight_account = self.local_account_authority(room_id)?.account_id();
-        let preflight = governance::state(&self.app, room_id)?;
-        authoring::require_space_member(&preflight, room_id, preflight_account)?;
-        require_text_channel(&preflight, channel_id)?;
-        authoring::writing_membership(&preflight, room_id, channel_id, preflight_account)?;
-        require_attachment_write(&preflight, room_id, channel_id, preflight_account)?;
-        self.refresh_channel_epoch_under_room_lock(device, room_id, channel_id, now_ms)?;
-        let account_id = self.local_account_authority(room_id)?.account_id();
-        let context_state = governance::state(&self.app, room_id)?;
-        authoring::require_space_member(&context_state, room_id, account_id)?;
-        require_text_channel(&context_state, channel_id)?;
-        require_attachment_write(&context_state, room_id, channel_id, account_id)?;
-        let membership =
-            authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
+        // The rotation hook and the write checks, then the channel's current
+        // epoch and this device's own opened key for it.
+        let (account_id, context_state, membership) =
+            self.attachment_write_context(device, room_id, channel_id, now_ms)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,
@@ -489,42 +635,15 @@ impl ScopedRoomUseCases {
                 channel_id,
                 epoch_id,
             })?;
-        let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
-        // A send the commit would refuse as paced, or as a newcomer's files, is refused before
-        // anything is encrypted and imported: each retry would otherwise leave one more copy
-        // of every file behind for collection. The commit checks both again.
-        let stamp = index::message_stamp(&self.app, room_id, channel_id, now_ms);
-        let lane_now_ms = self.lane_time(&context_state, writer, account_id, device, stamp)?;
-        self.refuse_paced_send(
-            &context_state,
+        let writer = self.prepare_attachment_lane(
+            device,
+            room_id,
             channel_id,
+            &context_state,
             account_id,
             membership,
-            lane_now_ms,
+            now_ms,
         )?;
-        // Prepare the same signed anchor the commit will use before allocating ciphertext.
-        crate::run_store_work(|| {
-            self.ensure_writer_lane(device, room_id, channel_id, lane_now_ms)?;
-            let owner = self.room_owner(room_id)?;
-            let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-            let state = governance::state(&self.app, room_id)?;
-            let author = self.local_account_authority(room_id)?;
-            self.anchor_lane(
-                device,
-                &author,
-                &state,
-                LaneChainId {
-                    channel_id,
-                    account_id,
-                    membership,
-                    device_id: device.device_id(),
-                    device_generation: device.generation(),
-                },
-                lane_now_ms,
-            )?;
-            let until = self.authoring_newcomer_until(device, writer, lane_now_ms)?;
-            self.refuse_newcomer_attachments(room_id, until)
-        })?;
 
         // Off the room lock and off the async executor: two or three
         // attachments encrypt straight into the blob store's import stream at
@@ -553,7 +672,7 @@ impl ScopedRoomUseCases {
                 let identity_bytes = encode_canonical_body(&identity)?;
                 let content_id = derive_channel_object_id(&identity)?;
                 let (sink, import) = blobs.stream_scoped_attachment_import(content_id)?;
-                let source_path = attachment.source_path.clone();
+                let source = attachment.source.clone();
                 let epoch_key_handle = Arc::clone(&epoch_key);
                 let progress = progress.clone();
                 let task: BlockingContentTask<StreamedAttachment, ScopedRoomError> =
@@ -561,7 +680,7 @@ impl ScopedRoomUseCases {
                         encrypt_attachment_to_stream(
                             &epoch_key_handle,
                             &identity,
-                            &source_path,
+                            &source,
                             sink,
                             progress,
                         )
@@ -1141,7 +1260,7 @@ fn attachment_message_body(
 /// One attachment waiting for its encryption and import to finish; at most
 /// [`STAGING_CONCURRENCY`] are in flight.
 struct PendingAttachment {
-    attachment: ScopedOutgoingAttachment,
+    attachment: StagingInput,
     identity: ChannelObjectIdentity,
     /// The canonical identity prefix's own byte count, added to the file's.
     identity_bytes: u64,
@@ -1159,7 +1278,7 @@ struct StreamedAttachment {
 }
 
 /// Runs entirely on a blocking thread (see this module's own "Blocking work
-/// off the executor" doc): opens `source_path`, hashes its plaintext once (the
+/// off the executor" doc): opens `source`, hashes its plaintext once (the
 /// container manifest sits before the chunks and the import stream cannot
 /// seek back), then stream-encrypts it under `epoch_key`/`identity` straight
 /// into `sink`. No staging file and no ciphertext hash pass exist; the hash
@@ -1167,17 +1286,47 @@ struct StreamedAttachment {
 fn encrypt_attachment_to_stream(
     epoch_key: &ChannelEpochKey,
     identity: &ChannelObjectIdentity,
-    source_path: &Path,
+    source: &StagingSource,
+    sink: CiphertextSink,
+    progress: Option<AttachmentUploadProgress>,
+) -> Result<StreamedAttachment, ScopedRoomError> {
+    match source {
+        StagingSource::File(path) => {
+            let mut file = ContentSourceFile::open(path)?;
+            let file_bytes = file.byte_len();
+            encrypt_reader_to_stream(
+                epoch_key,
+                identity,
+                file.reader(),
+                file_bytes,
+                sink,
+                progress,
+            )
+        }
+        StagingSource::Memory(bytes) => encrypt_reader_to_stream(
+            epoch_key,
+            identity,
+            &mut std::io::Cursor::new(&bytes[..]),
+            bytes.len() as u64,
+            sink,
+            progress,
+        ),
+    }
+}
+
+/// [`encrypt_attachment_to_stream`] over one opened source of `file_bytes`.
+fn encrypt_reader_to_stream(
+    epoch_key: &ChannelEpochKey,
+    identity: &ChannelObjectIdentity,
+    reader: &mut (impl std::io::Read + Seek),
+    file_bytes: u64,
     mut sink: CiphertextSink,
     progress: Option<AttachmentUploadProgress>,
 ) -> Result<StreamedAttachment, ScopedRoomError> {
-    let mut source = ContentSourceFile::open(source_path)?;
-    let file_bytes = source.byte_len();
     let plaintext_blake3 =
-        hub_crypto::channel_attachment_plaintext_hash(identity, source.reader(), file_bytes)?;
-    source.reader().seek(SeekFrom::Start(0))?;
+        hub_crypto::channel_attachment_plaintext_hash(identity, reader, file_bytes)?;
+    reader.seek(SeekFrom::Start(0))?;
     let mut entropy = OsEntropy;
-    let reader = source.reader();
     let object = hub_crypto::encrypt_channel_attachment_stream_with_epoch(
         epoch_key,
         identity,

@@ -1705,10 +1705,9 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         now_ms: u64,
     ) -> Result<RoomChannelId, ScopedRoomError> {
-        let state = governance::state(&self.app, room_id)?;
-        if let Some((channel_id, _)) = state
-            .channels()
-            .find(|(_, channel)| channel.expressions && channel.archived.is_none())
+        if let Some(channel_id) = self
+            .expressions_channel(room_id)
+            .map_err(|_| ScopedRoomError::ExpressionsUnavailable)?
         {
             return Ok(channel_id);
         }
@@ -3765,9 +3764,11 @@ impl ScopedRoomUseCases {
     /// through an older client as the word `GIF`. Every send check
     /// [`Self::send_text`] runs still applies -- read access, `send_message`,
     /// probation, slow mode, a text channel, a live Space and epoch
-    /// rotation -- except the word filter: `GIF` is protocol text, not the
-    /// author's words, so a Space that filters that word never holds every
-    /// GIF for review. The title is not indexed or searched.
+    /// rotation -- except the word filter on the text: `GIF` is protocol
+    /// text, not the author's words, so a Space that filters that word never
+    /// holds every GIF for review. The title is the author's words (review
+    /// M9): a blocked title is refused here and masked or held by readers.
+    /// The title is not indexed or searched.
     pub fn send_gif(
         &self,
         device: &DeviceKeyBundle,
@@ -3778,6 +3779,8 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         gif.validate().map_err(|_| ScopedRoomError::InvalidGif)?;
+        let state = governance::state(&self.app, room_id)?;
+        self.refuse_blocked_text(&state, gif.title.as_str())?;
         let ext = ChannelMessagePayloadExt {
             gif: Some(ChannelMessageGif {
                 version: WireVersion::new(),

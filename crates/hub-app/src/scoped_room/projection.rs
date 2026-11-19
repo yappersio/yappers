@@ -1482,7 +1482,9 @@ impl ScopedRoomUseCases {
 
     /// The id of `room_id`'s hidden expressions channel, when one exists and
     /// the local account reads it. The sticker pack lives there; the channel
-    /// never appears in [`Self::channels`].
+    /// never appears in [`Self::channels`]. Review M2: only a live text
+    /// channel that grants Everyone access counts, so every member resolves
+    /// the same channel, and of several the smallest id wins.
     pub fn expressions_channel(
         &self,
         room_id: RoomId,
@@ -1494,6 +1496,11 @@ impl ScopedRoomUseCases {
             .find(|(channel_id, channel)| {
                 channel.expressions
                     && channel.archived.is_none()
+                    && channel.channel_type == RoomChannelType::TEXT
+                    && state
+                        .live_access_grants(*channel_id)
+                        .values()
+                        .any(|(grantee, _)| *grantee == RoomChannelAccessGrantee::Everyone)
                     && state.channel_access(local, *channel_id).is_some()
             })
             .map(|(channel_id, _)| channel_id))
@@ -2939,11 +2946,23 @@ impl ScopedRoomUseCases {
         } else {
             None
         };
+        // Review M1: a marker counts only on one WebP within the sticker
+        // bound (the plaintext count includes the identity prefix); the
+        // bytes themselves are checked against the id where they are read.
         let sticker = payload
             .ext
             .sticker
             .clone()
-            .filter(|marker| marker.validate().is_ok() && attachment_count == 1)
+            .filter(|marker| {
+                marker.validate().is_ok()
+                    && attachment_count == 1
+                    && payload.attachments.as_slice().first().is_some_and(|file| {
+                        file.media_type.as_str() == "image/webp"
+                            && file.plaintext_bytes
+                                <= hub_core::sticker::STICKER_MAX_BYTES
+                                    + hub_core::limits::CHANNEL_OBJECT_IDENTITY_BYTES as u64
+                    })
+            })
             .map(Box::new);
         let text = payload.text.map(|text| text.into_inner());
         let ext = payload.ext;
