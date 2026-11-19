@@ -110,6 +110,9 @@ export function ExpressionPicker({
       disabled={disabled}
       portal={portal}
       lightFocus
+      ownedElements={() =>
+        Array.from(document.querySelectorAll<HTMLElement>('[data-scope="dialog"][data-part="root"]'))
+      }
       defaultOpen={defaultOpen}
       onOpenChange={change}
       trigger={{
@@ -117,6 +120,7 @@ export function ExpressionPicker({
           <button
             {...anatomyProps("button", {
               ...props,
+              type: "button",
               className: "hub-icon-button hub-icon-button-md",
               "data-scope": "icon-button",
               "data-part": "root",
@@ -169,6 +173,7 @@ function TriggerButton({
     <button
       {...anatomyProps("button", {
         ...props,
+        type: "button",
         className: "hub-icon-button hub-icon-button-md",
         "data-scope": "icon-button",
         "data-part": "root",
@@ -334,6 +339,7 @@ function GifPrivacyDialog({
       description={text.gif.privacy.body}
       closeLabel={messages.common.close}
       size="sm"
+      titleWrap
       footer={
         <>
           <HubButton type="button" variant="secondary" onClick={onCancel}>

@@ -20,7 +20,6 @@ import {
   assertOptionalString,
   assertSafeCount,
   assertScopedId,
-  assertShortId,
   exactKeys,
   record,
   U32_MAX,
@@ -358,7 +357,7 @@ function parseScopedMessageSticker(value: unknown): ScopedMessageSticker {
   }
   assertSafeCount(sticker.width, "Scoped message sticker width");
   assertSafeCount(sticker.height, "Scoped message sticker height");
-  assertShortId(sticker.stickerId, "Scoped message sticker id");
+  assertScopedId(sticker.stickerId, "Scoped message sticker id");
   assertOptionalScopedId(sticker.packItem, "Scoped message sticker pack item");
   return sticker as unknown as ScopedMessageSticker;
 }

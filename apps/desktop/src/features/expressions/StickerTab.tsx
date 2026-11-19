@@ -63,6 +63,10 @@ export function StickerTab({
   const [importing, setImporting] = useState(false);
 
   useEffect(() => {
+    usePersonalStickers.getState().reload();
+  }, []);
+
+  useEffect(() => {
     if (space === undefined) {
       setPack(null);
       return;

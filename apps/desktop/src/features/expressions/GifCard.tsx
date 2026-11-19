@@ -7,6 +7,7 @@ import { useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStor
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { giphyAllowed, useExpressionSession } from "./expressionSessionStore";
+import { previewGiphyImage } from "./giphyPreview";
 import { giphyMediaUrl } from "./giphyUrl";
 
 export type GifCardContent = ConversationGifSnapshot | ScopedMessageGif;
@@ -59,7 +60,7 @@ export function GifCard({
       <figure data-scope="gif-card" data-part="root" data-state="loaded"
         className="hub-has-scope hub-scope-gif-card hub-has-part hub-part-root">
         <img
-          src={source}
+          src={previewGiphyImage(source) ?? source}
           alt={gif.title}
           loading="lazy"
           decoding="async"

@@ -11,6 +11,7 @@ import {
   type GiphyPage,
 } from "./giphyClient";
 import { giphyConfigured } from "./giphyConfig";
+import { previewGiphyImage } from "./giphyPreview";
 import type { PickedGif } from "./ExpressionPicker";
 
 type View =
@@ -214,7 +215,8 @@ export function GifTab({
                   </span>
                 ) : (
                   <img
-                    src={reducedMotion ? gif.stillUrl : gif.animatedUrl}
+                    src={previewGiphyImage(reducedMotion ? gif.stillUrl : gif.animatedUrl)
+                      ?? (reducedMotion ? gif.stillUrl : gif.animatedUrl)}
                     alt=""
                     loading="lazy"
                     decoding="async"

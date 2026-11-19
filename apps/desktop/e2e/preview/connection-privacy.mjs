@@ -1,6 +1,6 @@
 // Device-local preference shared by the connection cards and push preview.
 export function connectionPrivacyHandlers(context) {
-  let choice = ["push-privacy", "screen-share-privacy", "space-relays-privacy", "space-relays-changed"].includes(context.world.scenario) ? "private" : "standard";
+  let choice = ["push-privacy", "screen-share-privacy", "space-relays-privacy", "space-relays-changed", "gifs-privacy"].includes(context.world.scenario) ? "private" : "standard";
   let configured = context.world.scenario !== "onboarding";
   let previewChoice = null;
   const snapshot = () => ({ connectionPrivacy: choice, configured, readFailed: false, applies: true, linkPreviewsDefault: choice === "standard" });

@@ -27,6 +27,7 @@ import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { SpaceReplyQuote } from "../messageBody/ReplyQuote";
 import { GifCard } from "../expressions/GifCard";
+import { StickerMessageView } from "./StickerMessageView";
 import { useMessageBody, type MessageBodyParts } from "../messageBody/useMessageBody";
 
 import { askDiscardSend } from "../composer/discardSend";
@@ -458,6 +459,19 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     ),
     body,
     keyPendingTip && message.content.kind === "keyPending" ? keyPendingInfoTip(text) : undefined,
+    (attachment) => {
+      const sticker = message.content.kind === "available" ? message.content.sticker : null;
+      if (sticker === undefined || sticker === null) return null;
+      return (
+        <StickerMessageView
+          spaceId={spaceId}
+          channelId={channelId}
+          createOperationId={message.createOperationId}
+          attachment={attachment}
+          sticker={sticker}
+        />
+      );
+    },
   );
 
   function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
@@ -644,24 +658,33 @@ export function rowContent(
   body: MessageBodyParts,
   /** The run's one (?), for a locked message that opens it (#168). */
   tip?: ReactNode,
+  renderSticker?: (attachment: ScopedAvailableAttachment) => ReactNode,
 ): MessageRowContent {
   const content = message.content;
   switch (content.kind) {
     case "available": {
       const gif = (content.gif !== undefined && content.gif !== null)
         || content.gifInvalid === true;
+      const sticker = !gif && content.sticker !== undefined && content.sticker !== null
+        && content.attachments.length === 1
+        && content.attachments[0].state === "available"
+        ? renderSticker?.(content.attachments[0])
+        : undefined;
+      const expression = gif || sticker !== undefined;
       return {
         kind: "available",
-        text: gif ? null : body.text,
-        body: gif ? undefined : body.body,
+        text: expression ? null : body.text,
+        body: expression ? undefined : body.body,
         embeds: gif ? (
           <GifCard
             gif={content.gif}
             invalid={content.gifInvalid === true}
             messageId={message.messageId}
           />
-        ) : body.embeds,
-        attachments: content.attachments.length === 0 ? undefined : <>{content.attachments.map(renderAttachment)}</>,
+        ) : sticker,
+        attachments: expression || content.attachments.length === 0
+          ? undefined
+          : <>{content.attachments.map(renderAttachment)}</>,
         emptyLabel: text.emptyMessageContent,
       };
     }

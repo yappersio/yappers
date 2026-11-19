@@ -320,3 +320,30 @@
   background: var(--hub-surface-content-muted);
   border-radius: var(--hub-radius-control);
 }
+
+/* One received sticker: its own image, up to 160 px, no file chrome. */
+.hub-scope-sticker-message.hub-part-root {
+  margin: var(--hub-space-1) 0;
+  max-inline-size: 160px;
+}
+
+.hub-scope-sticker-message.hub-part-root img {
+  inline-size: 100%;
+  block-size: auto;
+  max-block-size: 160px;
+  object-fit: contain;
+  display: block;
+}
+
+.hub-scope-sticker-message.hub-part-loading {
+  inline-size: 96px;
+  block-size: 96px;
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-content-muted);
+}
+
+@media (forced-colors: active) {
+  .hub-scope-sticker-message.hub-part-loading {
+    border: 1px solid CanvasText;
+  }
+}

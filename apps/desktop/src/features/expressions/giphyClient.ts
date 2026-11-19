@@ -1,4 +1,5 @@
 import { giphyApiKey } from "./giphyConfig";
+import { previewGiphyPage } from "./giphyPreview";
 import { giphyMediaUrl } from "./giphyUrl";
 
 /** One GIF page's size; no infinite scroll, so the beta key's hourly calls last. */
@@ -68,6 +69,9 @@ export async function fetchGiphyPage(
   fetchImpl: FetchLike = fetch,
   key: string = giphyApiKey(),
 ): Promise<GiphyPage> {
+  if (import.meta.env.VITE_HUB_PREVIEW === "1") {
+    return previewGiphyPage(Math.max(0, request.offset), request.query);
+  }
   if (key === "") return { state: "unavailable" };
   const searching = [...request.query].length >= GIPHY_MIN_QUERY;
   const params = new URLSearchParams({

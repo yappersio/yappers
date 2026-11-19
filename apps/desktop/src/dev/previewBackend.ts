@@ -132,6 +132,32 @@ async function runCatalogueSteps(
   await window.__HUB_PREVIEW__?.run(steps);
 }
 
+/** The preview account's own sticker document, so My stickers and Favourites have content in the gifs worlds. */
+function seedPreviewStickers(scenario: string | null): void {
+  if (scenario === null || !scenario.startsWith("gifs")) return;
+  try {
+    window.localStorage.setItem(
+      "a.7072657669657701.hub.expressions.v1",
+      JSON.stringify({
+        version: 1,
+        stickers: [
+          {
+            id: "c".repeat(64),
+            title: "Waving crab",
+            width: 96,
+            height: 96,
+            encodedBytes: 12_288,
+            createdAtMs: 1,
+          },
+        ],
+        favourites: ["c".repeat(64)],
+      }),
+    );
+  } catch {
+    // A blocked store leaves the preview's pack-only view.
+  }
+}
+
 /** Installs the preview; returns whether `main.tsx` should still mount the desktop app itself. */
 export function installPreview(root: HTMLElement): boolean {
   if (import.meta.env.DEV) installReactTimingRetention();
@@ -147,6 +173,7 @@ export function installPreview(root: HTMLElement): boolean {
   // ambient/material down before either tool ever gets a frame.
   seedPreviewFullQuality(params.fullQuality);
   seedPreviewRelayLabelsOff(params.relayLabelsOff);
+  seedPreviewStickers(params.scenario);
   if (params.chatMode !== null) chooseOnboardingMode(params.chatMode);
 
   if (params.scenario !== null && params.scenario.startsWith("gallery-")) {
