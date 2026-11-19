@@ -278,6 +278,11 @@ pub(crate) const DOCUMENT_ORIGIN_DESCRIPTORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("document_origin_descriptors");
 pub(crate) const DOCUMENT_ACCOUNT_STATE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("document_account_state");
+// P-2: the document ids of each account's own documents, so the account half of the account
+// view reads no relationship document. Derived from DOCUMENTS and rebuilt once on open when
+// absent.
+pub(crate) const DOCUMENT_ACCOUNT_INDEX: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("document_account_index");
 pub(crate) const DOCUMENT_RECOVERY: TableDefinition<&[u8], u64> =
     TableDefinition::new("document_recovery");
 pub(crate) const CHECKPOINTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("checkpoints");

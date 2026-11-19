@@ -1483,23 +1483,25 @@ pub(crate) fn account_view_documents_in_read(
     Ok(snapshots)
 }
 
-/// Every account document of `account_id` (P-2): relationship documents are skipped by their
-/// stored header before their payload is read, so the account half never scans one per friend.
+/// Every account document of `account_id` (P-2), in document order: the account-document index
+/// names them, so no relationship document is examined at all.
 pub(crate) fn account_documents_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
 ) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError> {
+    let index = read.open_table(schema::DOCUMENT_ACCOUNT_INDEX)?;
     let documents = read.open_table(schema::DOCUMENTS)?;
     let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
     let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
     let mut snapshots = Vec::new();
-    for entry in documents.range(start.as_slice()..=end.as_slice())? {
-        let (key, value) = entry?;
+    for entry in index.range(start.as_slice()..=end.as_slice())? {
+        let (key, _) = entry?;
         let (_, document_id) = decode_document_key(key.value())?;
-        let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
-        if metadata.descriptor.account.is_none() {
-            continue;
-        }
+        let value = documents
+            .get(key.value())?
+            .ok_or(DocumentStoreError::Corrupt(
+                "account-document index names a missing document",
+            ))?;
         let stored = decode_stored_document(account_id, document_id, value.value())?;
         let descriptor = SyncDocumentDescriptor::account(stored.descriptor.account.ok_or(
             DocumentStoreError::Corrupt("stored document descriptor has no selected body"),
@@ -1516,6 +1518,42 @@ pub(crate) fn account_documents_in_read(
         }
     }
     Ok(snapshots)
+}
+
+/// Builds the account-document index for a store that predates it: one scan of the stored
+/// document rows, once, before any account-view read. A fresh store creates the table empty in
+/// `open_current_tables`, and every later document write keeps it current.
+pub(crate) fn ensure_account_document_index(
+    database: &redb::Database,
+) -> Result<(), DocumentStoreError> {
+    {
+        let read = database.begin_read()?;
+        if read.open_table(schema::DOCUMENT_ACCOUNT_INDEX).is_ok() {
+            return Ok(());
+        }
+    }
+    let write = crate::durable_write(database)?;
+    let keys = {
+        let documents = write.open_table(schema::DOCUMENTS)?;
+        let mut keys = Vec::new();
+        for entry in documents.iter()? {
+            let (key, value) = entry?;
+            let (account_id, document_id) = decode_document_key(key.value())?;
+            let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
+            if metadata.descriptor.account.is_some() {
+                keys.push(key.value().to_vec());
+            }
+        }
+        keys
+    };
+    {
+        let mut index = write.open_table(schema::DOCUMENT_ACCOUNT_INDEX)?;
+        for key in keys {
+            index.insert(key.as_slice(), b"".as_slice())?;
+        }
+    }
+    write.commit()?;
+    Ok(())
 }
 
 pub(crate) fn account_document_count<T>(
@@ -2760,6 +2798,103 @@ mod tests {
         drop(read);
         drop(store);
         Store::open(Some(temp.path())).unwrap();
+    }
+
+    #[test]
+    fn account_documents_in_read_does_not_scan_relationship_documents() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([74; 32]);
+        let note = DocumentDescriptor::new(
+            account,
+            DocumentIdBody {
+                version: WireVersion::new(),
+                scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
+                document_kind: DocumentKind::NOTE,
+                partition: 1,
+                generation: 1,
+            },
+        )
+        .unwrap();
+        store
+            .documents()
+            .compare_and_replace(&note, None, &[], b"note")
+            .unwrap();
+        for marker in 0..3u8 {
+            let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
+                version: WireVersion::new(),
+                owner_account: account,
+                peer_account: AccountId::from_bytes([marker + 80; 32]),
+                generation: 1,
+            })
+            .unwrap();
+            let write = store.database().begin_write().unwrap();
+            replace_relationship_document_in_transaction(&write, &descriptor, None, &[], b"rel")
+                .unwrap();
+            write.commit().unwrap();
+        }
+
+        // A relationship row this read must not examine may be unreadable to it: the index
+        // names the account's own rows only.
+        let corrupt = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
+            version: WireVersion::new(),
+            owner_account: account,
+            peer_account: AccountId::from_bytes([90; 32]),
+            generation: 1,
+        })
+        .unwrap();
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::DOCUMENTS)
+            .unwrap()
+            .insert(
+                document_key(account, corrupt.document_id).as_slice(),
+                b"invalid".as_slice(),
+            )
+            .unwrap();
+        write.commit().unwrap();
+
+        let read = store.database().begin_read().unwrap();
+        let documents = account_documents_in_read(&read, account).unwrap();
+        assert_eq!(
+            documents.len(),
+            1,
+            "only the account's own document is read"
+        );
+    }
+
+    /// A store written before the account-document index existed gets it built once on open,
+    /// so opening it loses no account document.
+    #[test]
+    fn opening_a_store_predating_the_account_document_index_backfills_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([74; 32]);
+        let note = DocumentDescriptor::new(
+            account,
+            DocumentIdBody {
+                version: WireVersion::new(),
+                scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
+                document_kind: DocumentKind::NOTE,
+                partition: 1,
+                generation: 1,
+            },
+        )
+        .unwrap();
+        store
+            .documents()
+            .compare_and_replace(&note, None, &[], b"note")
+            .unwrap();
+        let write = store.database().begin_write().unwrap();
+        write.delete_table(schema::DOCUMENT_ACCOUNT_INDEX).unwrap();
+        write.commit().unwrap();
+        drop(store);
+
+        let store = Store::open(Some(temp.path())).unwrap();
+        let read = store.database().begin_read().unwrap();
+        let documents = account_documents_in_read(&read, account).unwrap();
+        assert_eq!(documents.len(), 1);
+        assert_eq!(documents[0].document_id, note.document_id);
     }
 
     #[test]

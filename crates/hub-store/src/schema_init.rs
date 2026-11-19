@@ -219,6 +219,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::INBOX_RECEIPTS)?;
     write.open_table(schema::OUTBOX_RECEIPTS)?;
     write.open_table(schema::DOCUMENTS)?;
+    write.open_table(schema::DOCUMENT_ACCOUNT_INDEX)?;
     write.open_table(schema::DOCUMENT_ORIGIN_DESCRIPTORS)?;
     write.open_table(schema::DOCUMENT_RECOVERY)?;
     write.open_table(schema::CHECKPOINTS)?;
