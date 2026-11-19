@@ -47,6 +47,7 @@ export function accountMenuItems({
         description: showState
           ? entry.state === "attention" ? text.row.attention
             : entry.state === "setup" ? text.row.setup
+            : entry.unreadCount > 0 ? text.picker.unread(entry.unreadCount)
             : entry.pushWaiting ? text.row.pushWaiting : undefined
           : undefined,
         icon: icon(entry, label, showState),

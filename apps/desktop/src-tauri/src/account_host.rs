@@ -4,6 +4,8 @@
 //! lookup goes through [`current`] and does nothing when no account is open. A swap closes the
 //! old account completely and opens another slot in the same process: see [`AccountHost::swap_to`].
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -46,6 +48,19 @@ pub(crate) struct AccountHost {
     /// the registry already names the new account and Retry only finishes the bound.
     retry_runtime: Mutex<Option<Arc<AccountRuntime>>>,
     retry_state: Mutex<Option<Arc<DesktopState>>>,
+    /// The light runtime of every eligible inactive slot, started after the open account.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    light: tokio::sync::Mutex<HashMap<SlotId, LightHandle>>,
+    /// A whole-device wipe owns every slot: no light runtime may start until the
+    /// process restarts, or the wipe failed and the app keeps running.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    lights_suspended: AtomicBool,
+    #[cfg(test)]
+    light_fake: AtomicBool,
+    #[cfg(test)]
+    light_network_disabled: AtomicBool,
+    #[cfg(test)]
+    light_blocked: Mutex<std::collections::HashSet<SlotId>>,
     #[cfg(test)]
     sync_open: AtomicBool,
     #[cfg(test)]
@@ -167,6 +182,33 @@ impl AccountRuntime {
     }
 }
 
+/// One inactive slot's light runtime, or the recorder a host test drives in its place.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+enum LightHandle {
+    Real(Box<crate::light_runtime::LightRuntime>),
+    #[cfg(test)]
+    Fake,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl LightHandle {
+    async fn stop(self) {
+        match self {
+            Self::Real(runtime) => runtime.stop().await,
+            #[cfg(test)]
+            Self::Fake => {}
+        }
+    }
+
+    #[cfg(test)]
+    fn task_count(&self) -> usize {
+        match self {
+            Self::Fake => 2,
+            Self::Real(runtime) => runtime.task_count(),
+        }
+    }
+}
+
 /// Counts the live [`Active`] values and wakes the swap when the last one drops.
 struct InFlight {
     count: Mutex<usize>,
@@ -264,6 +306,16 @@ impl AccountHost {
             slots: Mutex::new(None),
             retry_runtime: Mutex::new(None),
             retry_state: Mutex::new(None),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            light: tokio::sync::Mutex::new(HashMap::new()),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            lights_suspended: AtomicBool::new(false),
+            #[cfg(test)]
+            light_fake: AtomicBool::new(false),
+            #[cfg(test)]
+            light_network_disabled: AtomicBool::new(false),
+            #[cfg(test)]
+            light_blocked: Mutex::new(std::collections::HashSet::new()),
             #[cfg(test)]
             sync_open: AtomicBool::new(false),
             #[cfg(test)]
@@ -549,6 +601,264 @@ impl AccountHost {
             .map_err(|error| CommandError::from_code(slot_error_code(&error)))
     }
 
+    /// Whether inactive accounts keep their light runtime (the owner's default).
+    pub(crate) fn keep_inactive_connected(&self) -> bool {
+        self.slots
+            .lock_unpoisoned()
+            .as_ref()
+            .is_none_or(crate::account_slots::AccountSlots::keep_inactive_connected)
+    }
+
+    /// Records the light-mode switch. Turning it off stops every light runtime at once.
+    pub(crate) async fn set_keep_inactive_connected(
+        &self,
+        enabled: bool,
+    ) -> Result<(), CommandError> {
+        {
+            let mut slots = self.slots.lock_unpoisoned();
+            let slots = slots
+                .as_mut()
+                .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
+            slots
+                .set_keep_inactive_connected(enabled)
+                .map_err(|error| CommandError::from_code(slot_error_code(&error)))?;
+        }
+        if !enabled {
+            self.stop_all_light_runtimes().await;
+        }
+        Ok(())
+    }
+
+    /// The eligible inactive slots, in registry order, with their directories.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn light_candidates(&self) -> Vec<(SlotId, PathBuf)> {
+        if !self.keep_inactive_connected()
+            || self.light_network_is_disabled()
+            || self.lights_suspended.load(Ordering::Acquire)
+            || self.whole_device_wipe_pending()
+        {
+            return Vec::new();
+        }
+        let active = self.current_slot();
+        let now = hub_core::time::unix_now_ms_saturating();
+        let slots = self.slots.lock_unpoisoned();
+        let Some(slots) = slots.as_ref() else {
+            return Vec::new();
+        };
+        slots
+            .accounts()
+            .iter()
+            .filter(|entry| {
+                active
+                    .as_ref()
+                    .is_none_or(|active| active.as_str() != entry.slot)
+            })
+            .filter_map(|entry| {
+                let slot = SlotId::parse(&entry.slot).ok()?;
+                let directory = slots.slot_dir(&slot);
+                self.light_slot_is_eligible(entry, &slot, &directory, now)
+                    .then_some((slot, directory))
+            })
+            .collect()
+    }
+
+    /// Whether the process runs with the network disabled (the host test sets it directly).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn light_network_is_disabled(&self) -> bool {
+        #[cfg(test)]
+        if self.light_network_disabled.load(Ordering::Acquire) {
+            return true;
+        }
+        crate::light_runtime::light_network_disabled()
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn light_slot_is_eligible(
+        &self,
+        entry: &crate::account_slots::AccountEntry,
+        slot: &SlotId,
+        directory: &Path,
+        now_ms: u64,
+    ) -> bool {
+        #[cfg(not(test))]
+        let _ = slot;
+        #[cfg(test)]
+        if self.light_fake.load(Ordering::Acquire) {
+            return entry.account_id.is_some()
+                && entry.last_failure.is_none()
+                && !self.light_blocked.lock_unpoisoned().contains(slot);
+        }
+        crate::light_runtime::slot_is_eligible(entry, directory, now_ms)
+    }
+
+    /// Starts and stops light runtimes until every eligible inactive slot has one and no other
+    /// slot does. One swap, open, retry or removal at a time.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) async fn reconcile_light_runtimes(&self, app: Option<&AppHandle>) {
+        let _swap = self.swap.lock().await;
+        self.reconcile_light_runtimes_locked(app).await;
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn reconcile_light_runtimes_locked(&self, app: Option<&AppHandle>) {
+        let candidates = self.light_candidates();
+        let mut lights = self.light.lock().await;
+        let stale = lights
+            .keys()
+            .filter(|slot| !candidates.iter().any(|(wanted, _)| wanted == *slot))
+            .cloned()
+            .collect::<Vec<_>>();
+        for slot in stale {
+            if let Some(handle) = lights.remove(&slot) {
+                handle.stop().await;
+            }
+        }
+        // A switch-off that landed while the stale handles stopped wins: no runtime starts.
+        if !self.keep_inactive_connected() {
+            return;
+        }
+        let now = hub_core::time::unix_now_ms_saturating();
+        for (slot, directory) in candidates {
+            // A wipe that landed after the candidate list was read owns every slot.
+            if self.lights_suspended.load(Ordering::Acquire) || self.whole_device_wipe_pending() {
+                break;
+            }
+            if lights.contains_key(&slot) {
+                continue;
+            }
+            #[cfg(test)]
+            let handle = if self.light_fake.load(Ordering::Acquire) {
+                Some(LightHandle::Fake)
+            } else {
+                Self::start_real_light(app, &slot, &directory, now).await
+            };
+            #[cfg(not(test))]
+            let handle = Self::start_real_light(app, &slot, &directory, now).await;
+            if let Some(handle) = handle {
+                lights.insert(slot, handle);
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn start_real_light(
+        app: Option<&AppHandle>,
+        slot: &SlotId,
+        directory: &Path,
+        now_ms: u64,
+    ) -> Option<LightHandle> {
+        let app = app?;
+        match crate::light_runtime::LightRuntime::start(app, slot.clone(), directory, now_ms).await
+        {
+            Ok(runtime) => Some(LightHandle::Real(Box::new(runtime))),
+            Err(error) => {
+                tracing::warn!(slot = %slot.as_str(), %error, "light runtime: not started");
+                None
+            }
+        }
+    }
+
+    /// Stops one slot's light runtime, if it runs. Called before a full open of that slot.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) async fn stop_light_runtime(&self, slot: &SlotId) {
+        let handle = self.light.lock().await.remove(slot);
+        if let Some(handle) = handle {
+            handle.stop().await;
+        }
+    }
+
+    /// Stops every light runtime within one bound, for the quit deadline. A reconcile
+    /// that holds the light lock across an endpoint start cannot delay the exit forever.
+    pub(crate) async fn stop_all_light_runtimes_within(
+        &self,
+        timeout: std::time::Duration,
+    ) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            tokio::time::timeout(timeout, self.stop_all_light_runtimes())
+                .await
+                .is_ok()
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let _ = timeout;
+            true
+        }
+    }
+
+    /// Stops every light runtime: the switch off, app quit, or a wipe.
+    pub(crate) async fn stop_all_light_runtimes(&self) {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let handles = {
+                let mut lights = self.light.lock().await;
+                lights.drain().map(|(_, handle)| handle).collect::<Vec<_>>()
+            };
+            for handle in handles {
+                handle.stop().await;
+            }
+        }
+    }
+
+    /// A whole-device wipe owns every slot from here: no reconcile may start a
+    /// light runtime again, even if the best-effort wipe marker could not be written.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn suspend_light_runtimes(&self) {
+        self.lights_suspended.store(true, Ordering::Release);
+    }
+
+    /// The wipe failed and the app keeps running: lights may start again.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn resume_light_runtimes(&self) {
+        self.lights_suspended.store(false, Ordering::Release);
+    }
+
+    /// Records activity a light runtime saw and tells the page, so the picker and switcher
+    /// refresh without reading that slot's store.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn mark_light_activity(
+        &self,
+        slot: &SlotId,
+        count: u32,
+    ) -> Result<(), CommandError> {
+        if count == 0 {
+            return Ok(());
+        }
+        let mut slots = self.slots.lock_unpoisoned();
+        let slots = slots
+            .as_mut()
+            .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
+        slots
+            .mark_light_activity(slot, count)
+            .map_err(|error| CommandError::from_code(slot_error_code(&error)))
+    }
+
+    /// The local label a light notice shows, and whether the whole-app lock hides its content.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn light_notice_target(&self, slot: &SlotId) -> (String, bool) {
+        let label = self
+            .entries()
+            .and_then(|entries| {
+                entries
+                    .into_iter()
+                    .find(|entry| entry.slot == slot.as_str())
+                    .map(|entry| entry.label)
+            })
+            .unwrap_or_default();
+        (label, self.content_hidden())
+    }
+
+    /// Whether the open account's whole-app lock hides content. No open account counts as
+    /// hidden: the picker is a locked-surface screen.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn content_hidden(&self) -> bool {
+        self.current().is_none_or(|state| {
+            state
+                .app_lock_status()
+                .map_or(true, |status| status.locked())
+        })
+    }
+
     /// The number of account tasks the current runtime keeps, for the swap leak tests.
     #[cfg(test)]
     pub(crate) fn current_task_count(&self) -> Option<usize> {
@@ -808,6 +1118,8 @@ impl AccountHost {
         crate::runtime_e2e::install_synthetic_voice(runtime.state());
         startup.start_app_services_once(app);
         runtime.start_services_once(app);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        spawn_light_reconcile(app);
     }
 
     /// Whether another slot already caches `account_id`.
@@ -958,6 +1270,7 @@ impl AccountHost {
             }
         }
         self.remove_inactive_slot(target).await?;
+        platform.light_after_open();
         Ok(is_active)
     }
 
@@ -1558,11 +1871,16 @@ impl AccountHost {
             _ => return Err(CommandError::from_code("account_switching")),
         };
         let deadline = tokio::time::Instant::now() + self.drain_timeout();
+        let old_app = self.retry_state_app();
         let drained = self.take_retry_drain(deadline).await;
         if !drained {
             return Err(CommandError::from_code("account_switch_drain_timeout"));
         }
-        if self.forget_account_process_state().await.is_err() {
+        if self
+            .forget_account_process_state(old_app.as_ref())
+            .await
+            .is_err()
+        {
             return self
                 .finish_timed_out_swap(
                     target,
@@ -1572,10 +1890,15 @@ impl AccountHost {
                 )
                 .await;
         }
+        // The old app holds its store's data-directory lock; the target must not share it.
+        drop(old_app);
         let resource_dir = platform.resource_dir();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.stop_light_runtime(&target).await;
         self.open_target(&target, platform, resource_dir.as_deref())
             .await;
         platform.reload_page(&target);
+        platform.light_after_open();
         Ok(SwapReport {
             drained: true,
             restarted: false,
@@ -1626,6 +1949,7 @@ impl AccountHost {
             };
         };
         let old_slot = runtime.slot().clone();
+        let old_app = Arc::clone(runtime.state().app());
         {
             let mut slots = self.slots.lock_unpoisoned();
             let slots = slots
@@ -1693,13 +2017,20 @@ impl AccountHost {
         self.step(SwapStep::DrainDone);
         self.crash_point(5)?;
         // 6. Reset the process state.
-        if self.forget_account_process_state().await.is_err() {
+        if self
+            .forget_account_process_state(Some(&old_app))
+            .await
+            .is_err()
+        {
             return self
                 .finish_timed_out_swap(target, now, platform, None)
                 .await;
         }
         self.step(SwapStep::StateForgotten);
         self.crash_point(6)?;
+        // The old app holds the old store's data-directory lock. A failed commit reopens
+        // that slot below, so it must be gone by then; a successful commit opens another one.
+        drop(old_app);
         // 7. Commit the choice.
         if let Err(error) = self.set_active(&target, now) {
             tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
@@ -1714,6 +2045,8 @@ impl AccountHost {
         self.step(SwapStep::RegistryWritten);
         self.crash_point(7)?;
         // 8. Open the target.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.stop_light_runtime(&target).await;
         self.step(SwapStep::TargetOpenStarted);
         let resource_dir = platform.resource_dir();
         self.open_target(&target, platform, resource_dir.as_deref())
@@ -1723,6 +2056,7 @@ impl AccountHost {
         self.crash_point(8)?;
         // 9. Reload: the new page binds at step 10.
         platform.reload_page(&target);
+        platform.light_after_open();
         Ok(SwapReport {
             drained: true,
             restarted: false,
@@ -1761,6 +2095,8 @@ impl AccountHost {
             return Err(CommandError::from_code("accounts_registry_write_failed"));
         }
         self.step(SwapStep::RegistryWritten);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.stop_light_runtime(&target).await;
         self.step(SwapStep::TargetOpenStarted);
         let resource_dir = platform.resource_dir();
         self.open_target(&target, platform, resource_dir.as_deref())
@@ -1768,6 +2104,7 @@ impl AccountHost {
         drop(background);
         self.step(SwapStep::TargetOpened);
         platform.reload_page(&target);
+        platform.light_after_open();
         Ok(SwapReport {
             drained: true,
             restarted: false,
@@ -1796,6 +2133,7 @@ impl AccountHost {
             }
         }
         let now = hub_core::time::unix_now_ms_saturating();
+        let old_app = self.retry_state_app();
         // A previous timed-out swap may still hold the old runtime: finish its drain
         // before this open, or the old store stays open beside the new one.
         if self.retry_drain_pending() {
@@ -1805,7 +2143,11 @@ impl AccountHost {
                     .finish_timed_out_swap(target, now, platform, None)
                     .await;
             }
-            if self.forget_account_process_state().await.is_err() {
+            if self
+                .forget_account_process_state(old_app.as_ref())
+                .await
+                .is_err()
+            {
                 return self
                     .finish_timed_out_swap(target, now, platform, None)
                     .await;
@@ -1828,13 +2170,19 @@ impl AccountHost {
         self.crash_point(4)?;
         self.step(SwapStep::DrainDone);
         self.crash_point(5)?;
-        if self.forget_account_process_state().await.is_err() {
+        if self
+            .forget_account_process_state(old_app.as_ref())
+            .await
+            .is_err()
+        {
             return self
                 .finish_timed_out_swap(target, now, platform, None)
                 .await;
         }
         self.step(SwapStep::StateForgotten);
         self.crash_point(6)?;
+        // The old app holds its store's data-directory lock; a failed commit reopens it.
+        drop(old_app);
         if let Err(error) = self.set_active(&target, now) {
             tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
             self.reopen_after_registry_failure(old_slot, platform).await;
@@ -1843,6 +2191,8 @@ impl AccountHost {
         }
         self.step(SwapStep::RegistryWritten);
         self.crash_point(7)?;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.stop_light_runtime(&target).await;
         self.step(SwapStep::TargetOpenStarted);
         let resource_dir = platform.resource_dir();
         self.open_target(&target, platform, resource_dir.as_deref())
@@ -1851,6 +2201,7 @@ impl AccountHost {
         self.step(SwapStep::TargetOpened);
         self.crash_point(8)?;
         platform.reload_page(&target);
+        platform.light_after_open();
         Ok(SwapReport {
             drained: true,
             restarted: false,
@@ -1956,6 +2307,18 @@ impl AccountHost {
             || self.retry_state.lock_unpoisoned().is_some()
     }
 
+    /// The app of the account a timed-out swap kept for Retry, if one is kept:
+    /// the step-6 guard count must not see another account's light runtime.
+    fn retry_state_app(&self) -> Option<Arc<hub_app::HubApp>> {
+        if let Some(state) = self.retry_state.lock_unpoisoned().as_ref() {
+            return Some(Arc::clone(state.app()));
+        }
+        self.retry_runtime
+            .lock_unpoisoned()
+            .as_ref()
+            .map(|runtime| Arc::clone(runtime.state().app()))
+    }
+
     async fn take_retry_drain(&self, deadline: tokio::time::Instant) -> bool {
         let runtime = self.retry_runtime.lock_unpoisoned().take();
         let state = self.retry_state.lock_unpoisoned().take();
@@ -2057,8 +2420,10 @@ impl AccountHost {
     }
 
     /// Clears every process-level cache the old account left. Each line is a leak test.
+    /// `old` is the app being swapped away; another account's light guards are not counted.
     pub(crate) async fn forget_account_process_state(
         &self,
+        old: Option<&Arc<hub_app::HubApp>>,
     ) -> Result<(), hub_app::ProcessStateBusy> {
         crate::log_capture::release();
         crate::log_capture::clear_ring();
@@ -2068,7 +2433,7 @@ impl AccountHost {
         #[cfg(target_os = "android")]
         crate::android_push::forget_process_state();
         crate::recovery_clipboard::forget_process_state();
-        let result = hub_app::forget_process_state().await;
+        let result = hub_app::forget_process_state(old).await;
         if let Err(busy) = &result {
             tracing::warn!(
                 peers = busy.users.manifest_peers,
@@ -2090,6 +2455,42 @@ impl AccountHost {
     #[cfg(test)]
     pub(crate) fn use_sync_open(&self) {
         self.sync_open.store(true, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_fake_light_for_test(&self) {
+        self.light_fake.store(true, Ordering::Release);
+    }
+
+    /// The host test's deterministic stand-in for `HUB_NETWORK_DISABLED=1`.
+    #[cfg(test)]
+    pub(crate) fn set_light_network_disabled_for_test(&self) {
+        self.light_network_disabled.store(true, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn block_light_for_test(&self, slot: &SlotId) {
+        self.light_blocked.lock_unpoisoned().insert(slot.clone());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unblock_light_for_test(&self, slot: &SlotId) {
+        self.light_blocked.lock_unpoisoned().remove(slot);
+    }
+
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+    pub(crate) async fn light_running_for_test(&self, slot: &SlotId) -> bool {
+        self.light.lock().await.contains_key(slot)
+    }
+
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+    pub(crate) async fn light_task_count_for_test(&self) -> usize {
+        self.light
+            .lock()
+            .await
+            .values()
+            .map(LightHandle::task_count)
+            .sum()
     }
 
     #[cfg(test)]
@@ -2292,6 +2693,64 @@ pub(crate) fn announce_push_wake<R: Runtime>(app: &AppHandle<R>, route: &WakeRou
     }
 }
 
+/// Records activity a light runtime saw and refreshes the page's account list.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn light_activity<R: Runtime>(app: &AppHandle<R>, slot: &SlotId, count: u32) {
+    let Some(host) = app.try_state::<AccountHost>() else {
+        return;
+    };
+    if host.mark_light_activity(slot, count).is_err() {
+        return;
+    }
+    let label = host
+        .entries()
+        .and_then(|entries| {
+            entries
+                .into_iter()
+                .find(|entry| entry.slot == slot.as_str())
+                .map(|entry| entry.label)
+        })
+        .unwrap_or_default();
+    let _ = app.emit(
+        ACCOUNTS_PUSH_WAKE_EVENT,
+        PushWakeEvent {
+            slot: slot.as_str().to_owned(),
+            label,
+        },
+    );
+}
+
+/// The only words a light notice carries before its content: the account's local label.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn light_notice_title<R: Runtime>(app: &AppHandle<R>, slot: &SlotId) -> String {
+    let label = app
+        .try_state::<AccountHost>()
+        .map(|host| host.light_notice_target(slot).0)
+        .unwrap_or_default();
+    if label.is_empty() {
+        "Yappers".to_owned()
+    } else {
+        label
+    }
+}
+
+/// Whether the whole-app lock hides every light runtime's notice content.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn light_content_hidden<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<AccountHost>()
+        .is_none_or(|host| host.content_hidden())
+}
+
+/// Reconciles the light runtimes after an open, swap or removal, off the calling task.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn spawn_light_reconcile(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let host = app.state::<AccountHost>();
+        host.reconcile_light_runtimes(Some(&app)).await;
+    });
+}
+
 #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 fn route_bytes(route: &str) -> Option<[u8; 8]> {
     let bytes = data_encoding::HEXLOWER.decode(route.as_bytes()).ok()?;
@@ -2325,6 +2784,8 @@ pub(crate) trait SwapPlatform: Send + Sync {
     fn wants_restart_on_timeout(&self) -> bool;
     fn request_restart(&self);
     fn resource_dir(&self) -> Option<PathBuf>;
+    /// Reconciles the inactive slots' light runtimes after the page reloads.
+    fn light_after_open(&self) {}
 }
 
 /// The script a swap runs before the page reloads: the slot mirror is written for the next
@@ -2429,6 +2890,11 @@ impl SwapPlatform for AppPlatform<'_> {
 
     fn resource_dir(&self) -> Option<PathBuf> {
         self.0.path().resource_dir().ok()
+    }
+
+    fn light_after_open(&self) {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        spawn_light_reconcile(self.0);
     }
 }
 
@@ -2811,7 +3277,11 @@ mod tests {
         assert_eq!(crate::invalidation::last_emitted_revision_for_test(), 0);
         assert!(crate::received_file_safety::saved_attachments_empty_for_test());
         assert!(crate::recovery_clipboard::pending_is_empty_for_test());
-        let result = tauri::async_runtime::block_on(host.forget_account_process_state());
+        let current_app = host
+            .current_runtime()
+            .map(|runtime| Arc::clone(runtime.state().app()));
+        let result =
+            tauri::async_runtime::block_on(host.forget_account_process_state(current_app.as_ref()));
         assert!(result.is_ok(), "process state answered busy: {result:?}");
     }
 
@@ -3186,9 +3656,20 @@ mod tests {
         );
         assert_eq!(host.current_slot().unwrap(), b);
         std::thread::sleep(std::time::Duration::from_millis(400));
+        // The timed-out swap stopped before step 8, so the target's light is still running.
+        tauri::async_runtime::block_on(async {
+            host.light.lock().await.insert(b.clone(), LightHandle::Fake);
+        });
+        assert!(tauri::async_runtime::block_on(
+            host.light_running_for_test(&b)
+        ));
         tauri::async_runtime::block_on(host.retry_drain_locked(&platform)).unwrap();
         assert!(host.failure().is_none());
         assert_eq!(host.current_slot().unwrap(), b);
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&b)),
+            "Retry opened the target while its light runtime still held the store"
+        );
     }
 
     /// Finding 5: a `localStorage.setItem` that throws must not skip the reload that binds the
@@ -3627,6 +4108,32 @@ mod tests {
         let (slot, session) = host.bind_ui();
         assert_eq!(slot, a.as_str());
         assert_ne!(session, 0, "the reloaded page binds a working session");
+        assert!(host.active().is_ok());
+    }
+
+    /// The light runtime of the target slot is still alive when the registry write fails. The
+    /// old account must reopen and bind beside it, not stay failed on its store's lock.
+    #[test]
+    fn a_failed_registry_write_reopens_the_old_account_beside_a_light_runtime() {
+        let (root, host, a, b) = two_slots();
+        let registry = root.path().join(crate::account_slots::ACCOUNTS_FILE);
+        std::fs::remove_file(&registry).unwrap();
+        std::fs::create_dir(&registry).unwrap();
+        tauri::async_runtime::block_on(async {
+            host.light.lock().await.insert(b.clone(), LightHandle::Fake);
+        });
+        let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
+        let error = tauri::async_runtime::block_on(host.swap_for_test(b.clone(), false, &platform))
+            .unwrap_err();
+        assert_eq!(error.code(), "accounts_registry_write_failed");
+        assert_eq!(host.current_slot().unwrap(), a);
+        let (slot, session) = host.bind_ui();
+        assert_eq!(slot, a.as_str());
+        assert_ne!(session, 0, "the reloaded page binds a working session");
+        assert!(
+            tauri::async_runtime::block_on(host.light_running_for_test(&b)),
+            "the target's light runtime still exists after the refused swap"
+        );
         assert!(host.active().is_ok());
     }
 
@@ -4201,8 +4708,12 @@ mod tests {
     /// Every account task starts through `AccountRuntime::spawn`; only app-level tasks are direct.
     #[test]
     fn account_tasks_start_through_the_runtime() {
-        const ALLOWED: [(&str, &str); 11] = [
+        const ALLOWED: [(&str, &str); 12] = [
             ("account_host.rs", "the runtime itself"),
+            (
+                "light_runtime.rs",
+                "an inactive slot's light runtime owns its two watcher tasks",
+            ),
             ("window_lifecycle.rs", "the opener task is app-level"),
             ("android_audio.rs", "a mobile audio bridge"),
             ("android_network.rs", "a mobile network bridge"),
@@ -4314,5 +4825,173 @@ mod tests {
             rest = &rest[start + 1..];
         }
         false
+    }
+
+    /// Marks a slot as a ready account without opening its store, for the lifecycle tests.
+    fn ready_entry(host: &AccountHost, slot: &SlotId) {
+        host.record_for_test(slot, Some(&"22".repeat(32)), None, None);
+    }
+
+    #[test]
+    fn a_light_runtime_starts_only_for_each_eligible_inactive_slot() {
+        let (_root, host, active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(
+            tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "the ready inactive slot runs one light runtime"
+        );
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&active)),
+            "the open account runs the full runtime, never a light one"
+        );
+        assert_eq!(
+            tauri::async_runtime::block_on(host.light_task_count_for_test()),
+            2,
+            "one watcher pair per light runtime"
+        );
+    }
+
+    #[test]
+    fn a_password_held_slot_and_a_switched_off_mode_stay_push_only() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        host.block_light_for_test(&other);
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(!tauri::async_runtime::block_on(
+            host.light_running_for_test(&other)
+        ));
+
+        host.unblock_light_for_test(&other);
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(tauri::async_runtime::block_on(
+            host.light_running_for_test(&other)
+        ));
+        tauri::async_runtime::block_on(host.set_keep_inactive_connected(false)).unwrap();
+        assert!(!host.keep_inactive_connected());
+        assert!(!tauri::async_runtime::block_on(
+            host.light_running_for_test(&other)
+        ));
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(!tauri::async_runtime::block_on(
+            host.light_running_for_test(&other)
+        ));
+    }
+
+    #[test]
+    fn a_network_disabled_process_starts_no_light_runtime() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        host.set_light_network_disabled_for_test();
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "HUB_NETWORK_DISABLED=1 must keep every inactive account off the network"
+        );
+    }
+
+    #[test]
+    fn a_pending_whole_device_wipe_starts_no_light_runtime() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        host.mark_whole_device_wipe().unwrap();
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "a queued reconcile must not start a light while the whole-device wipe is pending"
+        );
+    }
+
+    #[test]
+    fn a_suspended_reconcile_starts_no_light_runtime_until_it_resumes() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        host.suspend_light_runtimes();
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "a whole-device wipe suspends every light start"
+        );
+        host.resume_light_runtimes();
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(
+            tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "a failed wipe lets the reconcile run again"
+        );
+    }
+
+    #[test]
+    fn switching_into_a_slot_stops_its_light_runtime_before_the_full_open() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(tauri::async_runtime::block_on(
+            host.light_running_for_test(&other)
+        ));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let report =
+            tauri::async_runtime::block_on(host.swap_for_test(other.clone(), false, &platform))
+                .expect("the swap reaches its target open");
+        assert!(!report.restarted);
+        assert!(
+            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            "the target is the full runtime from here, not a light one"
+        );
+    }
+
+    #[test]
+    fn app_quit_stops_every_light_runtime() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(tauri::async_runtime::block_on(
+            host.light_running_for_test(&other)
+        ));
+        tauri::async_runtime::block_on(host.stop_all_light_runtimes());
+        assert_eq!(
+            tauri::async_runtime::block_on(host.light_task_count_for_test()),
+            0
+        );
+    }
+
+    #[test]
+    fn the_quit_stop_is_bounded_and_stops_every_light_runtime() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        assert!(tauri::async_runtime::block_on(
+            host.stop_all_light_runtimes_within(Duration::from_secs(1))
+        ));
+        assert_eq!(
+            tauri::async_runtime::block_on(host.light_task_count_for_test()),
+            0
+        );
+    }
+
+    #[test]
+    fn the_light_notice_names_the_local_label_and_no_account_hides_content() {
+        let root = tempfile::tempdir().unwrap();
+        let host = AccountHost::open(root.path(), 0);
+        assert!(
+            host.content_hidden(),
+            "a picker or failed start hides content"
+        );
+        let (_root, host, _active, other) = two_slots();
+        host.rename(&other, "Work").unwrap();
+        let (label, hidden) = host.light_notice_target(&other);
+        assert_eq!(label, "Work");
+        assert!(
+            !hidden,
+            "an open, unlocked account shows light notice content"
+        );
     }
 }

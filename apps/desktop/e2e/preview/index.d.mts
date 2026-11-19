@@ -105,6 +105,8 @@ export interface PreviewWorld {
   readonly snapshot: AppSnapshot;
   /** The account slots the switcher lists; the open row is the world's own slot. */
   readonly accounts: readonly AccountSlotEntry[];
+  /** The Settings › Accounts light-mode switch the backend really changes. */
+  keepInactiveConnected: boolean;
   /** The profile photos the world holds (test round 1, T9): PNG bytes as base64 and the profile revision they came with, by account id. */
   readonly photos: Readonly<Record<string, { revision: number; base64: string }>>;
   /** The recovery job's starting state, or `null` when the world has no old data. */

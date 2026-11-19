@@ -349,11 +349,12 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             }
         }
         RunEvent::Exit if app.state::<QuitCoordinator>().phase() != QuitPhase::ReadyToExit => {
-            let Some(state) = crate::account_host::current(app.app_handle()) else {
+            let state = crate::account_host::current(app.app_handle());
+            let outcome = crate::shutdown_on_worker(app, QUIT_SHUTDOWN_TIMEOUT);
+            let Some(state) = state else {
                 app.state::<QuitCoordinator>().mark_ready_to_exit();
                 return;
             };
-            let outcome = crate::shutdown_on_worker(app, QUIT_SHUTDOWN_TIMEOUT);
             state.consume_shutdown_outcome(outcome);
         }
         // Clicking a notification, or the Dock icon, activates a Mac app whose window sits hidden
@@ -490,8 +491,20 @@ fn request_quit(app: &AppHandle) {
         return;
     }
     let Some(state) = crate::account_host::current(app.app_handle()) else {
-        app.state::<QuitCoordinator>().mark_ready_to_exit();
-        app.exit(CLEAN_EXIT_CODE);
+        // The startup picker has no open account, but inactive accounts may still run
+        // their light runtimes; stop them, bounded, before the process exits.
+        let app = app.clone();
+        crate::crash_capture::spawn_logged(async move {
+            if let Some(host) = app.try_state::<crate::account_host::AccountHost>()
+                && !host
+                    .stop_all_light_runtimes_within(QUIT_SHUTDOWN_TIMEOUT)
+                    .await
+            {
+                tracing::warn!("light runtimes were still running at the quit deadline");
+            }
+            app.state::<QuitCoordinator>().mark_ready_to_exit();
+            app.exit(CLEAN_EXIT_CODE);
+        });
         return;
     };
     let runtime = crate::account_host::current_runtime(app.app_handle());
@@ -499,6 +512,13 @@ fn request_quit(app: &AppHandle) {
     // Shutdown ends a shown pairing code; restore the standing cover before the window goes.
     crate::commands::restore_pairing_code_capture(&app, &state);
     crate::crash_capture::spawn_logged(async move {
+        if let Some(host) = app.try_state::<crate::account_host::AccountHost>()
+            && !host
+                .stop_all_light_runtimes_within(QUIT_SHUTDOWN_TIMEOUT)
+                .await
+        {
+            tracing::warn!("light runtimes were still running at the quit deadline");
+        }
         let outcome = finish_shutdown(
             &app.state::<QuitCoordinator>(),
             QUIT_SHUTDOWN_TIMEOUT,
@@ -548,6 +568,33 @@ const fn shutdown_exit_code(clean: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M6: the picker has no open account, but its light runtimes still hold stores. Quit
+    /// stops them (bounded) before the process exits.
+    #[test]
+    fn a_picker_quit_stops_light_runtimes_before_exit() {
+        let source = include_str!("window_lifecycle.rs").replace("\r\n", "\n");
+        let request_quit = source
+            .split_once("fn request_quit(")
+            .expect("request_quit is in this file")
+            .1;
+        let picker = request_quit
+            .split_once("let Some(state) = crate::account_host::current(app.app_handle()) else {")
+            .expect("the picker branch is in request_quit")
+            .1
+            .split_once("};")
+            .expect("the picker branch ends")
+            .0;
+        assert!(
+            picker.contains("stop_all_light_runtimes_within"),
+            "the picker quit must stop light runtimes"
+        );
+        assert!(
+            picker.find("stop_all_light_runtimes_within").unwrap()
+                < picker.find("app.exit(").unwrap(),
+            "the lights stop before the process exits"
+        );
+    }
 
     #[test]
     fn only_the_first_reveal_shows_the_window() {
