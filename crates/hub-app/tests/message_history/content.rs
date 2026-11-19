@@ -143,6 +143,29 @@ async fn a_gif_dm_draft_carries_the_dotted_type_and_validates_its_reference() {
     ));
 }
 
+/// Review H1: a GIF the local account sends is archived as its own outgoing
+/// message, so the sender's timeline (and its other devices) hold it.
+#[tokio::test]
+async fn a_sent_gif_dm_is_archived_for_the_sender() {
+    let fixture = Fixture::new().await;
+    let draft = fixture
+        .app
+        .message_history()
+        .direct_message_gif(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            gif(None).gif,
+            None,
+        )
+        .unwrap();
+    fixture.send_outgoing_as(draft.content_type.as_str(), &draft.payload, 3_000, 143);
+    let messages = conversation(&fixture);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].direction, LocalMessageDirection::Outgoing);
+    assert_eq!(messages[0].gif.as_ref().unwrap().id, "abc123");
+    assert!(!messages[0].gif_invalid);
+}
+
 /// A hostile GIF URL decodes but never renders: the row is "GIF
 /// unavailable", and a reply to it still quotes the localized marker.
 #[tokio::test]
@@ -380,6 +403,40 @@ async fn an_unknown_dm_type_is_receipted_parked_and_shown_only_when_visible() {
             "the sender's delivery completes"
         );
     }
+    assert!(conversation(&fixture).is_empty(), "nothing is archived");
+}
+
+/// Review H3: a GIF DM from a newer build that carries a critical (odd) ext
+/// field is receipted and parked for a later format level, never an inbox error.
+#[tokio::test]
+async fn a_gif_dm_with_a_critical_unknown_field_is_parked() {
+    let fixture = Fixture::new().await;
+    // An empty ext region is left off the body; append one of three bytes:
+    // field 1 (odd, critical), length 1, value 0.
+    let mut body = gif_body(None);
+    body.extend_from_slice(&[3, 1, 1, 0]);
+    assert!(matches!(
+        hub_core::codec::decode_canonical_body::<DirectMessageGif>(&body),
+        Err(hub_core::codec::CanonicalWireError::Unknown(_))
+    ));
+    fixture
+        .receive_from(
+            &fixture.peer,
+            DIRECT_MESSAGE_GIF_CONTENT_TYPE,
+            &body,
+            77,
+            3_300,
+        )
+        .await;
+    let parked = fixture
+        .app
+        .store()
+        .parked_unknown(
+            ParkedUnknownCategory::DirectMessageContent,
+            fixture.peer_account_id(),
+        )
+        .unwrap();
+    assert_eq!(parked.len(), 1, "the GIF is kept for a newer build");
     assert!(conversation(&fixture).is_empty(), "nothing is archived");
 }
 

@@ -8,8 +8,8 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessagePin,
-        DirectMessageReaction,
+        DIRECT_MESSAGE_GIF_CONTENT_TYPE, DIRECT_MESSAGE_PIN_CONTENT_TYPE,
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessagePin, DirectMessageReaction,
     },
     friend::{FRIEND_DECISION_CONTENT_TYPE, FriendDecisionPayload},
     ids::{AccountId, DeliveryId},
@@ -274,6 +274,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                 content_type.as_str(),
                 DIRECT_MESSAGE_CONTENT_TYPE
                     | DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
+                    | DIRECT_MESSAGE_GIF_CONTENT_TYPE
                     | DIRECT_MESSAGE_EDIT_CONTENT_TYPE
                     | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
                     | DIRECT_MESSAGE_REACTION_CONTENT_TYPE
