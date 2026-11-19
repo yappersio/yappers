@@ -1050,13 +1050,22 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
         + Duration::from_millis(window.until_ms.saturating_sub(unix_now_ms_saturating()));
     // A copy may have arrived before Ready, or been staged by the person.
     // Use the same adoption path (and verification) as a newly retrieved copy.
+    let mut installed = false;
+    // RS-2: the version this search installed; only a higher one is installed after it.
+    let mut installed_version = None;
     if let Some(app) = app.upgrade()
         && let Some(status) = journal_status(&app, window.skipped)
     {
         app.set_search_status(Some(status));
         if !window.skipped {
             match or_cancel(&cancel, install(&app, search.identity)).await {
-                None | Some(Ok(true)) => return,
+                None => return,
+                Some(Ok(true)) => {
+                    // RS-2: the search stays open for its window; a higher version found later
+                    // installs too, so this is not an end of the task.
+                    installed = true;
+                    installed_version = pending_version(&app);
+                }
                 Some(Err(())) => {
                     app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
                 }
@@ -1075,9 +1084,6 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     let mut retrieves = JoinSet::new();
     let mut grace = None;
     let mut found_from = None;
-    let mut installed = false;
-    // RS-2: the version this search installed; only a higher one is installed after it.
-    let mut installed_version = None;
     // #59: the account id is the identity. Every accepted friend is asked directly over its
     // known devices, at the start, on a poke and when the friends change (a re-friend), at
     // most every FRIEND_ASK_EVERY each; the locator above stays for friends this device does
@@ -1422,9 +1428,9 @@ mod tests {
             identity,
             registry: None,
         };
-        // RS-2: the search stays open after the install; it is stopped here once installed.
+        // RS-2/M18: the search stays open after an install; it is stopped here once installed.
         let cancel = CancellationToken::new();
-        let running = tokio::spawn(run(Arc::downgrade(&app), search, cancel.clone()));
+        let mut running = tokio::spawn(run(Arc::downgrade(&app), search, cancel.clone()));
         tokio::time::timeout(Duration::from_secs(10), async {
             while !matches!(
                 app.restore_backup_search_status(),
@@ -1435,6 +1441,11 @@ mod tests {
         })
         .await
         .unwrap();
+        tokio::select! {
+            biased;
+            result = &mut running => panic!("the search must stay open after an early install: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
         cancel.cancel();
         running.await.unwrap();
         node.shutdown().await;
