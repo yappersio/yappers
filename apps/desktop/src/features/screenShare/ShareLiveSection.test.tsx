@@ -11,7 +11,7 @@ type LiveShare = Parameters<typeof ShareLiveView>[0]["share"];
 
 const LIVE: LiveShare = {
   phase: "live",
-  quality: { resolution: "p1080", frameRate: 30 },
+  quality: { resolution: "p1080", frameRate: 30, bestFor: "motion" },
   encoding: {
     codec: "h264_annexb",
     width: 1_920,

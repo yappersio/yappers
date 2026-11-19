@@ -35,8 +35,12 @@ export interface GoLiveChoice {
   sound: boolean;
 }
 
-/** Discord's default, and the design's: 1080p at 30 fps. */
-export const DEFAULT_QUALITY: ShareQuality = { resolution: "p1080", frameRate: 30 };
+/** Discord's default, and the design's: 1080p at 30 fps, Smooth motion. */
+export const DEFAULT_QUALITY: ShareQuality = {
+  resolution: "p1080",
+  frameRate: 30,
+  bestFor: "motion",
+};
 
 /** A stream carries its sound unless the person turned it off. */
 export const DEFAULT_SOUND = true;
@@ -54,7 +58,11 @@ export function bestForForFrameRate(frameRate: ShareFrameRate, last: BestFor | n
 }
 
 /** Privacy mode starts lower: every viewer is reached through a relay. */
-export const PRIVACY_DEFAULT_QUALITY: ShareQuality = { resolution: "p720", frameRate: 30 };
+export const PRIVACY_DEFAULT_QUALITY: ShareQuality = {
+  resolution: "p720",
+  frameRate: 30,
+  bestFor: "motion",
+};
 
 const PRIVACY_RESOLUTIONS: readonly ShareResolution[] = ["p720", "p1080"];
 const PRIVACY_MAX_FRAME_RATE: ShareFrameRate = 30;
@@ -147,10 +155,10 @@ export function nearestQuality(
     return distance < bestDistance ? candidate : best;
   });
   const frameRate = nearestFrameRate(offeredFrameRates(offered, resolution), wanted.frameRate);
-  return { resolution, frameRate };
+  return { resolution, frameRate, bestFor: wanted.bestFor };
 }
 
-/** A new resolution keeps the frame rate as far as the resolution offers it. */
+/** A new resolution keeps the frame rate and the Best for choice as far as it offers them. */
 export function withResolution(
   offered: readonly PresetCapability[],
   quality: ShareQuality,
@@ -159,7 +167,7 @@ export function withResolution(
   const rates = offeredFrameRates(offered, resolution);
   return rates.length === 0
     ? quality
-    : { resolution, frameRate: nearestFrameRate(rates, quality.frameRate) };
+    : { resolution, frameRate: nearestFrameRate(rates, quality.frameRate), bestFor: quality.bestFor };
 }
 
 /**
@@ -231,7 +239,7 @@ export function readGoLiveChoice(storage: ChoiceStorage | null): GoLiveChoice | 
     }
     return {
       surface,
-      quality: { resolution, frameRate },
+      quality: { resolution, frameRate, bestFor },
       bestFor,
       sound: typeof sound === "boolean" ? sound : DEFAULT_SOUND,
     };

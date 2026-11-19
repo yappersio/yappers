@@ -1,6 +1,5 @@
 import { callMediaRuntime } from "./callMediaRuntime";
-import { toast } from "../../shared/ui/overlay/toast";
-import { callMessages } from "../../i18n/callMessages";
+import { useCallMedia } from "./useCallMedia";
 import { cameraOn } from "../screenShare/publishers";
 import { Eye, ScreenShare, ScreenShareOff } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
@@ -15,8 +14,8 @@ import { GoLiveDialog } from "../screenShare/GoLiveDialog";
 import { ShareLiveSection } from "../screenShare/ShareLiveSection";
 import type { ScreenShareCapabilities } from "../screenShare/capabilityProbe";
 import { stopShare } from "../screenShare/shareActions";
-import { useScreenShareCapabilities, useShareState,
-  useWatchState } from "../screenShare/useScreenShare";
+import { useScreenShareCapabilities, useShareState } from "../screenShare/useScreenShare";
+import { parseMediaKey } from "../screenShare/watchController";
 
 /** Whether the Go Live modal is open: the panel's button and the stage's button each hold one. */
 function useGoLive() {
@@ -28,9 +27,8 @@ function useGoLive() {
  * The screen sharing of the voice panel (T13, SS6; `docs/design/screen-share.md`, "What the user
  * gets"), for a Space voice channel and a DM call alike:
  *   - "Share screen", hidden where this device cannot capture (`canCapture`) and until the call
- *     has connected (`canShare`), turns this device's camera off and opens the Go Live modal; it
- *     shows busy while the source picker is open and the share starts, so a second picker cannot
- *     open;
+ *     has connected (`canShare`), opens the Go Live modal; it shows busy while the source picker is
+ *     open and the share starts, so a second picker cannot open; a camera goes on beside it;
  *   - while this device shares, the live section takes its place (`ShareLiveSection`);
  *   - while this device watches a stream, a line names it, with Stop watching, which returns the
  *     call to its cameras.
@@ -57,14 +55,14 @@ export function ScreenSharePanelSection({
 }) {
   const capabilities = useScreenShareCapabilities();
   const share = useShareState();
-  const watch = useWatchState();
+  const media = useCallMedia();
   const goLive = useGoLive();
   const mobile = isMobileRuntime();
   const canCapture = shareButton && !mobile && capabilities?.canCapture === true;
   // A DM call's camera is no screen share: the call view shows it, and the watch of it.
   const camera = cameraOn();
-  const watched =
-    watch.phase !== "idle" && watch.track !== "camera" ? watch.sharer : null;
+  const watched = media.watchedScreen === null ? null
+    : parseMediaKey(media.watchedScreen)?.peer ?? null;
   return (
     <ScreenSharePanelView
       canCapture={canCapture}
@@ -83,9 +81,9 @@ export function ScreenSharePanelSection({
           />
         ) : null
       }
-      onShare={() => void prepareScreenShare().then(goLive.show)}
+      onShare={goLive.show}
       onOpenStage={onOpenStage}
-      onStopWatching={() => callMediaRuntime.showCameras()}
+      onStopWatching={() => callMediaRuntime.stopScreen()}
     />
   );
 }
@@ -177,7 +175,7 @@ export function ScreenSharePanelView({
 
 /**
  * The Share screen button of the stage's call controls (the mockups' dock; T13, SS6), an icon
- * button: it turns the camera off and opens the Go Live modal, waits while the share starts, and
+ * button: it opens the Go Live modal, waits while the share starts, and
  * while this device shares it is pressed and stops the share. Where the caller gives
  * `onSharingPress`, the pressed button folds or unfolds the voice panel's live card instead
  * (#208); the Stop in that card stays the way to end the share. The host shows it only where
@@ -235,7 +233,7 @@ export function ShareScreenIconButton({
         icon={sharing ? <ScreenShareOff size={iconSize} /> : <ScreenShare size={iconSize} />}
         onClick={() => {
           if (!sharing) {
-            void prepareScreenShare().then(goLive.show);
+            goLive.show();
           } else if (onSharingPress !== undefined) {
             onSharingPress();
           } else {
@@ -253,12 +251,4 @@ export function ShareScreenIconButton({
       )}
     </>
   );
-}
-
-/** Consume camera consent before opening the native screen picker. */
-async function prepareScreenShare(): Promise<void> {
-  const camera = cameraOn();
-  await callMediaRuntime.cameraOff();
-  if (camera) void toast.show({ tone: "info",
-    title: callMessages().screenShare.cameraStoppedForScreen });
 }

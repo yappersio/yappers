@@ -61,10 +61,11 @@ export const accountsMessages = {
   },
   picker: {
     title: "Bir hesap seç",
-    lead: "Bir hesapla başla. Diğerleri çevrimdışı kalır, geri döndüğünde yetişir.",
+    lead: "Açılacak hesabı seç. Diğerlerinden de mesaj bildirimi almaya devam edersin.",
     add: "Hesap ekle",
     start: "Başlat",
-    autoOpen: "Bu hesapla başla",
+    autoOpen: "Açılışta aç",
+    autoOpenFor: (label: string): string => `${label} hesabını açılışta aç`,
     autoOpenHint: "Yappers açıldığında bu hesap açılır.",
     empty: "Bu cihazda henüz hesap yok.",
     unread: (count: number): string => `${count} okunmamış`,

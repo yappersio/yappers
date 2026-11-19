@@ -15,21 +15,25 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { ScopedVoiceSettingsPopover } from "../scopedSpaces/ScopedVoiceSettings";
 import { CameraIconButton } from "./CameraViews";
 import { useCamera } from "./cameraHooks";
-import { setCallChatOpen, useCallChatOpen } from "./callPresentation";
 import { ShareScreenIconButton } from "./ScreenSharePanelSection";
 import type { CallStripModel } from "./useCallStrip";
 
 /** How long the bar stays after the last pointer, touch or key activity on the stage. */
 const IDLE_MS = 3500;
 
-export function CallStageBar({ model, showChatToggle = true }: {
+export function CallStageBar({ model, showChatToggle = true, chatOpen = true,
+  chatAutoFolded = false, onToggleChat }: {
   model: CallStripModel; showChatToggle?: boolean;
+  /** The chat the stage shows: the reader's choice unless the layout folded it. */
+  chatOpen?: boolean;
+  /** The layout folded a chat the reader keeps open; the key still opens it over the stage. */
+  chatAutoFolded?: boolean;
+  onToggleChat?(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
   const camera = useCamera();
   const mobile = isMobileRuntime();
-  const chatOpen = useCallChatOpen(model.key);
   const flagsDisabled = model.busy || model.flagsDisabled;
   const bar = useRef<HTMLDivElement>(null);
   const [idle, setIdle] = useState(false);
@@ -105,8 +109,9 @@ export function CallStageBar({ model, showChatToggle = true }: {
             label={chatOpen ? messages.calls.hideChat : messages.calls.showChat}
             pressed={chatOpen}
             data-call-part="chat"
+            data-call-chat-auto-folded={chatAutoFolded || undefined}
             icon={<MessageSquare size={18} />}
-            onClick={() => setCallChatOpen(model.key, !chatOpen)}
+            onClick={onToggleChat}
           />
         )}
         <HubIconButton

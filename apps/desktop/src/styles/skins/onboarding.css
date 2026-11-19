@@ -799,42 +799,10 @@
   gap: var(--hub-space-2-5);
 }
 
-/* Startup: loading (no card), and the error card's mark. */
-.hub-scope-startup.hub-part-loading {
-  display: grid;
-  justify-items: center;
-  gap: var(--hub-space-4);
-  min-inline-size: max-content;
-  min-block-size: var(--hub-space-20);
-  white-space: nowrap;
-  color: var(--hub-text-primary);
-}
-
-/* Over a full-bleed place, the words take the art's own ink. */
-:is(.hub-exp-sky, .hub-exp-pixel, .hub-exp-horizon) .hub-scope-startup.hub-part-loading {
-  color: var(--hub-text-on-art);
-  text-shadow: var(--hub-text-on-art-shadow);
-}
-
-.hub-scope-startup.hub-part-loading[data-shown] > * {
-  animation: onboarding-appear var(--hub-motion-route) var(--hub-ease-standard) both;
-}
-
-.hub-scope-startup.hub-part-loading-line {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-}
-
+/* Startup: the error card's mark. The loading state is the shared HubLoading. */
 .hub-scope-startup.hub-part-error-mark {
   display: inline-grid;
   color: var(--hub-warning);
-}
-
-@keyframes onboarding-appear {
-  from {
-    opacity: 0;
-  }
 }
 
 /* ======================================================================
