@@ -3,7 +3,8 @@
 Authored targets, not a fuzz run or a coverage claim. Keep the existing `wire_decode`
 target. The additional targets are `checkpoint_pages`, `key_bundle`,
 `scoped_ops_push`, `joins`, `dm_history_reactions`, `recovery_pages`, `account_core`,
-`voice_audio_hello`, `profile_photo`, `backup_buddy`, `join_preview` and `mailbox_request`.
+`voice_audio_hello`, `profile_photo`, `backup_buddy`, `join_preview`, `mailbox_request`
+and `sound_clip`.
 Every input is capped at 32 MiB; canonical bodies accepted by their production
 decoder must re-encode exactly, including retained extension regions.
 Both canonical bodies and bodies inside complete wire frames are attempted.
@@ -37,6 +38,9 @@ Audit item G-FUZZ added one target for each of five inbound surfaces:
 - `mailbox_request`: the current MailboxFrame carrier, its exact re-encoding,
   and registry-directed payload validation for all eighteen request and reply
   kinds, including bare and framed payloads.
+- `sound_clip`: the strict stored-clip decoder and the upload path
+  (`prepare_sound_clip`), whose accepted results must stay inside the
+  duration, encoded-byte and source-byte bounds.
 
 Their seeds: `voice-link-vectors-*` and `profile-photo-vectors-*` from `testdata/wire-v1`;
 `audio-session-tests-*` from the hex goldens in `hub-core/tests/audio_session.rs`;
@@ -47,8 +51,9 @@ a golden digest), `room-join-preview-tests-*` (`request` and `preview` in
 `room_join_preview.rs`), `account-backup-buddy-tests-*` (the `trust` fixture and markers of
 `account_backup_buddy.rs` as MEET, OFFER and RETRIEVE requests, two responses and a chunk)
 and `profile-avatar-tests-*.image` (the PNG, WebP and JPEG builders of
-`profile_avatar.rs`). A `.wire` seed is the same body inside a complete frame of its
-message type.
+`profile_avatar.rs`). `sound_clip` starts from a synthetic 100 ms 48 kHz mono
+WAV and its truncated header. A `.wire` seed is the same body inside a complete
+frame of its message type.
 
 Building on Windows (MSVC) needs `RUSTFLAGS=-Clink-arg=/FORCE:UNRESOLVED`: cargo-fuzz
 links every crate with `/include:main`, and `irpc`, `iroh-gossip` and `iroh-relay`
