@@ -14,8 +14,8 @@ use hub_core::{
     bounded::{BoundedString, BoundedVec},
     codec::encode_canonical_body,
     domain::{
-        AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileDisplayName,
-        SpaceDirectoryJoined,
+        AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileBannerKey,
+        ProfileDisplayName, SpaceDirectoryJoined,
     },
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
     ids::{FriendRequestId, RoomId, RoomOperationId},
@@ -442,6 +442,51 @@ fn measure(size: usize) -> Row {
         unblock_peers,
         unblock_folds,
     }
+}
+
+/// MEDIUM: the per-peer refresh remembers the banner of the profile it builds the header for, so
+/// the next banner read does not run the monolithic rebuild.
+#[test]
+fn a_profile_banner_read_after_a_refresh_uses_the_remembered_banner() {
+    use crate::friend_private_decision::lifecycle_tests::AcceptedFixture;
+
+    let fixture = AcceptedFixture::new();
+    let account = fixture.local.account_id();
+    let key = ProfileBannerKey::new("region-anatolia".to_owned()).unwrap();
+    fixture
+        .app
+        .profile_authoring()
+        .set(
+            fixture.local.device(0).as_ref(),
+            ProfileUpdate {
+                display_name: ProfileDisplayName::new("Banner profile".to_owned()).unwrap(),
+                about: None,
+                status: None,
+                avatar: ProfileAvatarUpdate::Keep,
+                banner: ProfileBannerUpdate::Set(key.clone()),
+            },
+            2_600,
+        )
+        .unwrap();
+    let operation = fixture
+        .app
+        .current_view(account)
+        .unwrap()
+        .header()
+        .profile
+        .as_ref()
+        .unwrap()
+        .operation_id;
+    let _ = take_account_view_bytes_for_test();
+    assert_eq!(
+        fixture.app.profile_banner(account, operation).unwrap(),
+        Some(Some(key))
+    );
+    assert_eq!(
+        take_account_view_bytes_for_test(),
+        0,
+        "the refresh must remember the banner it published"
+    );
 }
 
 /// The functional part of the gate: a profile edit and a Space join keep the header dependency,

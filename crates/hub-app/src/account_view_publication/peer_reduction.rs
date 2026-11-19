@@ -496,6 +496,11 @@ pub(super) fn refresh_account_view(
             })?;
         let authority = app.cached_current_authority(account_id)?;
         let part = prepare_account_part(account_id, evidence, authority.as_deref())?;
+        if header_missing {
+            // The header carries the profile this refresh publishes; the banner of that profile
+            // is kept beside it as a whole-view publication keeps it.
+            app.remember_profile_banner(&part.base);
+        }
         let accepted = part
             .sources
             .iter()
