@@ -157,7 +157,10 @@ struct AppLightSink {
 
 impl LightNoticeSink for AppLightSink {
     fn title(&self, slot: &SlotId) -> String {
-        crate::account_host::light_notice_title(&self.app, slot)
+        notice_title(
+            crate::account_host::light_notice_title(&self.app, slot),
+            crate::account_host::light_content_hidden(&self.app),
+        )
     }
 
     fn content_hidden(&self) -> bool {
@@ -482,6 +485,12 @@ async fn wait_for_blocking_reads(
         .is_ok()
 }
 
+/// The title a light notice may carry: the local label while content is shown, the
+/// generic product name while the app lock or the picker hides content.
+fn notice_title(label: String, hidden: bool) -> String {
+    if hidden { "Yappers".to_owned() } else { label }
+}
+
 /// The body a light notice may carry: nothing while the whole-app lock or that chat is locked.
 fn notice_body(hidden: bool, text: &str) -> String {
     if hidden {
@@ -614,6 +623,13 @@ mod tests {
     fn a_locked_light_notice_keeps_the_label_and_no_content() {
         assert_eq!(notice_body(true, "a private message"), "");
         assert_eq!(notice_body(false, "a private message"), "a private message");
+    }
+
+    /// The same lock also hides the account label, exactly as `accounts_list` does.
+    #[test]
+    fn a_hidden_light_notice_never_shows_the_account_label() {
+        assert_eq!(notice_title("Work".to_owned(), true), "Yappers");
+        assert_eq!(notice_title("Work".to_owned(), false), "Work");
     }
 
     /// The light runtime starts the light protocol profile (whose handler set its own test
