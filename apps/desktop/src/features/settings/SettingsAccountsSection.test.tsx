@@ -7,6 +7,11 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import { accountsStore } from "../../features/accounts/accountsStore";
 import { SettingsAccountsSection } from "./SettingsAccountsSection";
 
+const mobileRuntime = vi.hoisted(() => ({ mobile: false }));
+vi.mock("../../shared/platform/mobileRuntime", () => ({
+  isMobileRuntime: () => mobileRuntime.mobile,
+}));
+
 const ACTIVE = "0123456789abcdef";
 const OTHER = "fedcba9876543210";
 
@@ -43,6 +48,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  mobileRuntime.mobile = false;
   accountsStore.setState({ entries: null, loading: false, error: null });
 });
 
@@ -71,6 +77,18 @@ describe("Settings › Accounts", () => {
 
   it("offers the light-mode switch only when another account exists", () => {
     accountsStore.setState({ entries: [entry()], loading: false, error: null });
+    const html = draw();
+    expect(html).not.toContain(enCatalog.accounts.keepConnected.label);
+    expect(html).not.toContain('role="switch"');
+  });
+
+  it("hides the light-mode switch on mobile, where no light runtime exists", () => {
+    mobileRuntime.mobile = true;
+    accountsStore.setState({
+      entries: [entry(), entry({ slot: OTHER, active: false })],
+      loading: false,
+      error: null,
+    });
     const html = draw();
     expect(html).not.toContain(enCatalog.accounts.keepConnected.label);
     expect(html).not.toContain('role="switch"');

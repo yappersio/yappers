@@ -12,6 +12,7 @@ import {
 } from "../../bridge/accountsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { commandErrorMessage } from "../../i18n/commandErrors";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
@@ -195,7 +196,7 @@ export function SettingsAccountsSection() {
             </HubButton>
           </SettingsResult>
         )}
-        {(accounts.entries ?? []).length > 1 && (
+        {(accounts.entries ?? []).length > 1 && !isMobileRuntime() && (
           <div
             data-scope="settings-accounts"
             data-part="keep-connected"
