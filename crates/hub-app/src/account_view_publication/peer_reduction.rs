@@ -32,8 +32,8 @@ use hub_viewbase::{
 
 use super::{
     AccountViewPublicationError, AccountViewRowsChange, MissingPeerAuthority, PeerContext,
-    build_manifest_catalog, build_peer_contexts, group_relationship_records,
-    reduce_relationship_lanes, relationship_records, request_nodes,
+    build_manifest_catalog, group_relationship_records, reduce_relationship_lanes,
+    relationship_records, request_nodes,
 };
 
 #[cfg(test)]
@@ -547,7 +547,7 @@ pub(super) fn refresh_account_view(
                 }
                 continue;
             };
-            let contexts = build_peer_contexts(
+            let contexts = super::build_peer_contexts_without_retaining(
                 store,
                 account_id,
                 std::slice::from_ref(&peer_evidence.peer_governance),
@@ -614,6 +614,19 @@ pub(super) fn refresh_account_view(
         else {
             continue;
         };
+        // The contexts of every peer the committed row set still holds stay; a peer a
+        // publication removed loses its context in the same pass.
+        let mut present = snapshot.peers.keys().copied().collect::<BTreeSet<_>>();
+        for (peer, row) in &outcome.peers {
+            if row.is_some() {
+                present.insert(*peer);
+            } else {
+                present.remove(peer);
+            }
+        }
+        store
+            .account_views()
+            .retain_peer_contexts(account_id, &present);
         let header_patch = match &outcome.header {
             Some(header) => hub_store::HeaderPatch::Replaced(Arc::new(header.clone())),
             None => hub_store::HeaderPatch::Unchanged,

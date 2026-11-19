@@ -1128,10 +1128,27 @@ fn build_peer_contexts(
     local_account: AccountId,
     peers: &[AccountViewPeerGovernanceEvidence],
 ) -> Result<BTreeMap<AccountId, std::sync::Arc<PeerContext>>, AccountViewPublicationError> {
+    let contexts = build_peer_contexts_without_retaining(store, local_account, peers)?;
+    let present = peers
+        .iter()
+        .filter(|peer| peer.frontier.is_some())
+        .map(|peer| peer.peer_account)
+        .collect::<BTreeSet<_>>();
+    store
+        .account_views()
+        .retain_peer_contexts(local_account, &present);
+    Ok(contexts)
+}
+
+/// [`build_peer_contexts`] without dropping the contexts of peers outside `peers`: the
+/// per-peer refresh builds one peer's context per pass and retains the row set once it commits.
+fn build_peer_contexts_without_retaining(
+    store: &Store,
+    local_account: AccountId,
+    peers: &[AccountViewPeerGovernanceEvidence],
+) -> Result<BTreeMap<AccountId, std::sync::Arc<PeerContext>>, AccountViewPublicationError> {
     let mut contexts = BTreeMap::new();
-    let mut present = BTreeSet::new();
     for peer in peers.iter().filter(|peer| peer.frontier.is_some()) {
-        present.insert(peer.peer_account);
         let key = peer_context_key(peer);
         let context = match store.account_views().cached_peer_context(
             local_account,
@@ -1172,9 +1189,6 @@ fn build_peer_contexts(
         };
         contexts.insert(peer.peer_account, context);
     }
-    store
-        .account_views()
-        .retain_peer_contexts(local_account, &present);
     Ok(contexts)
 }
 
