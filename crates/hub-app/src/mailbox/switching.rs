@@ -1183,7 +1183,13 @@ pub(in crate::mailbox) async fn resume(
                 .account_block(account, contact.peer_account)
                 .map_err(MailboxError::from)?
                 .is_some()
-                || !ticket_is_present(
+            {
+                continue;
+            }
+            // MC-6: a pending request this account sent carries no peer ticket; its update is a
+            // fresh request with a new reply ticket, not a provider update over that ticket.
+            if !pending_sent_request(contact, account)
+                && !ticket_is_present(
                     app.store()
                         .mailbox()
                         .load_ticket(account, contact.peer_account),
@@ -1226,11 +1232,20 @@ fn switch_informs(
     account: hub_core::ids::AccountId,
 ) -> bool {
     contact.state == hub_core::wire::ContactState::ACCEPTED
-        || contact.state == hub_core::wire::ContactState::PENDING
-            && contact
-                .requested
-                .as_ref()
-                .is_some_and(|node| node.event_account == account)
+        || pending_sent_request(contact, account)
+}
+
+/// MC-6: a pending request whose requested event this account authored. It has no peer ticket,
+/// so only re-sending the request with a new reply ticket can move the peer's acceptance.
+fn pending_sent_request(
+    contact: &hub_core::view::ContactView,
+    account: hub_core::ids::AccountId,
+) -> bool {
+    contact.state == hub_core::wire::ContactState::PENDING
+        && contact
+            .requested
+            .as_ref()
+            .is_some_and(|node| node.event_account == account)
 }
 
 fn prepare_all_friend_grants(
@@ -1391,6 +1406,15 @@ pub(in crate::mailbox) fn stage_friend_update(
     super::codes::own_discovery(app.store(), account, "", |store| {
         catalog.pin(store).map(|pin| pin.service_key())
     })?;
+    // MC-6: re-send the still-pending request with a reply ticket naming the new stores. This
+    // is the request's own grant path (`prepare_reply_grants(true)`), not a provider update.
+    if pending_sent_request_for(app, account, job.peer)? {
+        if let Err(error) = renew_pending_request(app, device, account, job.peer, now) {
+            return skip_peer_update(app, &job, error);
+        }
+        app.store().mailbox().discard_mailbox_update(&job)?;
+        return Ok(());
+    }
     let before = app.store().mailbox().own_control_revision(account)?;
     let grants = super::tickets::prepare_reply_grants(
         false,
@@ -1471,6 +1495,137 @@ pub(in crate::mailbox) fn stage_friend_update(
     app.store()
         .mailbox()
         .stage_mailbox_update(&job, &draft, now)?;
+    Ok(())
+}
+
+/// Whether `peer` is a pending request this account sent, read from the current projection.
+fn pending_sent_request_for(
+    app: &HubApp,
+    account: hub_core::ids::AccountId,
+    peer: hub_core::ids::AccountId,
+) -> Result<bool, super::tickets::TicketIssueError> {
+    let checkpoint = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(account)
+        .map_err(|_| super::tickets::TicketIssueError::Repository(MailboxError::StateChanged))?
+        .ok_or(super::tickets::TicketIssueError::Repository(
+            MailboxError::PendingAuthority,
+        ))?;
+    Ok(checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == peer)
+        .is_some_and(|contact| pending_sent_request(contact, account)))
+}
+
+/// MC-6: withdraws the pending request and authors it again with the current reply ticket, so
+/// the peer's acceptance lands on the stores this device now uses. Nothing is renewed when the
+/// pending request belongs to another device: only its creator may replace the frozen intent.
+fn renew_pending_request(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    account: hub_core::ids::AccountId,
+    peer: hub_core::ids::AccountId,
+    now: u64,
+) -> Result<(), super::tickets::TicketIssueError> {
+    use hub_core::{friend::FriendDisplayName, mailbox::request::RequestPlain};
+    let checkpoint = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(account)
+        .map_err(|_| super::tickets::TicketIssueError::Repository(MailboxError::StateChanged))?
+        .ok_or(super::tickets::TicketIssueError::Repository(
+            MailboxError::PendingAuthority,
+        ))?;
+    let Some(contact) = checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == peer)
+    else {
+        return Ok(());
+    };
+    if !pending_sent_request(contact, account) {
+        return Ok(());
+    }
+    let node = contact
+        .requested
+        .as_ref()
+        .ok_or(super::tickets::TicketIssueError::Repository(
+            MailboxError::PendingAuthority,
+        ))?
+        .event_id;
+    let request = app
+        .store()
+        .relationships()
+        .requested_node(account, peer, node)
+        .map_err(|_| super::tickets::TicketIssueError::Repository(MailboxError::StateChanged))?
+        .ok_or(super::tickets::TicketIssueError::Repository(
+            MailboxError::PendingAuthority,
+        ))?;
+    let request: RequestPlain = request.decode()?;
+    let old_id = request.request_id;
+    let name = std::str::from_utf8(request.name.as_slice())
+        .ok()
+        .and_then(|name| FriendDisplayName::new(name.to_owned()).ok())
+        .ok_or(super::tickets::TicketIssueError::Bound)?;
+    let local = app
+        .prepared_local_hub_card(now)
+        .map_err(|_| super::tickets::TicketIssueError::Repository(MailboxError::StateChanged))?
+        .ok_or(super::tickets::TicketIssueError::Repository(
+            MailboxError::PendingAuthority,
+        ))?;
+    let peer_card = app
+        .store()
+        .hub_cards()
+        .current(peer)
+        .map_err(|_| super::tickets::TicketIssueError::Repository(MailboxError::StateChanged))?
+        .and_then(|snapshot| {
+            snapshot
+                .cards()
+                .iter()
+                .find(|card| card.unsigned.account_id == peer)
+                .cloned()
+        })
+        .ok_or(super::tickets::TicketIssueError::Repository(
+            MailboxError::PendingAuthority,
+        ))?;
+    let authority = app
+        .current_manifest_authority(account)
+        .map_err(|_| super::tickets::TicketIssueError::Repository(MailboxError::StateChanged))?;
+    let authored = app
+        .friend_authoring()
+        .request_with_work(
+            device,
+            authority,
+            local.card(),
+            &peer_card,
+            name,
+            None,
+            true,
+            now,
+            &mut hub_crypto::OsEntropy,
+        )
+        .map_err(|error| match error {
+            crate::AcceptFriendRequestError::RequestOwnedBySibling => {
+                super::tickets::TicketIssueError::Repository(MailboxError::InvalidInput(
+                    "pending request belongs to another device",
+                ))
+            }
+            _ => super::tickets::TicketIssueError::Repository(MailboxError::StateChanged),
+        })?;
+    if *authored.request_id.as_bytes() == old_id {
+        // No route to withdraw reached the peer; keep the job until the request can be replaced.
+        return Err(super::tickets::TicketIssueError::Repository(
+            MailboxError::StateChanged,
+        ));
+    }
     Ok(())
 }
 

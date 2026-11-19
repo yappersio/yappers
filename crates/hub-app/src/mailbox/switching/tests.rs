@@ -487,6 +487,312 @@ fn a_peer_failure_skips_its_update_and_a_storage_failure_keeps_it() {
     );
 }
 
+/// MC-6 (B2): a switch must re-issue the reply grants for a pending request this account sent
+/// and re-send that request with a fresh reply ticket, because the peer holds no contact ticket
+/// to carry an ordinary provider update.
+#[tokio::test]
+async fn a_switch_renews_a_pending_sent_request_onto_the_new_stores() {
+    use hub_core::{
+        codec::CanonicalBytes,
+        friend::FriendDisplayName,
+        mailbox::{grants::GrantKind, request::RequestPlain},
+        wire::ContactState,
+    };
+    use hub_net::mailbox_probe::StorePin;
+
+    let defaults = CurrentService::pair().await;
+    let (_alice_dir, app, node, root) = fresh_account().await;
+    defaults.bootstrap(&app, &node, &root).await;
+    let account = root.root().account_id();
+    let (_bob_dir, bob, bob_node, bob_root) = fresh_account().await;
+    defaults.bootstrap(&bob, &bob_node, &bob_root).await;
+    let bob_account = bob_root.root().account_id();
+    assert!(
+        app.store()
+            .mailbox()
+            .discovery_publication_confirmed(account)
+            .unwrap()
+    );
+    let now = hub_core::time::unix_now_ms_saturating();
+    // Install the peer's verified authority, card and mailbox discovery from the same real
+    // service, not a fabricated request capability.
+    let authority = bob.current_manifest_authority(bob_account).unwrap();
+    crate::friend_test_support::install_peer_authority(&app, bob_account, authority.operations());
+    let bob_card = bob.prepared_local_hub_card(now).unwrap().unwrap();
+    crate::friend_test_support::install_peer_card(&app, bob_card.card(), authority.operations());
+    let bob_catalog = bob.mailbox_catalog().unwrap();
+    let discovery =
+        crate::mailbox::codes::own_discovery(bob.store(), bob_account, "Bob", |store| {
+            bob_catalog.pin(store).map(|pin| pin.service_key())
+        })
+        .unwrap();
+    let app_catalog = app.mailbox_catalog().unwrap();
+    app.store()
+        .mailbox()
+        .cache_request_discovery(
+            account,
+            &CanonicalBytes::from_value(&discovery).unwrap(),
+            |store| app_catalog.pin(store).map(|pin| pin.service_key()),
+        )
+        .unwrap();
+    let local_card = node.prepare_local_hub_card(&app, now).unwrap();
+    let authored = app
+        .friend_authoring()
+        .request(
+            node.signing_device(),
+            app.current_manifest_authority(account).unwrap(),
+            local_card.card(),
+            bob_card.card(),
+            FriendDisplayName::new("Alice".to_owned()).unwrap(),
+            now,
+            &mut hub_crypto::OsEntropy,
+        )
+        .unwrap();
+    let old_id = *authored.request_id.as_bytes();
+    assert!(
+        app.store()
+            .mailbox()
+            .load_ticket(account, bob_account)
+            .unwrap()
+            .is_none(),
+        "a pending outgoing request installs no peer ticket"
+    );
+
+    // Move the account to two newly hosted stores, as an attended provider switch does.
+    let (new_a_dir, new_b_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (new_a, new_b) = (StoreId::from_bytes([81; 16]), StoreId::from_bytes([82; 16]));
+    let home_a = HostedService::start(
+        Arc::new(HostIdentity::open(new_a_dir.path(), new_a).unwrap()),
+        ServeOptions {
+            mode: hub_net::EndpointMode::LocalOnly,
+            cache_bytes: 8 * 1024 * 1024,
+            ..ServeOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let home_b = HostedService::start(
+        Arc::new(HostIdentity::open(new_b_dir.path(), new_b).unwrap()),
+        ServeOptions {
+            mode: hub_net::EndpointMode::LocalOnly,
+            cache_bytes: 8 * 1024 * 1024,
+            ..ServeOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let lookup = iroh::address_lookup::memory::MemoryLookup::new();
+    lookup.add_endpoint_info(home_a.endpoint_addr());
+    lookup.add_endpoint_info(home_b.endpoint_addr());
+    node.endpoint().address_lookup().unwrap().add(lookup);
+    let mut entries = app.mailbox_catalog().unwrap().source_entries().to_vec();
+    for (store, home) in [(new_a, &home_a), (new_b, &home_b)] {
+        entries.push((
+            StorePin::configured(store, home.service().service_key()),
+            CanonicalBytes::from_value(&home.service().catalog_entry().unwrap()).unwrap(),
+        ));
+    }
+    let catalog = Arc::new(MailboxCatalog::from_configuration(entries).unwrap().catalog);
+    let providers = vec![new_a, new_b];
+    for provider in &providers {
+        let report = check_mailbox(
+            &app,
+            &root,
+            node.endpoint(),
+            node.signing_device(),
+            Arc::clone(&catalog),
+            &providers,
+            *provider,
+            hub_core::time::unix_now_ms_saturating(),
+        )
+        .await;
+        assert_eq!(report.reason, None);
+        assert_eq!(report.passed, 63);
+    }
+    // Exercise the rate boundary without sleeping in a protocol integration test.
+    for provider in &providers {
+        let mut prior = app
+            .store()
+            .mailbox()
+            .mailbox_check(account, *provider)
+            .unwrap()
+            .unwrap();
+        prior.started_at = hub_core::time::unix_now_ms_saturating().saturating_sub(60_001);
+        app.store().mailbox().save_mailbox_check(&prior).unwrap();
+    }
+    let now = hub_core::time::unix_now_ms_saturating();
+    prepare_confirmed_change(
+        &app,
+        &root,
+        node.signing_device(),
+        &catalog,
+        &providers,
+        CONFIRM_EN,
+        "en",
+        now,
+    )
+    .unwrap();
+    app.configure_mailbox_providers((*catalog).clone(), providers.clone())
+        .unwrap();
+    resume(&app, &root, node.endpoint(), node.signing_device(), now)
+        .await
+        .unwrap();
+    // Publish the switched discovery on the new stores, as the account publication runtime does,
+    // before the queued switch update may run.
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let now = hub_core::time::unix_now_ms_saturating();
+            let card = node.prepare_local_hub_card(&app, now).unwrap();
+            let published = node.publish_local_hub_card(&app, &card, now).await.is_ok();
+            let repo = app.store().mailbox();
+            let complete = providers.iter().all(|store| {
+                [
+                    hub_core::mailbox::records::RecordKind::ACCOUNT_AUTHORITY,
+                    hub_core::mailbox::records::RecordKind::REQUEST_POLICY,
+                    hub_core::mailbox::records::RecordKind::RECOVERY,
+                ]
+                .into_iter()
+                .all(|kind| {
+                    let job = hub_store::mailbox::restore::publication_job(
+                        account,
+                        node.identity().device_id(),
+                        node.identity().device_generation(),
+                        *store,
+                        kind,
+                    );
+                    repo.current_publication(account, job)
+                        .unwrap()
+                        .is_some_and(|publication| {
+                            publication.published()
+                                && repo.publication_source_current(&publication).unwrap()
+                        })
+                })
+            });
+            if published && complete {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        app.store()
+            .mailbox()
+            .discovery_publication_confirmed(account)
+            .unwrap()
+    );
+
+    let job = app
+        .store()
+        .mailbox()
+        .next_mailbox_update(account)
+        .unwrap()
+        .expect("the pending outgoing request learns the new stores through a job");
+    assert_eq!(job.peer, bob_account);
+    // Reply grants exist on both new stores before the request is re-sent.
+    let image = app
+        .store()
+        .mailbox()
+        .current_control_image(account)
+        .unwrap()
+        .unwrap();
+    let secret = hub_crypto::mailbox::MailboxSecret::from_bytes(image.row().mrs.into());
+    for provider in &providers {
+        let roster = app
+            .store()
+            .mailbox()
+            .store_control(account, *provider)
+            .unwrap()
+            .unwrap()
+            .roster
+            .decode()
+            .unwrap();
+        let id = secret
+            .grant_id(*provider, roster.allocation, bob_account)
+            .unwrap();
+        let update = app
+            .store()
+            .mailbox()
+            .own_grant_decision(account, *provider, GrantKind::WRITE, id)
+            .unwrap()
+            .expect("a reply grant decision exists on the new store");
+        let grant = hub_core::codec::decode_canonical_body::<hub_core::mailbox::grants::Grant>(
+            update.decode().unwrap().payload.as_slice(),
+        )
+        .unwrap();
+        assert_eq!(grant.state, hub_core::mailbox::grants::GrantState::ACTIVE);
+    }
+
+    assert!(
+        pending_sent_request_for(&app, account, bob_account).unwrap(),
+        "the switch job names a pending request this account sent"
+    );
+    stage_friend_update(
+        &app,
+        node.signing_device(),
+        hub_core::time::unix_now_ms_saturating().saturating_add(1_000),
+    )
+    .unwrap();
+    assert!(
+        app.store()
+            .mailbox()
+            .next_mailbox_update(account)
+            .unwrap()
+            .is_none(),
+        "the renewed request replaced the provider-update job"
+    );
+    let old = app
+        .store()
+        .mailbox()
+        .request_intent(account, old_id)
+        .unwrap()
+        .expect("the withdrawn intent stays as its canceled record");
+    assert_eq!(
+        old.phase,
+        hub_core::mailbox::storage_types::client_request::RequestIntentPhase::CANCELLED,
+        "the old request is withdrawn, not left to send into the closed stores"
+    );
+    let (view, _) = app.friend_view(account, crate::SettleWait::Wait).unwrap();
+    let contact = view
+        .checkpoint()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == bob_account)
+        .unwrap();
+    assert_eq!(contact.state, ContactState::PENDING);
+    let new_id = *contact.request_id.unwrap().as_bytes();
+    assert_ne!(new_id, old_id);
+    let node_id = contact.requested.as_ref().unwrap().event_id;
+    let exact = app
+        .store()
+        .relationships()
+        .requested_node(account, bob_account, node_id)
+        .unwrap()
+        .unwrap();
+    let request: RequestPlain = exact.decode().unwrap();
+    let stores: std::collections::BTreeSet<StoreId> = request
+        .mailbox()
+        .unwrap()
+        .reply_ticket
+        .decode()
+        .unwrap()
+        .stores
+        .as_slice()
+        .iter()
+        .map(|grant| grant.decode().unwrap().store_id)
+        .collect();
+    assert_eq!(stores, providers.into_iter().collect());
+    bob_node.shutdown().await;
+    node.shutdown().await;
+    home_a.shutdown().await.unwrap();
+    home_b.shutdown().await.unwrap();
+    defaults.shutdown().await;
+}
+
 /// MC-6 (B2): a switch tells an accepted contact and a request this account sent; an incoming
 /// request nobody answered gets no job, so no grant.
 #[test]
