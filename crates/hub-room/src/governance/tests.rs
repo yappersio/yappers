@@ -5507,34 +5507,54 @@ fn unknown_record(
 #[test]
 fn only_management_can_admit_a_critical_unknown_record() {
     let cast = cast();
+    let member_record =
+        |story: &mut Story<'_>, author: usize, authority: RoomOperationId, code: u8| {
+            story.tick();
+            let unknown = story.space_record(author, &unknown_control(code), vec![]);
+            let operation = Arc::new(story.history().last().unwrap().clone());
+            (
+                unknown,
+                GovernanceInput {
+                    operation,
+                    header: GovernanceHeader {
+                        writes: BoundedVec::new(vec![]).unwrap(),
+                        reads: BoundedVec::new(vec![]).unwrap(),
+                        authority: BoundedVec::new(vec![authority]).unwrap(),
+                        ext: Default::default(),
+                    },
+                },
+            )
+        };
+    // A member without MANAGE_SPACE keeps its chain: its critical record is
+    // stored without effect (F2), and management is not locked.
     for code in [100, 101] {
         let mut story = Story::new(&cast, 73, member_bits());
-        let (member, third) = join_both(&mut story);
-        story.tick();
-        let unknown = story.space_record(2, &unknown_control(code), vec![member, third]);
-        let operation = Arc::new(story.history().last().unwrap().clone());
-        let kick = story.deny(
-            0,
-            RoomScopedDenialKind::GRANT_REVOKED,
-            MEMBER,
-            Some(member),
-            vec![third],
-        );
+        let (member, _) = join_both(&mut story);
+        let (unknown, input) = member_record(&mut story, 2, member, code);
         let mut inputs = story.inputs();
-        inputs.push(GovernanceInput {
-            operation,
-            header: GovernanceHeader {
-                writes: BoundedVec::new(vec![]).unwrap(),
-                reads: BoundedVec::new(vec![]).unwrap(),
-                authority: BoundedVec::new(vec![member]).unwrap(),
-                ext: Default::default(),
-            },
-        });
+        inputs.push(input);
         let evaluator = evaluate(&inputs);
-        assert_eq!(verdict(&evaluator, unknown).is_admitted(), code == 100);
-        assert!(!evaluator.update_required());
-        assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+        assert_eq!(
+            verdict(&evaluator, unknown),
+            no_effect(ScopedRejectReason::UnknownToThisBuild),
+            "code {code}"
+        );
+        assert!(!evaluator.update_required(), "code {code}");
     }
+    // An author with no member standing is still refused.
+    let mut story = Story::new(&cast, 75, member_bits());
+    let genesis = story.genesis;
+    let (unknown, input) = member_record(&mut story, 4, genesis, 101);
+    let mut inputs = story.inputs();
+    inputs.push(input);
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, unknown),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::UnknownToThisBuild
+        ))
+    );
+    assert!(!evaluator.update_required());
     // The owner has MANAGE_SPACE; the existing owner-unknown regression
     // also checks arrival-order convergence and update_required.
     let mut story = Story::new(&cast, 74, member_bits());
@@ -5542,7 +5562,10 @@ fn only_management_can_admit_a_critical_unknown_record() {
     let mut inputs = story.inputs();
     inputs.push(input);
     let evaluator = evaluate(&inputs);
-    assert!(verdict(&evaluator, unknown).is_admitted());
+    assert_eq!(
+        verdict(&evaluator, unknown),
+        no_effect(ScopedRejectReason::UnknownToThisBuild)
+    );
     assert!(evaluator.update_required());
 }
 
@@ -9418,7 +9441,7 @@ fn the_scale_fixtures_keep_their_verdicts() {
         (
             "12 checkpoints",
             &chain,
-            "b11f35024f1648d7ae679b059d6e67dc9691e320d8abbaa7fa7c385f72fa44e7",
+            "677b6d0744e47b614dbf8858c7a76553ba28af3079eaf7daeaa8a6cc41c18589",
             "fd7ec1c1442cd4b1f5f1e4d498e615f884cf3219402b779b28d1168bd0d142e4",
         ),
         (

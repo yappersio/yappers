@@ -145,6 +145,10 @@ pub(super) struct Node {
     /// A checkpoint's recomputation at its causal frontier, once a judgment
     /// asked for it (P-SPACE-CHECKPOINTS): fixed, since its past is.
     pub(super) digest: OnceLock<CheckpointDigest>,
+    /// The stub delta this checkpoint's judgment committed, once computed
+    /// locally: what a later checkpoint's delta subtracts, since the set
+    /// eligible when it was written is not the set eligible on a later graph.
+    pub(super) stub_delta: OnceLock<Vec<Vec<u8>>>,
     /// What a checkpoint's own causal past covers and the checkpoints in it,
     /// measured by its judgment even when it has no effect: what a later
     /// checkpoint's due check subtracts and its "had seen" answers read.
@@ -235,6 +239,12 @@ pub(super) struct Chain {
     /// suffix above a checkpoint's covered top can be read without scanning
     /// the whole chain.
     pub(super) monotonic_seq: bool,
+    /// How many stubs this chain holds at each sequence: more than one, or
+    /// one where a present record sits, is a fork.
+    pub(super) stub_positions: BTreeMap<u64, usize>,
+    /// Whether any two records or stubs share a sequence: a chain is linear
+    /// by sequence only until it forks.
+    pub(super) forked: bool,
     /// The chain's present seq-1 records, the roots that decide whether any
     /// record of the chain is in a past closed under `previous` (P1). A
     /// chain can carry more than one when a device signed a seq-1 fork.
@@ -289,15 +299,20 @@ impl Frontier {
 pub(super) struct Derived {
     pub(super) public: Frontier,
     pub(super) maxima: BTreeMap<usize, Vec<NodeId>>,
-    /// Each chain's highest maximal operation pruned to a stub, by sequence
-    /// and id (P-SPACE-CHECKPOINTS SC4b).
-    pub(super) stubbed: BTreeMap<usize, (u64, RoomOperationId)>,
+    /// Each chain's maximal operations pruned to stubs, by sequence and id
+    /// (P-SPACE-CHECKPOINTS SC4b): one on a linear chain, one per branch on a
+    /// forked one.
+    pub(super) stubbed: BTreeMap<usize, Vec<(u64, RoomOperationId)>>,
     /// A loss's frontier keeps only the chains its rules read by chain (see
     /// [`Graph::reduce_frontier`]); a stub graph answers every missing chain,
     /// since a stub's newest losses have no stored record there. For another
     /// chain, whether a record lies inside it is this loss's causal past
     /// ([`Graph::in_past`]).
     pub(super) partial_of: Option<RoomOperationId>,
+    /// Whether a stub on the walk named a frontier top this graph neither
+    /// holds nor stubs: `contains` must then read the causal past, not the
+    /// maxima alone.
+    pub(super) incomplete: bool,
 }
 
 #[cfg(test)]
@@ -728,6 +743,9 @@ pub(super) struct Graph {
     /// parent or previous operation: the heads a channel checkpoint's Space
     /// anchors must all name (see [`Graph::space_anchor_covers_present`]).
     pub(super) space_heads: BTreeSet<NodeId>,
+    /// Each channel to its present heads, as `space_heads` for the Space: the
+    /// records a checkpoint written now names as its parents.
+    pub(super) channel_heads: BTreeMap<RoomChannelId, BTreeSet<NodeId>>,
     /// Each account's device chains, by index (P1's subject chains).
     pub(super) chains_by_account: BTreeMap<AccountId, BTreeSet<usize>>,
     chain_by_ref: BTreeMap<ChainRef, usize>,
@@ -908,11 +926,6 @@ impl Graph {
         self.chain_by_ref.get(&chain_ref).copied()
     }
 
-    /// The index of the chain `chain_ref` names, once one of its records is stored.
-    pub(super) fn chain_index(&self, chain_ref: ChainRef) -> Option<usize> {
-        self.chain_by_ref.get(&chain_ref).copied()
-    }
-
     /// Stores a record as waiting; `None` when its chain reference does not
     /// derive.
     pub(super) fn add(
@@ -965,6 +978,7 @@ impl Graph {
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
             digest: seeded_digest.map_or_else(OnceLock::new, OnceLock::from),
+            stub_delta: OnceLock::new(),
             coverage: OnceLock::new(),
         });
         self.by_id.insert(operation_id, node);
@@ -1049,6 +1063,8 @@ impl Graph {
             scope,
             nodes: Vec::new(),
             monotonic_seq: true,
+            stub_positions: BTreeMap::new(),
+            forked: false,
             roots: BTreeSet::new(),
         });
         let chain = self.chains.len() - 1;
@@ -1295,6 +1311,7 @@ impl Graph {
         record.whole_past_frontier = None;
         record.checkpoint_frontier = OnceLock::new();
         record.coverage = OnceLock::new();
+        record.stub_delta = OnceLock::new();
         record.restored_checkpoint_frontier = false;
         record.newest_losses = Arc::new(Vec::new());
         record.self_leaves_seen = Vec::new();
@@ -1306,17 +1323,44 @@ impl Graph {
             record.self_denials_seen_all = Vec::new();
         }
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
-        if was_present && self.nodes[node].channel().is_none() {
-            self.space_heads.remove(&node);
-            for parent in self.nodes[node].parents() {
-                let Some(parent) = self.get(parent) else {
-                    continue;
-                };
-                if self.nodes[parent].channel().is_none()
-                    && self.nodes[parent].is_present()
-                    && !self.has_present_child(parent)
-                {
-                    self.space_heads.insert(parent);
+        if was_present {
+            let parents = self.nodes[node].parents();
+            match self.nodes[node].channel() {
+                None => {
+                    self.space_heads.remove(&node);
+                    for parent in parents {
+                        let Some(parent) = self.get(parent) else {
+                            continue;
+                        };
+                        if self.nodes[parent].channel().is_none()
+                            && self.nodes[parent].is_present()
+                            && !self.has_present_child(parent)
+                        {
+                            self.space_heads.insert(parent);
+                        }
+                    }
+                }
+                Some(channel) => {
+                    if let Some(heads) = self.channel_heads.get_mut(&channel) {
+                        heads.remove(&node);
+                        if heads.is_empty() {
+                            self.channel_heads.remove(&channel);
+                        }
+                    }
+                    let restored: Vec<NodeId> = parents
+                        .into_iter()
+                        .filter_map(|parent| self.get(parent))
+                        .filter(|parent| {
+                            self.nodes[*parent].channel() == Some(channel)
+                                && self.nodes[*parent].is_present()
+                                && !self.has_present_child(*parent)
+                        })
+                        .collect();
+                    let heads = self.channel_heads.entry(channel).or_default();
+                    heads.extend(restored);
+                    if heads.is_empty() {
+                        self.channel_heads.remove(&channel);
+                    }
                 }
             }
         }
@@ -1430,6 +1474,16 @@ impl Graph {
         self.space_heads = std::mem::take(&mut self.space_heads)
             .into_iter()
             .filter_map(|node| map.get(node).copied().flatten())
+            .collect();
+        self.channel_heads = std::mem::take(&mut self.channel_heads)
+            .into_iter()
+            .filter_map(|(channel, heads)| {
+                let heads: BTreeSet<NodeId> = heads
+                    .into_iter()
+                    .filter_map(|node| map.get(node).copied().flatten())
+                    .collect();
+                (!heads.is_empty()).then_some((channel, heads))
+            })
             .collect();
         self.member_chains = MemberChains::default();
         self.incarnation_records.clear();
@@ -1698,27 +1752,49 @@ impl Graph {
         self.nodes[node].presence = Presence::Present;
         self.present_revision = self.present_revision.wrapping_add(1);
         let sequence = self.nodes[node].seq();
-        if self.chains[chain]
+        let duplicate = self.chains[chain]
             .nodes
             .last()
-            .is_some_and(|last| self.nodes[*last].seq() >= sequence)
-        {
+            .is_some_and(|last| self.nodes[*last].seq() >= sequence);
+        if duplicate {
             self.chains[chain].monotonic_seq = false;
+        }
+        let stub_at_sequence = self.chains[chain].stub_positions.contains_key(&sequence);
+        if duplicate || stub_at_sequence {
+            self.chains[chain].forked = true;
         }
         self.chains[chain].nodes.push(node);
         #[cfg(test)]
         let heads_started = std::time::Instant::now();
-        if self.nodes[node].channel().is_none() {
-            let parents = self.nodes[node].parents();
-            for parent in parents {
-                if let Some(parent) = self.get(parent)
-                    && self.nodes[parent].channel().is_none()
-                    && self.nodes[parent].is_present()
-                {
-                    self.space_heads.remove(&parent);
+        let parents = self.nodes[node].parents();
+        let channel = self.nodes[node].channel();
+        match channel {
+            None => {
+                for parent in parents {
+                    if let Some(parent) = self.get(parent)
+                        && self.nodes[parent].channel().is_none()
+                        && self.nodes[parent].is_present()
+                    {
+                        self.space_heads.remove(&parent);
+                    }
                 }
+                self.space_heads.insert(node);
             }
-            self.space_heads.insert(node);
+            Some(channel) => {
+                let followed: Vec<NodeId> = parents
+                    .into_iter()
+                    .filter_map(|parent| self.get(parent))
+                    .filter(|parent| {
+                        self.nodes[*parent].channel() == Some(channel)
+                            && self.nodes[*parent].is_present()
+                    })
+                    .collect();
+                let heads = self.channel_heads.entry(channel).or_default();
+                for parent in followed {
+                    heads.remove(&parent);
+                }
+                heads.insert(node);
+            }
         }
         #[cfg(test)]
         self.add_make_present_step_nanos("space heads", heads_started.elapsed());
@@ -2339,6 +2415,24 @@ impl Graph {
         }
     }
 
+    /// Notes a stub at `seq` on `chain`: a second stub there, or one where a
+    /// present record already sits, means the chain forked.
+    pub(super) fn chain_stub_position(&mut self, chain: usize, seq: u64) {
+        let duplicated = {
+            let position = self.chains[chain].stub_positions.entry(seq).or_insert(0);
+            *position += 1;
+            *position > 1
+        };
+        let present = !self.chains[chain].monotonic_seq
+            || self.chains[chain]
+                .nodes
+                .binary_search_by_key(&seq, |node| self.nodes[*node].seq())
+                .is_ok();
+        if duplicated || present {
+            self.chains[chain].forked = true;
+        }
+    }
+
     /// Counts a present record in, or out of, its scope's totals.
     fn count(&mut self, node: NodeId, add: bool) {
         let record = &self.nodes[node];
@@ -2357,7 +2451,7 @@ impl Graph {
     /// `None` when one of its chains or maximal records is not stored.
     fn resolve_frontier(&self, frontier: Frontier) -> Option<Derived> {
         let mut maxima: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
-        let mut stubbed: BTreeMap<usize, (u64, RoomOperationId)> = BTreeMap::new();
+        let mut stubbed: BTreeMap<usize, Vec<(u64, RoomOperationId)>> = BTreeMap::new();
         for (chain, operations) in &frontier.maxima {
             let chain = *self.chain_by_ref.get(chain)?;
             for operation in operations {
@@ -2365,16 +2459,22 @@ impl Graph {
                     maxima.entry(chain).or_default().push(node);
                 } else {
                     let stub = self.stubs.get(operation)?;
-                    let top = stubbed.entry(chain).or_insert((stub.seq, *operation));
-                    *top = (*top).max((stub.seq, *operation));
+                    let entries = stubbed.entry(chain).or_default();
+                    if !entries.iter().any(|(_, id)| id == operation) {
+                        entries.push((stub.seq, *operation));
+                    }
                 }
             }
+        }
+        for entries in stubbed.values_mut() {
+            entries.sort_unstable();
         }
         Some(Derived {
             public: frontier,
             maxima,
             stubbed,
             partial_of: None,
+            incomplete: false,
         })
     }
 
@@ -2618,57 +2718,139 @@ impl Graph {
         let mut visited = BTreeSet::new();
         let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
         let mut past = Vec::new();
+        // Maxima a stub's own frontier names on chains its walk cannot enter:
+        // its newest losses root the loss chains, and its frontier tops root
+        // every other chain.
+        let mut stub_tops: BTreeMap<usize, Vec<(u64, RoomOperationId)>> = BTreeMap::new();
+        let mut incomplete = false;
         while let Some(current) = stack.pop() {
             if !visited.insert(current) {
                 continue;
             }
             past.push(current);
             stack.extend(self.walk_edges(current));
+            // A stub stands for a past the walk stops at: its newest losses
+            // hold that past's losses and everything each one rests on, so
+            // walk them as roots too.
+            for stub in self.stub_edges(current) {
+                for loss in &stub.newest_losses {
+                    if let Some(loss) = self.get(*loss) {
+                        stack.push(loss);
+                    }
+                }
+                for (chain_ref, seq, id) in &stub.frontier {
+                    let Some(chain) = self.chain_by_ref.get(chain_ref).copied() else {
+                        incomplete = true;
+                        continue;
+                    };
+                    if !self.stubs.contains_key(id)
+                        && !self
+                            .get(*id)
+                            .is_some_and(|node| self.nodes[node].is_present())
+                    {
+                        incomplete = true;
+                    }
+                    if let Some(node) = self.get(*id)
+                        && self.nodes[node].is_present()
+                    {
+                        stack.push(node);
+                    }
+                    stub_tops.entry(chain).or_default().push((*seq, *id));
+                }
+            }
         }
         let shadowed: BTreeSet<RoomOperationId> = past
             .iter()
             .filter_map(|current| self.nodes[*current].body().previous_operation_id)
             .collect();
-        // A chain is linear below a stub: its highest stub there shadows every
-        // record of the chain below it, and a record above it shadows it.
-        let mut stubbed: BTreeMap<usize, (u64, RoomOperationId)> = BTreeMap::new();
+        // A chain is linear only until it forks: on a linear chain its highest
+        // stub shadows every record below it; on a forked one a stub shadows
+        // only the records its own branch continued, and a record or stub
+        // above it on that branch shadows it.
+        let mut stubbed: BTreeMap<usize, Vec<(u64, RoomOperationId)>> = BTreeMap::new();
         for current in std::iter::once(node).chain(past.iter().copied()) {
             for (id, stub) in self.stub_edges_by_id(current) {
-                let top = stubbed.entry(stub.chain).or_insert((stub.seq, id));
-                *top = (*top).max((stub.seq, id));
+                let entries = stubbed.entry(stub.chain).or_default();
+                if !entries.iter().any(|(_, other)| *other == id) {
+                    entries.push((stub.seq, id));
+                }
             }
+        }
+        for (chain, entries) in stub_tops {
+            let target = stubbed.entry(chain).or_default();
+            for entry in entries {
+                if !target.contains(&entry) {
+                    target.push(entry);
+                }
+            }
+        }
+        for (chain, entries) in &mut stubbed {
+            entries.sort_unstable();
+            if !self.chains[*chain].forked {
+                *entries = entries.last().copied().into_iter().collect();
+                continue;
+            }
+            let all = entries.clone();
+            entries.retain(|(seq, id)| {
+                !all.iter().any(|(other_seq, other_id)| {
+                    other_id != id
+                        && *other_seq > *seq
+                        && self
+                            .stubs
+                            .get(other_id)
+                            .is_some_and(|stub| self.stub_holds_id(stub, *id, *seq))
+                })
+            });
         }
         let mut maxima: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
         for current in past {
             let record = &self.nodes[current];
-            let below_stub = stubbed
-                .get(&record.chain)
-                .is_some_and(|(top, _)| record.seq() < *top);
+            let below_stub = stubbed.get(&record.chain).is_some_and(|entries| {
+                if !self.chains[record.chain].forked {
+                    return entries.iter().any(|(seq, _)| record.seq() < *seq);
+                }
+                entries
+                    .iter()
+                    .any(|(seq, id)| self.stub_top_holds(*id, *seq, current, &mut BTreeSet::new()))
+            });
             if !shadowed.contains(&record.id()) && !below_stub {
                 maxima.entry(record.chain).or_default().push(current);
             }
         }
-        stubbed.retain(|chain, (top, _)| {
-            maxima
-                .get(chain)
-                .is_none_or(|nodes| nodes.iter().all(|node| self.nodes[*node].seq() <= *top))
-        });
+        for (chain, entries) in &mut stubbed {
+            entries.retain(|(seq, id)| {
+                !maxima.get(chain).is_some_and(|nodes| {
+                    nodes.iter().any(|node| {
+                        self.nodes[*node].seq() > *seq
+                            && self.chain_prefix_holds(
+                                self.nodes[*node].body().previous_operation_id,
+                                *chain,
+                                *id,
+                                *seq,
+                            )
+                    })
+                })
+            });
+        }
+        stubbed.retain(|_, entries| !entries.is_empty());
         let mut public: BTreeMap<ChainRef, Vec<RoomOperationId>> = BTreeMap::new();
         for (chain, nodes) in &mut maxima {
             nodes.sort_unstable_by_key(|node| self.nodes[*node].id());
             let ids = nodes.iter().map(|node| self.nodes[*node].id()).collect();
             public.insert(self.chains[*chain].chain_ref, ids);
         }
-        for (chain, (_, id)) in &stubbed {
+        for (chain, entries) in &stubbed {
             let ids = public.entry(self.chains[*chain].chain_ref).or_default();
-            ids.push(*id);
+            ids.extend(entries.iter().map(|(_, id)| *id));
             ids.sort_unstable();
+            ids.dedup();
         }
         Derived {
             public: Frontier { maxima: public },
             maxima,
             stubbed,
             partial_of: None,
+            incomplete,
         }
     }
 
@@ -2812,6 +2994,7 @@ impl Graph {
             maxima,
             stubbed: BTreeMap::new(),
             partial_of: None,
+            incomplete: false,
         })
     }
 
@@ -2975,18 +3158,23 @@ impl Graph {
     }
 
     /// Whether `node` lies inside `frontier`: an ancestor-or-self of one of
-    /// its chain's maximal operations there. Below a stub a chain is taken as
-    /// linear, so a record there is inside by its sequence alone: what lies
-    /// below a final checkpoint is settled (P-SPACE-CHECKPOINTS SC4b).
+    /// its chain's maximal operations there. On a linear chain a record below
+    /// a stub is inside by its sequence alone; once the chain forks, only the
+    /// stub's own branch holds it (P-SPACE-CHECKPOINTS SC4b).
     pub(super) fn contains(&self, frontier: &Derived, node: NodeId) -> bool {
         let record = &self.nodes[node];
         let seq = record.seq();
-        if frontier
-            .stubbed
-            .get(&record.chain)
-            .is_some_and(|(top, _)| seq < *top)
-        {
-            return true;
+        if let Some(entries) = frontier.stubbed.get(&record.chain) {
+            if !self.chains[record.chain].forked {
+                if entries.iter().any(|(top, _)| seq < *top) {
+                    return true;
+                }
+            } else if entries
+                .iter()
+                .any(|(top_seq, id)| self.stub_top_holds(*id, *top_seq, node, &mut BTreeSet::new()))
+            {
+                return true;
+            }
         }
         let Some(maxima) = frontier.maxima.get(&record.chain) else {
             return frontier
@@ -2994,13 +3182,29 @@ impl Graph {
                 .and_then(|loss| self.get(loss))
                 .is_some_and(|loss| self.in_past(loss, node));
         };
-        maxima.iter().any(|maximal| {
+        let forked = self.chains[record.chain].forked;
+        let inside = maxima.iter().any(|maximal| {
             let maximal_record = &self.nodes[*maximal];
             let top = maximal_record.seq();
             top >= seq
-                && (seq < maximal_record.held_from
-                    || self.ancestor(*maximal, top - seq) == Some(node))
-        })
+                && (if seq < maximal_record.held_from {
+                    !forked
+                        || self.chain_prefix_holds(
+                            maximal_record.body().previous_operation_id,
+                            record.chain,
+                            record.id(),
+                            seq,
+                        )
+                } else {
+                    self.ancestor(*maximal, top - seq) == Some(node)
+                })
+        });
+        inside
+            || (frontier.incomplete
+                && frontier
+                    .partial_of
+                    .and_then(|loss| self.get(loss))
+                    .is_some_and(|loss| self.in_past(loss, node)))
     }
 
     /// Whether every present Space record lies in the causal past of the
@@ -3067,7 +3271,13 @@ impl Graph {
         &self,
         frontier: &Derived,
     ) -> BTreeMap<usize, (u64, RoomOperationId)> {
-        let mut tops = frontier.stubbed.clone();
+        let mut tops: BTreeMap<usize, (u64, RoomOperationId)> = BTreeMap::new();
+        for (chain, entries) in &frontier.stubbed {
+            for (seq, id) in entries {
+                let top = tops.entry(*chain).or_insert((*seq, *id));
+                *top = (*top).max((*seq, *id));
+            }
+        }
         for (chain, maxima) in &frontier.maxima {
             for maximal in maxima {
                 let record = &self.nodes[*maximal];

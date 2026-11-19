@@ -12,10 +12,11 @@
 //!   kept clock for that subject, so every chain the pruned record held stays
 //!   in the derived clock instead of falling back to the causal past.
 //! - **Leaves**: walks of a causal past stop at a stub. Whether a record lies
-//!   in a stub's past is answered by its chain (a chain is taken as linear
-//!   below a final checkpoint) and by the stub's newest losses, whose
-//!   frontiers hold their pasts: so "is loss L in past(h)" for a pruned
-//!   anchor head h is "is L at or below one of h's newest losses".
+//!   in a stub's past is answered by following the stub's own previous
+//!   operations down its branch (a chain is linear only until it forks) and
+//!   by the stub's newest losses, whose frontiers hold their pasts: so "is
+//!   loss L in past(h)" for a pruned anchor head h is "is L at or below one
+//!   of h's newest losses, or on h's branch".
 //! - **Admitted**: a stub stands for a record whose verdict is final, so a
 //!   record resting on one rests on an admitted record.
 //! - **Dated**: a stub keeps its record's signed time, so a record naming
@@ -74,9 +75,10 @@ pub(crate) fn write_clocks_digest(writes: &[(SubjectKey, DerivedClock)]) -> [u8;
 }
 
 /// A pruned record's stub as a device stores it: the record's device chain
-/// (scope, account, device, generation), its sequence there, its depth among
-/// the stored records, its signed time, the newest losses in its causal past,
-/// and the write clock it derived for each subject it wrote.
+/// (scope, account, device, generation), its sequence there, its previous
+/// operation on that chain, its depth among the stored records, its signed
+/// time, the newest losses in its causal past, and the write clock it derived
+/// for each subject it wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernanceStub {
     pub scope: RoomScopeIdBody,
@@ -84,6 +86,9 @@ pub struct GovernanceStub {
     pub device: DeviceId,
     pub generation: u32,
     pub seq: u64,
+    /// The record's own previous operation: which branch of its chain it
+    /// continued, so a fork below the stub is not read as linear.
+    pub previous_operation_id: Option<RoomOperationId>,
     pub depth: u32,
     /// Original canonical operation-body length, not sealed/container length.
     pub body_bytes: u32,
@@ -91,6 +96,10 @@ pub struct GovernanceStub {
     /// parent.
     pub created_at_ms: u64,
     pub newest_losses: Vec<RoomOperationId>,
+    /// Each chain of the pruned record's causal past, its maximal operation
+    /// there and that operation's sequence: what lets a later record's
+    /// frontier keep every chain the stub's past held, not only its losses.
+    pub frontier: Vec<(ChainRef, u64, RoomOperationId)>,
     /// Each subject the pruned record wrote, with the clock it derived there:
     /// a later head naming the stub joins these instead of walking the causal
     /// past for every dot the stub covered.
@@ -148,10 +157,12 @@ impl GovernanceStub {
             device,
             generation,
             seq: commitment.seq,
+            previous_operation_id: commitment.previous,
             depth: commitment.depth,
             body_bytes: commitment.body_bytes,
             created_at_ms,
             newest_losses: commitment.newest_losses.clone(),
+            frontier: commitment.frontier.clone(),
             writes,
         };
         (*chain.as_bytes() == commitment.chain && stub.clocks_match(commitment)).then_some(stub)
@@ -159,12 +170,14 @@ impl GovernanceStub {
 
     /// The stub's stored form: the scope's canonical encoding behind its
     /// length (2 bytes, big-endian), the account and device (32 each), the
-    /// generation (4), the sequence (8), the depth (4), the original body
-    /// length (4), the signed time (8), then the newest losses (32 each), then
-    /// each written subject's clock, then the digest of those clocks. Every
-    /// count and subject length is a four-byte big-endian number; a clock
-    /// follows its subject's canonical encoding, its entry count and its
-    /// entries (`ChainRef` 32 then sequence 8).
+    /// generation (4), the sequence (8), a previous-operation flag and, when
+    /// set, its id (32), the depth (4), the original body length (4), the
+    /// signed time (8), then the newest losses (32 each), then the causal
+    /// frontier (`ChainRef` 32, sequence 8 and maximal operation id 32 each),
+    /// then each written subject's clock, then the digest of those clocks.
+    /// Every count and subject length is a four-byte big-endian number; a
+    /// clock follows its subject's canonical encoding, its entry count and
+    /// its entries (`ChainRef` 32 then sequence 8).
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let scope = encode_canonical_body(&self.scope).unwrap_or_default();
@@ -176,12 +189,22 @@ impl GovernanceStub {
         bytes.extend_from_slice(self.device.as_bytes());
         bytes.extend_from_slice(&self.generation.to_be_bytes());
         bytes.extend_from_slice(&self.seq.to_be_bytes());
+        bytes.push(u8::from(self.previous_operation_id.is_some()));
+        if let Some(previous) = &self.previous_operation_id {
+            bytes.extend_from_slice(previous.as_bytes());
+        }
         bytes.extend_from_slice(&self.depth.to_be_bytes());
         bytes.extend_from_slice(&self.body_bytes.to_be_bytes());
         bytes.extend_from_slice(&self.created_at_ms.to_be_bytes());
         bytes.extend_from_slice(&(self.newest_losses.len() as u32).to_be_bytes());
         for loss in &self.newest_losses {
             bytes.extend_from_slice(loss.as_bytes());
+        }
+        bytes.extend_from_slice(&(self.frontier.len() as u32).to_be_bytes());
+        for (chain, seq, id) in &self.frontier {
+            bytes.extend_from_slice(chain.as_bytes());
+            bytes.extend_from_slice(&seq.to_be_bytes());
+            bytes.extend_from_slice(id.as_bytes());
         }
         bytes.extend_from_slice(&(self.writes.len() as u32).to_be_bytes());
         for (subject, clock) in &self.writes {
@@ -206,14 +229,29 @@ impl GovernanceStub {
         let scope = decode_canonical_body(bytes.get(2..2 + length)?).ok()?;
         let rest = bytes.get(2 + length..)?;
         let id_at = |at: usize| -> Option<[u8; 32]> { rest.get(at..at + 32)?.try_into().ok() };
-        let body_bytes = u32::from_be_bytes(rest.get(80..84)?.try_into().ok()?);
+        let mut fixed = 76;
+        let previous_operation_id = match *rest.get(fixed)? {
+            0 => None,
+            1 => {
+                fixed += 1;
+                let previous = RoomOperationId::from_bytes(id_at(fixed)?);
+                fixed += 32;
+                Some(previous)
+            }
+            _ => return None,
+        };
+        if previous_operation_id.is_some_and(|previous| previous.as_bytes() == &[0; 32]) {
+            return None;
+        }
+        let depth = u32::from_be_bytes(rest.get(fixed..fixed + 4)?.try_into().ok()?);
+        let body_bytes = u32::from_be_bytes(rest.get(fixed + 4..fixed + 8)?.try_into().ok()?);
         if body_bytes == 0
             || u64::from(body_bytes) > hub_core::limits::ROOM_OPERATION_BODY_BYTES as u64
         {
             return None;
         }
-        let created_at_ms = u64::from_be_bytes(rest.get(84..92)?.try_into().ok()?);
-        let mut at = 92;
+        let created_at_ms = u64::from_be_bytes(rest.get(fixed + 8..fixed + 16)?.try_into().ok()?);
+        let mut at = fixed + 16;
         let read_count = |at: &mut usize| -> Option<usize> {
             let count = u32::from_be_bytes(rest.get(*at..*at + 4)?.try_into().ok()?);
             *at += 4;
@@ -227,6 +265,19 @@ impl GovernanceStub {
             .chunks_exact(32)
             .map(|loss| loss.try_into().ok().map(RoomOperationId::from_bytes))
             .collect::<Option<Vec<_>>>()?;
+        let frontier_count = read_count(&mut at)?;
+        let frontier_end = at.checked_add(frontier_count.checked_mul(72)?)?;
+        let frontier: Vec<(ChainRef, u64, RoomOperationId)> = rest
+            .get(at..frontier_end)?
+            .chunks_exact(72)
+            .map(|entry| {
+                let chain: [u8; 32] = entry.get(..32)?.try_into().ok()?;
+                let seq = u64::from_be_bytes(entry.get(32..40)?.try_into().ok()?);
+                let id = RoomOperationId::from_bytes(entry.get(40..72)?.try_into().ok()?);
+                (seq != 0).then_some((ChainRef::from_bytes(chain), seq, id))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        at = frontier_end;
         let write_count = read_count(&mut at)?;
         if write_count > hub_core::limits::GOVERNANCE_HEADER_WRITES {
             return None;
@@ -265,10 +316,12 @@ impl GovernanceStub {
             device: DeviceId::from_bytes(id_at(32)?),
             generation: u32::from_be_bytes(rest.get(64..68)?.try_into().ok()?),
             seq: u64::from_be_bytes(rest.get(68..76)?.try_into().ok()?),
-            depth: u32::from_be_bytes(rest.get(76..80)?.try_into().ok()?),
+            previous_operation_id,
+            depth,
             body_bytes,
             created_at_ms,
             newest_losses: loss_ids,
+            frontier,
             writes,
         };
         (stub.write_clocks_digest() == digest).then_some(stub)
@@ -279,10 +332,15 @@ impl GovernanceStub {
 pub(super) struct Stub {
     pub(super) chain: usize,
     pub(super) seq: u64,
+    /// The record's previous operation on its chain: its branch below the
+    /// stub.
+    pub(super) previous: Option<RoomOperationId>,
     pub(super) depth: u32,
     pub(super) body_bytes: u32,
     pub(super) created_at_ms: u64,
     pub(super) newest_losses: Vec<RoomOperationId>,
+    /// The past's maxima on every chain the record held, by chain reference.
+    pub(super) frontier: Vec<(ChainRef, u64, RoomOperationId)>,
     /// The write clock of each subject the pruned record wrote, by subject.
     pub(super) writes: BTreeMap<SubjectId, (SubjectKey, DerivedClock)>,
 }
@@ -311,19 +369,25 @@ impl Graph {
             else {
                 continue;
             };
-            if let Some(previous) = self.stubs.remove(&operation_id) {
-                self.count_stub(previous.chain, previous.body_bytes, false);
+            let replaced = self.stubs.remove(&operation_id).is_some();
+            if replaced {
+                self.count_stub(chain, stub.body_bytes, false);
             }
             self.count_stub(chain, stub.body_bytes, true);
+            if !replaced {
+                self.chain_stub_position(chain, stub.seq);
+            }
             self.stubs.insert(
                 operation_id,
                 Stub {
                     chain,
                     seq: stub.seq,
+                    previous: stub.previous_operation_id,
                     depth: stub.depth,
                     body_bytes: stub.body_bytes,
                     created_at_ms: stub.created_at_ms,
                     newest_losses: stub.newest_losses,
+                    frontier: stub.frontier,
                     writes: stub
                         .writes
                         .into_iter()
@@ -343,6 +407,17 @@ impl Graph {
                 .is_some_and(|loss| self.nodes[loss].is_present());
             if !present {
                 missing.push(*loss);
+            }
+        }
+        // The frontier's own maxima decide which chains a later frontier
+        // holds; a top neither present nor stubbed leaves it incomplete.
+        for (_, _, top) in &stub.frontier {
+            let known = self
+                .get(*top)
+                .is_some_and(|node| self.nodes[node].is_present())
+                || self.stubs.contains_key(top);
+            if !known {
+                missing.push(*top);
             }
         }
     }
@@ -368,12 +443,27 @@ impl Graph {
     }
 
     /// Whether the stored record `other` lies in the causal past of the
-    /// record `stub` stands for: below it on its chain, or one of its newest
+    /// record `stub` stands for: on its branch below it, or one of its newest
     /// losses or in the past one holds.
     pub(super) fn stub_holds(&self, stub: &Stub, other: NodeId) -> bool {
+        self.stub_holds_in(stub, other, &mut BTreeSet::new())
+    }
+
+    fn stub_holds_in(
+        &self,
+        stub: &Stub,
+        other: NodeId,
+        visited: &mut BTreeSet<RoomOperationId>,
+    ) -> bool {
         let record = &self.nodes[other];
-        if record.chain == stub.chain && record.seq() < stub.seq {
+        if record.chain == stub.chain && self.stub_holds_id(stub, record.id(), record.seq()) {
             return true;
+        }
+        let chain_ref = self.chains[record.chain].chain_ref;
+        for (chain, seq, top) in &stub.frontier {
+            if *chain == chain_ref && self.stub_top_holds(*top, *seq, other, visited) {
+                return true;
+            }
         }
         stub.newest_losses.iter().any(|loss| {
             self.get(*loss).is_some_and(|loss| {
@@ -384,6 +474,96 @@ impl Graph {
                         .is_some_and(|frontier| self.contains(frontier, other))
             })
         })
+    }
+
+    /// Whether the frontier top `top` at `seq` of a stub's past holds `other`:
+    /// the top itself, one of its own present descendants, or a stub standing
+    /// for it; on a linear chain its sequence alone decides.
+    pub(super) fn stub_top_holds(
+        &self,
+        top: RoomOperationId,
+        seq: u64,
+        other: NodeId,
+        visited: &mut BTreeSet<RoomOperationId>,
+    ) -> bool {
+        let record = &self.nodes[other];
+        if top == record.id() {
+            return true;
+        }
+        if let Some(node) = self.get(top) {
+            if self.reaches(node, other) {
+                return true;
+            }
+        } else if let Some(top_stub) = self.stubs.get(&top) {
+            if visited.insert(top) && self.stub_holds_in(top_stub, other, visited) {
+                return true;
+            }
+        } else if !self.chains[record.chain].forked && record.seq() < seq {
+            return true;
+        }
+        false
+    }
+
+    /// Whether `other` at `seq` on `stub`'s chain lies below `stub` on the
+    /// branch the stub continued: linear by sequence only until the chain
+    /// forks, then the stub's own previous operations decide.
+    pub(super) fn stub_holds_id(&self, stub: &Stub, other: RoomOperationId, seq: u64) -> bool {
+        if seq >= stub.seq {
+            return false;
+        }
+        if !self.chains[stub.chain].forked {
+            return true;
+        }
+        self.chain_prefix_holds(stub.previous, stub.chain, other, seq)
+    }
+
+    /// Whether following previous operations from `start` reaches `target` at
+    /// `seq` on `chain`: the branch a record, stub or frontier maximum
+    /// continued. Present records and stubs each name their own previous.
+    pub(super) fn chain_prefix_holds(
+        &self,
+        start: Option<RoomOperationId>,
+        chain: usize,
+        target: RoomOperationId,
+        seq: u64,
+    ) -> bool {
+        let mut visited = BTreeSet::new();
+        let mut previous = start;
+        while let Some(id) = previous {
+            if !visited.insert(id) {
+                return false;
+            }
+            match (self.get(id), self.stubs.get(&id)) {
+                (Some(node), _) => {
+                    let record = &self.nodes[node];
+                    if record.chain != chain {
+                        return false;
+                    }
+                    let at = record.seq();
+                    if at == seq {
+                        return id == target;
+                    }
+                    if at < seq {
+                        return false;
+                    }
+                    previous = record.body().previous_operation_id;
+                }
+                (None, Some(stub)) => {
+                    if stub.chain != chain {
+                        return false;
+                    }
+                    if stub.seq == seq {
+                        return id == target;
+                    }
+                    if stub.seq < seq {
+                        return false;
+                    }
+                    previous = stub.previous;
+                }
+                (None, None) => return false,
+            }
+        }
+        false
     }
 
     /// Whether the anchor head `head` is `required` or holds it in its causal
@@ -401,19 +581,20 @@ impl Graph {
             (Some(head), None) => self
                 .stubs
                 .get(&required)
-                .is_some_and(|required| self.reaches_stub(head, required)),
+                .is_some_and(|required_stub| self.reaches_stub(head, required, required_stub)),
             (None, None) => match (self.stubs.get(&head), self.stubs.get(&required)) {
-                (Some(head), Some(required)) => {
-                    head.chain == required.chain && head.seq > required.seq
+                (Some(head_stub), Some(required_stub)) => {
+                    self.stub_holds_id(head_stub, required, required_stub.seq)
                 }
                 _ => false,
             },
         }
     }
 
-    /// Whether `stub` lies in the stored record `node`'s causal past: some
-    /// record or stub of its past is on its chain at or above it.
-    fn reaches_stub(&self, node: NodeId, stub: &Stub) -> bool {
+    /// Whether `required_id`'s stub lies in the stored record `node`'s causal
+    /// past: some record or stub of its past continues the stub's branch at
+    /// or above it.
+    fn reaches_stub(&self, node: NodeId, required_id: RoomOperationId, stub: &Stub) -> bool {
         let mut visited = BTreeSet::new();
         let mut stack = vec![node];
         while let Some(current) = stack.pop() {
@@ -421,16 +602,25 @@ impl Graph {
                 continue;
             }
             let record = &self.nodes[current];
-            if record.chain == stub.chain && record.seq() > stub.seq {
+            if record.chain == stub.chain
+                && record.seq() > stub.seq
+                && self.chain_prefix_holds(
+                    record.body().previous_operation_id,
+                    stub.chain,
+                    required_id,
+                    stub.seq,
+                )
+            {
                 return true;
             }
             if record.depth <= stub.depth {
                 continue;
             }
-            if self
-                .stub_edges(current)
-                .any(|other| other.chain == stub.chain && other.seq >= stub.seq)
-            {
+            if self.stub_edges(current).any(|other| {
+                other.chain == stub.chain
+                    && other.seq >= stub.seq
+                    && self.chain_prefix_holds(other.previous, stub.chain, required_id, stub.seq)
+            }) {
                 return true;
             }
             stack.extend(self.walk_edges(current));
@@ -443,6 +633,11 @@ impl Graph {
     pub(super) fn stub_of(&self, node: NodeId) -> GovernanceStub {
         let record = &self.nodes[node];
         let chain = &self.chains[record.chain];
+        let frontier = self
+            .frontier_tops(&self.derive_frontier(node))
+            .into_iter()
+            .map(|(chain, (seq, id))| (self.chains[chain].chain_ref, seq, id))
+            .collect();
         let writes = record
             .header
             .writes
@@ -459,11 +654,13 @@ impl Graph {
             device: chain.device,
             generation: chain.generation,
             seq: record.seq(),
+            previous_operation_id: record.body().previous_operation_id,
             depth: record.depth,
             body_bytes: u32::try_from(record.body().operation_body.as_slice().len())
                 .unwrap_or(u32::MAX),
             created_at_ms: record.body().created_at_ms,
             newest_losses: self.newest_loss_ids(node),
+            frontier,
             writes,
         }
     }

@@ -185,10 +185,12 @@ fn stored_stub(graph: &Graph, id: RoomOperationId) -> Option<GovernanceStub> {
         device: chain.device,
         generation: chain.generation,
         seq: stub.seq,
+        previous_operation_id: stub.previous,
         depth: stub.depth,
         body_bytes: stub.body_bytes,
         created_at_ms: stub.created_at_ms,
         newest_losses: stub.newest_losses.clone(),
+        frontier: stub.frontier.clone(),
         writes: stub
             .writes
             .values()
@@ -809,6 +811,7 @@ fn extend_checkpoint_frontier(
         maxima,
         stubbed: BTreeMap::new(),
         partial_of: None,
+        incomplete: false,
     };
     #[cfg(test)]
     if cross_check_incremental_frontiers() {
@@ -1088,6 +1091,19 @@ fn digest_from_live(
     Some(digest)
 }
 
+/// Whether `graph` holds a GROUP Space genesis: the stub eligibility of a
+/// join policy differs there.
+fn graph_is_group(graph: &Graph) -> bool {
+    graph.nodes.iter().any(|record| {
+        matches!(
+            &record.action,
+            Action::SpaceCreated(created)
+                if created.genesis.space_kind
+                    == hub_core::room_scoped_control::SpaceKind::GROUP
+        )
+    })
+}
+
 /// A judged checkpoint's digest, extended from the evaluator its kept
 /// predecessor left when this checkpoint had seen it, else replayed from
 /// scratch and kept for its own successors.
@@ -1101,10 +1117,13 @@ fn digest_of_checkpoint(
         Action::GovernanceCheckpoint(checkpoint) => checkpoint.previous,
         _ => None,
     };
+    let scope = graph.nodes[node].body().scope;
+    graph.nodes[node]
+        .stub_delta
+        .get_or_init(|| stubs(graph, scope, graph_is_group(graph), coverage, previous));
     if let Some(digest) = cached_digest(graph, coverage.root, previous) {
         return digest;
     }
-    let scope = graph.nodes[node].body().scope;
     let roots: Vec<NodeId> = graph.nodes[node]
         .parents()
         .into_iter()
@@ -1436,7 +1455,8 @@ fn digest_from_state(
     );
     #[cfg(test)]
     let stubs_started = std::time::Instant::now();
-    let stub_entries = stubs(stub_graph, scope, state, coverage, previous);
+    let group = state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
+    let stub_entries = stubs(stub_graph, scope, group, coverage, previous);
     #[cfg(test)]
     graph.digest_stubs_nanos.fetch_add(
         stubs_started.elapsed().as_nanos() as u64,
@@ -1721,8 +1741,7 @@ pub(crate) fn replaceable(action: &Action) -> bool {
 }
 
 /// Each subject a replaceable record of `scope` writes, with those records:
-/// the candidates the cumulative test oracle weighs.
-#[cfg(test)]
+/// the candidates the cumulative stub set weighs.
 fn replaceable_writes(
     graph: &Graph,
     scope: RoomScopeIdBody,
@@ -1827,134 +1846,74 @@ fn previous_checkpoint_in(
         .map(|(_, id)| id)
 }
 
-/// The records covered at this checkpoint and not at `previous`: the only
-/// records a stub delta can add, and the only possible dominators of one.
-fn newly_covered(
+/// The union of the stub deltas the checkpoint `previous` and its own
+/// `previous` chain committed, when every one was computed here: what a new
+/// checkpoint's delta subtracts. `None` asks the test oracle to derive the
+/// previous set from the current graph.
+fn committed_stub_union(
     graph: &Graph,
-    coverage: &Coverage,
     previous: Option<RoomOperationId>,
-) -> BTreeSet<NodeId> {
-    let previous_tops = previous
-        .and_then(|id| graph.get(id))
-        .map(|node| checkpoint_tops(graph, node));
-    let mut newly = BTreeSet::new();
-    for (chain_ref, top) in &coverage.tops {
-        let Some(chain) = graph.chain_index(*chain_ref) else {
-            continue;
+) -> Option<BTreeSet<Vec<u8>>> {
+    let mut union = BTreeSet::new();
+    let mut current = previous;
+    let mut visited = BTreeSet::new();
+    while let Some(id) = current {
+        if !visited.insert(id) {
+            return None;
+        }
+        let node = graph.get(id)?;
+        let delta = graph.nodes[node].stub_delta.get()?;
+        union.extend(delta.iter().cloned());
+        current = match &graph.nodes[node].action {
+            Action::GovernanceCheckpoint(checkpoint) => checkpoint.previous,
+            _ => return None,
         };
-        let previous_top = previous_tops
-            .as_ref()
-            .and_then(|tops| tops.get(chain_ref))
-            .copied();
-        let chain_nodes = &graph.chains[chain].nodes;
-        let nodes: Box<dyn Iterator<Item = &NodeId>> =
-            if graph.chains[chain].monotonic_seq && previous_top.is_some() {
-                Box::new(chain_nodes.iter().rev().take_while(|node| {
-                    previous_top.is_none_or(|previous| graph.nodes[**node].seq() > previous)
-                }))
-            } else {
-                Box::new(chain_nodes.iter())
-            };
-        for node in nodes {
-            let record = &graph.nodes[*node];
-            if record.removed || record.seq() > *top {
-                continue;
-            }
-            if previous_tops
-                .as_ref()
-                .is_some_and(|tops| covered_by(graph, *node, tops))
-            {
-                continue;
-            }
-            newly.insert(*node);
-        }
     }
-    newly
+    Some(union)
 }
 
-/// The records a stub commit of `scope` may weigh for the delta: every newly
-/// covered record and what its writes supersede. A replaceable write that
-/// names no head still holds its own chain's earlier writes for the subject,
-/// so those are candidates too.
-fn delta_candidates(graph: &Graph, newly: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
-    let mut candidates = newly.clone();
-    for node in newly {
-        let record = &graph.nodes[*node];
-        for write in record.header.writes.as_slice() {
-            for id in write.supersedes.as_slice() {
-                if let Some(candidate) = graph.get(*id) {
-                    candidates.insert(candidate);
-                }
-            }
-            if write.supersedes.as_slice().is_empty() && replaceable(&record.action) {
-                for earlier in &graph.chains[record.chain].nodes {
-                    let earlier_record = &graph.nodes[*earlier];
-                    if earlier_record.removed
-                        || earlier_record.seq() >= record.seq()
-                        || earlier_record.body().scope != record.body().scope
-                    {
-                        continue;
-                    }
-                    if earlier_record
-                        .header
-                        .writes
-                        .as_slice()
-                        .iter()
-                        .any(|other| other.subject == write.subject)
-                    {
-                        candidates.insert(*earlier);
-                    }
-                }
-            }
-        }
-    }
-    candidates
-}
-
-/// The stubs of the records of `scope` that became prunable since `previous`:
+/// The stubs of the records of `scope` that were prunable at this checkpoint:
 /// replaceable and, in every subject they write, seen by another record
-/// covered at this checkpoint. Each keeps its id, chain, sequence and the
-/// newest losses in its causal past. `state` is the evaluator's state, already
-/// built for the digest. The union of these deltas along a checkpoint's
-/// `previous` chain is the full stub set, which the test oracle checks.
+/// covered there, less those the `previous` checkpoint's committed delta
+/// chain already includes. Every covered replaceable record is weighed, not
+/// only the newly covered ones: a record already covered can become
+/// dominated when a missing record arrives. Each entry keeps its id, chain,
+/// sequence, newest losses and causal frontier.
 fn stubs(
     graph: &Graph,
     scope: RoomScopeIdBody,
-    state: &super::GovernanceState,
+    group: bool,
     coverage: &Coverage,
     previous: Option<RoomOperationId>,
 ) -> Vec<Vec<u8>> {
-    let group = state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
-    let newly = newly_covered(graph, coverage, previous);
-    let candidates = delta_candidates(graph, &newly);
-    // Only a record newly covered at this checkpoint can newly dominate
-    // another: an older record's clock cannot hold a record it never saw.
+    let mut candidates: BTreeSet<NodeId> = BTreeSet::new();
     let mut present: BTreeMap<SubjectId, Vec<NodeId>> = BTreeMap::new();
-    for node in &newly {
-        let record = &graph.nodes[*node];
+    for (node, record) in graph.nodes.iter().enumerate() {
+        if record.removed
+            || record.body().scope != scope
+            || !covered_by(graph, node, &coverage.tops)
+        {
+            continue;
+        }
         for write in record.header.writes.as_slice() {
             present
                 .entry(SubjectId::of(&write.subject))
                 .or_default()
-                .push(*node);
+                .push(node);
+        }
+        if replaceable(&record.action) {
+            // GROUP invitations bind policy at issuance, including policies
+            // later dominated by another write. A stub cannot preserve that
+            // policy value.
+            if group && matches!(record.action, Action::SpaceJoinPolicySet(_)) {
+                continue;
+            }
+            candidates.insert(node);
         }
     }
     let mut writes: BTreeMap<SubjectId, BTreeSet<NodeId>> = BTreeMap::new();
     for candidate in &candidates {
-        let record = &graph.nodes[*candidate];
-        if record.removed
-            || record.body().scope != scope
-            || !replaceable(&record.action)
-            || !covered_by(graph, *candidate, &coverage.tops)
-        {
-            continue;
-        }
-        // GROUP invitations bind policy at issuance, including policies later
-        // dominated by another write. A stub cannot preserve that policy value.
-        if group && matches!(record.action, Action::SpaceJoinPolicySet(_)) {
-            continue;
-        }
-        for write in record.header.writes.as_slice() {
+        for write in graph.nodes[*candidate].header.writes.as_slice() {
             writes
                 .entry(SubjectId::of(&write.subject))
                 .or_default()
@@ -1973,19 +1932,18 @@ fn stubs(
             ),
         );
     }
+    let previous_entries: BTreeSet<Vec<u8>> = match committed_stub_union(graph, previous) {
+        Some(entries) => entries,
+        None => previous
+            .and_then(|id| graph.get(id))
+            .map(|node| stubs_oracle(graph, scope, group, &checkpoint_tops(graph, node)))
+            .unwrap_or_default()
+            .into_iter()
+            .collect(),
+    };
     let mut entries = Vec::new();
     for candidate in &candidates {
         let record = &graph.nodes[*candidate];
-        if record.removed
-            || record.body().scope != scope
-            || !replaceable(&record.action)
-            || !covered_by(graph, *candidate, &coverage.tops)
-        {
-            continue;
-        }
-        if group && matches!(record.action, Action::SpaceJoinPolicySet(_)) {
-            continue;
-        }
         let superseded = record.header.writes.as_slice().iter().all(|write| {
             let subject = SubjectId::of(&write.subject);
             dominated
@@ -1998,26 +1956,26 @@ fn stubs(
         let Ok(body_bytes) = u32::try_from(record.body().operation_body.as_slice().len()) else {
             continue;
         };
+        let stored = graph.stub_of(*candidate);
         let committed = CheckpointStubCommitment {
             operation: record.id(),
             chain: *graph.chains[record.chain].chain_ref.as_bytes(),
             seq: record.seq(),
+            previous: record.body().previous_operation_id,
             newest_losses: graph.newest_loss_ids(*candidate),
+            frontier: stored.frontier.clone(),
             depth: record.depth,
             body_bytes,
-            write_clocks: graph.stub_of(*candidate).write_clocks_digest(),
+            write_clocks: stored.write_clocks_digest(),
         };
-        entries.push(committed.to_entry());
+        let entry = committed.to_entry();
+        if !previous_entries.contains(&entry) {
+            entries.push(entry);
+        }
     }
     #[cfg(test)]
     if cross_check_stub_delta() {
-        let oracle = stubs_oracle(graph, scope, state, &coverage.tops);
-        let previous_entries: BTreeSet<Vec<u8>> = previous
-            .and_then(|id| graph.get(id))
-            .map(|node| stubs_oracle(graph, scope, state, &checkpoint_tops(graph, node)))
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+        let oracle = stubs_oracle(graph, scope, group, &coverage.tops);
         let expected: BTreeSet<Vec<u8>> = oracle
             .into_iter()
             .filter(|entry| !previous_entries.contains(entry))
@@ -2032,16 +1990,14 @@ fn stubs(
 }
 
 /// The old cumulative stub list over the records `tops` covers, kept as the
-/// stub delta's test oracle: every eligible replaceable record and every
-/// existing stub of the scope.
-#[cfg(test)]
+/// The cumulative stub set at `tops`: every eligible replaceable record and
+/// every existing stub of the scope. The delta's fallback and its oracle.
 fn stubs_oracle(
     graph: &Graph,
     scope: RoomScopeIdBody,
-    state: &super::GovernanceState,
+    group: bool,
     tops: &BTreeMap<ChainRef, u64>,
 ) -> Vec<Vec<u8>> {
-    let group = state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
     let writes = replaceable_writes(graph, scope);
     let mut dominated: BTreeMap<SubjectId, BTreeSet<NodeId>> = BTreeMap::new();
     for (subject, candidates) in &writes {
@@ -2075,7 +2031,9 @@ fn stubs_oracle(
                 operation: *id,
                 chain: *graph.chains[stub.chain].chain_ref.as_bytes(),
                 seq: stub.seq,
+                previous: stub.previous,
                 newest_losses: stub.newest_losses.clone(),
+                frontier: stored.frontier.clone(),
                 depth: stub.depth,
                 body_bytes: stub.body_bytes,
                 write_clocks: stored.write_clocks_digest(),
@@ -2110,7 +2068,9 @@ fn stubs_oracle(
             operation: record.id(),
             chain: *graph.chains[record.chain].chain_ref.as_bytes(),
             seq: record.seq(),
+            previous: record.body().previous_operation_id,
             newest_losses: graph.newest_loss_ids(node),
+            frontier: graph.stub_of(node).frontier,
             depth: record.depth,
             body_bytes,
             write_clocks: graph.stub_of(node).write_clocks_digest(),
@@ -2211,9 +2171,44 @@ impl GovernanceEvaluator {
         let due = records.saturating_sub(base_records) >= GOVERNANCE_CHECKPOINT_DUE_RECORDS
             || bytes.saturating_sub(base_bytes) >= GOVERNANCE_CHECKPOINT_DUE_BYTES;
         due.then(|| {
-            self.newest_checkpoint(channel)
+            self.newest_checkpoint_in_scope_heads(channel)
                 .map(|(operation_id, _)| operation_id)
         })
+    }
+
+    /// The newest effective checkpoint of `channel` that lies in the causal
+    /// past of every present head of its scope: the heads the next checkpoint
+    /// names, so the `previous` it states is in its own past on every peer.
+    fn newest_checkpoint_in_scope_heads(
+        &self,
+        channel: Option<RoomChannelId>,
+    ) -> Option<(RoomOperationId, &CheckpointDigest)> {
+        let heads: Vec<NodeId> = match channel {
+            None => self.graph.space_heads.iter().copied().collect(),
+            Some(channel) => self
+                .graph
+                .channel_heads
+                .get(&channel)
+                .into_iter()
+                .flatten()
+                .copied()
+                .collect(),
+        };
+        let subject = SubjectId::of(&checkpoint_subject(channel));
+        self.graph
+            .bucket(Watch::Subject(subject))
+            .iter()
+            .filter(|node| self.graph.nodes[**node].verdict.is_effective())
+            .filter(|node| {
+                heads
+                    .iter()
+                    .all(|head| *head == **node || self.graph.in_past(*head, **node))
+            })
+            .filter_map(|node| {
+                let record = &self.graph.nodes[*node];
+                Some((record.id(), record.digest.get()?))
+            })
+            .max_by_key(|(operation_id, digest)| (digest.covered_records, *operation_id))
     }
 
     /// The newest effective checkpoint of the Space's scope (`channel`
@@ -2356,11 +2351,12 @@ impl GovernanceEvaluator {
             _ => return None,
         }
         let scope = self.graph.nodes[node].body().scope;
-        let state = self.state();
+        let group =
+            self.state().space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
         Some(stubs_oracle(
             &self.graph,
             scope,
-            &state,
+            group,
             &checkpoint_tops(&self.graph, node),
         ))
     }

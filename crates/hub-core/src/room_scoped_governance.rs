@@ -935,6 +935,9 @@ impl GovernanceHeader {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnknownGovernancePart {
     Action(UnknownPart),
+    /// A critical field of the header's own extension region, this build not
+    /// knowing the field.
+    Header(u16),
     Subject(u16),
 }
 
@@ -946,6 +949,7 @@ impl UnknownGovernancePart {
     pub const fn is_critical(self) -> bool {
         match self {
             Self::Action(part) => part.is_critical(),
+            Self::Header(_) => true,
             Self::Subject(code) => code % 2 == 1,
         }
     }
@@ -989,6 +993,9 @@ impl GovernanceRecord {
                 part,
             })
         };
+        if let Some(field) = self.header.ext.unknown_critical() {
+            return Ok(unknown(UnknownGovernancePart::Header(field)));
+        }
         if let Some(field) = self.action.ext.unknown_critical() {
             return Ok(unknown(UnknownGovernancePart::Action(
                 UnknownPart::CriticalField(field),
@@ -1039,9 +1046,19 @@ pub fn decode_governance_record(
 pub fn decode_governance_record_body(bytes: &[u8]) -> Result<GovernanceRecord, CanonicalWireError> {
     match decode_canonical_body::<GovernanceRecord>(bytes) {
         Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(_))) => {
-            let record: GovernanceRecord =
-                postcard::from_bytes(bytes).map_err(CanonicalWireError::Decode)?;
-            if encode_canonical_body(&record)? != bytes {
+            // The canonical encoding leaves an empty trailing region off, so a
+            // body ending where the action's region would begin still reads.
+            let record: GovernanceRecord = match postcard::from_bytes(bytes) {
+                Ok(record) => record,
+                Err(postcard::Error::DeserializeUnexpectedEnd) => {
+                    let mut restored = bytes.to_vec();
+                    restored.push(0);
+                    postcard::from_bytes(&restored).map_err(CanonicalWireError::Decode)?
+                }
+                Err(error) => return Err(CanonicalWireError::Decode(error)),
+            };
+            crate::codec::validate_nested_body_size(&record.header)?;
+            if crate::codec::encode_canonical_body_opaque(&record)? != bytes {
                 return Err(CanonicalWireError::NonCanonical);
             }
             Ok(record)
@@ -1159,3 +1176,62 @@ canonical_body!(
     ROOM_SCOPED_CHAIN_REF_ID_BODY_BYTES,
     RoomScopedChainRefIdBody::validate_shape
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        bounded::BoundedVec,
+        ids::RoomOperationId,
+        room_scoped_control::{
+            DecodedRoomScopedControlAction, RoomScopedControlAction, RoomSpaceArchivedAction,
+        },
+        wire::WireVersion,
+    };
+
+    fn record_with_header_field(field: u16) -> GovernanceRecord {
+        let mut header = GovernanceHeader {
+            writes: BoundedVec::new(vec![]).unwrap(),
+            reads: BoundedVec::new(vec![]).unwrap(),
+            authority: BoundedVec::new(vec![RoomOperationId::from_bytes([0x31; 32])]).unwrap(),
+            ext: Default::default(),
+        };
+        header.ext.unknown.push(field, vec![0x2a]);
+        GovernanceRecord {
+            header,
+            action: RoomScopedControlAction::space_archived(&RoomSpaceArchivedAction {
+                version: WireVersion::new(),
+                ext: Default::default(),
+            })
+            .unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_critical_header_field_is_a_critical_unknown_record_not_an_undecodable_body() {
+        let record = record_with_header_field(1);
+        let bytes = crate::codec::encode_canonical_body_opaque(&record).unwrap();
+        let decoded = decode_governance_record_body(&bytes)
+            .expect("a critical header field still reads as an opaque record");
+        assert_eq!(decoded, record);
+        assert!(matches!(
+            decoded.decode_action(),
+            Ok(DecodedRoomScopedControlAction::Unknown(unknown))
+                if unknown.part == UnknownGovernancePart::Header(1)
+                    && unknown.part.is_critical()
+        ));
+    }
+
+    #[test]
+    fn an_ignorable_header_field_leaves_the_action_known() {
+        let record = record_with_header_field(2);
+        let bytes = encode_canonical_body(&record).unwrap();
+        let decoded = decode_governance_record_body(&bytes)
+            .expect("an even header field is kept and ignored");
+        assert_eq!(decoded, record);
+        assert!(matches!(
+            decoded.decode_action(),
+            Ok(DecodedRoomScopedControlAction::SpaceArchived(_))
+        ));
+    }
+}

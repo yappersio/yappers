@@ -13,11 +13,13 @@
 //! still waiting may never be stored, and naming it would leave every peer
 //! waiting on it.
 
+use std::collections::BTreeMap;
+
 use hub_core::{
     bounded::BoundedVec,
     channel_key_epoch::derive_channel_key_epoch_id,
     codec::OpaqueExtensions,
-    ids::{AccountId, DeviceId, RoomOperationId},
+    ids::{AccountId, ChainRef, DeviceId, RoomOperationId},
     limits::GOVERNANCE_NAMED_IDS,
     room_category::derive_room_category_id,
     room_scope::RoomScopeIdBody,
@@ -279,27 +281,32 @@ pub(super) fn subject_heads(
                 && (verdict.is_admitted() || *verdict == GovernanceVerdict::Held)
         })
         .collect();
-    let stored_ids: std::collections::BTreeSet<NodeId> = stored.iter().copied().collect();
+    // A dominator must hold this record's dot, so only a version whose clock
+    // for the record's chain reaches its sequence can be one: index the
+    // stored clocks by chain once per draft instead of comparing every pair.
+    let mut by_chain: BTreeMap<ChainRef, Vec<(u64, NodeId)>> = BTreeMap::new();
+    for node in &stored {
+        if let Some(clock) = super::subject::derived_clock(graph, *node, subject) {
+            for (chain, seq) in clock.entries() {
+                by_chain.entry(chain).or_default().push((seq, *node));
+            }
+        }
+    }
+    for entries in by_chain.values_mut() {
+        entries.sort_unstable_by_key(|(seq, _)| std::cmp::Reverse(*seq));
+    }
     let mut heads: Vec<NodeId> = stored
         .iter()
         .copied()
         .filter(|node| {
-            // A record that superseded this one names it, so the dominating
-            // record is almost always one of its direct namers: try those
-            // first, and fall back to the whole bucket only when none is.
-            let named_by_a_dominant =
-                graph
-                    .namers
-                    .get(&graph.nodes[*node].id())
-                    .is_some_and(|namers| {
-                        namers.iter().any(|namer| {
-                            stored_ids.contains(namer) && ctx.dominates(*namer, subject, *node)
-                        })
-                    });
-            !named_by_a_dominant
-                && !stored
-                    .iter()
-                    .any(|other| other != node && ctx.dominates(*other, subject, *node))
+            let record = &graph.nodes[*node];
+            let chain = graph.chains[record.chain].chain_ref;
+            let seq = record.seq();
+            !by_chain.get(&chain).is_some_and(|entries| {
+                entries.iter().any(|(at, other)| {
+                    *at >= seq && other != node && ctx.dominates(*other, subject, *node)
+                })
+            })
         })
         .collect();
     heads.sort_by_key(|node| {

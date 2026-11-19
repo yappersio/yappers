@@ -603,7 +603,9 @@ fn derived_frontier_size(frontier: &graph::Derived) -> (usize, usize) {
         + public_entries * size_of::<RoomOperationId>()
         + frontier.maxima.len() * size_of::<(usize, Vec<graph::NodeId>)>()
         + index_entries * size_of::<graph::NodeId>()
-        + frontier.stubbed.len() * size_of::<(usize, (u64, RoomOperationId))>();
+        + frontier.stubbed.len() * size_of::<(usize, Vec<(u64, RoomOperationId)>)>()
+        + frontier.stubbed.values().map(Vec::len).sum::<usize>()
+            * size_of::<(u64, RoomOperationId)>();
     (entries, bytes)
 }
 
@@ -1350,10 +1352,11 @@ impl GovernanceEvaluator {
     /// (P-FORWARD-COMPAT slice 4; see "Records this build cannot apply").
     #[must_use]
     pub fn update_required(&self) -> bool {
+        let ctx = rules::Ctx::new(&self.graph, &self.cuts, self.now_ms);
         self.graph
             .bucket(Watch::CriticalUnknown)
             .iter()
-            .any(|node| self.graph.nodes[*node].verdict.is_admitted())
+            .any(|node| self.graph.nodes[*node].verdict.is_admitted() && ctx.manages_space(*node))
     }
 
     /// Whether an anchor naming `heads` holds the loss `loss` (P-SPACE-AUTHZ

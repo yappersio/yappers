@@ -396,6 +396,14 @@ pub struct GovernanceState {
     /// of the grant it revoked: one descriptor per revocation, never one
     /// take per member it reaches (rules lane R2, D1).
     access_revocations: Sharded<RoomOperationId, (RoomChannelId, RoomChannelAccessGrantee)>,
+    /// Each channel to its access revocations of one member grant, by
+    /// account: the index `unrecorded_losses_among` reads instead of every
+    /// revocation once per candidate.
+    access_by_member: Sharded<RoomChannelId, BTreeMap<AccountId, BTreeSet<RoomOperationId>>>,
+    /// Each channel to its access revocations of one role grant, by role.
+    access_by_role: Sharded<RoomChannelId, BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>>,
+    /// Each channel to its access revocations of an everyone grant.
+    access_by_everyone: Sharded<RoomChannelId, BTreeSet<RoomOperationId>>,
     /// Each effective role reduction or deletion that reaches a channel, to
     /// its role: one descriptor per loss, never one take per holder (rules
     /// lane R2, D2).
@@ -471,6 +479,9 @@ impl GovernanceState {
             bans: Sharded::default(),
             open_invites: Sharded::default(),
             access_revocations: Sharded::default(),
+            access_by_member: Sharded::default(),
+            access_by_role: Sharded::default(),
+            access_by_everyone: Sharded::default(),
             role_losses: Sharded::default(),
             role_channels: Sharded::default(),
             takes: Sharded::default(),
@@ -577,6 +588,9 @@ impl GovernanceState {
             bans,
             open_invites,
             access_revocations,
+            access_by_member,
+            access_by_role,
+            access_by_everyone,
             role_losses,
             role_channels,
             takes,
@@ -1699,18 +1713,50 @@ impl GovernanceState {
                     unrecorded.insert((loss, account));
                 }
             }
-            for (loss, (channel, _)) in self.access_revocations.iter() {
-                let incarnations = self.access_loss_incarnations(*loss, account);
-                if *channel == channel_id
-                    && !self.view.statement_free(*loss)
-                    && !self.records.contains_key(&(*loss, channel_id, account))
+            // Only this channel's revocations that reach the account: its
+            // member grants, the grants of its roles and everyone's, never
+            // every revocation once per candidate.
+            let mut reaching: BTreeSet<RoomOperationId> = self
+                .access_by_member
+                .get(&channel_id)
+                .and_then(|by_account| by_account.get(&account))
+                .into_iter()
+                .flatten()
+                .copied()
+                .collect();
+            for role in self
+                .members
+                .get(&account)
+                .into_iter()
+                .flat_map(|member| member.roles.keys())
+            {
+                reaching.extend(
+                    self.access_by_role
+                        .get(&channel_id)
+                        .and_then(|by_role| by_role.get(role))
+                        .into_iter()
+                        .flatten()
+                        .copied(),
+                );
+            }
+            reaching.extend(
+                self.access_by_everyone
+                    .get(&channel_id)
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            );
+            for loss in reaching {
+                let incarnations = self.access_loss_incarnations(loss, account);
+                if !self.view.statement_free(loss)
+                    && !self.records.contains_key(&(loss, channel_id, account))
                     && !incarnations.is_empty()
                     && (authors
                         || incarnations
                             .iter()
                             .any(|incarnation| cuts_lane(*incarnation)))
                 {
-                    unrecorded.insert((*loss, account));
+                    unrecorded.insert((loss, account));
                 }
             }
             for grant in self.view.grants.get(&account).into_iter().flatten() {
@@ -1825,6 +1871,59 @@ impl GovernanceState {
                 })
                 .collect(),
             _ => BTreeSet::new(),
+        }
+    }
+
+    /// Adds or removes one access revocation from the per-grantee index.
+    pub(super) fn index_access_revocation(
+        &mut self,
+        loss: RoomOperationId,
+        channel: RoomChannelId,
+        grantee: RoomChannelAccessGrantee,
+        add: bool,
+    ) {
+        fn update_key<K: Ord + Clone>(
+            index: &mut Sharded<RoomChannelId, BTreeMap<K, BTreeSet<RoomOperationId>>>,
+            channel: RoomChannelId,
+            key: K,
+            loss: RoomOperationId,
+            add: bool,
+        ) {
+            index.update(
+                channel,
+                |by_key| {
+                    if add {
+                        by_key.entry(key.clone()).or_default().insert(loss);
+                    } else if let Some(losses) = by_key.get_mut(&key) {
+                        losses.remove(&loss);
+                        if losses.is_empty() {
+                            by_key.remove(&key);
+                        }
+                    }
+                },
+                BTreeMap::is_empty,
+            );
+        }
+        match grantee {
+            RoomChannelAccessGrantee::Member { account_id, .. } => {
+                update_key(&mut self.access_by_member, channel, account_id, loss, add);
+            }
+            RoomChannelAccessGrantee::Role { role_id } => {
+                update_key(&mut self.access_by_role, channel, role_id, loss, add);
+            }
+            RoomChannelAccessGrantee::Everyone => {
+                self.access_by_everyone.update(
+                    channel,
+                    |losses| {
+                        if add {
+                            losses.insert(loss);
+                        } else {
+                            losses.remove(&loss);
+                        }
+                    },
+                    BTreeSet::is_empty,
+                );
+            }
         }
     }
 

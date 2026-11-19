@@ -3551,6 +3551,13 @@ impl<'a> Ctx<'a> {
         Ok(self.standing(node)?.verdict(needed, denied))
     }
 
+    /// Whether `node`'s author holds `MANAGE_SPACE` at it: only such a
+    /// critical unknown record locks management (F2).
+    pub(super) fn manages_space(&self, node: NodeId) -> bool {
+        self.standing(node)
+            .is_ok_and(|standing| standing.holds(RoomPermissions::MANAGE_SPACE))
+    }
+
     fn require_info(&self, node: NodeId, denied: ScopedRejectReason) -> Judged<GovernanceVerdict> {
         let standing = self.standing(node)?;
         let manage = standing.verdict(RoomPermissions::MANAGE_SPACE, denied);
@@ -4269,19 +4276,37 @@ impl<'a> Ctx<'a> {
                 self.governance_checkpoint(node, checkpoint)
             }
             Action::Unknown(unknown) => {
-                // Only management authority may stop this build from signing.
-                let needed = if unknown.is_critical() {
-                    RoomPermissions::MANAGE_SPACE
-                } else {
-                    RoomPermissions::NONE
-                };
-                let verdict = self.require(node, needed, Reason::UnknownToThisBuild)?;
-                Ok(if verdict.is_effective() {
-                    no_effect(Reason::UnknownToThisBuild)
-                } else if unknown.is_critical() && verdict.is_admitted() {
-                    reject(Reason::UnknownToThisBuild)
-                } else {
-                    verdict
+                // Only management authority may stop this build from signing;
+                // a member's critical record is its own lack of effect (F2),
+                // not a rejection of the author's chain.
+                if !unknown.is_critical() {
+                    let verdict =
+                        self.require(node, RoomPermissions::NONE, Reason::UnknownToThisBuild)?;
+                    return Ok(if verdict.is_effective() {
+                        no_effect(Reason::UnknownToThisBuild)
+                    } else {
+                        verdict
+                    });
+                }
+                let standing = self.standing(node)?;
+                let verdict =
+                    standing.verdict(RoomPermissions::MANAGE_SPACE, Reason::UnknownToThisBuild);
+                Ok(match verdict {
+                    GovernanceVerdict::Held => GovernanceVerdict::Held,
+                    GovernanceVerdict::Effective | GovernanceVerdict::NoEffect(_) => {
+                        no_effect(Reason::UnknownToThisBuild)
+                    }
+                    GovernanceVerdict::Reject(_) => {
+                        // A member without the bit stays a member and keeps
+                        // its chain; an author with no member standing is
+                        // refused.
+                        if standing.kept.is_some() || standing.had.is_some() {
+                            no_effect(Reason::UnknownToThisBuild)
+                        } else {
+                            reject(Reason::UnknownToThisBuild)
+                        }
+                    }
+                    _ => verdict,
                 })
             }
         }
