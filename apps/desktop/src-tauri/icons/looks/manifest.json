@@ -1,0 +1,22 @@
+{
+  "default": "sky-light",
+  "source_files": [
+    "app-icon.svg",
+    "app-icon-macos.svg",
+    "app-icon-ios.svg",
+    "app-icon-android-foreground.svg",
+    "app-icon-android-monochrome.svg"
+  ],
+  "looks": {
+    "sky-light": "33ff3dd0c99d3dd923c50defdd400c48f7148e68b92e391b934468cd66d42bf7",
+    "sky-dark": "7a6a86c8c7c2e36be9c8b0283473a3022ff56c69d9aea24720a22678f128991e",
+    "night-dark": "7947ebf1736ae73a92831ea1807e66b856aae9a60c87ae0be98921478f9edc49",
+    "lens-light": "cccebc32372fc5824ad57aa65d235cb00beb13a6bfab218c666ae3e2d67c9807",
+    "lens-dark": "02f76a87f14bc9603720190c52fc4c2b938b970bc952e56014efc09b335010d7",
+    "horizon-dark": "c2325463b6317eaacf5f3634b5ae4f66b4ad0ecae15e0320d7185e24084d4795",
+    "pixel-light": "66f32eb0a6b78880038addb101893c498d00f036779d39c7260fccdb3fd193d5",
+    "pixel-dark": "ddb79f34e26775bae92f96c72169dfdc3f5e353a7e53ab6b9d0962df008ad122",
+    "relay-dark": "a658b3a1433636dc085b09df0ca8ce2b3df4493953697b228e99832a7134af68",
+    "terminal-dark": "36361e66174d99bfd7807074f6728ac7bdacb151a418d7f6bd7de5cf220a5a47"
+  }
+}
