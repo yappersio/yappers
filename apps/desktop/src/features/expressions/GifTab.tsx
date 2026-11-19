@@ -32,11 +32,12 @@ const SEARCH_DEBOUNCE_MS = 350;
  */
 export function GifTab({
   confirmed,
-  rating = "pg-13",
+  rating,
   onPick,
 }: {
   confirmed: boolean;
-  rating?: string;
+  /** The rating every request sends; `null` while it is read, so nothing is requested. */
+  rating: string | null;
   onPick?(gif: PickedGif): void | Promise<void>;
 }) {
   const { locale, messages } = useI18n();
@@ -64,7 +65,7 @@ export function GifTab({
   }, []);
 
   const load = (offset: number, append: boolean) => {
-    if (!confirmed) return;
+    if (!confirmed || rating === null) return;
     controller.current?.abort();
     const request = new AbortController();
     controller.current = request;
@@ -101,7 +102,7 @@ export function GifTab({
   };
 
   useEffect(() => {
-    if (!confirmed) return;
+    if (!confirmed || rating === null) return;
     if (!giphyConfigured()) {
       setView({ kind: "unavailable" });
       return;

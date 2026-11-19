@@ -16,6 +16,7 @@ import { mobileReducedMotion } from "../../mobile/mobileSpring";
 import { EmojiPickerBody } from "../composer/EmojiPicker";
 import { useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
 import { GifTab } from "./GifTab";
+import { DM_GIPHY_RATING, pickerGiphyRating, type GiphyRatingCode } from "./giphyRating";
 import { StickerTab, type PickedSticker, type StickerSpaceContext } from "./StickerTab";
 import { giphyAllowed, needsGifPrivacy } from "./expressionSessionStore";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
@@ -225,6 +226,20 @@ export function ExpressionPickerBody({
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [allowedThisOpen, setAllowedThisOpen] = useState(false);
   const tab = initialTab ?? storedTab;
+  const spaceId = space?.spaceId;
+  // Review H4: read once per open, before the GIF tab makes any request.
+  const [rating, setRating] = useState<GiphyRatingCode | null>(
+    spaceId === undefined ? DM_GIPHY_RATING : null,
+  );
+  useEffect(() => {
+    let live = true;
+    void pickerGiphyRating(spaceId).then((value) => {
+      if (live) setRating(value);
+    });
+    return () => {
+      live = false;
+    };
+  }, [spaceId]);
   const chooseTab = (next: ExpressionTab) => {
     if (next !== "gif" || allowedThisOpen || !needsGifPrivacy(settings, confirmed)) {
       setTab(next);
@@ -284,6 +299,7 @@ export function ExpressionPickerBody({
         ) : tab === "gif" ? (
           <GifTab
             confirmed={giphyAllowed(settings) || confirmed || allowedThisOpen}
+            rating={rating}
             onPick={onSendGif}
           />
         ) : (
