@@ -67,6 +67,24 @@ fn live_documents(
         .filter(|document_id| !retired.contains(document_id))
         .count()
 }
+
+/// The view's live friend rows: a retained retired row takes no live slot.
+fn live_peer_count<'row>(
+    rows: impl Iterator<Item = &'row hub_core::account_view::AccountViewPeerRow>,
+) -> usize {
+    rows.filter(|row| row.retired.is_none()).count()
+}
+
+/// The relationship documents of the view's retired rows, which a catalog does not list.
+fn retired_documents<'row>(
+    rows: impl Iterator<Item = &'row hub_core::account_view::AccountViewPeerRow>,
+) -> std::collections::BTreeSet<hub_core::ids::DocumentId> {
+    rows.filter_map(|row| {
+        row.retired
+            .and(row.document.as_ref().map(|document| document.document_id))
+    })
+    .collect()
+}
 impl RelationshipRepository<'_> {
     /// Catalog reservations add only empty peer/frontier metadata. Actual lane
     /// and contact growth is guarded again when each document commits.
@@ -139,12 +157,13 @@ impl RelationshipRepository<'_> {
             .prepare_current_checkpoint_cas(receipt, validated)
             .map_err(|_| RelationshipStoreError::RetirementCasConflict)?;
         let account = view.account_id();
-        let already_live = view.peer(peer).is_some();
+        let already_live = view.peer(peer).is_some_and(|row| row.retired.is_none());
         if peer == account
             || (!already_live
                 && view.state().live_friend_slots as usize >= limits::MAX_RELATIONSHIP_PEERS)
             || (!already_live
-                && view.state().peer_count as usize >= hub_core::device_catalog::MAX_CATALOG_PEERS)
+                && live_peer_count(view.peers().values().map(|row| row.as_ref()))
+                    >= hub_core::device_catalog::MAX_CATALOG_PEERS)
             || live_documents(
                 view.header()
                     .documents
@@ -157,7 +176,7 @@ impl RelationshipRepository<'_> {
                             .filter_map(|row| row.document.as_ref())
                             .map(|document| document.document_id),
                     ),
-                &Default::default(),
+                &retired_documents(view.peers().values().map(|row| row.as_ref())),
             ) >= hub_core::device_catalog::MAX_CATALOG_ENTRIES
         {
             return Err(RelationshipStoreError::SnapshotSizeQuota);
@@ -185,14 +204,15 @@ impl RelationshipRepository<'_> {
         // A current row view answers every count and the ended pair, so a caller that holds
         // one reads no relationship peer's evidence: the candidate only supplies its CAS.
         if let Some(view) = view {
-            let already_live = view.peer(peer).is_some();
+            let already_live = view.peer(peer).is_some_and(|row| row.retired.is_none());
             if !already_live
                 && view.state().live_friend_slots as usize >= limits::MAX_RELATIONSHIP_PEERS
             {
                 return Err(RelationshipStoreError::PeerQuotaExceeded);
             }
             if (!already_live
-                && view.state().peer_count as usize >= hub_core::device_catalog::MAX_CATALOG_PEERS)
+                && live_peer_count(view.peers().values().map(|row| row.as_ref()))
+                    >= hub_core::device_catalog::MAX_CATALOG_PEERS)
                 || live_documents(
                     view.header()
                         .documents
@@ -205,7 +225,7 @@ impl RelationshipRepository<'_> {
                                 .filter_map(|row| row.document.as_ref())
                                 .map(|document| document.document_id),
                         ),
-                    &Default::default(),
+                    &retired_documents(view.peers().values().map(|row| row.as_ref())),
                 ) >= hub_core::device_catalog::MAX_CATALOG_ENTRIES
             {
                 return Err(RelationshipStoreError::SnapshotSizeQuota);
