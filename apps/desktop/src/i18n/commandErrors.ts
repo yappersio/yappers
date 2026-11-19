@@ -28,6 +28,8 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["connection_privacy_restart", "Your choice was saved, but the network could not restart. Restart Yappers to reconnect.", "Tercihin kaydedildi ama ağ yeniden başlatılamadı. Bağlanmak için Yappers’ı yeniden başlat."],
   ["push_settings_unavailable", "Wake-up push settings could not be saved or read. Try again.", "Uyandırma bildirimi ayarları okunamadı veya kaydedilemedi. Tekrar dene."],
   ["invalid_push_token", "The native push registration is invalid. Try again.", "Cihazın bildirim kaydı geçersiz. Tekrar dene."],
+  ["invalid_app_icon_look", "That look has no app icon. Pick a look from the list and try again.", "Bu görünümün uygulama simgesi yok. Listeden bir görünüm seçip tekrar dene."],
+  ["app_icon_unavailable", "The app icon could not be changed. The current icon stays.", "Uygulama simgesi değiştirilemedi. Geçerli simge kalıyor."],
   ["platform_vault_unavailable platform_vault_access_failed app_password_keystore_unavailable app_password_keystore_failed", "Secure storage couldn't be opened. Unlock your system key store, then try again.", "Güvenli depo açılamadı. Bilgisayarının ya da anahtar deposunun kilidini açıp tekrar dene."],
   ["clock_unavailable", "The device clock could not be read. Check the date and time, then try again.", "Cihazın saati okunamadı. Tarih ve saati kontrol edip tekrar dene."],
   ["store_io_failed", "Local data could not be opened. Check disk space and folder access, then restart Yappers.", "Yerel veriler açılamadı. Disk alanını ve klasör iznini kontrol edip Yappers'ı yeniden başlat."],

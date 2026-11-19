@@ -73,6 +73,10 @@ targets:
     settings:
       base:
         ENABLE_BITCODE: false
+        # Alternate app icons per look (lane app-icon, 2026-11-19). The
+        # asset catalog supplies setAlternateIconName's names and Info.plist.
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconSkyDark AppIconNightDark AppIconLensLight AppIconLensDark AppIconHorizonDark AppIconPixelLight AppIconPixelDark AppIconRelayDark AppIconTerminalDark"
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: true
         ARCHS: [arm64]
         VALID_ARCHS: arm64 
         LIBRARY_SEARCH_PATHS[arch=x86_64]: $(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)

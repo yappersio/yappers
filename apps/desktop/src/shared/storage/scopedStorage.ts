@@ -19,6 +19,9 @@ export const LOCALE_KEY = "hub.locale.v1";
 /** The device's mobile haptic choice. */
 export const MOBILE_HAPTICS_KEY = "hub.mobile.haptics.v1";
 
+/** The device's "Match app icon to look" choice (mobile, default off). */
+export const APP_ICON_MATCH_KEY = "hub.app-icon-match.v1";
+
 /** The device's push-to-talk key: it names this machine's keyboard. */
 export const VOICE_SHORTCUT_KEY = "hub.voice.pushToTalkShortcut.v1";
 
@@ -30,7 +33,8 @@ export const MIRROR_RELOAD_KEY = "yappers.account-mirror-reload.v1";
 
 /** The keys that belong to the device rather than to an account. */
 export const DEVICE_KEYS = [
-  LOCALE_KEY, MOBILE_HAPTICS_KEY, VOICE_SHORTCUT_KEY, ACTIVE_SLOT_KEY, LOOK_SEED_KEY,
+  LOCALE_KEY, MOBILE_HAPTICS_KEY, APP_ICON_MATCH_KEY, VOICE_SHORTCUT_KEY, ACTIVE_SLOT_KEY,
+  LOOK_SEED_KEY,
 ] as const;
 
 /** One of the device keys. */

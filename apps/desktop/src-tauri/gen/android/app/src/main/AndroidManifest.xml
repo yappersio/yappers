@@ -45,12 +45,7 @@
             android:label="@string/main_activity_title"
             android:name=".MainActivity"
             android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-                <!-- AndroidTV support -->
-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
-            </intent-filter>
+            <!-- The launcher entries are the app-icon aliases below, one per look. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -74,6 +69,116 @@
                 <data android:path="/fr/" />
             </intent-filter>
         </activity>
+
+        <!-- App icon per look (owner 2026-11-19): one launcher alias per look id,
+             switched by AppIconSwitch with DONT_KILL_APP. The default alias is the
+             shipped icon; sky-light is the same approved icon. Only one is enabled. -->
+        <activity-alias
+            android:name=".LauncherDefault"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:label="@string/main_activity_title"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <!-- AndroidTV support -->
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Activity aliases have no Kotlin class; the names match AppIconAliases.ALL. -->
+        <activity-alias android:name=".LauncherSkyLight" android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
+            android:label="@string/main_activity_title" android:exported="true" android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherSkyDark" android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_sky_dark" android:roundIcon="@mipmap/ic_launcher_sky_dark_round"
+            android:label="@string/main_activity_title" android:exported="true" android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherNightDark" android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_night_dark" android:roundIcon="@mipmap/ic_launcher_night_dark_round"
+            android:label="@string/main_activity_title" android:exported="true" android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherLensLight" android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lens_light" android:roundIcon="@mipmap/ic_launcher_lens_light_round"
+            android:label="@string/main_activity_title" android:exported="true" android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherLensDark" android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lens_dark" android:roundIcon="@mipmap/ic_launcher_lens_dark_round"
+            android:label="@string/main_activity_title" android:exported="true" android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherHorizonDark" android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_horizon_dark" android:roundIcon="@mipmap/ic_launcher_horizon_dark_round"
+            android:label="@string/main_activity_title" android:exported="true" android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherPixelLight" android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_pixel_light" android:roundIcon="@mipmap/ic_launcher_pixel_light_round"
+            android:label="@string/main_activity_title" android:exported="true" android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherPixelDark" android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_pixel_dark" android:roundIcon="@mipmap/ic_launcher_pixel_dark_round"
+            android:label="@string/main_activity_title" android:exported="true" android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherRelayDark" android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_relay_dark" android:roundIcon="@mipmap/ic_launcher_relay_dark_round"
+            android:label="@string/main_activity_title" android:exported="true" android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherTerminalDark" android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_terminal_dark" android:roundIcon="@mipmap/ic_launcher_terminal_dark_round"
+            android:label="@string/main_activity_title" android:exported="true" android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <!-- No token or analytics before the persisted Rust push choice enables FCM. -->
         <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
