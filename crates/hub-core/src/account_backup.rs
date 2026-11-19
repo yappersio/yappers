@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     codec::{
-        CanonicalBody, CanonicalShapeError, decode_canonical_body, encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
+        encode_canonical_body, private,
     },
     ids::{AccountId, DeviceId},
     wire::{Ed25519Signature, WireVersion},
@@ -18,7 +19,11 @@ pub const MAX_ACCOUNT_BACKUP_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ACCOUNT_BACKUP_ENVELOPE_BYTES: usize = 512;
 pub const ACCOUNT_BACKUP_HEADER_BYTES: usize = 12;
 pub const ACCOUNT_BACKUP_TAG_BYTES: usize = 16;
-pub const ACCOUNT_BACKUP_FILE_MAGIC: &[u8; 8] = b"HUBABK\0\x01";
+/// The file magic before its plaintext framing version.
+pub const ACCOUNT_BACKUP_FILE_MAGIC_PREFIX: &[u8; 7] = b"HUBABK\0";
+/// The plaintext framing this build writes: a big-endian `u32` length, the
+/// payload, then zero padding to the next 64 KiB bucket.
+pub const ACCOUNT_BACKUP_FRAMING_VERSION: u8 = 1;
 
 pub const ACCOUNT_BACKUP_AAD_DOMAIN: &[u8] = b"hub.account-backup-aad.v1";
 pub const ACCOUNT_BACKUP_XCHACHA20_POLY1305: u16 = 1;
@@ -140,8 +145,20 @@ impl CanonicalBody for AccountBackupEnvelope {
 pub enum AccountBackupFormatError {
     #[error("account backup exceeds the encoded blob limit")]
     TooLarge,
+    /// A newer app wrote this backup's framing or AEAD. The data is good;
+    /// updating the app opens it, and this build never rewrites it.
+    #[error("account backup was written by a newer app; update the app to open it")]
+    NeedsNewerApp,
     #[error("account backup format is invalid or unsupported")]
     Invalid,
+}
+
+fn backup_shape_error(error: CanonicalShapeError) -> AccountBackupFormatError {
+    if error.unknown_part().is_some() {
+        AccountBackupFormatError::NeedsNewerApp
+    } else {
+        AccountBackupFormatError::Invalid
+    }
 }
 
 /// Checks the entire file, not merely its ciphertext. Only the small canonical
@@ -172,7 +189,8 @@ pub fn encode_account_backup(
     let length = account_backup_encoded_len(envelope)?;
     let encoded = encode_canonical_body(envelope).map_err(|_| AccountBackupFormatError::Invalid)?;
     let mut blob = Vec::with_capacity(length);
-    blob.extend_from_slice(ACCOUNT_BACKUP_FILE_MAGIC);
+    blob.extend_from_slice(ACCOUNT_BACKUP_FILE_MAGIC_PREFIX);
+    blob.push(ACCOUNT_BACKUP_FRAMING_VERSION);
     blob.extend_from_slice(&(encoded.len() as u32).to_be_bytes());
     blob.extend_from_slice(&encoded);
     blob.extend_from_slice(ciphertext);
@@ -191,7 +209,14 @@ pub fn decode_account_backup(
     if blob.len() > MAX_ACCOUNT_BACKUP_BYTES {
         return Err(AccountBackupFormatError::TooLarge);
     }
-    if blob.len() < ACCOUNT_BACKUP_HEADER_BYTES || &blob[..8] != ACCOUNT_BACKUP_FILE_MAGIC {
+    if blob.len() < ACCOUNT_BACKUP_HEADER_BYTES || &blob[..7] != ACCOUNT_BACKUP_FILE_MAGIC_PREFIX {
+        return Err(AccountBackupFormatError::Invalid);
+    }
+    let framing = blob[7];
+    if framing > ACCOUNT_BACKUP_FRAMING_VERSION {
+        return Err(AccountBackupFormatError::NeedsNewerApp);
+    }
+    if framing != ACCOUNT_BACKUP_FRAMING_VERSION {
         return Err(AccountBackupFormatError::Invalid);
     }
     let envelope_len = u32::from_be_bytes(
@@ -208,14 +233,19 @@ pub fn decode_account_backup(
     let encoded = blob
         .get(ACCOUNT_BACKUP_HEADER_BYTES..end)
         .ok_or(AccountBackupFormatError::Invalid)?;
-    let envelope: AccountBackupEnvelope =
-        decode_canonical_body(encoded).map_err(|_| AccountBackupFormatError::Invalid)?;
+    let envelope: AccountBackupEnvelope = match decode_canonical_body(encoded) {
+        Ok(envelope) => envelope,
+        Err(CanonicalWireError::Unknown(_)) => {
+            return Err(AccountBackupFormatError::NeedsNewerApp);
+        }
+        Err(_) => return Err(AccountBackupFormatError::Invalid),
+    };
     // Explicitly validate even if a generic decoder changes its shape policy.
     envelope
         .unsigned
         .metadata
         .validate_shape()
-        .map_err(|_| AccountBackupFormatError::Invalid)?;
+        .map_err(backup_shape_error)?;
     if account_backup_encoded_len(&envelope)? != blob.len() {
         return Err(AccountBackupFormatError::Invalid);
     }

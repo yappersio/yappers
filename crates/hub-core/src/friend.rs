@@ -86,11 +86,12 @@ impl FriendDecisionBody {
 }
 
 impl FriendPacketBody {
-    /// A packet-level kind this build does not know is valid carrier data (P-FORWARD-COMPAT):
-    /// the receive path parks it as opaque content and receipts it, so only its structural
-    /// packet shape is checked here. Every known kind keeps its exact role and payload class.
+    /// A packet-level kind or payload class this build does not know is valid carrier data
+    /// (P-FORWARD-COMPAT): the receive path parks it as opaque content and receipts it, so only
+    /// its structural packet shape is checked here. Every known kind and class keeps its exact
+    /// role.
     pub fn validate_immutable_shape(&self) -> Result<(), FriendCarrierError> {
-        if !self.packet.kind.is_known() {
+        if !self.packet.kind.is_known() || !self.packet.payload_class.is_known() {
             return validate_opaque_sender_packet(self.version, &self.packet);
         }
         let payload_class = if is_audio_control_content_type(self.packet.content_type.as_str()) {
@@ -161,9 +162,10 @@ fn validate_sender_packet(
     Ok(())
 }
 
-/// The structural checks for a friend packet whose packet-level kind this build does not know:
-/// its integrity still holds, and the carrier version and schema are the ones every build reads.
-/// Its key-wrap suite must be known or the payload cannot be opened and parked.
+/// The structural checks for a friend packet whose packet-level kind or payload class this build
+/// does not know: its integrity still holds, and the carrier version and schema are the ones
+/// every build reads. Its key-wrap suite must be known or the payload cannot be opened and
+/// parked.
 fn validate_opaque_sender_packet(
     version: WireVersion,
     packet: &PacketEnvelope,
@@ -198,7 +200,8 @@ fn validate_sender_authority(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FriendCarrierError {
-    /// The packet names a kind, payload class or key-wrap suite this build does not know.
+    /// The packet names a key-wrap suite this build does not know, so its payload cannot be
+    /// opened or parked.
     #[error("friend carrier packet names code {0} this build does not know")]
     Unknown(u16),
     #[error("friend carrier packet is invalid")]

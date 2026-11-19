@@ -14,6 +14,7 @@ import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
 import { scopedVoiceStore, useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 import { screenShareStore } from "../screenShare/screenShareStore";
 import { cameraOn, cameraPublisher, screenPublisher, subscribePublishers } from "../screenShare/publishers";
+import { mediaRegistry } from "../screenShare/watchController";
 import {
   createAnswerAfterUnlock,
   liveOnDevice,
@@ -76,8 +77,9 @@ export function subscribeLive(listener: () => void): () => void {
   return () => stops.forEach((stop) => stop());
 }
 
-/** Ends this device's share (screen, Go Live or camera) the way its Stop button does. */
+/** Ends this device's share (screen, Go Live or camera) and every subscription, as Stop does. */
 export async function endOwnStream(): Promise<void> {
+  await mediaRegistry.stopAll();
   await screenPublisher.stop();
   await cameraPublisher.stop();
 }

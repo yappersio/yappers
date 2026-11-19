@@ -1,4 +1,5 @@
 import type { CallMediaSession } from "./callMediaModel";
+import { isOneToOne } from "./callMediaModel";
 import type { ScreenShareNotice } from "../screenShare/screenShareNotices";
 import type { MessageCatalog } from "../../i18n/types";
 
@@ -37,7 +38,7 @@ export function createCallCameraCapture(deps: CaptureDependencies,
     active: () => stopCapture !== null,
     drained: () => cleanup,
     start(owner: CallMediaSession, valid: () => boolean) {
-      const call = { oneToOne: owner.autoWatchScreen === true };
+      const call = { oneToOne: isOneToOne(owner) };
       let stopping: Promise<void> | null = null;
       const stop = () => stopping ??= deps.stop().then(() => undefined).catch(() => undefined);
       stopCapture = stop;

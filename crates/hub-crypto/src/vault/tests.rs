@@ -91,6 +91,60 @@ fn a_newer_vault_version_asks_for_an_update_in_every_format() {
     ));
 }
 
+/// The 0.0.1 six-field device payload is pre-release data: it is refused as that generation
+/// (Start fresh), never reported as a newer app and never opened.
+#[test]
+fn a_pre_baseline_device_payload_is_typed_as_older_not_newer() {
+    let device = DeviceKeyBundle::generate(4, &mut PatternEntropy(50)).unwrap();
+    let endpoint = crate::IrohEndpointSecret::from_bytes([51; 32]);
+    let endpoint_bytes = endpoint.to_bytes();
+    let (signing_seed, encryption_secret) = device.secret_parts();
+    #[derive(serde::Serialize)]
+    struct PreBaselineDevicePayload<'a> {
+        version: u16,
+        device_id: [u8; 32],
+        device_generation: u32,
+        signing_seed: &'a [u8; 32],
+        encryption_secret: &'a [u8; 32],
+        iroh_endpoint_secret: &'a [u8; 32],
+    }
+    let plaintext = postcard::to_allocvec(&PreBaselineDevicePayload {
+        version: 1,
+        device_id: device.device_id().into_bytes(),
+        device_generation: device.generation(),
+        signing_seed: &signing_seed,
+        encryption_secret: &encryption_secret,
+        iroh_endpoint_secret: &endpoint_bytes,
+    })
+    .unwrap();
+    assert_eq!(
+        decode_device_session(AccountId::from_bytes([50; 32]), &plaintext).unwrap_err(),
+        VaultError::OlderFormat("a pre-release device vault payload")
+    );
+}
+
+/// A version-2 record whose protector variant this build does not know is still good data from
+/// a newer app: the version is read before the closed protector enum, and the file is untouched.
+#[test]
+fn a_newer_record_with_an_unknown_protector_asks_for_an_update() {
+    let password = VaultPassword::new("right password");
+    let record = low_cost_root_record(&password, &mut PatternEntropy(52));
+    let mut newer = record.encode().unwrap();
+    assert!(
+        record.payload_ciphertext.len() < 128,
+        "the test assumes a one-byte ciphertext length prefix"
+    );
+    let protector_offset = 8 + 1 + 1 + 32 + 24 + 1 + record.payload_ciphertext.len();
+    newer[8] = 2;
+    newer[protector_offset] = 9;
+    let untouched = newer.clone();
+    assert!(matches!(
+        VaultRecord::decode(&newer),
+        Err(VaultError::NeedsNewerApp(_))
+    ));
+    assert_eq!(newer, untouched, "decoding never rewrites the record bytes");
+}
+
 struct PatternEntropy(u8);
 
 impl EntropySource for PatternEntropy {

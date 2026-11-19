@@ -18,7 +18,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { openSalvageFlow } from "../recovery/SalvageFlow";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
-import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import type { ConfirmActionResult } from "../../shared/ui/overlay/confirmQueue";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -73,12 +73,7 @@ export function OldDataView({
   if (loading && rows === null) {
     return (
       <SettingsGroup title={text.oldDataTitle}>
-        <p role="status" data-scope="settings-page" data-part="loading"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
-        >
-          <HubSpinner size={16} />
-          {messages.common.loading}
-        </p>
+        <HubLoading size="inline" label={messages.common.loading} />
       </SettingsGroup>
     );
   }

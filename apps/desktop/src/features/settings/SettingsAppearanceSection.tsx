@@ -19,6 +19,7 @@ import { isCatalogImageId } from "../../shared/ui/art/catalogModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
 import {
   appearanceStore,
@@ -196,7 +197,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
       <SettingsThemeGroup beforePreview={async () => { await pickerRef.current?.commit(); }} />
 
       {LookSettings && lookSettingsPlacement === "group" && (
-        <SettingsGroup><Suspense fallback={null}><LookSettings /></Suspense></SettingsGroup>
+        <SettingsGroup><Suspense fallback={<HubLoading size="panel" label={messages.common.loading} />}><LookSettings /></Suspense></SettingsGroup>
       )}
       {/* The picker legend names this group. */}
       <SettingsGroup>
@@ -288,7 +289,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
           />
         </SettingsRow>
         {LookSettings && lookSettingsPlacement === "rendering" && (
-          <Suspense fallback={null}><LookSettings /></Suspense>
+          <Suspense fallback={<HubLoading size="panel" label={messages.common.loading} />}><LookSettings /></Suspense>
         )}
       </SettingsGroup>
 

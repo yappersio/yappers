@@ -38,6 +38,9 @@ export function ScopedJoinPreviewView({
       ? { kind: "failed" } : { kind: "waiting" });
   const lines = inviteCardLines(facts, preview.answer?.linkKind ?? "join", text, Date.now(), localeTag);
   const retry = !full && facts.tone === "unreachable";
+  // S35/round 5: under FROM_GRANT a joiner holds only from its grant, so no
+  // window is offered and the line is left out.
+  const historyShown = showHistory && facts.historyPolicy !== "fromGrant";
   return <>
     <div data-scope="space-join" data-part="preview" aria-live="polite" aria-atomic="true"
       aria-busy={preview.phase === "loading"}
@@ -64,6 +67,6 @@ export function ScopedJoinPreviewView({
         {retry && <HubButton type="button" size="sm" variant="secondary" onClick={onRetry}>{text.retry}</HubButton>}
       </>}
     </div>
-    {showHistory && <JoinHistoryField value={history} onChange={(value) => onHistoryChange?.(value)} phone="select" />}
+    {historyShown && <JoinHistoryField value={history} onChange={(value) => onHistoryChange?.(value)} phone="select" />}
   </>;
 }

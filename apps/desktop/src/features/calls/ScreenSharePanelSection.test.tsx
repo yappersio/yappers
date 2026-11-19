@@ -2,6 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { screenShareMessages as screenShareEn } from "../../i18n/catalogs/en/screenShare";
+import { screenShareMessages as screenShareTr } from "../../i18n/catalogs/tr/screenShare";
 import { byRole, hasPart } from "../../test/markup";
 
 import { ScreenSharePanelView } from "./ScreenSharePanelSection";
@@ -29,6 +31,11 @@ function render(props: Partial<Props> = {}, locale: "en" | "tr" = "en"): string 
 }
 
 describe("ScreenSharePanelView", () => {
+  it("has no copy for a screen share that stops the camera: both run together", () => {
+    expect("cameraStoppedForScreen" in screenShareEn).toBe(false);
+    expect("cameraStoppedForScreen" in screenShareTr).toBe(false);
+  });
+
   it("offers Share screen where this device can capture", () => {
     const html = render();
     const button = byRole(html, "button", "Share screen");

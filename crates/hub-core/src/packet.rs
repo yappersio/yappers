@@ -105,14 +105,12 @@ pub struct PacketEnvelope {
 }
 
 impl PacketAad {
-    /// A packet kind this build does not know is accepted here (the registry is open): the
-    /// friend-packet receive path parks it and receipts it so the sender's outbox resolves. A
-    /// payload class or key-wrap suite this build does not know stays `Unknown`, because neither
-    /// body can be decoded or opened.
+    /// A packet kind or payload class this build does not know is accepted here (both registries
+    /// are open): the friend-packet receive path parks the packet and receipts it so the sender's
+    /// outbox resolves, even when only the payload class is new under a known kind. A key-wrap
+    /// suite this build does not know stays `Unknown`, because the payload cannot be opened or
+    /// parked.
     pub fn validate_shape(&self) -> Result<(), PacketShapeError> {
-        if !self.payload_class.is_known() {
-            return Err(PacketShapeError::Unknown(self.payload_class.code()));
-        }
         if let Some(id) = self.key_wrap_suite.unknown_id() {
             return Err(PacketShapeError::Unknown(id));
         }
@@ -273,7 +271,8 @@ fn slot_selector(slot: &RecipientKeySlot) -> (DeviceId, u32, EncryptionKeyId) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PacketShapeError {
-    /// The packet names a kind, payload class or key-wrap suite this build does not know.
+    /// The packet names a key-wrap suite this build does not know, so its payload cannot be
+    /// opened or parked.
     #[error("packet names code {0} this build does not know")]
     Unknown(u16),
     #[error("sender device generation must be at least one")]
