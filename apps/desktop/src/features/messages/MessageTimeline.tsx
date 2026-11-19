@@ -663,7 +663,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
     composerReplies.begin(replyKey, directReplyOf(message, accountId, peerName));
   }, [accountId, message, peerName, replyKey]);
   const gifCard =
-    message.gif !== undefined || message.gifInvalid === true ? (
+    (message.gif !== undefined && message.gif !== null) || message.gifInvalid === true ? (
       <GifCard gif={message.gif} invalid={message.gifInvalid === true} messageId={message.deliveryId} />
     ) : undefined;
   // A GIF's text is empty (or the protocol fallback); it never enters the text renderer, so a

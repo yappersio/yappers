@@ -7,6 +7,7 @@ import type {
   DmAttachmentSnapshot,
   PacketDeliveryResponse,
 } from "../../bridge/backend";
+import { parseConversationPage } from "../../bridge/conversationDto";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, countRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 
@@ -351,5 +352,26 @@ describe("cancelOutcome", () => {
 
   it("reports that nothing was cancelled", () => {
     expect(cancelOutcome({ ...base, state: null })).toBe("nothing");
+  });
+});
+
+// Review C1: the host sends `gif: null` on every DM that is not a GIF. A row parsed from that
+// real payload is an ordinary text message, never a "GIF unavailable" card.
+describe("MessageTimeline host GIF null", () => {
+  it("shows the text of a parsed host message whose gif is null", () => {
+    const [parsed] = parseConversationPage({
+      revision: 1, locked: false, nextBeforeSeq: null,
+      readThroughSeq: null, readThroughCreatedAtMs: null,
+      messages: [{
+        direction: "incoming", peerAccountId: PEER_ACCOUNT_ID, deliveryId: "d".repeat(32),
+        packetId: "c".repeat(64), createdAtMs: BASE_MS, admittedAtMs: BASE_MS, archiveSeq: "1",
+        pageCursor: "1", text: "plain words", editedAtMs: null, unreadable: false, replyTo: null,
+        attachments: [], gif: null, reactions: [],
+      }],
+    }).messages;
+    expect(parsed.gif).toBeNull();
+    const html = render([parsed]);
+    expect(bodies(html)).toEqual(["plain words"]);
+    expect(html).not.toContain("GIF unavailable");
   });
 });
