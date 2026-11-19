@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use super::runtime::record_stored_registration;
 use super::*;
 use hub_core::ids::RoomChannelId;
 
@@ -132,6 +133,38 @@ fn registrations(plan: &SpaceWakePlan) -> Vec<(IrohEndpointId, SpaceWakeRegistra
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn a_stored_clear_leaves_no_registration_row() {
+    let endpoint = IrohEndpointId::from_bytes([1; 32]);
+    let mut state = SpaceWakeMemberRecord {
+        revision: 4,
+        registrations: vec![SpaceWakeRegistrationRecord {
+            endpoint: endpoint.into_bytes(),
+            account: account(1),
+            device: [2; 32],
+            encryption_key: [3; 32],
+            revision: 4,
+            issued_at_ms: NOW,
+        }],
+        ..state()
+    };
+    let clear = clear_registration(room(), 5, NOW);
+    record_stored_registration(
+        &mut state,
+        endpoint,
+        account(1),
+        DeviceId::from_bytes([2; 32]),
+        X25519PublicKey::from_bytes([3; 32]),
+        &clear,
+        5,
+    );
+    assert!(
+        state.registrations.is_empty(),
+        "a stored clear is done and leaves no row to clear again"
+    );
+    assert_eq!(state.revision, 5);
 }
 
 #[test]

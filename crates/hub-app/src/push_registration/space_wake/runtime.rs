@@ -52,6 +52,37 @@ pub enum SpaceWakeRunError {
     Crypto(#[from] hub_crypto::CryptoError),
 }
 
+/// Records a waker's stored acknowledgement in the next member record. A stored clear means
+/// the waker holds no registration any more, so its row must leave the record; any other
+/// stored registration records the revision the waker now holds.
+pub(super) fn record_stored_registration(
+    next: &mut SpaceWakeMemberRecord,
+    endpoint: IrohEndpointId,
+    waker_account: AccountId,
+    waker_device: DeviceId,
+    encryption_key: hub_core::wire::X25519PublicKey,
+    registration: &SpaceWakeRegistration,
+    revision: u32,
+) {
+    let record = SpaceWakeRegistrationRecord {
+        endpoint: endpoint.into_bytes(),
+        account: waker_account,
+        device: waker_device.into_bytes(),
+        encryption_key: encryption_key.as_bytes().to_owned(),
+        revision,
+        issued_at_ms: registration.issued_at_ms,
+    };
+    next.revision = next.revision.max(revision);
+    if registration.is_clear() {
+        // The waker stored the clear: nothing is left to clear again, so the row that drives
+        // the member cleanup (and the next clear) must not come back.
+        next.registrations
+            .retain(|row| row.endpoint != endpoint.into_bytes());
+        return;
+    }
+    upsert_registration(&mut next.registrations, record);
+}
+
 impl PushNetwork {
     /// Plans and applies one Space's member-side registration at `now_ms`.
     /// Called by the host's push task; the plan is pure and the wire effects
@@ -333,16 +364,15 @@ impl PushNetwork {
                 return Ok(false);
             };
             if let Some(revision) = stored_revision(registration.revision, &ack) {
-                let record = SpaceWakeRegistrationRecord {
-                    endpoint: endpoint.into_bytes(),
-                    account: waker_account,
-                    device: waker_device.into_bytes(),
-                    encryption_key: encryption_key.as_bytes().to_owned(),
+                record_stored_registration(
+                    next,
+                    endpoint,
+                    waker_account,
+                    waker_device,
+                    encryption_key,
+                    &registration,
                     revision,
-                    issued_at_ms: registration.issued_at_ms,
-                };
-                next.revision = next.revision.max(revision);
-                upsert_registration(&mut next.registrations, record);
+                );
                 return Ok(true);
             }
             match ack {
