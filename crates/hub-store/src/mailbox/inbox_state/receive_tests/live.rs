@@ -329,6 +329,25 @@ fn duplicate_live_admission_keeps_the_original_index_horizon_and_full_metadata_d
     assert_eq!(f.store.message_archive().history_log().unwrap().1, 2);
 }
 
+/// A peer's byte share that is full but whose row count is not declines the live held row in
+/// the pre-check instead of letting the commit fail capacity after the receipt is built.
+#[test]
+fn live_precheck_respects_the_peers_byte_share() {
+    let f = Fixture::new();
+    install_receive_grants(&f);
+    let (limit, _) = storage::peer_share(f.local.account(), f.peer.account());
+    f.store
+        .mailbox()
+        .set_peer_share_for_test(f.local.account(), f.peer.account(), 0, limit.bytes);
+    let case = PacketCase::new(
+        &f,
+        116,
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &hub_core::direct_message::DirectMessage::encode_text("over the bytes", None).unwrap(),
+    );
+    assert!(!commit(&f, &case, 2000, true));
+}
+
 /// Nit: the live capacity pre-check charges the held row with the peer-share flag the commit
 /// adds, so a pool that lacks the flagged row's last bytes declines instead of failing later.
 #[test]
