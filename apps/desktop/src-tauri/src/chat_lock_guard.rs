@@ -987,6 +987,8 @@ pub(crate) const FREE: &[&str] = &[
     "update_profile",
     "use_default_server",
     "voice_devices_changed",
+    "webxdc_catalog_download",
+    "webxdc_catalog_fetch",
     "webxdc_close",
     "webxdc_e2e_deliver_update",
     "webxdc_e2e_open_hostile",

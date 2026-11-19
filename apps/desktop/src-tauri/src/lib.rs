@@ -119,6 +119,7 @@ mod voice_idle;
 mod webview_environment;
 mod webview_profile;
 mod webxdc;
+mod webxdc_catalog;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_bounds;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -556,6 +557,8 @@ pub fn run() {
             webxdc::webxdc_set_visible,
             webxdc::webxdc_status,
             webxdc::webxdc_forget_instance,
+            webxdc_catalog::webxdc_catalog_fetch,
+            webxdc_catalog::webxdc_catalog_download,
             #[cfg(all(windows, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_open_hostile,
             #[cfg(all(windows, feature = "runtime-e2e"))]

@@ -37,6 +37,35 @@ export function deliveredSize(track: MediaStreamTrack, fallback: Size): Size {
   return { width: settings.width ?? fallback.width, height: settings.height ?? fallback.height };
 }
 
+/**
+ * The size the capture settles on. Chromium can return no size for a moment
+ * after a window capture starts; the fallback is the asked cap, and the
+ * encoder would then be set to the cap and scale every frame. Wait until the
+ * track reports a size that holds across two reads.
+ */
+async function settledSize(track: MediaStreamTrack, fallback: Size): Promise<Size> {
+  const first = track.getSettings();
+  let size = deliveredSize(track, fallback);
+  if (first.width !== undefined && first.height !== undefined) {
+    return size;
+  }
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 0 : 25));
+    const settings = track.getSettings();
+    const next = deliveredSize(track, size);
+    if (
+      settings.width !== undefined &&
+      settings.height !== undefined &&
+      next.width === size.width &&
+      next.height === size.height
+    ) {
+      return next;
+    }
+    size = next;
+  }
+  return size;
+}
+
 /** Whether `size` fits inside `cap`. */
 export function insideCap(size: Size, cap: Size): boolean {
   return size.width <= cap.width && size.height <= cap.height;
@@ -90,7 +119,7 @@ export function screenCapture(dependencies: ScreenCaptureDependencies): CaptureS
         return { ok: false, failure: { reason: "capture_failed", name: "NoVideoTrack" } };
       }
       track.contentHint = contentHintFor(bestFor);
-      return { ok: true, stream, track, size: deliveredSize(track, cap), facing: null };
+      return { ok: true, stream, track, size: await settledSize(track, cap), facing: null };
     } catch (error) {
       reportPageMediaError("screen", error);
       return { ok: false, failure: classifyCaptureError(error) };

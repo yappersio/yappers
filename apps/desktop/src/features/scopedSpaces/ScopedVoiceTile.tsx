@@ -233,6 +233,69 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
       />
     </span>
   );
+  // The name is the full one, cut with a tooltip that gives it back; some looks print the first
+  // name and keep the full one as that same tooltip.
+  const nameFull = openProfile === null ? (
+    <span
+      data-scope="voice-tile"
+      data-part="name-full"
+      data-truncate=""
+      data-user-text=""
+      style={look.style} className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-full"
+    >
+      {tile.name}
+    </span>
+  ) : (
+    <button
+      type="button"
+      data-scope="voice-tile"
+      data-part="name-full"
+      data-truncate=""
+      data-user-text=""
+      data-focus-origin="person-profile-trigger"
+      aria-label={messages.messages.openProfile(tile.name)}
+      aria-haspopup="dialog"
+      style={look.style} className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-full"
+      onClick={(event) => {
+        event.stopPropagation();
+        openProfile(event.currentTarget);
+      }}
+    >
+      {tile.name}
+    </button>
+  );
+  const nameFirst = openProfile === null ? (
+    <span
+      data-scope="voice-tile"
+      data-part="name-first"
+      data-truncate=""
+      data-user-text=""
+      style={look.style}
+      aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-first"
+    >
+      {tile.firstName}
+    </span>
+  ) : (
+    // Some looks draw the first name and keep the full one for assistive technology; the
+    // visible first name takes the profile too, never only the avatar (#192).
+    <button
+      type="button"
+      tabIndex={-1}
+      data-scope="voice-tile"
+      data-part="name-first"
+      data-truncate=""
+      data-user-text=""
+      style={look.style}
+      aria-hidden="true"
+      className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-first"
+      onClick={(event) => {
+        event.stopPropagation();
+        openProfile(event.currentTarget);
+      }}
+    >
+      {tile.firstName}
+    </button>
+  );
   // The one place a relayed link shows on the card: a plain detail, never a warning.
   const relayChip = (
     <span data-scope="voice-tile" data-part="relay-chip" data-type="caption" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-relay-chip">
@@ -322,67 +385,8 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
       {liveBadge}
       {tile.path === "relayed" && relayChip}
       <span data-scope="voice-tile" data-part="name" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name">
-        {openProfile === null ? (
-          <span
-            data-scope="voice-tile"
-            data-part="name-full"
-            data-truncate=""
-            data-user-text=""
-            style={look.style} className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-full"
-          >
-            {tile.name}
-          </span>
-        ) : (
-          <button
-            type="button"
-            data-scope="voice-tile"
-            data-part="name-full"
-            data-truncate=""
-            data-user-text=""
-            data-focus-origin="person-profile-trigger"
-            aria-label={messages.messages.openProfile(tile.name)}
-            aria-haspopup="dialog"
-            style={look.style} className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-full"
-            onClick={(event) => {
-              event.stopPropagation();
-              openProfile(event.currentTarget);
-            }}
-          >
-            {tile.name}
-          </button>
-        )}
-        {openProfile === null ? (
-          <span
-            data-scope="voice-tile"
-            data-part="name-first"
-            data-truncate=""
-            data-user-text=""
-            style={look.style}
-            aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-first"
-          >
-            {tile.firstName}
-          </span>
-        ) : (
-          // Some looks draw the first name and keep the full one for assistive technology; the
-          // visible first name takes the profile too, never only the avatar (#192).
-          <button
-            type="button"
-            tabIndex={-1}
-            data-scope="voice-tile"
-            data-part="name-first"
-            data-truncate=""
-            data-user-text=""
-            style={look.style}
-            aria-hidden="true"
-            className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name-first"
-            onClick={(event) => {
-              event.stopPropagation();
-              openProfile(event.currentTarget);
-            }}
-          >
-            {tile.firstName}
-          </button>
-        )}
+        <HubTooltip kind="truncation" content={tile.name}>{nameFull}</HubTooltip>
+        <HubTooltip kind="truncation" content={tile.name}>{nameFirst}</HubTooltip>
         {look.badge}
         {tile.isLocal && (
           <small data-scope="voice-tile" data-part="you" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-you">
@@ -573,7 +577,7 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
         </button>
       )}
       <span data-scope="voice-list-row" data-part="name" className="hub-has-scope hub-scope-voice-list-row hub-has-part hub-part-name">
-        {openProfile === null ? (
+        <HubTooltip kind="truncation" content={tile.name}>{openProfile === null ? (
           <span data-truncate="" data-user-text="" style={look.style}>
             {tile.name}
           </span>
@@ -590,7 +594,7 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
           >
             {tile.name}
           </button>
-        )}
+        )}</HubTooltip>
         {look.badge}
         {tile.video && <Video size={14} aria-label={messages.screenShare.camera} />}
         {tile.isLocal && (

@@ -59,6 +59,10 @@ export const screenShareMessages = {
   screenDescription: "Everything on one of your displays",
   window: "Window",
   windowDescription: "Just one app's window",
+  windowTipLead: "Sharing a window",
+  windowTipLabel: "Sharing a window",
+  windowTip:
+    "A window that is covered or minimized may update slowly. Keep it visible, or share your whole screen.",
   resolution: "Resolution",
   resolutionName: (resolution: "p360" | "p720" | "p1080" | "p1440" | "source") => {
     switch (resolution) {
