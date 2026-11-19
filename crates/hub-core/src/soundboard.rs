@@ -432,6 +432,15 @@ impl SoundboardPlayUnsigned {
         if self.pack.is_known() && self.sound.is_known() && self.pack.code != self.sound.code {
             return Err(SoundboardShapeError::PackSoundMismatch);
         }
+        if self.pack.is_known() && self.pack != SoundPackRef::DEFAULT {
+            match self.scope {
+                SoundboardScope::Space { room_id, .. } if self.pack.room_id() == Some(room_id) => {}
+                SoundboardScope::Space { .. } | SoundboardScope::Direct { .. } => {
+                    return Err(SoundboardShapeError::PackScopeMismatch);
+                }
+                SoundboardScope::Unknown { .. } => {}
+            }
+        }
         Ok(())
     }
 }
@@ -471,6 +480,8 @@ pub enum SoundboardShapeError {
     InvalidSound,
     #[error("soundboard play pack and sound references disagree")]
     PackSoundMismatch,
+    #[error("soundboard play pack belongs to another scope")]
+    PackScopeMismatch,
     #[error("soundboard play scope kind {0} is unknown to this build")]
     UnknownScope(u16),
     #[error("soundboard play signature is zero")]
@@ -545,6 +556,37 @@ mod tests {
             decode_canonical_body::<SoundboardPlay>(&bytes),
             Err(CanonicalWireError::Unknown(UnknownPart::Kind(3)))
         ));
+    }
+
+    #[test]
+    fn a_space_play_may_only_name_its_own_or_the_default_pack() {
+        let other_room = RoomId::from_bytes([9; 32]);
+        let mut other_space = unsigned();
+        other_space.pack = SoundPackRef::space(other_room);
+        other_space.sound = SoundRef::space(RoomOperationId::from_bytes([10; 32]));
+        assert!(other_space.validate_shape().is_err());
+
+        let mut direct = unsigned();
+        direct.scope = SoundboardScope::direct(AudioSessionId::from_bytes([8; 16]));
+        direct.pack = SoundPackRef::space(other_room);
+        direct.sound = SoundRef::space(RoomOperationId::from_bytes([10; 32]));
+        assert!(direct.validate_shape().is_err());
+
+        let mut own_space = unsigned();
+        own_space.pack = SoundPackRef::space(RoomId::from_bytes([1; 32]));
+        own_space.sound = SoundRef::space(RoomOperationId::from_bytes([10; 32]));
+        assert!(own_space.validate_shape().is_ok());
+
+        let mut default_in_space = unsigned();
+        default_in_space.pack = SoundPackRef::DEFAULT;
+        default_in_space.sound = SoundRef::default_pack(1);
+        assert!(default_in_space.validate_shape().is_ok());
+
+        let mut default_direct = unsigned();
+        default_direct.scope = SoundboardScope::direct(AudioSessionId::from_bytes([8; 16]));
+        default_direct.pack = SoundPackRef::DEFAULT;
+        default_direct.sound = SoundRef::default_pack(1);
+        assert!(default_direct.validate_shape().is_ok());
     }
 
     #[test]
