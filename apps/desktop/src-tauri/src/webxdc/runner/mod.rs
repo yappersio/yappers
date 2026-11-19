@@ -614,14 +614,7 @@ impl RunnerSlot {
             status.view_url = Some(meta.view_url.clone());
             status.data_dir_removed = meta.data_dir_removed;
             status.in_private = meta.in_private;
-            status.content_rules =
-                meta.content_rules
-                    .as_ref()
-                    .and_then(|state| match state.load(Ordering::Relaxed) {
-                        RULES_INSTALLED => Some(true),
-                        RULES_FAILED => Some(false),
-                        _ => None,
-                    });
+            status.content_rules = content_rules_status(meta.content_rules.as_ref());
             status.page_loads = meta.page_loads.clone();
             status.refused_navigations = meta.refused_navigations.clone();
             status.refused_new_windows = meta.refused_new_windows.clone();
@@ -629,6 +622,16 @@ impl RunnerSlot {
         }
         status
     }
+}
+
+/// Whether the macOS block-all rule list is still pending, installed or
+/// failed; every other platform has no rule list and reports `None`.
+fn content_rules_status(state: Option<&Arc<AtomicU8>>) -> Option<bool> {
+    state.and_then(|state| match state.load(Ordering::Relaxed) {
+        RULES_INSTALLED => Some(true),
+        RULES_FAILED => Some(false),
+        _ => None,
+    })
 }
 
 /// Everything the platform build needs besides the engine configuration.
@@ -1062,6 +1065,17 @@ mod tests {
         assert_eq!(rules[0]["trigger"]["url-filter"], ".*");
         assert_eq!(rules[1]["action"]["type"], "ignore-previous-rules");
         assert_eq!(rules[1]["trigger"]["url-filter"], "^xdc:");
+    }
+
+    #[test]
+    fn the_content_rule_status_reports_pending_then_the_engine_answer() {
+        assert_eq!(content_rules_status(None), None);
+        let state = Arc::new(AtomicU8::new(RULES_PENDING));
+        assert_eq!(content_rules_status(Some(&state)), None);
+        state.store(RULES_INSTALLED, Ordering::Relaxed);
+        assert_eq!(content_rules_status(Some(&state)), Some(true));
+        state.store(RULES_FAILED, Ordering::Relaxed);
+        assert_eq!(content_rules_status(Some(&state)), Some(false));
     }
 
     #[test]
