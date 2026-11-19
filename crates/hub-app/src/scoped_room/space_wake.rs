@@ -216,8 +216,7 @@ impl ScopedRoomUseCases {
         let Ok(local_account) = self.local_account_id() else {
             return refused;
         };
-        if !state.is_member(peer_account)
-            || !state.is_member(local_account)
+        if !state.is_member(local_account)
             || !state
                 .permission_of(local_account)
                 .is_some_and(RoomPermissions::grants_mirror)
@@ -252,6 +251,11 @@ impl ScopedRoomUseCases {
             return refused;
         };
         if registration.room != room_id || registration.revision != revision {
+            return refused;
+        }
+        // A former member's clear is still valid: the device signature above proves it owned
+        // the registration, and refusing the clear leaves its row and our room entry forever.
+        if !registration.is_clear() && !state.is_member(peer_account) {
             return refused;
         }
         if !registration.is_clear()
@@ -385,14 +389,11 @@ impl ScopedRoomUseCases {
             .collect();
         channels.sort_by_key(|choice| choice.channel);
         channels.dedup_by_key(|choice| choice.channel);
-        let level = if channels.iter().any(|choice| choice.all) {
-            SpaceWakeLevel::ALL
-        } else {
-            SpaceWakeLevel::MENTIONS
-        };
+        // A channel with no choice follows the default, which stays mentions-only: an explicit
+        // All choice is carried as that channel's ALL state, never as the whole Space's level.
         SpaceWakeSettings {
             enabled: true,
-            level,
+            level: SpaceWakeLevel::MENTIONS,
             channels,
         }
     }

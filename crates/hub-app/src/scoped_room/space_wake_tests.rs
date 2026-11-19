@@ -506,6 +506,59 @@ async fn a_plain_member_announcing_mirror_and_waker_hints_with_a_low_device_id_i
     assert!(rooms.space_wake_wakers(room_id, now).is_empty());
 }
 
+/// M10: an explicit All choice for one channel must not turn every unconfigured channel into
+/// All; those keep the mentions-only default.
+#[tokio::test]
+async fn a_single_all_channel_stays_a_channel_override() {
+    use hub_core::sibling_wake::WakeChannel;
+
+    let owner = TestAccount::create("space-wake-all-channel");
+    let room_id = RoomId::from_bytes([3; 32]);
+    let all_channel = RoomChannelId::from_bytes([4; 32]);
+    let muted_channel = RoomChannelId::from_bytes([5; 32]);
+    owner
+        .app
+        .set_sibling_wake_interests(
+            owner.account_id(),
+            true,
+            vec![
+                WakeChannel {
+                    room: room_id,
+                    channel: all_channel,
+                    all: true,
+                },
+                WakeChannel {
+                    room: room_id,
+                    channel: muted_channel,
+                    all: false,
+                },
+            ],
+            Vec::new(),
+        )
+        .unwrap();
+    let settings = owner
+        .app
+        .scoped_rooms()
+        .space_wake_settings(owner.account_id(), room_id);
+    assert_eq!(settings.level, SpaceWakeLevel::MENTIONS);
+    assert_eq!(
+        settings
+            .channels
+            .iter()
+            .find(|choice| choice.channel == all_channel)
+            .map(|choice| choice.all),
+        Some(true)
+    );
+    assert_eq!(
+        settings
+            .channels
+            .iter()
+            .find(|choice| choice.channel == muted_channel)
+            .map(|choice| choice.all),
+        Some(false)
+    );
+}
+
 /// M2/M9: the waker's answer carries the revision it holds, so a stale
 /// registration re-bases above it instead of being counted as stored, and a
 /// clear at a newer revision removes the row.
