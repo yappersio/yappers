@@ -326,7 +326,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["webxdc_not_open", "No mini app is open in this window.", "Bu pencerede açık bir mini uygulama yok."],
   ["webxdc_storage_unavailable", "The mini app's saved data could not be read or written. Try again.", "Mini uygulamanın kayıtlı verileri okunamadı veya yazılamadı. Tekrar dene."],
   ["webxdc_catalog_not_configured", "This build has no trusted app catalog key. Install an official Yappers build to use the catalog.", "Bu sürümde güvenilen uygulama kataloğu anahtarı yok. Kataloğu kullanmak için resmî bir Yappers sürümü kur."],
-  ["webxdc_catalog_privacy_required", "Confirm first: GitHub will see your IP address when the catalog is fetched.", "Önce onayla: katalog alınırken GitHub IP adresini görecek."],
+  ["webxdc_catalog_privacy_required", "Confirm first: GitHub will see your IP address and the URLs of the catalog, the app you download and any icons shown.", "Önce onayla: GitHub IP adresini, kataloğun, indirdiğin uygulamanın ve gösterilen simgelerin adreslerini görecek."],
   ["webxdc_catalog_not_fetched", "The app catalog is not loaded for this account. Refresh the catalog and try again.", "Uygulama kataloğu bu hesap için yüklenmedi. Kataloğu yenileyip tekrar dene."],
   ["webxdc_catalog_unknown_app", "That app is not in the verified catalog. Refresh the catalog and choose it again.", "Bu uygulama doğrulanmış katalogda yok. Kataloğu yenileyip yeniden seç."],
   ["webxdc_catalog_needs_newer_app", "This app needs a newer Yappers. Update the app, then install it.", "Bu uygulama daha yeni bir Yappers istiyor. Uygulamayı güncelleyip sonra kur."],
