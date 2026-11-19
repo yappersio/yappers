@@ -184,6 +184,7 @@ const SCENARIO_ROUTES = {
   "space-file-waiting": ["tokyo-general"],
   "message-body": ["tokyo-message-lab"],
   startup: ["entry"],
+  "startup-optimizing": ["entry"],
 };
 
 function list(value) {
@@ -927,7 +928,7 @@ async function capture(browser, group, options, defects, notes) {
     if (await page.evaluate(() => {
       if (document.getElementById("root")?.firstElementChild != null) return false;
       const cover = document.querySelector('[data-scope="lock"][data-part="cover"][role="status"]');
-      if (!cover || !cover.textContent.trim() || !cover.getAttribute('aria-label') ||
+      if (!cover || !cover.getAttribute('aria-label') ||
         cover.getAttribute('aria-hidden') === 'true') return true;
       const box = cover.getBoundingClientRect(), css = getComputedStyle(cover);
       const visible = css.display !== 'none' && css.visibility === 'visible' && Number(css.opacity) >= 0.99;

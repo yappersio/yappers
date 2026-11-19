@@ -15,7 +15,8 @@ import {
   callChatColumn, effectiveCallChatOpen,
 } from "./callChatModel";
 import {
-  callGridFit, callStageLayout, callStageTiles, stripColumnCount, tileFlipKey, tileHasPicture,
+  CALL_AUDIO_TILE_ASPECT, CALL_TILE_ASPECT, callGridFit, callStageLayout, callStageTiles,
+  stripColumnCount, tileFlipKey, tileHasPicture,
   type CallStageInput, type StagePerson,
 } from "./callStageModel";
 import { CallTileView } from "./CallTile";
@@ -64,6 +65,8 @@ export function CallSurface({ forceExpanded = false, host = "classic", showPlace
   // The host's inline size is the room the stage and chat share; the chat folds by this width
   // alone, so the reader's stored choice survives a narrow window and returns with the room.
   const [layoutWidth, setLayoutWidth] = useState(0);
+  // A reader who presses Chat on a folded column opens it anyway; the stage gives up the room.
+  const [chatForced, setChatForced] = useState(false);
   const expansion = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!expanded) return undefined;
@@ -77,7 +80,22 @@ export function CallSurface({ forceExpanded = false, host = "classic", showPlace
   }, [expanded, model?.key]);
   const chatColumn = useMemo(() => callChatColumn(layoutWidth, picture),
     [layoutWidth, picture]);
-  const chat = effectiveCallChatOpen(storedChatOpen, chatColumn);
+  const chat = effectiveCallChatOpen(storedChatOpen, chatColumn, chatForced);
+  useEffect(() => {
+    if (chatColumn.open) setChatForced(false);
+  }, [chatColumn.open]);
+  useEffect(() => { setChatForced(false); }, [model?.key]);
+  const toggleChat = () => {
+    if (chat.open) {
+      // A forced column folds on the key again; the reader's stored choice stays open.
+      if (chat.forced) setChatForced(false);
+      else setCallChatOpen(false);
+      return;
+    }
+    // The layout folded this sheet: open it over the stage at its readable width.
+    if (!chatColumn.open) setChatForced(true);
+    setCallChatOpen(true);
+  };
   useEffect(() => {
     if (expanded) setMounted(true);
     const wait = expanded ? null : stageUnmountDelay(document.documentElement.dataset.hubMotion,
@@ -92,6 +110,7 @@ export function CallSurface({ forceExpanded = false, host = "classic", showPlace
     <div ref={expansion} className="call-expansion" data-call-expansion="" data-expanded={open}
       data-chat={chat.open ? "open" : "closed"}
       data-chat-auto-folded={chat.autoFolded || undefined}
+      data-chat-forced={chat.forced || undefined}
       data-picture={picture ? "" : undefined}
       inert={!expanded || undefined} aria-hidden={!expanded || undefined}
       onTransitionEnd={event => {
@@ -100,7 +119,7 @@ export function CallSurface({ forceExpanded = false, host = "classic", showPlace
       <div className="call-expansion-inner">{mounted && <CallStage model={model} compact={compact}
         showChatToggle={showChatToggle} escapeDisabled={escapeDisabled}
         chatOpen={chat.open} chatAutoFolded={chat.autoFolded}
-        onToggleChat={() => setCallChatOpen(!storedChatOpen)}
+        onToggleChat={toggleChat}
         onPicture={setPicture} secondary={standing === "secondary"} />}</div>
     </div>
   </>;
@@ -198,8 +217,12 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, 
   const [gridNode, setGridNode] = useState<HTMLUListElement | null>(null);
   const [stripNode, setStripNode] = useState<HTMLUListElement | null>(null);
   const gridBox = useBoxSize(gridNode);
-  const fit = useMemo(() => callGridFit(layout.grid.length, gridBox.width, gridBox.height),
-    [layout.grid.length, gridBox.width, gridBox.height]);
+  // A call with no picture at all gives every tile the square box: the same box for an avatar as
+  // for a camera, so a voice-only call reads as large as the room allows.
+  const audioOnly = layout.grid.length > 0 && layout.grid.every(tile => !tileHasPicture(tile));
+  const fit = useMemo(() => callGridFit(layout.grid.length, gridBox.width, gridBox.height, 8,
+    audioOnly ? CALL_AUDIO_TILE_ASPECT : CALL_TILE_ASPECT),
+  [layout.grid.length, gridBox.width, gridBox.height, audioOnly]);
   const stripEdges = useStripOverflow(stripNode);
   const stripBox = useBoxSize(stripNode);
   const stripColumns = stripColumnCount(stripBox.width);
@@ -212,7 +235,8 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, 
     : focusTile === layout.focused ? layout.strip
       : layout.tiles.filter(tile => tile.id !== focusTile.id);
   const signature = `${model.key}:${layout.mode}:${state.page}:${state.pinned ?? ""}:` +
-    `${state.watchedScreen ?? ""}:${tiles.length}:${focusTile?.id ?? ""}:${fit.columns}`;
+    `${state.watchedScreen ?? ""}:${tiles.length}:${focusTile?.id ?? ""}:${fit.columns}:` +
+    `${audioOnly ? "audio" : "picture"}`;
   const surface = useRef<HTMLDivElement>(null);
   const tilesRef = useRef(tiles);
   tilesRef.current = tiles;
@@ -320,9 +344,11 @@ function CallStage({ model, compact, showChatToggle, escapeDisabled, onPicture, 
     </div>
   ) : (
     <div ref={surface} className="call-surface" data-mobile={mobile || undefined}
+      data-audio-only={audioOnly || undefined}
       data-grid-scroll={fit.scroll || undefined}
       style={{ "--call-cols": fit.columns } as CSSProperties}>
       {layout.grid.length > 0 && <ul ref={setGridNode} data-call-roster="" className="call-grid"
+        data-audio-only={audioOnly || undefined}
         data-scroll={fit.scroll || undefined}
         aria-label={messages.voice.callPeople(model.people.length)}>
         {layout.grid.map(tile => <CallTileView key={tile.id} tile={tile} onPin={() => pin(tile.id)} />)}

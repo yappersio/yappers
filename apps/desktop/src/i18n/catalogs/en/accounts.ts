@@ -61,10 +61,11 @@ export const accountsMessages = {
   },
   picker: {
     title: "Choose an account",
-    lead: "Start with one account. The others stay offline and catch up when you switch back.",
+    lead: "Pick the account to open. You still get message notifications from the others.",
     add: "Add account",
     start: "Start",
-    autoOpen: "Start with this account",
+    autoOpen: "Open at start",
+    autoOpenFor: (label: string): string => `Open ${label} at start`,
     autoOpenHint: "Opens this account as soon as Yappers starts.",
     empty: "No accounts on this device yet.",
     unread: (count: number): string => `${count} unread`,

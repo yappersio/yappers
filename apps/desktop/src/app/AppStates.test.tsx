@@ -159,7 +159,7 @@ describe("the startup picker", () => {
       account({ label: "Work", unreadCount: 2, autoOpen: true }),
     ]);
     expect(markup).toContain("Choose an account");
-    expect(markup).toContain("Start with this account");
+    expect(markup).toContain("Open at start");
     expect(markup).toContain("2 unread");
     expect(markup).not.toContain("Yappers could not open");
     expect(markup).not.toContain("Save logs");
