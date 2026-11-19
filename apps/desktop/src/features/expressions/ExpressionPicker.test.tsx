@@ -43,3 +43,14 @@ describe("the expressions picker", () => {
     expect(render("en", "sticker")).toContain("No stickers yet.");
   });
 });
+
+// Review M11: Cancel in the GIF privacy dialog never strands the picker on
+// an unconfirmed GIF tab.
+describe("the GIF privacy Cancel", () => {
+  it("falls back to Emoji from a picker that opened on GIFs and keeps any other tab", async () => {
+    const { tabAfterGifCancel } = await import("./ExpressionPicker");
+    expect(tabAfterGifCancel("gif")).toBe("emoji");
+    expect(tabAfterGifCancel("sticker")).toBe("sticker");
+    expect(tabAfterGifCancel("emoji")).toBe("emoji");
+  });
+});

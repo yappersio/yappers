@@ -200,6 +200,15 @@ function TriggerButton({
   );
 }
 
+/**
+ * The tab the picker shows after Cancel in the GIF privacy dialog (review
+ * M11): a picker that opened on the GIF tab falls back to Emoji, so it never
+ * sits on an unconfirmed GIF tab; a switch that was refused keeps its tab.
+ */
+export function tabAfterGifCancel(tab: ExpressionTab): ExpressionTab {
+  return tab === "gif" ? "emoji" : tab;
+}
+
 /** Tabs plus the active tab's body. Each tab owns its search. */
 export function ExpressionPickerBody({
   onPickEmoji,
@@ -323,7 +332,10 @@ export function ExpressionPickerBody({
       )}
       <GifPrivacyDialog
         open={privacyOpen}
-        onCancel={() => setPrivacyOpen(false)}
+        onCancel={() => {
+          setPrivacyOpen(false);
+          setTab(tabAfterGifCancel(tab));
+        }}
         onContinue={(remember) => {
           if (remember) confirmPicker();
           setAllowedThisOpen(true);
