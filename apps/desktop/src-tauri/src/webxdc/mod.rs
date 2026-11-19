@@ -315,6 +315,9 @@ pub(crate) async fn webxdc_instances(
         if let Some(peer) = peer {
             instances.retain(|record| record.peer == peer);
         }
+        // A locked chat is hidden from the list as the conversation itself is.
+        instances
+            .retain(|record| !state.chat_lock_blocks(hub_store::ChatLockTarget::dm(record.peer)));
         instances.sort_by(|left, right| {
             left.created_at_ms
                 .cmp(&right.created_at_ms)
@@ -344,6 +347,9 @@ pub(crate) async fn webxdc_instance(
             .webxdc_instance(account, &instance)
             .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
             .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
+        if state.chat_lock_blocks(hub_store::ChatLockTarget::dm(record.peer)) {
+            return Err(CommandError::from_code("chat_locked"));
+        }
         Ok(WebxdcInstanceDto::of(&record))
     }
 }
@@ -433,6 +439,16 @@ pub(crate) async fn webxdc_open(
     }
     #[cfg(desktop)]
     {
+        let account = state
+            .event_account_id()
+            .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
+        if let Some(record) = state
+            .webxdc_instance(account, &request.instance)
+            .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
+            && state.chat_lock_blocks(hub_store::ChatLockTarget::dm(record.peer))
+        {
+            return Err(CommandError::from_code("chat_locked"));
+        }
         let input = open_input(
             &app,
             &state,

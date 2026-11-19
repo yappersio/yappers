@@ -234,6 +234,8 @@ pub(crate) enum Applied {
 pub(crate) struct BridgeScope {
     pub(crate) account: AccountId,
     pub(crate) instance: String,
+    /// The conversation's peer, so the chat lock covers the app's writes too.
+    pub(crate) peer: AccountId,
     pub(crate) can_write: bool,
     pub(crate) key: Arc<WebxdcStorageKey>,
     pub(crate) state: Arc<DesktopState>,
@@ -387,6 +389,13 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
         BridgeMessage::SendUpdate { payload, summary } => {
             if !scope.can_write {
                 bridge.drop_message("read-only");
+                return Applied::Nothing;
+            }
+            if scope
+                .state
+                .chat_lock_blocks(hub_store::ChatLockTarget::dm(scope.peer))
+            {
+                bridge.drop_message("chat-locked");
                 return Applied::Nothing;
             }
             if summary.len() > MAX_SUMMARY_BYTES || summary.chars().any(char::is_control) {
@@ -622,10 +631,13 @@ mod tests {
         Arc::new(Mutex::new(BridgeState::default()))
     }
 
-    fn scope(bridge: Arc<Mutex<BridgeState>>, can_write: bool) -> (BridgeScope, tempfile::TempDir) {
-        let directory = tempfile::tempdir().unwrap();
-        let state = Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
+    fn scope_with_state(
+        state: Arc<crate::state::DesktopState>,
+        bridge: Arc<Mutex<BridgeState>>,
+        can_write: bool,
+    ) -> BridgeScope {
         let account = AccountId::from_bytes([7; 32]);
+        let peer = AccountId::from_bytes([8; 32]);
         let salt = [9; 32];
         let instance = [0x11; 16];
         state
@@ -641,7 +653,7 @@ mod tests {
                 instance,
                 context: WebxdcContext::Dm,
                 created_by: account,
-                peer: AccountId::from_bytes([8; 32]),
+                peer,
                 message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x12; 16]),
                 salt,
                 manifest_name: "Test app".to_owned(),
@@ -663,9 +675,10 @@ mod tests {
                 created_at_ms: 1,
             })
             .unwrap();
-        let scope = BridgeScope {
+        BridgeScope {
             account,
             instance: hub_app::webxdc::encode_instance_hex(&instance),
+            peer,
             can_write,
             key: Arc::new(WebxdcStorageKey::for_device(
                 &hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap(),
@@ -675,7 +688,13 @@ mod tests {
             bridge,
             save: Arc::new(SaveSchedule::default()),
             sends: Arc::new(SendQueue::default()),
-        };
+        }
+    }
+
+    fn scope(bridge: Arc<Mutex<BridgeState>>, can_write: bool) -> (BridgeScope, tempfile::TempDir) {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
+        let scope = scope_with_state(state, bridge, can_write);
         (scope, directory)
     }
 
@@ -746,6 +765,35 @@ mod tests {
         let bridge = lock_bridge(&bridge);
         assert!(bridge.storage["k"] == "v");
         assert_eq!(bridge.last_dropped, "read-only");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_locked_chat_refuses_the_apps_updates() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
+        state.create_account().await.unwrap();
+        let bridge = bridge();
+        let scope = scope_with_state(Arc::clone(&state), Arc::clone(&bridge), true);
+        state.chat_lock_set_session_for_test(true);
+        state
+            .chat_lock_set(
+                &format!("dm:{}", crate::state::encode_id(scope.peer.as_bytes())),
+                true,
+                crate::state::ChatLockGate {
+                    password: None,
+                    use_password: true,
+                    reason: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        state.chat_lock_set_session_for_test(false);
+
+        apply_at(&scope, update(r#"{"n":1}"#), Instant::now());
+
+        let bridge = lock_bridge(&bridge);
+        assert_eq!(bridge.last_dropped, "chat-locked");
+        assert_eq!(bridge.messages, 1);
     }
 
     #[test]

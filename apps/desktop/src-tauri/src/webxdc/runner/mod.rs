@@ -328,6 +328,7 @@ impl RunnerSlot {
         let scope = BridgeScope {
             account: prepared.account,
             instance: input.instance.clone(),
+            peer: prepared.record.peer,
             can_write: input.can_write,
             key: Arc::clone(&key),
             state: Arc::clone(&state),
