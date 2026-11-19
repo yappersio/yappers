@@ -476,7 +476,10 @@ fn finish_pending_fresh_start_with_profile(
     };
     match fs::metadata(data_dir.join(marker)) {
         Ok(_) => {
-            if let Some(profile) = webview_profile {
+            // Only a root-scope fresh start takes the one WebView profile every account
+            // shares. A slot's fresh start leaves the profile alone: the other accounts keep
+            // their page storage.
+            if let Some(profile) = webview_profile.filter(|_| !is_slot_directory(data_dir)) {
                 let _ = hub_app::stage_webview_profile(data_dir, profile).map_err(|source| {
                     io::Error::new(
                         source.kind(),
@@ -525,9 +528,10 @@ pub(crate) fn prepare_webview_before_windows(data_dir: &Path, profile: Option<&P
     let now = startup_now_ms().unwrap_or_else(hub_core::time::unix_now_ms_saturating);
     let root_wipe =
         fs::symlink_metadata(data_dir.join(crate::account_host::WHOLE_DEVICE_WIPE_FILE)).is_ok();
-    let pending_slot = slot_with_pending_wipe(data_dir, now);
-    let wipe_pending =
-        hub_app::deadhand_wipe_pending(data_dir, now) || root_wipe || pending_slot.is_some();
+    // A root-scope wipe of the whole accounts root takes the shared profile. A slot's own
+    // pending wipe or Start fresh must not: the profile holds every other account's page
+    // storage, so only the slot's own keys go.
+    let wipe_pending = root_wipe || hub_app::deadhand_wipe_pending(data_dir, now);
     let fresh_pending =
         data_dir.join(FRESH_START_MARKER).is_file() || data_dir.join(RECOVER_DATA_MARKER).is_file();
     if wipe_pending || fresh_pending {
@@ -541,8 +545,9 @@ pub(crate) fn prepare_webview_before_windows(data_dir: &Path, profile: Option<&P
         // A whole-device wipe takes every slot, so the shared profile is staged into one
         // that goes with it. With no slot to hold it, the root's own whole-device wipe
         // deletes the staged profile folder there.
-        let target = pending_slot
-            .or_else(|| root_wipe.then(|| any_slot_directory(data_dir)).flatten())
+        let target = root_wipe
+            .then(|| any_slot_directory(data_dir))
+            .flatten()
             .unwrap_or_else(|| data_dir.to_path_buf());
         match hub_app::stage_webview_profile(&target, profile) {
             Ok(_) => clear_webview_profile_pending(data_dir),
@@ -609,13 +614,15 @@ fn account_slot_dirs(data_dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// The first slot a start sweep wipes: a pending wipe marker, or an inactivity wipe that
-/// is due, exactly what `prepare_startup`'s sweep treats as pending.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn slot_with_pending_wipe(data_dir: &Path, now: u64) -> Option<PathBuf> {
-    account_slot_dirs(data_dir)
-        .into_iter()
-        .find(|directory| hub_app::deadhand_wipe_pending(directory, now))
+/// Whether `path` is one account's slot directory under an accounts root.
+fn is_slot_directory(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == crate::account_slots::ACCOUNTS_DIRECTORY)
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(crate::account_slots::is_slot_id)
 }
 
 /// A slot directory a whole-device wipe takes, so a staged profile leaves with it.
@@ -1177,7 +1184,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_profile_a_wipe_cannot_take_is_recorded_and_retried_before_the_next_window() {
+    fn a_profile_a_whole_device_wipe_cannot_take_is_recorded_and_retried_before_the_next_window() {
         use std::os::windows::fs::OpenOptionsExt;
 
         const FILE_SHARE_READ: u32 = 0x0000_0001;
@@ -1187,7 +1194,11 @@ mod tests {
         let data_dir = root.path().join("store");
         let slot = data_dir.join("accounts").join("0001020304050607");
         fs::create_dir_all(&slot).unwrap();
-        fs::write(slot.join("deadhand.wipe"), b"HUBWIPE1").unwrap();
+        fs::write(
+            data_dir.join(crate::account_host::WHOLE_DEVICE_WIPE_FILE),
+            b"HUBWIPE1",
+        )
+        .unwrap();
         let profile = root.path().join("webview-profile-live");
         fs::create_dir_all(&profile).unwrap();
         let held = fs::OpenOptions::new()
@@ -1217,6 +1228,56 @@ mod tests {
                 .join(hub_app::WEBVIEW_PROFILE_PENDING_FILE)
                 .exists()
         );
+    }
+
+    /// Finding 1: a slot's own wipe takes that slot's store and its page keys; the one shared
+    /// WebView profile (every other account's page storage) stays.
+    #[test]
+    fn a_slot_wipe_never_takes_the_shared_webview_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("store");
+        let slot = data_dir.join("accounts").join("0001020304050607");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("deadhand.wipe"), b"HUBWIPE1").unwrap();
+        let profile = root.path().join("webview-profile-live");
+        fs::create_dir_all(&profile).unwrap();
+
+        prepare_webview_before_windows(&data_dir, Some(&profile));
+
+        assert!(profile.exists(), "the shared profile stays");
+        assert!(staged_profiles(&data_dir).is_empty());
+        assert!(staged_profiles(&slot).is_empty());
+    }
+
+    /// Finding 1: a slot Start fresh moves only that slot's folder aside; the shared profile
+    /// (the other accounts' page storage) is not staged into it.
+    #[test]
+    fn a_slot_fresh_start_never_takes_the_shared_webview_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("store");
+        let slot = data_dir.join("accounts").join("0001020304050607");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("hub.redb"), b"old slot").unwrap();
+        fs::write(slot.join(FRESH_START_MARKER), []).unwrap();
+        let profile = root.path().join("webview-profile-live");
+        fs::create_dir_all(&profile).unwrap();
+
+        finish_pending_fresh_start_with_profile(&slot, Some(&profile)).unwrap();
+
+        assert!(profile.exists(), "the shared profile stays");
+        assert!(!slot.exists());
+        let moved = fs::read_dir(slot.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains(".moved-")
+            })
+            .unwrap();
+        assert!(moved.join("hub.redb").is_file());
+        assert!(staged_profiles(&moved).is_empty());
     }
 
     #[test]
