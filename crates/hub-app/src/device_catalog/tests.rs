@@ -218,6 +218,57 @@ fn non_relationship_peer_closure_keeps_checkpoint_current() {
     assert!(summaries.is_empty());
 }
 
+/// HIGH: a reserved peer whose pair snapshot has not arrived is summarized from the row view
+/// exactly as its materialized checkpoint states it.
+#[test]
+fn a_reserved_peer_without_governance_is_summarized_from_the_view() {
+    use crate::friend_private_decision::lifecycle_tests::AcceptedFixture;
+
+    let fixture = AcceptedFixture::new();
+    let app = Arc::clone(&fixture.app);
+    let account = fixture.local.account_id();
+    app.rebuild_account_view(account).unwrap();
+    let peer = AccountId::from_bytes([203; 32]);
+    let descriptor = hub_core::document::RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: account,
+        peer_account: peer,
+        generation: 1,
+    };
+    let entry = hub_core::device_catalog::CatalogEntry {
+        version: WireVersion::new(),
+        document_id: hub_core::document::derive_relationship_document_id(&descriptor).unwrap(),
+        descriptor: hub_core::document::SyncDocumentDescriptor::relationship(descriptor),
+        heads: hub_core::device_sync::SyncHeads::new(Vec::new()).unwrap(),
+    };
+    app.store()
+        .relationships()
+        .reserve_sibling_catalog(account, &[entry])
+        .unwrap();
+    app.rebuild_account_view(account).unwrap();
+
+    let view = app
+        .store()
+        .account_views()
+        .current_view(account)
+        .unwrap()
+        .unwrap();
+    let (_, from_view) = manifest_and_summaries_from_view(&app, &view).unwrap();
+    let checkpoint = view.materialize_checkpoint().unwrap();
+    let (_, from_checkpoint) = manifest_and_summaries_from_checkpoint(&app, &checkpoint).unwrap();
+    assert_eq!(
+        from_view, from_checkpoint,
+        "the view and checkpoint catalogs must agree"
+    );
+    assert!(
+        from_view
+            .as_slice()
+            .iter()
+            .any(|summary| summary.peer_account == peer),
+        "the reserved peer is summarized"
+    );
+}
+
 #[test]
 fn catalog_authority_subject_and_signer_fail_closed_before_proof_use() {
     let manifest = test_manifest(

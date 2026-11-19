@@ -64,10 +64,14 @@ pub(crate) fn manifest_and_summaries_from_view(
         .collect();
     let summaries = view
         .peers()
-        .values()
-        .filter_map(|row| row.peer_governance.as_ref())
-        .filter(|frontier| !retired.contains(&frontier.peer_account))
-        .map(|frontier| peer_governance_summary(app, frontier))
+        .keys()
+        .filter(|peer| !retired.contains(peer))
+        .map(|peer| {
+            let frontier = view
+                .peer_governance(*peer)?
+                .ok_or(DeviceCatalogError::InvalidPeerGovernanceTarget)?;
+            peer_governance_summary(app, &frontier)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((view.manifest().clone(), BoundedVec::new(summaries)?))
 }

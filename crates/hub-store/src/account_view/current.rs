@@ -73,6 +73,26 @@ impl CurrentAccountView {
         self.peer(peer).and_then(|row| row.contact.as_ref())
     }
 
+    /// `peer`'s governance frontier as a materialized checkpoint states it: a row without one
+    /// stands for the empty frontier of a peer whose authority has not arrived yet.
+    pub fn peer_governance(
+        &self,
+        peer: AccountId,
+    ) -> Result<
+        Option<hub_core::peer_governance::PeerGovernanceFrontier>,
+        crate::AccountViewCheckpointStoreError,
+    > {
+        let Some(row) = self.peers.get(&peer) else {
+            return Ok(None);
+        };
+        match &row.peer_governance {
+            Some(frontier) => Ok(Some(frontier.clone())),
+            None => rows::empty_peer_frontier(self.header.account_id, peer)
+                .map(Some)
+                .map_err(crate::AccountViewCheckpointStoreError::Store),
+        }
+    }
+
     /// Every contact the view holds, in peer order.
     pub fn contacts(&self) -> impl Iterator<Item = &ContactView> {
         self.peers.values().filter_map(|row| row.contact.as_ref())
