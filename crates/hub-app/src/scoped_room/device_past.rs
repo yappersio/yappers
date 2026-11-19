@@ -30,6 +30,24 @@ use hub_crypto::DeviceKeyBundle;
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance};
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the chunk size [`complete_device_past_fixes`] uses in place
+    /// of [`ROOM_DEVICE_PAST_TOPS`], so a test reaches several chunks with a
+    /// few tops.
+    pub(super) static DEVICE_PAST_TOPS_LIMIT: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// [`ROOM_DEVICE_PAST_TOPS`], or a test's own bound.
+fn device_past_tops_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = DEVICE_PAST_TOPS_LIMIT.with(std::cell::Cell::get) {
+        return limit;
+    }
+    ROOM_DEVICE_PAST_TOPS
+}
+
 impl ScopedRoomUseCases {
     /// Authors, as `device`, the fixes of the pasts of its account's removed devices that
     /// `room_id` has none of yet (see the module doc). Nothing while this device is not caught up
@@ -112,8 +130,9 @@ impl ScopedRoomUseCases {
             let chunks: Vec<&[RoomDevicePastTop]> = if tops.is_empty() {
                 vec![&[]]
             } else {
-                tops.chunks(ROOM_DEVICE_PAST_TOPS).collect()
+                tops.chunks(device_past_tops_limit()).collect()
             };
+            let mut controls = Vec::with_capacity(chunks.len());
             for chunk in chunks {
                 let action = RoomDevicePastFixedAction {
                     version: WireVersion::new(),
@@ -124,10 +143,12 @@ impl ScopedRoomUseCases {
                     ext: Default::default(),
                 };
                 action.validate_shape()?;
-                let control = RoomScopedControlAction::device_past_fixed(&action)?;
-                self.author_device_past_fix(device, room_id, &control, removed, now_ms)?;
-                committed += 1;
+                controls.push(RoomScopedControlAction::device_past_fixed(&action)?);
             }
+            // One batch: a fix the memo then hides must never be half-written.
+            committed += self
+                .author_device_past_fixes(device, room_id, &controls, removed, now_ms)?
+                .len();
             tracing::info!(
                 room = ?room_id,
                 "scoped rooms: fixed the past of a device the account removed"

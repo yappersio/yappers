@@ -3466,6 +3466,77 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
     assert!(!space_state(&third, room_id).is_effective(revoked_rename));
 }
 
+/// Opus M1: one removed device's several fix chunks commit as one batch; a
+/// failure after the first chunk leaves no fix behind, so the memo cannot
+/// hide the rest.
+#[tokio::test(start_paused = true)]
+async fn device_past_fix_chunks_commit_together_or_not_at_all() {
+    let seed = fresh_seed();
+    let first = Device::import("devpast-chunks-first", &seed).await;
+    let second = Device::import("devpast-chunks-second", &seed).await;
+    pair(&first, &second);
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _) = room_with_members(&first, &[], base);
+    let space = authoring::space_scope(room_id);
+    import_scope(&first, &second, room_id, space);
+    send(&first, room_id, channel_id, "first", base + 900);
+    import_room(&first, &second, room_id, channel_id);
+    send(&second, room_id, channel_id, "kept", base + 1_010);
+    second
+        .app
+        .scoped_rooms()
+        .rename_space(&second.device, room_id, "Renamed", base + 1_020)
+        .expect("the second device renames the Space");
+    import_scope(&second, &first, room_id, space);
+    let membership = space_state(&second, room_id)
+        .channel_lane_basis(channel_id, second.account_id())
+        .expect("the account reads the channel");
+    import_scope(
+        &second,
+        &first,
+        room_id,
+        authoring::writer_scope(room_id, channel_id, second.account_id(), membership),
+    );
+    revoke(&first, &second);
+    mark_caught_up(&first, room_id);
+
+    super::device_past::DEVICE_PAST_TOPS_LIMIT.with(|limit| limit.set(Some(1)));
+    super::channel_settings::DEVICE_PAST_SIGN_FAIL_AT.with(|at| at.set(Some(1)));
+    assert!(
+        first
+            .app
+            .scoped_rooms()
+            .complete_device_past_fixes(&first.device, room_id, test_now_ms())
+            .is_err(),
+        "the second chunk's signature fails"
+    );
+    let fixes = |first: &Device| {
+        authoring::fetch_scope_operations(first.app.store(), space)
+            .expect("read the Space scope")
+            .into_iter()
+            .filter(|operation| {
+                matches!(
+                    decode_room_scoped_control_action(operation),
+                    Ok(DecodedRoomScopedControlAction::DevicePastFixed(_))
+                )
+            })
+            .count()
+    };
+    assert_eq!(fixes(&first), 0, "the first chunk must not stand alone");
+
+    super::channel_settings::DEVICE_PAST_SIGN_FAIL_AT.with(|at| at.set(None));
+    assert_eq!(
+        first
+            .app
+            .scoped_rooms()
+            .complete_device_past_fixes(&first.device, room_id, test_now_ms())
+            .expect("both chunks commit"),
+        2
+    );
+    assert_eq!(fixes(&first), 2);
+    super::device_past::DEVICE_PAST_TOPS_LIMIT.with(|limit| limit.set(None));
+}
+
 /// ADR 0063 OWN-1: a title record without its author account's valid root
 /// signature is refused at admission, both an offer and an unsigned close,
 /// even though the device signature itself verifies.
