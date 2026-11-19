@@ -2779,7 +2779,9 @@ pub(super) fn validate_page(
             ));
         }
         if operations.is_empty() {
-            if page.next.is_some() {
+            // A page whose read left out an unknown seed keeps its cursor,
+            // which names an operation this build cannot link.
+            if page.next.is_some() && not_understood.is_empty() {
                 return Err(ScopedSyncError::Protocol(
                     "history empty chain page names a continuation",
                 ));
@@ -2827,6 +2829,7 @@ pub(super) fn validate_page(
             });
             if let Some(within) = page.ext.within
                 && Some(within) != last
+                && not_understood.is_empty()
             {
                 return Err(ScopedSyncError::Protocol(
                     "history chain within does not name the page's last position",
@@ -2869,7 +2872,10 @@ pub(super) fn validate_page(
                                 operation.unsigned.operation_id,
                             )
                         });
-                        if page.ext.within.is_some() && page.ext.within != last {
+                        if page.ext.within.is_some()
+                            && page.ext.within != last
+                            && not_understood.is_empty()
+                        {
                             return Err(ScopedSyncError::Protocol(
                                 "history within does not name the page's last position",
                             ));
@@ -2909,7 +2915,8 @@ pub(super) fn validate_page(
                                     seed.unsigned.operation_id,
                                 )
                             });
-                        if Some(within) != last || page.next != seed {
+                        if (Some(within) != last || page.next != seed) && not_understood.is_empty()
+                        {
                             return Err(ScopedSyncError::Protocol(
                                 "history walk within does not finish its run's segment",
                             ));
@@ -2945,20 +2952,33 @@ pub(super) fn validate_page(
                                     lowest.min(position)
                                 }));
                         }
-                        let Some(lowest) = lowest else {
-                            return Err(ScopedSyncError::Protocol(
-                                "history walk page seeds nothing",
-                            ));
-                        };
-                        if next != lowest {
-                            return Err(ScopedSyncError::Protocol(
-                                "history walk continuation is not the lowest seed",
-                            ));
+                        // A page whose read left out an unknown operation may
+                        // continue past what it left out; a page that served
+                        // no run at all names where its scan went on.
+                        if not_understood.is_empty() && !runs.is_empty() {
+                            let Some(lowest) = lowest else {
+                                return Err(ScopedSyncError::Protocol(
+                                    "history walk page seeds nothing",
+                                ));
+                            };
+                            if next != lowest {
+                                return Err(ScopedSyncError::Protocol(
+                                    "history walk continuation is not the lowest seed",
+                                ));
+                            }
                         }
                     }
                 }
             },
             RoomScopedBackfillPhase::Tails => {
+                // `within` continues a walk's segment, never a tails page;
+                // accepting one would persist a position no order-2 request
+                // may use and poison every later request.
+                if page.ext.within.is_some() {
+                    return Err(ScopedSyncError::Protocol(
+                        "history tails page carries a within continuation",
+                    ));
+                }
                 let last = operations.last().map(|operation| {
                     (
                         operation.unsigned.id_body.author_seq,

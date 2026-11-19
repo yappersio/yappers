@@ -11435,12 +11435,23 @@ impl HistoryReadProbe {
         queue: &WriterQueue,
         page: hub_core::room_scoped_session::RoomScopedHistoryPage,
     ) -> Result<bool, ScopedSyncError> {
+        self.receive_with_not_understood(app, room, queue, page, Vec::new())
+    }
+    /// [`Self::receive`] with the operations the tolerant read left out.
+    pub(super) fn receive_with_not_understood(
+        &mut self,
+        app: &Arc<HubApp>,
+        room: RoomId,
+        queue: &WriterQueue,
+        page: hub_core::room_scoped_session::RoomScopedHistoryPage,
+        not_understood: Vec<RoomOperationId>,
+    ) -> Result<bool, ScopedSyncError> {
         let id = self.0.history_session.as_ref().unwrap().id;
         let accepted = app.scoped_room_runtime.history_backfill().receive(
             room,
             id,
             page,
-            Vec::new(),
+            not_understood,
             tokio::time::Instant::now(),
         )?;
         drive_ranged_history(app, room, queue, &mut self.0)?;
