@@ -41,7 +41,7 @@ use crate::{
     bounded::{BoundedString, BoundedVec},
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
-        encode_canonical_body, private,
+        encode_canonical_body, extensions, private,
     },
     content::{CONTENT_MAX_CIPHERTEXT_BYTES, CONTENT_MAX_PLAINTEXT_BYTES, ContentFileName},
     ids::{CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
@@ -275,7 +275,16 @@ pub struct DirectMessageAttachments {
     pub reply_to: Option<DeliveryId>,
     pub text: DirectMessageAttachmentsText,
     pub attachments: BoundedVec<DirectMessageAttachment, DIRECT_MESSAGE_ATTACHMENTS>,
-    pub ext: OpaqueExtensions,
+    pub ext: DirectMessageAttachmentsExt,
+}
+
+extensions! {
+    /// The body extension of a DM that carries files. Field 2 is the mini app
+    /// instance (note 33, S3): even, so a build that does not know it keeps the
+    /// DM and shows the bundle as a plain attachment.
+    pub struct DirectMessageAttachmentsExt {
+        2 => app: crate::webxdc::WebxdcAppMeta,
+    }
 }
 
 impl DirectMessageAttachments {
@@ -297,6 +306,16 @@ impl DirectMessageAttachments {
                 .any(|earlier| earlier.content_id == attachment.content_id)
             {
                 return Err(DirectMessageAttachmentsError::DuplicateAttachment);
+            }
+        }
+        if let Some(app) = &self.ext.app {
+            app.validate_shape()
+                .map_err(|_| DirectMessageAttachmentsError::InvalidApp)?;
+            if !attachments
+                .iter()
+                .any(|attachment| attachment.content_id == app.content_id)
+            {
+                return Err(DirectMessageAttachmentsError::InvalidApp);
             }
         }
         Ok(())
@@ -341,6 +360,8 @@ pub enum DirectMessageAttachmentsError {
     InvalidAttachment,
     #[error("direct message attachment sizes are out of bounds")]
     InvalidSize,
+    #[error("direct message app metadata is invalid or names no carried bundle")]
+    InvalidApp,
 }
 
 /// The friend-packet content type of an edit of an earlier DM.

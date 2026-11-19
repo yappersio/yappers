@@ -1126,6 +1126,9 @@ pub enum DesktopStateError {
     AppLock(AppLockErrorKind),
     /// A screen share command was refused (T13; see `state/screen_share.rs`).
     ScreenShare(screen_share::ScreenShareErrorKind),
+    /// Note 33, S3: a mini app command was refused, named by its command error code.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Webxdc(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2574,6 +2577,20 @@ impl DesktopState {
         &self,
     ) -> tokio::sync::broadcast::Receiver<StateInvalidation> {
         self.app.subscribe_state_invalidations()
+    }
+
+    /// Note 33, S3: accepted mini app updates of this account.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn subscribe_webxdc_updates(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice> {
+        self.app.subscribe_webxdc_updates()
+    }
+
+    /// The store behind this state, for mini app tests that seed an instance.
+    #[cfg(test)]
+    pub(crate) fn store_for_test(&self) -> &hub_store::Store {
+        self.app.store()
     }
 
     /// What the account endpoint's relays do now.
@@ -4645,6 +4662,21 @@ pub(super) fn map_device_unlock_error(error: LocalDeviceUnlockError) -> DesktopS
     }
 }
 
+/// Note 33, S3: a mini app use case's refusal as its command code.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn map_webxdc_error(error: hub_app::webxdc::WebxdcError) -> DesktopStateError {
+    use hub_app::webxdc::WebxdcError;
+    DesktopStateError::Webxdc(match error {
+        WebxdcError::UnknownInstance => "webxdc_instance_missing",
+        WebxdcError::InvalidUpdate => "webxdc_invalid_update",
+        WebxdcError::UpdateStoreFull => "webxdc_update_store_full",
+        WebxdcError::UpdateConflict => "webxdc_update_conflict",
+        WebxdcError::BundleUnavailable | WebxdcError::Attachment(_) => "webxdc_bundle_missing",
+        WebxdcError::InstanceMessageMissing => "webxdc_instance_missing",
+        WebxdcError::Store(_) | WebxdcError::Archive(_) => "webxdc_unavailable",
+    })
+}
+
 fn map_friend_decision_error(error: FriendPrivateDecisionError) -> DesktopStateError {
     match error {
         FriendPrivateDecisionError::NotBlocked => DesktopStateError::ContactNotBlocked,
@@ -4653,7 +4685,7 @@ fn map_friend_decision_error(error: FriendPrivateDecisionError) -> DesktopStateE
     }
 }
 
-fn parse_account_id(value: &str) -> Result<AccountId, DesktopStateError> {
+pub(crate) fn parse_account_id(value: &str) -> Result<AccountId, DesktopStateError> {
     if value.len() != 64 {
         return Err(DesktopStateError::InvalidAccountId);
     }

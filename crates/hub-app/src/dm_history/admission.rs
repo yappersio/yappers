@@ -315,6 +315,31 @@ pub(super) async fn apply_entry(
             }
             changed
         }
+        DecodedDmHistoryEntry::AppUpdate(update) => {
+            if app
+                .webxdc()
+                .instance(identity.account_id(), &update.instance)
+                .ok()
+                .flatten()
+                .is_some_and(|record| record.peer != entry.peer)
+            {
+                return Err(DmHistoryError::InvalidPage(
+                    "mini app update outside its conversation",
+                ));
+            }
+            let outcome = app
+                .store()
+                .webxdc_state()
+                .apply_sibling_update(identity.account_id(), &update, source.sibling().0, now)
+                .map_err(|error| {
+                    DmHistoryError::Store(hub_store::MessageArchiveStoreError::Webxdc(error))
+                })?;
+            let changed = matches!(outcome, hub_store::WebxdcUpdateOutcome::Inserted { .. });
+            if changed {
+                app.publish_webxdc_update(identity.account_id(), &update.instance);
+            }
+            changed
+        }
     };
     Ok(changed)
 }

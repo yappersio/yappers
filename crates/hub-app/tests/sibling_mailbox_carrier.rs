@@ -31,6 +31,8 @@ use std::{
 mod current_mailbox;
 #[path = "sibling_mailbox_carrier/regressions.rs"]
 mod regressions;
+#[path = "sibling_mailbox_carrier/webxdc.rs"]
+mod webxdc;
 
 use hub_app::{
     AccountNetworkSupervisor, ConversationHistoryPage, HubApp, InitialVaultProtector,

@@ -60,6 +60,8 @@ enum Effect {
     Read(u64),
     /// #182: a friend device's local share decision.
     ShareDecision(hub_core::dm_history_share::DmHistoryShareDecision),
+    /// Note 33, S3: one mini app state update from this account's own device.
+    AppUpdate(hub_core::webxdc::DirectMessageAppUpdate),
 }
 
 /// Durable semantic outcome; caller publishes notifications only after its commit.
@@ -189,6 +191,19 @@ fn prepare_copied_history_with(
             }
         }
         DecodedDmHistoryEntry::ShareDecision(decision) => Effect::ShareDecision(decision.clone()),
+        DecodedDmHistoryEntry::AppUpdate(update) => {
+            update
+                .validate_shape()
+                .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+            if let Ok(Some(record)) = store
+                .webxdc_state()
+                .instance(source.account, &update.instance)
+                && record.peer != source.peer
+            {
+                return Err(MessageArchiveStoreError::InvalidPlaintext);
+            }
+            Effect::AppUpdate(update.clone())
+        }
     };
     Ok(PreparedCopiedHistory { source, effect })
 }
@@ -198,6 +213,14 @@ impl PreparedCopiedHistory {
     pub(crate) fn delete_target(&self) -> Option<DeliveryId> {
         match &self.effect {
             Effect::Delete(body) => Some(body.target),
+            _ => None,
+        }
+    }
+
+    /// Note 33, S3: the mini app instance this effect moves.
+    pub(crate) fn app_update(&self) -> Option<hub_core::webxdc::WebxdcInstanceId> {
+        match &self.effect {
+            Effect::AppUpdate(update) => Some(update.instance),
             _ => None,
         }
     }
@@ -270,6 +293,22 @@ pub(crate) fn apply_copied_history_in_write(
             decision,
         )
         .map_err(MessageArchiveStoreError::from)?,
+        Effect::AppUpdate(update) => matches!(
+            crate::webxdc_state::append_update_in_write(
+                write,
+                source.account,
+                &update.instance,
+                source.account,
+                source.sibling,
+                update.serial,
+                update.payload.as_slice().to_vec(),
+                update.summary.as_str().to_owned(),
+                update.seen.as_slice().to_vec(),
+                source.admitted_at_ms,
+                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+            )?,
+            crate::WebxdcUpdateOutcome::Inserted { .. }
+        ),
     };
     Ok(CopiedHistoryCommit { changed, cancelled })
 }

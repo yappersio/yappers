@@ -39,6 +39,7 @@ const executable =
     process.platform === "win32" ? "hub-desktop.exe" : "hub-desktop",
   );
 const startupTimeoutMs = 60_000;
+const PROBE_INSTANCE = "5b".repeat(16);
 const doneTimeoutMs = 60_000;
 const keepTemp = process.env.HUB_WEBXDC_PROBE_KEEP === "1";
 const running = new Set();
@@ -79,7 +80,7 @@ try {
   const account = await createAccount(page);
   process.stderr.write(`[webxdc] account ${account.accountId ?? "created"}\n`);
 
-  const opened1 = await openRun(page, viewPort, sink.origin, "probe-instance-1");
+  const opened1 = await openRun(page, viewPort, sink.origin);
   const view1 = await attachView(viewPort, app.child);
   viewBrowser = view1.browser;
   const viewPage1 = view1.page;
@@ -127,7 +128,6 @@ try {
       width: 640,
       height: 480,
       probe: sink.origin,
-      instance: "probe-instance-2",
     },
   });
   assert.ok(
@@ -140,12 +140,6 @@ try {
     doneTimeoutMs,
     "the app did not register its update listener",
   );
-  await invoke(page, "webxdc_e2e_deliver_update", {
-    payload: JSON.stringify({ probe: "delivered" }),
-    sender: opened1.account,
-    device: "0b".repeat(32),
-    sequence: 7,
-  });
   await waitFor(
     () => viewPage1.evaluate(() => window.__WEBXDC_PROBE__?.done === true),
     doneTimeoutMs,
@@ -158,7 +152,7 @@ try {
   );
   const status1 = await invoke(page, "webxdc_status");
   assert.equal(status1.open, true, "run 1 must be open");
-  assert.equal(status1.instance, "probe-instance-1");
+  assert.equal(status1.instance, PROBE_INSTANCE);
   assert.equal(status1.inPrivate, true, "the app view must be an InPrivate WebView2 profile");
   assert.ok(status1.bridgeMessages >= 3, `bridge messages: ${status1.bridgeMessages}`);
   assert.ok(status1.dropped >= 3, `dropped: ${status1.dropped} (${status1.lastDropped})`);
@@ -263,7 +257,7 @@ try {
   );
 
   // A reopened instance must find the previous run's encrypted storage.
-  const opened2 = await openRun(page, viewPort, sink.origin, "probe-instance-1");
+  const opened2 = await openRun(page, viewPort, sink.origin);
   const view2 = await attachView(viewPort, app.child);
   viewBrowser = view2.browser;
   const viewPage2 = view2.page;
@@ -272,12 +266,6 @@ try {
     doneTimeoutMs,
     "the app did not register its update listener on run 2",
   );
-  await invoke(page, "webxdc_e2e_deliver_update", {
-    payload: JSON.stringify({ probe: "delivered" }),
-    sender: opened2.account,
-    device: "0b".repeat(32),
-    sequence: 7,
-  });
   await waitFor(
     () => viewPage2.evaluate(() => window.__WEBXDC_PROBE__?.done === true),
     doneTimeoutMs,
@@ -319,8 +307,8 @@ try {
 
   // Deleting the instance removes its encrypted row; a new instance starts
   // empty rather than reading the previous run's map.
-  await invoke(page, "webxdc_forget_instance", { instance: "probe-instance-1" });
-  const opened3 = await openRun(page, viewPort, sink.origin, "probe-instance-1");
+  await invoke(page, "webxdc_forget_instance", { instance: PROBE_INSTANCE });
+  const opened3 = await openRun(page, viewPort, sink.origin);
   const view3 = await attachView(viewPort, app.child);
   viewBrowser = view3.browser;
   const viewPage3 = view3.page;
@@ -329,12 +317,6 @@ try {
     doneTimeoutMs,
     "the app did not register its update listener on run 3",
   );
-  await invoke(page, "webxdc_e2e_deliver_update", {
-    payload: JSON.stringify({ probe: "delivered" }),
-    sender: opened3.account,
-    device: "0b".repeat(32),
-    sequence: 7,
-  });
   await waitFor(
     () => viewPage3.evaluate(() => window.__WEBXDC_PROBE__?.done === true),
     doneTimeoutMs,
@@ -556,12 +538,12 @@ async function createAccount(page) {
   throw new Error(`the account was not created: ${JSON.stringify(last)}`);
 }
 
-async function openRun(page, viewPort, probe, instance) {
+async function openRun(page, viewPort, probe) {
   const status = await invoke(page, "webxdc_e2e_open_hostile", {
-    request: { x: 40, y: 40, width: 800, height: 600, probe, instance },
+    request: { x: 40, y: 40, width: 800, height: 600, probe },
   });
   assert.equal(status.open, true, "the runner did not open");
-  assert.equal(status.instance, instance);
+  assert.equal(status.instance, PROBE_INSTANCE);
   assert.equal(status.available, true);
   try {
     await waitFor(
@@ -722,7 +704,8 @@ async function invokeError(page, command, args = {}) {
 }
 
 function assertBurstUpdates(updates, run) {
-  const burst = updates.filter((update) => update?.probe === "burst");
+  // The real store keeps every run's burst; each run's own 50 are the newest.
+  const burst = updates.filter((update) => update?.probe === "burst").slice(-50);
   assert.equal(burst.length, 50, `${run}: the burst lost updates (${burst.length}/50)`);
   burst.forEach((update, index) => {
     assert.equal(update.index, index, `${run}: the burst arrived out of order at ${index}`);

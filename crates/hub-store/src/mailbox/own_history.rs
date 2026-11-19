@@ -53,6 +53,8 @@ pub struct OwnHistoryCommit {
     pub parked: bool,
     /// A device missing from the signed target snapshot needs sibling catch-up.
     pub catchup_pending: bool,
+    /// Note 33, S3: the mini app instance an applied update moved.
+    pub app_update: Option<hub_core::webxdc::WebxdcInstanceId>,
 }
 
 #[cfg(test)]

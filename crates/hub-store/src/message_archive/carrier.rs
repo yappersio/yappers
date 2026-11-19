@@ -105,6 +105,9 @@ impl DmSiblingCarrierSubject {
             }
             | LogSubject::ShareDecision {
                 peer_account_id, ..
+            }
+            | LogSubject::AppUpdate {
+                peer_account_id, ..
             } => peer_account_id,
         }
     }
@@ -120,6 +123,7 @@ impl DmSiblingCarrierSubject {
             LogSubject::Read { .. } => DmHistoryEntryKind::READ,
             LogSubject::Pin { .. } => DmHistoryEntryKind::PIN,
             LogSubject::ShareDecision { .. } => DmHistoryEntryKind::SHARE_DECISION,
+            LogSubject::AppUpdate { .. } => DmHistoryEntryKind::APP_UPDATE,
         }
     }
 
@@ -246,6 +250,23 @@ pub(super) fn note_subject_in_write(
         }
     }
     Ok(true)
+}
+
+/// Drops the intent of `subject`, if this device holds one, with its order row.
+pub(super) fn drop_subject_in_write(
+    write: &redb::WriteTransaction,
+    subject: LogSubject,
+) -> Result<(), MessageArchiveStoreError> {
+    let encoded = subject.encode();
+    let mut intents = write.open_table(schema::DM_SIBLING_CARRIER)?;
+    let stored = intents
+        .remove(encoded.as_slice())?
+        .map(|value| decode_intent(value.value()));
+    if let Some(Ok(stored)) = stored {
+        let mut order = write.open_table(schema::DM_SIBLING_CARRIER_ORDER)?;
+        remove_order_row_naming(&mut order, stored.history_seq, &encoded)?;
+    }
+    Ok(())
 }
 
 /// Drops every intent and keeps the carrier key and revision counter: the archive repair's new

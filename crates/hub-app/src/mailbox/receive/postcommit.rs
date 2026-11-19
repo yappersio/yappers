@@ -64,6 +64,11 @@ pub(super) fn own(
 ) {
     if result.changed || result.cancelled.is_some() {
         super::super::parked::notify(app, account, result.peer, result.cancelled);
+        if result.changed
+            && let Some(instance) = result.app_update
+        {
+            app.publish_webxdc_update(account, &instance);
+        }
     } else if result.catchup_pending {
         app.notify_dm_history_changed(account);
     }

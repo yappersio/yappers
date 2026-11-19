@@ -558,6 +558,7 @@ impl MessageArchiveRepository<'_> {
         if let Some(author_account_id) = known_author {
             // Preserve an actually known author using the existing native tombstone encoding.
             // This also keeps incoming/outgoing routing context available on later replays.
+            crate::webxdc_state::delete_for_message_in_write(write, account, body.target)?;
             super::changes::discard_pending_in_write(write, account, peer, body.target)?;
             super::changes::write_tombstone_in_write(
                 write,

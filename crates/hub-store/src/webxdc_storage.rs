@@ -43,7 +43,7 @@ fn validate_instance(instance: &str) -> Result<(), WebxdcStorageStoreError> {
     Ok(())
 }
 
-fn row_key(account: AccountId, instance: &str) -> Vec<u8> {
+pub(crate) fn row_key(account: AccountId, instance: &str) -> Vec<u8> {
     let mut key = Vec::with_capacity(AccountId::BYTE_LEN + instance.len());
     key.extend_from_slice(account.as_bytes());
     key.extend_from_slice(instance.as_bytes());

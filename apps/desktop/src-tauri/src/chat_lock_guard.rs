@@ -77,6 +77,10 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         TargetSpec::Field("peerAccountId", DM),
     ),
     (
+        "webxdc_send_instance",
+        TargetSpec::Field("peerAccountId", DM),
+    ),
+    (
         "dm_fetch_attachment",
         TargetSpec::Field("peerAccountId", DM),
     ),
@@ -244,6 +248,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     (
         "discard_dm_attachment_selection",
         "pending attachment-selection bookkeeping only; no chat message is read.",
+    ),
+    (
+        "webxdc_instances",
+        "mini app names and counters only; no chat message is read.",
     ),
     (
         "discard_space_attachment_selection",
@@ -988,7 +996,6 @@ pub(crate) const FREE: &[&str] = &[
     "use_default_server",
     "voice_devices_changed",
     "webxdc_close",
-    "webxdc_e2e_deliver_update",
     "webxdc_e2e_open_hostile",
     "webxdc_e2e_updates",
     "webxdc_forget_instance",
@@ -996,6 +1003,8 @@ pub(crate) const FREE: &[&str] = &[
     "webxdc_platform_status",
     "webxdc_set_visible",
     "webxdc_status",
+    "webxdc_instance",
+    "webxdc_instances",
 ];
 
 /// The guard's whole decision for one command, so a test can run a command through it.

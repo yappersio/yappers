@@ -149,6 +149,7 @@ pub(crate) struct AppInvalidatedEvent {
 
 pub(crate) fn spawn(app: AppHandle, runtime: &std::sync::Arc<crate::account_host::AccountRuntime>) {
     let state = std::sync::Arc::clone(runtime.state());
+    crate::webxdc::spawn_update_forwarder(app.clone(), runtime);
     crate::state::spawn_status_forwarder(app.clone(), runtime);
     crate::state::spawn_typing_forwarder(app.clone(), runtime);
     crate::state::spawn_sync_status_forwarder(app.clone(), runtime);

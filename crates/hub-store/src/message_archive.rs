@@ -19,7 +19,7 @@ mod history;
 pub(crate) mod local_clear;
 mod mailbox_source;
 pub(crate) use history::{
-    append_dm_history_share_decision_in_write, record_cursor_in_write,
+    append_dm_history_share_decision_in_write, record_cursor_in_write, remove_app_update_in_write,
     remove_dm_history_share_decision_in_write,
 };
 pub(crate) use mailbox_source::current_history_source;

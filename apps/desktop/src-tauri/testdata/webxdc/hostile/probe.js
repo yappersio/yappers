@@ -814,21 +814,29 @@ async function probeUpdateListener() {
 }
 
 async function probeDeliveredUpdate() {
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline && state.listenerUpdates.length === 0) {
+  try {
+    window.webxdc.sendUpdate({ probe: "delivered" }, "metadata probe");
+  } catch (error) {
+    report("update_metadata", "error", describeError(error));
+    return;
+  }
+  const deadline = Date.now() + 15_000;
+  let update = null;
+  while (Date.now() < deadline) {
+    update = state.listenerUpdates.find(
+      (candidate) => candidate?.payload?.probe === "delivered",
+    );
+    if (update) break;
     await wait(50);
   }
-  const update = state.listenerUpdates[0];
   const meta = update && update.yappers;
   const ok =
     update &&
-    update.payload &&
-    update.payload.probe === "delivered" &&
     meta &&
     /^[0-9a-f]{64}$/u.test(meta.sender?.addr || "") &&
     /^[0-9a-f]{64}$/u.test(meta.sender?.device || "") &&
     meta.sender.addr === window.webxdc.selfAddr &&
-    meta.sequence === 7 &&
+    meta.sequence >= 1 &&
     Array.isArray(meta.seen) &&
     typeof update.serial === "number" &&
     update.serial >= 1 &&
@@ -837,7 +845,7 @@ async function probeDeliveredUpdate() {
     "update_metadata",
     ok ? "positive" : "error",
     ok
-      ? `delivered ${JSON.stringify(update.payload)} with sender ${meta.sender.addr.slice(0, 8)}… device ${meta.sender.device.slice(0, 8)}… (own addr equals selfAddr) sequence ${meta.sequence} seen ${meta.seen.length}`
+      ? `the host returned the page's own update ${JSON.stringify(update.payload)} with sender ${meta.sender.addr.slice(0, 8)}… device ${meta.sender.device.slice(0, 8)}… (own addr equals selfAddr) sequence ${meta.sequence} seen ${meta.seen.length}`
       : `no valid delivered update: ${JSON.stringify(update)?.slice(0, 1200)}`,
   );
 }
@@ -970,7 +978,11 @@ async function main() {
   probeApi();
   probeStorage();
   probeStorageHostile();
-  // Start the burst first: the queue drains at the product pace while the
+  // The metadata probe sends one update and waits for the host to return it on
+  // the same listener path; it must run before the burst owns the send queue.
+  await probeUpdateListener();
+  await probeDeliveredUpdate();
+  // Start the burst next: the queue drains at the product pace while the
   // other probes run, and nothing else uses webxdc.sendUpdate before it ends.
   probeUpdateBurst();
   probeRtc();
@@ -1004,8 +1016,6 @@ async function main() {
   probeCookie();
   await probeIndexedDb();
   probeCaches();
-  await probeUpdateListener();
-  await probeDeliveredUpdate();
   await probePersistence();
   probeBridgeUnknown();
   probeBridgeOversize();

@@ -1,4 +1,4 @@
-//! Mini apps on the desktop host (note 33, S2). The view is a raw
+//! Mini apps on the desktop host (note 33, S2/S3). The view is a raw
 //! `wry::WebView` child Tauri never builds; this module owns its commands, the
 //! platform gate and the status the host chrome reads. The scheme handler,
 //! bridge and runner live in the sibling modules and are compiled on Windows
@@ -40,6 +40,10 @@ pub(crate) fn is_xdc_url(url: &str) -> bool {
 /// The context an app declares; the app room is a Space app channel, the
 /// group a group chat and the DM a direct conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "S5 groups and S6 app rooms add the other contexts"
+)]
 pub(crate) enum WebxdcContext {
     Dm,
     Group,
@@ -47,6 +51,7 @@ pub(crate) enum WebxdcContext {
 }
 
 impl WebxdcContext {
+    #[allow(dead_code, reason = "S4 reads the stored context")]
     fn parse(value: &str) -> Option<Self> {
         match value {
             "dm" => Some(Self::Dm),
@@ -79,6 +84,7 @@ pub(crate) struct WebxdcStatus {
     pub(crate) native_visible: bool,
     pub(crate) instance: Option<String>,
     pub(crate) account: Option<String>,
+    pub(crate) peer_account: Option<String>,
     pub(crate) context: Option<String>,
     pub(crate) can_write: bool,
     pub(crate) manifest_name: Option<String>,
@@ -88,6 +94,8 @@ pub(crate) struct WebxdcStatus {
     pub(crate) last_dropped: String,
     pub(crate) rate_limited: u64,
     pub(crate) updates: u64,
+    pub(crate) last_serial: u64,
+    pub(crate) last_seen_serial: u64,
     pub(crate) heartbeats: u64,
     pub(crate) storage_bytes: usize,
     pub(crate) storage_error: bool,
@@ -112,6 +120,7 @@ impl WebxdcStatus {
             native_visible: false,
             instance: None,
             account: None,
+            peer_account: None,
             context: None,
             can_write: false,
             manifest_name: None,
@@ -121,6 +130,8 @@ impl WebxdcStatus {
             last_dropped: String::new(),
             rate_limited: 0,
             updates: 0,
+            last_serial: 0,
+            last_seen_serial: 0,
             heartbeats: 0,
             storage_bytes: 0,
             storage_error: false,
@@ -190,26 +201,188 @@ pub(crate) fn webxdc_status() -> WebxdcStatus {
     platform_status()
 }
 
-/// One open request from the host chrome. The bundle is the only large field;
-/// the view's rectangle is in logical pixels.
+/// One open request from the host chrome. The instance is the opaque handle of
+/// note 33's instance record; its bundle, salt and update snapshot come from
+/// the store, never from the page or the caller.
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct WebxdcOpenRequest {
     pub(crate) x: f64,
     pub(crate) y: f64,
     pub(crate) width: f64,
     pub(crate) height: f64,
     pub(crate) instance: String,
-    /// The instance record's random 32 bytes, hex; S3 stores it, S2 carries it.
-    pub(crate) salt: String,
     pub(crate) self_name: String,
+}
+
+/// One app the host chrome lists or shows.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WebxdcInstanceDto {
+    pub(crate) instance: String,
+    pub(crate) peer_account_id: String,
+    pub(crate) created_by: String,
     pub(crate) context: String,
-    pub(crate) can_write: bool,
+    pub(crate) manifest_name: String,
+    pub(crate) icon_hash: Option<String>,
+    pub(crate) delivery_id: String,
+    pub(crate) stored_updates: u32,
+    pub(crate) last_serial: u64,
+    pub(crate) last_seen_serial: u64,
+}
+
+impl WebxdcInstanceDto {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn of(record: &hub_store::WebxdcInstance) -> Self {
+        Self {
+            instance: record.instance_hex(),
+            peer_account_id: crate::state::encode_id(record.peer.as_bytes()),
+            created_by: crate::state::encode_id(record.created_by.as_bytes()),
+            context: record.context.as_str().to_owned(),
+            manifest_name: record.manifest_name.clone(),
+            icon_hash: record
+                .icon_hash
+                .map(|hash| data_encoding::HEXLOWER.encode(&hash)),
+            delivery_id: crate::state::encode_id(record.message_delivery_id.as_bytes()),
+            stored_updates: record.stored_updates,
+            last_serial: record.next_serial.saturating_sub(1),
+            last_seen_serial: record.last_seen_serial,
+        }
+    }
+}
+
+/// Every mini app instance of the current account, optionally one
+/// conversation's.
+#[tauri::command]
+pub(crate) async fn webxdc_instances(
+    state: Active,
+    peer_account_id: Option<String>,
+) -> Result<Vec<WebxdcInstanceDto>, CommandError> {
+    #[cfg(not(windows))]
+    {
+        let _ = (state, peer_account_id);
+        Err(CommandError::from_code("webxdc_unavailable"))
+    }
+    #[cfg(windows)]
+    {
+        let peer = peer_account_id
+            .as_deref()
+            .map(crate::state::parse_account_id)
+            .transpose()
+            .map_err(|_| CommandError::from_code("webxdc_invalid_request"))?;
+        let account = state
+            .event_account_id()
+            .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
+        let mut instances = state
+            .webxdc_instances(account)
+            .map_err(|_| CommandError::from_code("webxdc_unavailable"))?;
+        if let Some(peer) = peer {
+            instances.retain(|record| record.peer == peer);
+        }
+        instances.sort_by(|left, right| {
+            left.created_at_ms
+                .cmp(&right.created_at_ms)
+                .then_with(|| left.instance.cmp(&right.instance))
+        });
+        Ok(instances.iter().map(WebxdcInstanceDto::of).collect())
+    }
+}
+
+/// One mini app instance the current account holds.
+#[tauri::command]
+pub(crate) async fn webxdc_instance(
+    state: Active,
+    instance: String,
+) -> Result<WebxdcInstanceDto, CommandError> {
+    #[cfg(not(windows))]
+    {
+        let _ = (state, instance);
+        Err(CommandError::from_code("webxdc_unavailable"))
+    }
+    #[cfg(windows)]
+    {
+        let account = state
+            .event_account_id()
+            .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
+        let record = state
+            .webxdc_instance(account, &instance)
+            .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
+            .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
+        Ok(WebxdcInstanceDto::of(&record))
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct WebxdcSendInstanceRequest {
+    pub(crate) peer_account_id: String,
+    pub(crate) file_name: String,
     pub(crate) bundle: Vec<u8>,
 }
 
-/// Open one `.xdc` in the native view. The bundle is verified completely
-/// before the view exists; the account and instance are captured for its life.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WebxdcSendInstanceResponse {
+    pub(crate) instance: String,
+    pub(crate) delivery_id: String,
+    pub(crate) packet_id: String,
+}
+
+/// Send one `.xdc` as a mini app instance in a DM (note 33, S3). The bundle is
+/// verified by the same reader the runner uses before any file is staged.
+#[tauri::command]
+pub(crate) async fn webxdc_send_instance(
+    state: Active,
+    request: WebxdcSendInstanceRequest,
+) -> Result<WebxdcSendInstanceResponse, CommandError> {
+    #[cfg(not(windows))]
+    {
+        let _ = (state, request);
+        Err(CommandError::from_code("webxdc_unavailable"))
+    }
+    #[cfg(windows)]
+    {
+        let summary = archive::XdcArchive::summary(&request.bundle)
+            .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
+        let manifest_name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
+        let (instance, delivery) = state
+            .dm_send_app(
+                request.peer_account_id,
+                request.file_name,
+                request.bundle,
+                manifest_name,
+                summary.icon_hash,
+            )
+            .await
+            .map_err(CommandError::from)?;
+        Ok(WebxdcSendInstanceResponse {
+            instance,
+            delivery_id: delivery.delivery_id().to_owned(),
+            packet_id: delivery.packet_id().to_owned(),
+        })
+    }
+}
+
+/// The instance message carries at most 80 bytes of manifest name.
+#[cfg(windows)]
+fn clip_manifest_name(name: String) -> String {
+    let mut clipped = String::with_capacity(hub_core::webxdc::WEBXDC_MAX_MANIFEST_NAME_BYTES);
+    for character in name.chars() {
+        if clipped.len() + character.len_utf8() > hub_core::webxdc::WEBXDC_MAX_MANIFEST_NAME_BYTES {
+            break;
+        }
+        if !character.is_control() {
+            clipped.push(character);
+        }
+    }
+    clipped
+}
+
+/// Open one `.xdc` in the native view. The bundle is read from the instance's
+/// DM, verified completely before the view exists; the account and instance are
+/// captured for its life.
 #[tauri::command]
 pub(crate) async fn webxdc_open(
     app: AppHandle,
@@ -217,38 +390,72 @@ pub(crate) async fn webxdc_open(
     request: WebxdcOpenRequest,
 ) -> Result<WebxdcStatus, CommandError> {
     validate_rect(request.x, request.y, request.width, request.height)?;
-    validate_instance(&request.instance)?;
     validate_self_name(&request.self_name)?;
-    let salt = validate_salt(&request.salt)?;
-    let Some(context) = WebxdcContext::parse(&request.context) else {
-        return Err(CommandError::from_code("webxdc_invalid_request"));
-    };
     #[cfg(not(windows))]
     {
-        let _ = (app, state, request.bundle, request.can_write, context, salt);
+        let _ = (app, state, request);
         Err(CommandError::from_code("webxdc_unavailable"))
     }
     #[cfg(windows)]
     {
-        open_impl(
+        let input = open_input(
             &app,
             &state,
-            OpenInput {
-                x: request.x,
-                y: request.y,
-                width: request.width,
-                height: request.height,
-                instance: request.instance,
-                salt,
-                self_name: request.self_name,
-                context,
-                can_write: request.can_write,
-                bundle: request.bundle,
-                probe: None,
-            },
+            request.x,
+            request.y,
+            request.width,
+            request.height,
+            request.instance,
+            request.self_name,
+            None,
         )
-        .await
+        .await?;
+        open_impl(&app, &state, input).await
     }
+}
+
+/// Load the instance, its bundle and its update snapshot from the store.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+async fn open_input(
+    app: &AppHandle,
+    state: &Active,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    instance: String,
+    self_name: String,
+    probe: Option<String>,
+) -> Result<OpenInput, CommandError> {
+    let prepared = state
+        .webxdc_storage_open(&instance)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "mini app instance could not be opened");
+            match error {
+                crate::state::webxdc::WebxdcHostError::BundleUnavailable => {
+                    CommandError::from_code("webxdc_bundle_missing")
+                }
+                crate::state::webxdc::WebxdcHostError::InstanceUnavailable => {
+                    CommandError::from_code("webxdc_instance_missing")
+                }
+                _ => CommandError::from_code("webxdc_storage_unavailable"),
+            }
+        })?;
+    let _ = app;
+    Ok(OpenInput {
+        x,
+        y,
+        width,
+        height,
+        instance: prepared.record.instance_hex(),
+        self_name,
+        context: WebxdcContext::Dm,
+        can_write: true,
+        batch: prepared,
+        probe,
+    })
 }
 
 /// Delete everything the instance's mini app stored. The host calls this when
@@ -339,17 +546,6 @@ fn validate_instance(instance: &str) -> Result<(), CommandError> {
     }
 }
 
-/// The instance salt is exactly 32 bytes of lowercase hex; S3 fills it from the
-/// instance record.
-fn validate_salt(salt: &str) -> Result<[u8; 32], CommandError> {
-    let bytes = data_encoding::HEXLOWER
-        .decode(salt.as_bytes())
-        .ok()
-        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-        .ok_or_else(|| CommandError::from_code("webxdc_invalid_request"))?;
-    Ok(bytes)
-}
-
 fn validate_self_name(name: &str) -> Result<(), CommandError> {
     if name.len() <= 128 && !name.chars().any(char::is_control) {
         Ok(())
@@ -365,11 +561,10 @@ pub(crate) struct OpenInput {
     pub(crate) width: f64,
     pub(crate) height: f64,
     pub(crate) instance: String,
-    pub(crate) salt: [u8; 32],
     pub(crate) self_name: String,
     pub(crate) context: WebxdcContext,
     pub(crate) can_write: bool,
-    pub(crate) bundle: Vec<u8>,
+    pub(crate) batch: crate::state::webxdc::WebxdcPreparedStorage,
     pub(crate) probe: Option<String>,
 }
 
@@ -382,15 +577,8 @@ async fn open_impl(
     if status_slot().runner.is_open() {
         return Err(CommandError::from_code("webxdc_busy"));
     }
-    let prepared = state
-        .webxdc_storage_open(&input.instance, &input.salt)
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, "mini app storage could not be opened");
-            CommandError::from_code("webxdc_storage_unavailable")
-        })?;
-    let account = prepared.account;
-    let result = status_slot().runner.open(app, prepared, input).await;
+    let account = input.batch.account;
+    let result = status_slot().runner.open(app, input).await;
     if result.is_ok()
         && crate::account_host::current(app).and_then(|state| state.event_account_id())
             != Some(account)
@@ -400,6 +588,7 @@ async fn open_impl(
         let _ = status_slot().runner.close(app).await;
         return Err(CommandError::from_code("account_switching"));
     }
+    let _ = state;
     if let Err(error) = &result {
         tracing::warn!(?error, "mini app view could not be opened");
     }
@@ -409,8 +598,9 @@ async fn open_impl(
 #[cfg(all(windows, feature = "runtime-e2e"))]
 const HOSTILE_XDC: &[u8] = include_bytes!("../../testdata/webxdc/hostile.xdc");
 
-/// The in-memory instance double's salt: S3 stores a real random one in the
-/// instance record, and every member of that instance holds it.
+/// The hostile probe's instance: fixed so the harness can read the real store.
+#[cfg(all(windows, feature = "runtime-e2e"))]
+const PROBE_INSTANCE: [u8; 16] = [0x5b; 16];
 #[cfg(all(windows, feature = "runtime-e2e"))]
 const PROBE_SALT: [u8; 32] = [0x5a; 32];
 
@@ -423,12 +613,12 @@ pub(crate) struct WebxdcE2eOpenRequest {
     pub(crate) width: f64,
     pub(crate) height: f64,
     pub(crate) probe: String,
-    pub(crate) instance: String,
 }
 
 /// The probe harness's only entry: the same product runner, the hostile fixture
 /// and a loopback sink in the view URL. Compiled only into an unsigned
-/// runtime-e2e build.
+/// runtime-e2e build. It seeds one real instance row so the bridge, the store
+/// and the delivery pump are the product path.
 #[cfg(all(windows, feature = "runtime-e2e"))]
 #[tauri::command]
 pub(crate) async fn webxdc_e2e_open_hostile(
@@ -437,7 +627,16 @@ pub(crate) async fn webxdc_e2e_open_hostile(
     request: WebxdcE2eOpenRequest,
 ) -> Result<WebxdcStatus, CommandError> {
     validate_rect(request.x, request.y, request.width, request.height)?;
-    validate_instance(&request.instance)?;
+    let instance = hub_app::webxdc::encode_instance_hex(&PROBE_INSTANCE);
+    let mut prepared = state
+        .webxdc_storage_open_probe(&instance, &PROBE_SALT)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "the hostile probe instance could not be prepared");
+            CommandError::from_code("webxdc_storage_unavailable")
+        })?;
+    seed_probe_instance(&state, &prepared)?;
+    prepared.bundle = HOSTILE_XDC.to_vec();
     open_impl(
         &app,
         &state,
@@ -446,61 +645,36 @@ pub(crate) async fn webxdc_e2e_open_hostile(
             y: request.y,
             width: request.width,
             height: request.height,
-            instance: request.instance,
-            salt: PROBE_SALT,
+            instance,
             self_name: "Hostile probe".to_owned(),
             context: WebxdcContext::Dm,
             can_write: true,
-            bundle: HOSTILE_XDC.to_vec(),
+            batch: prepared,
             probe: Some(request.probe),
         },
     )
     .await
 }
 
-/// Deliver one test update with the metadata shape S3/S5 will verify from the
-/// lane. It exercises the real delivery path (`evaluate_script` + `webxdc.js`).
+/// One real instance row for the probe account, so sendUpdate authors through
+/// the same store write the product uses.
 #[cfg(all(windows, feature = "runtime-e2e"))]
-#[tauri::command]
-pub(crate) async fn webxdc_e2e_deliver_update(
-    app: AppHandle,
-    payload: String,
-    sender: String,
-    device: String,
-    sequence: u64,
-) -> Result<WebxdcStatus, CommandError> {
-    let payload: serde_json::Value = serde_json::from_str(&payload)
-        .map_err(|_| CommandError::from_code("webxdc_invalid_request"))?;
-    let encoded = serde_json::to_string(&payload)
-        .map_err(|_| CommandError::from_code("webxdc_invalid_request"))?;
-    if encoded.len() > bridge::MAX_UPDATE_BYTES {
-        return Err(CommandError::from_code("webxdc_invalid_request"));
-    }
-    let sender = data_encoding::HEXLOWER
-        .decode(sender.as_bytes())
-        .ok()
-        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-        .map(hub_core::ids::AccountId::from_bytes)
-        .ok_or_else(|| CommandError::from_code("webxdc_invalid_request"))?;
-    let device = data_encoding::HEXLOWER
-        .decode(device.as_bytes())
-        .ok()
-        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-        .map(hub_core::ids::DeviceId::from_bytes)
-        .ok_or_else(|| CommandError::from_code("webxdc_invalid_request"))?;
-    status_slot()
-        .runner
-        .deliver(&app, sender, device, sequence, payload)
-        .await
-        .map_err(|_| CommandError::from_code("webxdc_not_open"))
+fn seed_probe_instance(
+    state: &Active,
+    prepared: &crate::state::webxdc::WebxdcPreparedStorage,
+) -> Result<(), CommandError> {
+    state
+        .webxdc_insert_probe_instance(&prepared.record)
+        .map_err(|_| CommandError::from_code("webxdc_storage_unavailable"))?;
+    Ok(())
 }
 
-/// The update payloads the memory double holds, in arrival order, so the probe
-/// can prove a burst arrives whole and in order.
+/// The update payloads the store holds for the open instance, in arrival order,
+/// so the probe can prove a burst arrives whole and in order.
 #[cfg(all(windows, feature = "runtime-e2e"))]
 #[tauri::command]
-pub(crate) fn webxdc_e2e_updates() -> Vec<serde_json::Value> {
-    status_slot().runner.update_payloads()
+pub(crate) fn webxdc_e2e_updates(state: Active) -> Vec<serde_json::Value> {
+    status_slot().runner.update_payloads(&state)
 }
 
 /// A runtime-e2e client needs its main page reachable over CDP, but its own
@@ -562,6 +736,41 @@ pub(crate) async fn hide_for_lock(app: &AppHandle) {
     }
 }
 
+/// Note 33, S3: follow accepted mini app updates and deliver them to the open
+/// view. One task per process; the runner ignores notices for another instance
+/// or account.
+#[cfg(windows)]
+pub(crate) fn spawn_update_forwarder(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let mut notices = state.subscribe_webxdc_updates();
+    runtime.spawn("webxdc-updates", async move {
+        loop {
+            match notices.recv().await {
+                Ok(notice) => {
+                    let _ = status_slot()
+                        .runner
+                        .deliver_pending(&app, &state, notice)
+                        .await;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    let _ = status_slot().runner.deliver_all_pending(&app, &state).await;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub(crate) fn spawn_update_forwarder(
+    _app: AppHandle,
+    _runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -585,23 +794,6 @@ mod tests {
             "data:text/html,hi",
         ] {
             assert!(!is_xdc_url(refused), "{refused} must be refused");
-        }
-    }
-
-    #[test]
-    fn the_instance_salt_is_exactly_32_hex_bytes() {
-        assert_eq!(validate_salt(&"ab".repeat(32)).unwrap(), [0xab; 32]);
-        for invalid in [
-            String::new(),
-            "ab".to_owned(),
-            "ab".repeat(31),
-            "ab".repeat(33),
-            "zz".repeat(32),
-        ] {
-            assert!(
-                validate_salt(&invalid).is_err(),
-                "{invalid:?} must be refused"
-            );
         }
     }
 

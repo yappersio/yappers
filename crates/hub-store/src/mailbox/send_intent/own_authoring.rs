@@ -178,7 +178,8 @@ fn prepare_draft(
         | MessageArchiveHistoryEntry::Reaction { history_seq, .. }
         | MessageArchiveHistoryEntry::Read { history_seq, .. }
         | MessageArchiveHistoryEntry::Pin { history_seq, .. }
-        | MessageArchiveHistoryEntry::ShareDecision { history_seq, .. } => *history_seq,
+        | MessageArchiveHistoryEntry::ShareDecision { history_seq, .. }
+        | MessageArchiveHistoryEntry::AppUpdate { history_seq, .. } => *history_seq,
     };
     if sequence != intent.history_seq {
         return Err(MailboxError::ImmutableConflict);
@@ -209,7 +210,8 @@ fn prepare_draft(
         MessageArchiveHistoryEntry::Delete { target, .. } => *target,
         MessageArchiveHistoryEntry::Reaction { reaction, .. } => reaction.target(),
         MessageArchiveHistoryEntry::Read { .. }
-        | MessageArchiveHistoryEntry::ShareDecision { .. } => intent.delivery_id,
+        | MessageArchiveHistoryEntry::ShareDecision { .. }
+        | MessageArchiveHistoryEntry::AppUpdate { .. } => intent.delivery_id,
         MessageArchiveHistoryEntry::Pin { target, .. } => *target,
     };
     CompactSend::own_history(

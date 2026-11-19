@@ -577,6 +577,132 @@ impl DesktopState {
         Ok(selection)
     }
 
+    /// Note 33, S3: send one `.xdc` as a mini app instance in a DM. The bundle
+    /// is staged like any DM file; the DM body's extension names the instance,
+    /// its salt and the bundle's manifest. The instance row is written in the
+    /// same commit that archives the DM.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub async fn dm_send_app(
+        &self,
+        peer_account_id: String,
+        file_name: String,
+        bundle: Vec<u8>,
+        manifest_name: String,
+        icon_hash: Option<[u8; 32]>,
+    ) -> Result<(String, PacketDeliveryResponse), DesktopStateError> {
+        use hub_core::{
+            content::ContentFileName,
+            webxdc::{WEBXDC_INSTANCE_ID_BYTES, WEBXDC_SALT_BYTES, WebxdcAppMeta},
+        };
+        use hub_crypto::{EntropySource, OsEntropy};
+
+        let peer_account = parse_account_id(&peer_account_id)?;
+        if bundle.is_empty() || bundle.len() > 10 * 1024 * 1024 {
+            return Err(dm_error(DmAttachmentErrorKind::InvalidInput));
+        }
+        let file_name = ContentFileName::new(file_name)
+            .map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))?;
+        if !file_name.as_str().to_ascii_lowercase().ends_with(".xdc") {
+            return Err(dm_error(DmAttachmentErrorKind::InvalidInput));
+        }
+        let mut instance = [0_u8; WEBXDC_INSTANCE_ID_BYTES];
+        let mut salt = [0_u8; WEBXDC_SALT_BYTES];
+        let mut entropy = OsEntropy;
+        entropy
+            .fill(&mut instance)
+            .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        entropy
+            .fill(&mut salt)
+            .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        if instance == [0; WEBXDC_INSTANCE_ID_BYTES] || salt == [0; WEBXDC_SALT_BYTES] {
+            return Err(dm_error(DmAttachmentErrorKind::StorageUnavailable));
+        }
+        let _content_operation = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let staging_directory = self
+            .scoped_content_staging_directory()
+            .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let staging_path = staging_directory.join(format!(
+            "webxdc-{}.xdc",
+            hub_app::webxdc::encode_instance_hex(&instance)
+        ));
+        tokio::fs::write(&staging_path, &bundle)
+            .await
+            .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let now = now_ms()?;
+        let (device, _binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let local_account = device.identity().account_id();
+        let staged = stage_direct_message_attachments(
+            &self.app,
+            &blobs,
+            device.signing_device(),
+            local_account,
+            peer_account,
+            vec![DirectMessageOutgoingAttachment {
+                source_path: staging_path.clone(),
+                file_name,
+                media_type: hub_core::wire::ContentType::new("application/x-webxdc".to_owned())
+                    .map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))?,
+            }],
+            now,
+            None,
+        )
+        .await;
+        device.lock();
+        let _ = tokio::fs::remove_file(&staging_path).await;
+        let staged = staged.map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
+        let app = WebxdcAppMeta {
+            instance,
+            salt,
+            content_id: staged[0].content_id,
+            manifest_name: hub_core::bounded::BoundedString::new(manifest_name)
+                .map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))?,
+            icon_hash,
+        };
+        let draft = {
+            let _operation = self.operations.write().await;
+            match self.ready_account() {
+                Ok(StartupAccount::Ready(identity)) if identity.account_id() == local_account => {
+                    self.app
+                        .message_history()
+                        .direct_message_with_app(
+                            local_account,
+                            peer_account,
+                            "",
+                            None,
+                            staged.clone(),
+                            app,
+                        )
+                        .map_err(map_dm_history_error)
+                }
+                Ok(_) => Err(DesktopStateError::StateUnavailable),
+                Err(error) => Err(error),
+            }
+        };
+        let sent = match draft {
+            Ok(draft) => {
+                self.send_packet_for_request(peer_account, draft, None)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        if sent.is_err() {
+            release_direct_message_attachments(&self.app, &staged, now_ms().unwrap_or(now));
+        }
+        sent.map(|response| (hub_app::webxdc::encode_instance_hex(&instance), response))
+    }
+
     /// The DM twin of `discard_space_attachment_selection`.
     pub fn discard_dm_attachment_selection(
         &self,

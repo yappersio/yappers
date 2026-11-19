@@ -556,10 +556,11 @@ pub fn run() {
             webxdc::webxdc_set_visible,
             webxdc::webxdc_status,
             webxdc::webxdc_forget_instance,
+            webxdc::webxdc_instances,
+            webxdc::webxdc_instance,
+            webxdc::webxdc_send_instance,
             #[cfg(all(windows, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_open_hostile,
-            #[cfg(all(windows, feature = "runtime-e2e"))]
-            webxdc::webxdc_e2e_deliver_update,
             #[cfg(all(windows, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_updates,
             commands::get_app_snapshot,

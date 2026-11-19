@@ -447,6 +447,10 @@ impl FriendPacketIngress {
                         now_ms,
                         &mut OsEntropy
                     ),
+                    // Note 33, S3: kept in the mini app instance store, never as a DM row.
+                    SupportedFriendPacketContent::DirectMessageAppUpdate => {
+                        receive!(receive_app_update_with_prepared_authority, now_ms)
+                    }
                     SupportedFriendPacketContent::ProfileCard => {
                         receive!(receive_profile_card_with_prepared_authority)
                     }
@@ -631,6 +635,14 @@ impl FriendPacketIngress {
                 // A deleted DM's files lose their pins unless another DM names them.
                 self.app.request_dm_pin_cleanup();
             }
+            if content == SupportedFriendPacketContent::DirectMessageAppUpdate
+                && let Ok(update) = hub_core::codec::decode_canonical_body::<
+                    hub_core::webxdc::DirectMessageAppUpdate,
+                >(verified_packet.plaintext())
+            {
+                self.app
+                    .publish_webxdc_update(envelope.to_account, &update.instance);
+            }
             if content == SupportedFriendPacketContent::ProfileCardRequest {
                 self.app.answer_profile_card_request(envelope.from_account);
             }
@@ -640,7 +652,8 @@ impl FriendPacketIngress {
                 | SupportedFriendPacketContent::DirectMessageEdit
                 | SupportedFriendPacketContent::DirectMessageDelete
                 | SupportedFriendPacketContent::DirectMessageReaction => true,
-                SupportedFriendPacketContent::DirectMessagePin => false,
+                SupportedFriendPacketContent::DirectMessagePin
+                | SupportedFriendPacketContent::DirectMessageAppUpdate => false,
                 SupportedFriendPacketContent::Unknown => {
                     crate::supported_friend_content::shows_placeholder(
                         envelope.content_type.as_str(),

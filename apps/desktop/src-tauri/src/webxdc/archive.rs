@@ -44,88 +44,119 @@ impl XdcArchive {
     /// Parse and verify a `.xdc` zip. The directory is checked completely before
     /// any entry is inflated.
     pub(crate) fn load(bytes: &[u8], initial: js::InitialData) -> Result<Self, XdcError> {
-        if bytes.len() > MAX_ARCHIVE_BYTES {
-            return Err(XdcError::ArchiveTooLarge);
-        }
-        let mut archive = ZipArchive::new(Cursor::new(bytes))
-            .map_err(|error| XdcError::Zip(error.to_string()))?;
-        if archive.len() > MAX_ENTRIES {
-            return Err(XdcError::TooManyEntries);
-        }
-        let mut entries = BTreeMap::new();
-        let mut total = 0_u64;
-        for index in 0..archive.len() {
-            let mut file = archive
-                .by_index(index)
-                .map_err(|error| XdcError::Zip(error.to_string()))?;
-            if file.encrypted() {
-                return Err(XdcError::Encrypted);
-            }
-            let raw_name = file
-                .name()
-                .map_err(|error| XdcError::Zip(error.to_string()))?
-                .into_owned();
-            let directory = file.is_dir() || raw_name.ends_with('/');
-            let name = normalize_entry_name(if directory {
-                raw_name.trim_end_matches('/')
-            } else {
-                &raw_name
-            })?;
-            if directory {
-                continue;
-            }
-            if let Some(mode) = file.unix_mode() {
-                let kind = mode & 0o170000;
-                if kind == 0o120000 {
-                    return Err(XdcError::Symlink { entry: name });
-                }
-                if kind != 0 && kind != 0o100000 {
-                    return Err(XdcError::NotRegular { entry: name });
-                }
-            }
-            if file.size() > MAX_ENTRY_BYTES {
-                return Err(XdcError::EntryTooLarge { entry: name });
-            }
-            // Read through a hard cap even if the central directory lied about
-            // the inflated size, so a bomb cannot allocate past the bound.
-            let mut data = Vec::with_capacity(file.size().min(MAX_ENTRY_BYTES) as usize);
-            file.by_ref()
-                .take(MAX_ENTRY_BYTES + 1)
-                .read_to_end(&mut data)
-                .map_err(|error| XdcError::Zip(error.to_string()))?;
-            if data.len() as u64 > MAX_ENTRY_BYTES {
-                return Err(XdcError::EntryTooLarge { entry: name });
-            }
-            total = total
-                .checked_add(data.len() as u64)
-                .ok_or(XdcError::TotalTooLarge)?;
-            if total > MAX_TOTAL_BYTES {
-                return Err(XdcError::TotalTooLarge);
-            }
-            if entries.insert(name.clone(), data).is_some() {
-                return Err(XdcError::Duplicate { entry: name });
-            }
-        }
-        if !entries.contains_key("index.html") {
-            return Err(XdcError::MissingIndex);
-        }
+        let entries = parse_entries(bytes)?;
         Ok(Self { entries, initial })
     }
 
     /// The manifest line the host chrome shows, read as plain clipped text.
     pub(crate) fn manifest_name(&self) -> Option<String> {
-        let manifest = self.entries.get("manifest.toml")?;
-        let text = std::str::from_utf8(manifest).ok()?;
-        for line in text.lines() {
-            let line = line.trim();
-            if let Some(value) = line.strip_prefix("name") {
-                let value = value.trim_start().strip_prefix('=')?.trim();
-                let value = value.strip_prefix('"')?.strip_suffix('"')?;
-                return Some(value.chars().take(80).collect());
+        manifest_name_of(&self.entries)
+    }
+
+    /// The manifest name and the icon hash of a bundle the host is about to
+    /// send: the sender claims them in the instance message, and the receiver
+    /// verifies the bytes when it opens the bundle.
+    pub(crate) fn summary(bytes: &[u8]) -> Result<XdcSummary, XdcError> {
+        let entries = parse_entries(bytes)?;
+        Ok(XdcSummary {
+            manifest_name: manifest_name_of(&entries),
+            icon_hash: entries
+                .get("icon.png")
+                .or_else(|| entries.get("icon.jpg"))
+                .map(|icon| *blake3::hash(icon).as_bytes()),
+        })
+    }
+}
+
+/// The manifest summary a sender puts in the instance message.
+pub(crate) struct XdcSummary {
+    pub(crate) manifest_name: Option<String>,
+    pub(crate) icon_hash: Option<[u8; 32]>,
+}
+
+/// Verify and read every entry of a bundle, checking the directory completely
+/// before any entry is inflated.
+fn parse_entries(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, XdcError> {
+    if bytes.len() > MAX_ARCHIVE_BYTES {
+        return Err(XdcError::ArchiveTooLarge);
+    }
+    let mut archive =
+        ZipArchive::new(Cursor::new(bytes)).map_err(|error| XdcError::Zip(error.to_string()))?;
+    if archive.len() > MAX_ENTRIES {
+        return Err(XdcError::TooManyEntries);
+    }
+    let mut entries = BTreeMap::new();
+    let mut total = 0_u64;
+    for index in 0..archive.len() {
+        let mut file = archive
+            .by_index(index)
+            .map_err(|error| XdcError::Zip(error.to_string()))?;
+        if file.encrypted() {
+            return Err(XdcError::Encrypted);
+        }
+        let raw_name = file
+            .name()
+            .map_err(|error| XdcError::Zip(error.to_string()))?
+            .into_owned();
+        let directory = file.is_dir() || raw_name.ends_with('/');
+        let name = normalize_entry_name(if directory {
+            raw_name.trim_end_matches('/')
+        } else {
+            &raw_name
+        })?;
+        if directory {
+            continue;
+        }
+        if let Some(mode) = file.unix_mode() {
+            let kind = mode & 0o170000;
+            if kind == 0o120000 {
+                return Err(XdcError::Symlink { entry: name });
+            }
+            if kind != 0 && kind != 0o100000 {
+                return Err(XdcError::NotRegular { entry: name });
             }
         }
-        None
+        if file.size() > MAX_ENTRY_BYTES {
+            return Err(XdcError::EntryTooLarge { entry: name });
+        }
+        // Read through a hard cap even if the central directory lied about
+        // the inflated size, so a bomb cannot allocate past the bound.
+        let mut data = Vec::with_capacity(file.size().min(MAX_ENTRY_BYTES) as usize);
+        file.by_ref()
+            .take(MAX_ENTRY_BYTES + 1)
+            .read_to_end(&mut data)
+            .map_err(|error| XdcError::Zip(error.to_string()))?;
+        if data.len() as u64 > MAX_ENTRY_BYTES {
+            return Err(XdcError::EntryTooLarge { entry: name });
+        }
+        total = total
+            .checked_add(data.len() as u64)
+            .ok_or(XdcError::TotalTooLarge)?;
+        if total > MAX_TOTAL_BYTES {
+            return Err(XdcError::TotalTooLarge);
+        }
+        if entries.insert(name.clone(), data).is_some() {
+            return Err(XdcError::Duplicate { entry: name });
+        }
     }
+    if !entries.contains_key("index.html") {
+        return Err(XdcError::MissingIndex);
+    }
+    Ok(entries)
+}
+
+fn manifest_name_of(entries: &BTreeMap<String, Vec<u8>>) -> Option<String> {
+    let manifest = entries.get("manifest.toml")?;
+    let text = std::str::from_utf8(manifest).ok()?;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("name") {
+            let value = value.trim_start().strip_prefix('=')?.trim();
+            let value = value.strip_prefix('"')?.strip_suffix('"')?;
+            return Some(value.chars().take(80).collect());
+        }
+    }
+    None
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -658,6 +689,31 @@ mod tests {
                 .unwrap()
                 .starts_with(b"<!doctype html>")
         );
+    }
+
+    #[test]
+    fn the_summary_names_the_manifest_and_hashes_the_icon() {
+        let bytes = include_bytes!("../../testdata/webxdc/hostile.xdc");
+        let summary = XdcArchive::summary(bytes).expect("fixture summarizes");
+        assert_eq!(
+            summary.manifest_name.as_deref(),
+            Some("Hostile sandbox probe")
+        );
+        let mut archive = XdcArchive::load(bytes, initial()).expect("fixture parses");
+        let icon = archive.entries.remove("icon.png").expect("fixture icon");
+        assert_eq!(summary.icon_hash, Some(*blake3::hash(&icon).as_bytes()));
+    }
+
+    #[test]
+    fn a_summary_refuses_a_bundle_the_runner_would_refuse() {
+        let bytes = zip_with_method(&[("index.html", b"x", None)], CompressionMethod::Stored);
+        assert!(XdcArchive::summary(&bytes).is_ok());
+        let without_index =
+            zip_with_method(&[("other.html", b"x", None)], CompressionMethod::Stored);
+        assert!(matches!(
+            XdcArchive::summary(&without_index),
+            Err(XdcError::MissingIndex)
+        ));
     }
 
     #[test]

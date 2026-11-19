@@ -217,6 +217,11 @@ impl Store {
     }
 
     #[must_use]
+    pub fn webxdc_state(&self) -> crate::WebxdcStateRepository<'_> {
+        crate::WebxdcStateRepository::new(self)
+    }
+
+    #[must_use]
     pub fn account_backup(&self) -> crate::AccountBackupRepository<'_> {
         crate::AccountBackupRepository::new(self)
     }

@@ -49,6 +49,7 @@ pub(crate) fn is_direct_message_packet(envelope: &PacketEnvelope) -> bool {
                 | DIRECT_MESSAGE_REACTION_CONTENT_TYPE
                 | DIRECT_MESSAGE_PIN_CONTENT_TYPE
         )
+        || envelope.content_type.as_str() == hub_core::webxdc::WEBXDC_UPDATE_CONTENT_TYPE
 }
 
 /// How many characters of the replied-to message's first line a reply's
@@ -444,6 +445,39 @@ impl<'app> MessageHistoryUseCases<'app> {
             text: DirectMessageAttachmentsText::new(text.to_owned())?,
             attachments: BoundedVec::new(attachments)?,
             ext: Default::default(),
+        };
+        Ok(DirectMessageDraft {
+            content_type: ContentType::new(DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE.to_owned())?,
+            payload: encode_canonical_body(&body)?,
+        })
+    }
+
+    /// Frames one outgoing DM to `peer` that carries `attachments`, with `app`
+    /// naming one of them as a mini app bundle (note 33, S3). The DM is an
+    /// ordinary DM with files, so a build that does not know the extension
+    /// shows the bundle as a plain attachment.
+    pub fn direct_message_with_app(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        text: &str,
+        reply_to: Option<DeliveryId>,
+        attachments: Vec<DirectMessageAttachment>,
+        app: hub_core::webxdc::WebxdcAppMeta,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)?;
+        if let Some(reply_to) = reply_to {
+            self.require_reply_target_in_conversation(local_account, peer, reply_to)?;
+        }
+        let body = DirectMessageAttachments {
+            version: WireVersion::new(),
+            reply_to,
+            text: DirectMessageAttachmentsText::new(text.to_owned())?,
+            attachments: BoundedVec::new(attachments)?,
+            ext: hub_core::direct_message::DirectMessageAttachmentsExt {
+                app: Some(app),
+                ..Default::default()
+            },
         };
         Ok(DirectMessageDraft {
             content_type: ContentType::new(DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE.to_owned())?,
@@ -848,6 +882,15 @@ impl<'app> MessageHistoryUseCases<'app> {
                 *history_seq,
                 *peer_account_id,
                 &DecodedDmHistoryEntry::ShareDecision(decision.clone()),
+            )?),
+            MessageArchiveHistoryEntry::AppUpdate {
+                history_seq,
+                peer_account_id,
+                update,
+            } => Ok(DmHistoryEntry::encode(
+                *history_seq,
+                *peer_account_id,
+                &DecodedDmHistoryEntry::AppUpdate(update.clone()),
             )?),
         }
     }

@@ -1,20 +1,23 @@
-//! Host-side storage for mini apps (note 33, S2): the encrypted per-instance
-//! row, the stable `selfAddr`, and the quota the bridge enforces. The row is
-//! device-local and never synced; S3/S5 add the update stores around it.
+//! Host-side storage and state for mini apps (note 33, S2/S3): the encrypted
+//! per-instance row, the instance record and its bundle, the stable `selfAddr`,
+//! and the quota the bridge enforces. The storage row is device-local and never
+//! synced; the instance and its updates follow the DM that carries them.
 
 use std::collections::BTreeMap;
 
+use hub_app::webxdc::{WebxdcDeliveredUpdate, WebxdcOpenSnapshot, decode_instance_hex};
 use hub_core::ids::AccountId;
-use hub_crypto::{
-    MAX_WEBXDC_STORAGE_PLAINTEXT_BYTES, OsEntropy, WebxdcAddressKey, WebxdcStorageKey,
-};
+use hub_crypto::{MAX_WEBXDC_STORAGE_PLAINTEXT_BYTES, OsEntropy, WebxdcStorageKey};
+use hub_store::{WebxdcContext, WebxdcInstance};
 use serde::{Deserialize, Serialize};
 
-use super::{DesktopState, DesktopStateError};
+use super::{DesktopState, DesktopStateError, StartupAccount};
 
 /// The bytes one instance may keep in its `localStorage` map: keys and values.
 pub(crate) const WEBXDC_STORAGE_QUOTA_BYTES: usize = 5 * 1024 * 1024;
 const STORAGE_VERSION: u8 = 1;
+/// The most updates one open view reads in one delivery pass.
+pub(crate) const WEBXDC_DELIVERY_BATCH: usize = 64;
 
 #[derive(Serialize, Deserialize)]
 struct StoredStorage {
@@ -22,16 +25,17 @@ struct StoredStorage {
     local: BTreeMap<String, String>,
 }
 
-/// What opening a runner needs from the host: the bound account, the address
-/// key for this instance's salt, the derived sealing key, the persisted map
-/// and the stable `selfAddr`.
+/// What opening a runner needs from the host: the bound account, the instance
+/// record, its decrypted bundle, the updates the app has not seen, and the
+/// persisted storage map.
 pub(crate) struct WebxdcPreparedStorage {
     pub(crate) account: AccountId,
-    pub(crate) device_addr: String,
-    pub(crate) address_key: WebxdcAddressKey,
     pub(crate) key: WebxdcStorageKey,
     pub(crate) local: BTreeMap<String, String>,
     pub(crate) self_addr: String,
+    pub(crate) record: WebxdcInstance,
+    pub(crate) bundle: Vec<u8>,
+    pub(crate) updates: Vec<WebxdcDeliveredUpdate>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -44,17 +48,111 @@ pub(crate) enum WebxdcHostError {
     Storage,
     #[error("mini app storage row is corrupt")]
     Corrupt,
+    #[error("the mini app instance is unavailable")]
+    InstanceUnavailable,
+    #[error("the mini app bundle is not available on this device")]
+    BundleUnavailable,
+    #[error("the mini app state is unavailable")]
+    StateUnavailable,
 }
 
 impl DesktopState {
-    /// Open the persisted storage for `instance` and derive its `selfAddr`.
-    /// `salt` is the instance record's random 32 bytes, which S3 stores and
-    /// every member holds; S2 receives it from the caller. The device is
-    /// unlocked outside every lock, then revalidated under the read lock that
-    /// serves the row.
+    /// Open the persisted storage for `instance`, its record and bundle, and
+    /// the updates since the app's last seen serial. The device is unlocked
+    /// outside every lock, then revalidated under the read lock that serves the
+    /// row.
     pub(crate) async fn webxdc_storage_open(
         &self,
-        instance: &str,
+        instance_hex: &str,
+    ) -> Result<WebxdcPreparedStorage, WebxdcHostError> {
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await
+            .map_err(|_| WebxdcHostError::DeviceUnavailable)?;
+        let operation = self.operations.read().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            drop(operation);
+            device.lock();
+            return Err(WebxdcHostError::Stale);
+        }
+        let account = device.identity().account_id();
+        let Some(instance) = decode_instance_hex(instance_hex) else {
+            drop(operation);
+            device.lock();
+            return Err(WebxdcHostError::InstanceUnavailable);
+        };
+        let record = self
+            .app
+            .webxdc()
+            .instance(account, &instance)
+            .map_err(|_| WebxdcHostError::StateUnavailable)?
+            .ok_or(WebxdcHostError::InstanceUnavailable)?;
+        if record.context != WebxdcContext::Dm {
+            drop(operation);
+            device.lock();
+            return Err(WebxdcHostError::InstanceUnavailable);
+        }
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(WebxdcHostError::BundleUnavailable)?;
+        let bundle = self
+            .app
+            .webxdc()
+            .bundle_bytes(device.signing_device(), &blobs, account, &instance)
+            .await
+            .map_err(|_| WebxdcHostError::BundleUnavailable)?;
+        let snapshot: WebxdcOpenSnapshot = self
+            .app
+            .webxdc()
+            .open_snapshot(account, &instance, WEBXDC_DELIVERY_BATCH)
+            .map_err(|_| WebxdcHostError::StateUnavailable)?;
+        let address_key = hub_crypto::WebxdcAddressKey::for_instance_salt(&record.salt);
+        let self_addr = address_key.account_addr(account);
+        let key = WebxdcStorageKey::for_device(device.signing_device());
+        let row = self
+            .app
+            .store()
+            .webxdc_storage()
+            .load(account, instance_hex)
+            .map_err(|_| WebxdcHostError::Storage)?;
+        drop(operation);
+        device.lock();
+        let local = match row {
+            Some(sealed) => {
+                let plaintext = key
+                    .open(account, instance_hex, &sealed)
+                    .map_err(|_| WebxdcHostError::Corrupt)?;
+                let stored: StoredStorage =
+                    serde_json::from_slice(&plaintext).map_err(|_| WebxdcHostError::Corrupt)?;
+                if stored.version != STORAGE_VERSION {
+                    return Err(WebxdcHostError::Corrupt);
+                }
+                stored.local
+            }
+            None => BTreeMap::new(),
+        };
+        Ok(WebxdcPreparedStorage {
+            account,
+            key,
+            local,
+            self_addr,
+            record,
+            bundle,
+            updates: snapshot.updates,
+        })
+    }
+
+    /// Prepare an instance for the hostile probe: fixed salt, no DM, a synthetic
+    /// record seeded in the store by the caller. Only an unsigned runtime-e2e
+    /// build carries this.
+    #[cfg(all(windows, feature = "runtime-e2e"))]
+    pub(crate) async fn webxdc_storage_open_probe(
+        &self,
+        instance_hex: &str,
         salt: &[u8; 32],
     ) -> Result<WebxdcPreparedStorage, WebxdcHostError> {
         let (device, binding) = self
@@ -68,40 +166,38 @@ impl DesktopState {
             return Err(WebxdcHostError::Stale);
         }
         let account = device.identity().account_id();
-        let device_id = device.identity().device_id();
-        let address_key = WebxdcAddressKey::for_instance_salt(salt);
+        let instance =
+            decode_instance_hex(instance_hex).ok_or(WebxdcHostError::InstanceUnavailable)?;
+        let address_key = hub_crypto::WebxdcAddressKey::for_instance_salt(salt);
         let self_addr = address_key.account_addr(account);
-        let device_addr = address_key.device_addr(device_id);
         let key = WebxdcStorageKey::for_device(device.signing_device());
         let row = self
             .app
             .store()
             .webxdc_storage()
-            .load(account, instance)
+            .load(account, instance_hex)
             .map_err(|_| WebxdcHostError::Storage)?;
         drop(operation);
         device.lock();
         let local = match row {
             Some(sealed) => {
                 let plaintext = key
-                    .open(account, instance, &sealed)
+                    .open(account, instance_hex, &sealed)
                     .map_err(|_| WebxdcHostError::Corrupt)?;
                 let stored: StoredStorage =
                     serde_json::from_slice(&plaintext).map_err(|_| WebxdcHostError::Corrupt)?;
-                if stored.version != STORAGE_VERSION {
-                    return Err(WebxdcHostError::Corrupt);
-                }
                 stored.local
             }
             None => BTreeMap::new(),
         };
         Ok(WebxdcPreparedStorage {
             account,
-            device_addr,
-            address_key,
             key,
             local,
             self_addr,
+            record: probe_record(account, instance, *salt)?,
+            bundle: Vec::new(),
+            updates: Vec::new(),
         })
     }
 
@@ -191,6 +287,193 @@ impl DesktopState {
         };
         self.webxdc_storage_forget(account, instance)
     }
+
+    /// Every instance this device holds for `account`.
+    pub(crate) fn webxdc_instances(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<WebxdcInstance>, WebxdcHostError> {
+        self.app
+            .webxdc()
+            .instances(account)
+            .map_err(|_| WebxdcHostError::StateUnavailable)
+    }
+
+    /// One instance of `account`, by its hex handle.
+    pub(crate) fn webxdc_instance(
+        &self,
+        account: AccountId,
+        instance: &str,
+    ) -> Result<Option<WebxdcInstance>, WebxdcHostError> {
+        self.app
+            .webxdc()
+            .instance_by_hex(account, instance)
+            .map_err(|_| WebxdcHostError::StateUnavailable)
+    }
+
+    /// Author one mini app update and send it to the instance's peer.
+    pub(crate) async fn webxdc_send_update(
+        &self,
+        instance_hex: String,
+        payload: String,
+        summary: String,
+    ) -> Result<hub_store::WebxdcUpdate, DesktopStateError> {
+        let Some(instance) = decode_instance_hex(&instance_hex) else {
+            return Err(DesktopStateError::Webxdc("webxdc_invalid_request"));
+        };
+        let (peer, draft, update) = {
+            let _operation = self.operations.write().await;
+            let StartupAccount::Ready(identity) = self.ready_account()? else {
+                unreachable!("ready_account returned a non-ready account")
+            };
+            let draft = self
+                .app
+                .webxdc()
+                .author_update(
+                    identity.account_id(),
+                    &instance,
+                    identity.device_id(),
+                    &payload,
+                    &summary,
+                )
+                .map_err(super::map_webxdc_error)?;
+            let peer = draft.peer;
+            let update = draft.update.clone();
+            let draft = hub_app::DirectMessageDraft {
+                content_type: hub_core::wire::ContentType::new(draft.content_type)
+                    .map_err(|_| DesktopStateError::Webxdc("webxdc_invalid_request"))?,
+                payload: draft.payload,
+            };
+            (peer, draft, update)
+        };
+        self.send_packet_for_request(peer, draft, None).await?;
+        Ok(update)
+    }
+
+    /// One batch of updates after `after_serial`, for an open view.
+    pub(crate) fn webxdc_updates_after(
+        &self,
+        account: AccountId,
+        instance: &str,
+        after_serial: u64,
+        limit: usize,
+    ) -> Result<Vec<WebxdcDeliveredUpdate>, WebxdcHostError> {
+        let Some(instance) = decode_instance_hex(instance) else {
+            return Err(WebxdcHostError::InstanceUnavailable);
+        };
+        let record = self
+            .app
+            .webxdc()
+            .instance(account, &instance)
+            .map_err(|_| WebxdcHostError::StateUnavailable)?
+            .ok_or(WebxdcHostError::InstanceUnavailable)?;
+        self.app
+            .webxdc()
+            .updates(&record, after_serial, limit)
+            .map_err(|_| WebxdcHostError::StateUnavailable)
+    }
+
+    /// Insert the hostile probe's synthetic instance row. Only an unsigned
+    /// runtime-e2e build carries this.
+    #[cfg(feature = "runtime-e2e")]
+    pub(crate) fn webxdc_insert_probe_instance(
+        &self,
+        record: &WebxdcInstance,
+    ) -> Result<bool, WebxdcHostError> {
+        self.app
+            .store()
+            .webxdc_state()
+            .insert_instance(record)
+            .map_err(|_| WebxdcHostError::StateUnavailable)
+    }
+
+    /// Every update payload of one instance, in local arrival order, for the
+    /// runtime-e2e probe's order check.
+    #[cfg(feature = "runtime-e2e")]
+    pub(crate) fn webxdc_probe_payloads(
+        &self,
+        account: AccountId,
+        instance_hex: &str,
+    ) -> Vec<serde_json::Value> {
+        let Some(instance) = decode_instance_hex(instance_hex) else {
+            return Vec::new();
+        };
+        self.app
+            .webxdc()
+            .instance(account, &instance)
+            .ok()
+            .flatten()
+            .map(|record| {
+                self.app
+                    .webxdc()
+                    .updates(
+                        &record,
+                        0,
+                        hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT.updates,
+                    )
+                    .map(|updates| {
+                        updates
+                            .into_iter()
+                            .filter_map(|update| {
+                                serde_json::from_slice::<serde_json::Value>(&update.payload).ok()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Remember the newest local serial the open view received.
+    pub(crate) fn webxdc_mark_seen(
+        &self,
+        account: AccountId,
+        instance: &str,
+        serial: u64,
+    ) -> Result<(), WebxdcHostError> {
+        let Some(instance) = decode_instance_hex(instance) else {
+            return Err(WebxdcHostError::InstanceUnavailable);
+        };
+        self.app
+            .webxdc()
+            .mark_seen(account, &instance, serial)
+            .map_err(|_| WebxdcHostError::StateUnavailable)
+    }
+}
+
+/// The hostile probe's synthetic instance record: no real DM, one fixed salt.
+#[cfg(all(windows, feature = "runtime-e2e"))]
+fn probe_record(
+    account: AccountId,
+    instance: [u8; hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES],
+    salt: [u8; 32],
+) -> Result<WebxdcInstance, WebxdcHostError> {
+    Ok(WebxdcInstance {
+        account,
+        instance,
+        context: WebxdcContext::Dm,
+        created_by: account,
+        peer: hub_core::ids::AccountId::from_bytes([0x77; 32]),
+        message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x5c; 16]),
+        salt,
+        manifest_name: "Hostile probe".to_owned(),
+        icon_hash: None,
+        bundle: hub_store::WebxdcBundleRef {
+            content_id: hub_core::ids::ContentId::from_bytes([0x5d; 32]),
+            ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([0x5e; 32]),
+            ciphertext_bytes: 2,
+            plaintext_bytes: 1,
+            file_name: "probe.xdc".to_owned(),
+            media_type: "application/x-webxdc".to_owned(),
+        },
+        next_sequence: 1,
+        next_serial: 1,
+        stored_updates: 0,
+        stored_bytes: 0,
+        dropped_updates: 0,
+        last_seen_serial: 0,
+        created_at_ms: 1,
+    })
 }
 
 /// The quota counts the UTF-8 bytes an app actually asked to keep.

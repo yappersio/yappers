@@ -592,6 +592,28 @@ pub(crate) const ROOM_SCOPED_DELETION_ROOMS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const WEBXDC_STORAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_storage");
 
+/// Note 33 S3: the mini app instances this device holds, account || instance -> the instance
+/// record (`webxdc_instances`). Local metadata; the DM that names the instance is the sync
+/// carrier.
+pub(crate) const WEBXDC_INSTANCES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_instances");
+/// Note 33 S3: account || message delivery -> instance, so deleting the instance message finds
+/// the rows it owns (`webxdc_instance_messages`).
+pub(crate) const WEBXDC_INSTANCE_MESSAGES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_instance_messages");
+/// Note 33 S3: one instance's updates in local arrival order, account || instance || local serial
+/// -> the update row (`webxdc_updates`).
+pub(crate) const WEBXDC_UPDATES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_updates");
+/// Note 33 S3: dedupe by an update's author and its per-device sequence, account || instance ||
+/// author account || author device || author serial -> local serial (`webxdc_update_authors`).
+pub(crate) const WEBXDC_UPDATE_AUTHORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_update_authors");
+/// Note 33 S3: the newest serial this device holds from each author device of an instance,
+/// account || instance || author account || author device -> serial (`webxdc_update_cursors`).
+pub(crate) const WEBXDC_UPDATE_CURSORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_update_cursors");
+
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.
 pub(crate) const MIN_READER_KEY: &str = "min_reader_level";

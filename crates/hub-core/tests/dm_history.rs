@@ -297,11 +297,11 @@ fn a_history_pin_entry_is_kind_ten_and_a_reader_without_it_moves_past() {
 
     // A kind this build does not know, even as 10 is, keeps its bytes and
     // still pages the cursor past it.
-    let unknown_kind = postcard::from_bytes::<DmHistoryEntryKind>(&[12]).unwrap();
+    let unknown_kind = postcard::from_bytes::<DmHistoryEntryKind>(&[14]).unwrap();
     let elsewhere = raw_entry(9, peer(), unknown_kind, vec![1, 2, 3]);
     assert!(matches!(
         elsewhere.decode(),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(12)))
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(14)))
     ));
     elsewhere.validate_shape().unwrap();
     page(vec![row, elsewhere], 9, 9).validate_shape().unwrap();
@@ -790,7 +790,7 @@ fn dm_sibling_copy_round_trips_at_its_largest_entry() {
     let largest = sibling_copy(message(u64::MAX, DM_HISTORY_MESSAGE_BODY_BYTES));
     let encoded = encode_canonical_body(&largest).unwrap();
     assert!(encoded.len() <= DM_SIBLING_COPY_BODY_BYTES - SMALL_EXTENSION_BYTES);
-    const _: () = assert!(DM_SIBLING_COPY_BODY_BYTES < 24 * 1024);
+    const _: () = assert!(DM_SIBLING_COPY_BODY_BYTES < 32 * 1024);
     let decoded = decode_canonical_body::<DmSiblingCopy>(&encoded).unwrap();
     assert_eq!(decoded, largest);
     assert_eq!(

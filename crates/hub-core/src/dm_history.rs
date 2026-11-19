@@ -99,10 +99,15 @@ pub const DM_HISTORY_PIN_ENTRY_BYTES: usize =
 /// (10) + the extension region.
 const DM_HISTORY_THROUGH_ENTRY_BYTES: usize = 10 + SMALL_EXTENSION_BYTES;
 
-/// The bound of one entry's payload, whatever its kind: a message's, the
-/// largest kind, so a newer kind is never refused on size before its kind is
-/// read.
-pub const DM_HISTORY_ENTRY_PAYLOAD_BYTES: usize = DM_HISTORY_MESSAGE_ENTRY_BYTES;
+/// The bound of one entry's payload, whatever its kind: a text DM's, or a
+/// mini app update's (note 33, S3), whichever is larger, so a newer kind is
+/// never refused on size before its kind is read.
+pub const DM_HISTORY_ENTRY_PAYLOAD_BYTES: usize =
+    if DM_HISTORY_MESSAGE_ENTRY_BYTES > crate::webxdc::WEBXDC_UPDATE_BODY_BYTES {
+        DM_HISTORY_MESSAGE_ENTRY_BYTES
+    } else {
+        crate::webxdc::WEBXDC_UPDATE_BODY_BYTES
+    };
 
 const _: () = assert!(
     ContentType::MAX_BYTES < 128
@@ -110,6 +115,7 @@ const _: () = assert!(
         && DM_HISTORY_EDIT_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
         && DM_HISTORY_REACTION_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
         && DM_HISTORY_PIN_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
+        && crate::webxdc::WEBXDC_UPDATE_BODY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
 );
 
 /// A history log's random id; a changed id tells a sibling to restart its
@@ -133,7 +139,7 @@ pub const DM_SIBLING_COPY_CONTENT_TYPE: &str = "application/vnd.hub.dm-sibling-c
 const DM_SIBLING_COPY_FRAMING_BYTES: usize = 64;
 
 /// One encoded [`DmSiblingCopy`]'s bound: its largest entry's payload, the framing, then the
-/// extension region. About 24 KiB, far under the inline payload.
+/// extension region. About 26 KiB, far under the inline payload.
 pub const DM_SIBLING_COPY_BODY_BYTES: usize =
     DM_HISTORY_ENTRY_PAYLOAD_BYTES + DM_SIBLING_COPY_FRAMING_BYTES + SMALL_EXTENSION_BYTES;
 
@@ -247,6 +253,9 @@ impl DmHistoryEntryKind {
     /// #142: a DM pin or unpin. Even, so an older sibling keeps the row's
     /// payload as received and moves its cursor past it.
     pub const PIN: Self = Self(10);
+    /// Note 33, S3: one mini app state update. Even, so an older sibling keeps
+    /// the row's payload as received and moves its cursor past it.
+    pub const APP_UPDATE: Self = Self(12);
 
     #[must_use]
     pub const fn code(self) -> u16 {
@@ -256,7 +265,7 @@ impl DmHistoryEntryKind {
     /// Whether this build knows the kind.
     #[must_use]
     pub const fn is_known(self) -> bool {
-        matches!(self.0, 1..=3 | 5 | 6 | 8 | 10)
+        matches!(self.0, 1..=3 | 5 | 6 | 8 | 10 | 12)
     }
 }
 
@@ -313,6 +322,9 @@ impl DmHistoryEntry {
             DecodedDmHistoryEntry::Pin(body) => {
                 (DmHistoryEntryKind::PIN, encode_canonical_body(body)?)
             }
+            DecodedDmHistoryEntry::AppUpdate(body) => {
+                (DmHistoryEntryKind::APP_UPDATE, encode_canonical_body(body)?)
+            }
         };
         let actual = payload.len();
         Ok(Self {
@@ -353,6 +365,9 @@ impl DmHistoryEntry {
             DmHistoryEntryKind::PIN => {
                 decode_canonical_body(payload).map(DecodedDmHistoryEntry::Pin)
             }
+            DmHistoryEntryKind::APP_UPDATE => {
+                decode_canonical_body(payload).map(DecodedDmHistoryEntry::AppUpdate)
+            }
             kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
         }
     }
@@ -379,6 +394,8 @@ pub enum DecodedDmHistoryEntry {
     Read(DmHistoryRead),
     Reaction(DmHistoryReaction),
     Pin(DmHistoryPin),
+    /// Note 33, S3: one mini app state update, as its author's own devices replay it.
+    AppUpdate(crate::webxdc::DirectMessageAppUpdate),
     /// #182: a friend device's local share decision, never sent to the requester.
     ShareDecision(DmHistoryShareDecision),
 }

@@ -197,6 +197,7 @@ mod store_work;
 mod supported_friend_content;
 #[cfg(feature = "swarm-hooks")]
 pub mod swarm_hooks;
+pub mod webxdc;
 #[cfg(feature = "swarm-hooks")]
 pub use scoped_room::set_swarm_hooks_historical_signer;
 pub mod sync;
@@ -893,6 +894,9 @@ pub struct HubApp {
     store_audits: store_audits::DeferredStoreAudits,
     /// #37: this device's clock against our servers', for message stamps.
     message_clock: message_clock::MessageClock,
+    /// Note 33, S3: an accepted mini app update reached the store or a sibling
+    /// copy applied, so an open app view reads what is new.
+    webxdc_updates: tokio::sync::broadcast::Sender<crate::webxdc::WebxdcUpdateNotice>,
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
     #[cfg(test)]
     account_view_refresh_count: std::sync::atomic::AtomicU64,
@@ -1097,6 +1101,7 @@ impl HubApp {
             unlock_root_held: std::sync::atomic::AtomicBool::new(false),
             store_audits: store_audits::DeferredStoreAudits::default(),
             message_clock: message_clock::MessageClock::default(),
+            webxdc_updates: tokio::sync::broadcast::channel(crate::webxdc::WEBXDC_UPDATE_NOTICES).0,
             #[cfg(test)]
             account_view_refresh_count: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]

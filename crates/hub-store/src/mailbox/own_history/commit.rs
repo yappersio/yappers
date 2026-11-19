@@ -53,6 +53,10 @@ impl MailboxRepository<'_> {
             return Err(MailboxError::ImmutableConflict);
         }
         let catchup = matches!(prepared.effect, Effect::NotAddressed);
+        let app_update = match &prepared.effect {
+            Effect::History(effect) => effect.app_update(),
+            Effect::Park(_) | Effect::NotAddressed => None,
+        };
         let mut result = OwnHistoryCommit {
             logical_id: row.logical_id,
             peer: prepared.peer,
@@ -60,6 +64,7 @@ impl MailboxRepository<'_> {
             cancelled: None,
             parked: false,
             catchup_pending: catchup,
+            app_update,
         };
         if let Some(witness) = &prepared.replay {
             let previous = held

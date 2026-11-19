@@ -346,6 +346,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DmAttachment(kind) => kind.code(),
             DesktopStateError::AppLock(kind) => kind.code(),
             DesktopStateError::ScreenShare(kind) => kind.code(),
+            DesktopStateError::Webxdc(code) => code,
         };
         Self {
             code,

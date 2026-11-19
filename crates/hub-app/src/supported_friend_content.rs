@@ -25,6 +25,7 @@ use hub_core::{
     push::PushWakeClass,
     relationship_freeze_evidence::RELATIONSHIP_FREEZE_EVIDENCE_CONTENT_TYPE,
     restore_locator::RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE,
+    webxdc::WEBXDC_UPDATE_CONTENT_TYPE,
     wire::{PacketKind, PayloadClass},
 };
 
@@ -77,6 +78,8 @@ pub(crate) enum SupportedFriendPacketContent {
     DirectMessageReaction,
     /// #142: a pin or unpin of one DM, shared by both people.
     DirectMessagePin,
+    /// Note 33, S3: one mini app state update; kept in the instance store, never a DM row.
+    DirectMessageAppUpdate,
     ProfileCard,
     /// A friend asking for this account's profile card (#58): receipted, kept nowhere, and
     /// answered with the card.
@@ -148,6 +151,7 @@ impl SupportedFriendPacketContent {
             DIRECT_MESSAGE_DELETE_CONTENT_TYPE => Self::DirectMessageDelete,
             DIRECT_MESSAGE_REACTION_CONTENT_TYPE => Self::DirectMessageReaction,
             DIRECT_MESSAGE_PIN_CONTENT_TYPE => Self::DirectMessagePin,
+            WEBXDC_UPDATE_CONTENT_TYPE => Self::DirectMessageAppUpdate,
             PROFILE_CARD_CONTENT_TYPE => Self::ProfileCard,
             PROFILE_CARD_REQUEST_CONTENT_TYPE => Self::ProfileCardRequest,
             RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE => Self::RestoreRendezvousGrant,
@@ -174,6 +178,7 @@ impl SupportedFriendPacketContent {
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
             | Self::DirectMessagePin
+            | Self::DirectMessageAppUpdate
             | Self::ProfileCard
             | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
@@ -197,6 +202,7 @@ impl SupportedFriendPacketContent {
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
             | Self::DirectMessagePin
+            | Self::DirectMessageAppUpdate
             | Self::ProfileCard
             | Self::ProfileCardRequest
             | Self::RestoreRendezvousGrant
@@ -393,7 +399,7 @@ mod tests {
     ];
 
     /// Every variant, so a new one cannot slip past the registry check.
-    fn every_content() -> [SupportedFriendPacketContent; 18] {
+    fn every_content() -> [SupportedFriendPacketContent; 19] {
         use SupportedFriendPacketContent as Content;
         let all = [
             Content::DirectMessage,
@@ -402,6 +408,7 @@ mod tests {
             Content::DirectMessageDelete,
             Content::DirectMessageReaction,
             Content::DirectMessagePin,
+            Content::DirectMessageAppUpdate,
             Content::ProfileCard,
             Content::ProfileCardRequest,
             Content::RestoreRendezvousGrant,
@@ -423,6 +430,7 @@ mod tests {
                 | Content::DirectMessageDelete
                 | Content::DirectMessageReaction
                 | Content::DirectMessagePin
+                | Content::DirectMessageAppUpdate
                 | Content::ProfileCard
                 | Content::ProfileCardRequest
                 | Content::RestoreRendezvousGrant

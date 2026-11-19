@@ -80,6 +80,13 @@ impl PacketDeliveryResponse {
     pub fn delivery_id(&self) -> &str {
         &self.delivery_id
     }
+
+    /// The new packet's id, lowercase hex.
+    #[must_use]
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn packet_id(&self) -> &str {
+        &self.packet_id
+    }
 }
 
 #[derive(Debug, Serialize)]

@@ -48,7 +48,7 @@ use super::{
     model::{
         ArchivedAttachmentRef, ArchivedMessage, ArchivedMessageBody, ArchivedMessageOrigin,
         GlobalUsage, MessageArchiveInsertOutcome, MessageArchiveStoreError,
-        PreparedMessageArchiveInsert, PreparedRecord,
+        PreparedMessageArchiveInsert, PreparedRecord, PreparedWebxdcInstance,
     },
     usage::{
         load_conversation_usage_in_write, load_global_usage_in_read, load_global_usage_in_write,
@@ -418,7 +418,7 @@ fn prepare_validated_record(
             identity.delivery_id,
         )?;
         if let Some((existing, encoded)) = existing {
-            return prepare_over_existing(
+            return Ok(prepare_over_existing(
                 store,
                 device,
                 identity,
@@ -428,7 +428,8 @@ fn prepare_validated_record(
                 existing,
                 encoded,
                 entropy,
-            );
+            )?
+            .with_webxdc(prepared_webxdc(body, account_id, &identity)));
         }
         load_global_usage_in_read(&read)?
     };
@@ -444,8 +445,11 @@ fn prepare_validated_record(
     )?;
     let pending =
         super::reactions::prepare_pending_reactions(store, device, &message, apply_clear)?;
-    PreparedMessageArchiveInsert::insert(global, message, encoded, body.attachments.clone())
-        .with_pending_reactions(pending)
+    Ok(
+        PreparedMessageArchiveInsert::insert(global, message, encoded, body.attachments.clone())
+            .with_pending_reactions(pending)?
+            .with_webxdc(prepared_webxdc(body, account_id, &identity)),
+    )
 }
 
 /// #182: what an incoming copy does when this device already holds its delivery. A friend copy
@@ -541,7 +545,7 @@ fn prepare_validated_record_in_write(
         identity.delivery_id,
     )?;
     if let Some((existing, encoded)) = existing {
-        return prepare_over_existing(
+        return Ok(prepare_over_existing(
             store,
             device,
             identity,
@@ -551,7 +555,8 @@ fn prepare_validated_record_in_write(
             existing,
             encoded,
             entropy,
-        );
+        )?
+        .with_webxdc(prepared_webxdc(body, account_id, &identity)));
     }
     let global = load_global_usage_in_write(write)?;
     let (message, encoded) = seal_new_record(
@@ -566,8 +571,46 @@ fn prepare_validated_record_in_write(
     )?;
     let pending =
         super::reactions::prepare_pending_reactions(store, device, &message, apply_clear)?;
-    PreparedMessageArchiveInsert::insert(global, message, encoded, body.attachments.clone())
-        .with_pending_reactions(pending)
+    Ok(
+        PreparedMessageArchiveInsert::insert(global, message, encoded, body.attachments.clone())
+            .with_pending_reactions(pending)?
+            .with_webxdc(prepared_webxdc(body, account_id, &identity)),
+    )
+}
+
+/// Writes the mini app instance row a DM with app metadata names, if any. The
+/// first message that created the instance wins; a re-delivery only heals a
+/// missing row.
+fn apply_webxdc_in_write(
+    write: &redb::WriteTransaction,
+    webxdc: Option<&PreparedWebxdcInstance>,
+) -> Result<(), MessageArchiveStoreError> {
+    let Some(webxdc) = webxdc else {
+        return Ok(());
+    };
+    crate::webxdc_state::insert_instance_in_write(
+        write,
+        &crate::WebxdcInstance {
+            account: webxdc.account,
+            instance: webxdc.instance,
+            context: crate::WebxdcContext::Dm,
+            created_by: webxdc.created_by,
+            peer: webxdc.peer,
+            message_delivery_id: webxdc.message_delivery_id,
+            salt: webxdc.salt,
+            manifest_name: webxdc.manifest_name.clone(),
+            icon_hash: webxdc.icon_hash,
+            bundle: crate::WebxdcBundleRef::from(&webxdc.bundle),
+            next_sequence: 1,
+            next_serial: 1,
+            stored_updates: 0,
+            stored_bytes: 0,
+            dropped_updates: 0,
+            last_seen_serial: 0,
+            created_at_ms: webxdc.created_at_ms,
+        },
+    )?;
+    Ok(())
 }
 
 /// Writes a prepared admission: every DM is kept (R-STORE-1), so this is a fixed number of
@@ -622,6 +665,7 @@ fn apply_prepared_in_write(
             return Ok(MessageArchiveInsertOutcome::Deleted);
         }
         apply_replacement_in_write(write, &replacement)?;
+        apply_webxdc_in_write(write, prepared.webxdc())?;
         return Ok(MessageArchiveInsertOutcome::Inserted {
             archive_seq: message.archive_seq,
         });
@@ -638,6 +682,7 @@ fn apply_prepared_in_write(
         if let Some(plan) = prepared.pending_reactions() {
             plan.apply_in_write(write)?;
         }
+        apply_webxdc_in_write(write, prepared.webxdc())?;
         return Ok(outcome);
     }
     let Some(PreparedRecord {
@@ -795,6 +840,7 @@ fn apply_prepared_in_write(
         plan.apply_in_write(write)?;
     }
     super::pending_cleanup::enqueue_in_write(write, message.account_id, message.delivery_id)?;
+    apply_webxdc_in_write(write, prepared.webxdc())?;
     Ok(MessageArchiveInsertOutcome::Inserted {
         archive_seq: message.archive_seq,
     })
@@ -1072,6 +1118,11 @@ struct ArchiveBody<'plaintext> {
     reply_to: Option<DeliveryId>,
     kind: ArchivedMessageBody,
     attachments: Vec<ArchivedAttachmentRef>,
+    /// Note 33, S3: the instance metadata and bundle a DM with app metadata names.
+    webxdc: Option<(
+        hub_core::webxdc::WebxdcAppMeta,
+        hub_core::direct_message::DirectMessageAttachment,
+    )>,
 }
 
 impl ArchiveBody<'_> {
@@ -1187,6 +1238,7 @@ fn archive_body<'plaintext>(
                 reply_to: message.reply_to,
                 kind: ArchivedMessageBody::Text,
                 attachments: Vec::new(),
+                webxdc: None,
             }
         }
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE => {
@@ -1195,11 +1247,20 @@ fn archive_body<'plaintext>(
             if attachments.reply_to == Some(delivery_id) {
                 return Err(MessageArchiveStoreError::InvalidPlaintext);
             }
+            let webxdc = attachments.ext.app.as_ref().and_then(|app| {
+                attachments
+                    .attachments
+                    .as_slice()
+                    .iter()
+                    .find(|attachment| attachment.content_id == app.content_id)
+                    .map(|bundle| (app.clone(), bundle.clone()))
+            });
             ArchiveBody {
                 sealed: Cow::Borrowed(plaintext),
                 reply_to: attachments.reply_to,
                 kind: ArchivedMessageBody::Attachments,
                 attachments: attachment_refs(&attachments),
+                webxdc,
             }
         }
         _ => return Err(MessageArchiveStoreError::InvalidEnvelope),
@@ -1221,4 +1282,29 @@ fn attachment_refs(body: &DirectMessageAttachments) -> Vec<ArchivedAttachmentRef
             ciphertext_bytes: attachment.ciphertext_bytes,
         })
         .collect()
+}
+
+/// The instance row a DM with app metadata writes beside the DM: the sender is
+/// its creator, the other account of the conversation its peer.
+fn prepared_webxdc(
+    body: &ArchiveBody<'_>,
+    account_id: AccountId,
+    identity: &ArchiveIdentity,
+) -> Option<PreparedWebxdcInstance> {
+    let (app, bundle) = body.webxdc.clone()?;
+    Some(PreparedWebxdcInstance {
+        account: account_id,
+        instance: app.instance,
+        created_by: match identity.direction {
+            LocalMessageDirection::Outgoing => account_id,
+            LocalMessageDirection::Incoming => identity.peer_account_id,
+        },
+        peer: identity.peer_account_id,
+        message_delivery_id: identity.delivery_id,
+        salt: app.salt,
+        manifest_name: app.manifest_name.as_str().to_owned(),
+        icon_hash: app.icon_hash,
+        bundle,
+        created_at_ms: identity.created_at_ms,
+    })
 }

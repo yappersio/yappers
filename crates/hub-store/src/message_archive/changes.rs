@@ -435,6 +435,7 @@ pub(crate) fn apply_delete_in_write(
             deleted_at_ms: change.deleted_at_ms,
         },
     )?;
+    crate::webxdc_state::delete_for_message_in_write(write, change.account_id, change.target)?;
     super::pending_cleanup::enqueue_in_write(write, change.account_id, change.target)?;
     Ok(ChangeOutcome::Applied)
 }

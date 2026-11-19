@@ -215,6 +215,11 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "dm_history_share_outgoing",
     "peer_device_first_seen",
     "webxdc_storage",
+    "webxdc_instances",
+    "webxdc_instance_messages",
+    "webxdc_updates",
+    "webxdc_update_authors",
+    "webxdc_update_cursors",
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistedRowsFingerprint {

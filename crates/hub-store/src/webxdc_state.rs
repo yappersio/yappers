@@ -1,0 +1,1326 @@
+//! Mini app instances and their updates (note 33, S3). One row per instance
+//! names the DM that carries it, the bundle it points at, the instance salt and
+//! the local sequence counters; one row per accepted update keeps the verified
+//! author, the payload, the summary and the causal set. The store is local: the
+//! DM and the author's own history log are what sync between devices.
+//!
+//! Admission is a single write per update: dedupe by `(author, device,
+//! sequence)`, the next local serial in arrival order, and the instance's
+//! count/byte flood bound. A duplicate is a no-op; the same author sequence with
+//! another body is refused as a conflict.
+
+use hub_core::{
+    direct_message::DirectMessageAttachment,
+    ids::{AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
+    webxdc::{
+        WEBXDC_INSTANCE_UPDATE_LIMIT, WEBXDC_MAX_SEEN, WEBXDC_MAX_SUMMARY_BYTES,
+        WEBXDC_MAX_UPDATE_BYTES, WebxdcInstanceId, WebxdcSalt, WebxdcSeen, WebxdcUpdateLimit,
+    },
+};
+use redb::{ReadableDatabase, ReadableTable};
+use serde::{Deserialize, Serialize};
+
+use crate::{Store, StoreError, schema};
+
+const ROW_VERSION: u8 = 1;
+const INSTANCE_ID_BYTES: usize = hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES;
+const SEEN_ENTRY_BYTES: usize = 32 + 32 + 8;
+
+/// Where an instance lives in a chat. Only a DM carries one today; groups and
+/// app rooms join in S5/S6.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebxdcContext {
+    Dm = 1,
+}
+
+impl WebxdcContext {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dm => "dm",
+        }
+    }
+}
+
+/// One mini app instance this device holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebxdcInstance {
+    pub account: AccountId,
+    pub instance: WebxdcInstanceId,
+    pub context: WebxdcContext,
+    /// The account that sent the instance message.
+    pub created_by: AccountId,
+    /// The other account of the conversation.
+    pub peer: AccountId,
+    /// The delivery id of the DM that carries the bundle.
+    pub message_delivery_id: DeliveryId,
+    pub salt: WebxdcSalt,
+    pub manifest_name: String,
+    pub icon_hash: Option<[u8; 32]>,
+    /// What this device knows of the bundle without holding its key: the DM
+    /// body keeps the key sealed, and opening reads it from there.
+    pub bundle: WebxdcBundleRef,
+    /// The next author sequence this device sends for the instance.
+    pub next_sequence: u64,
+    /// The next local arrival serial.
+    pub next_serial: u64,
+    pub stored_updates: u32,
+    pub stored_bytes: u64,
+    pub dropped_updates: u32,
+    /// The newest local serial the open app view has received.
+    pub last_seen_serial: u64,
+    pub created_at_ms: u64,
+}
+
+impl WebxdcInstance {
+    /// The instance id as the host's opaque handle: lowercase hex.
+    #[must_use]
+    pub fn instance_hex(&self) -> String {
+        data_encoding::HEXLOWER.encode(&self.instance)
+    }
+
+    fn bytes_in_use(&self) -> usize {
+        usize::try_from(self.stored_bytes).unwrap_or(usize::MAX)
+    }
+}
+
+/// A bundle's local reference: what the card shows and what opening needs to
+/// find the DM's attachment. The content key stays in the sealed DM body, never
+/// in this row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebxdcBundleRef {
+    pub content_id: ContentId,
+    pub ciphertext_blob_hash: CiphertextBlobHash,
+    pub ciphertext_bytes: u64,
+    pub plaintext_bytes: u64,
+    pub file_name: String,
+    pub media_type: String,
+}
+
+impl From<&DirectMessageAttachment> for WebxdcBundleRef {
+    fn from(attachment: &DirectMessageAttachment) -> Self {
+        Self {
+            content_id: attachment.content_id,
+            ciphertext_blob_hash: attachment.ciphertext_blob_hash,
+            ciphertext_bytes: attachment.ciphertext_bytes,
+            plaintext_bytes: attachment.plaintext_bytes,
+            file_name: attachment.file_name.as_str().to_owned(),
+            media_type: attachment.media_type.as_str().to_owned(),
+        }
+    }
+}
+
+/// One accepted update, as the host verified it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebxdcUpdate {
+    pub local_serial: u64,
+    pub author_account: AccountId,
+    pub author_device: DeviceId,
+    /// The author's per-device sequence, never 0.
+    pub author_serial: u64,
+    pub payload: Vec<u8>,
+    pub summary: String,
+    /// The causal predecessors the author claimed and this device verified.
+    pub seen: Vec<WebxdcSeen>,
+    pub received_at_ms: u64,
+}
+
+impl WebxdcUpdate {
+    /// What the instance's flood bound counts for this row.
+    #[must_use]
+    pub fn stored_bytes(&self) -> usize {
+        self.payload
+            .len()
+            .saturating_add(self.summary.len())
+            .saturating_add(self.seen.len().saturating_mul(SEEN_ENTRY_BYTES))
+    }
+
+    fn validate(&self) -> Result<(), WebxdcStateError> {
+        if self.local_serial == 0
+            || self.author_serial == 0
+            || all_zero(self.author_account.as_bytes())
+            || all_zero(self.author_device.as_bytes())
+            || self.payload.len() > WEBXDC_MAX_UPDATE_BYTES
+            || self.summary.len() > WEBXDC_MAX_SUMMARY_BYTES
+            || self.seen.len() > WEBXDC_MAX_SEEN
+        {
+            return Err(WebxdcStateError::Corrupt("update row is out of bounds"));
+        }
+        Ok(())
+    }
+}
+
+/// What authoring one update did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WebxdcAuthorOutcome {
+    /// The update is stored locally and its body is ready for a friend packet.
+    Authored { update: WebxdcUpdate, body: Vec<u8> },
+    /// The instance is unknown to this device.
+    UnknownInstance,
+    /// The allocated sequence is already held with the same body.
+    Duplicate,
+    /// The allocated sequence is already held with another body.
+    Conflict,
+    /// The instance's flood bound is reached; the sequence is not used again.
+    FloodLimit,
+}
+
+/// What one admission did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WebxdcUpdateOutcome {
+    /// The row was written; `serial` is its local arrival serial.
+    Inserted { serial: u64 },
+    /// This author sequence is already held with this exact body.
+    Duplicate,
+    /// This author sequence is already held with another body.
+    Conflict,
+    /// The instance's count or byte bound would be passed: the update is dropped.
+    FloodLimit,
+    /// No instance of this account names that id.
+    UnknownInstance,
+}
+
+fn all_zero(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| *byte == 0)
+}
+
+pub(crate) fn instance_key(
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+) -> [u8; AccountId::BYTE_LEN + INSTANCE_ID_BYTES] {
+    let mut key = [0_u8; AccountId::BYTE_LEN + INSTANCE_ID_BYTES];
+    key[..AccountId::BYTE_LEN].copy_from_slice(account.as_bytes());
+    key[AccountId::BYTE_LEN..].copy_from_slice(instance);
+    key
+}
+
+fn message_key(
+    account: AccountId,
+    delivery: DeliveryId,
+) -> [u8; AccountId::BYTE_LEN + DeliveryId::BYTE_LEN] {
+    let mut key = [0_u8; AccountId::BYTE_LEN + DeliveryId::BYTE_LEN];
+    key[..AccountId::BYTE_LEN].copy_from_slice(account.as_bytes());
+    key[AccountId::BYTE_LEN..].copy_from_slice(delivery.as_bytes());
+    key
+}
+
+fn update_prefix(account: AccountId, instance: &WebxdcInstanceId) -> Vec<u8> {
+    instance_key(account, instance).to_vec()
+}
+
+pub(crate) fn update_key(account: AccountId, instance: &WebxdcInstanceId, serial: u64) -> Vec<u8> {
+    let mut key = update_prefix(account, instance);
+    key.extend_from_slice(&serial.to_be_bytes());
+    key
+}
+
+fn author_key(
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    author_account: AccountId,
+    author_device: DeviceId,
+    author_serial: u64,
+) -> Vec<u8> {
+    let mut key = update_prefix(account, instance);
+    key.extend_from_slice(author_account.as_bytes());
+    key.extend_from_slice(author_device.as_bytes());
+    key.extend_from_slice(&author_serial.to_be_bytes());
+    key
+}
+
+fn cursor_key(
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    author_account: AccountId,
+    author_device: DeviceId,
+) -> Vec<u8> {
+    let mut key = update_prefix(account, instance);
+    key.extend_from_slice(author_account.as_bytes());
+    key.extend_from_slice(author_device.as_bytes());
+    key
+}
+
+pub(crate) fn encode_instance(record: &WebxdcInstance) -> Result<Vec<u8>, WebxdcStateError> {
+    let encoded = postcard::to_allocvec(record)
+        .map_err(|_| WebxdcStateError::Corrupt("instance row could not be encoded"))?;
+    let mut row = Vec::with_capacity(1 + encoded.len());
+    row.push(ROW_VERSION);
+    row.extend_from_slice(&encoded);
+    Ok(row)
+}
+
+pub(crate) fn decode_instance(row: &[u8]) -> Result<WebxdcInstance, WebxdcStateError> {
+    let (version, encoded) = row
+        .split_first()
+        .ok_or(WebxdcStateError::Corrupt("instance row is empty"))?;
+    if *version != ROW_VERSION {
+        return Err(WebxdcStateError::Corrupt(
+            "instance row version is unsupported",
+        ));
+    }
+    let record: WebxdcInstance = postcard::from_bytes(encoded)
+        .map_err(|_| WebxdcStateError::Corrupt("instance row does not decode"))?;
+    if all_zero(&record.instance) || all_zero(&record.salt) || all_zero(record.peer.as_bytes()) {
+        return Err(WebxdcStateError::Corrupt(
+            "instance row names no instance or peer",
+        ));
+    }
+    Ok(record)
+}
+
+fn encode_update(update: &WebxdcUpdate) -> Result<Vec<u8>, WebxdcStateError> {
+    update.validate()?;
+    let encoded = postcard::to_allocvec(update)
+        .map_err(|_| WebxdcStateError::Corrupt("update row could not be encoded"))?;
+    let mut row = Vec::with_capacity(1 + encoded.len());
+    row.push(ROW_VERSION);
+    row.extend_from_slice(&encoded);
+    Ok(row)
+}
+
+pub(crate) fn decode_update(row: &[u8]) -> Result<WebxdcUpdate, WebxdcStateError> {
+    let (version, encoded) = row
+        .split_first()
+        .ok_or(WebxdcStateError::Corrupt("update row is empty"))?;
+    if *version != ROW_VERSION {
+        return Err(WebxdcStateError::Corrupt(
+            "update row version is unsupported",
+        ));
+    }
+    let update: WebxdcUpdate = postcard::from_bytes(encoded)
+        .map_err(|_| WebxdcStateError::Corrupt("update row does not decode"))?;
+    update.validate()?;
+    Ok(update)
+}
+
+/// The mini app instances and updates one account holds.
+pub struct WebxdcStateRepository<'store> {
+    store: &'store Store,
+}
+
+impl<'store> WebxdcStateRepository<'store> {
+    pub(crate) const fn new(store: &'store Store) -> Self {
+        Self { store }
+    }
+
+    /// One instance of `account`, if this device holds it.
+    pub fn instance(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+    ) -> Result<Option<WebxdcInstance>, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::WEBXDC_INSTANCES)?;
+        table
+            .get(instance_key(account, instance).as_slice())?
+            .map(|value| decode_instance(value.value()))
+            .transpose()
+    }
+
+    /// The instance named by the DM `delivery`, if any.
+    pub fn instance_for_message(
+        &self,
+        account: AccountId,
+        delivery: DeliveryId,
+    ) -> Result<Option<WebxdcInstanceId>, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::WEBXDC_INSTANCE_MESSAGES)?;
+        let Some(value) = table.get(message_key(account, delivery).as_slice())? else {
+            return Ok(None);
+        };
+        let instance: WebxdcInstanceId = value
+            .value()
+            .try_into()
+            .map_err(|_| WebxdcStateError::Corrupt("instance message index is invalid"))?;
+        Ok(Some(instance))
+    }
+
+    /// Every instance of `account`, by instance id.
+    pub fn instances(&self, account: AccountId) -> Result<Vec<WebxdcInstance>, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::WEBXDC_INSTANCES)?;
+        let mut instances = Vec::new();
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            if !key.value().starts_with(account.as_bytes()) {
+                continue;
+            }
+            instances.push(decode_instance(value.value())?);
+        }
+        Ok(instances)
+    }
+
+    /// Updates after local `after_serial`, oldest first, at most `limit`.
+    pub fn updates(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        after_serial: u64,
+        limit: usize,
+    ) -> Result<Vec<WebxdcUpdate>, WebxdcStateError> {
+        if limit == 0 || limit > WEBXDC_INSTANCE_UPDATE_LIMIT.updates {
+            return Err(WebxdcStateError::InvalidLimit);
+        }
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::WEBXDC_UPDATES)?;
+        let prefix = update_prefix(account, instance);
+        let start = update_key(account, instance, after_serial.saturating_add(1));
+        let mut updates = Vec::new();
+        for entry in table.range::<&[u8]>(start.as_slice()..)? {
+            let (key, value) = entry?;
+            if !key.value().starts_with(&prefix) {
+                break;
+            }
+            updates.push(decode_update(value.value())?);
+            if updates.len() == limit {
+                break;
+            }
+        }
+        Ok(updates)
+    }
+
+    /// The newest local serial the instance holds, 0 for none.
+    pub fn head_serial(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+    ) -> Result<u64, WebxdcStateError> {
+        Ok(self
+            .instance(account, instance)?
+            .map_or(0, |record| record.next_serial.saturating_sub(1)))
+    }
+
+    /// The newest author serial this device holds per author device of the
+    /// instance, sorted by account and device: the causal set a new update
+    /// from this device is authored against.
+    pub fn cursors(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+    ) -> Result<Vec<WebxdcSeen>, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::WEBXDC_UPDATE_CURSORS)?;
+        let prefix = update_prefix(account, instance);
+        let mut cursors = Vec::new();
+        for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
+            let (key, value) = entry?;
+            if !key.value().starts_with(&prefix) {
+                break;
+            }
+            let rest = &key.value()[prefix.len()..];
+            if rest.len() != AccountId::BYTE_LEN + DeviceId::BYTE_LEN {
+                continue;
+            }
+            let author_account = AccountId::from_bytes(
+                rest[..AccountId::BYTE_LEN]
+                    .try_into()
+                    .map_err(|_| WebxdcStateError::Corrupt("update cursor account"))?,
+            );
+            let author_device = DeviceId::from_bytes(
+                rest[AccountId::BYTE_LEN..]
+                    .try_into()
+                    .map_err(|_| WebxdcStateError::Corrupt("update cursor device"))?,
+            );
+            let serial = value
+                .value()
+                .try_into()
+                .map_err(|_| WebxdcStateError::Corrupt("update cursor sequence"))?;
+            let serial = u64::from_be_bytes(serial);
+            if serial > 0 {
+                cursors.push(WebxdcSeen {
+                    account: author_account,
+                    device: author_device,
+                    serial,
+                });
+            }
+        }
+        Ok(cursors)
+    }
+
+    /// The largest serial this device holds from `author_device`, 0 for none.
+    pub fn author_cursor(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        author_account: AccountId,
+        author_device: DeviceId,
+    ) -> Result<u64, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::WEBXDC_UPDATE_CURSORS)?;
+        let Some(value) =
+            table.get(cursor_key(account, instance, author_account, author_device).as_slice())?
+        else {
+            return Ok(0);
+        };
+        let serial: [u8; 8] = value
+            .value()
+            .try_into()
+            .map_err(|_| WebxdcStateError::Corrupt("update cursor sequence"))?;
+        Ok(u64::from_be_bytes(serial))
+    }
+
+    /// Insert an instance record unless this device already holds the instance.
+    pub fn insert_instance(&self, record: &WebxdcInstance) -> Result<bool, WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let inserted = insert_instance_in_write(&write, record)?;
+        write.commit()?;
+        Ok(inserted)
+    }
+
+    /// Accept one update from a verified author. The author's account and device
+    /// must be those of the instance's two participants; the caller has already
+    /// verified the packet or lane signature that named them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_update(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        author_account: AccountId,
+        author_device: DeviceId,
+        author_serial: u64,
+        payload: Vec<u8>,
+        summary: String,
+        seen: Vec<WebxdcSeen>,
+        received_at_ms: u64,
+        limit: WebxdcUpdateLimit,
+    ) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let outcome = append_update_in_write(
+            &write,
+            account,
+            instance,
+            author_account,
+            author_device,
+            author_serial,
+            payload,
+            summary,
+            seen,
+            received_at_ms,
+            limit,
+        )?;
+        write.commit()?;
+        Ok(outcome)
+    }
+
+    /// Remember the newest local serial the open app view has received.
+    pub fn mark_seen(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        serial: u64,
+    ) -> Result<(), WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        mark_seen_in_write(&write, account, instance, serial)?;
+        write.commit()?;
+        Ok(())
+    }
+
+    /// Apply one update copied from this account's own device (the DM history
+    /// log or the sibling mailbox carrier). The author account is the local
+    /// account; the author device is the sibling that served it.
+    pub fn apply_sibling_update(
+        &self,
+        account: AccountId,
+        update: &hub_core::webxdc::DirectMessageAppUpdate,
+        author_device: DeviceId,
+        admitted_at_ms: u64,
+    ) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let outcome = append_update_in_write(
+            &write,
+            account,
+            &update.instance,
+            account,
+            author_device,
+            update.serial,
+            update.payload.as_slice().to_vec(),
+            update.summary.as_str().to_owned(),
+            update.seen.as_slice().to_vec(),
+            admitted_at_ms,
+            WEBXDC_INSTANCE_UPDATE_LIMIT,
+        )?;
+        write.commit()?;
+        Ok(outcome)
+    }
+
+    /// Delete the instance, its updates, its indexes and its storage row.
+    pub fn delete_instance(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+    ) -> Result<bool, WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let removed = delete_instance_in_write(&write, account, instance)?;
+        write.commit()?;
+        Ok(removed)
+    }
+
+    /// Delete the instance whose message is `delivery`: the delete cascade.
+    pub fn delete_for_message(
+        &self,
+        account: AccountId,
+        delivery: DeliveryId,
+    ) -> Result<Option<WebxdcInstanceId>, WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let removed = delete_for_message_in_write(&write, account, delivery)?;
+        write.commit()?;
+        Ok(removed)
+    }
+}
+
+/// Read one instance inside `write`.
+pub(crate) fn instance_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+) -> Result<Option<WebxdcInstance>, WebxdcStateError> {
+    write
+        .open_table(schema::WEBXDC_INSTANCES)?
+        .get(instance_key(account, instance).as_slice())?
+        .map(|value| decode_instance(value.value()))
+        .transpose()
+}
+
+/// Insert `record` unless the instance already exists; the first message that
+/// created the instance wins.
+pub(crate) fn insert_instance_in_write(
+    write: &redb::WriteTransaction,
+    record: &WebxdcInstance,
+) -> Result<bool, WebxdcStateError> {
+    let key = instance_key(record.account, &record.instance);
+    {
+        let table = write.open_table(schema::WEBXDC_INSTANCES)?;
+        if table.get(key.as_slice())?.is_some() {
+            return Ok(false);
+        }
+    }
+    let row = encode_instance(record)?;
+    write
+        .open_table(schema::WEBXDC_INSTANCES)?
+        .insert(key.as_slice(), row.as_slice())?;
+    write.open_table(schema::WEBXDC_INSTANCE_MESSAGES)?.insert(
+        message_key(record.account, record.message_delivery_id).as_slice(),
+        record.instance.as_slice(),
+    )?;
+    Ok(true)
+}
+
+/// Remove the row the instance-message index names, if the message had one.
+pub(crate) fn delete_for_message_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    delivery: DeliveryId,
+) -> Result<Option<WebxdcInstanceId>, WebxdcStateError> {
+    let instance: WebxdcInstanceId = {
+        let table = write.open_table(schema::WEBXDC_INSTANCE_MESSAGES)?;
+        let Some(value) = table.get(message_key(account, delivery).as_slice())? else {
+            return Ok(None);
+        };
+        value
+            .value()
+            .try_into()
+            .map_err(|_| WebxdcStateError::Corrupt("instance message index is invalid"))?
+    };
+    delete_instance_in_write(write, account, &instance)?;
+    Ok(Some(instance))
+}
+
+/// Remove every row one instance owns. Returns whether the instance existed.
+pub(crate) fn delete_instance_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+) -> Result<bool, WebxdcStateError> {
+    let key = instance_key(account, instance);
+    let record = {
+        let table = write.open_table(schema::WEBXDC_INSTANCES)?;
+        table
+            .get(key.as_slice())?
+            .map(|value| decode_instance(value.value()))
+            .transpose()?
+    };
+    let Some(record) = record else {
+        return Ok(false);
+    };
+    let prefix = update_prefix(account, instance);
+    let mut update_keys = Vec::new();
+    let mut updates_seen = Vec::new();
+    let mut author_keys = Vec::new();
+    {
+        let updates = write.open_table(schema::WEBXDC_UPDATES)?;
+        for entry in updates.range::<&[u8]>(prefix.as_slice()..)? {
+            let (row_key, value) = entry?;
+            if !row_key.value().starts_with(&prefix) {
+                break;
+            }
+            update_keys.push(row_key.value().to_vec());
+            let update = decode_update(value.value())?;
+            updates_seen.push(update.local_serial);
+            author_keys.push(author_key(
+                account,
+                instance,
+                update.author_account,
+                update.author_device,
+                update.author_serial,
+            ));
+            if update_keys.len() > WEBXDC_INSTANCE_UPDATE_LIMIT.updates {
+                break;
+            }
+        }
+    }
+    for local_serial in updates_seen {
+        crate::message_archive::remove_app_update_in_write(
+            write,
+            account,
+            record.peer,
+            *instance,
+            local_serial,
+        )
+        .map_err(|_| {
+            WebxdcStateError::Corrupt("mini app update history row could not be removed")
+        })?;
+    }
+    {
+        let mut updates = write.open_table(schema::WEBXDC_UPDATES)?;
+        for row_key in update_keys {
+            updates.remove(row_key.as_slice())?;
+        }
+    }
+    {
+        let mut authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
+        for row_key in author_keys {
+            authors.remove(row_key.as_slice())?;
+        }
+    }
+    {
+        let mut cursors = write.open_table(schema::WEBXDC_UPDATE_CURSORS)?;
+        let mut keys = Vec::new();
+        for entry in cursors.range::<&[u8]>(prefix.as_slice()..)? {
+            let (row_key, _) = entry?;
+            if !row_key.value().starts_with(&prefix) {
+                break;
+            }
+            keys.push(row_key.value().to_vec());
+        }
+        for row_key in keys {
+            cursors.remove(row_key.as_slice())?;
+        }
+    }
+    write
+        .open_table(schema::WEBXDC_INSTANCES)?
+        .remove(key.as_slice())?;
+    write
+        .open_table(schema::WEBXDC_INSTANCE_MESSAGES)?
+        .remove(message_key(account, record.message_delivery_id).as_slice())?;
+    let instance_hex = data_encoding::HEXLOWER.encode(instance);
+    write
+        .open_table(schema::WEBXDC_STORAGE)?
+        .remove(crate::webxdc_storage::row_key(account, &instance_hex).as_slice())?;
+    Ok(true)
+}
+
+/// Accept one verified update inside `write`. See [`WebxdcStateRepository::append_update`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_update_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    author_account: AccountId,
+    author_device: DeviceId,
+    author_serial: u64,
+    payload: Vec<u8>,
+    summary: String,
+    seen: Vec<WebxdcSeen>,
+    received_at_ms: u64,
+    limit: WebxdcUpdateLimit,
+) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
+    if author_serial == 0
+        || all_zero(author_account.as_bytes())
+        || all_zero(author_device.as_bytes())
+        || payload.len() > WEBXDC_MAX_UPDATE_BYTES
+        || summary.len() > WEBXDC_MAX_SUMMARY_BYTES
+        || seen.len() > WEBXDC_MAX_SEEN
+    {
+        return Err(WebxdcStateError::InvalidUpdate);
+    }
+    let key = instance_key(account, instance);
+    let record = {
+        let table = write.open_table(schema::WEBXDC_INSTANCES)?;
+        table
+            .get(key.as_slice())?
+            .map(|value| decode_instance(value.value()))
+            .transpose()?
+    };
+    let Some(mut record) = record else {
+        return Ok(WebxdcUpdateOutcome::UnknownInstance);
+    };
+    if author_account != record.account && author_account != record.peer {
+        return Err(WebxdcStateError::AuthorNotInConversation);
+    }
+    // Only causal entries this device can verify itself are kept: a claim of an
+    // update it does not hold is dropped, never shown to the app as verified.
+    let seen = {
+        let authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
+        let mut verified = Vec::with_capacity(seen.len());
+        for entry in seen {
+            if verified.len() == WEBXDC_MAX_SEEN {
+                break;
+            }
+            let key = author_key(account, instance, entry.account, entry.device, entry.serial);
+            if authors.get(key.as_slice())?.is_some() {
+                verified.push(entry);
+            }
+        }
+        verified
+    };
+    let update = WebxdcUpdate {
+        local_serial: record.next_serial,
+        author_account,
+        author_device,
+        author_serial,
+        payload,
+        summary,
+        seen,
+        received_at_ms,
+    };
+    let row = encode_update(&update)?;
+    let dedupe_key = author_key(
+        account,
+        instance,
+        author_account,
+        author_device,
+        author_serial,
+    );
+    {
+        let authors = write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
+        if let Some(existing) = authors.get(dedupe_key.as_slice())? {
+            let existing: [u8; 8] = existing
+                .value()
+                .try_into()
+                .map_err(|_| WebxdcStateError::Corrupt("update author index is invalid"))?;
+            let existing_serial = u64::from_be_bytes(existing);
+            let updates = write.open_table(schema::WEBXDC_UPDATES)?;
+            let existing_row = updates
+                .get(update_key(account, instance, existing_serial).as_slice())?
+                .map(|value| decode_update(value.value()))
+                .transpose()?;
+            return Ok(match existing_row {
+                Some(existing)
+                    if existing.payload == update.payload
+                        && existing.summary == update.summary
+                        && existing.seen == update.seen =>
+                {
+                    WebxdcUpdateOutcome::Duplicate
+                }
+                _ => WebxdcUpdateOutcome::Conflict,
+            });
+        }
+    }
+    let next_bytes = record.bytes_in_use().saturating_add(update.stored_bytes());
+    if record.stored_updates as usize >= limit.updates || next_bytes > limit.bytes {
+        record.dropped_updates = record.dropped_updates.saturating_add(1);
+        write
+            .open_table(schema::WEBXDC_INSTANCES)?
+            .insert(key.as_slice(), encode_instance(&record)?.as_slice())?;
+        return Ok(WebxdcUpdateOutcome::FloodLimit);
+    }
+    let local_serial = record.next_serial;
+    write.open_table(schema::WEBXDC_UPDATES)?.insert(
+        update_key(account, instance, local_serial).as_slice(),
+        row.as_slice(),
+    )?;
+    write
+        .open_table(schema::WEBXDC_UPDATE_AUTHORS)?
+        .insert(dedupe_key.as_slice(), local_serial.to_be_bytes().as_slice())?;
+    let cursor = cursor_key(account, instance, author_account, author_device);
+    {
+        let mut cursors = write.open_table(schema::WEBXDC_UPDATE_CURSORS)?;
+        let held = cursors
+            .get(cursor.as_slice())?
+            .map(|value| {
+                value
+                    .value()
+                    .try_into()
+                    .map(u64::from_be_bytes)
+                    .map_err(|_| WebxdcStateError::Corrupt("update cursor sequence"))
+            })
+            .transpose()?
+            .unwrap_or(0);
+        if author_serial > held {
+            cursors.insert(cursor.as_slice(), author_serial.to_be_bytes().as_slice())?;
+        }
+    }
+    record.next_serial = local_serial
+        .checked_add(1)
+        .ok_or(WebxdcStateError::Corrupt("update sequence exhausted"))?;
+    record.stored_updates = record.stored_updates.saturating_add(1);
+    record.stored_bytes = u64::try_from(next_bytes).unwrap_or(u64::MAX);
+    write
+        .open_table(schema::WEBXDC_INSTANCES)?
+        .insert(key.as_slice(), encode_instance(&record)?.as_slice())?;
+    Ok(WebxdcUpdateOutcome::Inserted {
+        serial: local_serial,
+    })
+}
+
+/// Advance one instance's `last_seen_serial`.
+pub(crate) fn mark_seen_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    serial: u64,
+) -> Result<(), WebxdcStateError> {
+    let key = instance_key(account, instance);
+    let record = {
+        let table = write.open_table(schema::WEBXDC_INSTANCES)?;
+        table
+            .get(key.as_slice())?
+            .map(|value| decode_instance(value.value()))
+            .transpose()?
+    };
+    let Some(mut record) = record else {
+        return Ok(());
+    };
+    if serial > record.last_seen_serial {
+        record.last_seen_serial = serial;
+        write
+            .open_table(schema::WEBXDC_INSTANCES)?
+            .insert(key.as_slice(), encode_instance(&record)?.as_slice())?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum WebxdcStateError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("mini app instance row is corrupt: {0}")]
+    Corrupt(&'static str),
+    #[error("mini app update is invalid")]
+    InvalidUpdate,
+    #[error("mini app update author is not in the conversation")]
+    AuthorNotInConversation,
+    #[error("mini app update limit request is invalid")]
+    InvalidLimit,
+}
+
+store_error_from_redb!(WebxdcStateError);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::ids::ContentId;
+
+    const ACCOUNT: AccountId = AccountId::from_bytes([7; 32]);
+    const PEER: AccountId = AccountId::from_bytes([8; 32]);
+    const DEVICE: DeviceId = DeviceId::from_bytes([9; 32]);
+    const OTHER_DEVICE: DeviceId = DeviceId::from_bytes([10; 32]);
+    const INSTANCE: WebxdcInstanceId = [0x11; 16];
+    const DELIVERY: DeliveryId = DeliveryId::from_bytes([0x12; 16]);
+
+    fn bundle() -> WebxdcBundleRef {
+        WebxdcBundleRef {
+            content_id: ContentId::from_bytes([0x13; 32]),
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([0x14; 32]),
+            ciphertext_bytes: 2,
+            plaintext_bytes: 1,
+            file_name: "app.xdc".to_owned(),
+            media_type: "application/x-webxdc".to_owned(),
+        }
+    }
+
+    fn record() -> WebxdcInstance {
+        WebxdcInstance {
+            account: ACCOUNT,
+            instance: INSTANCE,
+            context: WebxdcContext::Dm,
+            created_by: PEER,
+            peer: PEER,
+            message_delivery_id: DELIVERY,
+            salt: [0x16; 32],
+            manifest_name: "Shared list".to_owned(),
+            icon_hash: None,
+            bundle: bundle(),
+            next_sequence: 1,
+            next_serial: 1,
+            stored_updates: 0,
+            stored_bytes: 0,
+            dropped_updates: 0,
+            last_seen_serial: 0,
+            created_at_ms: 1,
+        }
+    }
+
+    fn open() -> (Store, tempfile::TempDir) {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        store.webxdc_state().insert_instance(&record()).unwrap();
+        (store, temp)
+    }
+
+    fn append(
+        store: &Store,
+        device: DeviceId,
+        serial: u64,
+        payload: &str,
+        limit: WebxdcUpdateLimit,
+    ) -> WebxdcUpdateOutcome {
+        store
+            .webxdc_state()
+            .append_update(
+                ACCOUNT,
+                &INSTANCE,
+                PEER,
+                device,
+                serial,
+                payload.as_bytes().to_vec(),
+                "note".to_owned(),
+                Vec::new(),
+                100,
+                limit,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn updates_keep_arrival_order_and_dedupe_by_author_and_sequence() {
+        let (store, _temp) = open();
+        let limit = hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT;
+        assert_eq!(
+            append(&store, DEVICE, 1, r#"{"n":1}"#, limit),
+            WebxdcUpdateOutcome::Inserted { serial: 1 }
+        );
+        assert_eq!(
+            append(&store, DEVICE, 2, r#"{"n":2}"#, limit),
+            WebxdcUpdateOutcome::Inserted { serial: 2 }
+        );
+        // The same author sequence with the same body is a no-op.
+        assert_eq!(
+            append(&store, DEVICE, 2, r#"{"n":2}"#, limit),
+            WebxdcUpdateOutcome::Duplicate
+        );
+        // The same author sequence with another body is a fork.
+        assert_eq!(
+            append(&store, DEVICE, 2, r#"{"n":9}"#, limit),
+            WebxdcUpdateOutcome::Conflict
+        );
+        let updates = store
+            .webxdc_state()
+            .updates(ACCOUNT, &INSTANCE, 1, 10)
+            .unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].local_serial, 2);
+        assert_eq!(updates[0].author_serial, 2);
+        assert_eq!(updates[0].author_device, DEVICE);
+        let record = store
+            .webxdc_state()
+            .instance(ACCOUNT, &INSTANCE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.stored_updates, 2);
+        assert_eq!(record.next_serial, 3);
+    }
+
+    #[test]
+    fn only_the_instances_two_accounts_may_write() {
+        let (store, _temp) = open();
+        let outcome = store.webxdc_state().append_update(
+            ACCOUNT,
+            &INSTANCE,
+            AccountId::from_bytes([0x99; 32]),
+            DEVICE,
+            1,
+            b"{}".to_vec(),
+            String::new(),
+            Vec::new(),
+            100,
+            hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+        );
+        assert!(matches!(
+            outcome,
+            Err(WebxdcStateError::AuthorNotInConversation)
+        ));
+        assert!(
+            store
+                .webxdc_state()
+                .updates(ACCOUNT, &INSTANCE, 0, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_count_bound_drops_the_next_update_and_counts_it() {
+        let (store, _temp) = open();
+        let limit = WebxdcUpdateLimit {
+            updates: 1,
+            bytes: 1024,
+        };
+        assert_eq!(
+            append(&store, DEVICE, 1, r#"{"n":1}"#, limit),
+            WebxdcUpdateOutcome::Inserted { serial: 1 }
+        );
+        assert_eq!(
+            append(&store, DEVICE, 2, r#"{"n":2}"#, limit),
+            WebxdcUpdateOutcome::FloodLimit
+        );
+        let record = store
+            .webxdc_state()
+            .instance(ACCOUNT, &INSTANCE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.stored_updates, 1);
+        assert_eq!(record.dropped_updates, 1);
+        assert_eq!(
+            store
+                .webxdc_state()
+                .updates(ACCOUNT, &INSTANCE, 0, 10)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn the_byte_bound_drops_the_next_update() {
+        let (store, _temp) = open();
+        let limit = WebxdcUpdateLimit {
+            updates: 100,
+            bytes: 8,
+        };
+        assert_eq!(
+            append(&store, DEVICE, 1, r#"{"n":1}"#, limit),
+            WebxdcUpdateOutcome::FloodLimit
+        );
+        let record = store
+            .webxdc_state()
+            .instance(ACCOUNT, &INSTANCE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.stored_updates, 0);
+        assert_eq!(record.dropped_updates, 1);
+    }
+
+    #[test]
+    fn cursors_keep_the_newest_sequence_per_author_device() {
+        let (store, _temp) = open();
+        let limit = hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT;
+        append(&store, DEVICE, 4, r#"{"n":1}"#, limit);
+        append(&store, DEVICE, 2, r#"{"n":2}"#, limit);
+        append(&store, OTHER_DEVICE, 7, r#"{"n":3}"#, limit);
+        let mut cursors = store.webxdc_state().cursors(ACCOUNT, &INSTANCE).unwrap();
+        cursors.sort_by_key(|entry| entry.device);
+        assert_eq!(
+            cursors,
+            vec![
+                WebxdcSeen {
+                    account: PEER,
+                    device: DEVICE,
+                    serial: 4,
+                },
+                WebxdcSeen {
+                    account: PEER,
+                    device: OTHER_DEVICE,
+                    serial: 7,
+                },
+            ]
+        );
+        assert_eq!(
+            store
+                .webxdc_state()
+                .author_cursor(ACCOUNT, &INSTANCE, PEER, DEVICE)
+                .unwrap(),
+            4
+        );
+    }
+
+    #[test]
+    fn unseen_causal_claims_are_dropped_and_held_ones_kept() {
+        let (store, _temp) = open();
+        let limit = hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT;
+        append(&store, DEVICE, 1, r#"{"n":1}"#, limit);
+        let outcome = store
+            .webxdc_state()
+            .append_update(
+                ACCOUNT,
+                &INSTANCE,
+                PEER,
+                DEVICE,
+                2,
+                br#"{"n":2}"#.to_vec(),
+                String::new(),
+                vec![
+                    WebxdcSeen {
+                        account: PEER,
+                        device: DEVICE,
+                        serial: 1,
+                    },
+                    WebxdcSeen {
+                        account: PEER,
+                        device: OTHER_DEVICE,
+                        serial: 9,
+                    },
+                ],
+                100,
+                limit,
+            )
+            .unwrap();
+        assert_eq!(outcome, WebxdcUpdateOutcome::Inserted { serial: 2 });
+        let update = store
+            .webxdc_state()
+            .updates(ACCOUNT, &INSTANCE, 1, 1)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(
+            update.seen,
+            vec![WebxdcSeen {
+                account: PEER,
+                device: DEVICE,
+                serial: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn deleting_the_instance_message_removes_its_updates_and_storage_row() {
+        let (store, _temp) = open();
+        let limit = hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT;
+        append(&store, DEVICE, 1, r#"{"n":1}"#, limit);
+        store
+            .webxdc_storage()
+            .save(ACCOUNT, "22222222222222222222222222222222", b"sealed")
+            .unwrap();
+        let instance_hex = data_encoding::HEXLOWER.encode(&INSTANCE);
+        store
+            .webxdc_storage()
+            .save(ACCOUNT, &instance_hex, b"sealed")
+            .unwrap();
+        assert_eq!(
+            store
+                .webxdc_state()
+                .instance_for_message(ACCOUNT, DELIVERY)
+                .unwrap(),
+            Some(INSTANCE)
+        );
+        assert_eq!(
+            store
+                .webxdc_state()
+                .delete_for_message(ACCOUNT, DELIVERY)
+                .unwrap(),
+            Some(INSTANCE)
+        );
+        assert!(
+            store
+                .webxdc_state()
+                .instance(ACCOUNT, &INSTANCE)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .webxdc_state()
+                .updates(ACCOUNT, &INSTANCE, 0, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .webxdc_storage()
+                .load(ACCOUNT, &instance_hex)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .webxdc_storage()
+                .load(ACCOUNT, "22222222222222222222222222222222")
+                .unwrap()
+                .is_some(),
+            "another instance keeps its row"
+        );
+    }
+
+    #[test]
+    fn the_last_seen_serial_only_moves_forward() {
+        let (store, _temp) = open();
+        store
+            .webxdc_state()
+            .mark_seen(ACCOUNT, &INSTANCE, 5)
+            .unwrap();
+        store
+            .webxdc_state()
+            .mark_seen(ACCOUNT, &INSTANCE, 3)
+            .unwrap();
+        let record = store
+            .webxdc_state()
+            .instance(ACCOUNT, &INSTANCE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.last_seen_serial, 5);
+    }
+
+    #[test]
+    fn authoring_an_update_appends_its_history_row_and_carrier_intent() {
+        let (store, _temp) = open();
+        let outcome = store
+            .message_archive()
+            .author_app_update(
+                ACCOUNT,
+                PEER,
+                &INSTANCE,
+                DEVICE,
+                br#"{"n":1}"#.to_vec(),
+                "vote".to_owned(),
+                Vec::new(),
+                1_000,
+            )
+            .unwrap();
+        let crate::WebxdcAuthorOutcome::Authored { update, body } = outcome else {
+            panic!("the update must be authored: {outcome:?}");
+        };
+        assert_eq!(update.local_serial, 1);
+        assert_eq!(update.author_serial, 1);
+        assert_eq!(update.author_device, DEVICE);
+        assert!(!body.is_empty());
+        let (_, head) = store.message_archive().history_log().unwrap();
+        assert_eq!(head, 1, "one APP_UPDATE row was appended");
+        let page = store
+            .message_archive()
+            .history_page(ACCOUNT, 0, 16, 1_048_576)
+            .unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert!(matches!(
+            &page.entries[0],
+            crate::MessageArchiveHistoryEntry::AppUpdate { .. }
+        ));
+        let intents = store
+            .message_archive()
+            .carrier_intents(ACCOUNT, 0, 16)
+            .unwrap();
+        assert_eq!(intents.len(), 1);
+        assert_eq!(
+            intents[0].subject.kind(),
+            hub_core::dm_history::DmHistoryEntryKind::APP_UPDATE
+        );
+        // The next authored update takes the next author sequence.
+        let crate::WebxdcAuthorOutcome::Authored { update, .. } = store
+            .message_archive()
+            .author_app_update(
+                ACCOUNT,
+                PEER,
+                &INSTANCE,
+                DEVICE,
+                br#"{"n":2}"#.to_vec(),
+                String::new(),
+                Vec::new(),
+                1_001,
+            )
+            .unwrap()
+        else {
+            panic!("the second update must be authored");
+        };
+        assert_eq!(update.author_serial, 2);
+    }
+}

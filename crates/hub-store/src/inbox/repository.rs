@@ -684,6 +684,69 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    /// Note 33, S3: receipts a mini app update from the instance's peer and
+    /// applies it to the instance store in the receipt's own commit. The author
+    /// is the packet's verified sender; an update for an instance this device
+    /// does not hold, or from an account outside its conversation, is receipted
+    /// and dropped. A duplicate, a conflict or the flood bound changes nothing.
+    pub fn receive_app_update_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
+        admitted_at_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        let envelope = verified.envelope();
+        let update = hub_core::codec::decode_canonical_body::<
+            hub_core::webxdc::DirectMessageAppUpdate,
+        >(verified.plaintext())
+        .map_err(|_| {
+            InboxStoreError::MessageArchive(crate::MessageArchiveStoreError::InvalidPlaintext)
+        })?;
+        let author_account = envelope.from_account;
+        let author_device = envelope.from_device;
+        self.receive_with_prepared_authority_kind_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            move |write, kind| {
+                if kind != InboxReceiveKind::NewDelivery {
+                    return Ok(());
+                }
+                let instance = crate::webxdc_state::instance_in_write(
+                    write,
+                    envelope.to_account,
+                    &update.instance,
+                )
+                .map_err(|error| InboxStoreError::MessageArchive(error.into()))?;
+                let Some(instance) = instance else {
+                    return Ok(());
+                };
+                if instance.peer != author_account {
+                    return Ok(());
+                }
+                let _ = crate::webxdc_state::append_update_in_write(
+                    write,
+                    envelope.to_account,
+                    &update.instance,
+                    author_account,
+                    author_device,
+                    update.serial,
+                    update.payload.as_slice().to_vec(),
+                    update.summary.as_str().to_owned(),
+                    update.seen.as_slice().to_vec(),
+                    admitted_at_ms,
+                    hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+                )
+                .map_err(|error| InboxStoreError::MessageArchive(error.into()))?;
+                Ok(())
+            },
+        )
+    }
+
     /// Receipts a packet from an accepted contact and keeps nothing of it: what its sender wrote
     /// while the receiving account blocked it (`crate::Store::sent_while_blocked`), which is
     /// never shown, not even after the unblock. The receipt, the replay binding and the packet's

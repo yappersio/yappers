@@ -1269,6 +1269,38 @@ pub async fn export_direct_message_attachment_with_protection(
     })
 }
 
+/// Reads one file of a DM this device holds into memory, decrypted, at most
+/// `max_bytes`: the mini app runner's bundle read (note 33, S3). The container
+/// authenticates and matches its DM before any byte is returned.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn read_direct_message_attachment_bytes(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    blobs: &FilesystemBlobStore,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    delivery_id: DeliveryId,
+    content_id: ContentId,
+    max_bytes: u64,
+) -> Result<Vec<u8>, DirectMessageAttachmentError> {
+    let opened = open_local_attachment(
+        app,
+        device,
+        blobs,
+        local_account,
+        peer_account_id,
+        delivery_id,
+        content_id,
+    )
+    .await?;
+    let capacity = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    let task: BlockingContentTask<Vec<u8>, DirectMessageAttachmentError> =
+        BlockingContentTask::spawn(move |cancelled| {
+            decrypt_to_memory(opened, capacity, max_bytes, &cancelled)
+        });
+    task.wait().await?
+}
+
 /// The bounded prefix an inspection keeps, and whether the file is a
 /// zip-family archive listing risky entries (G10).
 pub struct DirectMessageAttachmentInspection {

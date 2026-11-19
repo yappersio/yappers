@@ -1069,6 +1069,15 @@ fn subject_held(
         }
         // The share decision is the log row itself; its row table keeps it.
         LogSubject::ShareDecision { .. } => true,
+        LogSubject::AppUpdate {
+            account_id,
+            instance,
+            local_serial,
+            ..
+        } => write
+            .open_table(schema::WEBXDC_UPDATES)?
+            .get(crate::webxdc_state::update_key(account_id, &instance, local_serial).as_slice())?
+            .is_some(),
     })
 }
 

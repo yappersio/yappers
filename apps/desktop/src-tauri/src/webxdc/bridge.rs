@@ -1,10 +1,11 @@
-//! The closed bridge between one mini app and its host (note 33, S2): exactly
-//! three message kinds, bounded bodies, a per-instance token bucket, and a
-//! storage map that persists through the encrypted host row. Nothing here
-//! reaches Tauri's command table; wry calls this closure directly.
+//! The closed bridge between one mini app and its host (note 33, S2/S3): three
+//! message kinds, bounded bodies, a per-instance token bucket, an ordered
+//! outbound queue that authors real updates through the store, and a storage
+//! map that persists through the encrypted host row. Nothing here reaches
+//! Tauri's command table; wry calls this closure directly.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -12,18 +13,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use hub_app::webxdc::{WebxdcDeliveredUpdate, WebxdcSeenUpdate};
 use hub_core::ids::AccountId;
-#[cfg(feature = "runtime-e2e")]
-use hub_core::ids::DeviceId;
-#[cfg(feature = "runtime-e2e")]
-use hub_crypto::WebxdcAddressKey;
 use hub_crypto::WebxdcStorageKey;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::AppHandle;
 use wry::http::Request;
 
-#[cfg(any(test, feature = "runtime-e2e"))]
 use crate::webxdc::js;
 use crate::{
     account_host,
@@ -38,8 +35,9 @@ const MAX_SUMMARY_BYTES: usize = 4_000;
 const MAX_STORAGE_KEY_BYTES: usize = 256;
 const MAX_STORAGE_VALUE_BYTES: usize = 65_536;
 const MAX_DROPPED_LABEL_BYTES: usize = 64;
-/// The test double keeps its updates in memory; S3's real store replaces it.
-const MAX_MEMORY_UPDATES: usize = 10_000;
+/// The most sends one view queues while the one worker drains them, so a page
+/// that ignores its own pacing cannot grow host memory without bound.
+const MAX_QUEUED_SENDS: usize = 200;
 /// A burst large enough for normal batch sends, then one update a second.
 const RATE_BURST: f64 = 20.0;
 const RATE_PER_SECOND: f64 = 1.0;
@@ -119,6 +117,50 @@ pub(crate) struct DeliveredUpdate {
     yappers: OrderMetadata,
 }
 
+impl DeliveredUpdate {
+    /// The update a stored row delivers: the payload is the page's JSON, the
+    /// serial is the local arrival order, and the author and causal set are the
+    /// store's verified metadata.
+    pub(crate) fn from_stored(update: &WebxdcDeliveredUpdate) -> Result<Self, serde_json::Error> {
+        let payload = serde_json::from_slice(update.payload.as_slice())?;
+        let info = UpdateInfo {
+            serial: update.serial,
+            max_serial: update.max_serial,
+            document: String::new(),
+            summary: update.summary.clone(),
+            deletion: false,
+        };
+        Ok(Self {
+            payload,
+            info,
+            serial: update.serial,
+            max_serial: update.max_serial,
+            yappers: OrderMetadata {
+                sender: VerifiedSender {
+                    addr: update.sender.addr.clone(),
+                    device: update.sender.device.clone(),
+                },
+                sequence: update.sequence,
+                seen: update.seen.iter().map(seen_update).collect(),
+            },
+        })
+    }
+}
+
+fn seen_update(update: &WebxdcSeenUpdate) -> SeenUpdate {
+    SeenUpdate {
+        addr: update.addr.clone(),
+        device: update.device.clone(),
+        sequence: update.sequence,
+    }
+}
+
+/// One update the app asked to send, in the order the bridge accepted it.
+struct PendingSend {
+    payload: Value,
+    summary: String,
+}
+
 /// The bridge's in-memory state. The storage map here is authoritative while
 /// the view is open; every change schedules the encrypted row.
 #[derive(Default)]
@@ -127,7 +169,7 @@ pub(crate) struct BridgeState {
     pub(crate) dropped: u64,
     pub(crate) last_dropped: String,
     pub(crate) rate_limited: u64,
-    pub(crate) updates: Vec<DeliveredUpdate>,
+    pub(crate) delivered: u64,
     pub(crate) storage: BTreeMap<String, String>,
     pub(crate) heartbeats: u64,
     pub(crate) last_heartbeat: Option<Instant>,
@@ -145,80 +187,7 @@ impl BridgeState {
         self.last_dropped = reason.chars().take(MAX_DROPPED_LABEL_BYTES).collect();
     }
 
-    /// Apply one accepted update to the memory store.
-    fn push_update(&mut self, sender: VerifiedSender, payload: Value, summary: String) -> bool {
-        let serial = self.updates.len() as u64 + 1;
-        self.push_delivered(sender, serial, payload, summary)
-            .is_some()
-    }
-
-    /// Append one update with the host-verified author and order.
-    fn push_delivered(
-        &mut self,
-        sender: VerifiedSender,
-        sequence: u64,
-        payload: Value,
-        summary: String,
-    ) -> Option<DeliveredUpdate> {
-        if self.updates.len() >= MAX_MEMORY_UPDATES {
-            return None;
-        }
-        let serial = self.updates.len() as u64 + 1;
-        let info = UpdateInfo {
-            serial,
-            max_serial: serial,
-            document: String::new(),
-            summary,
-            deletion: false,
-        };
-        let update = DeliveredUpdate {
-            payload,
-            info,
-            serial,
-            max_serial: serial,
-            yappers: OrderMetadata {
-                sender,
-                sequence,
-                seen: Vec::new(),
-            },
-        };
-        self.updates.push(update.clone());
-        Some(update)
-    }
-
-    /// A test-only incoming update with the author metadata the real lane will
-    /// verify in S3/S5. Nothing here is a wire identity.
-    #[cfg(feature = "runtime-e2e")]
-    pub(crate) fn push_incoming(
-        &mut self,
-        address_key: &WebxdcAddressKey,
-        sender: AccountId,
-        device: DeviceId,
-        sequence: u64,
-        payload: Value,
-    ) -> Option<DeliveredUpdate> {
-        self.push_delivered(
-            VerifiedSender {
-                addr: address_key.account_addr(sender),
-                device: address_key.device_addr(device),
-            },
-            sequence,
-            payload,
-            String::new(),
-        )
-    }
-
-    /// The payloads the memory store holds, in arrival order.
-    #[cfg(feature = "runtime-e2e")]
-    pub(crate) fn payloads(&self) -> Vec<Value> {
-        self.updates
-            .iter()
-            .map(|update| update.payload.clone())
-            .collect()
-    }
-
     /// A delivered update as the script `evaluate_script` runs in the app view.
-    #[cfg(any(test, feature = "runtime-e2e"))]
     pub(crate) fn delivery_script(update: &DeliveredUpdate) -> String {
         format!(
             "window.__webxdcReceiveUpdate({});",
@@ -264,8 +233,6 @@ pub(crate) enum Applied {
 /// message can never choose another account or instance.
 pub(crate) struct BridgeScope {
     pub(crate) account: AccountId,
-    pub(crate) self_addr: String,
-    pub(crate) device_addr: String,
     pub(crate) instance: String,
     pub(crate) can_write: bool,
     pub(crate) key: Arc<WebxdcStorageKey>,
@@ -274,6 +241,55 @@ pub(crate) struct BridgeScope {
     pub(crate) app: Option<AppHandle>,
     pub(crate) bridge: Arc<Mutex<BridgeState>>,
     pub(crate) save: Arc<SaveSchedule>,
+    pub(crate) sends: Arc<SendQueue>,
+}
+
+/// The ordered outbound updates of one view and the one worker that drains
+/// them. A sequence is allocated only when the worker authors the update, so
+/// the store order is the page's send order.
+#[derive(Default)]
+pub(crate) struct SendQueue {
+    queue: Mutex<VecDeque<PendingSend>>,
+    running: AtomicBool,
+}
+
+impl SendQueue {
+    fn push(&self, send: PendingSend) -> Result<(), ()> {
+        let mut queue = self.queue.lock().map_err(|_| ())?;
+        if queue.len() >= MAX_QUEUED_SENDS {
+            return Err(());
+        }
+        queue.push_back(send);
+        Ok(())
+    }
+
+    fn pop(&self) -> Option<PendingSend> {
+        self.queue.lock().ok()?.pop_front()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.queue
+            .lock()
+            .map(|queue| queue.is_empty())
+            .unwrap_or(true)
+    }
+
+    fn start_running(&self) -> bool {
+        !self.running.swap(true, Ordering::SeqCst)
+    }
+
+    fn stop_running(&self) -> bool {
+        self.running.store(false, Ordering::SeqCst);
+        // A push between the last `pop` and this store saw `running` true and
+        // started no worker: take the queue again if anything is waiting.
+        if self.is_empty() {
+            return false;
+        }
+        if !self.running.swap(true, Ordering::SeqCst) {
+            return true;
+        }
+        false
+    }
 }
 
 /// The one debounced save task an instance may have. `generation` marks every
@@ -373,7 +389,7 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 bridge.drop_message("read-only");
                 return Applied::Nothing;
             }
-            if summary.len() > MAX_SUMMARY_BYTES {
+            if summary.len() > MAX_SUMMARY_BYTES || summary.chars().any(char::is_control) {
                 bridge.drop_message("invalid-summary");
                 return Applied::Nothing;
             }
@@ -393,12 +409,9 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 bridge.drop_message("rate-limited");
                 return Applied::Nothing;
             }
-            let sender = VerifiedSender {
-                addr: scope.self_addr.clone(),
-                device: scope.device_addr.clone(),
-            };
-            if !bridge.push_update(sender, payload, summary) {
-                bridge.drop_message("update-store-full");
+            match scope.sends.push(PendingSend { payload, summary }) {
+                Ok(()) => kick_send_worker(scope),
+                Err(()) => bridge.drop_message("update-queue-full"),
             }
             Applied::Nothing
         }
@@ -450,6 +463,57 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             bridge.heartbeats = bridge.heartbeats.saturating_add(1);
             bridge.last_heartbeat = Some(now);
             Applied::Nothing
+        }
+    }
+}
+
+/// Start the one send worker if it is not running. The worker authors updates
+/// through the store in queue order; the store's notice makes the open view
+/// receive its own update on the same path as a peer's.
+fn kick_send_worker(scope: &BridgeScope) {
+    if !scope.sends.start_running() {
+        return;
+    }
+    let sends = Arc::clone(&scope.sends);
+    let state = Arc::clone(&scope.state);
+    let instance = scope.instance.clone();
+    let app = scope.app.clone();
+    let task = async move {
+        loop {
+            let Some(send) = sends.pop() else {
+                if !sends.stop_running() {
+                    return;
+                }
+                continue;
+            };
+            let payload = match serde_json::to_string(&send.payload) {
+                Ok(payload) => payload,
+                Err(_) => continue,
+            };
+            if let Err(error) = state
+                .webxdc_send_update(instance.clone(), payload, send.summary)
+                .await
+            {
+                tracing::warn!(?error, "mini app update could not be sent");
+            }
+        }
+    };
+    match app.as_ref().and_then(account_host::current_runtime) {
+        Some(runtime) => runtime.spawn("webxdc-update-send", task),
+        #[cfg(test)]
+        None => {
+            // The pure unit tests may run without a runtime; the queue stays
+            // for a later worker rather than panicking the test thread.
+            if tokio::runtime::Handle::try_current().is_ok() {
+                tokio::spawn(task);
+            } else {
+                scope.sends.stop_running();
+            }
+        }
+        #[cfg(not(test))]
+        None => {
+            drop(task);
+            scope.sends.stop_running();
         }
     }
 }
@@ -552,10 +616,7 @@ async fn save_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hub_core::ids::DeviceId;
-    use hub_crypto::WebxdcAddressKey;
-
-    const TEST_DEVICE: DeviceId = DeviceId::from_bytes([3; 32]);
+    use hub_store::{WebxdcContext, WebxdcInstance};
 
     fn bridge() -> Arc<Mutex<BridgeState>> {
         Arc::new(Mutex::new(BridgeState::default()))
@@ -565,12 +626,41 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
         let account = AccountId::from_bytes([7; 32]);
-        let address_key = WebxdcAddressKey::for_instance_salt(&[9; 32]);
+        let salt = [9; 32];
+        let instance = [0x11; 16];
+        state
+            .store_for_test()
+            .webxdc_state()
+            .insert_instance(&WebxdcInstance {
+                account,
+                instance,
+                context: WebxdcContext::Dm,
+                created_by: account,
+                peer: AccountId::from_bytes([8; 32]),
+                message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x12; 16]),
+                salt,
+                manifest_name: "Test app".to_owned(),
+                icon_hash: None,
+                bundle: hub_store::WebxdcBundleRef {
+                    content_id: hub_core::ids::ContentId::from_bytes([0x13; 32]),
+                    ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([0x14; 32]),
+                    ciphertext_bytes: 2,
+                    plaintext_bytes: 1,
+                    file_name: "app.xdc".to_owned(),
+                    media_type: "application/x-webxdc".to_owned(),
+                },
+                next_sequence: 1,
+                next_serial: 1,
+                stored_updates: 0,
+                stored_bytes: 0,
+                dropped_updates: 0,
+                last_seen_serial: 0,
+                created_at_ms: 1,
+            })
+            .unwrap();
         let scope = BridgeScope {
             account,
-            self_addr: address_key.account_addr(account),
-            device_addr: address_key.device_addr(TEST_DEVICE),
-            instance: "instance".to_owned(),
+            instance: hub_app::webxdc::encode_instance_hex(&instance),
             can_write,
             key: Arc::new(WebxdcStorageKey::for_device(
                 &hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap(),
@@ -579,6 +669,7 @@ mod tests {
             app: None,
             bridge,
             save: Arc::new(SaveSchedule::default()),
+            sends: Arc::new(SendQueue::default()),
         };
         (scope, directory)
     }
@@ -621,7 +712,6 @@ mod tests {
         {
             let bridge = lock_bridge(&bridge);
             assert_eq!(bridge.messages, 3);
-            assert_eq!(bridge.updates.len(), 1);
             assert_eq!(bridge.storage["k"], "v");
             assert_eq!(bridge.heartbeats, 1);
             assert_eq!(bridge.dropped, 0);
@@ -649,9 +739,8 @@ mod tests {
             Instant::now(),
         );
         let bridge = lock_bridge(&bridge);
-        assert!(bridge.updates.is_empty());
+        assert!(bridge.storage["k"] == "v");
         assert_eq!(bridge.last_dropped, "read-only");
-        assert_eq!(bridge.storage["k"], "v");
     }
 
     #[test]
@@ -659,9 +748,11 @@ mod tests {
         let bridge = bridge();
         let (scope, _directory) = scope(Arc::clone(&bridge), true);
         let payload = format!(r#"{{"text":"{}"}}"#, "x".repeat(MAX_UPDATE_BYTES));
-        apply_at(&scope, update(&payload), Instant::now());
+        assert_eq!(
+            apply_at(&scope, update(&payload), Instant::now()),
+            Applied::Nothing
+        );
         let bridge = lock_bridge(&bridge);
-        assert!(bridge.updates.is_empty());
         assert_eq!(bridge.last_dropped, "update-too-large");
     }
 
@@ -705,48 +796,51 @@ mod tests {
         for index in 0..RATE_BURST as usize {
             apply_at(&scope, update(&format!(r#"{{"n":{index}}}"#)), start);
         }
-        assert_eq!(lock_bridge(&bridge).updates.len(), RATE_BURST as usize);
+        assert_eq!(
+            lock_bridge(&bridge).messages,
+            RATE_BURST as u64,
+            "the bucket accepts the burst"
+        );
         apply_at(&scope, update(r#"{"n":21}"#), start);
-        {
-            let bridge = lock_bridge(&bridge);
-            assert_eq!(bridge.updates.len(), RATE_BURST as usize);
-            assert_eq!(bridge.rate_limited, 1);
-            assert_eq!(bridge.last_dropped, "rate-limited");
-        }
+        assert_eq!(lock_bridge(&bridge).rate_limited, 1);
+        assert_eq!(lock_bridge(&bridge).last_dropped, "rate-limited");
         apply_at(
             &scope,
             update(r#"{"n":22}"#),
             start + Duration::from_secs(1),
         );
-        assert_eq!(lock_bridge(&bridge).updates.len(), RATE_BURST as usize + 1);
+        assert_eq!(lock_bridge(&bridge).rate_limited, 1);
     }
 
     #[test]
     fn every_delivered_update_carries_the_host_sender_and_order() {
-        let bridge = bridge();
-        let (scope, _directory) = scope(Arc::clone(&bridge), true);
-        apply_at(&scope, update(r#"{"n":1}"#), Instant::now());
-        let delivered = {
-            let bridge = lock_bridge(&bridge);
-            bridge.updates[0].clone()
+        use hub_app::webxdc::{WebxdcDeliveredUpdate, WebxdcSeenUpdate, WebxdcSender};
+        let update = WebxdcDeliveredUpdate {
+            serial: 7,
+            max_serial: 9,
+            payload: br#"{"n":1}"#.to_vec(),
+            summary: "note".to_owned(),
+            sender: WebxdcSender {
+                addr: "a".repeat(64),
+                device: "b".repeat(64),
+            },
+            sequence: 7,
+            seen: vec![WebxdcSeenUpdate {
+                addr: "c".repeat(64),
+                device: "d".repeat(64),
+                sequence: 3,
+            }],
         };
-        assert_eq!(delivered.serial, 1);
-        assert_eq!(delivered.yappers.sender.addr, scope.self_addr);
-        assert_eq!(delivered.yappers.sender.device, scope.device_addr);
-        assert_eq!(delivered.yappers.sequence, 1);
-        assert!(delivered.yappers.seen.is_empty());
+        let delivered = DeliveredUpdate::from_stored(&update).unwrap();
+        assert_eq!(delivered.serial, 7);
+        assert_eq!(delivered.max_serial, 9);
+        assert_eq!(delivered.yappers.sender.addr, "a".repeat(64));
+        assert_eq!(delivered.yappers.sequence, 7);
+        assert_eq!(delivered.yappers.seen[0].sequence, 3);
         let script = BridgeState::delivery_script(&delivered);
         assert!(script.starts_with("window.__webxdcReceiveUpdate("));
         assert!(script.contains("\"yappers\""));
         assert!(script.contains("\"sender\""));
-        assert!(
-            !script.contains(&crate::state::encode_id(scope.account.as_bytes())),
-            "the raw account id must never reach the page"
-        );
-        assert!(
-            !script.contains(&crate::state::encode_id(TEST_DEVICE.as_bytes())),
-            "the raw device id must never reach the page"
-        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

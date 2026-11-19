@@ -41,9 +41,12 @@ const READ_KIND: u8 = 5;
 const REACTION_KIND: u8 = 6;
 const SHARE_DECISION_KIND: u8 = 8;
 const PIN_KIND: u8 = 10;
+const APP_UPDATE_KIND: u8 = 12;
 const SUBJECT_HEADER_BYTES: usize = 1 + ACCOUNT_BYTES * 2;
 /// The decision fields after a share decision's subject header: request id, code and time.
 const SHARE_DECISION_BODY_BYTES: usize = 16 + 2 + 8;
+/// A mini app update's subject fields: the instance id and its local serial.
+const APP_UPDATE_FIELDS_BYTES: usize = hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES + 8;
 
 /// What one history log row is about. Its encoding is the row's value and, behind a tag, its
 /// subject index key: the kind, the account and the peer, then the delivery for a subject about
@@ -96,6 +99,14 @@ pub(super) enum LogSubject {
         decision: u16,
         decided_at_ms: u64,
     },
+    /// Note 33, S3: one mini app state update, by its instance and local arrival serial. Each
+    /// update is its own row; nothing replaces it.
+    AppUpdate {
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        instance: hub_core::webxdc::WebxdcInstanceId,
+        local_serial: u64,
+    },
 }
 
 impl LogSubject {
@@ -107,7 +118,8 @@ impl LogSubject {
             | Self::Delete { account_id, .. }
             | Self::Read { account_id, .. }
             | Self::Pin { account_id, .. }
-            | Self::ShareDecision { account_id, .. } => *account_id,
+            | Self::ShareDecision { account_id, .. }
+            | Self::AppUpdate { account_id, .. } => *account_id,
         }
     }
 
@@ -148,6 +160,11 @@ impl LogSubject {
                 peer_account_id,
                 ..
             } => (SHARE_DECISION_KIND, account_id, peer_account_id, None),
+            Self::AppUpdate {
+                account_id,
+                peer_account_id,
+                ..
+            } => (APP_UPDATE_KIND, account_id, peer_account_id, None),
         };
         let mut encoded = Vec::with_capacity(SUBJECT_HEADER_BYTES + DELIVERY_BYTES);
         encoded.push(kind);
@@ -170,6 +187,15 @@ impl LogSubject {
             encoded.extend_from_slice(request_id);
             encoded.extend_from_slice(&decision.to_be_bytes());
             encoded.extend_from_slice(&decided_at_ms.to_be_bytes());
+        }
+        if let Self::AppUpdate {
+            instance,
+            local_serial,
+            ..
+        } = self
+        {
+            encoded.extend_from_slice(instance);
+            encoded.extend_from_slice(&local_serial.to_be_bytes());
         }
         encoded
     }
@@ -268,6 +294,29 @@ impl LogSubject {
                 target,
                 reactor,
                 index,
+            });
+        }
+        if encoded[0] == APP_UPDATE_KIND {
+            if encoded.len() != SUBJECT_HEADER_BYTES + APP_UPDATE_FIELDS_BYTES {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            let fields = &encoded[SUBJECT_HEADER_BYTES..];
+            let instance = fields[..hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES]
+                .try_into()
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
+            let local_serial = u64::from_be_bytes(
+                fields[hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES..]
+                    .try_into()
+                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            );
+            if instance == [0; hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES] || local_serial == 0 {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            return Ok(Self::AppUpdate {
+                account_id,
+                peer_account_id,
+                instance,
+                local_serial,
             });
         }
         let delivery_id = DeliveryId::from_bytes(
@@ -411,6 +460,7 @@ pub(super) struct HistoryEntryTables {
     reactions: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     pins: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     read_watermarks: redb::ReadOnlyTable<&'static [u8], u64>,
+    webxdc_updates: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
 }
 
 impl HistoryEntryTables {
@@ -427,6 +477,7 @@ impl HistoryEntryTables {
             pins: open(schema::MESSAGE_ARCHIVE_DM_PINS)?,
             cleared: open(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
             read_watermarks: open_u64(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?,
+            webxdc_updates: open(schema::WEBXDC_UPDATES)?,
         })
     }
 
@@ -685,6 +736,40 @@ impl HistoryEntryTables {
                 },
                 SUBJECT_HEADER_BYTES + SHARE_DECISION_BODY_BYTES,
             ),
+            LogSubject::AppUpdate {
+                account_id,
+                peer_account_id,
+                instance,
+                local_serial,
+            } => {
+                let key = crate::webxdc_state::update_key(account_id, &instance, local_serial);
+                let value = self.webxdc_updates.get(key.as_slice())?.ok_or(
+                    MessageArchiveStoreError::Corrupt(
+                        "history log names a mini app update the store does not hold",
+                    ),
+                )?;
+                let update = crate::webxdc_state::decode_update(value.value())
+                    .map_err(|_| MessageArchiveStoreError::Corrupt("mini app update row"))?;
+                (
+                    MessageArchiveHistoryEntry::AppUpdate {
+                        history_seq,
+                        peer_account_id,
+                        update: hub_core::webxdc::DirectMessageAppUpdate {
+                            version: hub_core::wire::WireVersion::new(),
+                            instance,
+                            serial: update.author_serial,
+                            payload: hub_core::bounded::BoundedBytes::new(update.payload.clone())
+                                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+                            summary: hub_core::bounded::BoundedString::new(update.summary.clone())
+                                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+                            seen: hub_core::bounded::BoundedVec::new(update.seen.clone())
+                                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+                            ext: Default::default(),
+                        },
+                    },
+                    value.value().len(),
+                )
+            }
         }))
     }
 }
@@ -703,6 +788,34 @@ pub(crate) fn remove_dm_history_share_decision_in_write(
         decision: 0,
         decided_at_ms: 0,
     };
+    let mut log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
+    let Some(history_seq) = log
+        .remove(log_subject_key(&subject.key_bytes()).as_slice())?
+        .map(|previous| decode_sequence(previous.value()))
+        .transpose()?
+    else {
+        return Ok(());
+    };
+    log.remove(log_row_key(history_seq).as_slice())?;
+    Ok(())
+}
+
+/// Note 33, S3: removes one mini app update's log row and carrier intent when
+/// its instance is deleted. A row that is already gone is not an error.
+pub(crate) fn remove_app_update_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    peer_account_id: AccountId,
+    instance: hub_core::webxdc::WebxdcInstanceId,
+    local_serial: u64,
+) -> Result<(), MessageArchiveStoreError> {
+    let subject = LogSubject::AppUpdate {
+        account_id,
+        peer_account_id,
+        instance,
+        local_serial,
+    };
+    super::carrier::drop_subject_in_write(write, subject)?;
     let mut log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
     let Some(history_seq) = log
         .remove(log_subject_key(&subject.key_bytes()).as_slice())?
@@ -744,6 +857,113 @@ impl MessageArchiveRepository<'_> {
         let read = self.store.database().begin_read()?;
         let meta = load_log_meta(&read.open_table(schema::MESSAGE_ARCHIVE_LOG_META)?)?;
         Ok((meta.log_id, meta.head_seq()))
+    }
+
+    /// Note 33, S3: append one mini app update this device authored, with its
+    /// DM history row and its sibling carrier intent, in one write. The
+    /// instance's next author sequence is allocated here; a gap never reuses a
+    /// sequence, so a receiver's dedupe index stays exact.
+    #[allow(clippy::too_many_arguments)]
+    pub fn author_app_update(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        instance: &hub_core::webxdc::WebxdcInstanceId,
+        author_device: hub_core::ids::DeviceId,
+        payload: Vec<u8>,
+        summary: String,
+        seen: Vec<hub_core::webxdc::WebxdcSeen>,
+        created_at_ms: u64,
+    ) -> Result<crate::WebxdcAuthorOutcome, MessageArchiveStoreError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let mark = super::carrier::carrier_mark_in_write(&write)?;
+        let record = {
+            let table = write.open_table(schema::WEBXDC_INSTANCES)?;
+            table
+                .get(crate::webxdc_state::instance_key(account, instance).as_slice())?
+                .map(|value| crate::webxdc_state::decode_instance(value.value()))
+                .transpose()?
+        };
+        let Some(record) = record else {
+            return Ok(crate::WebxdcAuthorOutcome::UnknownInstance);
+        };
+        if record.account != account || record.peer != peer {
+            return Err(MessageArchiveStoreError::InvalidHistoryRequest);
+        }
+        let author_serial = record.next_sequence;
+        let outcome = crate::webxdc_state::append_update_in_write(
+            &write,
+            account,
+            instance,
+            account,
+            author_device,
+            author_serial,
+            payload,
+            summary,
+            seen,
+            created_at_ms,
+            hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+        )?;
+        let serial = match outcome {
+            crate::WebxdcUpdateOutcome::Inserted { serial } => serial,
+            crate::WebxdcUpdateOutcome::UnknownInstance => {
+                return Ok(crate::WebxdcAuthorOutcome::UnknownInstance);
+            }
+            crate::WebxdcUpdateOutcome::Duplicate => {
+                return Ok(crate::WebxdcAuthorOutcome::Duplicate);
+            }
+            crate::WebxdcUpdateOutcome::Conflict => {
+                return Ok(crate::WebxdcAuthorOutcome::Conflict);
+            }
+            crate::WebxdcUpdateOutcome::FloodLimit => {
+                return Ok(crate::WebxdcAuthorOutcome::FloodLimit);
+            }
+        };
+        // Re-read: the append above advanced the local serial and the counters.
+        let fresh = {
+            let table = write.open_table(schema::WEBXDC_INSTANCES)?;
+            table
+                .get(crate::webxdc_state::instance_key(account, instance).as_slice())?
+                .map(|value| crate::webxdc_state::decode_instance(value.value()))
+                .transpose()?
+                .ok_or(MessageArchiveStoreError::PreparedStateChanged)?
+        };
+        let mut fresh = fresh;
+        fresh.next_sequence = author_serial
+            .checked_add(1)
+            .ok_or(MessageArchiveStoreError::SequenceExhausted)?;
+        write.open_table(schema::WEBXDC_INSTANCES)?.insert(
+            crate::webxdc_state::instance_key(account, instance).as_slice(),
+            crate::webxdc_state::encode_instance(&fresh)?.as_slice(),
+        )?;
+        let subject = LogSubject::AppUpdate {
+            account_id: account,
+            peer_account_id: peer,
+            instance: *instance,
+            local_serial: serial,
+        };
+        append_log_in_write(&write, subject)?;
+        super::carrier::note_subject_in_write(&write, mark, subject, created_at_ms)?;
+        let update = {
+            let table = write.open_table(schema::WEBXDC_UPDATES)?;
+            table
+                .get(crate::webxdc_state::update_key(account, instance, serial).as_slice())?
+                .map(|value| crate::webxdc_state::decode_update(value.value()))
+                .transpose()?
+                .ok_or(MessageArchiveStoreError::Corrupt(
+                    "authored mini app update row is missing",
+                ))?
+        };
+        write.commit()?;
+        let body = hub_core::webxdc::DirectMessageAppUpdate::encode(
+            *instance,
+            update.author_serial,
+            update.payload.as_slice(),
+            update.summary.as_str(),
+            update.seen.clone(),
+        )
+        .map_err(|_| MessageArchiveStoreError::InvalidHistoryRequest)?;
+        Ok(crate::WebxdcAuthorOutcome::Authored { update, body })
     }
 
     /// The rows of this device's DM history log after `after_seq` that are about `account_id`'s

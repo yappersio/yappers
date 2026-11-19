@@ -399,6 +399,12 @@ pub enum MessageArchiveHistoryEntry {
         peer_account_id: AccountId,
         decision: hub_core::dm_history_share::DmHistoryShareDecision,
     },
+    /// Note 33, S3: one mini app state update, as its author's own devices replay it.
+    AppUpdate {
+        history_seq: u64,
+        peer_account_id: AccountId,
+        update: hub_core::webxdc::DirectMessageAppUpdate,
+    },
 }
 
 impl MessageArchiveHistoryEntry {
@@ -411,7 +417,8 @@ impl MessageArchiveHistoryEntry {
             | Self::Delete { history_seq, .. }
             | Self::Read { history_seq, .. }
             | Self::Pin { history_seq, .. }
-            | Self::ShareDecision { history_seq, .. } => *history_seq,
+            | Self::ShareDecision { history_seq, .. }
+            | Self::AppUpdate { history_seq, .. } => *history_seq,
         }
     }
 }
@@ -532,6 +539,24 @@ pub(crate) struct PreparedMessageArchiveInsert {
     digest: [u8; 32],
     pending_reactions: Option<super::reactions::PreparedPendingReactions>,
     pending_digest: Option<[u8; 32]>,
+    /// Note 33, S3: the mini app instance a DM with app metadata names, written
+    /// in the same commit as the DM. Derived from the body, never caller input.
+    webxdc: Option<Box<PreparedWebxdcInstance>>,
+}
+
+/// The instance row an admitted DM with app metadata writes beside the DM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PreparedWebxdcInstance {
+    pub account: AccountId,
+    pub instance: hub_core::webxdc::WebxdcInstanceId,
+    pub created_by: AccountId,
+    pub peer: AccountId,
+    pub message_delivery_id: DeliveryId,
+    pub salt: hub_core::webxdc::WebxdcSalt,
+    pub manifest_name: String,
+    pub icon_hash: Option<[u8; 32]>,
+    pub bundle: hub_core::direct_message::DirectMessageAttachment,
+    pub created_at_ms: u64,
 }
 
 enum PreparedMessageArchiveInsertKind {
@@ -571,6 +596,7 @@ impl PreparedMessageArchiveInsert {
             digest,
             pending_reactions: None,
             pending_digest: None,
+            webxdc: None,
         }
     }
 
@@ -592,6 +618,7 @@ impl PreparedMessageArchiveInsert {
             digest,
             pending_reactions: None,
             pending_digest: None,
+            webxdc: None,
         }
     }
 
@@ -612,6 +639,7 @@ impl PreparedMessageArchiveInsert {
             digest,
             pending_reactions: None,
             pending_digest: None,
+            webxdc: None,
         }
     }
 
@@ -631,6 +659,16 @@ impl PreparedMessageArchiveInsert {
         self.pending_reactions = Some(plan);
         Ok(self)
     }
+    pub(super) fn webxdc(&self) -> Option<&PreparedWebxdcInstance> {
+        self.webxdc.as_deref()
+    }
+
+    /// Note 33, S3: write the DM's mini app instance row in the same commit.
+    pub(super) fn with_webxdc(mut self, webxdc: Option<PreparedWebxdcInstance>) -> Self {
+        self.webxdc = webxdc.map(Box::new);
+        self
+    }
+
     pub(super) fn pending_reactions(&self) -> Option<&super::reactions::PreparedPendingReactions> {
         self.pending_reactions.as_ref()
     }
@@ -864,6 +902,8 @@ pub enum MessageArchiveStoreError {
     InvalidRecord,
     #[error("message archive index is corrupt: {0}")]
     Corrupt(&'static str),
+    #[error(transparent)]
+    Webxdc(#[from] crate::WebxdcStateError),
 }
 
 store_error_from_redb!(MessageArchiveStoreError);
