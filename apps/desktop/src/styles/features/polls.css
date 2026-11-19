@@ -146,6 +146,8 @@
   color: var(--hub-text-secondary);
   font: var(--hub-type-meta);
   white-space: nowrap;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
   cursor: pointer;
 }
 
