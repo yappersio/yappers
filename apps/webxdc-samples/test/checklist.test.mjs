@@ -166,6 +166,38 @@ test("the fake peer host delivers the same operation set in two orders", () => {
   assert.deepEqual(visibleItems(leftState), visibleItems(rightState));
 });
 
+test("ten thousand adds replay in linear time", () => {
+  const start = performance.now();
+  let state = initialState();
+  for (let index = 0; index < 10_000; index += 1) {
+    const payload = createAdd(`Item ${index}`, ada, 1_000 + index);
+    state = reduce(state, { payload, yappers: { sender: { addr: ada.addr } } });
+  }
+  const elapsed = performance.now() - start;
+  assert.equal(Object.keys(state.items).length, 10_000);
+  assert.ok(elapsed < 2_000, `10,000 adds took ${elapsed.toFixed(0)} ms`);
+});
+
+test("the app paints a replay once, not once per update", async () => {
+  const host = new FakePeer("peer", "Peer");
+  const app = await loadApp("../checklist/app.js", host);
+  const list = app.document.getElementById("list");
+  let paints = 0;
+  const paint = list.replaceChildren.bind(list);
+  list.replaceChildren = (...children) => {
+    paints += 1;
+    paint(...children);
+  };
+  for (let index = 0; index < 200; index += 1) {
+    const payload = createAdd(`Item ${index}`, ada, 1_000 + index);
+    host.receive(payload, ada, { sequence: index + 1 });
+  }
+  app.flushFrames();
+  assert.equal(list.children.length, 200);
+  assert.ok(paints <= 1, `the replay painted ${paints} times`);
+  app.restore();
+});
+
 test("the app keeps an earlier update that arrives after a newer one from the same sender", async () => {
   const host = new FakePeer("peer", "Peer");
   const app = await loadApp("../checklist/app.js", host);

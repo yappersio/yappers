@@ -66,7 +66,13 @@ export function updateSender(update) {
 }
 
 export function initialState() {
-  return { joins: {}, moves: {}, votes: {} };
+  return {
+    joins: {},
+    moves: {},
+    votes: {},
+    movesByRound: {},
+    votesByRound: {},
+  };
 }
 
 export function reduce(state, update) {
@@ -85,7 +91,8 @@ export function reduce(state, update) {
 
   if (payload.kind === "join") {
     if (state.joins[base.op]) return state;
-    return { ...state, joins: { ...state.joins, [base.op]: base } };
+    state.joins[base.op] = base;
+    return state;
   }
 
   if (payload.kind === "move") {
@@ -105,19 +112,16 @@ export function reduce(state, update) {
           .filter((op) => typeof op === "string" && op.length > 0 && op.length <= 128)
           .slice(0, 2)
       : [];
-    return {
-      ...state,
-      moves: {
-        ...state.moves,
-        [base.op]: {
-          ...base,
-          prev: previous(payload.prev),
-          cell: payload.cell,
-          round: payload.round,
-          roster,
-        },
-      },
+    const move = {
+      ...base,
+      prev: previous(payload.prev),
+      cell: payload.cell,
+      round: payload.round,
+      roster,
     };
+    state.moves[base.op] = move;
+    (state.movesByRound[move.round] ??= {})[base.op] = move;
+    return state;
   }
 
   if (payload.kind === "rematch") {
@@ -129,10 +133,10 @@ export function reduce(state, update) {
     ) {
       return state;
     }
-    return {
-      ...state,
-      votes: { ...state.votes, [base.op]: { ...base, round: payload.round } },
-    };
+    const vote = { ...base, round: payload.round };
+    state.votes[base.op] = vote;
+    (state.votesByRound[vote.round] ??= {})[base.op] = vote;
+    return state;
   }
 
   return state;
@@ -156,9 +160,8 @@ function candidatesOf(state) {
 // arrives later is a spectator. The sample is client-authoritative: a
 // modified player can lie in its own move, but no spectator can rewrite one.
 function frozenPlayers(state, candidates) {
-  const roots = Object.values(state.moves).filter(
+  const roots = Object.values(state.movesByRound[0] ?? {}).filter(
     (move) =>
-      move.round === 0 &&
       move.prev === null &&
       move.roster.length > 0 &&
       candidates.some((player) => player.addr === move.by),
@@ -219,15 +222,14 @@ function validChain(moves, players) {
 
 function currentRound(state, players) {
   if (players.length < 2) return 0;
+  const playerSet = new Set(players.map((player) => player.addr));
   let round = 0;
   while (round < MAX_ROUND) {
+    const bucket = state.votesByRound[round];
+    if (!bucket) return round;
     const voters = new Set(
-      Object.values(state.votes)
-        .filter(
-          (vote) =>
-            vote.round === round &&
-            players.some((player) => player.addr === vote.by),
-        )
+      Object.values(bucket)
+        .filter((vote) => playerSet.has(vote.by))
         .map((vote) => vote.by),
     );
     if (voters.size < 2) return round;
@@ -237,8 +239,8 @@ function currentRound(state, players) {
 }
 
 export function hasVoted(state, round, addr) {
-  return Object.values(state.votes).some(
-    (vote) => vote.round === round && vote.by === addr,
+  return Object.values(state.votesByRound[round] ?? {}).some(
+    (vote) => vote.by === addr,
   );
 }
 
@@ -265,8 +267,8 @@ export function derive(state) {
   const round = currentRound(state, players);
   const byPlayer = new Set(players.map((player) => player.addr));
   const moves = validChain(
-    Object.values(state.moves).filter(
-      (move) => move.round === round && byPlayer.has(move.by),
+    Object.values(state.movesByRound[round] ?? {}).filter((move) =>
+      byPlayer.has(move.by),
     ),
     players,
   );

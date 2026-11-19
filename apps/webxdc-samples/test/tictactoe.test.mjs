@@ -159,7 +159,7 @@ test("both rematch votes advance the round in either order", () => {
   assert.ok(adaVote);
   assert.ok(emreVote);
   assert.equal(createRematch(game, state, zoe, 3_002), null);
-  const voted = deliver(state, adaVote, ada);
+  const voted = deliver(structuredClone(state), adaVote, ada);
   assert.equal(
     createRematch(derive(voted), voted, ada, 3_003),
     null,
@@ -290,6 +290,54 @@ test("a claimed name is shown beside the verified address", async () => {
   app.flushFrames();
   assert.equal(displayName("Ada", "mallory0123456789"), "Ada (mallory0)");
   assert.match(nodeText(app.document.getElementById("legend")), /Ada \(mallory0\)/);
+  app.restore();
+});
+
+test("ten thousand joins replay in linear time", () => {
+  const start = performance.now();
+  let state = initialState();
+  for (let index = 0; index < 10_000; index += 1) {
+    const payload = createJoin(ada, 1_000 + index);
+    state = reduce(state, {
+      payload,
+      yappers: { sender: { addr: ada.addr }, sequence: index + 1 },
+    });
+  }
+  const elapsed = performance.now() - start;
+  assert.equal(Object.keys(state.joins).length, 10_000);
+  assert.ok(elapsed < 2_000, `10,000 joins took ${elapsed.toFixed(0)} ms`);
+});
+
+test("the app paints a replay once, not once per update", async () => {
+  const host = new FakePeer("peer", "Peer");
+  const app = await loadApp("../tictactoe/app.js", host);
+  const board = app.document.getElementById("board");
+  let paints = 0;
+  const paint = board.replaceChildren.bind(board);
+  board.replaceChildren = (...children) => {
+    paints += 1;
+    paint(...children);
+  };
+  host.receive(createJoin(ada, 1_000), ada, { sequence: 1 });
+  host.receive(createJoin(emre, 1_001), emre, { sequence: 1 });
+  for (let index = 0; index < 200; index += 1) {
+    const junk = {
+      v: 1,
+      kind: "move",
+      round: 0,
+      prev: `missing-${index}`,
+      cell: index % 9,
+      by: ada.addr,
+      byName: ada.name,
+      at: 2_000 + index,
+      op: `junk-${index}`,
+      roster: [],
+    };
+    host.receive(junk, ada, { sequence: index + 2 });
+  }
+  app.flushFrames();
+  assert.equal(board.children.length, 9);
+  assert.ok(paints <= 1, `the replay painted ${paints} times`);
   app.restore();
 });
 

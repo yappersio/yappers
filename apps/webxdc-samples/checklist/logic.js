@@ -73,41 +73,36 @@ export function reduce(state, update) {
     check: null,
     removed: null,
   };
-  let next = item;
+  let changed = false;
 
   if (payload.kind === "add" && typeof payload.text === "string") {
     const text = payload.text.trim().slice(0, 500);
     if (text && (!item.add || compareVersion(version, item.add.version) > 0)) {
-      next = {
-        ...next,
-        text,
-        add: { version, byName: sender.name.slice(0, 80) },
-      };
+      item.text = text;
+      item.add = { version, byName: sender.name.slice(0, 80) };
+      changed = true;
     }
   } else if (payload.kind === "check" && typeof payload.checked === "boolean") {
     if (!item.check || compareVersion(version, item.check.version) > 0) {
-      next = {
-        ...next,
-        check: {
-          version,
-          checked: payload.checked,
-          byName: sender.name.slice(0, 80),
-        },
+      item.check = {
+        version,
+        checked: payload.checked,
+        byName: sender.name.slice(0, 80),
       };
+      changed = true;
     }
   } else if (payload.kind === "remove") {
     if (!item.removed || compareVersion(version, item.removed.version) > 0) {
-      next = {
-        ...next,
-        removed: { version, byName: sender.name.slice(0, 80) },
-      };
+      item.removed = { version, byName: sender.name.slice(0, 80) };
+      changed = true;
     }
   } else {
     return state;
   }
 
-  if (next === item) return state;
-  return { ...state, items: { ...state.items, [id]: next } };
+  if (!changed) return state;
+  state.items[id] = item;
+  return state;
 }
 
 // Removed stays removed whatever the arrival order: a remove that arrives

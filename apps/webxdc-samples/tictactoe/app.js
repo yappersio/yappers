@@ -181,12 +181,23 @@ rematch.addEventListener("click", () => {
   if (vote) send(vote);
 });
 
+// A replay can deliver thousands of updates in one turn; paint once per frame
+// so the work stays linear in the history size.
+let pendingFrame = null;
+function scheduleRender() {
+  if (pendingFrame !== null) return;
+  pendingFrame = requestAnimationFrame(() => {
+    pendingFrame = null;
+    render();
+  });
+}
+
 // The sequence is the author's, not this receiver's arrival order, so an
 // update with a lower sequence can still be new. The reducer applies every
 // operation idempotently; a replayed operation changes nothing.
 host.setUpdateListener((update) => {
   state = reduce(state, update);
-  render();
+  scheduleRender();
 });
 
 render();

@@ -59,7 +59,8 @@ export class FakePeer {
 }
 
 export function applyDeliveries(reduce, initialState, deliveries) {
-  let state = initialState;
+  // The engines update their state in place; each peer starts from its own copy.
+  let state = structuredClone(initialState);
   for (const delivery of deliveries) {
     const update = makeUpdate(delivery.payload, delivery.from, delivery.index ?? 0);
     state = reduce(state, update);
