@@ -10,7 +10,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    channel_message_payload::TextRef,
+    channel_message_payload::{TextRef, TextRefTarget},
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
@@ -333,6 +333,112 @@ async fn a_mention_wakes_an_asleep_member_once_and_ordinary_messages_do_not() {
         )
         .await;
     assert_eq!(records.lock().unwrap().len(), 1);
+}
+
+/// Authors one message naming `role_id` in `text`.
+fn send_role(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    text: &str,
+    role_id: RoomOperationId,
+    at_ms: u64,
+) -> RoomOperationId {
+    let scoped = author.app.scoped_rooms();
+    scoped
+        .ensure_writer_lane(author.device(), room_id, channel_id, at_ms)
+        .expect("open the author's writer lane");
+    let refs = vec![TextRef {
+        start: 0,
+        end: text.len(),
+        target: TextRefTarget::Role(role_id),
+    }];
+    scoped
+        .author_text(
+            author.device(),
+            room_id,
+            channel_id,
+            text,
+            &refs,
+            None,
+            None,
+            at_ms + 1,
+        )
+        .expect("send a role mention")
+        .operation_id
+}
+
+/// Review scoped-room-rest: a role assigned after the waker index was built
+/// still receives the mention; the role change drops the cached index.
+#[tokio::test]
+async fn a_role_assigned_after_the_index_was_built_receives_its_mention() {
+    let owner = TestAccount::create("space-waker-roles-owner");
+    let member = TestAccount::create("space-waker-roles-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room_id]));
+    owner
+        .app
+        .store()
+        .set_space_wake_registration(
+            room_id,
+            member.account_id(),
+            member.device_id(),
+            &registration(room_id),
+        )
+        .unwrap();
+    let (delivery, records) = SpaceWakeDelivery::recording();
+    let session = owner.unlocked.duplicate_vault_session().unwrap();
+    let (device, _endpoint) = session.into_parts();
+    let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
+
+    // The first ordinary message builds the index while the member has no
+    // roles.
+    let ordinary = send(&owner, room_id, channel_id, "just talking", None, 1_100);
+    waker
+        .wake_message(
+            (room_id, channel_id, ordinary),
+            1_101,
+            11_101,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert!(records.lock().unwrap().is_empty());
+
+    let role = owner
+        .app
+        .scoped_rooms()
+        .define_role(
+            owner.device(),
+            room_id,
+            "Crew",
+            hub_core::room_permissions::RoomPermissions::VIEW_CHANNEL,
+            crate::scoped_room::ScopedRoleLook::default(),
+            1_200,
+        )
+        .expect("define the role");
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(owner.device(), room_id, role, member.account_id(), 1_210)
+        .expect("assign the role");
+
+    let mention = send_role(&owner, room_id, channel_id, "@Crew", role, 1_300);
+    waker
+        .wake_message(
+            (room_id, channel_id, mention),
+            1_301,
+            11_301,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert_eq!(
+        records.lock().unwrap().len(),
+        1,
+        "a role assigned after the index was built still wakes its holder"
+    );
 }
 
 /// Review scoped-room-rest: an ordinary message with no reference and no

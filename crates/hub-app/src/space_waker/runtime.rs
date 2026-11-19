@@ -426,6 +426,11 @@ fn room_index<'a>(
     room_id: RoomId,
     now_ms: u64,
 ) -> Option<&'a RoomRegistrationIndex> {
+    // A role or member change since the index was built invalidates it even
+    // between two passes: a role assigned after it must receive its mention.
+    for room in app.sibling_wake.take_space_wake_registration_rooms() {
+        rooms.remove(&room);
+    }
     if let std::collections::btree_map::Entry::Vacant(entry) = rooms.entry(room_id) {
         let rows = app.store().space_wake_registrations(room_id).ok()?;
         let mut live = Vec::with_capacity(rows.len());
