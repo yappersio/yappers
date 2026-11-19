@@ -356,6 +356,15 @@ function StickerManagerDialog({
     [personal, favourites],
   );
   const packItems = pack?.items ?? [];
+  const favouritePackItems = useMemo(
+    () =>
+      space === undefined
+        ? []
+        : packItems.filter((item) =>
+            favourites.includes(spaceStickerKey(space.spaceId, item.messageId)),
+          ),
+    [favourites, packItems, space],
+  );
   return (
     <HubDialog
       open={open}
@@ -429,8 +438,20 @@ function StickerManagerDialog({
                 onPick={() => onFavourite(sticker.id)}
               />
             ))}
+            {space !== undefined && favouritePackItems.map((item) => (
+              <StickerTile
+                key={item.createOperationId}
+                title={item.title}
+                source={{ kind: "space", spaceId: space.spaceId, packItem: item.createOperationId }}
+                favourite
+                onFavourite={() => onFavourite(spaceStickerKey(space.spaceId, item.messageId))}
+                onPick={() => onFavourite(spaceStickerKey(space.spaceId, item.messageId))}
+              />
+            ))}
           </div>
-          {favouriteStickers.length === 0 && <p>{text.sticker.emptyFavourites}</p>}
+          {favouriteStickers.length === 0 && favouritePackItems.length === 0 && (
+            <p>{text.sticker.emptyFavourites}</p>
+          )}
         </section>
         {space !== undefined && (
           <section>
