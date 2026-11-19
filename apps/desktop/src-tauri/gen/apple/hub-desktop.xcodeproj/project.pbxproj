@@ -696,6 +696,8 @@
 					arm64,
 				);
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconSkyDark AppIconNightDark AppIconLensLight AppIconLensDark AppIconHorizonDark AppIconPixelLight AppIconPixelDark AppIconRelayDark AppIconTerminalDark";
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = "hub-desktop_iOS/hub-desktop_iOS.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_BITCODE = NO;
@@ -728,6 +730,8 @@
 					arm64,
 				);
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconSkyDark AppIconNightDark AppIconLensLight AppIconLensDark AppIconHorizonDark AppIconPixelLight AppIconPixelDark AppIconRelayDark AppIconTerminalDark";
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = "hub-desktop_iOS/hub-desktop_iOS.debug.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_BITCODE = NO;

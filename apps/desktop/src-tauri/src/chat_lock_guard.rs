@@ -956,6 +956,7 @@ pub(crate) const FREE: &[&str] = &[
     "screen_share_set_subscription",
     "screen_share_subscription_status",
     "screen_share_report_stats",
+    "set_app_icon",
     "set_background_notify_policy",
     "set_backup_buddies",
     "set_backup_friends_enabled",

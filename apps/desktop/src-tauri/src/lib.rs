@@ -7,6 +7,8 @@ mod account_host;
 pub mod account_slots;
 mod account_slots_commands;
 #[cfg(target_os = "android")]
+mod android_app_icon;
+#[cfg(target_os = "android")]
 mod android_audio;
 #[cfg(target_os = "android")]
 mod android_background;
@@ -19,6 +21,7 @@ mod android_push;
 #[cfg(target_os = "android")]
 mod android_vault;
 mod app_health_commands;
+mod app_icon_commands;
 mod app_lock_commands;
 mod app_lock_guard;
 mod attachment_image_preview_commands;
@@ -397,6 +400,7 @@ pub fn run() {
         .plugin(android_vault::init())
         .plugin(android_audio::init())
         .plugin(android_background::init())
+        .plugin(android_app_icon::init())
         .plugin(android_push::init());
     // Only iOS has a startup notice; it is known once setup prepared the data folder.
     #[cfg(not(target_os = "ios"))]
@@ -677,6 +681,7 @@ pub fn run() {
             deadhand_commands::deadhand_set_duress,
             deadhand_commands::deadhand_set_inactivity,
             deadhand_commands::deadhand_panic,
+            app_icon_commands::set_app_icon,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             window_lifecycle::reveal_main_window,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]

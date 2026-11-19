@@ -162,6 +162,8 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "screen_share_unsubscribe_all",
     "screen_share_streamers",
     "screen_share_unsubscribe",
+    // The lock screen draws the active look too; the icon carries no content.
+    "set_app_icon",
     "set_background_notify_policy",
     "set_main_window_background",
     "set_tray_locale",
