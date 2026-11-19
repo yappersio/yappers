@@ -36,10 +36,17 @@ impl PairingApproverServer {
             // Attended, with no fallback task: the default relays stand beside custom ones.
             .bind_with_local_port(mode, &relays.with_default_relays(), None)
             .await?;
-        if app
+        let already_approved = match app
             .pairing_approval()
-            .offer_was_approved(node.identity().account_id(), &qr.offer)?
+            .offer_was_approved(node.identity().account_id(), &qr.offer)
         {
+            Ok(approved) => approved,
+            Err(error) => {
+                node.shutdown().await;
+                return Err(error.into());
+            }
+        };
+        if already_approved {
             node.shutdown().await;
             return Err(PairingApprovalError::CodeAlreadyUsed.into());
         }
