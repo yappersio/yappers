@@ -309,6 +309,7 @@ impl DesktopState {
             crate::push_commands::run(
                 app,
                 std::sync::Arc::clone(runtime.state()),
+                runtime.slot().clone(),
                 registration,
                 changes,
             ),

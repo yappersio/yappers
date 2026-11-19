@@ -116,6 +116,7 @@ mod update_commands;
 mod voice_audio;
 #[cfg(any(target_os = "android", test))]
 mod voice_idle;
+mod web_storage_purge;
 mod webview_environment;
 mod webview_profile;
 mod webxdc;
@@ -532,6 +533,8 @@ pub fn run() {
             startup_notice_commands::acknowledge_startup_store_notice,
             account_slots_commands::accounts_bind_ui,
             account_slots_commands::accounts_list,
+            account_slots_commands::web_storage_purge_pending,
+            account_slots_commands::web_storage_purge_ack,
             account_slots_commands::accounts_add,
             account_slots_commands::accounts_switch,
             account_slots_commands::accounts_remove,
@@ -1153,7 +1156,6 @@ fn register_appimage_deep_links(app: &tauri::App) {
 /// account at the moment they act and do nothing when there is none.
 fn start_app_services(app: &AppHandle) {
     heap_trim::start();
-    window_lifecycle::spawn_dormancy_watch(app.clone());
     #[cfg(target_os = "ios")]
     ios_push::ready();
     #[cfg(target_os = "ios")]
@@ -1177,6 +1179,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     typing_events::spawn_events(app.clone(), runtime);
     state::mirror_spaces::spawn_revocation_events(app.clone(), runtime);
     screen_share_commands::spawn_events(app.clone(), runtime);
+    window_lifecycle::spawn_dormancy_watch(app.clone(), runtime);
     deadhand_commands::install(app, runtime);
     spawn_restore_progress(app.clone(), runtime);
     spawn_network_start(app.clone(), runtime);
