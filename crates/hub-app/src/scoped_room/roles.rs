@@ -641,7 +641,7 @@ impl ScopedRoomUseCases {
         };
         let control = RoomScopedControlAction::role_assigned(&action)?;
         let keys = GrantedKeys::GainedChannels;
-        self.author_role_grant(
+        let assigned = self.author_role_grant(
             device,
             author,
             &state,
@@ -649,7 +649,13 @@ impl ScopedRoomUseCases {
             subject_account_id,
             keys,
             now_ms,
-        )
+        )?;
+        // A newly promoted role holder is an @role wake target at once, not only after the
+        // next waker restart or registration change.
+        self.app
+            .sibling_wake
+            .space_wake_registration_rebuild(room_id);
+        Ok(assigned)
     }
 
     /// Takes role `role_id` from `subject_account_id`: one `ROLE_UNASSIGNED`
@@ -693,7 +699,12 @@ impl ScopedRoomUseCases {
             controls.push(RoomScopedControlAction::role_unassigned(&action)?.statement_free());
         }
         let rotate = manages_channels(&state, author_account_id);
-        self.author_role_removals(device, author, &controls, rotate, now_ms)
+        let removed = self.author_role_removals(device, author, &controls, rotate, now_ms)?;
+        // The demoted holder must stop being a cached @role target on this waker too.
+        self.app
+            .sibling_wake
+            .space_wake_registration_rebuild(room_id);
+        Ok(removed)
     }
 
     /// Appoints `subject_account_id` a system Admin (`ADMIN_APPOINTED`),
