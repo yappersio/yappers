@@ -351,18 +351,20 @@ impl AccountSlots {
     }
 
     /// Commits the active choice durably: the previous account records when it
-    /// was last used, and the new one stops waiting for a wake.
+    /// was last used, and the new one stops waiting for a wake. A refused write
+    /// restores the whole previous registry, so memory never names a slot the
+    /// file does not.
     pub fn set_active(&mut self, slot: &SlotId, now_ms: u64) -> Result<(), AccountSlotsError> {
-        let previous = self.registry.active.clone();
+        let previous = self.registry.clone();
         if self.entry(slot).is_none() {
             return Err(AccountSlotsError::UnknownSlot);
         }
-        if previous != slot.as_str()
+        if previous.active != slot.as_str()
             && let Some(entry) = self
                 .registry
                 .accounts
                 .iter_mut()
-                .find(|entry| entry.slot == previous)
+                .find(|entry| entry.slot == previous.active)
         {
             entry.last_active_at_ms = now_ms;
         }
@@ -376,7 +378,11 @@ impl AccountSlots {
             entry.push_waiting = false;
             entry.unread_count = 0;
         }
-        self.write()
+        if let Err(error) = self.write() {
+            self.registry = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Marks the one slot the next start opens directly, or clears the mark. At most one
@@ -1544,6 +1550,29 @@ mod tests {
             AccountSlots::open(root.path(), 0).unwrap().registry(),
             slots.registry()
         );
+    }
+
+    #[test]
+    fn a_refused_active_write_restores_the_previous_registry() {
+        let root = tempfile::tempdir().unwrap();
+        let mut slots = AccountSlots::open(root.path(), 0).unwrap();
+        let first = slots.active().slot.clone();
+        let second = slot(&slots.create_slot(0).unwrap().slot);
+        slots.mark_push_wake(&second).unwrap();
+        let registry = root.path().join(ACCOUNTS_FILE);
+        fs::remove_file(&registry).unwrap();
+        fs::create_dir(&registry).unwrap();
+
+        let error = slots.set_active(&second, 1_800_000_000_000).unwrap_err();
+
+        assert!(matches!(error, AccountSlotsError::Io { .. }));
+        assert_eq!(slots.active().slot, first);
+        assert_eq!(slots.registry().active, first);
+        assert!(
+            slots.entry(&second).unwrap().push_waiting,
+            "the refused commit left the target untouched"
+        );
+        assert_eq!(slots.entry(&second).unwrap().unread_count, 1);
     }
 
     #[test]

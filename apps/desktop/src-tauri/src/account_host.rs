@@ -1624,6 +1624,10 @@ impl AccountHost {
             tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
             self.reopen_after_registry_failure(&old_slot, platform)
                 .await;
+            // The registry and the phase name A again, but the page's session was closed at
+            // step 2: reload so it binds A instead of answering every command with
+            // `account_switching`.
+            platform.reload_page(&old_slot);
             return Err(CommandError::from_code("accounts_registry_write_failed"));
         }
         self.step(SwapStep::RegistryWritten);
@@ -1753,6 +1757,7 @@ impl AccountHost {
         if let Err(error) = self.set_active(&target, now) {
             tracing::warn!(slot = %target.as_str(), %error, "the active account could not be written");
             self.reopen_after_registry_failure(old_slot, platform).await;
+            platform.reload_page(old_slot);
             return Err(CommandError::from_code("accounts_registry_write_failed"));
         }
         self.step(SwapStep::RegistryWritten);
@@ -1962,7 +1967,12 @@ impl AccountHost {
         let mut slots = self.slots.lock_unpoisoned();
         let slots = slots.as_mut().ok_or(AccountSlotsError::UnknownSlot)?;
         slots.set_active(slot, now_ms)?;
-        slots.write_push_routes()
+        // The route snapshot is for external push tooling; a failed write must not turn a
+        // committed registry choice into a failed swap.
+        if let Err(error) = slots.write_push_routes() {
+            tracing::warn!(slot = %slot.as_str(), %error, "the push route list could not be rewritten after a swap");
+        }
+        Ok(())
     }
 
     /// Clears every process-level cache the old account left. Each line is a leak test.
@@ -3407,6 +3417,53 @@ mod tests {
         std::fs::write(moved.join("kept"), b"old account").unwrap();
         tauri::async_runtime::block_on(host.wipe_whole_device_slots(&a)).unwrap();
         assert!(!moved.exists());
+    }
+
+    /// Finding 6: a `push-routes.json` that cannot be written must not fail a committed swap;
+    /// the registry is the authority and the route snapshot is best effort.
+    #[test]
+    fn a_refused_push_route_write_does_not_fail_the_swap() {
+        let (root, host, _a, b) = two_slots();
+        let routes = root.path().join(crate::account_slots::PUSH_ROUTES_FILE);
+        std::fs::remove_file(&routes).unwrap();
+        std::fs::create_dir(&routes).unwrap();
+        let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
+        let report = swap(&host, &b, &platform);
+        assert!(report.drained);
+        assert_eq!(host.current_slot().unwrap(), b);
+        assert!(
+            host.active().is_err(),
+            "the page has not bound the new account yet"
+        );
+        let (slot, _) = host.bind_ui();
+        assert_eq!(slot, b.as_str());
+    }
+
+    /// Finding 6: a swap whose registry write fails reopens A and reloads its page, so the
+    /// page binds a session instead of answering `account_switching` forever.
+    #[test]
+    fn a_swap_that_cannot_write_the_registry_reloads_the_reopened_account() {
+        let (root, host, a, b) = two_slots();
+        let registry = root.path().join(crate::account_slots::ACCOUNTS_FILE);
+        std::fs::remove_file(&registry).unwrap();
+        std::fs::create_dir(&registry).unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let platform = TestPlatform::new(Arc::clone(&log));
+        let error =
+            tauri::async_runtime::block_on(host.swap_for_test(b, false, &platform)).unwrap_err();
+        assert_eq!(error.code(), "accounts_registry_write_failed");
+        assert_eq!(host.current_slot().unwrap(), a);
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|line| line == &format!("reload:{}", a.as_str())),
+            "the reopened account's page reloads: {log:?}"
+        );
+        let (slot, session) = host.bind_ui();
+        assert_eq!(slot, a.as_str());
+        assert_ne!(session, 0, "the reloaded page binds a working session");
+        assert!(host.active().is_ok());
     }
 
     /// Finding 1: a kill after the active slot's wipe marker and before the slow shutdown
