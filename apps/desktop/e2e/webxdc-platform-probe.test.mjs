@@ -8,12 +8,6 @@ import vm from "node:vm";
 
 const probePath = new URL("./../src-tauri/src/webxdc/platform_probe.js", import.meta.url);
 
-function fastTimeout(callback, milliseconds) {
-  // The watchdog must never fire in the test; every real wait resolves fast.
-  if (milliseconds >= 10_000) return { watchdog: true };
-  return setTimeout(callback, Math.min(milliseconds, 10));
-}
-
 async function runProbe() {
   const source = (await readFile(probePath, "utf8"))
     .replace("__PROBE_ORIGIN__", JSON.stringify("http://127.0.0.1:40123"))
@@ -22,6 +16,7 @@ async function runProbe() {
   const reports = [];
   const storage = new Map();
   const errors = [];
+  const watchdogCallbacks = [];
   let open = false;
   const invoke = async (command, args) => {
     switch (command) {
@@ -77,7 +72,13 @@ async function runProbe() {
       setItem: (key, value) => storage.set(key, String(value)),
       removeItem: (key) => storage.delete(key),
     },
-    setTimeout: fastTimeout,
+    setTimeout: (callback, milliseconds) => {
+      if (milliseconds >= 10_000) {
+        watchdogCallbacks.push(callback);
+        return { watchdog: true };
+      }
+      return setTimeout(callback, Math.min(milliseconds, 10));
+    },
     clearTimeout: () => {},
     console: { error: (...args) => errors.push(args.join(" ")), log: () => {} },
   };
@@ -90,7 +91,13 @@ async function runProbe() {
     reports.some((report) => report.stage === "finished"),
     `the probe did not finish: ${JSON.stringify(errors)}`,
   );
-  return { reports, storage };
+  return {
+    reports,
+    storage,
+    fireWatchdog: () => {
+      for (const callback of watchdogCallbacks) callback();
+    },
+  };
 }
 
 test("the platform probe never writes the recovery words to its report or storage", async () => {
@@ -110,4 +117,19 @@ test("the platform probe never writes the recovery words to its report or storag
     `localStorage carries the recovery words: ${storageText}`,
   );
   assert.equal(storage.size, 0, `the probe left state in localStorage: ${storageText}`);
+});
+
+test("a late watchdog does not overwrite the finished report", async () => {
+  const { reports, fireWatchdog } = await runProbe();
+  const written = reports.length;
+  fireWatchdog();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(
+    reports.length,
+    written,
+    "the watchdog wrote another report after the run finished",
+  );
+  const latest = reports.at(-1);
+  assert.equal(latest.stage, "finished");
+  assert.equal(latest.error, undefined, `the finished report became an error: ${latest.error}`);
 });

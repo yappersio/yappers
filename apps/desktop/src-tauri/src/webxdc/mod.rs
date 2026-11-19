@@ -589,9 +589,13 @@ pub(crate) async fn webxdc_e2e_probe_snapshot(app: AppHandle) -> Result<String, 
 #[cfg(all(desktop, feature = "runtime-e2e"))]
 #[tauri::command]
 pub(crate) fn webxdc_e2e_write_report(json: String) -> Result<(), CommandError> {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    };
 
     static LAST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    static REPORT_LOCK: Mutex<()> = Mutex::new(());
     if json.len() > 4 * 1024 * 1024 {
         return Err(CommandError::from_code("webxdc_invalid_request"));
     }
@@ -599,18 +603,46 @@ pub(crate) fn webxdc_e2e_write_report(json: String) -> Result<(), CommandError> 
         .ok()
         .and_then(|value| value.get("seq").and_then(serde_json::Value::as_u64))
         .unwrap_or(0);
-    if sequence != 0 {
-        let previous = LAST_SEQUENCE.fetch_max(sequence, Ordering::Relaxed);
-        if sequence <= previous {
-            return Ok(());
-        }
-    }
     let path = std::env::var_os("HUB_WEBXDC_E2E_PROBE_REPORT")
         .ok_or_else(|| CommandError::from_code("webxdc_invalid_request"))?;
-    std::fs::write(path, json).map_err(|error| {
+    // The check, the write and the sequence update are one step: a lower
+    // sequence can neither pass the check first and land last, nor take a
+    // sequence a failed write never published.
+    let _guard = REPORT_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if sequence != 0 && sequence <= LAST_SEQUENCE.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    write_report_atomically(std::path::Path::new(&path), &json).map_err(|error| {
         tracing::warn!(%error, "the webxdc platform probe report could not be written");
         CommandError::from_code("webxdc_open_failed")
-    })
+    })?;
+    if sequence != 0 {
+        LAST_SEQUENCE.store(sequence, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+/// Write the report beside its destination and rename it over, so a polling
+/// reader sees either the old complete report or the new one, never a partial
+/// body. The caller holds the report lock.
+#[cfg(all(desktop, feature = "runtime-e2e"))]
+fn write_report_atomically(path: &std::path::Path, json: &str) -> std::io::Result<()> {
+    let file_name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the report path has no file name",
+        )
+    })?;
+    let mut temporary_name = file_name.to_os_string();
+    temporary_name.push(".tmp");
+    let temporary = path.with_file_name(temporary_name);
+    let result = std::fs::write(&temporary, json).and_then(|()| std::fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 /// The init script that drives the platform smoke from the main page: the
@@ -767,5 +799,32 @@ mod tests {
         assert_eq!(available_for_test(), runner::availability().available);
         #[cfg(not(desktop))]
         assert!(!available_for_test());
+    }
+
+    #[cfg(feature = "runtime-e2e")]
+    #[test]
+    fn a_failed_report_write_does_not_consume_its_sequence() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing").join("report.json");
+        let path = directory.path().join("report.json");
+        let json = serde_json::json!({ "seq": 9001, "stage": "finished" }).to_string();
+        // The first write fails after its sequence check; the retry carries the
+        // same sequence and must still reach the file.
+        unsafe {
+            std::env::set_var("HUB_WEBXDC_E2E_PROBE_REPORT", &missing);
+        }
+        assert!(webxdc_e2e_write_report(json.clone()).is_err());
+        unsafe {
+            std::env::set_var("HUB_WEBXDC_E2E_PROBE_REPORT", &path);
+        }
+        webxdc_e2e_write_report(json.clone()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
+        let next = serde_json::json!({ "seq": 9002, "stage": "finished", "new": true }).to_string();
+        webxdc_e2e_write_report(next.clone()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), next);
+        assert!(
+            !path.with_extension("json.tmp").exists(),
+            "the atomic write must not leave its temporary file"
+        );
     }
 }

@@ -89,19 +89,21 @@
     }
   }
 
+  function reportJson(state) {
+    return JSON.stringify({
+      ...state,
+      origin,
+      reportPath,
+      runId,
+      stage: state.phase,
+      href: location.href,
+    });
+  }
+
   async function saveReport(state) {
     state.seq = (state.seq ?? 0) + 1;
     try {
-      await invoke("webxdc_e2e_write_report", {
-        json: JSON.stringify({
-          ...state,
-          origin,
-          reportPath,
-          runId,
-          stage: state.phase,
-          href: location.href,
-        }),
-      });
+      await invoke("webxdc_e2e_write_report", { json: reportJson(state) });
     } catch {
       // The final write below is the one the harness must see.
     }
@@ -238,7 +240,9 @@
   async function run() {
     const state = loadState();
     // If one invoke never settles, still leave a report that names the phase.
+    // Once the run has finished, a late watchdog must not replace that report.
     const watchdog = setTimeout(() => {
+      if (state.phase === "finished") return;
       state.error = state.error ?? `the platform probe timed out at ${state.phase}`;
       saveReport(state);
     }, 240_000);
@@ -289,17 +293,8 @@
         state.error = `the platform probe stopped at ${state.phase}`;
       }
       try {
-        await invoke("webxdc_e2e_write_report", {
-          json: JSON.stringify({
-            ...state,
-            origin,
-            reportPath,
-            runId,
-            seq: (state.seq ?? 0) + 1,
-            stage: state.phase,
-            href: location.href,
-          }),
-        });
+        state.seq = (state.seq ?? 0) + 1;
+        await invoke("webxdc_e2e_write_report", { json: reportJson(state) });
       } finally {
         // The probe state is not needed after the final report; drop it so a
         // reused main profile keeps no part of the run.
