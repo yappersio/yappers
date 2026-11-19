@@ -36,6 +36,7 @@ use hub_store::{
     ArchivedMessageOrigin, CopiedArchiveMessage, MessageArchiveInsertOutcome, OutgoingShare,
     OutgoingShareState,
 };
+use tokio_util::sync::CancellationToken;
 
 use super::{
     DmHistoryShareError, DmHistoryShareRuntime,
@@ -80,6 +81,7 @@ async fn pull(requester: &TestDevice, friend: &TestDevice) {
         requester.identity(),
         Arc::clone(&requester.device),
         friend.account,
+        &CancellationToken::new(),
     )
     .await
     .unwrap();
@@ -396,6 +398,7 @@ async fn the_next_device_is_dialed_when_the_signing_device_is_offline() {
         requester.identity(),
         Arc::clone(&requester.device),
         signer.account,
+        &CancellationToken::new(),
     )
     .await
     .unwrap()
@@ -443,6 +446,7 @@ async fn a_three_page_transfer_loads_the_friendship_evidence_once_on_each_side()
         requester.identity(),
         Arc::clone(&requester.device),
         friend.account,
+        &CancellationToken::new(),
     )
     .await
     .unwrap()
@@ -489,6 +493,7 @@ async fn a_dropped_link_resumes_from_its_stored_cursor_without_a_gap_or_a_duplic
         requester.identity(),
         Arc::clone(&requester.device),
         friend.account,
+        &CancellationToken::new(),
     )
     .await
     .unwrap()
@@ -519,6 +524,7 @@ async fn a_dropped_link_resumes_from_its_stored_cursor_without_a_gap_or_a_duplic
         requester.identity(),
         Arc::clone(&requester.device),
         friend.account,
+        &CancellationToken::new(),
     )
     .await
     .unwrap()
@@ -567,6 +573,7 @@ async fn a_cancel_between_two_pages_leaves_no_row() {
         requester.identity(),
         Arc::clone(&requester.device),
         friend.account,
+        &CancellationToken::new(),
     )
     .await
     .unwrap()
@@ -590,6 +597,7 @@ async fn a_cancel_between_two_pages_leaves_no_row() {
         requester.identity(),
         Arc::clone(&requester.device),
         friend.account,
+        &CancellationToken::new(),
     )
     .await
     .unwrap();
@@ -650,6 +658,7 @@ async fn a_grant_that_expires_between_pages_ends_cleanly_and_keeps_what_arrived(
         requester.identity(),
         Arc::clone(&requester.device),
         friend.account,
+        &CancellationToken::new(),
     )
     .await
     .unwrap()
@@ -664,6 +673,7 @@ async fn a_grant_that_expires_between_pages_ends_cleanly_and_keeps_what_arrived(
         requester.identity(),
         Arc::clone(&requester.device),
         friend.account,
+        &CancellationToken::new(),
     )
     .await
     .unwrap()
@@ -936,6 +946,7 @@ async fn a_grant_whose_signature_no_longer_verifies_ends_the_pull() {
         requester.identity(),
         Arc::clone(&requester.device),
         friend.account,
+        &CancellationToken::new(),
     )
     .await
     .unwrap()
@@ -1046,6 +1057,66 @@ struct DroppingShareHandler {
 impl HubProtocolHandler for DroppingShareHandler {
     async fn accept(&self, _connection: HubConnection) -> Result<(), hub_net::ProtocolAcceptError> {
         self.dials.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// A friend that serves one page and then never answers the next WANT: a pull that cannot be
+/// cancelled while it waits for a frame keeps shutdown waiting.
+#[derive(Debug)]
+struct OnePageThenSilent {
+    peer: hub_core::ids::AccountId,
+    until: u64,
+}
+
+impl HubProtocolHandler for OnePageThenSilent {
+    async fn accept(&self, connection: HubConnection) -> Result<(), hub_net::ProtocolAcceptError> {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        let Ok(stream) = connection.accept_bi().await else {
+            return Ok(());
+        };
+        let (mut send, mut recv) = stream.into_parts();
+        let Ok(raw) = read_frame(recv.recv_mut(), &[MessageType::DmHistoryShare], TIMEOUT).await
+        else {
+            return Ok(());
+        };
+        let Ok(hello) = raw.decode::<DmHistoryShareFrame>() else {
+            return Ok(());
+        };
+        if read_frame(recv.recv_mut(), &[MessageType::DmHistoryShare], TIMEOUT)
+            .await
+            .is_err()
+        {
+            return Ok(());
+        }
+        let page = DmHistorySharePage {
+            entries: BoundedVec::new(vec![shared_message(
+                self.peer,
+                1,
+                self.until.saturating_sub(1_000),
+            )])
+            .unwrap(),
+            next: Some(DmHistoryShareCursor {
+                created_at_ms: self.until.saturating_sub(1_000),
+                seq: 1,
+            }),
+            done: false,
+            ext: Default::default(),
+        };
+        let Ok(frame) = DmHistoryShareFrame::page(hello.grant_id, &page) else {
+            return Ok(());
+        };
+        let Ok(body) = encode_canonical_body(&frame) else {
+            return Ok(());
+        };
+        if write_frame(send.send_mut(), MessageType::DmHistoryShare, &body, TIMEOUT)
+            .await
+            .is_err()
+        {
+            return Ok(());
+        }
+        // The connection stays open with no next page, as a stalled friend device does.
+        std::future::pending::<()>().await;
         Ok(())
     }
 }
@@ -1226,6 +1297,7 @@ async fn a_page_skips_bad_entries_and_still_reaches_done() {
         requester.identity(),
         Arc::clone(&requester.device),
         friend.account,
+        &CancellationToken::new(),
     )
     .await
     .unwrap()
@@ -1248,6 +1320,120 @@ async fn a_page_skips_bad_entries_and_still_reaches_done() {
         .unwrap();
     assert_eq!(row.imported, 2);
     let _ = router.shutdown().await;
+}
+
+/// H3: a friend that answers every WANT with another page cannot keep one pull running past
+/// its page budget; the stored cursor keeps the rest for the next trigger.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_pull_stops_at_its_page_budget() {
+    let requester = account(REQUESTER_WORDS, &[83]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[94]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let until = now_ms();
+    let request_id = [0x4c; 16];
+    let grant = signed_grant_range(&friend, &requester, request_id, 0, until);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester, &friend, request_id, 0, grant, until,
+        ))
+        .unwrap();
+    let pages = (0..70)
+        .map(|index| {
+            let created_at_ms = until.saturating_sub((index + 1) * 100);
+            DmHistorySharePage {
+                entries: BoundedVec::new(vec![shared_message(
+                    requester.account,
+                    u8::try_from(index + 1).unwrap(),
+                    created_at_ms,
+                )])
+                .unwrap(),
+                next: Some(DmHistoryShareCursor {
+                    created_at_ms,
+                    seq: index + 1,
+                }),
+                done: false,
+                ext: Default::default(),
+            }
+        })
+        .collect();
+    let router = start_scripted(&friend, pages);
+    let report = pull_share(
+        &requester.app,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        friend.account,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(report.retry, "the rest waits for the next trigger");
+    assert_eq!(report.imported, 64, "one pull applies only its page budget");
+    let row = requester
+        .app
+        .store()
+        .dm_history_share_outgoing(requester.account, friend.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.imported, 64);
+    assert_eq!(
+        row.cursor.map(|cursor| cursor.seq),
+        Some(64),
+        "the cursor kept the pages that did arrive"
+    );
+    let _ = router.shutdown().await;
+}
+
+/// H3: a silent friend never keeps shutdown waiting: the pull watches the runtime's cancellation
+/// while it waits for a frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_does_not_wait_for_a_silent_share_pull() {
+    let requester = account(REQUESTER_WORDS, &[84]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[95]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let until = now_ms();
+    let request_id = [0x4d; 16];
+    let grant = signed_grant_range(&friend, &requester, request_id, 0, until);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester, &friend, request_id, 0, grant, until,
+        ))
+        .unwrap();
+    let router = HubRouterBuilder::new(friend.endpoint.clone())
+        .accept_handler(
+            HubProtocol::DmHistoryShare,
+            OnePageThenSilent {
+                peer: requester.account,
+                until,
+            },
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let runtime = DmHistoryShareRuntime::spawn(
+        Arc::clone(&requester.app),
+        requester.endpoint.clone(),
+        requester.identity(),
+        Arc::clone(&requester.device),
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while message_origin(&requester, 1).is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the friend served one page");
+    let shutdown = tokio::time::timeout(Duration::from_secs(5), runtime.shutdown()).await;
+    let _ = router.shutdown().await;
+    assert!(
+        shutdown.is_ok(),
+        "shutdown waited for the silent friend's next frame"
+    );
 }
 
 /// A page whose cursor does not move strictly below the one just sent would repeat forever; it
@@ -1300,6 +1486,7 @@ async fn a_repeating_page_cursor_ends_that_device() {
         requester.identity(),
         Arc::clone(&requester.device),
         friend.account,
+        &CancellationToken::new(),
     )
     .await
     .unwrap()
@@ -1576,6 +1763,7 @@ async fn a_restored_device_asks_thirty_days_and_receives_history() {
         requester.identity(),
         Arc::clone(&requester.device),
         friend.account,
+        &CancellationToken::new(),
     )
     .await
     .unwrap()

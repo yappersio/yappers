@@ -23,11 +23,17 @@ use tokio::{
     sync::broadcast::error::TryRecvError,
     time::{Duration, Instant, timeout},
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{HubApp, dm_history, responder_work::ResponderProtocol};
 
 /// One page asks for the most entries a share page carries.
 const PAGE_ENTRIES: u16 = 64;
+/// One pull applies at most this many pages, as the sibling DM-history session does; the stored
+/// cursor keeps the rest for the next trigger.
+const MAX_PULL_PAGES: u32 = 64;
+/// The matching entry budget for one pull, so an oversized page cannot get around the page cap.
+const MAX_PULL_ENTRIES: u32 = MAX_PULL_PAGES * PAGE_ENTRIES as u32;
 /// A frame this pull waits for; a silent device is retried from the stored cursor.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -79,6 +85,7 @@ pub(crate) async fn pull_share(
     identity: LocalIdentity,
     device: Arc<DeviceKeyBundle>,
     peer_account: AccountId,
+    cancel: &CancellationToken,
 ) -> Result<Option<PullReport>, dm_history::DmHistoryError> {
     if app.store().local_identity()? != Some(identity) {
         return Err(dm_history::DmHistoryError::Identity);
@@ -125,6 +132,7 @@ pub(crate) async fn pull_share(
             &grant,
             candidate.device_id,
             candidate.destination.clone(),
+            cancel,
         )
         .await;
         let result = match pulled {
@@ -187,6 +195,7 @@ async fn pull_device(
     grant: &SignedDmHistoryShareGrant,
     server_device_id: hub_core::ids::DeviceId,
     destination: hub_net::IrohEndpointAddr,
+    cancel: &CancellationToken,
 ) -> Result<DeviceResult, dm_history::DmHistoryError> {
     // The session's one friendship-history check; every page below keeps the cheap gate.
     if !grant_is_current(app, identity, device, peer_account, grant)? {
@@ -214,6 +223,8 @@ async fn pull_device(
     )
     .await?;
     let mut page_arrived = false;
+    let mut pages_pulled = 0_u32;
+    let mut entries_pulled = 0_u32;
     loop {
         let Some(row) = app
             .store()
@@ -223,6 +234,9 @@ async fn pull_device(
         };
         if row.state != OutgoingShareState::Getting {
             return Ok(DeviceResult::Cancelled);
+        }
+        if pages_pulled >= MAX_PULL_PAGES || entries_pulled >= MAX_PULL_ENTRIES {
+            return Ok(DeviceResult::Retry { row, page_arrived });
         }
         let now =
             hub_core::time::unix_now_ms().map_err(|_| dm_history::DmHistoryError::Identity)?;
@@ -257,20 +271,22 @@ async fn pull_device(
             FRAME_TIMEOUT,
         )
         .await?;
-        let frame = match timeout(
-            FRAME_TIMEOUT,
-            read_frame(
-                recv.recv_mut(),
-                &[MessageType::DmHistoryShare],
+        let frame = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Ok(DeviceResult::Cancelled),
+            frame = timeout(
                 FRAME_TIMEOUT,
-            ),
-        )
-        .await
-        {
-            Ok(Ok(frame)) => frame,
-            _ => {
-                return Ok(DeviceResult::Retry { row, page_arrived });
-            }
+                read_frame(
+                    recv.recv_mut(),
+                    &[MessageType::DmHistoryShare],
+                    FRAME_TIMEOUT,
+                ),
+            ) => match frame {
+                Ok(Ok(frame)) => frame,
+                _ => {
+                    return Ok(DeviceResult::Retry { row, page_arrived });
+                }
+            },
         };
         let frame = match frame.decode::<DmHistoryShareFrame>() {
             Ok(frame) => frame,
@@ -322,6 +338,10 @@ async fn pull_device(
                 if !grant_binding_is_current(app, identity, device, peer_account, grant)? {
                     return Ok(DeviceResult::Gone);
                 }
+                let page_entries = u32::try_from(page.entries.as_slice().len()).unwrap_or(u32::MAX);
+                if entries_pulled.saturating_add(page_entries) > MAX_PULL_ENTRIES {
+                    return Ok(DeviceResult::Retry { row, page_arrived });
+                }
                 let mut imported = 0_u32;
                 for entry in page.entries.as_slice() {
                     if dm_history::admission::apply_friend_entry(
@@ -351,6 +371,8 @@ async fn pull_device(
                 if !app.store().commit_dm_history_share_pull(&row)? {
                     return Ok(DeviceResult::Cancelled);
                 }
+                pages_pulled = pages_pulled.saturating_add(1);
+                entries_pulled = entries_pulled.saturating_add(page_entries);
                 page_arrived = true;
                 publish(app, identity.account_id(), peer_account);
                 let _ = app.publish_state_invalidation(
@@ -654,7 +676,15 @@ async fn run(
                 continue;
             }
             // One failing pull never stops the other contacts' pulls.
-            let pulled = pull_share(&app, &endpoint, identity, Arc::clone(&device), peer).await;
+            let pulled = pull_share(
+                &app,
+                &endpoint,
+                identity,
+                Arc::clone(&device),
+                peer,
+                &cancel,
+            )
+            .await;
             match pulled {
                 Ok(Some(report)) if report.advanced => {
                     if let Some(schedule) = schedules.get_mut(&peer) {
