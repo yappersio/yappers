@@ -165,8 +165,13 @@ impl DesktopStartup {
 
     /// Runs the app-level setup-after-open work once; a Retry that succeeds runs it too.
     pub(crate) fn start_app_services_once(&self, app: &AppHandle) {
+        self.run_app_services_once(|| crate::start_app_services(app));
+    }
+
+    /// The once guard behind [`Self::start_app_services_once`], apart so a test can count it.
+    fn run_app_services_once(&self, start: impl FnOnce()) {
         if !self.app_services_started.swap(true, Ordering::AcqRel) {
-            crate::start_app_services(app);
+            start();
         }
     }
 
@@ -314,17 +319,17 @@ pub async fn recover_data_and_restart(app: AppHandle) -> Result<(), StartupComma
 
 async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCommandError> {
     let startup = managed_startup(&app)?;
+    // Same order as the startup worker and Retry: the startup's busy guard, then the one
+    // swap/open guard. A switch never commits between resolving the account and marking it.
     let _busy = startup.busy.lock().await;
-    let managed = crate::account_host::current(&app).is_some();
-    let root_retry_only = app
-        .try_state::<crate::account_host::AccountHost>()
-        .is_some_and(|host| {
-            host.root_failed()
-                && matches!(
-                    startup.failure(),
-                    Some(DesktopStartupFailure::StoreIo | DesktopStartupFailure::StoreDiskFull)
-                )
-        });
+    let host = app.state::<crate::account_host::AccountHost>();
+    let _swap = host.swap.lock().await;
+    let managed = host.current().is_some();
+    let root_retry_only = host.root_failed()
+        && matches!(
+            startup.failure(),
+            Some(DesktopStartupFailure::StoreIo | DesktopStartupFailure::StoreDiskFull)
+        );
     let allowed = !root_retry_only
         && if recover {
             recover_data_allowed(managed, startup.failure())
@@ -334,9 +339,9 @@ async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCo
     if !allowed {
         return Err(StartupCommandError::new("startup_fresh_start_unavailable"));
     }
-    let data_dir = current_account_dir(&app, &startup);
+    let data_dir = current_account_dir(&host, &startup);
     if managed {
-        return confirm_managed_fresh_start(&app, data_dir).await;
+        return confirm_managed_fresh_start(&app, data_dir, recover).await;
     }
     let moved = tauri::async_runtime::spawn_blocking(move || {
         let data_dir = resolve_data_dir(data_dir)?;
@@ -357,9 +362,12 @@ async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCo
 #[tauri::command]
 pub async fn reset_revoked_device(app: AppHandle) -> Result<(), StartupCommandError> {
     let startup = managed_startup(&app)?;
-    let state = crate::account_host::current(&app)
-        .ok_or(StartupCommandError::new("device_reset_unavailable"))?;
     let _busy = startup.busy.lock().await;
+    let host = app.state::<crate::account_host::AccountHost>();
+    let _swap = host.swap.lock().await;
+    let state = host
+        .current()
+        .ok_or(StartupCommandError::new("device_reset_unavailable"))?;
     state
         .confirm_revoked_device_reset()
         .await
@@ -369,15 +377,18 @@ pub async fn reset_revoked_device(app: AppHandle) -> Result<(), StartupCommandEr
                 _ => "device_reset_unavailable",
             })
         })?;
-    let data_dir = current_account_dir(&app, &startup);
-    confirm_managed_fresh_start(&app, data_dir).await
+    let data_dir = current_account_dir(&host, &startup);
+    confirm_managed_fresh_start(&app, data_dir, false).await
 }
 
 /// The directory a managed Start fresh or revoked reset moves: the slot that is open now.
 /// The startup record is only the fallback for a root-scope failure, before any slot exists.
-fn current_account_dir(app: &AppHandle, startup: &DesktopStartup) -> Option<PathBuf> {
-    app.try_state::<crate::account_host::AccountHost>()
-        .and_then(|host| host.current_slot().and_then(|slot| host.slot_dir(&slot)))
+fn current_account_dir(
+    host: &crate::account_host::AccountHost,
+    startup: &DesktopStartup,
+) -> Option<PathBuf> {
+    host.current_slot()
+        .and_then(|slot| host.slot_dir(&slot))
         .or_else(|| startup.data_dir())
 }
 
@@ -386,10 +397,11 @@ fn current_account_dir(app: &AppHandle, startup: &DesktopStartup) -> Option<Path
 async fn confirm_managed_fresh_start(
     app: &AppHandle,
     data_dir: Option<PathBuf>,
+    recover: bool,
 ) -> Result<(), StartupCommandError> {
     let marked = tauri::async_runtime::spawn_blocking(move || {
         let data_dir = resolve_data_dir(data_dir)?;
-        confirm_fresh_start(&data_dir)
+        confirm_fresh_start(&data_dir, recover)
     })
     .await;
     finish_restart(app, marked.map(|marked| marked.map(|()| None))).await
@@ -433,9 +445,14 @@ fn resolve_data_dir(data_dir: Option<PathBuf>) -> io::Result<PathBuf> {
     })
 }
 
-/// Leaves the marker a managed Start fresh consumes at its next start.
-pub(crate) fn confirm_fresh_start(data_dir: &Path) -> io::Result<()> {
-    fs::File::create(data_dir.join(FRESH_START_MARKER))?.sync_all()
+/// Leaves the marker a managed Start fresh or Recover data consumes at its next start.
+pub(crate) fn confirm_fresh_start(data_dir: &Path, recover: bool) -> io::Result<()> {
+    let marker = if recover {
+        RECOVER_DATA_MARKER
+    } else {
+        FRESH_START_MARKER
+    };
+    fs::File::create(data_dir.join(marker))?.sync_all()
 }
 
 /// S3/S1: whether the startup screen may offer Start fresh for `failure`. A failure found before
@@ -841,6 +858,61 @@ mod tests {
                     .is_some_and(|name| name.starts_with(hub_app::STAGED_WEBVIEW_PROFILE))
             })
             .collect()
+    }
+
+    #[test]
+    fn the_app_services_run_once_whichever_open_path_turned_ready() {
+        let startup = DesktopStartup::new(None, None);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let start = || {
+            calls.fetch_add(1, Ordering::AcqRel);
+        };
+        startup.run_app_services_once(start);
+        startup.run_app_services_once(|| panic!("a second path must not start app services"));
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+    }
+
+    /// Finding 9: Start fresh, Recover data and a revoked-device reset resolve the account and
+    /// move it under the same swap lock a switch takes.
+    #[test]
+    fn startup_moves_hold_the_swap_lock_before_resolving_the_account() {
+        let source = include_str!("startup_recovery.rs").replace("\r\n", "\n");
+        for function in ["move_and_restart", "reset_revoked_device"] {
+            let body = source
+                .split_once(&format!("async fn {function}("))
+                .unwrap()
+                .1
+                .split_once("\n}\n")
+                .unwrap()
+                .0;
+            let lock = body
+                .find("host.swap.lock().await")
+                .unwrap_or_else(|| panic!("{function} does not take the swap lock"));
+            let resolve = body
+                .find("host.current()")
+                .or_else(|| body.find("current_account_dir("))
+                .unwrap_or_else(|| panic!("{function} does not resolve the open account"));
+            assert!(lock < resolve, "{function} resolves before the swap lock");
+        }
+    }
+
+    /// Finding 10: a managed Recover data leaves the recover marker, and the next start moves
+    /// the folder aside with an explicit source request instead of guessing the newest folder.
+    #[test]
+    fn a_managed_recover_writes_its_marker_and_the_next_start_names_the_moved_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("store");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(data_dir.join("hub.redb"), b"corrupt").unwrap();
+
+        confirm_fresh_start(&data_dir, true).unwrap();
+
+        assert!(data_dir.join(RECOVER_DATA_MARKER).is_file());
+        assert!(!data_dir.join(FRESH_START_MARKER).exists());
+        finish_pending_fresh_start_with_profile(&data_dir, None).unwrap();
+        let request = fs::read_to_string(data_dir.join("salvage-source.json")).unwrap();
+        assert!(request.contains(".moved-"), "{request}");
+        assert!(!data_dir.join(RECOVER_DATA_MARKER).exists());
     }
 
     #[test]

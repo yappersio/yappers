@@ -1150,7 +1150,6 @@ fn register_appimage_deep_links(app: &tauri::App) {
 /// account at the moment they act and do nothing when there is none.
 fn start_app_services(app: &AppHandle) {
     heap_trim::start();
-    window_lifecycle::spawn_dormancy_watch(app.clone());
     #[cfg(target_os = "ios")]
     ios_push::ready();
     #[cfg(target_os = "ios")]
@@ -1174,6 +1173,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     typing_events::spawn_events(app.clone(), runtime);
     state::mirror_spaces::spawn_revocation_events(app.clone(), runtime);
     screen_share_commands::spawn_events(app.clone(), runtime);
+    window_lifecycle::spawn_dormancy_watch(app.clone(), runtime);
     deadhand_commands::install(app, runtime);
     spawn_restore_progress(app.clone(), runtime);
     spawn_network_start(app.clone(), runtime);

@@ -70,6 +70,9 @@ const ROOT_FILES: &[&str] = &[
     ".hub.startup.lock",
     ".yappers-last-install",
     ".start-fresh-confirmed",
+    // A managed "Recover data": the next start moves the folder aside and leaves the request
+    // the salvage screen reads.
+    ".recover-data-confirmed",
     // A whole-device wipe committed but not finished; the start sweep consumes it.
     "accounts.wipe",
     // A wipe could not move the WebView profile before its window opened; the
@@ -1231,6 +1234,13 @@ mod tests {
         assert_eq!(inspect_layout(root.path()).unwrap(), AccountLayout::Fresh);
         fs::write(root.path().join(".hub.startup.lock"), b"").unwrap();
         assert_eq!(inspect_layout(root.path()).unwrap(), AccountLayout::Fresh);
+        fs::write(root.path().join(".recover-data-confirmed"), b"").unwrap();
+        assert_eq!(
+            inspect_layout(root.path()).unwrap(),
+            AccountLayout::Fresh,
+            "a managed recover marker is a known root file, not old data"
+        );
+        fs::remove_file(root.path().join(".recover-data-confirmed")).unwrap();
         fs::write(root.path().join("hub.redb"), b"old store").unwrap();
         assert_eq!(inspect_layout(root.path()).unwrap(), AccountLayout::Legacy);
         fs::remove_file(root.path().join("hub.redb")).unwrap();

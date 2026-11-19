@@ -1931,6 +1931,7 @@ impl AccountHost {
             return;
         }
         self.record_ready(target, runtime.state());
+        platform.start_app_services();
         platform.start_services(&runtime);
         platform.privacy_cover(runtime.state());
         platform.apply_foreground(runtime.state(), self.foreground());
@@ -2211,6 +2212,7 @@ pub(crate) trait SwapPlatform: Send + Sync {
     fn record_open_failure(&self, failure: DesktopStartupFailure);
     fn emit_switching(&self);
     fn reload_page(&self, slot: &SlotId);
+    fn start_app_services(&self);
     fn start_services(&self, runtime: &Arc<AccountRuntime>);
     fn uninstall_global_shortcuts(&self);
     fn clear_notifications(&self);
@@ -2252,6 +2254,12 @@ impl SwapPlatform for AppPlatform<'_> {
         };
         if window.eval(&script).is_err() {
             let _ = window.reload();
+        }
+    }
+
+    fn start_app_services(&self) {
+        if let Some(startup) = self.0.try_state::<DesktopStartup>() {
+            startup.start_app_services_once(self.0);
         }
     }
 
@@ -2325,6 +2333,7 @@ mod tests {
         restart: AtomicBool,
         ios: bool,
         spawn_probe: bool,
+        app_services: AtomicBool,
         startup: Option<Arc<DesktopStartup>>,
     }
 
@@ -2335,6 +2344,7 @@ mod tests {
                 restart: AtomicBool::new(false),
                 ios: false,
                 spawn_probe: false,
+                app_services: AtomicBool::new(false),
                 startup: None,
             }
         }
@@ -2345,6 +2355,7 @@ mod tests {
                 restart: AtomicBool::new(false),
                 ios: true,
                 spawn_probe: false,
+                app_services: AtomicBool::new(false),
                 startup: None,
             }
         }
@@ -2373,6 +2384,11 @@ mod tests {
 
         fn reload_page(&self, slot: &SlotId) {
             self.record(&format!("reload:{}", slot.as_str()));
+        }
+
+        fn start_app_services(&self) {
+            self.app_services.store(true, Ordering::Release);
+            self.record("app-services");
         }
 
         fn start_services(&self, runtime: &Arc<AccountRuntime>) {
