@@ -264,6 +264,7 @@ fn ipv4_end(bytes: &[u8], start: usize) -> Option<usize> {
         }
     }
     let mut end = at;
+    let mut has_port = false;
     if bytes.get(at) == Some(&b':') {
         let port_start = at + 1;
         let digits = run_len(bytes, port_start, |byte| byte.is_ascii_digit());
@@ -274,11 +275,15 @@ fn ipv4_end(bytes: &[u8], start: usize) -> Option<usize> {
                 .is_ok()
         {
             end = port_start + digits;
+            has_port = true;
         }
     }
     // A further dotted number is a version, not this address followed by a
     // sentence dot. Every other following byte is outside the address.
-    if bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) {
+    if !has_port
+        && bytes.get(end) == Some(&b'.')
+        && bytes.get(end + 1).is_some_and(u8::is_ascii_digit)
+    {
         return None;
     }
     Some(end)

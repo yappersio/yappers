@@ -261,6 +261,7 @@ fn an_ipv4_address_goes_whatever_follows_it() {
         ("host 203.0.113.7x", "host [redacted ip]x"),
         ("at 203.0.113.7", "at [redacted ip]"),
         ("192.168.1.23:443.", "[redacted ip]."),
+        ("192.168.1.23:443.5", "[redacted ip].5"),
         ("192.168.1.23:443x", "[redacted ip]x"),
     ] {
         assert_eq!(redact_secrets(text), expected, "{text}");
