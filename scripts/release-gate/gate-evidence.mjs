@@ -218,6 +218,11 @@ export function userTableChanges(before, after) {
     .sort();
 }
 
+/** Refuses a fingerprint whose two reads did not agree; a moving store proves nothing. */
+export function assertSettled(fingerprint, message = "the store never settled") {
+  assert.equal(fingerprint?.stable, true, message);
+}
+
 export function assertUserDataSame(before, after, message) {
   assert.ok(
     Array.isArray(before?.dataTableNames) && before.dataTableNames.length > 0,
