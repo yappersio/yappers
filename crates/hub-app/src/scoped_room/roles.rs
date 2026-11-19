@@ -824,23 +824,35 @@ impl ScopedRoomUseCases {
             }
             current_membership(state, room_id, heir_account_id)
         };
-        // Every refusal before the heir's appointment, so a refused offer
-        // appoints nobody.
-        let appoint = {
-            let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-            let (author, state) = self.role_author_state(room_id)?;
-            refusal(&state, author.account_id())?;
-            !state.is_admin(heir_account_id)
-        };
-        if appoint {
-            self.appoint_admin(device, room_id, heir_account_id, now_ms)?;
-        }
+        // One lock and one batch: every refusal and signature -- the heir's
+        // appointment and its keys, the closes and the offer -- happens
+        // before anything commits, so a refused offer appoints nobody.
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-
         let (author, state) = self.role_author_state(room_id)?;
         let author_account_id = author.account_id();
         let membership = refusal(&state, author_account_id)?;
         let mut batch: Vec<SignedRoomScopedOperation> = Vec::new();
+        let mut introduce = false;
+        if !state.is_admin(heir_account_id) {
+            let action = RoomAdminAppointedAction {
+                version: WireVersion::new(),
+                subject_account_id: heir_account_id,
+                subject_membership_operation_id: membership,
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::admin_appointed(&action)?;
+            let (operations, opens) = self.role_grant_operations(
+                device,
+                &author,
+                &state,
+                &control,
+                heir_account_id,
+                GrantedKeys::RetainedHistory,
+                now_ms,
+            )?;
+            batch = operations;
+            introduce = opens;
+        }
         for open in state.ownership_offers() {
             if open.offering_account_id != author_account_id {
                 continue;
@@ -879,6 +891,13 @@ impl ScopedRoomUseCases {
             &authorities,
             role_invalidations(room_id),
         )?;
+        if introduce {
+            self.app.scoped_room_runtime.introductions().request(
+                author_account_id,
+                room_id,
+                vec![heir_account_id],
+            );
+        }
         Ok(operation_id)
     }
 
@@ -1037,29 +1056,18 @@ impl ScopedRoomUseCases {
         keys: GrantedKeys,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
-        let grant = self.sign_role_operation(device, &author, control, now_ms)?;
-        let operation_id = grant.unsigned.operation_id;
+        let (operations, introduce) = self.role_grant_operations(
+            device,
+            &author,
+            before,
+            control,
+            subject_account_id,
+            keys,
+            now_ms,
+        )?;
+        let operation_id = operations[0].unsigned.operation_id;
         let room_id = author.room_id();
         let author_account_id = author.account_id();
-        let granted = governance::state(&self.app, room_id)?;
-        let mut operations = vec![grant];
-        let mut introduce = false;
-        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
-            introduce = introduce
-                || gains_private_channel(before, &granted, subject_account_id, channel_id);
-            let sealed = self.seal_granted_channel(
-                device,
-                &author,
-                before,
-                &granted,
-                &operations,
-                subject_account_id,
-                keys,
-                channel_id,
-                now_ms,
-            )?;
-            operations.extend(sealed);
-        }
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, author_account_id), author);
         // A key sealed to a member shows nowhere by itself; the grant's own
@@ -1079,6 +1087,45 @@ impl ScopedRoomUseCases {
             );
         }
         Ok(operation_id)
+    }
+
+    /// [`Self::author_role_grant`]'s uncommitted batch: the signed grant and
+    /// the channel keys it entitles the subject to, with whether it opens a
+    /// private channel the subject could not read. The caller holds the room
+    /// lock and commits it.
+    #[allow(clippy::too_many_arguments)]
+    fn role_grant_operations(
+        &self,
+        device: &DeviceKeyBundle,
+        author: &AcceptedRoomAccountAuthority,
+        before: &GovernanceState,
+        control: &RoomScopedControlAction,
+        subject_account_id: AccountId,
+        keys: GrantedKeys,
+        now_ms: u64,
+    ) -> Result<(Vec<SignedRoomScopedOperation>, bool), ScopedRoomError> {
+        let grant = self.sign_role_operation(device, author, control, now_ms)?;
+        let room_id = author.room_id();
+        let granted = governance::state(&self.app, room_id)?;
+        let mut operations = vec![grant];
+        let mut introduce = false;
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
+            introduce = introduce
+                || gains_private_channel(before, &granted, subject_account_id, channel_id);
+            let sealed = self.seal_granted_channel(
+                device,
+                author,
+                before,
+                &granted,
+                &operations,
+                subject_account_id,
+                keys,
+                channel_id,
+                now_ms,
+            )?;
+            operations.extend(sealed);
+        }
+        Ok((operations, introduce))
     }
 
     /// The `KEYS_SEALED_V2` operations [`Self::author_role_grant`]

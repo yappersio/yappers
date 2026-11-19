@@ -3023,3 +3023,27 @@ fn a_non_managers_sync_records_the_category_loss_and_asks_for_a_sweep() {
     assert_eq!(target.channels, SweptChannels::Every);
     assert_eq!(target.losses, Some(BTreeSet::from([category_loss])));
 }
+
+/// Opus M2: an offer whose own title signature is refused appoints nobody;
+/// the heir's Admin appointment and its keys commit only with the offer.
+#[test]
+fn a_refused_offer_does_not_appoint_the_heir() {
+    let owner = TestAccount::create("m2-offer-owner");
+    let heir = TestAccount::create("m2-offer-heir");
+    let (room_id, _) = room_with_members(&owner, &[&heir], 1_000);
+    let heir_root = heir.root();
+    let refused = owner.app.scoped_rooms().offer_ownership(
+        owner.device(),
+        heir_root.root(),
+        room_id,
+        heir.account_id(),
+        2_000,
+    );
+    assert!(refused.is_err(), "the owner cannot sign with the heir's root");
+    let state = space_state(&owner, room_id);
+    assert!(
+        !state.is_admin(heir.account_id()),
+        "a refused offer must not leave the heir an Admin"
+    );
+    assert!(state.ownership_offers().is_empty());
+}
