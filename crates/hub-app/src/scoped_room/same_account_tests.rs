@@ -3466,6 +3466,32 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
     assert!(!space_state(&third, room_id).is_effective(revoked_rename));
 }
 
+/// Opus M3: the check for a channel whose authority scope is missing asks
+/// one point access per channel, never the channel's full reader set.
+#[tokio::test]
+async fn the_missing_channel_scope_check_builds_no_reader_set() {
+    let device = Device::create("m3-device-past").await;
+    let (room_id, _, _) = room_with_members(&device, &[], test_now_ms() - 60_000);
+    let state = space_state(&device, room_id);
+    let shaped = state.with_member_roster_for_test((1..=5_000_u32).map(|n| {
+        let mut id = [0x9e; 32];
+        id[..4].copy_from_slice(&n.to_be_bytes());
+        AccountId::from_bytes(id)
+    }));
+    GovernanceState::take_channel_reader_calls_for_test();
+    assert!(super::device_past::missing_channel_scope(
+        &shaped,
+        room_id,
+        device.account_id(),
+        &[],
+    ));
+    assert_eq!(
+        GovernanceState::take_channel_reader_calls_for_test(),
+        0,
+        "the missing-scope check built the channel's reader set"
+    );
+}
+
 /// Opus M1: one removed device's several fix chunks commit as one batch; a
 /// failure after the first chunk leaves no fix behind, so the memo cannot
 /// hide the rest.

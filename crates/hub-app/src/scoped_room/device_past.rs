@@ -48,6 +48,22 @@ fn device_past_tops_limit() -> usize {
     ROOM_DEVICE_PAST_TOPS
 }
 
+/// Whether `account_id` reads a live channel whose authority scope `known`
+/// lacks: one point access read per channel, never the channel's full reader
+/// set, so the check costs channels rather than channels times members.
+pub(super) fn missing_channel_scope(
+    state: &hub_room::GovernanceState,
+    room_id: RoomId,
+    account_id: AccountId,
+    known: &[hub_core::room_scope::RoomScopeIdBody],
+) -> bool {
+    state.channels().any(|(channel_id, _)| {
+        !state.is_channel_archived(channel_id)
+            && state.channel_lane_basis(channel_id, account_id).is_some()
+            && !known.contains(&authoring::channel_scope(room_id, channel_id))
+    })
+}
+
 impl ScopedRoomUseCases {
     /// Authors, as `device`, the fixes of the pasts of its account's removed devices that
     /// `room_id` has none of yet (see the module doc). Nothing while this device is not caught up
@@ -96,12 +112,7 @@ impl ScopedRoomUseCases {
         let known = store.room_scoped_known_scopes(room_id)?;
         // N1: every channel this account reads has its authority scope held here, so no
         // channel's founding records go unnamed. A presence check, not a catch-up.
-        let missing = state.channels().any(|(channel_id, _)| {
-            !state.is_channel_archived(channel_id)
-                && state.channel_readers(channel_id).contains(&account_id)
-                && !known.contains(&authoring::channel_scope(room_id, channel_id))
-        });
-        if missing {
+        if missing_channel_scope(&state, room_id, account_id, &known) {
             return Ok(0);
         }
         let mut scopes = vec![space];
