@@ -3010,6 +3010,12 @@ pub fn install_account_checkpoint_for_test(store: &Store, checkpoint: &AccountVi
             .collect(),
     );
 }
+/// Test-only: whether a projection source still pins the account's fold peer map.
+#[cfg(any(test, feature = "test-support"))]
+pub fn account_view_peers_shared_for_test(store: &Store, account_id: AccountId) -> bool {
+    store.account_view_fold.peers_shared_for_test(account_id)
+}
+
 /// Test-only: holds one relationship publication gate on the pair, as a staged publication does.
 #[cfg(any(test, feature = "test-support"))]
 pub fn hold_relationship_publication_gate_for_test(

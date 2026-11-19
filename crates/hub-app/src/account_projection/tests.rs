@@ -63,6 +63,21 @@ fn three_thousand_friends_and_blocks_merge_by_key() {
     );
 }
 
+/// MEDIUM: the projection's fallback source must not retain the fold's peer map, or every
+/// later one-row publication copies all peer entries.
+#[test]
+fn projecting_an_account_does_not_pin_the_fold_peer_map() {
+    use crate::friend_private_decision::lifecycle_tests::AcceptedFixture;
+
+    let fixture = AcceptedFixture::new();
+    let account = fixture.local.account_id();
+    fixture.app.project_account(account, 0).unwrap();
+    assert!(
+        !hub_store::account_view_peers_shared_for_test(fixture.app.store(), account),
+        "the projection fallback still holds the fold's peer map"
+    );
+}
+
 #[test]
 fn maps_every_closed_contact_state() {
     assert_eq!(

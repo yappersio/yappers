@@ -167,6 +167,17 @@ impl AccountViewFold {
         }
     }
 
+    /// Test-only: whether anything besides the fold holds the account's peer map, which would
+    /// make the next one-row patch copy every entry.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn peers_shared_for_test(&self, account_id: AccountId) -> bool {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&account_id)
+            .is_some_and(|entry| Arc::strong_count(&entry.snapshot.peers) > 1)
+    }
+
     fn store(&self, account_id: AccountId, snapshot: FoldSnapshot) {
         self.entries
             .lock()

@@ -206,7 +206,7 @@ impl HubApp {
         match rebuilt {
             Some(source) => {
                 let source = Arc::new(source);
-                last.insert(account_id, Arc::clone(&source));
+                last.insert(account_id, self.projection_fallback(&source)?);
                 Ok(source)
             }
             None => {
@@ -225,6 +225,27 @@ impl HubApp {
                 }
             }
         }
+    }
+
+    /// The source the fallback map keeps: a projection reads a checkpoint shape, so the row view
+    /// is materialized once and dropped. Retaining the row view would pin the fold's peer map and
+    /// make every later one-row publication copy every entry.
+    fn projection_fallback(
+        &self,
+        source: &CurrentAccountProjectionSource,
+    ) -> Result<Arc<CurrentAccountProjectionSource>, AccountProjectionError> {
+        let Some(view) = source.view.as_ref() else {
+            return Ok(Arc::new(source.clone()));
+        };
+        let checkpoint = view
+            .materialize_checkpoint()
+            .map_err(AccountProjectionError::Store)?;
+        Ok(Arc::new(CurrentAccountProjectionSource {
+            view: None,
+            checkpoint: Some(Arc::new(checkpoint)),
+            governance_frontier: source.governance_frontier.clone(),
+            governance_operations: source.governance_operations.clone(),
+        }))
     }
 
     /// [`Self::current_projection_source`] once the stored view went stale: the rebuilt view, the
