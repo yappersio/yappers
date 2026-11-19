@@ -9,20 +9,6 @@ use tauri::AppHandle;
 
 use crate::commands::CommandError;
 
-/// Every look id, in picker order; the same list the frontend's `LOOK_IDS` has.
-const LOOK_IDS: &[&str] = &[
-    "sky-light",
-    "sky-dark",
-    "night-dark",
-    "lens-light",
-    "lens-dark",
-    "horizon-dark",
-    "pixel-light",
-    "pixel-dark",
-    "relay-dark",
-    "terminal-dark",
-];
-
 /// The look whose icon is the shipped default.
 const DEFAULT_LOOK: &str = "sky-light";
 
@@ -205,6 +191,20 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    /// Every look id, in picker order; the same list the frontend's `LOOK_IDS` has.
+    const LOOK_IDS: &[&str] = &[
+        "sky-light",
+        "sky-dark",
+        "night-dark",
+        "lens-light",
+        "lens-dark",
+        "horizon-dark",
+        "pixel-light",
+        "pixel-dark",
+        "relay-dark",
+        "terminal-dark",
+    ];
 
     #[test]
     fn every_look_has_exactly_one_runtime_icon() {
