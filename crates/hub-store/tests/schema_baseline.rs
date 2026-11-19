@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 252] = [
+const EXPECTED_TABLES: [&str; 253] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -133,6 +133,7 @@ const EXPECTED_TABLES: [&str; 252] = [
     "inbox_receipts",
     "outbox_receipts",
     "documents",
+    "document_account_index",
     "document_account_state",
     "document_origin_descriptors",
     "document_recovery",
@@ -191,7 +192,7 @@ const EXPECTED_TABLES: [&str; 252] = [
     "relationship_publication",
     "relationship_event_publication",
     "relationship_staging",
-    "account_view_checkpoints",
+    "account_view_header",
     "account_core_anchors",
     "account_evidence_revision",
     "peer_governance_evidence",
@@ -293,8 +294,8 @@ const EXPECTED_TABLES: [&str; 252] = [
     "pending_send_receipts",
     "dm_sibling_carrier",
     "dm_sibling_carrier_order",
-    "account_view_accepted_contacts",
-    "account_view_touched_pairs",
+    "account_view_state",
+    "account_view_peers",
     "room_scoped_outgoing_joins",
     "room_scoped_owed_join_seals",
     "room_scoped_owed_rotation",
@@ -302,7 +303,7 @@ const EXPECTED_TABLES: [&str; 252] = [
     "room_scoped_seal_holders",
     "room_scoped_reaction_states",
     "room_scoped_reaction_reactors",
-    "account_view_accepted_peers",
+    "account_view_dirty_peers",
     "content_pin_reconciliation",
     "chat_locks",
     "chat_lock_settings",

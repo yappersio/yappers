@@ -757,7 +757,7 @@ pub(crate) fn apply_checked_trusted_in_write(
         // An account's trusted manifests are its own view's evidence, and a relationship
         // peer's are the evidence of every local account that reserves it.
         if crate::account_evidence::is_local_account_in_write(write, prepared.account_id)? {
-            crate::account_evidence::touch_in_write(write, prepared.account_id)?;
+            crate::account_evidence::touch_account_in_write(write, prepared.account_id)?;
         }
         crate::account_evidence::touch_for_peer_in_write(write, prepared.account_id)?;
     }

@@ -184,28 +184,5 @@ fn relationship_view(
             id_body,
         },
     };
-    #[cfg(test)]
     crate::account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
-    #[cfg(all(not(test), feature = "test-support"))]
-    {
-        let db = store.database();
-        let write = crate::durable_write(&db).unwrap();
-        write
-            .open_table(crate::schema::ACCOUNT_VIEW_CHECKPOINTS)
-            .unwrap()
-            .insert(
-                local_account.as_bytes().as_slice(),
-                hub_core::codec::encode_canonical_body(&checkpoint)
-                    .unwrap()
-                    .as_slice(),
-            )
-            .unwrap();
-        crate::account_evidence::record_accepted_contacts_in_write(
-            &write,
-            local_account,
-            &checkpoint,
-        )
-        .unwrap();
-        write.commit().unwrap();
-    }
 }

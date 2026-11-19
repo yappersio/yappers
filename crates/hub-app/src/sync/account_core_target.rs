@@ -18,6 +18,28 @@ pub(crate) struct AccountCoreTarget {
 }
 
 impl AccountCoreTarget {
+    pub(crate) fn generation_one(account: AccountId) -> Result<Self, AccountCoreAuthoringError> {
+        Ok(Self {
+            descriptor: AccountDocumentDescriptor::account_core(account)?,
+            covered: BTreeMap::new(),
+        })
+    }
+
+    pub(crate) fn from_checkpoint(
+        descriptor: AccountDocumentDescriptor,
+        checkpoint: &hub_core::domain::AccountCheckpoint,
+    ) -> Self {
+        Self {
+            descriptor,
+            covered: checkpoint
+                .covered
+                .as_slice()
+                .iter()
+                .map(|head| ((head.device_id, head.device_generation), head.source_seq))
+                .collect(),
+        }
+    }
+
     pub(crate) fn descriptor(&self) -> &AccountDocumentDescriptor {
         &self.descriptor
     }
@@ -62,7 +84,7 @@ impl crate::HubApp {
             return Ok(*generation);
         }
         let generation = self
-            .prepare_rebuilt_account_view(account_id)?
+            .prepare_account_authoring(account_id)?
             .core_target_generation();
         self.account_core_targets
             .lock()
@@ -183,10 +205,7 @@ mod tests {
         );
         drop(app);
         let reopened = HubApp::open(Some(temp.path())).unwrap();
-        assert_eq!(
-            reopened.current_account_view(account).unwrap().snapshot,
-            good
-        );
+        assert_eq!(reopened.current_checkpoint(account).unwrap().snapshot, good);
         assert_eq!(
             reopened
                 .prepare_rebuilt_account_view(account)

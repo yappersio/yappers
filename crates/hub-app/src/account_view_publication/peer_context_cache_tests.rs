@@ -46,6 +46,49 @@ fn assert_matches_oracle(
     }
 }
 
+/// MEDIUM: a per-peer refresh validates and caches its one peer without dropping every other
+/// peer's context, so the next full fold revalidates none of them.
+#[test]
+fn a_per_peer_rebuild_keeps_every_other_peers_context() {
+    hub_store::take_peer_context_validations_for_test();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let local = AccountId::from_bytes([1; 32]);
+    let mut entropy = OsEntropy;
+    let mut peers = Vec::new();
+    for marker in 0..2u8 {
+        let root = AccountMnemonic::generate(&mut entropy)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+        let authorization = root
+            .authorize_device(
+                &device,
+                IrohEndpointId::from_bytes([marker + 30; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        peers.push(peer_evidence(&store, local, &root, vec![authorization]));
+    }
+    let full = build_peer_contexts(&store, local, &peers).unwrap();
+    assert_eq!(hub_store::take_peer_context_validations_for_test(), 2);
+
+    // The per-peer refresh builds the context of the peer it rebuilt, without retaining only
+    // the peers of its one-element slice.
+    let one = build_peer_contexts_without_retaining(&store, local, &peers[..1]).unwrap();
+    assert_eq!(one.len(), 1);
+
+    let again = build_peer_contexts(&store, local, &peers).unwrap();
+    assert_eq!(again, full);
+    assert_eq!(
+        hub_store::take_peer_context_validations_for_test(),
+        0,
+        "a per-peer rebuild must not evict another peer's validated context"
+    );
+}
+
 #[test]
 fn a_rebuild_revalidates_only_the_peer_whose_governance_changed() {
     hub_store::take_peer_context_validations_for_test();

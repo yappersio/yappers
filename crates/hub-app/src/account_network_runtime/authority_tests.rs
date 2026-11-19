@@ -1063,7 +1063,7 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
                 .app
                 .store()
                 .account_views()
-                .load_current_checkpoint(observer_account)
+                .materialize_current_checkpoint(observer_account)
                 .unwrap()
                 .is_none()
         );

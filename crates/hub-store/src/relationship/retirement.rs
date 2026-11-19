@@ -780,7 +780,11 @@ pub(crate) fn apply_retirement_in_write(
                 write_application_in_write(write, prepared, key.as_slice())?;
             }
             if changed || removed {
-                crate::account_evidence::touch_in_write(write, prepared.local_account)?;
+                crate::account_evidence::touch_peer_in_write(
+                    write,
+                    prepared.local_account,
+                    prepared.peer_account,
+                )?;
                 return Ok(RelationshipRetirementOutcome::Applied);
             }
         }
@@ -856,7 +860,11 @@ pub(crate) fn apply_retirement_in_write(
     }
     // Bulk usage and anti-replay pins stay unchanged. This touch invalidates
     // any cached projection or action proof prepared before this flag.
-    crate::account_evidence::touch_in_write(write, prepared.local_account)?;
+    crate::account_evidence::touch_peer_in_write(
+        write,
+        prepared.local_account,
+        prepared.peer_account,
+    )?;
 
     Ok(if retiring {
         RelationshipRetirementOutcome::Applied

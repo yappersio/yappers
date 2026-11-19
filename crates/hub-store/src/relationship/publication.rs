@@ -40,7 +40,7 @@ use super::{
     RelationshipRepository, RelationshipStoreError, keys,
     repository::{
         MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS, append_verified_lane_in_write, apply_usage_delta,
-        persist_usage, read_account_usage, read_directory_usage,
+        persist_peer_usage, persist_usage, read_account_usage, read_directory_usage,
     },
     request_nodes::document_usage,
     reservation::{self, RelationshipPeerReservation},
@@ -334,7 +334,12 @@ impl RelationshipRepository<'_> {
                 return Err(RelationshipStoreError::PublicationCasConflict);
             }
         }
-        persist_usage(&write, &account_usage, &directory_usage)?;
+        persist_peer_usage(
+            &write,
+            &account_usage,
+            &directory_usage,
+            reservation.descriptor.peer_account,
+        )?;
         write.commit()?;
         Ok(true)
     }
@@ -1032,7 +1037,12 @@ impl RelationshipRepository<'_> {
         write
             .open_table(schema::RELATIONSHIP_PUBLICATION)?
             .insert(key.as_slice(), marker_bytes.as_slice())?;
-        persist_usage(&write, &account_usage, &directory_usage)?;
+        persist_peer_usage(
+            &write,
+            &account_usage,
+            &directory_usage,
+            descriptor.id_body.peer_account,
+        )?;
         write.commit()?;
         Ok(PublishedRelationshipPublication { marker, document })
     }
@@ -1921,7 +1931,12 @@ pub(crate) fn publish_authored_relationship_in_write(
             reservation_key.as_slice(),
             reservation::encode(&reservation)?.as_slice(),
         )?;
-    persist_usage(write, &account_usage, &directory_usage)?;
+    persist_peer_usage(
+        write,
+        &account_usage,
+        &directory_usage,
+        descriptor.id_body.peer_account,
+    )?;
     Ok(AuthoredRelationshipPublication {
         target_event_id,
         document,
@@ -2219,7 +2234,12 @@ fn stage_in_write(
     });
     crate::inbox::retention::pin_receipt(write, staging.packet_id, &receipt_witness)
         .map_err(|error| RelationshipStoreError::Inbox(Box::new(error)))?;
-    persist_usage(write, &account_usage, &directory_usage)?;
+    persist_peer_usage(
+        write,
+        &account_usage,
+        &directory_usage,
+        reservation.descriptor.peer_account,
+    )?;
     Ok(RelationshipStagingDisposition::Staged)
 }
 

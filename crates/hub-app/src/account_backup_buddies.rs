@@ -213,13 +213,9 @@ impl HubApp {
         local: AccountId,
     ) -> Result<std::collections::BTreeSet<AccountId>, BackupBuddyError> {
         let blocks = self.store().account_blocks(local)?;
-        let view = self.current_account_view(local)?;
+        let view = self.current_view(local)?;
         Ok(view
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
+            .contacts()
             .filter(|contact| {
                 matches!(
                     contact.state,
@@ -271,14 +267,10 @@ impl HubApp {
         if self.account_block(local, peer)?.is_some() {
             return Ok(false);
         }
-        let view = self.current_account_view(local)?;
+        let view = self.current_view(local)?;
         Ok(view
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .any(|contact| contact.peer_account == peer && contact.state == ContactState::ACCEPTED))
+            .contact(peer)
+            .is_some_and(|contact| contact.state == ContactState::ACCEPTED))
     }
 }
 

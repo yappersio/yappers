@@ -1104,13 +1104,7 @@ impl<'app> ShortCodes<'app> {
     /// The display name of the local account `account_id`'s profile, as a
     /// friend code's ticket carries it.
     pub(crate) fn local_label(&self, account_id: AccountId) -> Option<String> {
-        let profile = self
-            .app
-            .current_account_view(account_id)
-            .ok()?
-            .snapshot
-            .id_body
-            .profile?;
+        let profile = self.app.current_view(account_id).ok()?.profile().cloned()?;
         let name = profile.display_name.as_str();
         (!name.is_empty()
             && name.len() <= SHORT_CODE_LABEL_BYTES

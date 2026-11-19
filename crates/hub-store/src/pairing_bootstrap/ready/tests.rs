@@ -4,7 +4,7 @@ use hub_core::{
         CatalogIdBody, CatalogPageUnsigned, CatalogRequestUnsigned, derive_catalog_id,
     },
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{AccountId, AccountViewCheckpointId, IrohEndpointId, ManifestId, PairingSessionId},
+    ids::{AccountId, IrohEndpointId, ManifestId, PairingSessionId},
     manifest::{ActiveDevices, DeviceManifest, derive_manifest_id},
     pairing_bootstrap::{
         PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
@@ -131,7 +131,7 @@ impl Fixture {
                 catalog_id,
                 ready_manifest_id: manifest.manifest_id,
                 writer_authority: PairingWriterAuthority::Enabled(manifest.manifest_id),
-                checkpoint_id: AccountViewCheckpointId::from_bytes([53; 32]),
+                view_root: [53; 32],
                 writer_device_id: writer.device_id(),
                 writer_device_generation: writer.generation(),
                 responder_device_id: responder.device_id(),

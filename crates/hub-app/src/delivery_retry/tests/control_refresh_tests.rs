@@ -175,7 +175,7 @@ async fn queued_friend_removal_refreshes_without_an_accepted_contact() {
     let checkpoint = remover_app
         .store()
         .account_views()
-        .load_current_checkpoint(remover_account)
+        .materialize_current_checkpoint(remover_account)
         .unwrap()
         .unwrap();
     let contact = checkpoint

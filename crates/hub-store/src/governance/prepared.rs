@@ -545,7 +545,7 @@ fn apply_prepared_in_write(
         &prepared.reference_rows,
     )?;
     apply_raw_guard(write, schema::GOVERNANCE_FRONTIER, &prepared.frontier)?;
-    crate::account_evidence::touch_in_write(write, prepared.account_id)
+    crate::account_evidence::touch_account_in_write(write, prepared.account_id)
         .map_err(GovernanceDeltaApplyError::Store)?;
     Ok(GovernanceDeltaApplyOutcome::Applied)
 }

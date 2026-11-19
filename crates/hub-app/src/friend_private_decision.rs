@@ -110,18 +110,14 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         let account_id = identity.account_id();
         let (view, _) = self.app.friend_view(account_id, SettleWait::Wait)?;
         if view.retirements().contains_key(&peer_account) {
-            let retained = self.app.behind_relationship_publications(account_id, || {
-                self.app.prepare_rebuilt_account_view(account_id)
-            })?;
-            validate_device(
-                &retained.checkpoint.checkpoint().snapshot.id_body.manifest,
-                device,
-            )?;
-            if let Some(operation_id) = retained
-                .relationships
+            validate_device(&view.checkpoint().snapshot.id_body.manifest, device)?;
+            if let Some(operation_id) = view
+                .checkpoint()
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
                 .iter()
-                .filter(|pair| pair.retired().is_some())
-                .filter_map(|pair| pair.contact())
                 .find(|contact| {
                     contact.peer_account == peer_account
                         && contact.state == ContactState::IGNORED
@@ -899,16 +895,17 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         created_at_ms: u64,
     ) -> Result<Option<(OperationId, OperationId)>, FriendPrivateDecisionError> {
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let prepared = match self.app.behind_relationship_publications(account_id, || {
-                self.app.rebuild_account_view_preparation(account_id)
-            }) {
+            let view = match self
+                .app
+                .behind_relationship_publications(account_id, || self.app.current_view(account_id))
+            {
                 // Lost to another evidence write: the next try rebuilds, as after a moved head.
                 Err(error) if lost_view_publication(&error) => continue,
                 prepared => prepared?,
             };
-            let target = prepared.core_authoring_target()?;
-            let checkpoint = prepared.checkpoint.checkpoint();
-            let manifest = &checkpoint.snapshot.id_body.manifest;
+            let authoring = self.app.prepare_account_authoring(account_id)?;
+            let target = authoring.core_authoring_target()?;
+            let manifest = view.manifest();
             validate_device(manifest, device)?;
             let Some(blocked_operation_id) = self.app.account_block(account_id, peer_account)?
             else {
@@ -995,16 +992,19 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         let mut close_intent = None;
 
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let prepared = match self.app.settled_read(account_id, wait, || {
-                self.app.rebuild_account_view_preparation(account_id)
-            }) {
+            let view = match self
+                .app
+                .settled_peer_read(account_id, peer_account, wait, || {
+                    self.app.current_view(account_id)
+                }) {
                 // Lost to another evidence write: the next try rebuilds, as after a moved head.
                 Err(error) if lost_view_publication(&error) => continue,
                 prepared => prepared?,
             };
-            let target = prepared.core_authoring_target()?;
-            let checkpoint = prepared.checkpoint.checkpoint();
-            let manifest = &checkpoint.snapshot.id_body.manifest;
+            let authoring = self.app.prepare_account_authoring(account_id)?;
+            let target = authoring.core_authoring_target()?;
+            let checkpoint = view.materialize_checkpoint()?;
+            let manifest = view.manifest();
             validate_device(manifest, device)?;
             if kind == FriendPrivateDecisionKind::Blocked
                 && let Some(operation_id) = self.app.account_block(account_id, peer_account)?
@@ -1016,7 +1016,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     write: FriendPrivateDecisionWrite::AlreadyApplied,
                 });
             }
-            let context = decision_context(checkpoint, peer_account, request_id, kind)?;
+            let context = decision_context(&view, peer_account, request_id, kind)?;
             if context
                 .state
                 .is_some_and(|state| state_matches(state, kind))
@@ -1055,7 +1055,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     self.app,
                     account_id,
                     peer_account,
-                    checkpoint,
+                    &checkpoint,
                     context.request.map(|(_, requested)| requested),
                 )?,
             };
@@ -1193,18 +1193,12 @@ fn begin_block_close(
 }
 
 fn decision_context(
-    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    view: &hub_store::CurrentAccountView,
     peer_account: AccountId,
     supplied_request_id: Option<FriendRequestId>,
     kind: FriendPrivateDecisionKind,
 ) -> Result<DecisionContext, FriendPrivateDecisionError> {
-    let contact = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .find(|contact| contact.peer_account == peer_account);
+    let contact = view.contact(peer_account);
     let requested = contact.and_then(|contact| contact.requested.as_ref());
     let request = contact
         .and_then(|contact| contact.request_id)

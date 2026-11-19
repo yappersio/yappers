@@ -1881,9 +1881,9 @@ fn marker_free_account_view_rebuild_survives_restart() {
         reopened
             .store()
             .account_views()
-            .load_current_checkpoint(account_id)
+            .materialize_current_checkpoint(account_id)
             .unwrap(),
-        Some(checkpoint)
+        Some(std::sync::Arc::new(checkpoint))
     );
 }
 
@@ -1916,7 +1916,7 @@ async fn private_ignore_is_idempotent_and_survives_restart() {
     let checkpoint = app
         .store()
         .account_views()
-        .load_current_checkpoint(receiver_account)
+        .materialize_current_checkpoint(receiver_account)
         .unwrap()
         .unwrap();
     assert!(
@@ -1968,7 +1968,7 @@ async fn private_ignore_is_idempotent_and_survives_restart() {
     let checkpoint = reopened
         .store()
         .account_views()
-        .load_current_checkpoint(receiver_account)
+        .materialize_current_checkpoint(receiver_account)
         .unwrap()
         .unwrap();
     assert!(checkpoint.snapshot.id_body.contacts.is_empty());
@@ -2039,7 +2039,7 @@ async fn private_block_is_idempotent_and_survives_restart() {
     let checkpoint = app
         .store()
         .account_views()
-        .load_current_checkpoint(receiver_account)
+        .materialize_current_checkpoint(receiver_account)
         .unwrap()
         .unwrap();
     let contact = &checkpoint.snapshot.id_body.contacts.as_slice()[0];
@@ -2054,7 +2054,7 @@ async fn private_block_is_idempotent_and_survives_restart() {
     let checkpoint = reopened
         .store()
         .account_views()
-        .load_current_checkpoint(receiver_account)
+        .materialize_current_checkpoint(receiver_account)
         .unwrap()
         .unwrap();
     let contact = &checkpoint.snapshot.id_body.contacts.as_slice()[0];
@@ -2096,7 +2096,7 @@ async fn accept_publishes_relationship_and_decision_outbox_atomically() {
     let pending = app
         .store()
         .account_views()
-        .load_current_checkpoint(receiver_account)
+        .materialize_current_checkpoint(receiver_account)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -2133,7 +2133,7 @@ async fn accept_publishes_relationship_and_decision_outbox_atomically() {
         reopened
             .store()
             .account_views()
-            .load_current_checkpoint(receiver_account)
+            .materialize_current_checkpoint(receiver_account)
             .unwrap()
             .unwrap()
             .snapshot
@@ -2211,7 +2211,7 @@ async fn authored_request_accept_then_outbound_origin_block_converges() {
     let pending = sender_app
         .store()
         .account_views()
-        .load_current_checkpoint(sender_account)
+        .materialize_current_checkpoint(sender_account)
         .unwrap()
         .unwrap();
     assert!(
@@ -2282,7 +2282,7 @@ async fn authored_request_accept_then_outbound_origin_block_converges() {
         let checkpoint = app
             .store()
             .account_views()
-            .load_current_checkpoint(account)
+            .materialize_current_checkpoint(account)
             .unwrap()
             .unwrap();
         let contact = checkpoint
@@ -2313,7 +2313,7 @@ async fn authored_request_accept_then_outbound_origin_block_converges() {
     let checkpoint = sender_app
         .store()
         .account_views()
-        .load_current_checkpoint(sender_account)
+        .materialize_current_checkpoint(sender_account)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -2408,7 +2408,7 @@ async fn accepted_contact_manifest_adoption_denies_stale_published_source() {
     let checkpoint = sender_app
         .store()
         .account_views()
-        .load_current_checkpoint(sender_account)
+        .materialize_current_checkpoint(sender_account)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -2484,7 +2484,7 @@ async fn accepted_contact_manifest_adoption_denies_stale_published_source() {
         sender_app
             .store()
             .account_views()
-            .load_current_checkpoint(sender_account)
+            .materialize_current_checkpoint(sender_account)
             .unwrap()
             .is_none()
     );
@@ -2771,7 +2771,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         let checkpoint = app
             .store()
             .account_views()
-            .load_current_checkpoint(account)
+            .materialize_current_checkpoint(account)
             .unwrap()
             .unwrap();
         assert!(

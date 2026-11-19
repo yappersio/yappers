@@ -23,7 +23,7 @@ use crate::{
 use super::{
     RelationshipRepository, RelationshipStoreError, keys,
     repository::{
-        append_verified_lane_in_write, persist_usage, read_account_usage, read_directory_usage,
+        append_verified_lane_in_write, persist_peer_usage, read_account_usage, read_directory_usage,
     },
     reservation,
 };
@@ -406,6 +406,7 @@ impl RelationshipRepository<'_> {
         super::request_nodes::apply_delta(
             &write,
             descriptor.account_id(),
+            descriptor.id_body.peer_account,
             previous_nodes,
             super::request_nodes::usage(&records)?,
         )?;
@@ -454,7 +455,12 @@ impl RelationshipRepository<'_> {
                 reservation_key.as_slice(),
                 reservation::encode(&reservation)?.as_slice(),
             )?;
-        persist_usage(&write, &account_usage, &directory_usage)?;
+        persist_peer_usage(
+            &write,
+            &account_usage,
+            &directory_usage,
+            descriptor.id_body.peer_account,
+        )?;
         persist_prepared_peer_states_in_transaction(
             &write,
             descriptor.account_id(),

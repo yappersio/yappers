@@ -92,7 +92,7 @@ fn own_backup_adoption_is_idempotent_and_journal_waits_for_finish() {
             .unwrap()
     );
     assert!(app.pending_account_backup_adoption().unwrap().is_none());
-    let view = app.current_account_view(identity.account_id()).unwrap();
+    let view = app.current_checkpoint(identity.account_id()).unwrap();
     assert_eq!(
         view.snapshot.id_body.profile.unwrap().display_name.as_str(),
         "Backed up"
@@ -285,7 +285,7 @@ fn records_of_a_device_this_account_never_authorized_are_not_merged() {
         .unwrap();
     assert_eq!(adoption.account_records_merged, 0);
     assert!(adoption.account_records_left > 0);
-    let view = target.current_account_view(identity.account_id()).unwrap();
+    let view = target.current_checkpoint(identity.account_id()).unwrap();
     assert!(
         view.snapshot
             .id_body

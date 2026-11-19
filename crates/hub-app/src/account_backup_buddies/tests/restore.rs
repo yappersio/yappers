@@ -44,7 +44,7 @@ async fn restored_friendship(via_buddy: bool) {
     let target_root = root(&target);
     assert!(
         target
-            .current_account_view(local)
+            .current_checkpoint(local)
             .unwrap()
             .snapshot
             .id_body
@@ -125,7 +125,7 @@ async fn restored_friendship(via_buddy: bool) {
         .adopt_account_backup(Some(&target_root), &bytes)
         .unwrap();
     assert_eq!(adopted.contacts, 1);
-    let view = target.current_account_view(local).unwrap();
+    let view = target.current_checkpoint(local).unwrap();
     assert!(
         view.snapshot
             .id_body
@@ -289,7 +289,7 @@ async fn restore_after_the_author_is_removed(friend_after_seal: bool) {
         restored.store().governance().frontier(local).unwrap() != frontier,
         friend_after_seal
     );
-    let view = restored.current_account_view(local).unwrap();
+    let view = restored.current_checkpoint(local).unwrap();
     for friend in [asked_server.account(), asker_server.account()] {
         assert!(
             view.snapshot

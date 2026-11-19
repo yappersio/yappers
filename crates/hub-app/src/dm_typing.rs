@@ -167,20 +167,16 @@ impl DmTypingRegistry {
         if peers.is_empty() {
             return;
         }
-        let checkpoint = app
+        let view = app
             .store()
             .account_views()
-            .load_current_checkpoint(account)
+            .current_view(account)
             .ok()
             .flatten();
         let accepted = |peer: &AccountId| {
-            checkpoint.as_ref().is_some_and(|checkpoint| {
-                let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
-                contacts
-                    .binary_search_by_key(peer, |contact| contact.peer_account)
-                    .is_ok_and(|index| {
-                        contacts[index].state == hub_core::wire::ContactState::ACCEPTED
-                    })
+            view.as_ref().is_some_and(|view| {
+                view.contact(*peer)
+                    .is_some_and(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
             })
         };
         let ended = peers

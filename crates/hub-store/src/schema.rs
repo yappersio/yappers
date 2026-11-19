@@ -278,6 +278,11 @@ pub(crate) const DOCUMENT_ORIGIN_DESCRIPTORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("document_origin_descriptors");
 pub(crate) const DOCUMENT_ACCOUNT_STATE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("document_account_state");
+// P-2: the document ids of each account's own documents, so the account half of the account
+// view reads no relationship document. Derived from DOCUMENTS and rebuilt once on open when
+// absent.
+pub(crate) const DOCUMENT_ACCOUNT_INDEX: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("document_account_index");
 pub(crate) const DOCUMENT_RECOVERY: TableDefinition<&[u8], u64> =
     TableDefinition::new("document_recovery");
 pub(crate) const CHECKPOINTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("checkpoints");
@@ -330,8 +335,14 @@ pub(crate) const RELATIONSHIP_EVENT_PUBLICATION: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_event_publication");
 pub(crate) const RELATIONSHIP_STAGING: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_staging");
-pub(crate) const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("account_view_checkpoints");
+pub(crate) const ACCOUNT_VIEW_HEADER: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_view_header");
+pub(crate) const ACCOUNT_VIEW_STATE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_view_state");
+pub(crate) const ACCOUNT_VIEW_PEERS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_view_peers");
+pub(crate) const ACCOUNT_VIEW_DIRTY_PEERS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_view_dirty_peers");
 // Rule G (AP-5): per account, the highest account-core generation this device applied or was
 // seeded with, a 4-byte big-endian value. It only rises; a publication never removes it.
 pub(crate) const ACCOUNT_CORE_ANCHORS: TableDefinition<&[u8], &[u8]> =
@@ -340,15 +351,6 @@ pub(crate) const ACCOUNT_CORE_ANCHORS: TableDefinition<&[u8], &[u8]> =
 // write that changes a row the evidence loader reads (see `account_evidence`).
 pub(crate) const ACCOUNT_EVIDENCE_REVISION: TableDefinition<&[u8], u64> =
     TableDefinition::new("account_evidence_revision");
-// MEDIUM-4: per account, the peers its last published account view shows Accepted, kept while
-// only relationship peers' own evidence changes, and the pairs whose evidence changed since
-// (see `account_evidence`).
-pub(crate) const ACCOUNT_VIEW_ACCEPTED_PEERS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("account_view_accepted_peers");
-pub(crate) const ACCOUNT_VIEW_ACCEPTED_CONTACTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("account_view_accepted_contacts");
-pub(crate) const ACCOUNT_VIEW_TOUCHED_PAIRS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("account_view_touched_pairs");
 pub(crate) const PEER_GOVERNANCE_EVIDENCE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_evidence");
 pub(crate) const PEER_GOVERNANCE_FRONTIER: TableDefinition<&[u8], &[u8]> =
@@ -487,7 +489,7 @@ pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
 pub(crate) const MESSAGE_ARCHIVE_PENDING_CLEANUP: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_pending_cleanup");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     MESSAGE_ARCHIVE_PENDING_CLEANUP,
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_ADMISSION_SCOPES,
@@ -510,7 +512,10 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     RELATIONSHIP_PUBLICATION,
     RELATIONSHIP_EVENT_PUBLICATION,
     RELATIONSHIP_STAGING,
-    ACCOUNT_VIEW_CHECKPOINTS,
+    ACCOUNT_VIEW_HEADER,
+    ACCOUNT_VIEW_STATE,
+    ACCOUNT_VIEW_PEERS,
+    ACCOUNT_VIEW_DIRTY_PEERS,
     ACCOUNT_CORE_ANCHORS,
     PEER_GOVERNANCE_EVIDENCE,
     PEER_GOVERNANCE_FRONTIER,

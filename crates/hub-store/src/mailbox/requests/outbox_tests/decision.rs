@@ -300,7 +300,7 @@ fn signed_decision_document_outbox_and_compact_intent_commit_or_roll_back_togeth
             .unwrap();
         if stale {
             let tx = crate::durable_write(&f.store.database()).unwrap();
-            crate::account_evidence::touch_in_write(&tx, local).unwrap();
+            crate::account_evidence::touch_account_in_write(&tx, local).unwrap();
             tx.commit().unwrap();
         }
         let before = f.store.persisted_rows_fingerprint().unwrap();

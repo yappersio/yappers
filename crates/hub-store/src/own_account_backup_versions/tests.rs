@@ -286,7 +286,7 @@ fn stale_snapshot_never_advances_floor_or_calls_file_promoter() {
     let verified = verify_account_backup(&bytes, owner()).unwrap();
     let binding = export_binding(&store);
     let write = store.database().begin_write().unwrap();
-    crate::account_evidence::touch_in_write(&write, owner()).unwrap();
+    crate::account_evidence::touch_account_in_write(&write, owner()).unwrap();
     write.commit().unwrap();
     let before = store.own_account_backup_versions().state(owner()).unwrap();
     assert!(matches!(

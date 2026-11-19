@@ -70,7 +70,6 @@ struct AccountSlots {
     facts: BTreeMap<RoomId, (u64, bool)>,
     pending_rooms: BTreeMap<RoomId, usize>,
     pending_friends: BTreeMap<AccountId, usize>,
-    retirement_after: Option<hub_core::ids::DocumentId>,
 }
 #[derive(Clone, Copy)]
 enum Target {
@@ -118,30 +117,6 @@ impl Drop for ActionReservation {
     }
 }
 impl ActionSlots {
-    pub(crate) fn retirement_cursor(
-        &self,
-        account: AccountId,
-    ) -> Option<hub_core::ids::DocumentId> {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .accounts
-            .get(&account)
-            .and_then(|slots| slots.retirement_after)
-    }
-    pub(crate) fn set_retirement_cursor(
-        &self,
-        account: AccountId,
-        after: Option<hub_core::ids::DocumentId>,
-    ) {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .accounts
-            .entry(account)
-            .or_default()
-            .retirement_after = after;
-    }
     pub(crate) fn reserve_eviction(
         self: &Arc<Self>,
         account: AccountId,
@@ -426,8 +401,8 @@ impl HubApp {
         ),
         RebuildAccountViewError,
     > {
-        // Three rebuilds at most, each read back by the next pass; a rebuild whose publication
-        // lost to another evidence write runs again in this loop.
+        // Three refreshes at most, each read back by the next pass; a publication that lost to
+        // another evidence write runs again in this loop.
         for attempt in 0..4 {
             if let Some((view, receipt)) = self.network_route_changes.published(account)
                 && self
@@ -441,11 +416,24 @@ impl HubApp {
             if attempt == 3 {
                 break;
             }
-            if let Err(error) = self.rebuild_account_reduction(account)
-                && !crate::account_view_publication::lost_view_publication(&error)
-            {
-                return Err(error);
-            }
+            let view = match self.current_view(account) {
+                Ok(view) => view,
+                Err(error) if crate::account_view_publication::lost_view_publication(&error) => {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let checkpoint = view.materialize_checkpoint().map_err(|error| {
+                RebuildAccountViewError::Store(hub_store::AccountViewCheckpointStoreError::Store(
+                    error,
+                ))
+            })?;
+            let (validated, receipt) = self
+                .store()
+                .account_views()
+                .validated_view_for_checkpoint(checkpoint)?;
+            self.remember_network_route_projection(Arc::clone(&validated), receipt.clone());
+            return Ok((validated, receipt));
         }
         Err(RebuildAccountViewError::Store(
             hub_store::AccountViewCheckpointStoreError::CandidateChanged,

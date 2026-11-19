@@ -72,6 +72,17 @@ impl<'store> RelationshipRepository<'store> {
         Self { store }
     }
 
+    /// `local_account`'s durable publication gate count for `peer_account`: non-zero while a
+    /// relationship publication for the pair is staged and its own view is not published.
+    pub fn peer_publication_gate(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> Result<u32, RelationshipStoreError> {
+        let read = self.store.database().begin_read()?;
+        reservation::publication_gate_in_read(&read, local_account, peer_account)
+    }
+
     pub fn append_verified_lane(
         &self,
         local_account: AccountId,
@@ -319,7 +330,7 @@ fn append_verified_lane_in_write_inner(
         )?;
     if created_peer_reservation {
         let reservation =
-            RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
+            RelationshipPeerReservation::reserved(local_account, document_id, descriptor.clone());
         write
             .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
             .insert(
@@ -327,7 +338,12 @@ fn append_verified_lane_in_write_inner(
                 reservation::encode(&reservation)?.as_slice(),
             )?;
     }
-    persist_usage(write, &account_usage, &directory_usage)?;
+    persist_peer_usage(
+        write,
+        &account_usage,
+        &directory_usage,
+        descriptor.peer_account,
+    )?;
     Ok(RelationshipAppendOutcome {
         inserted_events: u16::try_from(new_ids.len()).expect("lane event bound fits u16"),
         created_peer_reservation,
@@ -640,15 +656,14 @@ pub(super) fn apply_usage_delta(
     Ok(())
 }
 
-/// Writes the account and directory usage. Every relationship write persists the usage in its
-/// transaction, so this is also where the account's view learns its evidence changed: the
-/// reservations, publications and staging it reads move together with the usage.
+/// Writes the account and directory usage. The caller names the view touch the write makes:
+/// [`persist_peer_usage`] for one pair's evidence, [`persist_account_usage`] for the account's
+/// own. The reservations, publications and staging the view reads move together with the usage.
 pub(crate) fn persist_usage(
     write: &redb::WriteTransaction,
     account: &repository_usage::RelationshipUsage,
     directory: &repository_usage::RelationshipDirectoryUsage,
 ) -> Result<(), RelationshipStoreError> {
-    crate::account_evidence::touch_in_write(write, account.local_account)?;
     write.open_table(schema::RELATIONSHIP_USAGE)?.insert(
         account.local_account.as_bytes().as_slice(),
         repository_usage::encode_relationship_usage(account)?.as_slice(),
@@ -659,5 +674,28 @@ pub(crate) fn persist_usage(
             repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
             repository_usage::encode_relationship_directory_usage(directory)?.as_slice(),
         )?;
+    Ok(())
+}
+
+/// [`persist_usage`] for one relationship peer's evidence (P-2).
+pub(crate) fn persist_peer_usage(
+    write: &redb::WriteTransaction,
+    account: &repository_usage::RelationshipUsage,
+    directory: &repository_usage::RelationshipDirectoryUsage,
+    peer_account: AccountId,
+) -> Result<(), RelationshipStoreError> {
+    persist_usage(write, account, directory)?;
+    crate::account_evidence::touch_peer_in_write(write, account.local_account, peer_account)?;
+    Ok(())
+}
+
+/// [`persist_usage`] for the account's own evidence (P-2).
+pub(crate) fn persist_account_usage(
+    write: &redb::WriteTransaction,
+    account: &repository_usage::RelationshipUsage,
+    directory: &repository_usage::RelationshipDirectoryUsage,
+) -> Result<(), RelationshipStoreError> {
+    persist_usage(write, account, directory)?;
+    crate::account_evidence::touch_account_in_write(write, account.local_account)?;
     Ok(())
 }

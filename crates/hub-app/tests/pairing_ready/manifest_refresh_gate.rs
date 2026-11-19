@@ -578,7 +578,7 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
     let checkpoint_before_replay = app
         .store()
         .account_views()
-        .load_current_checkpoint(fixture.account_id())
+        .materialize_current_checkpoint(fixture.account_id())
         .unwrap();
     let (_, replay_request, replay_pages) = fixture.signed_refresh_for_requester_manifest(
         governance,
@@ -593,7 +593,7 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
     assert_eq!(
         app.store()
             .account_views()
-            .load_current_checkpoint(fixture.account_id())
+            .materialize_current_checkpoint(fixture.account_id())
             .unwrap(),
         checkpoint_before_replay
     );

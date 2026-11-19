@@ -8,7 +8,8 @@ use hub_core::{
 };
 use hub_crypto::CryptographicallyVerifiedHubCard;
 use hub_viewbase::{
-    BlockInterval, ManifestCatalog, ValidatedManifest, validate_complete_governance,
+    BlockInterval, ManifestCatalog, ValidatedAccountViewCheckpoint, ValidatedManifest,
+    validate_complete_governance,
 };
 use redb::ReadableTable;
 
@@ -37,20 +38,11 @@ use super::{
 const PREPARED_DIGEST_DOMAIN: &str = "hub.prepared-pairing-ready-transition.v1";
 const MAX_EVIDENCE_GUARD_BYTES: usize =
     super::VALUE_HEADER_BYTES + super::MAX_PAIRING_CATCH_UP_BYTES;
-const MAX_CHECKPOINT_BYTES: usize = hub_core::limits::ACCOUNT_VIEW_CHECKPOINT_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RawValueGuard {
     bytes: u64,
     digest: [u8; 32],
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct RawMutation {
-    key: Vec<u8>,
-    expected: Option<Vec<u8>>,
-    proposed: Option<Vec<u8>>,
-    maximum_bytes: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -66,7 +58,10 @@ pub(crate) struct PreparedPairingReadyTransition {
     trusted_manifest: PreparedTrustedManifestGuard,
     peer_identity: [u8; 32],
     hub_cards: PreparedHubCardBatch,
-    checkpoint: RawMutation,
+    checkpoint_bytes: Vec<u8>,
+    header: hub_core::account_view::AccountViewHeader,
+    peers: BTreeMap<AccountId, hub_core::account_view::AccountViewPeerRow>,
+    state: hub_core::account_view::AccountViewState,
     /// P-NO-CAPS D2: the checkpoint's block index, written beside it.
     blocks: BTreeMap<AccountId, OperationId>,
     /// The checkpoint's block intervals, recorded beside the index.
@@ -77,17 +72,25 @@ pub(crate) struct PreparedPairingReadyTransition {
     _seal: Seal,
 }
 
+impl PreparedPairingReadyTransition {
+    /// P-2: the row-set root this transition commits, the device-local pairing-ready identity.
+    pub(crate) fn view_root(&self) -> [u8; 32] {
+        self.state.view_root
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Seal;
 
 pub(crate) fn prepare_in_read(
     read: &redb::ReadTransaction,
     candidate: &UntrustedAccountViewEvidence,
-    checkpoint: &AccountViewCheckpoint,
+    validated: &ValidatedAccountViewCheckpoint,
     checkpoint_bytes: Vec<u8>,
     blocks: &BTreeMap<AccountId, OperationId>,
     block_intervals: &BTreeMap<AccountId, Vec<BlockInterval>>,
 ) -> Result<PreparedPairingReadyTransition, PairingCatchUpStoreError> {
+    let checkpoint = validated.checkpoint();
     let account_evidence = candidate
         .prepared_account_cas()
         .ok_or(AccountViewCheckpointStoreError::CandidateMismatch)?
@@ -118,18 +121,19 @@ pub(crate) fn prepare_in_read(
     validate_catalog_manifests_in_read(read, prepared.catalog.manifest_refs.as_slice())?;
 
     let hub_cards = prepare_hub_card_batch(read, account_id, checkpoint, &prepared)?;
-    let ready = validate_ready_checkpoint(checkpoint, &manifest, &prepared)?;
+    let local_dep = crate::account_view::rows::local_dep(
+        candidate.governance_frontier(),
+        candidate.manifests(),
+    );
+    let (header, peers) =
+        crate::account_view::rows::row_set_from_validated(checkpoint, validated, local_dep)?;
+    let previous = crate::account_view::rows::read_state(read, account_id)?;
+    let state =
+        crate::account_view::rows::state_for_publication(previous.as_ref(), &header, &peers);
+    let ready = validate_ready_checkpoint(checkpoint, &manifest, &prepared, state.view_root)?;
     let next_bootstrap = ready_bootstrap(&bootstrap, ready)?;
     let ready_bytes = crate::pairing_bootstrap::encode_bootstrap_value(&next_bootstrap)?;
     let bootstrap = state::prepare_mutation_in_read(read, account_id, Some(ready_bytes.clone()))?;
-
-    let checkpoint_mutation = prepare_raw_mutation(
-        read,
-        schema::ACCOUNT_VIEW_CHECKPOINTS,
-        account_id.as_bytes().to_vec(),
-        Some(checkpoint_bytes),
-        MAX_CHECKPOINT_BYTES,
-    )?;
     let catalog_id = derive_catalog_id(&prepared.catalog)
         .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?;
     let catalog_identity = serialized_digest(&prepared.catalog)?;
@@ -147,7 +151,10 @@ pub(crate) fn prepare_in_read(
         trusted_manifest,
         peer_identity,
         hub_cards,
-        checkpoint: checkpoint_mutation,
+        checkpoint_bytes,
+        header,
+        peers,
+        state,
         blocks: blocks.clone(),
         block_intervals: block_intervals.clone(),
         ready,
@@ -190,18 +197,14 @@ pub(crate) fn apply_in_write(
     )
     .map_err(|_| PairingCatchUpStoreError::PreparedStateChanged)?;
     let hub_cards = check_prepared_hub_card_batch_in_write(write, &prepared.hub_cards)?;
-    check_raw_mutation(
-        write,
-        schema::ACCOUNT_VIEW_CHECKPOINTS,
-        &prepared.checkpoint,
-    )?;
 
     apply_checked_hub_card_batch_in_write(hub_cards)?;
     state::apply_checked_in_write(bootstrap)?;
-    apply_raw_mutation(
+    crate::account_view::rows::apply_row_set_in_write(
         write,
-        schema::ACCOUNT_VIEW_CHECKPOINTS,
-        &prepared.checkpoint,
+        &prepared.header,
+        &prepared.peers,
+        &prepared.state,
     )?;
     crate::account_blocks::replace_in_write(write, prepared.account_id, &prepared.blocks)?;
     crate::account_blocks::record_intervals_in_write(
@@ -331,62 +334,37 @@ fn read_evidence_and_guard(
     Ok((evidence, guard))
 }
 
-fn prepare_raw_mutation(
-    read: &redb::ReadTransaction,
-    definition: redb::TableDefinition<'static, &'static [u8], &'static [u8]>,
-    key: Vec<u8>,
-    proposed: Option<Vec<u8>>,
-    maximum_bytes: usize,
-) -> Result<RawMutation, PairingCatchUpStoreError> {
-    if proposed
-        .as_ref()
-        .is_some_and(|value| value.len() > maximum_bytes)
+fn ensure_shape(prepared: &PreparedPairingReadyTransition) -> Result<(), PairingCatchUpStoreError> {
+    if prepared.digest != derive_digest(prepared)?
+        || prepared.account_evidence.account_id() != prepared.account_id
+        || prepared.ready.catalog_id != prepared.catalog_id
+        || prepared.ready.ready_manifest_id != prepared.manifest_id
+        || prepared.trusted_manifest.manifest_id() != prepared.manifest_id
+        || prepared.bootstrap.proposed_row() != Some(prepared.ready_bytes.as_slice())
+        || prepared.header.account_id != prepared.account_id
+        || prepared.state.account_id != prepared.account_id
     {
-        return Err(PairingCatchUpStoreError::CheckpointMismatch);
+        return Err(PairingCatchUpStoreError::Corrupt(
+            "prepared pairing-ready transition is invalid",
+        ));
     }
-    let table = read.open_table(definition)?;
-    let expected = table
-        .get(key.as_slice())?
-        .map(|value| {
-            if value.value().len() > maximum_bytes {
-                return Err(PairingCatchUpStoreError::CheckpointMismatch);
-            }
-            Ok(value.value().to_vec())
-        })
-        .transpose()?;
-    Ok(RawMutation {
-        key,
-        expected,
-        proposed,
-        maximum_bytes,
-    })
+    Ok(())
 }
 
-fn check_raw_mutation(
-    write: &redb::WriteTransaction,
-    definition: redb::TableDefinition<'static, &'static [u8], &'static [u8]>,
-    mutation: &RawMutation,
+fn ensure_writer_shape(
+    prepared: &PreparedPairingReadyTransition,
 ) -> Result<(), PairingCatchUpStoreError> {
-    if mutation
-        .proposed
-        .as_ref()
-        .is_some_and(|value| value.len() > mutation.maximum_bytes)
+    if prepared.account_evidence.account_id() != prepared.account_id
+        || prepared.ready.catalog_id != prepared.catalog_id
+        || prepared.ready.ready_manifest_id != prepared.manifest_id
+        || prepared.trusted_manifest.manifest_id() != prepared.manifest_id
+        || prepared.bootstrap.proposed_row() != Some(prepared.ready_bytes.as_slice())
+        || prepared.header.account_id != prepared.account_id
+        || prepared.state.account_id != prepared.account_id
     {
-        return Err(PairingCatchUpStoreError::CheckpointMismatch);
-    }
-    let table = write.open_table(definition)?;
-    let current = table.get(mutation.key.as_slice())?;
-    #[cfg(test)]
-    crate::peer_governance::record_prepared_writer_point_read();
-    let matches = match (current.as_ref(), mutation.expected.as_deref()) {
-        (None, None) => true,
-        (Some(current), Some(expected)) => {
-            current.value().len() <= mutation.maximum_bytes && current.value() == expected
-        }
-        _ => false,
-    };
-    if !matches {
-        return Err(PairingCatchUpStoreError::PreparedStateChanged);
+        return Err(PairingCatchUpStoreError::Corrupt(
+            "prepared pairing-ready transition is invalid",
+        ));
     }
     Ok(())
 }
@@ -415,112 +393,6 @@ fn check_exact_guard(
     Ok(())
 }
 
-fn apply_raw_mutation(
-    write: &redb::WriteTransaction,
-    definition: redb::TableDefinition<'static, &'static [u8], &'static [u8]>,
-    mutation: &RawMutation,
-) -> Result<(), PairingCatchUpStoreError> {
-    let mut table = write.open_table(definition)?;
-    match mutation.proposed.as_deref() {
-        Some(value) => {
-            table.insert(mutation.key.as_slice(), value)?;
-        }
-        None => {
-            table.remove(mutation.key.as_slice())?;
-        }
-    }
-    Ok(())
-}
-
-fn ensure_shape(prepared: &PreparedPairingReadyTransition) -> Result<(), PairingCatchUpStoreError> {
-    if prepared.digest != derive_digest(prepared)?
-        || prepared.account_evidence.account_id() != prepared.account_id
-        || prepared.ready.catalog_id != prepared.catalog_id
-        || prepared.ready.ready_manifest_id != prepared.manifest_id
-        || prepared.trusted_manifest.manifest_id() != prepared.manifest_id
-        || prepared.bootstrap.proposed_row() != Some(prepared.ready_bytes.as_slice())
-        || prepared.checkpoint.key.as_slice() != prepared.account_id.as_bytes().as_slice()
-    {
-        return Err(PairingCatchUpStoreError::Corrupt(
-            "prepared pairing-ready transition is invalid",
-        ));
-    }
-    Ok(())
-}
-
-fn ensure_writer_shape(
-    prepared: &PreparedPairingReadyTransition,
-) -> Result<(), PairingCatchUpStoreError> {
-    if prepared.account_evidence.account_id() != prepared.account_id
-        || prepared.ready.catalog_id != prepared.catalog_id
-        || prepared.ready.ready_manifest_id != prepared.manifest_id
-        || prepared.trusted_manifest.manifest_id() != prepared.manifest_id
-        || prepared.bootstrap.proposed_row() != Some(prepared.ready_bytes.as_slice())
-        || prepared.checkpoint.key.as_slice() != prepared.account_id.as_bytes().as_slice()
-    {
-        return Err(PairingCatchUpStoreError::Corrupt(
-            "prepared pairing-ready transition is invalid",
-        ));
-    }
-    Ok(())
-}
-
-fn derive_digest(
-    prepared: &PreparedPairingReadyTransition,
-) -> Result<[u8; 32], PairingCatchUpStoreError> {
-    let mut hasher = blake3::Hasher::new_derive_key(PREPARED_DIGEST_DOMAIN);
-    hasher.update(prepared.account_id.as_bytes());
-    hasher.update(&prepared.account_evidence.digest());
-    hasher.update(&prepared.bootstrap.digest());
-    hash_raw_guard(&mut hasher, prepared.evidence);
-    hasher.update(prepared.catalog_id.as_bytes());
-    hasher.update(&prepared.catalog_identity);
-    hasher.update(prepared.manifest_id.as_bytes());
-    hasher.update(&prepared.manifest_identity);
-    hasher.update(&prepared.trusted_manifest.digest());
-    hasher.update(&prepared.peer_identity);
-    hasher.update(&prepared.hub_cards.digest());
-    hash_mutation(&mut hasher, &prepared.checkpoint);
-    hasher.update(&(prepared.blocks.len() as u64).to_be_bytes());
-    for (peer_account, block) in &prepared.blocks {
-        hasher.update(peer_account.as_bytes());
-        hasher.update(block.as_bytes());
-    }
-    crate::account_blocks::hash_intervals(&mut hasher, &prepared.block_intervals);
-    hash_ready(&mut hasher, prepared.ready);
-    hash_bytes(&mut hasher, &prepared.ready_bytes);
-    Ok(*hasher.finalize().as_bytes())
-}
-
-fn serialized_digest<T: serde::Serialize>(value: &T) -> Result<[u8; 32], PairingCatchUpStoreError> {
-    let encoded =
-        postcard::to_allocvec(value).map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?;
-    Ok(*blake3::hash(&encoded).as_bytes())
-}
-
-fn hash_mutation(hasher: &mut blake3::Hasher, mutation: &RawMutation) {
-    hash_bytes(hasher, &mutation.key);
-    match mutation.expected.as_deref() {
-        Some(expected) => {
-            hasher.update(&[1]);
-            hash_bytes(hasher, expected);
-        }
-        None => {
-            hasher.update(&[0]);
-        }
-    }
-    match mutation.proposed.as_deref() {
-        Some(proposed) => {
-            hasher.update(&[1]);
-            hash_bytes(hasher, proposed);
-        }
-        None => {
-            hasher.update(&[0]);
-        }
-    }
-    hasher.update(&(mutation.maximum_bytes as u64).to_be_bytes());
-}
-
 fn hash_ready(hasher: &mut blake3::Hasher, ready: PairingReadyState) {
     hasher.update(ready.catalog_id.as_bytes());
     hasher.update(ready.ready_manifest_id.as_bytes());
@@ -533,7 +405,7 @@ fn hash_ready(hasher: &mut blake3::Hasher, ready: PairingReadyState) {
             hasher.update(&[0]);
         }
     }
-    hasher.update(ready.checkpoint_id.as_bytes());
+    hasher.update(&ready.view_root);
     hasher.update(ready.writer_device_id.as_bytes());
     hasher.update(&ready.writer_device_generation.to_be_bytes());
     hasher.update(ready.responder_device_id.as_bytes());
@@ -552,84 +424,43 @@ fn hash_raw_guard(hasher: &mut blake3::Hasher, guard: RawValueGuard) {
     hasher.update(&guard.digest);
 }
 
+fn derive_digest(
+    prepared: &PreparedPairingReadyTransition,
+) -> Result<[u8; 32], PairingCatchUpStoreError> {
+    let mut hasher = blake3::Hasher::new_derive_key(PREPARED_DIGEST_DOMAIN);
+    hasher.update(prepared.account_id.as_bytes());
+    hasher.update(&prepared.account_evidence.digest());
+    hasher.update(&prepared.bootstrap.digest());
+    hash_raw_guard(&mut hasher, prepared.evidence);
+    hasher.update(prepared.catalog_id.as_bytes());
+    hasher.update(&prepared.catalog_identity);
+    hasher.update(prepared.manifest_id.as_bytes());
+    hasher.update(&prepared.manifest_identity);
+    hasher.update(&prepared.trusted_manifest.digest());
+    hasher.update(&prepared.peer_identity);
+    hasher.update(&prepared.hub_cards.digest());
+    hash_bytes(&mut hasher, &prepared.checkpoint_bytes);
+    hasher.update(&serialized_digest(&prepared.header)?);
+    hasher.update(&serialized_digest(&prepared.peers)?);
+    hasher.update(&serialized_digest(&prepared.state)?);
+    hasher.update(&(prepared.blocks.len() as u64).to_be_bytes());
+    for (peer_account, block) in &prepared.blocks {
+        hasher.update(peer_account.as_bytes());
+        hasher.update(block.as_bytes());
+    }
+    crate::account_blocks::hash_intervals(&mut hasher, &prepared.block_intervals);
+    hash_ready(&mut hasher, prepared.ready);
+    hash_bytes(&mut hasher, &prepared.ready_bytes);
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn serialized_digest<T: serde::Serialize>(value: &T) -> Result<[u8; 32], PairingCatchUpStoreError> {
+    let encoded =
+        postcard::to_allocvec(value).map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?;
+    Ok(*blake3::hash(&encoded).as_bytes())
+}
+
 fn hash_bytes(hasher: &mut blake3::Hasher, value: &[u8]) {
     hasher.update(&(value.len() as u64).to_be_bytes());
     hasher.update(blake3::hash(value).as_bytes());
-}
-
-#[cfg(test)]
-mod tests {
-    use redb::ReadableDatabase;
-
-    use super::*;
-    use crate::Store;
-
-    #[test]
-    fn same_length_checkpoint_race_loses_exact_guard() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let store = Store::open(Some(temp.path())).expect("store");
-        let account_id = AccountId::from_bytes([211; 32]);
-        let read = store.database().begin_read().expect("read");
-        let prepared = prepare_raw_mutation(
-            &read,
-            schema::ACCOUNT_VIEW_CHECKPOINTS,
-            account_id.as_bytes().to_vec(),
-            Some(b"next".to_vec()),
-            MAX_CHECKPOINT_BYTES,
-        )
-        .expect("prepare");
-        drop(read);
-
-        let write = store.database().begin_write().expect("race write");
-        write
-            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-            .expect("table")
-            .insert(account_id.as_bytes().as_slice(), b"race".as_slice())
-            .expect("insert");
-        write.commit().expect("commit race");
-
-        let write = store.database().begin_write().expect("write");
-        assert!(matches!(
-            check_raw_mutation(&write, schema::ACCOUNT_VIEW_CHECKPOINTS, &prepared),
-            Err(PairingCatchUpStoreError::PreparedStateChanged)
-        ));
-    }
-
-    #[test]
-    fn raw_mutation_exact_replay_is_idempotent() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let account_id = AccountId::from_bytes([212; 32]);
-        let store = Store::open(Some(temp.path())).expect("store");
-        let read = store.database().begin_read().expect("read");
-        let prepared = prepare_raw_mutation(
-            &read,
-            schema::ACCOUNT_VIEW_CHECKPOINTS,
-            account_id.as_bytes().to_vec(),
-            Some(b"ready".to_vec()),
-            MAX_CHECKPOINT_BYTES,
-        )
-        .expect("prepare");
-        drop(read);
-        let write = store.database().begin_write().expect("write");
-        check_raw_mutation(&write, schema::ACCOUNT_VIEW_CHECKPOINTS, &prepared).expect("check");
-        apply_raw_mutation(&write, schema::ACCOUNT_VIEW_CHECKPOINTS, &prepared).expect("apply");
-        write.commit().expect("commit");
-
-        let read = store.database().begin_read().expect("read replay");
-        let prepared = prepare_raw_mutation(
-            &read,
-            schema::ACCOUNT_VIEW_CHECKPOINTS,
-            account_id.as_bytes().to_vec(),
-            Some(b"ready".to_vec()),
-            MAX_CHECKPOINT_BYTES,
-        )
-        .expect("prepare replay");
-        drop(read);
-        let write = store.database().begin_write().expect("write replay");
-        check_raw_mutation(&write, schema::ACCOUNT_VIEW_CHECKPOINTS, &prepared)
-            .expect("check replay");
-        apply_raw_mutation(&write, schema::ACCOUNT_VIEW_CHECKPOINTS, &prepared)
-            .expect("apply replay");
-        write.commit().expect("commit replay");
-    }
 }

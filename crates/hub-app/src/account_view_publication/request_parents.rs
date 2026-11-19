@@ -170,7 +170,12 @@ impl PairRequestEvidence {
                 .cloned()
                 .collect::<Vec<_>>()
                 .into(),
-            evidence,
+            evidence.governance(),
+            evidence
+                .peer_governance()
+                .iter()
+                .find(|peer| peer.peer_account == descriptor.peer_account)
+                .map_or(&[][..], |peer| peer.operations.as_slice()),
             &self.governance,
             &self.manifests,
             &self.peers,

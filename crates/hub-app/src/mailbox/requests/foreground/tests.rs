@@ -242,7 +242,7 @@ async fn live_eof_then_foreground_reconciliation_publishes_one_pending_node_from
         let view = sibling
             .store()
             .account_views()
-            .load_current_checkpoint(account)
+            .materialize_current_checkpoint(account)
             .unwrap()
             .unwrap();
         let provenance = view

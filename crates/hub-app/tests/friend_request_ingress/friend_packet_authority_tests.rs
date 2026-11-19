@@ -1273,7 +1273,7 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
     let sender_contact_state = sender_app
         .store()
         .account_views()
-        .load_current_checkpoint(sender_account)
+        .materialize_current_checkpoint(sender_account)
         .ok()
         .flatten()
         .and_then(|checkpoint| {
@@ -1323,7 +1323,7 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
     let receiver_checkpoint_after_ingress = receiver_app
         .store()
         .account_views()
-        .load_current_checkpoint(receiver_account)
+        .materialize_current_checkpoint(receiver_account)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1382,7 +1382,7 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
     let receiver_checkpoint_before_replay = receiver_app
         .store()
         .account_views()
-        .load_current_checkpoint(receiver_account)
+        .materialize_current_checkpoint(receiver_account)
         .unwrap()
         .unwrap();
     let receiver_peer_before_replay = receiver_app
@@ -1444,7 +1444,7 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
         receiver_app
             .store()
             .account_views()
-            .load_current_checkpoint(receiver_account)
+            .materialize_current_checkpoint(receiver_account)
             .unwrap()
             .unwrap(),
         receiver_checkpoint_before_replay

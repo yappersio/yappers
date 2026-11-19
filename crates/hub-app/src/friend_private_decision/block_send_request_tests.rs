@@ -80,7 +80,7 @@ fn invalidate_view(app: &HubApp, account: AccountId) {
     assert!(
         app.store()
             .account_views()
-            .load_current_checkpoint(account)
+            .materialize_current_checkpoint(account)
             .unwrap()
             .is_none()
     );
@@ -442,7 +442,7 @@ async fn a_send_holding_the_desktop_lock_never_waits_for_the_account_view() {
     invalidate_view(&alice.app, alice.account_id);
     let (rebuilding, release) = hold_next_rebuild(&alice.app);
     std::thread::scope(|scope| {
-        let rebuilder = scope.spawn(|| alice.app.current_account_view(alice.account_id).unwrap());
+        let rebuilder = scope.spawn(|| alice.app.current_checkpoint(alice.account_id).unwrap());
         rebuilding.recv().unwrap();
         let started = std::time::Instant::now();
         let result = enqueue(2_100);

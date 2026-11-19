@@ -460,8 +460,8 @@ impl ScopedMemberProfiles {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if kept.is_none() {
-            *kept = match app.current_account_view(account_id) {
-                Ok(checkpoint) => checkpoint.snapshot.id_body.profile,
+            *kept = match app.current_view(account_id) {
+                Ok(view) => view.profile().cloned(),
                 Err(error) => {
                     tracing::debug!(
                         ?error,

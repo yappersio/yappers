@@ -1,0 +1,689 @@
+//! P-2: the account part and the per-peer reduction of an account view.
+//!
+//! The account part reduces only the account's own core -- governance, manifests, sources,
+//! account documents -- and produces the header plus a policy identity per peer. A peer part
+//! reduces one relationship: its document, lanes, requests, pair and private policies, reusing
+//! the H8 validated peer context. No peer part reads another peer row.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use hub_core::{
+    account_view::{
+        AccountDocumentFrontier, AccountDocumentFrontiers, AccountGovernanceHeads,
+        AccountViewHeader, AccountViewPeerRow, AccountViewRetirementFrontier,
+        TrustedRelationshipLaneHeads,
+    },
+    bounded::BoundedVec,
+    ids::{AccountId, OperationId},
+    wire::WireVersion,
+};
+use hub_store::{
+    AccountViewRefreshWrite, PeerAccountViewEvidence, RefreshedPeerRow,
+    UntrustedAccountViewEvidence,
+};
+use hub_viewbase::{
+    AccountReducerInput, AccountRelationshipView, CompleteGovernance, DocumentCatalog,
+    ManifestCatalog, PrivateRelationshipPolicyInput, RelationshipDirectionInput,
+    RelationshipPairInput, SourceReduction, blocked_policy_peers, group_private_policies_by_peer,
+    reduce_account, reduce_private_relationship_policies, reduce_relationship_direction,
+    reduce_relationship_pair, validate_complete_governance,
+};
+
+use super::{
+    AccountViewPublicationError, AccountViewRowsChange, MissingPeerAuthority, PeerContext,
+    build_manifest_catalog, group_relationship_records, reduce_relationship_lanes,
+    relationship_records, request_nodes,
+};
+
+#[cfg(test)]
+thread_local! {
+    /// Peer reductions run since the last call, for the cost tests.
+    static PEER_REDUCTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Account-part folds run since the last call, for the cost tests.
+    static ACCOUNT_FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Whole-peer folds (own device/manifest dependency moved) since the last call.
+    static FULL_PEER_FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many peers the account-view refresh reduced since the last call.
+#[cfg(test)]
+pub(crate) fn take_peer_reductions_for_test() -> usize {
+    PEER_REDUCTIONS.with(|count| count.replace(0))
+}
+
+/// How many account-part folds the refresh ran since the last call.
+#[cfg(test)]
+pub(crate) fn take_account_folds_for_test() -> usize {
+    ACCOUNT_FOLDS.with(|count| count.replace(0))
+}
+
+/// How many whole-peer folds the refresh ran since the last call.
+#[cfg(test)]
+pub(crate) fn take_full_peer_folds_for_test() -> usize {
+    FULL_PEER_FOLDS.with(|count| count.replace(0))
+}
+
+fn note_peer_reduction() {
+    #[cfg(test)]
+    PEER_REDUCTIONS.with(|count| count.set(count.get() + 1));
+}
+
+/// The account half of a per-peer view.
+pub(super) struct AccountPart {
+    pub(super) account_id: AccountId,
+    pub(super) evidence: UntrustedAccountViewEvidence,
+    pub(super) header: AccountViewHeader,
+    pub(super) local_dep: [u8; 32],
+    pub(super) governance: CompleteGovernance,
+    pub(super) manifests: ManifestCatalog,
+    pub(super) sources: Vec<SourceReduction>,
+    pub(super) base: hub_viewbase::AccountReduction,
+    pub(super) applied_checkpoint: Option<hub_viewbase::AppliedAccountCheckpoint>,
+}
+
+/// The account-only preparation a friend action or a profile write needs: no relationship peer
+/// is read, so it costs the account core and never a whole fold.
+pub(crate) struct AccountAuthoring {
+    pub(super) part: AccountPart,
+}
+
+impl AccountAuthoring {
+    pub(crate) fn reduction(&self) -> &hub_viewbase::AccountReduction {
+        &self.part.base
+    }
+
+    pub(crate) fn core_target_generation(&self) -> u32 {
+        self.part
+            .applied_checkpoint
+            .as_ref()
+            .map_or(1, |checkpoint| checkpoint.core_generation())
+    }
+
+    pub(crate) fn core_authoring_target(
+        &self,
+    ) -> Result<
+        crate::sync::account_core_target::AccountCoreTarget,
+        crate::sync::account_core_target::AccountCoreAuthoringError,
+    > {
+        use crate::sync::account_core_target::{AccountCoreAuthoringError, AccountCoreTarget};
+        let account = self.part.account_id;
+        let Some(checkpoint) = self.part.applied_checkpoint.as_ref() else {
+            return AccountCoreTarget::generation_one(account);
+        };
+        let descriptor = crate::sync::AccountDocumentDescriptor::account_core_generation(
+            account,
+            checkpoint.core_generation(),
+        )?;
+        if !self
+            .part
+            .evidence
+            .documents()
+            .iter()
+            .any(|document| document.document_id == descriptor.document_id)
+        {
+            return Err(AccountCoreAuthoringError::MissingContainer);
+        }
+        Ok(AccountCoreTarget::from_checkpoint(
+            descriptor,
+            checkpoint.checkpoint(),
+        ))
+    }
+}
+
+/// One peer's freshly reduced row and the block index rows written beside it.
+pub(super) struct PeerReduction {
+    pub(super) row: AccountViewPeerRow,
+    pub(super) block: Option<OperationId>,
+    pub(super) intervals: Vec<hub_viewbase::BlockInterval>,
+}
+
+/// The local dependency a header records: the local governance heads and the trusted manifest
+/// ids. Mirrors the store's row rule.
+pub(super) fn local_dep(
+    governance_heads: &[hub_core::ids::GovernanceOpId],
+    manifests: &[hub_core::manifest::DeviceManifest],
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.account-view-local-dep.v1");
+    hasher.update(&(governance_heads.len() as u64).to_be_bytes());
+    for head in governance_heads {
+        hasher.update(head.as_bytes());
+    }
+    let mut manifest_ids = manifests
+        .iter()
+        .map(|manifest| manifest.manifest_id)
+        .collect::<Vec<_>>();
+    manifest_ids.sort_unstable();
+    manifest_ids.dedup();
+    hasher.update(&(manifest_ids.len() as u64).to_be_bytes());
+    for manifest_id in manifest_ids {
+        hasher.update(manifest_id.as_bytes());
+    }
+    *hasher.finalize().as_bytes()
+}
+
+/// A peer's accepted-policy identity.
+pub(super) fn policy_digest(policies: &[&hub_viewbase::AcceptedSourceOperation]) -> [u8; 32] {
+    if policies.is_empty() {
+        return hub_core::account_view::empty_peer_policy_digest();
+    }
+    let mut hasher = blake3::Hasher::new_derive_key("hub.account-view-peer-policy.v1");
+    hasher.update(&(policies.len() as u64).to_be_bytes());
+    for policy in policies {
+        hasher.update(policy.operation().unsigned.operation_id.as_bytes());
+    }
+    *hasher.finalize().as_bytes()
+}
+
+/// Reduces the account's own core to the header and the base snapshot.
+pub(super) fn prepare_account_part(
+    account_id: AccountId,
+    evidence: UntrustedAccountViewEvidence,
+    cached_authority: Option<&crate::CurrentManifestAuthority>,
+) -> Result<AccountPart, AccountViewPublicationError> {
+    let cached_authority = cached_authority.filter(|authority| {
+        authority.manifest().id_body.account_id == account_id
+            && authority.governance().reduction().governance_heads == evidence.governance_frontier()
+            && crate::canonical_governance_set_matches(
+                authority.operations(),
+                evidence.governance(),
+            )
+    });
+    let validated_governance = if cached_authority.is_none() {
+        Some(validate_complete_governance(
+            account_id,
+            evidence.governance(),
+        )?)
+    } else {
+        None
+    };
+    let local_governance = cached_authority.map_or_else(
+        || {
+            validated_governance
+                .as_ref()
+                .expect("uncached governance is validated")
+        },
+        crate::CurrentManifestAuthority::governance,
+    );
+    if local_governance.reduction().governance_heads != evidence.governance_frontier() {
+        return Err(AccountViewPublicationError::EvidenceMismatch);
+    }
+    if evidence
+        .manifests()
+        .iter()
+        .any(|manifest| manifest.id_body.account_id != account_id)
+    {
+        return Err(AccountViewPublicationError::EvidenceMismatch);
+    }
+    let owned_manifests = match cached_authority {
+        Some(authority)
+            if evidence
+                .manifests()
+                .iter()
+                .any(|manifest| manifest.manifest_id != authority.manifest().manifest_id) =>
+        {
+            Some(super::extend_manifest_catalog(
+                account_id,
+                authority.catalog().clone(),
+                authority.manifest().manifest_id,
+                evidence.manifests(),
+            )?)
+        }
+        Some(_) => None,
+        None => Some(build_manifest_catalog(
+            account_id,
+            local_governance,
+            evidence.governance(),
+            evidence.manifests(),
+        )?),
+    };
+    let local_manifests = owned_manifests.as_ref().map_or_else(
+        || {
+            cached_authority
+                .expect("cached authority without historical manifests")
+                .catalog()
+        },
+        |catalog| catalog,
+    );
+    let (applied_checkpoint, source_reductions, account_documents, _rotation_diagnostics) =
+        super::reduce_local_account_evidence(
+            account_id,
+            local_governance,
+            local_manifests,
+            &evidence,
+            evidence.anchor_generation(),
+        )?;
+    let document_catalog = DocumentCatalog::new(account_id, &account_documents)?;
+    let input = AccountReducerInput {
+        account_id,
+        governance: local_governance,
+        sources: &source_reductions,
+        documents: &document_catalog,
+    };
+    let base = match applied_checkpoint.as_ref() {
+        Some(checkpoint) => hub_viewbase::reducer::reduce_account_with_rotation(input, checkpoint)?,
+        None => reduce_account(input)?,
+    };
+    let snapshot = base.snapshot();
+    let documents = evidence
+        .documents()
+        .iter()
+        .filter(|document| document.descriptor.relationship.is_none())
+        .map(|document| {
+            Ok::<_, AccountViewPublicationError>(AccountDocumentFrontier {
+                document_id: document.document_id,
+                descriptor: document.descriptor.clone(),
+                revision: document.revision,
+                heads: BoundedVec::new(document.heads.clone())
+                    .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let header = AccountViewHeader {
+        version: WireVersion::new(),
+        account_id,
+        manifest: snapshot.id_body.manifest.clone(),
+        source_heads: snapshot.id_body.source_heads.clone(),
+        governance_heads: AccountGovernanceHeads::new(evidence.governance_frontier().to_vec())
+            .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?,
+        profile: snapshot.id_body.profile.clone(),
+        space_directory: snapshot.id_body.space_directory.clone(),
+        documents: AccountDocumentFrontiers::new(documents)
+            .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?,
+        local_dep: local_dep(evidence.governance_frontier(), evidence.manifests()),
+    };
+    header
+        .validate_shape()
+        .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?;
+    let local_dep = header.local_dep;
+    Ok(AccountPart {
+        account_id,
+        evidence,
+        header,
+        local_dep,
+        governance: local_governance.clone(),
+        manifests: local_manifests.clone(),
+        sources: source_reductions,
+        base,
+        applied_checkpoint,
+    })
+}
+
+/// Reduces one relationship peer to its row and block index rows.
+pub(super) fn reduce_peer(
+    store: &hub_store::Store,
+    part: &AccountPart,
+    peer_account: AccountId,
+    evidence: &PeerAccountViewEvidence,
+    policies: &[&hub_viewbase::AcceptedSourceOperation],
+    peers: &BTreeMap<AccountId, Arc<PeerContext>>,
+) -> Result<PeerReduction, AccountViewPublicationError> {
+    note_peer_reduction();
+    let reservation = &evidence.reservation;
+    let descriptor = &reservation.descriptor;
+    if descriptor.owner_account != part.account_id || descriptor.peer_account != peer_account {
+        return Err(AccountViewPublicationError::EvidenceMismatch);
+    }
+    let records = match (&evidence.document, reservation.materialized) {
+        (Some(document), true) => relationship_records(document)?,
+        (None, false) => Vec::new(),
+        _ => return Err(AccountViewPublicationError::EvidenceMismatch),
+    };
+    let mut grouped = group_relationship_records(descriptor, &records)?;
+    let request_nodes = request_nodes::reduce(
+        store,
+        std::mem::take(&mut grouped.requests),
+        grouped
+            .openings
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        part.evidence.governance(),
+        evidence.peer_governance.operations.as_slice(),
+        &part.governance,
+        &part.manifests,
+        peers,
+        descriptor,
+    )?;
+    let reductions = reduce_relationship_lanes(
+        part.account_id,
+        peer_account,
+        &part.governance,
+        &part.manifests,
+        peers,
+        grouped,
+        MissingPeerAuthority::Buffer,
+    )?;
+    let mut local_lanes = Vec::new();
+    let mut peer_lanes = Vec::new();
+    for reduction in reductions {
+        if reduction.selector().event_account == part.account_id {
+            local_lanes.push(reduction);
+        } else {
+            peer_lanes.push(reduction);
+        }
+    }
+    let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
+        requests: &request_nodes.local,
+        event_account: part.account_id,
+        peer_account,
+        lanes: &local_lanes,
+    })?;
+    let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
+        requests: &request_nodes.peer,
+        event_account: peer_account,
+        peer_account: part.account_id,
+        lanes: &peer_lanes,
+    })?;
+    let reduced = (|| -> Result<AccountRelationshipView, AccountViewPublicationError> {
+        let pair = reduce_relationship_pair(RelationshipPairInput {
+            local_account: part.account_id,
+            peer_account,
+            local_direction: &local_direction,
+            peer_direction: &peer_direction,
+        })?;
+        let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
+            local_account: part.account_id,
+            peer_account,
+            source_operations: policies,
+            public_pair: &pair,
+        })?;
+        Ok(hub_viewbase::project_account_relationship(
+            &pair, &policies,
+        )?)
+    })();
+    let view = match reduced {
+        Ok(view) => view,
+        Err(error) => {
+            tracing::warn!(
+                peer = ?peer_account,
+                %error,
+                "account view: a relationship pair does not reduce; it is denied"
+            );
+            super::policy_only_view(part.account_id, peer_account, policies)?
+        }
+    };
+    let retired = view.retired();
+    let block_intervals = view.block_intervals().to_vec();
+    let block = view
+        .contact()
+        .filter(|contact| contact.state == hub_core::wire::ContactState::BLOCKED)
+        .and_then(|contact| contact.private_policy_operation_id);
+    let row = AccountViewPeerRow {
+        version: WireVersion::new(),
+        account_id: part.account_id,
+        peer_account,
+        // A retired pair contributes no live contact, as the monolithic view omits it.
+        contact: if retired.is_none() {
+            view.contact().cloned()
+        } else {
+            None
+        },
+        relationship_heads: if retired.is_some() {
+            TrustedRelationshipLaneHeads::new(Vec::new())
+                .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?
+        } else {
+            TrustedRelationshipLaneHeads::new(view.relationship_heads().to_vec())
+                .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?
+        },
+        document: evidence
+            .document
+            .as_ref()
+            .map(|document| AccountDocumentFrontier {
+                document_id: document.document_id,
+                descriptor: document.descriptor.clone(),
+                revision: document.revision,
+                heads: BoundedVec::new(document.heads.clone())
+                    .unwrap_or_else(|_| BoundedVec::new(Vec::new()).expect("empty is bounded")),
+            }),
+        peer_governance: evidence.peer_governance.frontier.clone(),
+        retired,
+        retirement_frontier: if retired.is_some() {
+            AccountViewRetirementFrontier::new(Vec::new())
+                .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?
+        } else {
+            AccountViewRetirementFrontier::new(view.retirement_frontier().to_vec())
+                .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?
+        },
+        pending_inbound: view.pending_inbound(),
+        policy_digest: policy_digest(policies),
+        row_hash: [0; 32],
+    };
+    let row = AccountViewPeerRow {
+        row_hash: row.derive_row_hash(),
+        ..row
+    };
+    row.validate_shape()
+        .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?;
+    Ok(PeerReduction {
+        row,
+        block,
+        intervals: block_intervals,
+    })
+}
+
+/// P-2: the ordinary refresh. It reads the header and dirty marks, reduces only the peers the
+/// account part says moved, and publishes their rows with per-peer compare-and-swap. A friend
+/// request costs one peer row and the account core; a profile edit costs the header alone.
+pub(super) fn refresh_account_view(
+    app: &crate::HubApp,
+    account_id: AccountId,
+) -> Result<Option<Arc<hub_store::CurrentAccountView>>, super::RebuildAccountViewError> {
+    let store = app.store();
+    for _ in 0..super::VIEW_PUBLICATION_ATTEMPTS {
+        let snapshot = store.account_views().refresh_state(account_id)?;
+        if snapshot.header.is_some() && snapshot.dirty.is_empty() {
+            return Ok(store
+                .account_views()
+                .current_view(account_id)?
+                .map(Arc::new));
+        }
+        let dirty = snapshot.dirty.iter().copied().collect::<BTreeMap<_, _>>();
+        let header_missing = snapshot.header.is_none();
+        #[cfg(test)]
+        if header_missing {
+            ACCOUNT_FOLDS.with(|count| count.set(count.get() + 1));
+        }
+        let evidence = store
+            .account_views()
+            .load_account_evidence_in_read(account_id)
+            .map_err(|error| {
+                super::RebuildAccountViewError::Prepare(Box::new(
+                    AccountViewPublicationError::Store(error),
+                ))
+            })?;
+        let authority = app.cached_current_authority(account_id)?;
+        let part = prepare_account_part(account_id, evidence, authority.as_deref())?;
+        if header_missing {
+            // The header carries the profile this refresh publishes; the banner of that profile
+            // is kept beside it as a whole-view publication keeps it.
+            app.remember_profile_banner(&part.base);
+        }
+        let accepted = part
+            .sources
+            .iter()
+            .flat_map(SourceReduction::accepted)
+            .collect::<Vec<_>>();
+        let policies = group_private_policies_by_peer(account_id, &accepted);
+        let digests = policies
+            .iter()
+            .map(|(peer, policies)| (*peer, policy_digest(policies)))
+            .collect::<BTreeMap<_, _>>();
+        // Only a header rebuild reconciles unrelated blocks, and only it reads the reserved set;
+        // a peer-only publication never copies every peer key.
+        let reserved = if header_missing {
+            snapshot.peers.keys().copied().collect::<BTreeSet<_>>()
+        } else {
+            BTreeSet::new()
+        };
+        let mut rebuild = dirty.keys().copied().collect::<BTreeSet<_>>();
+        let no_policies_digest = policy_digest(&[]);
+        if header_missing {
+            if part.local_dep != snapshot.state.local_dep {
+                #[cfg(test)]
+                FULL_PEER_FOLDS.with(|count| count.set(count.get() + 1));
+                rebuild.extend(reserved.iter().copied());
+            } else {
+                for (peer, row) in snapshot.peers.iter() {
+                    if row.policy_digest != digests.get(peer).copied().unwrap_or(no_policies_digest)
+                    {
+                        rebuild.insert(*peer);
+                    }
+                }
+            }
+        }
+        let mut rows = Vec::with_capacity(rebuild.len());
+        let mut retiring = Vec::new();
+        for peer_account in rebuild {
+            let expected_mark = dirty.get(&peer_account).copied();
+            let Some(peer_evidence) = store
+                .account_views()
+                .load_peer_evidence_in_read(account_id, peer_account)
+                .map_err(|error| {
+                    super::RebuildAccountViewError::Prepare(Box::new(
+                        AccountViewPublicationError::Store(error),
+                    ))
+                })?
+            else {
+                if expected_mark.is_some() {
+                    rows.push(RefreshedPeerRow {
+                        peer_account,
+                        expected_mark,
+                        row: None,
+                        block: None,
+                        intervals: Vec::new(),
+                    });
+                }
+                continue;
+            };
+            let contexts = super::build_peer_contexts_without_retaining(
+                store,
+                account_id,
+                std::slice::from_ref(&peer_evidence.peer_governance),
+            )?;
+            let reduction = reduce_peer(
+                store,
+                &part,
+                peer_account,
+                &peer_evidence,
+                policies.get(&peer_account).map_or(&[][..], Vec::as_slice),
+                &contexts,
+            )?;
+            if reduction.row.retired.is_some()
+                && !store
+                    .relationships()
+                    .peer_is_retired(account_id, peer_account)
+                    .unwrap_or(true)
+            {
+                retiring.push(peer_account);
+            }
+            rows.push(RefreshedPeerRow {
+                peer_account,
+                expected_mark,
+                row: Some(reduction.row),
+                block: reduction.block,
+                intervals: reduction.intervals,
+            });
+        }
+        let mut unrelated_blocks = BTreeMap::new();
+        let mut unrelated_intervals = BTreeMap::new();
+        if header_missing {
+            for peer_account in blocked_policy_peers(account_id, &accepted) {
+                if reserved.contains(&peer_account) {
+                    continue;
+                }
+                let view = super::policy_only_view(
+                    account_id,
+                    peer_account,
+                    policies.get(&peer_account).map_or(&[][..], Vec::as_slice),
+                )?;
+                if !view.block_intervals().is_empty() {
+                    unrelated_intervals.insert(peer_account, view.block_intervals().to_vec());
+                }
+                if let Some(contact) = view.contact() {
+                    let block = contact
+                        .private_policy_operation_id
+                        .filter(|_| contact.state == hub_core::wire::ContactState::BLOCKED)
+                        .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+                    unrelated_blocks.insert(peer_account, block);
+                }
+            }
+        }
+        let write = AccountViewRefreshWrite {
+            header: header_missing.then(|| part.header.clone()),
+            header_account_touch: snapshot.state.account_touch,
+            peers: rows,
+            unrelated_blocks,
+            unrelated_intervals,
+            reserved_peers: reserved,
+        };
+        let Some(outcome) = store
+            .account_views()
+            .publish_refreshed_rows(account_id, &write)?
+        else {
+            continue;
+        };
+        // The contexts of every peer the committed row set still holds stay; a peer a
+        // publication removed loses its context in the same pass.
+        let mut present = snapshot.peers.keys().copied().collect::<BTreeSet<_>>();
+        for (peer, row) in &outcome.peers {
+            if row.is_some() {
+                present.insert(*peer);
+            } else {
+                present.remove(peer);
+            }
+        }
+        store
+            .account_views()
+            .retain_peer_contexts(account_id, &present);
+        let header_patch = match &outcome.header {
+            Some(header) => hub_store::HeaderPatch::Replaced(Arc::new(header.clone())),
+            None => hub_store::HeaderPatch::Unchanged,
+        };
+        let changed_peers = outcome
+            .peers
+            .iter()
+            .map(|(peer, _)| *peer)
+            .collect::<Vec<_>>();
+        store.account_view_fold().patch(
+            account_id,
+            outcome.state,
+            header_patch,
+            outcome
+                .peers
+                .into_iter()
+                .map(|(peer, row)| (peer, row.map(Arc::new)))
+                .collect(),
+        );
+        app.report_view_rows_change(
+            account_id,
+            AccountViewRowsChange::from_parts(outcome.header.is_some(), changed_peers),
+        );
+        if outcome.rows_published != write.peers.len() {
+            continue;
+        }
+        if !retiring.is_empty() {
+            // Retirement is checked when the peer's row is built: the row says the pair is
+            // retired but the durable reservation has not followed yet.
+            for peer_account in retiring {
+                let _ = crate::relationship_publication::reconcile_peer_retirement(
+                    app,
+                    account_id,
+                    peer_account,
+                );
+            }
+            continue;
+        }
+        #[cfg(test)]
+        super::assert_rows_match_oracle(store, account_id);
+        return Ok(store
+            .account_views()
+            .current_view(account_id)?
+            .map(Arc::new));
+    }
+    Err(super::RebuildAccountViewError::Store(
+        hub_store::AccountViewCheckpointStoreError::CandidateChanged,
+    ))
+}

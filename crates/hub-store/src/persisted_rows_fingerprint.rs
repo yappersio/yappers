@@ -15,11 +15,11 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "account_backup_friends",
     "account_block_intervals",
     "account_blocks",
-    "account_view_accepted_contacts",
-    "account_view_accepted_peers",
-    "account_view_checkpoints",
+    "account_view_dirty_peers",
+    "account_view_header",
+    "account_view_peers",
+    "account_view_state",
     "account_core_anchors",
-    "account_view_touched_pairs",
     "audio_sessions",
     "backup_held_copies",
     "backup_held_meta",
@@ -40,6 +40,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "dm_file_references",
     "dm_sibling_carrier",
     "dm_sibling_carrier_order",
+    "document_account_index",
     "document_account_state",
     "document_origin_descriptors",
     "documents",
@@ -327,7 +328,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            220 + crate::mailbox::schema::TABLES.len()
+            221 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

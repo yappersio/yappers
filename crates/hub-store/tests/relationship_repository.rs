@@ -185,7 +185,7 @@ fn authored_relationship_publication_is_atomic_restart_safe_and_idempotent() {
     assert!(
         store
             .account_views()
-            .load_current_checkpoint(fixture.account())
+            .materialize_current_checkpoint(fixture.account())
             .unwrap()
             .is_none()
     );

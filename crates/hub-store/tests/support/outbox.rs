@@ -10,7 +10,6 @@ use hub_core::{
         derive_account_view_id,
     },
     bounded::{BoundedBytes, BoundedVec},
-    codec::encode_canonical_body,
     device_sync::SyncHeads,
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::GovernanceRefs,
@@ -32,10 +31,6 @@ use hub_core::{
 };
 use hub_crypto::{CryptoError, EntropyError, EntropySource};
 use hub_store::{OutboxAllocation, SenderSelector, Store};
-use redb::TableDefinition;
-
-const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("account_view_checkpoints");
 
 #[derive(Clone)]
 pub(crate) struct TwoFillEntropy {
@@ -171,21 +166,12 @@ pub(crate) fn open_store_with_accepted_contact(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Store {
-    // A stored checkpoint is current while its row exists; this store holds no evidence for the
+    // A stored view is current while its header row exists; this store holds no evidence for the
     // account that a write could have changed since.
-    drop(Store::open(Some(path)).unwrap());
+    let store = Store::open(Some(path)).unwrap();
     let checkpoint = accepted_checkpoint(local_account, peer_account);
-    let encoded = encode_canonical_body(&checkpoint).unwrap();
-    let database = redb::Database::create(path.join("hub.redb")).unwrap();
-    let write = database.begin_write().unwrap();
-    write
-        .open_table(ACCOUNT_VIEW_CHECKPOINTS)
-        .unwrap()
-        .insert(local_account.as_bytes().as_slice(), encoded.as_slice())
-        .unwrap();
-    write.commit().unwrap();
-    drop(database);
-    Store::open(Some(path)).unwrap()
+    hub_store::install_account_checkpoint_for_test(&store, &checkpoint);
+    store
 }
 
 fn accepted_checkpoint(local_account: AccountId, peer_account: AccountId) -> AccountViewCheckpoint {

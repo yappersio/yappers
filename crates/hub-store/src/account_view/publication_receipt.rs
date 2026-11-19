@@ -1,7 +1,7 @@
 //! Process-local provenance for a successfully committed checkpoint. No row
 //! format changes: restart starts empty and requires a fresh trusted publication.
 
-use hub_core::ids::{AccountId, AccountViewCheckpointId};
+use hub_core::ids::AccountId;
 use hub_viewbase::ValidatedAccountViewCheckpoint;
 use std::collections::BTreeMap;
 
@@ -10,7 +10,7 @@ pub struct PublishedAccountViewReceipt {
     account: AccountId,
     revision: u64,
     generation: u64,
-    view: AccountViewCheckpointId,
+    view_root: [u8; 32],
     token: [u8; 32],
 }
 
@@ -24,10 +24,12 @@ impl PublishedAccountViewReceipt {
     pub fn generation(&self) -> u64 {
         self.generation
     }
+    /// P-2: the row-set root this publication committed, device-local like the old view id.
+    pub fn view_root(&self) -> [u8; 32] {
+        self.view_root
+    }
     pub fn matches(&self, view: &ValidatedAccountViewCheckpoint) -> bool {
-        self.account == view.checkpoint().account_id
-            && self.view == view.checkpoint().snapshot.view_id
-            && self.token == view.evidence_token()
+        self.account == view.checkpoint().account_id && self.token == view.evidence_token()
     }
 }
 
@@ -41,6 +43,7 @@ impl PublicationRegistry {
     pub(super) fn prepare(
         &mut self,
         revision: u64,
+        view_root: [u8; 32],
         view: &ValidatedAccountViewCheckpoint,
     ) -> Result<PublishedAccountViewReceipt, crate::StoreError> {
         let generation = self
@@ -54,7 +57,7 @@ impl PublicationRegistry {
             account: view.checkpoint().account_id,
             revision,
             generation,
-            view: view.checkpoint().snapshot.view_id,
+            view_root,
             token: view.evidence_token(),
         })
     }
@@ -204,7 +207,7 @@ mod tests {
         );
         let write = store.database().begin_write().unwrap();
         write
-            .open_table(crate::schema::ACCOUNT_VIEW_CHECKPOINTS)
+            .open_table(crate::schema::ACCOUNT_VIEW_HEADER)
             .unwrap()
             .remove(account.as_bytes().as_slice())
             .unwrap();
@@ -223,7 +226,9 @@ mod tests {
         {
             let write = store.database().begin_write().unwrap();
             let mut registry = store.account_view_publications.lock().unwrap();
-            let uncommitted = registry.prepare(second.revision(), &view).unwrap();
+            let uncommitted = registry
+                .prepare(second.revision(), second.view_root(), &view)
+                .unwrap();
             write.abort().unwrap();
             drop(registry);
             assert!(
@@ -235,7 +240,7 @@ mod tests {
         }
         assert!(store.account_views().receipt_is_current(&second).unwrap());
         let write = store.database().begin_write().unwrap();
-        crate::account_evidence::touch_in_write(&write, account).unwrap();
+        crate::account_evidence::touch_account_in_write(&write, account).unwrap();
         write.commit().unwrap();
         assert!(!store.account_views().receipt_is_current(&second).unwrap());
         assert!(

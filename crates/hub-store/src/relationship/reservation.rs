@@ -12,6 +12,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{StoreError, documents::account_document_count, schema};
 
+#[cfg(any(test, feature = "test-support"))]
+use super::repository::persist_peer_usage;
 use super::{
     RelationshipStoreError, keys,
     repository::{
@@ -176,10 +178,12 @@ pub(crate) fn reserve_pairing_catalog_in_write(
 
     let mut account_usage = read_account_usage(write, local_account)?;
     let mut directory_usage = read_directory_usage(write)?;
+    let mut peers = Vec::new();
     let encoded = additions
         .into_iter()
         .map(|(document_id, descriptor)| {
             apply_usage_delta(write, &mut account_usage, &mut directory_usage, 0, 0, true)?;
+            peers.push(descriptor.peer_account);
             let reservation =
                 RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
             Ok((document_id, encode(&reservation)?))
@@ -194,7 +198,11 @@ pub(crate) fn reserve_pairing_catalog_in_write(
             )?;
         }
     }
-    persist_usage(write, &account_usage, &directory_usage)
+    persist_usage(write, &account_usage, &directory_usage)?;
+    for peer in peers {
+        crate::account_evidence::touch_peer_in_write(write, local_account, peer)?;
+    }
+    Ok(())
 }
 
 /// R-SYNC-6: reserves, beside the ones this device holds, every relationship of `local_account`
@@ -244,6 +252,7 @@ pub(crate) fn reserve_sibling_catalog_in_write(
     {
         return Err(RelationshipStoreError::SnapshotSizeQuota);
     }
+    let mut inserted_peers = Vec::new();
     {
         let mut reservations = write.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
         for (document_id, descriptor) in additions {
@@ -251,16 +260,91 @@ pub(crate) fn reserve_sibling_catalog_in_write(
             if apply_usage_delta(write, &mut account, &mut directory, 0, 0, true).is_err() {
                 break;
             }
+            let peer = descriptor.peer_account;
             let reservation =
                 RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
             reservations.insert(
                 keys::reservation_key(local_account, document_id).as_slice(),
                 encode(&reservation)?.as_slice(),
             )?;
+            inserted_peers.push(peer);
             (account_usage, directory_usage) = (account, directory);
         }
     }
-    persist_usage(write, &account_usage, &directory_usage)
+    persist_usage(write, &account_usage, &directory_usage)?;
+    for peer in inserted_peers {
+        crate::account_evidence::touch_peer_in_write(write, local_account, peer)?;
+    }
+    Ok(())
+}
+
+/// `local_account`'s relationship document id for `peer_account`, as every relationship
+/// reservation of the pair names it.
+fn relationship_document_id(
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<DocumentId, RelationshipStoreError> {
+    hub_core::document::derive_relationship_document_id(&RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: local_account,
+        peer_account,
+        generation: 1,
+    })
+    .map_err(|_| {
+        RelationshipStoreError::Store(StoreError::Corrupt(
+            "relationship document descriptor is invalid",
+        ))
+    })
+}
+
+/// `local_account`'s durable publication gate count for `peer_account`: non-zero while a
+/// relationship publication for the pair is staged and its own account view is not published.
+pub(crate) fn publication_gate_in_read(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<u32, RelationshipStoreError> {
+    let document_id = relationship_document_id(local_account, peer_account)?;
+    let Some(value) = read
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+        .get(keys::reservation_key(local_account, document_id).as_slice())?
+    else {
+        return Ok(0);
+    };
+    let reservation = decode(value.value())?;
+    Ok(
+        if reservation.local_account == local_account
+            && reservation.descriptor.peer_account == peer_account
+        {
+            reservation.publication_gate_count
+        } else {
+            0
+        },
+    )
+}
+
+/// [`publication_gate_in_read`] inside a write transaction.
+pub(crate) fn publication_gate_in_write(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<u32, RelationshipStoreError> {
+    let document_id = relationship_document_id(local_account, peer_account)?;
+    let table = write.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
+    let Some(value) = table.get(keys::reservation_key(local_account, document_id).as_slice())?
+    else {
+        return Ok(0);
+    };
+    let reservation = decode(value.value())?;
+    Ok(
+        if reservation.local_account == local_account
+            && reservation.descriptor.peer_account == peer_account
+        {
+            reservation.publication_gate_count
+        } else {
+            0
+        },
+    )
 }
 
 /// Whether `local_account` holds a relationship reservation for `peer_account`: what makes the
@@ -349,6 +433,7 @@ pub(crate) fn install_reserved_for_test(
         generation: 1,
     };
     let document_id = hub_core::document::derive_relationship_document_id(&descriptor).unwrap();
+    let peer_account = descriptor.peer_account;
     let reservation = RelationshipPeerReservation::reserved(local_account, document_id, descriptor);
     let mut account_usage = read_account_usage(write, local_account).unwrap();
     let mut directory_usage = read_directory_usage(write).unwrap();
@@ -361,7 +446,32 @@ pub(crate) fn install_reserved_for_test(
             encode(&reservation).unwrap().as_slice(),
         )
         .unwrap();
-    persist_usage(write, &account_usage, &directory_usage).unwrap();
+    persist_peer_usage(write, &account_usage, &directory_usage, peer_account).unwrap();
+}
+
+/// Test-only: holds one publication gate on the pair, as a staged relationship publication does.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn hold_publication_gate_for_test(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) {
+    let document_id = relationship_document_id(local_account, peer_account).unwrap();
+    let key = keys::reservation_key(local_account, document_id);
+    let mut table = write
+        .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)
+        .unwrap();
+    let bytes = table
+        .get(key.as_slice())
+        .unwrap()
+        .expect("the pair has a reservation")
+        .value()
+        .to_vec();
+    let mut reservation = decode(&bytes).unwrap();
+    reservation.increment_publication_gate().unwrap();
+    table
+        .insert(key.as_slice(), encode(&reservation).unwrap().as_slice())
+        .unwrap();
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -384,7 +494,12 @@ pub(crate) fn install_materialized_for_test(
             encode(&reservation).unwrap().as_slice(),
         )
         .unwrap();
-    crate::account_evidence::touch_in_write(write, descriptor.owner_account).unwrap();
+    crate::account_evidence::touch_peer_in_write(
+        write,
+        descriptor.owner_account,
+        descriptor.peer_account,
+    )
+    .unwrap();
 }
 
 fn account_snapshot_from_table<T>(

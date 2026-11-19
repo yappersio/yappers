@@ -185,7 +185,7 @@ fn read_blocked_accounts(app: &HubApp) -> Option<BTreeSet<AccountId>> {
         }
     }
     let account_id = app.scoped_room_runtime.local_account_id(app.store()).ok()?;
-    if let Err(error) = app.current_account_view(account_id) {
+    if let Err(error) = app.current_view(account_id) {
         tracing::warn!(
             ?error,
             "scoped blocks: the account view did not read; the blocks last read stand"

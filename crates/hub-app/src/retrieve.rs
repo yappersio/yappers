@@ -80,31 +80,23 @@ fn select_candidate(
     if local_account == peer_account {
         return Err(ContactRetrieveError::NotCrossAccount);
     }
-    let checkpoint = app
+    let view = app
         .store()
         .account_views()
-        .load_current_checkpoint(local_account)?
+        .current_view(local_account)?
         .ok_or(ContactRetrieveError::AccountViewUnavailable)?;
-    let accepted = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
-        .ok()
-        .is_some_and(|index| {
-            checkpoint.snapshot.id_body.contacts.as_slice()[index].state == ContactState::ACCEPTED
-        });
+    let accepted = view
+        .contact(peer_account)
+        .is_some_and(|contact| contact.state == ContactState::ACCEPTED);
     if !accepted {
         return Err(ContactRetrieveError::ContactNotAccepted);
     }
 
     let mut candidates = BTreeMap::new();
-    for head in checkpoint
-        .snapshot
-        .id_body
-        .relationship_heads
-        .as_slice()
+    let heads = view
+        .peer(peer_account)
+        .map_or(&[][..], |row| row.relationship_heads.as_slice());
+    for head in heads
         .iter()
         .filter(|head| head.event_account == peer_account && head.peer_account == local_account)
     {

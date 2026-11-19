@@ -158,10 +158,10 @@ impl<'app> ProfileAuthoring<'app> {
             // write of the account's evidence then costs an attempt only when it moves this
             // device's own source head, as its declaration at runtime start (`declare_device`)
             // does once. The write's guard is that head; `finish_committed` publishes the view.
-            let prepared = self.app.prepare_rebuilt_account_view(account_id)?;
+            let prepared = self.app.prepare_account_authoring(account_id)?;
             let target = prepared.core_authoring_target()?;
             let descriptor = target.descriptor().clone();
-            let reduction = &prepared.base;
+            let reduction = prepared.reduction();
             let manifest = &reduction.snapshot().id_body.manifest;
             validate_device(manifest, device)?;
             let expected_head = self.app.store().local_sources().head(selector)?;
@@ -309,15 +309,14 @@ fn finish_committed(
             });
         }
     };
-    if !rebuilt
-        .profile()
+    let profile = rebuilt.reduction().profile();
+    if !profile
         .accepted
         .iter()
         .any(|accepted| accepted.operation_id == operation_id)
     {
         return Err(ProfileAuthoringError::OperationRejected);
     }
-    let profile = rebuilt.profile();
     let view = profile
         .profile
         .clone()
@@ -328,10 +327,13 @@ fn finish_committed(
 fn rebuild_after_commit(
     app: &HubApp,
     account_id: hub_core::ids::AccountId,
-) -> Result<hub_viewbase::AccountReduction, RebuildAccountViewError> {
+) -> Result<crate::account_view_publication::AccountAuthoring, RebuildAccountViewError> {
     let mut last_error = None;
     for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-        match app.rebuild_account_reduction(account_id) {
+        match app
+            .current_view(account_id)
+            .and_then(|_| app.prepare_account_authoring(account_id))
+        {
             Ok(rebuilt) => return Ok(rebuilt),
             Err(error) => last_error = Some(error),
         }
