@@ -5,7 +5,7 @@
 //! iOS sets the matching alternate icon. `None` is the default look, whose
 //! bytes are the approved shipped icon.
 
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::commands::CommandError;
 
@@ -94,6 +94,7 @@ pub fn set_app_icon(app: AppHandle, look: Option<String>) -> Result<(), CommandE
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn apply<R: tauri::Runtime>(app: &AppHandle<R>, _look: &str, png: &[u8]) -> Result<(), String> {
+    use tauri::Manager;
     use tauri::image::Image;
 
     let image = Image::from_bytes(png).map_err(|error| error.to_string())?;
