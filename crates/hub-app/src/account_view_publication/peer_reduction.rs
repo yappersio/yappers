@@ -506,7 +506,13 @@ pub(super) fn refresh_account_view(
             .iter()
             .map(|(peer, policies)| (*peer, policy_digest(policies)))
             .collect::<BTreeMap<_, _>>();
-        let reserved = snapshot.peers.keys().copied().collect::<BTreeSet<_>>();
+        // Only a header rebuild reconciles unrelated blocks, and only it reads the reserved set;
+        // a peer-only publication never copies every peer key.
+        let reserved = if header_missing {
+            snapshot.peers.keys().copied().collect::<BTreeSet<_>>()
+        } else {
+            BTreeSet::new()
+        };
         let mut rebuild = dirty.keys().copied().collect::<BTreeSet<_>>();
         let no_policies_digest = policy_digest(&[]);
         if header_missing {
