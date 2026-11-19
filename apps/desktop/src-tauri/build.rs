@@ -263,17 +263,38 @@ fn git_worktree_state(repo_root: &Path) -> &'static str {
     if !repo_root.join(".git").exists() {
         return "exported";
     }
-    let output = Command::new("git")
+    // `git status` can call a stat-only touch of a CRLF file dirty until the
+    // index is refreshed. Compare content instead: the build must be clean, not
+    // byte-for-byte timestamp identical.
+    let _ = Command::new("git")
         .args(["-C"])
         .arg(repo_root)
-        .args(["status", "--porcelain=v1", "--untracked-files=all"])
+        .args(["update-index", "--refresh"])
+        .output();
+    let clean = |args: &[&str]| {
+        Command::new("git")
+            .args(["-C"])
+            .arg(repo_root)
+            .args(args)
+            .output()
+            .expect("desktop build requires git worktree status")
+            .status
+            .success()
+    };
+    let untracked = Command::new("git")
+        .args(["-C"])
+        .arg(repo_root)
+        .args(["ls-files", "--others", "--exclude-standard"])
         .output()
         .expect("desktop build requires git worktree status");
     assert!(
-        output.status.success(),
-        "desktop build git worktree status query failed"
+        untracked.status.success(),
+        "desktop build git untracked query failed"
     );
-    if output.stdout.is_empty() {
+    if clean(&["diff", "--quiet"])
+        && clean(&["diff", "--cached", "--quiet"])
+        && untracked.stdout.is_empty()
+    {
         "clean"
     } else {
         "dirty"
