@@ -391,7 +391,9 @@ impl RunnerSlot {
         if crate::account_host::current(app).is_some_and(|state| state.app_ui_locked()) {
             match self.apply_visibility(app, false).await {
                 Ok((visible, native)) => self.record_visibility(visible, native),
-                Err(error) => tracing::warn!(%error, "the mini app view stayed hidden"),
+                Err(error) => {
+                    tracing::warn!(%error, "the mini app view could not be hidden after the lock")
+                }
             }
         }
         Ok(self.status())
