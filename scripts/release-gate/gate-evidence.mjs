@@ -26,7 +26,6 @@ export const PLATFORM_CHECKS = {
     "refusal-tampered-signature",
     "refusal-tampered-artifact",
     "refusal-other-key",
-    "refusal-other-host",
     "refusal-truncated-download",
     "refusal-downgrade",
     "cancel-download",

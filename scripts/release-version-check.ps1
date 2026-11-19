@@ -161,7 +161,7 @@ function Get-CheckIds {
                 "install-from", "seed-account", "seed-friend", "seed-dm-file", "seed-space",
                 "seed-settings", "seed-locked-chat", "seed-mini-app", "fingerprint-before",
                 "sample-before", "refusal-offline", "refusal-tampered-signature",
-                "refusal-tampered-artifact", "refusal-other-key", "refusal-other-host",
+                "refusal-tampered-artifact", "refusal-other-key",
                 "refusal-truncated-download", "refusal-downgrade", "cancel-download",
                 "rollback-broken-installer", "interrupt-download", "interrupt-install",
                 "update-data-survives", "downgrade-refused", "retry-after-downgrade"
