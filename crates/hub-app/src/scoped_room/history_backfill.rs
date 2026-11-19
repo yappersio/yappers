@@ -1876,6 +1876,14 @@ impl Book {
             let selected = room.selected.take().expect("matched request");
             room.held = None;
             room.waiting_source = None;
+            // M1: a chain job settled without landing (its window changed)
+            // leaves `running_chains` and cools down with its chain.
+            if let Some(job_id) = selected.job
+                && let Some(job) = room.running_chains.remove(&job_id)
+            {
+                room.chain_cool_down
+                    .insert(job.chain, Instant::now() + TARGET_COOL_DOWN);
+            }
             if selected.chain.is_none() && selected.phase == RoomScopedBackfillPhase::Tails {
                 let chains: Vec<_> = seeds.iter().map(|seed| seed.chain).collect();
                 room.landed_tails(selected.session, selected.channel, &chains);
@@ -3403,6 +3411,80 @@ mod tests {
         assert!(
             !state.tails_page(id, channel),
             "the pass ends after {limit} pages"
+        );
+    }
+
+    /// M1: a chain page settled because its window changed leaves no job in
+    /// `running_chains`; its chain cools down instead, so the book can become
+    /// idle and the chain is not asked again at once.
+    #[test]
+    fn a_settled_chain_job_leaves_running_chains_and_cools_down() {
+        let book = Book::default();
+        let room = RoomId::from_bytes([0x51; 32]);
+        let channel = RoomChannelId::from_bytes([0x52; 32]);
+        let topic = derive_room_scope_id(&authoring::channel_scope(room, channel)).unwrap();
+        let start = Instant::now();
+        let author = AccountId::from_bytes([0x53; 32]);
+        let lane = RoomScopeId::from_bytes([0x54; 32]);
+        let device = DeviceId::from_bytes([0x55; 32]);
+        let id = book.register(room, author, start);
+        assert!(
+            book.target_chain(room, channel, lane, device, 1, author, start)
+                .unwrap()
+        );
+        let chain = index::HistoryChainRef {
+            lane_scope: lane,
+            device_id: device,
+            device_generation: 1,
+        };
+        {
+            let mut rooms = book.rooms.lock().unwrap();
+            let state = rooms.get_mut(&room).unwrap();
+            let (job_id, job) = state
+                .chains
+                .iter()
+                .next()
+                .map(|(id, job)| (*id, job.clone()))
+                .expect("the target is queued");
+            state.chains.remove(&job_id);
+            state.running_chains.insert(job_id, job);
+            state.selected = Some(Outstanding {
+                session: id,
+                peer: author,
+                topic,
+                channel,
+                window: RoomScopedHistoryWindow::at(
+                    hub_store::RoomScopedHistoryChoice::Last7Days,
+                    0,
+                ),
+                cursor: None,
+                since: 0,
+                nonce: [9; 16],
+                max_ops: PAGE_OPS,
+                full: false,
+                phase: RoomScopedBackfillPhase::Walk,
+                chain: Some((lane, device, 1)),
+                chain_before: None,
+                chain_within: None,
+                job: Some(job_id),
+                target: true,
+                open_head: false,
+                retry_due: start,
+                attempts: 1,
+                parked_since: None,
+            });
+        }
+        book.settled(room, id, [9; 16], false, &[]);
+        let rooms = book.rooms.lock().unwrap();
+        let state = rooms.get(&room).unwrap();
+        assert!(state.selected.is_none());
+        assert!(
+            state.running_chains.is_empty(),
+            "a settled job never stays running without a selected request"
+        );
+        assert!(
+            state.target_chain_busy(&chain, Instant::now()),
+            "its chain cools down"
         );
     }
 
