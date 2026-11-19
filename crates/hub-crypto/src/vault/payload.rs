@@ -1,29 +1,6 @@
 use hub_core::ids::{AccountId, DeviceId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-#[cfg(feature = "internal-test-hooks")]
-use std::sync::atomic::{AtomicUsize, Ordering};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
-
-#[cfg(feature = "internal-test-hooks")]
-static ROOT_OPENS: AtomicUsize = AtomicUsize::new(0);
-#[cfg(feature = "internal-test-hooks")]
-static DEVICE_OPENS: AtomicUsize = AtomicUsize::new(0);
-
-/// Test hook: how many root and device payloads decoded since the last reset.
-#[cfg(feature = "internal-test-hooks")]
-#[must_use]
-pub fn vault_open_counts_for_test() -> (usize, usize) {
-    (
-        ROOT_OPENS.load(Ordering::Acquire),
-        DEVICE_OPENS.load(Ordering::Acquire),
-    )
-}
-
-#[cfg(feature = "internal-test-hooks")]
-pub fn reset_vault_open_counts_for_test() {
-    ROOT_OPENS.store(0, Ordering::Release);
-    DEVICE_OPENS.store(0, Ordering::Release);
-}
 
 use crate::{AccountMnemonic, DeviceKeyBundle, IrohEndpointSecret};
 
@@ -138,8 +115,6 @@ pub(super) fn decode_root_session(
     account_id: AccountId,
     plaintext: &[u8],
 ) -> Result<RootVaultSession, VaultError> {
-    #[cfg(feature = "internal-test-hooks")]
-    ROOT_OPENS.fetch_add(1, Ordering::AcqRel);
     let payload = decode_secret::<RootPayload>(plaintext)?;
     if payload.version > 1 {
         return Err(VaultError::NeedsNewerApp("a root vault payload"));
@@ -166,8 +141,6 @@ pub(super) fn decode_device_session(
     account_id: AccountId,
     plaintext: &[u8],
 ) -> Result<DeviceVaultSession, VaultError> {
-    #[cfg(feature = "internal-test-hooks")]
-    DEVICE_OPENS.fetch_add(1, Ordering::AcqRel);
     let mut payload = decode_secret::<DevicePayload>(plaintext)?;
     if payload.version > 1 {
         return Err(VaultError::NeedsNewerApp("a device vault payload"));

@@ -37,6 +37,35 @@ impl VaultKey {
     }
 }
 
+/// Test-only: root and device payloads this store unlocked, so a test counts
+/// only its own store's unlocks however many threads they run on.
+#[cfg(feature = "test-support")]
+#[derive(Default)]
+pub(crate) struct VaultOpenCounts {
+    root: std::sync::atomic::AtomicUsize,
+    device: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(feature = "test-support")]
+impl VaultOpenCounts {
+    fn note(&self, root: bool) {
+        let counter = if root { &self.root } else { &self.device };
+        counter.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        (
+            self.root.load(std::sync::atomic::Ordering::Acquire),
+            self.device.load(std::sync::atomic::Ordering::Acquire),
+        )
+    }
+
+    fn reset(&self) {
+        self.root.store(0, std::sync::atomic::Ordering::Release);
+        self.device.store(0, std::sync::atomic::Ordering::Release);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct VaultSnapshot {
     revision: u64,
@@ -93,6 +122,23 @@ pub struct VaultRepository<'store> {
 impl<'store> VaultRepository<'store> {
     pub(crate) const fn new(store: &'store Store) -> Self {
         Self { store }
+    }
+
+    #[cfg(feature = "test-support")]
+    fn note_open(&self, root: bool) {
+        self.store.vault_opens.note(root);
+    }
+
+    /// Test-only: how many root and device payloads this store unlocked.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn vault_open_counts_for_test(&self) -> (usize, usize) {
+        self.store.vault_opens.counts()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn reset_vault_open_counts_for_test(&self) {
+        self.store.vault_opens.reset();
     }
 
     pub(crate) fn has_any_records(&self) -> StoreResult<bool> {
@@ -172,6 +218,8 @@ impl<'store> VaultRepository<'store> {
         let path = self.path(key);
         let current = load_bundle(&path, key)?;
         let mut throttle = current.throttle;
+        #[cfg(feature = "test-support")]
+        self.note_open(true);
         let result = current
             .record
             .unlock_root_password(password, &mut throttle, now_ms);
@@ -193,6 +241,8 @@ impl<'store> VaultRepository<'store> {
         let path = self.path(key);
         let current = load_bundle(&path, key)?;
         let mut throttle = current.throttle;
+        #[cfg(feature = "test-support")]
+        self.note_open(false);
         let result = current
             .record
             .unlock_device_password(password, &mut throttle, now_ms);
@@ -216,6 +266,8 @@ impl<'store> VaultRepository<'store> {
         let path = self.path(key);
         let current = load_bundle(&path, key)?;
         let mut throttle = current.throttle;
+        #[cfg(feature = "test-support")]
+        self.note_open(false);
         let result = current
             .record
             .device_dek_with_password(password, &mut throttle, now_ms);
@@ -235,6 +287,8 @@ impl<'store> VaultRepository<'store> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             load_bundle(&self.path(key), key)?.record
         };
+        #[cfg(feature = "test-support")]
+        self.note_open(true);
         record
             .unlock_root_platform_user()
             .await
@@ -247,7 +301,10 @@ impl<'store> VaultRepository<'store> {
             .vault_guard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        load_bundle(&self.path(key), key)?
+        let record = load_bundle(&self.path(key), key)?;
+        #[cfg(feature = "test-support")]
+        self.note_open(true);
+        record
             .record
             .unlock_root_windows()
             .map_err(VaultAccessError::Vault)
@@ -265,6 +322,8 @@ impl<'store> VaultRepository<'store> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             load_bundle(&self.path(key), key)?.record
         };
+        #[cfg(feature = "test-support")]
+        self.note_open(false);
         record
             .unlock_device_platform_user()
             .await
@@ -280,7 +339,10 @@ impl<'store> VaultRepository<'store> {
             .vault_guard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        load_bundle(&self.path(key), key)?
+        let record = load_bundle(&self.path(key), key)?;
+        #[cfg(feature = "test-support")]
+        self.note_open(false);
+        record
             .record
             .unlock_device_windows()
             .map_err(VaultAccessError::Vault)
@@ -300,6 +362,8 @@ impl<'store> VaultRepository<'store> {
         if current.record.encode()? != expected.encode()? {
             return Ok(None);
         }
+        #[cfg(feature = "test-support")]
+        self.note_open(false);
         current
             .record
             .unlock_device_windows()
@@ -326,6 +390,8 @@ impl<'store> VaultRepository<'store> {
             }
             current.record
         };
+        #[cfg(feature = "test-support")]
+        self.note_open(false);
         record
             .unlock_device_platform_user()
             .await
