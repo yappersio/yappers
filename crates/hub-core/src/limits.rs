@@ -1464,9 +1464,11 @@ pub const SOUNDBOARD_PLAY_EXTENSION_BYTES: usize = 128;
 /// (code byte, a Space's 32-byte room and 32-byte channel, a direct call's
 /// 16-byte session) + 32-byte sender account and device + five-byte device
 /// generation + 16-byte run id + ten-byte sequence and creation time + the
-/// pack reference (code byte and 32-byte room) + the sound reference (code
-/// byte, three-byte default id, 32-byte Space operation id) = 256, plus
-/// [`SOUNDBOARD_PLAY_EXTENSION_BYTES`].
+/// pack reference (three-byte open code and 32-byte room) + the sound
+/// reference (three-byte open code, three-byte default id, 32-byte Space
+/// operation id) = 260, plus [`SOUNDBOARD_PLAY_EXTENSION_BYTES`]. The two
+/// open registry codes are priced at a `u16`'s longest varint, so a future
+/// code cannot overflow the bound.
 pub const SOUNDBOARD_PLAY_UNSIGNED_BYTES: usize = 1
     + (1 + 32 + 32 + 16)
     + 32
@@ -1475,11 +1477,11 @@ pub const SOUNDBOARD_PLAY_UNSIGNED_BYTES: usize = 1
     + 16
     + 10
     + 10
-    + (1 + 32)
-    + (1 + 3 + 32)
+    + (3 + 32)
+    + (3 + 3 + 32)
     + SOUNDBOARD_PLAY_EXTENSION_BYTES;
 /// Exact maximum canonical `SoundboardPlay`: V1 byte + its unsigned body +
-/// 64-byte device signature = 449.
+/// 64-byte device signature = 453.
 pub const SOUNDBOARD_PLAY_BYTES: usize = 1 + SOUNDBOARD_PLAY_UNSIGNED_BYTES + 64;
 /// Exact maximum canonical `VoiceLinkFrame`: V1 byte + tag byte + the largest
 /// kind's body, a stream control carrying a maximal stream info = 1,085. A

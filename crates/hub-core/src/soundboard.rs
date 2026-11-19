@@ -590,6 +590,27 @@ mod tests {
     }
 
     #[test]
+    fn the_play_bound_costs_open_registry_codes_at_their_maximum_varint() {
+        let mut play = unsigned();
+        play.sender_device_generation = u32::MAX;
+        play.sequence = u64::MAX;
+        play.created_at_ms = u64::MAX;
+        play.pack = SoundPackRef {
+            code: 20_000,
+            room_id: RoomId::from_bytes([9; 32]),
+        };
+        play.sound = SoundRef {
+            code: 20_000,
+            default_id: u16::MAX,
+            space_id: RoomOperationId::from_bytes([10; 32]),
+        };
+        play.ext.unknown.push(2, vec![0xaa; 125]);
+        let bytes = encode_canonical_body(&play).expect("a maximal play fits its bound");
+        assert!(bytes.len() <= SOUNDBOARD_PLAY_UNSIGNED_BYTES);
+        assert!(decode_canonical_body::<SoundboardPlayUnsigned>(&bytes).is_ok());
+    }
+
+    #[test]
     fn a_future_sound_code_in_a_known_pack_is_not_a_mismatch() {
         let mut default_pack = unsigned();
         default_pack.pack = SoundPackRef::DEFAULT;
