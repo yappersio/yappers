@@ -480,27 +480,26 @@ fn prepare_over_existing(
         if !selectors_match {
             return Err(MessageArchiveStoreError::DeliveryConflict);
         }
-        let sealed = if body.matches(device, &existing)? {
-            existing.sealed.clone()
-        } else {
-            let binding = LocalMessageBinding::new(
-                device,
-                existing.account_id,
-                identity.peer_account_id,
-                identity.direction,
-                identity.delivery_id,
-                identity.packet_id,
-                identity.created_at_ms,
-                existing.admitted_at_ms.max(admitted_at_ms),
-                existing.archive_seq,
-            );
-            body.seal(device, &binding, entropy)?
-        };
+        // C1: the incoming copy binds the record under its own packet id and admission time, so
+        // the held seal no longer opens it. Re-seal every replacement, even the same text.
+        let admitted_at_ms = existing.admitted_at_ms.max(admitted_at_ms);
+        let binding = LocalMessageBinding::new(
+            device,
+            existing.account_id,
+            identity.peer_account_id,
+            identity.direction,
+            identity.delivery_id,
+            identity.packet_id,
+            identity.created_at_ms,
+            admitted_at_ms,
+            existing.archive_seq,
+        );
+        let sealed = body.seal(device, &binding, entropy)?;
         let message = ArchivedMessage {
             origin: ArchivedMessageOrigin::Delivered,
             sealed,
             packet_id: identity.packet_id,
-            admitted_at_ms: existing.admitted_at_ms.max(admitted_at_ms),
+            admitted_at_ms,
             ..existing
         };
         let encoded = encode_record(&message)?;
@@ -839,6 +838,9 @@ fn apply_replacement_in_write(
     )?;
     let mut global = load_global_usage_in_write(write)?;
     global.bytes = adjust_usage_bytes(global.bytes, previous_len, new_len)?;
+    // M1: the replacement may carry the newest admission, and the audit requires the global
+    // allocator metadata to cover every record's admission time.
+    global.last_admitted_at_ms = global.last_admitted_at_ms.max(message.admitted_at_ms);
     let conversation = conversation_key(message.account_id, message.peer_account_id);
     let mut conversation_usage = load_conversation_usage_in_write(write, conversation)?;
     conversation_usage.bytes = adjust_usage_bytes(conversation_usage.bytes, previous_len, new_len)?;
