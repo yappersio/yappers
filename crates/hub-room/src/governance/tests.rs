@@ -1293,6 +1293,35 @@ fn evaluate(inputs: &[GovernanceInput]) -> GovernanceEvaluator {
     evaluator
 }
 
+/// The stubs a pruning peer keeps for the first `count` records of `inputs`:
+/// the genesis stays, and so do losses with a frontier and checkpoints, which
+/// the protocol never prunes. A caller that wants only the actions a
+/// checkpoint may prune filters on [`crate::governance::replaceable`] itself.
+fn stubs_for_first(
+    full: &GovernanceEvaluator,
+    inputs: &[GovernanceInput],
+    count: usize,
+) -> BTreeMap<RoomOperationId, crate::GovernanceStub> {
+    let genesis = inputs[0].operation.unsigned.operation_id;
+    let mut stubs = BTreeMap::new();
+    for input in inputs.iter().take(count) {
+        let id = input.operation.unsigned.operation_id;
+        if id == genesis {
+            continue;
+        }
+        let Ok(action) = decode_room_scoped_control_action(&input.operation) else {
+            continue;
+        };
+        if crate::has_frontier(&action) || matches!(action, Action::GovernanceCheckpoint(_)) {
+            continue;
+        }
+        if let Some(stub) = full.stub(id) {
+            stubs.insert(id, stub);
+        }
+    }
+    stubs
+}
+
 /// An evaluator holding `inputs`, shuffled and inserted in random batches of
 /// one to eight records.
 fn evaluate_shuffled(inputs: &[GovernanceInput], rng: &mut SplitMix64) -> GovernanceEvaluator {
@@ -2043,6 +2072,128 @@ fn newest_losses_are_the_maximal_losses_of_the_causal_past() {
     assert!(seen > 0, "no record had a loss in its past");
 }
 
+/// P-SPACE-CHECKPOINTS SC4b, r5: the indexed newest-loss merge must keep the
+/// pairwise definition even below stubs. Roles seed 31 holds a
+/// `TargetInviteAccepted` whose parents carry losses 3, 5, 6 and 14: 14's
+/// frontier holds 5 and 5's holds 3, but 14's does not hold 3, because a
+/// chain taken as linear below a stub only approximates reachability. The
+/// old incremental merge dropped 5 for 14 before 3 arrived, then kept 3; the
+/// pairwise filter reads every loss and keeps [6, 14]. Its cross-check fails
+/// during the insert, and the newest-loss lists disagree with the keeping
+/// peer when it is off.
+#[test]
+fn a_loss_dominated_through_a_dropped_one_is_not_newest() {
+    let cast = cast();
+    let (room, history) = random_mixed_history(&cast, 31, true, true, false, false);
+    let state = reduce_scoped_space(room, &history).unwrap();
+    let derivation = derive(&history, &state);
+    let full = evaluate(&derivation.inputs);
+    let prune_count = derivation.inputs.len() / 2;
+    // The stress set stubs actions a protocol peer keeps, so a record whose
+    // action names one may wait; the newest-loss lists of every settled
+    // record must still agree.
+    let stubs = stubs_for_first(&full, &derivation.inputs, prune_count);
+    assert!(
+        stubs.values().any(|stub| !stub.newest_losses.is_empty()),
+        "the seed must prune a loss-bearing stub"
+    );
+    let kept: Vec<GovernanceInput> = derivation
+        .inputs
+        .iter()
+        .filter(|input| !stubs.contains_key(&input.operation.unsigned.operation_id))
+        .cloned()
+        .collect();
+    let mut pruned = GovernanceEvaluator::new(room, NOW_MS);
+    pruned.seed_stubs(stubs);
+    let report = pruned.insert(kept);
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    let mut judged = 0;
+    for input in &derivation.inputs {
+        let id = input.operation.unsigned.operation_id;
+        let Some(judged_verdict) = pruned.verdict(id) else {
+            continue;
+        };
+        if matches!(judged_verdict, GovernanceVerdict::Pending(_)) {
+            continue;
+        }
+        judged += 1;
+        assert_eq!(
+            pruned.newest_losses(id),
+            full.newest_losses(id),
+            "the pruned peer carries another newest-loss list for {id:?}"
+        );
+    }
+    assert!(judged > 0, "no record judged");
+}
+
+/// P-SPACE-CHECKPOINTS SC4b, r5: a loss's frontier in a stubbed graph answers
+/// a chain it never keeps through its causal past, so a cutoff loss behind a
+/// stub still dominates an older loss. Denials seed 15 holds a
+/// `ChannelAccessRevoked` whose only parent is a stub and whose past carries
+/// a `RevocationCutoff` on another chain; without that fallback the pruned
+/// peer kept both losses where the keeping peer kept only the record itself.
+#[test]
+fn a_pruned_loss_frontier_keeps_the_same_newest_losses() {
+    let cast = cast();
+    let (room, history) = random_mixed_history(&cast, 15, true, false, false, false);
+    let state = reduce_scoped_space(room, &history).unwrap();
+    let derivation = derive(&history, &state);
+    let full = evaluate(&derivation.inputs);
+    let prune_count = derivation.inputs.len() / 2;
+    // A protocol peer's replaceable, admitted, superseded records. Only the
+    // loss lists are compared, so a chain that forks below a stub, where the
+    // two peers differ on purpose, does not matter here.
+    let stubs: BTreeMap<RoomOperationId, crate::GovernanceStub> =
+        stubs_for_first(&full, &derivation.inputs, prune_count)
+            .into_iter()
+            .filter(|(id, _)| {
+                let input = derivation
+                    .inputs
+                    .iter()
+                    .find(|input| input.operation.unsigned.operation_id == *id)
+                    .expect("a stubbed input");
+                let Ok(action) = decode_room_scoped_control_action(&input.operation) else {
+                    return false;
+                };
+                let scope = input.operation.unsigned.id_body.scope;
+                full.verdict(*id)
+                    .is_some_and(GovernanceVerdict::is_admitted)
+                    && crate::governance::replaceable(&action)
+                    && input.header.writes.as_slice().iter().all(|write| {
+                        !full
+                            .subject_heads(&write.subject, &scope)
+                            .heads
+                            .contains(id)
+                    })
+            })
+            .collect();
+    assert!(!stubs.is_empty(), "the seed must prune something");
+    let kept: Vec<GovernanceInput> = derivation
+        .inputs
+        .iter()
+        .filter(|input| !stubs.contains_key(&input.operation.unsigned.operation_id))
+        .cloned()
+        .collect();
+    let mut pruned = GovernanceEvaluator::new(room, NOW_MS);
+    pruned.seed_stubs(stubs);
+    let report = pruned.insert(kept);
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    let mut compared = 0;
+    for input in &derivation.inputs {
+        let id = input.operation.unsigned.operation_id;
+        if pruned.verdict(id).is_none() {
+            continue;
+        }
+        compared += 1;
+        assert_eq!(
+            pruned.newest_losses(id),
+            full.newest_losses(id),
+            "the pruned peer carries another newest-loss list for {id:?}"
+        );
+    }
+    assert!(compared > 0, "no record compared");
+}
+
 /// P-SPACE-CHECKPOINTS SC4b: a record pruned to its stub settles. An
 /// evaluator holding the stub in its place takes the records resting on it
 /// as present, judges them as one holding the record does, keeps their
@@ -2093,6 +2244,63 @@ fn a_pruned_record_settles_into_its_stub() {
     let report = pruned.insert(settled);
     assert_eq!(report.refused, vec![(renamed, GovernanceRefusal::Settled)]);
     assert!(pruned.verdict(renamed).is_none());
+}
+
+/// P-SPACE-CHECKPOINTS SC4b, r5: every stub keeps every write clock, because
+/// a record that arrives after the prune can name a non-head stub. A lagging
+/// author saw it as a head, so nothing at the pruning peer proves no future
+/// record names it; a dropped clock makes `derive_join` reject the record as
+/// `InvalidSupersedes`. The owner renames A, D, B on one device; its other
+/// device, which saw only A, renames C and arrives after the prune. A and D
+/// are non-head stubs, and no record kept at prune time names A, so an old
+/// head-only rule would have dropped A's clock and C would diverge. Both
+/// peers must keep C `Effective`.
+#[test]
+fn a_late_record_keeps_the_clock_of_the_non_head_stub_it_names() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 4242, member_bits());
+    let genesis = story.genesis;
+    let a = rename_space(&mut story, 0, "A", vec![genesis]);
+    let d = rename_space(&mut story, 0, "D", vec![a]);
+    let b = rename_space(&mut story, 0, "B", vec![d]);
+    let c = rename_space(&mut story, 1, "C", vec![a]);
+    let inputs = story.inputs();
+    let full = evaluate(&inputs);
+    assert_eq!(verdict(&full, c), GovernanceVerdict::Effective);
+    let a_stub = full.stub(a).expect("A is replaceable");
+    let d_stub = full.stub(d).expect("D is replaceable");
+    assert!(
+        !a_stub.writes.is_empty(),
+        "the non-head stub keeps its name clock"
+    );
+    let stubs = BTreeMap::from([(a, a_stub), (d, d_stub)]);
+    let early: Vec<GovernanceInput> = inputs
+        .iter()
+        .filter(|input| {
+            let id = input.operation.unsigned.operation_id;
+            id != a && id != d && id != c
+        })
+        .cloned()
+        .collect();
+    let late: Vec<GovernanceInput> = inputs
+        .iter()
+        .filter(|input| input.operation.unsigned.operation_id == c)
+        .cloned()
+        .collect();
+    let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+    pruned.seed_stubs(stubs);
+    let report = pruned.insert(early);
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    let report = pruned.insert(late);
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    assert_eq!(verdict(&pruned, b), verdict(&full, b));
+    assert_eq!(
+        verdict(&pruned, c),
+        verdict(&full, c),
+        "the late record naming a non-head stub"
+    );
+    assert_eq!(pruned.newest_losses(c), full.newest_losses(c));
+    assert_eq!(pruned.self_denials_of(c), full.self_denials_of(c));
 }
 
 /// Real signed channel history retains the same cadence after original bodies

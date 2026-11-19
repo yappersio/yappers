@@ -27,6 +27,22 @@ function fakeIndexedDb(names: string[], listable = true) {
   return deleted;
 }
 
+/** A fake `indexedDB` whose deletes settle and are recorded. */
+function fakeDeletingIndexedDb(names: string[]) {
+  const deleted: string[] = [];
+  const factory = {
+    deleteDatabase(name: string) {
+      deleted.push(name);
+      const request: Record<string, unknown> = { error: null };
+      queueMicrotask(() => (request.onsuccess as (() => void) | undefined)?.());
+      return request as unknown as IDBOpenDBRequest;
+    },
+    databases: async () => names.map((name) => ({ name, version: 1 })),
+  };
+  vi.stubGlobal("indexedDB", factory);
+  return deleted;
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -176,6 +192,98 @@ describe("the foreign slot sweep", () => {
       `hub-managed-backgrounds-v1@${SLOT_B}`,
       `yappers-device-inbox@${SLOT_B}`,
     ]);
+  });
+});
+
+describe("a slot's page storage purge", () => {
+  it("removes only the listed slot's local, session and database data", async () => {
+    const local = useSlot(SLOT_A);
+    const session = memoryStorage();
+    vi.stubGlobal("sessionStorage", session);
+    local.setItem(`a.${SLOT_A}.hub.appearance.v3`, "a");
+    local.setItem(`a.${SLOT_B}.hub.appearance.v3`, "b");
+    local.setItem("hub.locale.v1", "tr");
+    local.setItem("hub.mobile.haptics.v1", "false");
+    session.setItem(`a.${SLOT_A}.restore`, "a");
+    session.setItem(`a.${SLOT_B}.restore`, "b");
+    const deleted = fakeDeletingIndexedDb([
+      `hub-art-cache@${SLOT_A}`,
+      `hub-art-cache@${SLOT_B}`,
+      `yappers-device-inbox@${SLOT_A}`,
+      "unrelated",
+    ]);
+    const { purgeSlotStorage } = await load();
+
+    await purgeSlotStorage([SLOT_A]);
+
+    expect(local.getItem(`a.${SLOT_A}.hub.appearance.v3`)).toBeNull();
+    expect(session.getItem(`a.${SLOT_A}.restore`)).toBeNull();
+    expect(local.getItem(`a.${SLOT_B}.hub.appearance.v3`)).toBe("b");
+    expect(session.getItem(`a.${SLOT_B}.restore`)).toBe("b");
+    expect(local.getItem("hub.locale.v1")).toBe("tr");
+    expect(local.getItem("hub.mobile.haptics.v1")).toBe("false");
+    expect(deleted.sort()).toEqual([
+      `hub-art-cache@${SLOT_A}`,
+      `yappers-device-inbox@${SLOT_A}`,
+    ]);
+  });
+
+  it("deletes the known databases of a slot where databases cannot be listed", async () => {
+    useSlot(SLOT_A);
+    const deleted: string[] = [];
+    vi.stubGlobal("indexedDB", {
+      deleteDatabase: (name: string) => {
+        deleted.push(name);
+        const request: Record<string, unknown> = { error: null };
+        queueMicrotask(() => (request.onsuccess as (() => void) | undefined)?.());
+        return request as unknown as IDBOpenDBRequest;
+      },
+    });
+    const { purgeSlotStorage } = await load();
+
+    await purgeSlotStorage([SLOT_B]);
+
+    expect(deleted.sort()).toEqual([
+      `hub-art-cache@${SLOT_B}`,
+      `hub-managed-backgrounds-v1@${SLOT_B}`,
+      `yappers-device-inbox@${SLOT_B}`,
+    ]);
+  });
+
+  it("closes this page's own handle and retries a blocked delete", async () => {
+    useSlot(SLOT_A);
+    const name = `hub-art-cache@${SLOT_A}`;
+    const close = vi.fn();
+    const database = { name, close } as unknown as IDBDatabase;
+    const openRequest = {
+      result: database,
+      addEventListener: (type: string, listener: () => void) => {
+        if (type === "success") queueMicrotask(listener);
+      },
+    } as unknown as IDBOpenDBRequest;
+    const deleted: string[] = [];
+    vi.stubGlobal("indexedDB", {
+      open: () => openRequest,
+      deleteDatabase: (databaseName: string) => {
+        deleted.push(databaseName);
+        const request: Record<string, unknown> = { error: null };
+        const first = deleted.length === 1;
+        queueMicrotask(() => {
+          if (first) (request.onblocked as (() => void) | undefined)?.();
+          else (request.onsuccess as (() => void) | undefined)?.();
+        });
+        return request as unknown as IDBOpenDBRequest;
+      },
+      databases: async () => [{ name, version: 1 }],
+    });
+    const { openAccountDatabase, purgeSlotStorage } = await load();
+
+    openAccountDatabase("hub-art-cache", 1);
+    await Promise.resolve();
+    await purgeSlotStorage([SLOT_A]);
+
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(deleted).toEqual([name, name]);
   });
 });
 

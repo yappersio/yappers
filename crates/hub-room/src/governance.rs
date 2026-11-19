@@ -324,6 +324,8 @@ mod view;
 
 pub use author::{GovernanceDraft, GovernanceDraftError, acceptance_header};
 pub use checkpoint::CheckpointDigest;
+#[cfg(test)]
+pub(crate) use checkpoint::replaceable;
 pub use graph::Frontier;
 pub use input::governance_chain_ref;
 pub use state::{
@@ -333,8 +335,6 @@ pub use state::{
 };
 pub use store::{GovernanceReference, SubjectHeads};
 pub use stub::GovernanceStub;
-#[cfg(test)]
-pub(crate) use stub::retain_head_clocks;
 #[cfg(test)]
 pub(crate) use subject::DerivedClock;
 /// Whether a record of this action gets a frontier when it becomes present:

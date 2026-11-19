@@ -209,9 +209,25 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
             meta.next_seq,
         )?;
     }
+    let pins = read.open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?;
+    for row in pins.iter()? {
+        let (key, value) = row?;
+        let (account_id, peer_account_id, target) = super::pins::decode_key(key.value())?;
+        super::pins::decode(key.value(), value.value())?;
+        audit_subject(
+            &log,
+            LogSubject::Pin {
+                account_id,
+                peer_account_id,
+                target,
+            },
+            meta.next_seq,
+        )?;
+    }
+    let share_decisions = audit_share_decisions(&log, meta.next_seq)?;
     audit_log_counts(
         &log,
-        messages + changes + sibling_subjects + reactions.len()?,
+        messages + changes + sibling_subjects + reactions.len()? + pins.len()? + share_decisions,
         meta.next_seq,
     )?;
     audit_attachments(&read)?;
@@ -369,19 +385,39 @@ pub(super) fn audit_subject(
     subject: LogSubject,
     next_seq: u64,
 ) -> Result<(), MessageArchiveStoreError> {
-    let subject = subject.encode();
+    let expected = subject.encode();
     let history_seq = log
-        .get(log_subject_key(&subject).as_slice())?
+        .get(log_subject_key(&subject.key_bytes()).as_slice())?
         .map(|value| decode_sequence(value.value()))
         .transpose()?
         .ok_or(corrupt("history log has no row for an archive change"))?;
     let logged = log
         .get(log_row_key(history_seq).as_slice())?
-        .is_some_and(|value| value.value() == subject.as_slice());
+        .is_some_and(|value| value.value() == expected.as_slice());
     if !logged || history_seq >= next_seq {
         return Err(corrupt("history log row does not match its subject"));
     }
     Ok(())
+}
+
+/// Every share-decision log row has its subject index row, under the header key.
+fn audit_share_decisions(
+    log: &redb::ReadOnlyTable<&[u8], &[u8]>,
+    next_seq: u64,
+) -> Result<u64, MessageArchiveStoreError> {
+    let mut subjects = 0_u64;
+    for row in log.iter()? {
+        let (key, value) = row?;
+        if !is_log_row_key(key.value()) {
+            continue;
+        }
+        let subject = LogSubject::decode(value.value())?;
+        if matches!(subject, LogSubject::ShareDecision { .. }) {
+            audit_subject(log, subject, next_seq)?;
+            subjects += 1;
+        }
+    }
+    Ok(subjects)
 }
 
 /// One row and one subject index row per archived DM, edit overlay and tombstone, every row
@@ -402,7 +438,7 @@ fn audit_log_counts(
             LogSubject::decode(value.value())?;
             rows += 1;
         } else {
-            LogSubject::decode(decode_log_subject_key(key.value())?)?;
+            LogSubject::validate_index_key(decode_log_subject_key(key.value())?)?;
             decode_sequence(value.value())?;
             subjects += 1;
         }

@@ -1,5 +1,20 @@
 use super::*;
 
+/// F7: a hash whose unclean-start check reached no verdict is not known good. No new pin may
+/// name it while that verdict is missing, so possibly corrupt bytes are never served under it.
+#[tokio::test]
+async fn an_inconclusive_unclean_check_keeps_the_hash_unpinnable() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
+    let hash = CiphertextBlobHash::from_bytes([233; 32]);
+    store.pin_journal.mark_unverified(hash);
+    assert!(matches!(
+        store.refuse_condemned(hash).await,
+        Err(BlobStoreError::CorruptStoredBlob(found)) if found == hash
+    ));
+    store.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn stalled_space_blob_get_hits_idle_deadline() {
     let progress = n0_future::stream::pending::<GetProgressItem>();

@@ -162,6 +162,8 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "screen_share_unsubscribe_all",
     "screen_share_streamers",
     "screen_share_unsubscribe",
+    // The lock screen draws the active look too; the icon carries no content.
+    "set_app_icon",
     "set_background_notify_policy",
     "set_main_window_background",
     "set_tray_locale",
@@ -170,6 +172,8 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "sync_status",
     "update_configuration",
     "voice_devices_changed",
+    "web_storage_purge_ack",
+    "web_storage_purge_pending",
     "webxdc_close",
     "webxdc_platform_status",
     "webxdc_set_visible",
@@ -480,7 +484,10 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "webxdc_catalog_fetch",
     "webxdc_e2e_deliver_update",
     "webxdc_e2e_open_hostile",
+    "webxdc_e2e_probe_snapshot",
+    "webxdc_e2e_probe_proxy",
     "webxdc_e2e_updates",
+    "webxdc_e2e_write_report",
     "webxdc_forget_instance",
     "webxdc_open",
 ];

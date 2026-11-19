@@ -10,7 +10,11 @@ pub fn install(_app: &mut App) -> tauri::Result<()> {
 
 /// A phone has no tray: its webview is never put to sleep behind a hidden window, so there is no
 /// call or share state to watch (the desktop's P3 dormancy watch).
-pub(crate) fn spawn_dormancy_watch(_app: AppHandle) {}
+pub(crate) fn spawn_dormancy_watch(
+    _app: AppHandle,
+    _runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+}
 
 /// A phone's window is never hidden in a tray, so showing it needs no wake.
 pub(crate) fn mark_main_window_shown(_app: &AppHandle) {}

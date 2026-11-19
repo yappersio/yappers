@@ -28,7 +28,7 @@ use hub_net::{
     mailbox_catalog::MailboxCatalog,
     protocols::mailbox::{AuthenticatedReader, MailboxClient, MailboxSession},
 };
-use hub_store::mailbox::{MailboxError, MailboxResult};
+use hub_store::mailbox::{MailboxError, MailboxResult, tickets::TicketState};
 use std::sync::Arc;
 
 /// Exact English typed confirmation, required for each newly checked selection.
@@ -1183,11 +1183,11 @@ pub(in crate::mailbox) async fn resume(
                 .account_block(account, contact.peer_account)
                 .map_err(MailboxError::from)?
                 .is_some()
-                || !app
-                    .store()
-                    .mailbox()
-                    .load_ticket(account, contact.peer_account)
-                    .is_ok_and(|ticket| ticket.is_some())
+                || !ticket_is_present(
+                    app.store()
+                        .mailbox()
+                        .load_ticket(account, contact.peer_account),
+                )?
             {
                 continue;
             }
@@ -1211,6 +1211,12 @@ pub(in crate::mailbox) async fn resume(
     }
     prepare_all_friend_grants(&mut state, &providers, &jobs)?;
     install_state(app, state, &catalog, &jobs)
+}
+
+/// Whether a current ticket exists. A storage failure is not an absent ticket: it is returned
+/// so the queued update is retried instead of being discarded.
+fn ticket_is_present(ticket: MailboxResult<Option<TicketState>>) -> MailboxResult<bool> {
+    ticket.map(|ticket| ticket.is_some())
 }
 
 /// Whether a provider switch tells `contact` of `account`'s new stores: an accepted contact,
@@ -1428,12 +1434,7 @@ pub(in crate::mailbox) fn stage_friend_update(
         .preferred_device_certificate(account, device.device_id())?
         .ok_or(MailboxError::PendingAuthority)?
         .decode()?;
-    if !app
-        .store()
-        .mailbox()
-        .load_ticket(account, job.peer)
-        .is_ok_and(|ticket| ticket.is_some())
-    {
+    if !ticket_is_present(app.store().mailbox().load_ticket(account, job.peer))? {
         tracing::debug!("mailbox friend update skipped: the contact has no usable ticket");
         app.store().mailbox().discard_mailbox_update(&job)?;
         return Ok(());

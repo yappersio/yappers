@@ -176,12 +176,25 @@ impl LogSubject {
 
     /// The subject index key bytes. Every subject keys on its header; a share decision's
     /// details stay in the row value so a newer decision replaces the older one per contact.
-    fn key_bytes(&self) -> Vec<u8> {
+    pub(super) fn key_bytes(&self) -> Vec<u8> {
         let encoded = self.encode();
         match self {
             Self::ShareDecision { .. } => encoded[..SUBJECT_HEADER_BYTES].to_vec(),
             _ => encoded,
         }
+    }
+
+    /// Checks that `encoded` is a subject index key: a full subject, except a share decision,
+    /// whose index key is its header alone.
+    pub(super) fn validate_index_key(encoded: &[u8]) -> Result<(), MessageArchiveStoreError> {
+        if encoded.first() == Some(&SHARE_DECISION_KIND) {
+            return if encoded.len() == SUBJECT_HEADER_BYTES {
+                Ok(())
+            } else {
+                Err(MessageArchiveStoreError::InvalidRecord)
+            };
+        }
+        Self::decode(encoded).map(|_| ())
     }
 
     pub(super) fn decode(encoded: &[u8]) -> Result<Self, MessageArchiveStoreError> {
@@ -358,7 +371,7 @@ pub(super) fn append_log_in_write(
         .map(|previous| decode_sequence(previous.value()))
         .transpose()?;
     if let Some(previous) = replaced {
-        remove_row(&mut log, previous, &encoded)?;
+        remove_row(&mut log, previous, &subject.key_bytes())?;
     }
     log.insert(log_row_key(history_seq).as_slice(), encoded.as_slice())?;
     drop(log);
@@ -371,7 +384,6 @@ pub(super) fn remove_log_subject_in_write(
     write: &redb::WriteTransaction,
     subject: LogSubject,
 ) -> Result<(), MessageArchiveStoreError> {
-    let encoded = subject.encode();
     let mut log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
     let history_seq = log
         .remove(log_subject_key(&subject.key_bytes()).as_slice())?
@@ -380,18 +392,45 @@ pub(super) fn remove_log_subject_in_write(
         .ok_or(MessageArchiveStoreError::Corrupt(
             "history log subject is missing",
         ))?;
-    remove_row(&mut log, history_seq, &encoded)
+    remove_row(&mut log, history_seq, &subject.key_bytes())
+}
+
+/// Removes `subject`'s row and subject index row when either is held; a subject the log never
+/// held is a no-op, as removing a pin target that had no pin is.
+pub(super) fn remove_log_subject_if_present_in_write(
+    write: &redb::WriteTransaction,
+    subject: LogSubject,
+) -> Result<(), MessageArchiveStoreError> {
+    let mut log = write.open_table(schema::MESSAGE_ARCHIVE_LOG)?;
+    let Some(history_seq) = log
+        .remove(log_subject_key(&subject.key_bytes()).as_slice())?
+        .map(|previous| decode_sequence(previous.value()))
+        .transpose()?
+    else {
+        return Ok(());
+    };
+    let Some(removed) = log.remove(log_row_key(history_seq).as_slice())? else {
+        return Ok(());
+    };
+    let stored = LogSubject::decode(removed.value())?;
+    if stored.key_bytes() != subject.key_bytes() {
+        return Err(MessageArchiveStoreError::Corrupt(
+            "history log row does not match its subject",
+        ));
+    }
+    Ok(())
 }
 
 fn remove_row(
     log: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     history_seq: u64,
-    expected_subject: &[u8],
+    expected_subject_key: &[u8],
 ) -> Result<(), MessageArchiveStoreError> {
     let removed = log.remove(log_row_key(history_seq).as_slice())?.ok_or(
         MessageArchiveStoreError::Corrupt("history log row of a subject is missing"),
     )?;
-    if removed.value() != expected_subject {
+    let subject = LogSubject::decode(removed.value())?;
+    if subject.key_bytes() != expected_subject_key {
         return Err(MessageArchiveStoreError::Corrupt(
             "history log row does not match its subject",
         ));

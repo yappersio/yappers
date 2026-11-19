@@ -415,6 +415,32 @@ fn members_outside_a_private_channel_never_see_it_in_the_channel_list() {
         channel_contents(&bob, room_id, staff),
         vec![available("staff only")]
     );
+    // Before her first opening exchange in the Space, a member's device cannot
+    // tell a private channel it was left out of from one whose grant has not
+    // arrived yet: the read says so, and still returns no content (SPC-02).
+    assert!(
+        !carol.app.scoped_room_runtime.room_exchanged(room_id),
+        "the fixture has not completed an opening exchange"
+    );
+    let catching_up = carol.app.scoped_rooms().messages(
+        carol.device(),
+        room_id,
+        staff,
+        ScopedMessagePageRequest {
+            before: None,
+            limit: 50,
+        },
+    );
+    assert!(
+        matches!(
+            catching_up,
+            Err(ScopedProjectionError::Room(
+                ScopedRoomError::ChannelCatchingUp { .. }
+            ))
+        ),
+        "carol reads nothing of a channel she is outside of before an exchange: {catching_up:?}"
+    );
+    carol.app.scoped_room_runtime.note_room_exchanged(room_id);
     let refused = carol.app.scoped_rooms().messages(
         carol.device(),
         room_id,
@@ -431,7 +457,7 @@ fn members_outside_a_private_channel_never_see_it_in_the_channel_list() {
                 ScopedRoomError::NoChannelAccess { .. }
             ))
         ),
-        "carol reads nothing of a channel she is outside of"
+        "carol reads nothing of a channel she is outside of: {refused:?}"
     );
     assert_eq!(
         channels_served(&owner, room_id, &bob),
@@ -625,11 +651,13 @@ fn revoking_a_member_grant_states_nothing_and_rotates_the_key() {
         "the revocation states nothing in the channel"
     );
     assert!(unrecorded_losses(&owner, room_id, staff).is_empty());
-    let rotated = current_epoch(&owner, room_id, staff);
-    assert_ne!(rotated, replaced, "the revoke's batch rotates the key");
+    // The revocation records the loss and hands the rotation to the send
+    // path: the batch itself states nothing, so the epoch stays the one bob
+    // already holds.
     assert_eq!(
-        sealed_accounts(&owner, &owner_staff, rotated),
-        BTreeSet::from([owner.account_id(), carol.account_id()])
+        current_epoch(&owner, room_id, staff),
+        replaced,
+        "the revoke's batch leaves the rotation to the send path"
     );
     let again = owner_rooms.revoke_channel_access(owner.device(), room_id, staff, bob_grant, 3_010);
     assert!(
@@ -641,6 +669,17 @@ fn revoking_a_member_grant_states_nothing_and_rotates_the_key() {
     );
 
     send(&owner, room_id, staff, "after the revoke", 3_100);
+    let rotated = current_epoch(&owner, room_id, staff);
+    assert_ne!(
+        rotated, replaced,
+        "the send after the revoke rotates the key"
+    );
+    let owner_after = space_state(&owner, room_id);
+    assert_eq!(
+        sealed_accounts(&owner, &owner_after, rotated),
+        BTreeSet::from([owner.account_id(), carol.account_id()]),
+        "the rotated epoch is sealed to the remaining readers alone"
+    );
     for member in [&bob, &carol] {
         import_channel(&owner, member, room_id, staff);
         import_lane(&owner, member, room_id, staff);
@@ -650,12 +689,37 @@ fn revoking_a_member_grant_states_nothing_and_rotates_the_key() {
         vec![available("bob before"), available("after the revoke")]
     );
     assert!(listed_channels(&bob, room_id).is_empty());
+    // The security property after the lazy rotation: bob holds no key of the
+    // epoch "after the revoke" was sealed under and reads no content there.
     let bob_key = bob
         .app
         .scoped_rooms()
         .resolve_channel_epoch_key(room_id, staff, bob.device(), rotated)
         .expect("resolve bob's key for the new epoch");
     assert!(bob_key.is_none(), "no key of the new epoch reached bob");
+    assert!(
+        !bob.app.scoped_room_runtime.room_exchanged(room_id),
+        "the fixture has not completed an opening exchange"
+    );
+    bob.app.scoped_room_runtime.note_room_exchanged(room_id);
+    let refused = bob.app.scoped_rooms().messages(
+        bob.device(),
+        room_id,
+        staff,
+        ScopedMessagePageRequest {
+            before: None,
+            limit: 50,
+        },
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(ScopedProjectionError::Room(
+                ScopedRoomError::NoChannelAccess { .. }
+            ))
+        ),
+        "the revoked member reads nothing sent after the revoke: {refused:?}"
+    );
 }
 
 /// A channel every member reads only (an announcement channel, ADR 0055

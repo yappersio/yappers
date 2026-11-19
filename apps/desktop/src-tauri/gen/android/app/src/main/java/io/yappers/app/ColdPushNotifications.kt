@@ -95,7 +95,7 @@ internal object ColdPushNotifications {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC).build()
         // Another account's call is a plain notice: its Accept could only reach the active account.
         if (calls && routed) {
-            val notice = builder.setContentText(copy.getString(R.string.push_new_message))
+            val notice = builder.setContentText(PushNoticePolicy.ROUTED_CALL_BODY)
                 .setContentIntent(open).setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setPublicVersion(public).build()

@@ -411,9 +411,11 @@ pub use scoped_word_filter::{
     ScopedHeldMessagesResponse, ScopedOutgoingTextCheckResponse, ScopedWordFilterEntryInput,
     ScopedWordFilterPresetInput, ScopedWordFilterResponse,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use screen_share::CaptureGate;
 use screen_share::DesktopScreenShare;
 pub(crate) use screen_share::FRAME_BATCH_MAX_BYTES;
-pub(crate) use screen_share::{CaptureGate, SharerSink};
+pub(crate) use screen_share::SharerSink;
 pub use screen_share::{
     CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
     PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,

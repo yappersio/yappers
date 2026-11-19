@@ -173,6 +173,8 @@ export const settingsMessages = {
   density: "Density",
   densityComfortable: "Comfortable",
   densityCompact: "Compact",
+  appIconMatch: "Match app icon to look",
+  appIconMatchDescription: "The home screen icon follows the active look.",
   relayLabels: "Tab labels",
 
   homePlace: "Home place",

@@ -747,18 +747,23 @@ impl std::fmt::Debug for GrantIssuer {
     }
 }
 
+// Test hook: grant issuance runs on this test thread since its last reset,
+// so tests running side by side never count each other's unlocks.
 #[cfg(test)]
-static GRANT_ISSUES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static GRANT_ISSUES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
-/// Test hook: how many times grant issuance ran since the last reset.
+/// Test hook: how many times this test thread ran grant issuance since its
+/// last reset.
 #[cfg(test)]
 pub(crate) fn grant_issue_count_for_test() -> usize {
-    GRANT_ISSUES.load(std::sync::atomic::Ordering::Acquire)
+    GRANT_ISSUES.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
 pub(crate) fn reset_grant_issue_count_for_test() {
-    GRANT_ISSUES.store(0, std::sync::atomic::Ordering::Release);
+    GRANT_ISSUES.with(|issues| issues.set(0));
 }
 
 impl crate::HubApp {
@@ -769,9 +774,11 @@ impl crate::HubApp {
         root: &hub_crypto::RootVaultSession,
         now_ms: u64,
     ) {
-        #[cfg(test)]
-        GRANT_ISSUES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let account = root.root().account_id();
+        #[cfg(test)]
+        {
+            GRANT_ISSUES.with(|issues| issues.set(issues.get() + 1));
+        }
         let Ok(device) = self.unlock_local_device_platform_user().await else {
             return;
         };

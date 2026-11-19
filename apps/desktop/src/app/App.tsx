@@ -23,6 +23,7 @@ import { linkPreviewsStore } from "../features/messageBody/linkPreviewsSettingsS
 import { AccountBackupOwner } from "../features/settings/AccountBackupOwner";
 import { AppLockOwner } from "../features/lock/AppLockOwner";
 import { useAppLockCovers } from "../features/lock/appLockStore";
+import { startAppIconSync } from "../shared/theme/appIconSync";
 import { appliedAppearanceStore } from "../shared/theme/applyAppearance";
 import { whenAppQuiet } from "../shared/ui/portal/appQuiet";
 import { loadPackKits } from "../shared/theme/packRegistry";
@@ -88,6 +89,11 @@ function useRevealWindow() {
 }
 
 /** Every applied look change repaints the native window, so resize and maximise gaps match it. */
+/** The first icon sync runs in the layout phase, before the reveal effect schedules a show. */
+function useAppIcon() {
+  useLayoutEffect(() => startAppIconSync(), []);
+}
+
 function useWindowBackground() {
   useEffect(() => {
     if (isMobileRuntime()) return;
@@ -131,6 +137,7 @@ export function App() {
   const locked = useAppLockCovers();
   useEffect(() => { void loadConnectionPrivacy(); }, []);
   useEffect(() => { void linkPreviewsStore.getState().load(); }, []);
+  useAppIcon();
   useRevealWindow();
   useWindowBackground();
 
