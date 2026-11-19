@@ -16,6 +16,7 @@ mod tests {
     struct MembershipView {
         membership: RoomOperationId,
         expressions: bool,
+        mask: RoomPermissions,
     }
 
     impl GovernanceView for MembershipView {
@@ -24,9 +25,7 @@ mod tests {
         }
 
         fn default_mask(&self) -> RoomPermissions {
-            RoomPermissions::VIEW_CHANNEL
-                .union(RoomPermissions::SEND_MESSAGE)
-                .union(RoomPermissions::ATTACH_FILES)
+            self.mask
         }
 
         fn channel_kind(&self, _channel_id: RoomChannelId) -> Option<RoomChannelType> {
@@ -103,12 +102,24 @@ mod tests {
         }
     }
 
+    /// A member's mask: view, send and attach.
+    fn member_mask() -> RoomPermissions {
+        RoomPermissions::VIEW_CHANNEL
+            .union(RoomPermissions::SEND_MESSAGE)
+            .union(RoomPermissions::ATTACH_FILES)
+    }
+
     fn verdicts(expressions: bool) -> Vec<crate::ScopedAuthorization> {
+        verdicts_with(expressions, member_mask())
+    }
+
+    fn verdicts_with(expressions: bool, mask: RoomPermissions) -> Vec<crate::ScopedAuthorization> {
         let channel = RoomChannelId::from_bytes([7; 32]);
         let membership = RoomOperationId::from_bytes([8; 32]);
         let view = MembershipView {
             membership,
             expressions,
+            mask,
         };
         let chain = LaneChainId {
             channel_id: channel,
@@ -150,6 +161,27 @@ mod tests {
         );
         assert_eq!(
             expressions[ContentNeed::WriteAttach.index()],
+            crate::ScopedAuthorization::NoEffect(
+                crate::ScopedRejectReason::ExpressionsPermissionDenied
+            )
+        );
+    }
+
+    /// Review M3: a moderator who deletes others' messages may remove a pack
+    /// item without holding `manage_expressions`; a plain member still may not.
+    #[test]
+    fn a_moderator_removes_a_pack_item_without_manage_expressions() {
+        let moderator = verdicts_with(
+            true,
+            member_mask().union(RoomPermissions::DELETE_OTHERS_MESSAGES),
+        );
+        assert_eq!(
+            moderator[ContentNeed::ModDelete.index()],
+            crate::ScopedAuthorization::Admit
+        );
+        let member = verdicts(true);
+        assert_eq!(
+            member[ContentNeed::ModDelete.index()],
             crate::ScopedAuthorization::NoEffect(
                 crate::ScopedRejectReason::ExpressionsPermissionDenied
             )

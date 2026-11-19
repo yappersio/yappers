@@ -1215,7 +1215,9 @@ impl Book {
                 icon,
                 chat,
                 channel_type: creation.channel_type,
-                expressions: creation.ext.expressions.is_some(),
+                // Review M2: only a text channel holds the pack.
+                expressions: creation.ext.expressions.is_some()
+                    && creation.channel_type == RoomChannelType::TEXT,
                 archived,
             }),
         );

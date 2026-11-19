@@ -8112,7 +8112,13 @@ fn authorize_moderation(
         .channel_id
         .and_then(|channel_id| state.channel(channel_id))
         .is_some_and(|channel| channel.expressions)
+        && standing.verdict(
+            RoomPermissions::DELETE_OTHERS_MESSAGES,
+            ScopedRejectReason::MessageDeletePermissionDenied,
+        ) != ScopedAuthorization::Admit
     {
+        // Review M3: there `manage_expressions` also removes a pack item;
+        // `delete_others_messages` keeps its ordinary reach.
         return match standing.verdict(
             RoomPermissions::MANAGE_EXPRESSIONS,
             ScopedRejectReason::ExpressionsPermissionDenied,
@@ -8360,7 +8366,10 @@ fn apply_admitted_governance(
                         icon: action.icon,
                         chat: None,
                         channel_type: action.channel_type,
-                        expressions: action.ext.expressions.is_some(),
+                        // Review M2: only a text channel holds the pack.
+                        expressions: action.ext.expressions.is_some()
+                            && action.channel_type
+                                == hub_core::room_scoped_control::RoomChannelType::TEXT,
                         archived: None,
                     },
                 );

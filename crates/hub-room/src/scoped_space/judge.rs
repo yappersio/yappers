@@ -364,8 +364,19 @@ impl ContentNeed {
                 .access
                 .verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied)
         };
-        if expressions && matches!(self, Self::WriteSend | Self::WriteAttach | Self::ModDelete) {
+        if expressions && matches!(self, Self::WriteSend | Self::WriteAttach) {
             return expression_write_verdict(standing);
+        }
+        // Review M3: a pack item is removed by a `manage_expressions` holder
+        // or, as any message, by one who deletes others' messages.
+        if expressions && self == Self::ModDelete {
+            return match standing.verdict(
+                RoomPermissions::DELETE_OTHERS_MESSAGES,
+                ScopedRejectReason::MessageDeletePermissionDenied,
+            ) {
+                ScopedAuthorization::Admit => ScopedAuthorization::Admit,
+                _ => expression_write_verdict(standing),
+            };
         }
         match self {
             Self::Lane | Self::Tombstone => ScopedAuthorization::Admit,
