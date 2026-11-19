@@ -316,11 +316,9 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
       }
       case "ensure-call-chat": {
         const key = document.querySelector<HTMLElement>('[data-call-part="chat"]');
-        if (key === null) throw new Error("previewControls.run: no call chat key");
+        // A phone's stage has no chat beside it: the key does not exist to press.
+        if (key === null) break;
         if ((key.getAttribute("aria-pressed") === "true") === step.open) break;
-        if (key.getAttribute("aria-disabled") === "true") {
-          throw new Error("previewControls.run: the layout folded the call chat");
-        }
         key.click();
         break;
       }
@@ -439,12 +437,16 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
           }
           const expansion = document.querySelector<HTMLElement>("[data-call-expansion]");
           const autoFolded = expansion?.hasAttribute("data-chat-auto-folded") ?? false;
+          const forced = expansion?.hasAttribute("data-chat-forced") ?? false;
           const pressed = chatKey.getAttribute("aria-pressed") === "true";
-          if (autoFolded && (pressed || chatKey.getAttribute("aria-disabled") !== "true")) {
-            throw new Error("Folded call chat must show the Chat key folded and disabled");
+          if (chatKey.getAttribute("aria-disabled") === "true") {
+            throw new Error("The Chat key never goes dead; a folded chat opens over the stage");
           }
-          if (!autoFolded && chatKey.getAttribute("aria-disabled") === "true") {
-            throw new Error("Only a layout-folded call chat disables the Chat key");
+          if (autoFolded && !pressed && forced) {
+            throw new Error("A folded call chat is forced open with the key unpressed");
+          }
+          if (autoFolded && pressed && !forced) {
+            throw new Error("An open folded call chat must say it was forced open");
           }
           const chat = document.querySelector<HTMLElement>(".call-chat-layout > .call-chat");
           if (chat !== null) {

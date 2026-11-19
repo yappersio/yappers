@@ -337,6 +337,9 @@ export function callStageLayout(input: CallStageInput, tiles: readonly CallTile[
 /** Every camera and screen tile keeps this shape, in the grid and in the enlarged slot. */
 export const CALL_TILE_ASPECT = 16 / 9;
 
+/** A call without a picture keeps this shape: a square reads larger in the same room. */
+export const CALL_AUDIO_TILE_ASPECT = 1;
+
 /** The grid's largest column cap; past it a tile would be a strip even in a wide, short box. */
 export const CALL_GRID_MAX_COLUMNS = 8;
 
@@ -348,12 +351,15 @@ export interface CallGridFit {
 }
 
 /**
- * The grid's column count for a box: every tile keeps its 16:9 box (`CALL_TILE_ASPECT`), and the
- * smallest count whose whole grid fits the box wins, which gives the largest tile. When no count
- * fits, the smallest grid no taller than two boxes scrolls: still large tiles, never a portrait
- * strip. `width` or `height` 0 (before the first measurement) falls back to 1-2-3.
+ * The grid's column count for a box: every tile keeps its shape (`aspect`: 16:9 with a picture,
+ * square without one), and the smallest count whose whole grid fits the box wins, which gives the
+ * largest tile. When no count fits, the smallest grid no taller than two boxes scrolls: still
+ * large tiles, never a portrait strip. `width` or `height` 0 (before the first measurement) falls
+ * back to 1-2-3.
  */
-export function callGridFit(count: number, width: number, height: number, gap = 8): CallGridFit {
+export function callGridFit(count: number, width: number, height: number, gap = 8,
+  aspect = CALL_TILE_ASPECT): CallGridFit {
+  const tileAspect = aspect > 0 ? aspect : CALL_TILE_ASPECT;
   const total = Math.max(0, Math.trunc(count));
   if (total === 0) return { columns: 1, rows: 0, scroll: false };
   if (width <= 0 || height <= 0) {
@@ -367,7 +373,7 @@ export function callGridFit(count: number, width: number, height: number, gap = 
     const tileWidth = (width - gap * (columns - 1)) / columns;
     if (tileWidth < 64) continue;
     const rows = Math.ceil(total / columns);
-    const block = rows * (tileWidth / CALL_TILE_ASPECT) + gap * (rows - 1);
+    const block = rows * (tileWidth / tileAspect) + gap * (rows - 1);
     const candidate = { columns, rows, scroll: false };
     last = candidate;
     if (fitting === null && block <= height + 0.5) fitting = candidate;
