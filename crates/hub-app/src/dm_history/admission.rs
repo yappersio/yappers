@@ -65,7 +65,7 @@ pub(crate) async fn apply_friend_entry(
     let archive = app.store().message_archive();
     let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryError::Identity)?;
     let mut entropy = OsEntropy;
-    match decoded {
+    let changed: Result<bool, DmHistoryError> = match decoded {
         DecodedDmHistoryEntry::Message(message) => {
             if message.created_at_ms < unsigned.since_ms
                 || message.created_at_ms > unsigned.until_ms
@@ -146,7 +146,16 @@ pub(crate) async fn apply_friend_entry(
         }
         // A share page never carries deletes, reads, pins or share decisions.
         _ => Ok(false),
-    }
+    };
+    // One entry this build's archive refuses is no reason to fail the whole page: skip it and
+    // let the cursor move on, as the sibling DM-history session parks it.
+    changed.or_else(|error| {
+        if error.refuses_entry() {
+            Ok(false)
+        } else {
+            Err(error)
+        }
+    })
 }
 
 pub(super) async fn apply_entry(
