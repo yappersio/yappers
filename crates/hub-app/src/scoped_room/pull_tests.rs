@@ -8588,6 +8588,97 @@ async fn history_pages_arrive_newest_first() {
     assert!(walked >= 2, "the walk went {walked} pages");
 }
 
+/// M7: a seal target refused because its author already has one is not
+/// marked as attempted; once that target is gone the next selection queues
+/// it, so a multi-channel join does not lose G7 for the second channel.
+#[tokio::test(start_paused = true)]
+async fn a_refused_seal_target_is_retried_by_the_next_selection() {
+    let owner = TestAccount::create("m7-seal-owner").await;
+    let member = TestAccount::create("m7-seal-member").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[&owner, &member], room_id);
+    let first = rooms
+        .create_channel(&owner.device, room_id, "first", 1_010)
+        .expect("create the first channel");
+    let second = rooms
+        .create_channel(&owner.device, room_id, "second", 1_020)
+        .expect("create the second channel");
+    for channel in [first, second] {
+        rooms
+            .ensure_writer_lane(&owner.device, room_id, channel, 1_030)
+            .expect("open the owner's writer lane");
+    }
+    let membership = invite_and_join(&owner, &member, room_id, 1_100);
+    for (index, channel) in [first, second].into_iter().enumerate() {
+        rooms
+            .grant_channel_access(
+                &owner.device,
+                room_id,
+                channel,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: membership,
+                },
+                RoomChannelAccessMode::READ_WRITE,
+                1_140 + index as u64 * 10,
+            )
+            .expect("grant the member the channel");
+        import_scope(
+            &owner,
+            &member,
+            room_id,
+            authoring::channel_scope(room_id, channel),
+        );
+    }
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            1_500,
+        )
+        .unwrap();
+    let book = member.app.scoped_room_runtime.history_backfill();
+    book.show(room_id, Some(first)).unwrap();
+    book.join_ran(
+        &member.app,
+        room_id,
+        owner.account_id(),
+        owner.device.device_id(),
+        owner.device.generation(),
+        tokio::time::Instant::now(),
+    );
+    assert!(
+        book.target_channels_for_test(room_id).contains(&first),
+        "the first channel's seal target is queued"
+    );
+    book.lane_source(&member.app, room_id, channel_topic(room_id, second))
+        .unwrap();
+    assert!(
+        !book.target_channels_for_test(room_id).contains(&second),
+        "the second target is refused while the owner already has one"
+    );
+    book.drop_queued_targets_for_test(room_id);
+    book.show(room_id, Some(second)).unwrap();
+    book.join_ran(
+        &member.app,
+        room_id,
+        owner.account_id(),
+        owner.device.device_id(),
+        owner.device.generation(),
+        tokio::time::Instant::now(),
+    );
+    assert!(
+        book.target_channels_for_test(room_id).contains(&second),
+        "a later join hint retries the refused channel"
+    );
+}
+
 /// T3 (S5): a joiner asks for the issuer's own chain first, so the key seal
 /// lands before the issuer's chain backfills, and the open channel decrypts
 /// at once.

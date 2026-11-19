@@ -948,14 +948,14 @@ impl Book {
     /// page of its tail segment brings the seal with it.
     fn maybe_seal_target(&self, app: &Arc<HubApp>, room: RoomId, channel: RoomChannelId) {
         let hint = {
-            let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(state) = rooms.get_mut(&room) else {
+            let rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(state) = rooms.get(&room) else {
                 return;
             };
             let Some((peer, device, generation, at)) = state.join_hint else {
                 return;
             };
-            if at.elapsed() > JOIN_HINT || !state.seal_targeted.insert(channel) {
+            if at.elapsed() > JOIN_HINT || state.seal_targeted.contains(&channel) {
                 return;
             }
             (peer, device, generation)
@@ -971,7 +971,18 @@ impl Book {
         else {
             return;
         };
-        let _ = self.target_chain(room, channel, scope, hint.1, hint.2, hint.0, Instant::now());
+        // M7: mark the channel only once the target is really queued; a
+        // refusal (queue full, author busy, allowance spent) leaves it
+        // eligible for the next selection.
+        if self
+            .target_chain(room, channel, scope, hint.1, hint.2, hint.0, Instant::now())
+            .unwrap_or(false)
+        {
+            let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(state) = rooms.get_mut(&room) {
+                state.seal_targeted.insert(channel);
+            }
+        }
     }
 
     /// Queues a chain target (G3, G7) within its bounds.
@@ -2223,6 +2234,37 @@ impl Book {
             super::sync_trace::state(Some(room_id), None, "history_index_ready", &channels);
         }
     }
+    /// Test-only (M7): the channels with a queued target.
+    #[cfg(test)]
+    pub(super) fn target_channels_for_test(&self, room: RoomId) -> Vec<RoomChannelId> {
+        self.rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&room)
+            .map(|state| {
+                state
+                    .chains
+                    .values()
+                    .filter(|job| job.target)
+                    .map(|job| job.channel)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Test-only (M7): frees the target queue, as if every target had landed.
+    #[cfg(test)]
+    pub(super) fn drop_queued_targets_for_test(&self, room: RoomId) {
+        if let Some(state) = self
+            .rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&room)
+        {
+            state.chains.retain(|_, job| !job.target);
+        }
+    }
+
     /// Whether `room_id` has no ranged history to drive: nothing selected,
     /// asked for or handed to the fallback.
     pub(super) fn idle(&self, room_id: RoomId) -> bool {
