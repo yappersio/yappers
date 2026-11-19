@@ -43,7 +43,9 @@
 //! fills the hole. A page that would leave the cursor where it was is a
 //! protocol error, never closing the session; a tails pass is also capped
 //! per session by the pages its channel's chains can need, so a peer cannot
-//! cycle seeds forever.
+//! cycle seeds forever, and a walk is capped by the small pages one session
+//! may land for one channel, so a peer cannot turn one anchor into one
+//! durable cursor commit.
 //!
 //! ## Sources run out
 //!
@@ -227,6 +229,13 @@ fn tails_page_limit(chains: usize) -> u32 {
         .saturating_add(TAILS_PAGE_MARGIN)
         .max(TAILS_PAGE_BASE)
 }
+/// M8: how many walk pages that carry fewer than [`WALK_FULL_PAGE_OPS`]
+/// operations one session may land for one channel's pass. An honest walk
+/// only ends with such a page; a peer serving one anchored operation per
+/// page burns this budget instead of one cursor commit per message.
+const WALK_PAGE_BASE: u32 = 256;
+/// The operations a full walk page carries ([`PAGE_OPS`]) with margin.
+const WALK_FULL_PAGE_OPS: usize = 8;
 /// G7: how long a join exchange's seal target hint lives.
 const JOIN_HINT: Duration = Duration::from_secs(600);
 
@@ -428,6 +437,9 @@ struct Room {
     /// pass, bounded by what the channel's chains can need
     /// ([`Room::tails_page`]).
     tails_pages: BTreeMap<(u64, RoomChannelId), TailsPages>,
+    /// M8: the walk pages under [`WALK_FULL_PAGE_OPS`] one session landed for
+    /// one channel's pass, bounded by [`WALK_PAGE_BASE`].
+    walk_pages: BTreeMap<(u64, RoomChannelId), u32>,
 }
 impl Room {
     fn new(now: Instant) -> Self {
@@ -463,6 +475,7 @@ impl Room {
             target_minute: (now, 0),
             live_channel: None,
             tails_pages: BTreeMap::new(),
+            walk_pages: BTreeMap::new(),
         }
     }
     /// Whether the target byte allowance has room for another target page
@@ -568,6 +581,7 @@ impl Room {
         });
         for key in expired {
             self.tails_pages.remove(&key);
+            self.walk_pages.remove(&key);
         }
     }
     fn debt_due(&self, now: Instant) -> Instant {
@@ -632,6 +646,13 @@ impl Room {
         if let Some(progress) = self.tails_pages.get_mut(&(id, channel)) {
             progress.chains.extend(chains.iter().copied());
         }
+    }
+    /// M8: counts one walk page under [`WALK_FULL_PAGE_OPS`] operations;
+    /// `false` once the session's budget for the channel's pass is spent.
+    fn walk_page(&mut self, id: u64, channel: RoomChannelId) -> bool {
+        let pages = self.walk_pages.entry((id, channel)).or_default();
+        *pages = pages.saturating_add(1);
+        *pages <= WALK_PAGE_BASE
     }
     /// Drops the selected page and settles its chain job: the job leaves
     /// `running_chains` and its chain cools down, so it is not asked again at
@@ -816,6 +837,7 @@ impl Book {
             room.blocked.remove(&id);
             room.index_wait.remove(&id);
             room.tails_pages.retain(|(session, _), _| *session != id);
+            room.walk_pages.retain(|(session, _), _| *session != id);
             // A round left by its session goes on with any.
             room.rearm.retain(|_, session| *session != id);
             for job in room.chains.values_mut() {
@@ -1375,6 +1397,7 @@ impl Book {
             room.running_chains.clear();
             room.chain_cool_down.clear();
             room.tails_pages.clear();
+            room.walk_pages.clear();
             room.seal_targeted.clear();
             room.recheck = true;
         }
@@ -1838,6 +1861,19 @@ impl Book {
         #[cfg(feature = "swarm-hooks")]
         let walk_page = selected.chain.is_none() && selected.phase == RoomScopedBackfillPhase::Walk;
         let target = selected.target;
+        let channel = selected.channel;
+        let topic = selected.topic;
+        let small_walk = selected.chain.is_none()
+            && selected.phase == RoomScopedBackfillPhase::Walk
+            && page.operations.len() < WALK_FULL_PAGE_OPS;
+        if small_walk && !room.walk_page(id, channel) {
+            // M8: a peer serving one or two operations a page is cycling the
+            // walk instead of serving it; another session may serve it later.
+            room.give_up_channel(id, channel, topic, now);
+            drop(rooms);
+            self.wake(room_id).notify_waiters();
+            return Ok(false);
+        }
         room.replenish(now);
         room.debt = room.debt.saturating_add(bytes);
         if target {
@@ -3487,6 +3523,74 @@ mod tests {
         );
         assert!(Book::pass_may_have_holes(Some(true)));
         assert!(!Book::pass_may_have_holes(Some(false)));
+    }
+
+    /// M8: a walk peer serving a page of fewer than [`WALK_FULL_PAGE_OPS`]
+    /// operations every time is given up after [`WALK_PAGE_BASE`] such pages,
+    /// instead of making the requester commit a cursor per message.
+    #[test]
+    fn a_walk_peer_serving_tiny_pages_gives_the_channel_up() {
+        let book = Book::default();
+        let room = RoomId::from_bytes([0x91; 32]);
+        let channel = RoomChannelId::from_bytes([0x92; 32]);
+        let topic = derive_room_scope_id(&authoring::channel_scope(room, channel)).unwrap();
+        let start = Instant::now();
+        let id = book.register(room, AccountId::from_bytes([0x93; 32]), start);
+        let nonce = [0x31; 16];
+        let page = || RoomScopedHistoryPage {
+            topic,
+            operations: hub_core::room_scoped_session::RoomScopedOpsList::new(Vec::new()).unwrap(),
+            objects: hub_core::room_scoped_session::RoomScopedObjectBatch::new(Vec::new()).unwrap(),
+            next: None,
+            floors: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+            ext: RoomScopedHistoryExt {
+                request_nonce: Some(nonce),
+                ..Default::default()
+            },
+        };
+        for served in 0..=WALK_PAGE_BASE {
+            {
+                let mut rooms = book.rooms.lock().unwrap();
+                let state = rooms.get_mut(&room).unwrap();
+                state.selected = Some(Outstanding {
+                    session: id,
+                    peer: AccountId::from_bytes([0x93; 32]),
+                    topic,
+                    channel,
+                    window: RoomScopedHistoryWindow::at(
+                        hub_store::RoomScopedHistoryChoice::Last7Days,
+                        0,
+                    ),
+                    cursor: None,
+                    since: 0,
+                    nonce,
+                    max_ops: PAGE_OPS,
+                    full: false,
+                    phase: RoomScopedBackfillPhase::Walk,
+                    chain: None,
+                    chain_before: None,
+                    chain_within: None,
+                    job: None,
+                    target: false,
+                    open_head: false,
+                    retry_due: start,
+                    attempts: 1,
+                    parked_since: None,
+                });
+            }
+            let accepted = book.receive(room, id, page(), Vec::new(), start).unwrap();
+            if served < WALK_PAGE_BASE {
+                assert!(accepted, "page {served} is within the budget");
+                book.settled(room, id, nonce, false, &[]);
+            } else {
+                assert!(
+                    !accepted,
+                    "a page past the budget is not taken; the channel is given up"
+                );
+            }
+        }
+        let rooms = book.rooms.lock().unwrap();
+        assert!(!rooms.get(&room).unwrap().serves_channel(id, channel, start));
     }
 
     /// M1: a chain page settled because its window changed leaves no job in
