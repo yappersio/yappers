@@ -320,6 +320,34 @@ async fn a_password_unlock_issues_grants_and_holds_the_root_for_the_mailbox_resu
     );
 }
 
+/// H1: a root the unlock holds open is still gated by the password; the open
+/// copy is not a free pass.
+#[tokio::test]
+async fn an_open_root_is_still_refused_for_a_wrong_password() {
+    let directory = tempfile::tempdir().unwrap();
+    let (app, identity) = password_account(directory.path(), "right password");
+    app.unlock_app_password(password("right password"), 1_000)
+        .await
+        .unwrap();
+    assert!(
+        app.app_password_open_root(identity.account_id())
+            .unwrap()
+            .is_some(),
+        "the unlock holds the root open"
+    );
+    assert!(matches!(
+        app.unlock_local_root_with_password(password("wrong password"), 1_100)
+            .await,
+        Err(crate::LocalRootUnlockError::AppPassword(
+            AppPasswordError::Wrong { .. }
+        ))
+    ));
+    app.unlock_local_root_with_password(password("right password"), 1_500)
+        .await
+        .unwrap()
+        .lock();
+}
+
 /// Finding 8: two actions hold the root at once; the first to finish keeps
 /// the other's copy, and the last closes it.
 #[tokio::test]
@@ -586,6 +614,46 @@ mod windows {
         let device = app.unlock_local_device_platform_user().await.unwrap();
         assert_eq!(device.identity(), identity);
         device.lock();
+    }
+
+    /// H1: an account whose root stays with the OS keystore still checks the
+    /// app password before it hands that root out.
+    #[tokio::test]
+    async fn a_platform_root_still_checks_the_app_password() {
+        let directory = tempfile::tempdir().unwrap();
+        let (app, identity) = platform_account(directory.path());
+        let device = app.unlock_local_device_platform_user().await.unwrap();
+        let key = VaultKey::new(identity.account_id(), VaultRecordKind::Device);
+        let sealed = app.store().vault().load(key).unwrap();
+        let replacement = device
+            .duplicate_vault_session()
+            .unwrap()
+            .seal_password(
+                identity.account_id(),
+                &password("device password"),
+                &mut OsEntropy,
+            )
+            .unwrap();
+        app.store()
+            .vault()
+            .replace_exact(&sealed, &replacement)
+            .unwrap();
+        device.lock();
+        drop(app);
+
+        let app = reopen(directory.path());
+        assert!(app.app_password_status().unwrap().password_set());
+        assert!(matches!(
+            app.unlock_local_root_with_password(password("wrong password"), 2_000)
+                .await,
+            Err(crate::LocalRootUnlockError::AppPassword(
+                AppPasswordError::Wrong { .. }
+            ))
+        ));
+        app.unlock_local_root_with_password(password("device password"), 2_500)
+            .await
+            .unwrap()
+            .lock();
     }
 
     #[tokio::test]
