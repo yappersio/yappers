@@ -10,6 +10,10 @@ rust-version.workspace = true
 # Diagnostics only tests compile, such as the persisted-row fingerprint; no shipped crate
 # enables it.
 test-support = []
+# Local release-gate fixture only: the N+1 updater fixture is built with this feature so its
+# store carries a synthetic next schema and migration step. Never enable it for a release build;
+# `hub-desktop`'s build guard refuses it without HUB_UPDATER_GATE_FIXTURE=1.
+updater-gate-fixture = []
 # Test-only: the bot swarm's full disk (`src/swarm_hooks.rs`), every database
 # write refused while the swarm says so, and its measurements (redb's own
 # cache counters among them). No shipped crate enables it.

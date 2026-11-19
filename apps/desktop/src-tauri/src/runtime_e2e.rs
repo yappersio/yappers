@@ -74,6 +74,51 @@ pub(crate) fn install_registry(app: &hub_app::HubApp) {
     }
 }
 
+/// The release gate's read-only view of the persisted rows. Nothing here exposes a key or a
+/// value: the full and user-data fingerprints, their counts, and the synthetic migration marker.
+#[cfg(feature = "runtime-e2e")]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeE2eStoreFingerprint {
+    schema_version: u64,
+    table_count: usize,
+    row_count: u64,
+    digest: String,
+    data_table_count: usize,
+    data_row_count: u64,
+    data_digest: String,
+    migration_marker: Option<u64>,
+    table_digests: std::collections::BTreeMap<String, String>,
+}
+
+#[cfg(feature = "runtime-e2e")]
+#[tauri::command]
+pub(crate) fn runtime_e2e_store_fingerprint(
+    state: crate::account_host::Active,
+) -> Result<RuntimeE2eStoreFingerprint, crate::commands::CommandError> {
+    let store = state.runtime_e2e_store();
+    let unavailable = || crate::commands::CommandError::from_code("store_unavailable");
+    let full = store
+        .persisted_rows_fingerprint()
+        .map_err(|_| unavailable())?;
+    let data = store
+        .persisted_data_fingerprint()
+        .map_err(|_| unavailable())?;
+    Ok(RuntimeE2eStoreFingerprint {
+        schema_version: store.schema_version().map_err(|_| unavailable())?,
+        table_count: full.table_count,
+        row_count: full.row_count,
+        digest: data_encoding::HEXLOWER.encode(&full.digest),
+        data_table_count: data.table_count,
+        data_row_count: data.row_count,
+        data_digest: data_encoding::HEXLOWER.encode(&data.digest),
+        migration_marker: store
+            .diagnostic_meta_u64("updater_gate_synthetic_migration")
+            .map_err(|_| unavailable())?,
+        table_digests: store.persisted_table_digests().map_err(|_| unavailable())?,
+    })
+}
+
 /// The path the next backup export/import/stage command answers for its native dialog, set by
 /// the runtime harness over CDP. One path is consumed per command, so a run can import several
 /// files without a dialog ever opening; a product build does not compile this module.

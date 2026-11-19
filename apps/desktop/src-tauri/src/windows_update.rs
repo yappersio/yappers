@@ -168,6 +168,9 @@ fn stage_in(
     file.write_all(bytes)
         .and_then(|_| file.sync_all())
         .map_err(|_| "update_disk")?;
+    // The helper opens the staged installer with read sharing only; release this write handle
+    // first or its open fails with a sharing violation before it can write helper.ready.
+    drop(file);
     let transaction = Transaction {
         parent: std::process::id(),
         executable,

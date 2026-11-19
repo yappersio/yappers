@@ -115,9 +115,9 @@ fn main() {
 }
 
 fn guard_runtime_e2e() {
-    use build_guard::{RUNTIME_E2E, RUNTIME_SIGNING_ENV, SWARM_HOOKS};
+    use build_guard::{RUNTIME_E2E, RUNTIME_SIGNING_ENV, SWARM_HOOKS, UPDATER_GATE_FIXTURE};
 
-    let features = [&RUNTIME_E2E, &SWARM_HOOKS];
+    let features = [&RUNTIME_E2E, &SWARM_HOOKS, &UPDATER_GATE_FIXTURE];
     for feature in features {
         println!("cargo:rerun-if-env-changed={}", feature.cargo_feature);
         println!("cargo:rerun-if-env-changed={}", feature.marker);

@@ -10,12 +10,22 @@ version differs from the source tree.
 Usage:
     powershell -NoProfile -File scripts/release-version-check.ps1
     powershell -NoProfile -File scripts/release-version-check.ps1 path/to/latest.json
+    powershell -NoProfile -File scripts/release-version-check.ps1 path/to/latest.json -UpdaterGateFrom 0.1.0
+
+The last form also requires the release gate evidence for exactly the previous
+version and this tree's version. `scripts/release-gate.ps1` is the owner-facing
+wrapper that always uses it.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
     [string]$ManifestPath,
-    [string]$RepoRoot
+    [string]$RepoRoot,
+    # The previous public version. When set, this release is not ready without
+    # target/updater-evidence/release-gate/updater-gate-<from>-to-<to>.json passing.
+    [string]$UpdaterGateFrom,
+    [switch]$RequireAndroidGate,
+    [switch]$RequireMacosGate
 )
 
 Set-StrictMode -Version Latest
@@ -136,6 +146,44 @@ function Read-YamlScalar {
     }
     Add-Problem "$Label has no $Key"
     return $null
+}
+
+function Test-UpdaterGateEvidence {
+    param([string]$Platform, [bool]$Required)
+    if (-not $Required) {
+        return
+    }
+    if ([string]::IsNullOrWhiteSpace($UpdaterGateFrom)) {
+        Add-Problem "updater gate evidence requires -UpdaterGateFrom for $Platform"
+        return
+    }
+    if (-not (Test-SemVer $UpdaterGateFrom)) {
+        Add-Problem "updater gate from version '$UpdaterGateFrom' is not a valid SemVer"
+        return
+    }
+    $prefix = if ($Platform -eq "windows") { "updater-gate" } else { "updater-gate-$Platform" }
+    $name = "$prefix-$UpdaterGateFrom-to-${referenceVersion}.json"
+    $path = Join-Path (Join-Path $RepoRoot "target/updater-evidence/release-gate") $name
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        Add-Problem "updater gate evidence missing for $Platform $UpdaterGateFrom -> ${referenceVersion}: $path"
+        return
+    }
+    $value = Read-JsonFile $path "updater gate evidence ($Platform)"
+    if ($null -eq $value) {
+        return
+    }
+    if ((Get-PropertyValue $value "passed") -ne $true) {
+        Add-Problem "updater gate evidence did not pass: $path"
+    }
+    if ((Get-PropertyValue $value "platform") -ne $Platform) {
+        Add-Problem "updater gate evidence is not for ${Platform}: $path"
+    }
+    if ((Get-PropertyValue $value "fromVersion") -ne $UpdaterGateFrom) {
+        Add-Problem "updater gate evidence is not from ${UpdaterGateFrom}: $path"
+    }
+    if ((Get-PropertyValue $value "toVersion") -ne $referenceVersion) {
+        Add-Problem "updater gate evidence is not to ${referenceVersion}: $path"
+    }
 }
 
 function Read-PlistString {
@@ -266,6 +314,7 @@ $requiredPlatforms = @(
     "linux-x86_64-deb",
     "linux-x86_64-rpm"
 )
+$hasAndroid = $false
 if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
     $resolvedManifest = $ManifestPath
     if (-not [System.IO.Path]::IsPathRooted($resolvedManifest)) {
@@ -325,6 +374,7 @@ if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
         }
         $android = Get-PropertyValue $manifest "android"
         if ($null -ne $android) {
+            $hasAndroid = $true
             $androidVersion = Get-PropertyValue $android "version"
             $androidUrl = Get-PropertyValue $android "url"
             $androidSha = Get-PropertyValue $android "sha256"
@@ -343,6 +393,10 @@ if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
         }
     }
 }
+
+Test-UpdaterGateEvidence "windows" (-not [string]::IsNullOrWhiteSpace($UpdaterGateFrom))
+Test-UpdaterGateEvidence "android" ($RequireAndroidGate -or $hasAndroid)
+Test-UpdaterGateEvidence "macos" ([bool]$RequireMacosGate)
 
 Write-Host "release version check"
 foreach ($source in $versionSources) {

@@ -134,53 +134,64 @@ pub struct InstanceLock {
 // and fixtures in dependent crates, where hub-store itself is not compiled with cfg(test).
 #[cfg(any(test, feature = "test-support"))]
 fn assert_test_directory(path: &Path, platform: &Path) {
-    fn resolved(path: &Path) -> PathBuf {
-        let absolute = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            env::current_dir()
-                .expect("test working directory")
-                .join(path)
-        };
-        let mut normalized = PathBuf::new();
-        for component in absolute.components() {
-            match component {
-                std::path::Component::CurDir => {}
-                std::path::Component::ParentDir => {
-                    normalized.pop();
-                }
-                component => normalized.push(component),
-            }
-        }
-        let mut ancestor = normalized.as_path();
-        let mut suffix = Vec::new();
-        while !ancestor.exists() {
-            if let Some(name) = ancestor.file_name() {
-                suffix.push(name.to_os_string());
-            }
-            let Some(parent) = ancestor.parent() else {
-                return normalized;
-            };
-            ancestor = parent;
-        }
-        let mut result = fs::canonicalize(ancestor).expect("resolve test storage ancestor");
-        for name in suffix.into_iter().rev() {
-            result.push(name);
-        }
-        result
+    // Android's only writable app location is its sandboxed default data directory,
+    // and the updater fixture package is test-only; the desktop-store guard does not
+    // apply there.
+    #[cfg(target_os = "android")]
+    {
+        let _ = (path, platform);
     }
-    let path = resolved(path);
-    let platform = resolved(platform);
-    #[cfg(windows)]
-    let (path, platform) = (
-        PathBuf::from(path.to_string_lossy().to_lowercase()),
-        PathBuf::from(platform.to_string_lossy().to_lowercase()),
-    );
-    assert!(
-        !path.starts_with(&platform),
-        "test storage refuses the platform default data directory: {}; use a temporary directory",
-        path.display()
-    );
+
+    #[cfg(not(target_os = "android"))]
+    {
+        fn resolved(path: &Path) -> PathBuf {
+            let absolute = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                env::current_dir()
+                    .expect("test working directory")
+                    .join(path)
+            };
+            let mut normalized = PathBuf::new();
+            for component in absolute.components() {
+                match component {
+                    std::path::Component::CurDir => {}
+                    std::path::Component::ParentDir => {
+                        normalized.pop();
+                    }
+                    component => normalized.push(component),
+                }
+            }
+            let mut ancestor = normalized.as_path();
+            let mut suffix = Vec::new();
+            while !ancestor.exists() {
+                if let Some(name) = ancestor.file_name() {
+                    suffix.push(name.to_os_string());
+                }
+                let Some(parent) = ancestor.parent() else {
+                    return normalized;
+                };
+                ancestor = parent;
+            }
+            let mut result = fs::canonicalize(ancestor).expect("resolve test storage ancestor");
+            for name in suffix.into_iter().rev() {
+                result.push(name);
+            }
+            result
+        }
+        let path = resolved(path);
+        let platform = resolved(platform);
+        #[cfg(windows)]
+        let (path, platform) = (
+            PathBuf::from(path.to_string_lossy().to_lowercase()),
+            PathBuf::from(platform.to_string_lossy().to_lowercase()),
+        );
+        assert!(
+            !path.starts_with(&platform),
+            "test storage refuses the platform default data directory: {}; use a temporary directory",
+            path.display()
+        );
+    }
 }
 
 /// Windows and macOS name the folder after the bundle identifier; Windows keeps it beside the

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use clap::Subcommand;
 use hub_app::HubApp;
 
@@ -7,6 +9,12 @@ use super::{OutputMode, write_json};
 pub enum StoreCommand {
     /// Open, audit, and report the effective durable store.
     Status,
+    /// Print the persisted-row fingerprint of a data directory without starting the app.
+    Fingerprint {
+        /// The account data directory that holds `hub.redb`.
+        #[arg(long)]
+        data_dir: PathBuf,
+    },
 }
 
 pub fn run(
@@ -15,7 +23,42 @@ pub fn run(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match command {
         StoreCommand::Status => status(output),
+        StoreCommand::Fingerprint { data_dir } => fingerprint(&data_dir, output),
     }
+}
+
+fn fingerprint(
+    data_dir: &std::path::Path,
+    output: OutputMode,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let app = HubApp::open(Some(data_dir))?;
+    let store = app.store();
+    let full = store.persisted_rows_fingerprint()?;
+    let data = store.persisted_data_fingerprint()?;
+    let value = serde_json::json!({
+        "schema_version": store.schema_version()?,
+        "table_count": full.table_count,
+        "row_count": full.row_count,
+        "digest": data_encoding::HEXLOWER.encode(&full.digest),
+        "data_table_count": data.table_count,
+        "data_row_count": data.row_count,
+        "data_digest": data_encoding::HEXLOWER.encode(&data.digest),
+    });
+    if output.is_json() {
+        write_json(&value)?;
+    } else {
+        println!("schema_version={}", value["schema_version"]);
+        println!("table_count={}", full.table_count);
+        println!("row_count={}", full.row_count);
+        println!("digest={}", value["digest"].as_str().unwrap_or_default());
+        println!("data_table_count={}", data.table_count);
+        println!("data_row_count={}", data.row_count);
+        println!(
+            "data_digest={}",
+            value["data_digest"].as_str().unwrap_or_default()
+        );
+    }
+    Ok(())
 }
 
 fn status(output: OutputMode) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {

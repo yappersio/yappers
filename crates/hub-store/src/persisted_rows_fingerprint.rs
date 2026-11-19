@@ -1,11 +1,12 @@
 //! Immutable diagnostic fingerprint of every persisted table row, not physical
 //! redb allocator/header bytes. No database handles, keys or values are exposed.
+use crate::schema_init::UPDATER_GATE_MIGRATION_KEY;
 use crate::{Store, StoreError};
 use redb::{
     Key, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
     TableHandle, Value,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const CONTEXT: &str = "hub.persisted-rows-fingerprint.v1";
 // Explicit byte-family inventory. Schema additions/type changes must update this
@@ -222,67 +223,198 @@ pub struct PersistedRowsFingerprint {
     pub row_count: u64,
     pub digest: [u8; 32],
 }
+/// Rows a launch may rewrite without user action: delivery, replay, sync, leases, presence and
+/// audit bookkeeping. The data fingerprint leaves them out so an update's user rows can be
+/// compared exactly; the full fingerprint still covers every table.
+const OPERATIONAL_TABLES: &[&str] = &[
+    "audio_sessions",
+    "content_lease_contents",
+    "content_lease_expiries",
+    "content_leases",
+    "content_pin_due",
+    "content_pin_reconciliation",
+    "content_pin_usage",
+    "device_routes",
+    "inbox",
+    "inbox_compaction",
+    "inbox_receipts",
+    "inbox_retention",
+    "inbox_usage",
+    "local_diagnostic_allocators",
+    "local_diagnostics",
+    "local_packet_activity",
+    "local_source_heads",
+    "local_source_log",
+    "local_source_prune_cursors",
+    "local_source_usage",
+    "message_archive_copied_order",
+    "message_archive_cursors",
+    "message_archive_incoming_tips",
+    "message_archive_log",
+    "message_archive_log_meta",
+    "message_archive_pending",
+    "message_archive_pending_cleanup",
+    "message_archive_usage",
+    "meta",
+    "mirror_content_interests",
+    "mirror_room_interests",
+    "mirror_room_progress",
+    "outbox",
+    "outbox_attempts",
+    "outbox_pending_due",
+    "outbox_pending_routes",
+    "outbox_receipts",
+    "outbox_revisions",
+    "outbox_terminal_index",
+    "outbox_usage",
+    "packet_allocators",
+    "peer_device_first_seen",
+    "peer_governance_directory_usage",
+    "peer_governance_evidence",
+    "peer_governance_frontier",
+    "peer_governance_refresh",
+    "peer_governance_room_recency",
+    "peer_governance_staging",
+    "peer_governance_usage",
+    "peer_sync_states",
+    "physical_blob_eligible",
+    "physical_blob_gc_claims",
+    "physical_blob_leases",
+    "profile_cache",
+    "profile_search_index",
+    "receipt_allocators",
+    "replay",
+    "replay_bindings",
+    "replay_order",
+    "replay_usage",
+    "room_scoped_backfill_cursors",
+    "room_scoped_chain_touches",
+    "room_scoped_decrypt_queue",
+    "room_scoped_delivery_watermarks",
+    "room_scoped_history_window",
+    "room_scoped_last_seen",
+    "room_scoped_late_unread",
+    "room_scoped_read_markers",
+    "room_scoped_touches",
+    "space_wake_member_profiles",
+    "space_wake_members",
+    "space_wake_registration_counts",
+    "space_wake_registrations",
+    "space_wake_routes",
+    "store_audit_state",
+];
 impl Store {
     /// O(total persisted bytes), diagnostic/test use only: not a hot-path read or
     /// authority proof. One read transaction supplies the entire consistent view.
     /// Inventory/type mismatch is an error, never a partial "unchanged" result.
     pub fn persisted_rows_fingerprint(&self) -> Result<PersistedRowsFingerprint, StoreError> {
+        self.fingerprint(&[], &[])
+    }
+
+    /// The same fingerprint over the user-data tables only: operational rows that a launch may
+    /// rewrite without user action are skipped, and so is the release-gate fixture's synthetic
+    /// migration marker. A release gate compares this across an update; the full fingerprint is
+    /// still recorded beside it.
+    pub fn persisted_data_fingerprint(&self) -> Result<PersistedRowsFingerprint, StoreError> {
+        self.fingerprint(OPERATIONAL_TABLES, &[UPDATER_GATE_MIGRATION_KEY])
+    }
+
+    /// One `meta` integer, for diagnostics that must name a specific marker row.
+    pub fn diagnostic_meta_u64(&self, key: &str) -> Result<Option<u64>, StoreError> {
+        let read = self.database().begin_read()?;
+        let meta = read.open_table(crate::schema::META)?;
+        Ok(meta.get(key)?.map(|value| value.value()))
+    }
+
+    /// One digest per table, so a failed data comparison can name the table that changed.
+    pub fn persisted_table_digests(&self) -> Result<BTreeMap<String, String>, StoreError> {
+        let read = self.database().begin_read()?;
+        let actual: BTreeSet<String> = read
+            .list_tables()?
+            .map(|table| table.name().to_owned())
+            .collect();
+        let mut digests = BTreeMap::new();
+        for name in actual {
+            let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
+            hash_named_table(&read, &mut hasher, &name, &[])?;
+            digests.insert(
+                name,
+                data_encoding::HEXLOWER.encode(hasher.finalize().as_bytes()),
+            );
+        }
+        Ok(digests)
+    }
+
+    fn fingerprint(
+        &self,
+        skip_tables: &[&str],
+        skip_meta_keys: &[&str],
+    ) -> Result<PersistedRowsFingerprint, StoreError> {
         let read = self.database().begin_read()?;
         let actual: BTreeSet<String> = read
             .list_tables()?
             .map(|table| table.name().to_owned())
             .collect();
         let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
-        hasher.update(&(actual.len() as u64).to_be_bytes());
+        let hashed_tables = actual
+            .iter()
+            .filter(|name| !skip_tables.contains(&name.as_str()))
+            .count();
+        hasher.update(&(hashed_tables as u64).to_be_bytes());
         let mut row_count = 0_u64;
         for name in &actual {
-            let rows = match name.as_str() {
-                "content_pin_usage" | "meta" | "store_audit_state" => {
-                    hash_table::<&str, u64>(&read, &mut hasher, name)?
-                }
-                "content_resource_policy" | "outbox_usage" => {
-                    hash_table::<&str, &[u8]>(&read, &mut hasher, name)?
-                }
-                "account_evidence_revision"
-                | "chat_locks"
-                | "document_recovery"
-                | "message_archive_clear_through_ms"
-                | "message_archive_copied_counts"
-                | "message_archive_local_clear_jobs"
-                | "message_archive_own_floors"
-                | "message_archive_read_cursors"
-                | "message_archive_read_through_ms"
-                | "outbox_pending_due"
-                | "outbox_pending_routes"
-                | "peer_governance_room_recency" => {
-                    hash_table::<&[u8], u64>(&read, &mut hasher, name)?
-                }
-                known
-                    if BYTE_TABLE_NAMES.contains(&known)
-                        || crate::mailbox::schema::TABLES
-                            .iter()
-                            .any(|table| table.name() == known) =>
-                {
-                    hash_table::<&[u8], &[u8]>(&read, &mut hasher, name)?
-                }
-                _ => {
-                    return Err(StoreError::Corrupt(
-                        "persisted-row fingerprint table type is unregistered",
-                    ));
-                }
-            };
+            if skip_tables.contains(&name.as_str()) {
+                continue;
+            }
+            let rows = hash_named_table(&read, &mut hasher, name, skip_meta_keys)?;
             row_count = row_count.checked_add(rows).ok_or(StoreError::Corrupt(
                 "persisted-row fingerprint count overflow",
             ))?;
         }
         hasher.update(&row_count.to_be_bytes());
         Ok(PersistedRowsFingerprint {
-            table_count: actual.len(),
+            table_count: hashed_tables,
             row_count,
             digest: *hasher.finalize().as_bytes(),
         })
     }
 }
+fn hash_named_table(
+    read: &ReadTransaction,
+    hasher: &mut blake3::Hasher,
+    name: &str,
+    skip_meta_keys: &[&str],
+) -> Result<u64, StoreError> {
+    match name {
+        "meta" => hash_meta_table(read, hasher, name, skip_meta_keys),
+        "content_pin_usage" | "store_audit_state" => hash_table::<&str, u64>(read, hasher, name),
+        "content_resource_policy" | "outbox_usage" => hash_table::<&str, &[u8]>(read, hasher, name),
+        "account_evidence_revision"
+        | "chat_locks"
+        | "document_recovery"
+        | "message_archive_clear_through_ms"
+        | "message_archive_copied_counts"
+        | "message_archive_local_clear_jobs"
+        | "message_archive_own_floors"
+        | "message_archive_read_cursors"
+        | "message_archive_read_through_ms"
+        | "outbox_pending_due"
+        | "outbox_pending_routes"
+        | "peer_governance_room_recency" => hash_table::<&[u8], u64>(read, hasher, name),
+        known
+            if BYTE_TABLE_NAMES.contains(&known)
+                || crate::mailbox::schema::TABLES
+                    .iter()
+                    .any(|table| table.name() == known) =>
+        {
+            hash_table::<&[u8], &[u8]>(read, hasher, name)
+        }
+        _ => Err(StoreError::Corrupt(
+            "persisted-row fingerprint table type is unregistered",
+        )),
+    }
+}
+
 fn hash_table<K: Key + 'static, V: Value + 'static>(
     read: &ReadTransaction,
     hasher: &mut blake3::Hasher,
@@ -309,6 +441,35 @@ fn hash_table<K: Key + 'static, V: Value + 'static>(
         return Err(StoreError::Corrupt(
             "persisted-row fingerprint row count differs",
         ));
+    }
+    Ok(count)
+}
+/// The `meta` table is `<&str, u64>`; `skip_keys` leaves the schema stamps and the fixture's
+/// synthetic migration marker out of the data fingerprint.
+fn hash_meta_table(
+    read: &ReadTransaction,
+    hasher: &mut blake3::Hasher,
+    name: &str,
+    skip_keys: &[&str],
+) -> Result<u64, StoreError> {
+    hash_bytes(hasher, name.as_bytes());
+    let table = read.open_table(TableDefinition::<&str, u64>::new(name))?;
+    let mut count = 0_u64;
+    let mut rows = Vec::new();
+    for row in table.iter()? {
+        let (key, value) = row?;
+        if skip_keys.contains(&key.value()) {
+            continue;
+        }
+        rows.push((key.value().as_bytes().to_vec(), value.value()));
+    }
+    hasher.update(&(rows.len() as u64).to_be_bytes());
+    for (key, value) in rows {
+        hash_bytes(hasher, &key);
+        hash_bytes(hasher, <u64 as Value>::as_bytes(&value).as_ref());
+        count = count.checked_add(1).ok_or(StoreError::Corrupt(
+            "persisted-row fingerprint count overflow",
+        ))?;
     }
     Ok(count)
 }
@@ -367,6 +528,35 @@ mod tests {
             first.row_count + 4 + crate::mailbox::schema::TABLES.len() as u64
         );
     }
+    #[test]
+    fn the_data_fingerprint_skips_operational_rows_and_the_migration_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let before = store.persisted_data_fingerprint().unwrap();
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::META)
+            .unwrap()
+            .insert(UPDATER_GATE_MIGRATION_KEY, 1)
+            .unwrap();
+        write
+            .open_table(schema::INBOX)
+            .unwrap()
+            .insert(b"inbox-key".as_slice(), b"inbox-value".as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        assert_eq!(store.persisted_data_fingerprint().unwrap(), before);
+
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::CHAT_LOCKS)
+            .unwrap()
+            .insert(b"dm-lock".as_slice(), 7)
+            .unwrap();
+        write.commit().unwrap();
+        assert_ne!(store.persisted_data_fingerprint().unwrap(), before);
+    }
+
     #[test]
     fn unknown_table_is_refused_instead_of_silently_omitted() {
         let dir = tempfile::tempdir().unwrap();
