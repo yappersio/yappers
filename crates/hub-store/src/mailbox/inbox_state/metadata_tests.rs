@@ -358,6 +358,36 @@ fn a_confirmed_rejected_ack_frees_its_row() {
     assert!(relisted.acknowledgements == pending);
 }
 
+/// A peer's share keeps its usage row while either counter is non-zero: a byte count that
+/// reaches zero must not reset the row count and let the share grow past its row cap.
+#[test]
+fn a_peer_share_keeps_its_rows_until_both_counters_are_zero() {
+    let (_directory, store) = fixture();
+    let row = held(7);
+    store
+        .mailbox()
+        .set_peer_share_for_test(row.account, row.peer, 2, 10);
+    let database = store.database();
+    let write = crate::durable_write(&database).unwrap();
+    storage::release_peer_share(&write, row.account, row.peer, 20, 0).unwrap();
+    write.commit().unwrap();
+
+    use redb::ReadableDatabase;
+    let read = database.begin_read().unwrap();
+    let (limit, key) = storage::peer_share(row.account, row.peer);
+    let usage = read
+        .open_table(limit.usage)
+        .unwrap()
+        .get(key.as_slice())
+        .unwrap()
+        .unwrap();
+    let usage = hub_core::codec::decode_canonical_body::<
+        hub_core::mailbox::storage_types::client_receive::ClientReceiveUsage,
+    >(usage.value())
+    .unwrap();
+    assert_eq!((usage.rows, usage.bytes), (1, 0));
+}
+
 /// MC-2: an own-history identity naming the same peer was charged to the device pool alone, so
 /// its expiry gives nothing back to that peer's share.
 #[test]

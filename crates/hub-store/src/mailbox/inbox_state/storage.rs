@@ -89,7 +89,7 @@ pub(crate) fn release_peer_share(
     usage.bytes = usage
         .bytes
         .saturating_sub(u64::try_from(key_bytes + value_bytes).unwrap_or(u64::MAX));
-    if usage.rows == 0 || usage.bytes == 0 {
+    if usage.rows == 0 && usage.bytes == 0 {
         table.remove(key.as_slice())?;
     } else {
         table.insert(key.as_slice(), encode_canonical_body(&usage)?.as_slice())?;
