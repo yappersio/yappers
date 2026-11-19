@@ -75,6 +75,7 @@ import {
 import type { ScopedReaction } from "../../bridge/scopedMessageDto";
 import { ScopedReactionBar } from "../scopedSpaces/ScopedReactionBar";
 import { PollCard, directPollVoters } from "../messageBody/PollCard";
+import { withPollCard } from "../messageBody/pollBody";
 import { endDirectPoll, setDirectPollVote } from "../../bridge/backend";
 import { ScopedReactionPicker } from "../scopedSpaces/ScopedReactionPicker";
 import {
@@ -1073,10 +1074,21 @@ const DirectMessageRow = memo(function DirectMessageRow({
 
   // The files a message carries (test round 1, T29h) under its text and the cards that come with it.
   const files = message.attachments;
+  const shown = message.poll == null
+    ? body
+    : withPollCard(
+        body,
+        <PollCard
+          poll={message.poll}
+          naming={reactionNaming}
+          voters={directPollVoters(message.peerAccountId, message.deliveryId)}
+          onVote={votePoll}
+        />,
+      );
   const content: MessageRowContent = {
     kind: "available",
-    text: editing ? null : body.text,
-    body: body.body,
+    text: editing ? null : shown.text,
+    body: shown.body,
     embeds: editing ? (
       <DmMessageEditor
         peerAccountId={message.peerAccountId}
@@ -1085,18 +1097,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
         onSaved={refreshEdited}
         onDone={endEdit}
       />
-    ) : message.poll == null ? (
-      body.embeds
     ) : (
-      <>
-        {body.embeds}
-        <PollCard
-          poll={message.poll}
-          naming={reactionNaming}
-          voters={directPollVoters(message.peerAccountId, message.deliveryId)}
-          onVote={votePoll}
-        />
-      </>
+      shown.embeds
     ),
     attachments:
       files.length === 0 ? undefined : (

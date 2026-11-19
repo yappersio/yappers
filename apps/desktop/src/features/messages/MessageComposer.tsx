@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { commandErrorCode } from "../../bridge/backend";
+import { toast } from "../../shared/ui/overlay/toast";
 import { loadSelectionAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
 
@@ -101,6 +102,12 @@ export function MessageComposer({
   const tray = useDmTray(target);
   const [pollOpen, setPollOpen] = useState(false);
   const [pollBusy, setPollBusy] = useState(false);
+  const showPollFailure = (code: string | null) =>
+    toast.show({
+      tone: "danger",
+      title: messages.scopedSpaces.pollCreateFailed,
+      description: messages.scopedSpaces.errorMessage(code),
+    });
   const [draft, setDraftValue] = useState(() => dmDrafts.get(key)?.value ?? "");
   const [draftKey, setDraftKey] = useState(key);
   // A note of this composer's own (the files the send would refuse), until the files change.
@@ -373,7 +380,7 @@ export function MessageComposer({
         onCreate={async (poll: NewPoll) => {
           setPollBusy(true);
           try {
-            await sendDirectPoll(
+            const sent = await sendDirectPoll(
               peerAccountId,
               poll.question,
               poll.options,
@@ -382,9 +389,11 @@ export function MessageComposer({
               poll.endsAtMs,
             );
             setPollOpen(false);
-            return true;
-          } catch {
-            return false;
+            // The message went out and its options are kept to send again
+            // (on retry or the next start); say so once.
+            if (sent.setupFailed) showPollFailure("poll_setup_failed");
+          } catch (error) {
+            showPollFailure(commandErrorCode(error));
           } finally {
             setPollBusy(false);
           }

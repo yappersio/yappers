@@ -50,7 +50,9 @@ export function pollDraftValid(question: string, options: readonly string[]): bo
 /**
  * Polls: the create dialog (a full-height sheet on a phone). Two option rows
  * open, Add option up to ten and remove down to two; Create stays off until
- * every bound holds. It remembers nothing across opens by design.
+ * every bound holds. It remembers nothing across opens by design. The host
+ * closes it once the poll is created and shows a failure as a toast, so the
+ * dialog itself draws no status line.
  */
 export function PollCreateDialog({
   open,
@@ -61,7 +63,7 @@ export function PollCreateDialog({
   open: boolean;
   busy?: boolean;
   onClose(): void;
-  onCreate(poll: NewPoll): Promise<boolean>;
+  onCreate(poll: NewPoll): Promise<void>;
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -70,7 +72,6 @@ export function PollCreateDialog({
   const [multiple, setMultiple] = useState(false);
   const [showVoters, setShowVoters] = useState(true);
   const [end, setEnd] = useState<PollEndChoice>("none");
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -79,7 +80,6 @@ export function PollCreateDialog({
     setMultiple(false);
     setShowVoters(true);
     setEnd("none");
-    setError(null);
   }, [open]);
 
   const valid = pollDraftValid(question, options);
@@ -91,14 +91,13 @@ export function PollCreateDialog({
   async function submit() {
     if (!valid || busy) return;
     const endsAtMs = end === "none" ? null : Date.now() + END_MS[end];
-    const ok = await onCreate({
+    await onCreate({
       question: question.trim(),
       options: options.map((option) => option.trim()),
       multiple,
       showVoters,
       endsAtMs,
     });
-    if (!ok) setError(text.pollCreateFailed);
   }
 
   const counter = (used: number, max: number) => text.pollCounter(used, max);
@@ -206,9 +205,6 @@ export function PollCreateDialog({
             { value: "week", label: text.pollOneWeek },
           ]}
         />
-        {error !== null && (
-          <p role="alert" data-type="caption" data-tone="danger">{error}</p>
-        )}
       </div>
     </HubDialog>
   );

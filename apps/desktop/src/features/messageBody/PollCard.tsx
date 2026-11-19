@@ -6,6 +6,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { Check } from "lucide-react";
 
 import { scopedAuthor, type ScopedAuthorNaming } from "../scopedSpaces/scopedTimelineAdapter";
+import { createVoteDebounce, type VoteDebounce } from "./voteDebounce";
 
 /** One page of an option's voters, from a Space or a DM poll. */
 export interface PollVotersPage {
@@ -69,8 +70,9 @@ export function PollCard({
   const { messages, localeTag } = useI18n();
   const text = messages.scopedSpaces;
   const [pending, setPending] = useState<number | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingChoices = useRef<number | null>(null);
+  const send = useRef(onVote);
+  const mounted = useRef(true);
+  const debounce = useRef<VoteDebounce | null>(null);
   const ended = pollEnded(poll, Date.now());
   const active = poll.canVote && !ended && !disabled;
   const choices = pending ?? poll.myChoices;
@@ -79,28 +81,26 @@ export function PollCard({
 
   useEffect(() => {
     setPending(null);
-    pendingChoices.current = null;
   }, [poll.myChoices, poll.endedAtMs, poll.endsAtMs]);
 
-  useEffect(
-    () => () => {
-      if (timer.current !== null) clearTimeout(timer.current);
-    },
-    [],
-  );
+  useEffect(() => {
+    send.current = onVote;
+  }, [onVote]);
 
-  function flush() {
-    if (timer.current !== null) {
-      clearTimeout(timer.current);
-      timer.current = null;
-    }
-    const next = pendingChoices.current;
-    if (next === null) return;
-    pendingChoices.current = null;
-    void onVote(next).then((ok) => {
-      if (!ok) setPending(null);
-    });
-  }
+  // A card that unmounts inside the debounce still sends its ballot.
+  useEffect(() => {
+    mounted.current = true;
+    debounce.current = createVoteDebounce((next) => {
+      void send.current(next).then((ok) => {
+        if (!ok && mounted.current) setPending(null);
+      });
+    }, MULTIPLE_DEBOUNCE_MS);
+    return () => {
+      mounted.current = false;
+      debounce.current?.dispose();
+      debounce.current = null;
+    };
+  }, []);
 
   function choose(option: number) {
     if (!active) return;
@@ -111,13 +111,8 @@ export function PollCard({
         ? 0
         : bit;
     setPending(next);
-    pendingChoices.current = next;
-    if (!poll.multiple) {
-      flush();
-      return;
-    }
-    if (timer.current !== null) clearTimeout(timer.current);
-    timer.current = setTimeout(flush, MULTIPLE_DEBOUNCE_MS);
+    debounce.current?.schedule(next);
+    if (!poll.multiple) debounce.current?.flush();
   }
 
   return (

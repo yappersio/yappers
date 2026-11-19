@@ -10,6 +10,7 @@ import type { ContactSnapshot, SpaceAttachmentSelection } from "../../bridge/bac
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedChannelSummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { toast } from "../../shared/ui/overlay/toast";
 import { scopedCreatePoll } from "../../bridge/scopedMessagesBridge";
 import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
 
@@ -878,12 +879,12 @@ export function ScopedComposer({
               poll.endsAtMs,
             );
             setPollOpen(false);
-            return true;
           } catch (error) {
-            setFeedback({ tone: "danger", text: commandErrorCode(error) === "poll_setup_failed"
-              ? text.pollCreateFailed
-              : messages.scopedSpaces.errorMessage(commandErrorCode(error)) });
-            return false;
+            toast.show({
+              tone: "danger",
+              title: text.pollCreateFailed,
+              description: messages.scopedSpaces.errorMessage(commandErrorCode(error)),
+            });
           } finally {
             setPollBusy(false);
           }

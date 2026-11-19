@@ -28,6 +28,7 @@ import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { SpaceReplyQuote } from "../messageBody/ReplyQuote";
 import { useMessageBody, type MessageBodyParts } from "../messageBody/useMessageBody";
+import { withPollCard } from "../messageBody/pollBody";
 
 import { askDiscardSend } from "../composer/discardSend";
 import { isReplyKey, scopedReplyOf } from "../composer/replyModel";
@@ -497,21 +498,16 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   const tick = scopedDeliveryTick(message);
   const bodyWithPoll: MessageBodyParts = message.poll == null || !live
     ? body
-    : {
-        ...body,
-        embeds: (
-          <>
-            {body.embeds}
-            <PollCard
-              poll={message.poll}
-              naming={naming}
-              voters={spacePollVoters(spaceId, channelId, message.messageId)}
-              onVote={vote}
-              disabled={!live}
-            />
-          </>
-        ),
-      };
+    : withPollCard(
+        body,
+        <PollCard
+          poll={message.poll}
+          naming={naming}
+          voters={spacePollVoters(spaceId, channelId, message.messageId)}
+          onVote={vote}
+          disabled={!live}
+        />,
+      );
   const content = rowContent(
     message,
     text,
