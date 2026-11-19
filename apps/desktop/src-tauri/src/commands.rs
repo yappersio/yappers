@@ -11,7 +11,7 @@ use crate::state::{
     ConversationPageResponse, ConversationPlaceholderSnapshot, CurrentDeviceRevocationResponse,
     DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
     DirectPinnedMessagesResponse, DiscardSpaceAttachmentSelectionResponse, FriendControlResponse,
-    JoinerPairingAction, JoinerPairingAttemptError, MarkConversationReadResponse,
+    GifInput, JoinerPairingAction, JoinerPairingAttemptError, MarkConversationReadResponse,
     MessageDeliverySnapshot, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
     RecentActivityResponse, StartedJoinerPairing,
 };
@@ -243,6 +243,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DirectMessageReplyOutsideConversation => {
                 "direct_message_reply_outside_conversation"
             }
+            DesktopStateError::GifInvalid => "gif_invalid",
             DesktopStateError::DirectMessageChangeUnavailable => {
                 "direct_message_change_unavailable"
             }
@@ -1731,6 +1732,21 @@ pub async fn send_direct_message(
     let result = state
         .send_direct_message_for_request(peer_account_id, text, reply_to, request_id)
         .await;
+    emit_dm_result(&app, &state, result)
+}
+
+/// Sends one GIPHY GIF reference as a DM, answering the DM delivered as
+/// `reply_to` when given; emits the new revision as `send_direct_message`
+/// does. `gif` is validated by the host before anything is signed.
+#[tauri::command]
+pub async fn dm_send_gif(
+    peer_account_id: String,
+    gif: GifInput,
+    reply_to: Option<String>,
+    app: AppHandle,
+    state: Active,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state.send_direct_gif(peer_account_id, gif, reply_to).await;
     emit_dm_result(&app, &state, result)
 }
 

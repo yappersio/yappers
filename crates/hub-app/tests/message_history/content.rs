@@ -114,6 +114,35 @@ async fn a_gif_dm_opens_with_its_reference_and_replies_quote_gif() {
     );
 }
 
+/// The authoring path frames the dotted DM GIF content type and refuses an
+/// invalid reference before anything is sent.
+#[tokio::test]
+async fn a_gif_dm_draft_carries_the_dotted_type_and_validates_its_reference() {
+    let fixture = Fixture::new().await;
+    let history = fixture.app.message_history();
+    let draft = history
+        .direct_message_gif(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            gif(None).gif,
+            None,
+        )
+        .unwrap();
+    assert_eq!(draft.content_type.as_str(), DIRECT_MESSAGE_GIF_CONTENT_TYPE);
+
+    let mut invalid = gif(None).gif;
+    invalid.width = 0;
+    assert!(matches!(
+        history.direct_message_gif(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            invalid,
+            None,
+        ),
+        Err(hub_app::MessageHistoryError::InvalidGif)
+    ));
+}
+
 /// A hostile GIF URL decodes but never renders: the row is "GIF
 /// unavailable", and a reply to it still quotes the localized marker.
 #[tokio::test]

@@ -43,6 +43,7 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         "send_direct_message",
         TargetSpec::Field("peerAccountId", DM),
     ),
+    ("dm_send_gif", TargetSpec::Field("peerAccountId", DM)),
     (
         "edit_direct_message",
         TargetSpec::Field("peerAccountId", DM),
@@ -144,6 +145,7 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         TargetSpec::Field("spaceId", ROOM),
     ),
     ("scoped_send_message", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_send_gif", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_edit_message", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_delete_message", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_set_reaction", TargetSpec::Field("spaceId", ROOM)),

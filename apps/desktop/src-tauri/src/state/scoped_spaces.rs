@@ -1321,6 +1321,9 @@ impl DesktopState {
 // -- Error mapping --
 
 pub(super) fn map_scoped_room_error(error: ScopedRoomError) -> DesktopStateError {
+    if matches!(error, ScopedRoomError::InvalidGif) {
+        return DesktopStateError::GifInvalid;
+    }
     let kind = scoped_room_error_kind(&error);
     if matches!(
         kind,
@@ -2181,6 +2184,44 @@ impl DesktopState {
         if !mentions_told {
             self.notify_scoped_mentions(room_id, channel_id, sent.operation_id, &mentions);
         }
+        Ok(ScopedMessageSentResponse {
+            message_id: encode_id(sent.message_id.as_bytes()),
+            operation_id: encode_id(sent.operation_id.as_bytes()),
+        })
+    }
+
+    /// Sends one GIPHY GIF reference as its own Space message, answering the
+    /// create operation `reply_to` when given. The reference is validated
+    /// before anything is signed; a failure is `gif_invalid`.
+    pub async fn scoped_send_gif(
+        &self,
+        space_id: String,
+        channel_id: String,
+        gif: super::GifInput,
+        reply_to: Option<String>,
+    ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let reply_to = reply_to
+            .as_deref()
+            .map(parse_scoped_operation_id)
+            .transpose()?;
+        let gif = gif.into_gif()?;
+        let now = now_ms()?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        let result = hub_app::run_store_work(|| {
+            let scoped = self.app.scoped_rooms();
+            let signing = device.signing_device();
+            scoped.ensure_writer_lane(signing, room_id, channel_id, now)?;
+            scoped.send_gif(signing, room_id, channel_id, gif, reply_to, now)
+        });
+        let sent = result.map_err(map_scoped_room_error)?;
+        let _ = self
+            .app
+            .scoped_rooms()
+            .set_typing(room_id, channel_id, false);
         Ok(ScopedMessageSentResponse {
             message_id: encode_id(sent.message_id.as_bytes()),
             operation_id: encode_id(sent.operation_id.as_bytes()),

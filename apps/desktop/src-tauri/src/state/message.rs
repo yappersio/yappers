@@ -5,8 +5,9 @@ use hub_app::{
     ConversationMessage, ConversationPlaceholder, ConversationReply, ConversationReplyState,
     MessageHistoryError,
 };
+use hub_core::giphy::{GiphyGif, GiphyGifId, GiphyMediaUrl, GiphyTitle};
 use hub_crypto::{LocalMessageDirection, OsEntropy};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::dm_attachments::{DmAttachmentSnapshot, DmAttachmentTransfers};
 use super::{
@@ -252,6 +253,35 @@ impl From<ConversationGif> for ConversationGifSnapshot {
     }
 }
 
+/// One GIF a composer picked, as the webview read it from GIPHY: the id, a
+/// plain title and the two `fixed_height` rendition URLs. Every field is
+/// validated before a DM is framed.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GifInput {
+    id: String,
+    title: String,
+    animated_url: String,
+    still_url: String,
+    width: u16,
+    height: u16,
+}
+
+impl GifInput {
+    pub(crate) fn into_gif(self) -> Result<GiphyGif, DesktopStateError> {
+        Ok(GiphyGif {
+            id: GiphyGifId::parse(&self.id).map_err(|_| DesktopStateError::GifInvalid)?,
+            title: GiphyTitle::sanitized(&self.title),
+            animated_url: GiphyMediaUrl::parse(&self.animated_url)
+                .map_err(|_| DesktopStateError::GifInvalid)?,
+            still_url: GiphyMediaUrl::parse(&self.still_url)
+                .map_err(|_| DesktopStateError::GifInvalid)?,
+            width: self.width,
+            height: self.height,
+        })
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ConversationReplyStateSnapshot {
@@ -485,6 +515,39 @@ impl DesktopState {
                 })?
         };
         self.send_packet_for_request(peer_account, draft, request_id)
+            .await
+    }
+
+    /// Sends one GIPHY GIF reference to `peer_account_id`, answering the DM
+    /// delivered as `reply_to` when given. A reference that fails the GIPHY
+    /// media grammar is `gif_invalid` and sends nothing.
+    pub async fn send_direct_gif(
+        &self,
+        peer_account_id: String,
+        gif: GifInput,
+        reply_to: Option<String>,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let reply_to = reply_to.as_deref().map(parse_delivery_id).transpose()?;
+        let gif = gif.into_gif()?;
+        let draft = {
+            let _operation = self.operations.write().await;
+            let StartupAccount::Ready(identity) = self.ready_account()? else {
+                unreachable!("ready_account returned a non-ready account")
+            };
+            self.app
+                .message_history()
+                .direct_message_gif(identity.account_id(), peer_account, gif, reply_to)
+                .map_err(|error| match error {
+                    MessageHistoryError::ReplyTargetOutsideConversation => {
+                        DesktopStateError::DirectMessageReplyOutsideConversation
+                    }
+                    MessageHistoryError::InvalidGif => DesktopStateError::GifInvalid,
+                    MessageHistoryError::Limit(_) => DesktopStateError::PacketPayloadTooLarge,
+                    _ => DesktopStateError::MessageHistory,
+                })?
+        };
+        self.send_packet_for_request(peer_account, draft, None)
             .await
     }
 

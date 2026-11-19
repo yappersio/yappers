@@ -182,7 +182,7 @@ describe("scopedChannelMessagesAround", () => {
     ...message,
     messageId: "8".repeat(64),
     createOperationId: "9".repeat(64),
-    content: { kind: "available" as const, text: "coming", attachments: [] },
+    content: { kind: "available" as const, text: "coming", attachments: [], gif: null, gifInvalid: false, sticker: null },
     replyTo: {
       targetOperationId: OPERATION_ID,
       state: "available" as const,
@@ -191,6 +191,7 @@ describe("scopedChannelMessagesAround", () => {
       excerpt: "lunch?",
       hasAttachments: false,
       mentionsReader: true,
+      expression: null,
     },
   };
 

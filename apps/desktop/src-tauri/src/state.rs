@@ -194,7 +194,8 @@ pub use dm_history_status::DmHistorySyncStatusResponse;
 pub(crate) use dm_history_status::spawn_status_forwarder;
 pub use message::{
     ClearConversationHistoryResponse, ConversationAroundResponse, ConversationPageResponse,
-    ConversationPlaceholderSnapshot, DirectPinnedMessagesResponse, MarkConversationReadResponse,
+    ConversationPlaceholderSnapshot, DirectPinnedMessagesResponse, GifInput,
+    MarkConversationReadResponse,
 };
 mod packet;
 #[cfg(test)]
@@ -978,6 +979,8 @@ pub enum DesktopStateError {
     MessageHistory,
     /// Test round 1, T20: a DM reply named a DM of another conversation.
     DirectMessageReplyOutsideConversation,
+    /// A GIF reference failed the GIPHY media grammar.
+    GifInvalid,
     /// P-MULTI-DEVICE-DM, D4: an edit or delete named no own DM of the
     /// conversation that this device holds.
     DirectMessageChangeUnavailable,

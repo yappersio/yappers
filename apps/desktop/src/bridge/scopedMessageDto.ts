@@ -20,6 +20,7 @@ import {
   assertOptionalString,
   assertSafeCount,
   assertScopedId,
+  assertShortId,
   exactKeys,
   record,
   U32_MAX,
@@ -90,9 +91,9 @@ export type ScopedMessageContent =
       kind: "available";
       text: string | null;
       attachments: ScopedMessageAttachment[];
-      gif: ScopedMessageGif | null;
-      gifInvalid: boolean;
-      sticker: ScopedMessageSticker | null;
+      gif?: ScopedMessageGif | null;
+      gifInvalid?: boolean;
+      sticker?: ScopedMessageSticker | null;
     }
   | { kind: "keyPending" }
   | { kind: "contentPending" }
@@ -160,7 +161,7 @@ export interface ScopedMessageReply {
   hasAttachments: boolean;
   mentionsReader: boolean;
   /** `gif` or `sticker` when the answered message is an expression. */
-  expression: "gif" | "sticker" | null;
+  expression?: "gif" | "sticker" | null;
 }
 
 /**

@@ -28,7 +28,7 @@ const message = {
   authorDeviceId: "9".repeat(64),
   createdAtMs: 1_737_000_000_000,
   edited: false,
-  content: { kind: "available" as const, text: "needle", attachments: [] },
+  content: { kind: "available" as const, text: "needle", attachments: [], gif: null, gifInvalid: false, sticker: null },
   delivery: null,
   reactions: [],
   pinned: false,

@@ -475,6 +475,34 @@ impl<'app> MessageHistoryUseCases<'app> {
         })
     }
 
+    /// Frames one outgoing DM to `peer` that carries `gif`, answering the DM
+    /// delivered as `reply_to` as [`Self::direct_message`] does. The GIF's
+    /// id, title and both URLs are validated here, before anything is
+    /// encrypted; a failure is [`MessageHistoryError::InvalidGif`].
+    pub fn direct_message_gif(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        gif: GiphyGif,
+        reply_to: Option<DeliveryId>,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        gif.validate()
+            .map_err(|_| MessageHistoryError::InvalidGif)?;
+        if let Some(reply_to) = reply_to {
+            self.require_reply_target_in_conversation(local_account, peer, reply_to)?;
+        }
+        let message = DirectMessageGif {
+            version: WireVersion::new(),
+            reply_to,
+            gif,
+            ext: Default::default(),
+        };
+        Ok(DirectMessageDraft {
+            content_type: ContentType::new(DIRECT_MESSAGE_GIF_CONTENT_TYPE.to_owned())?,
+            payload: encode_canonical_body(&message)?,
+        })
+    }
+
     /// Frames one outgoing DM to `peer` that carries `attachments` (test
     /// round 1, T29h) -- files `crate::stage_direct_message_attachments`
     /// staged -- with `text` as its caption, possibly empty, answering the DM
@@ -1434,6 +1462,9 @@ pub enum MessageHistoryError {
     /// P-MULTI-DEVICE-DM, D3: a page cursor this module did not hand out.
     #[error("conversation page cursor is invalid")]
     InvalidCursor,
+    /// A GIF reference fails the GIPHY media grammar.
+    #[error("the GIF reference is not a valid GIPHY media reference")]
+    InvalidGif,
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]

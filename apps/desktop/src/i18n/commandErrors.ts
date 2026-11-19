@@ -156,6 +156,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["send_request_mismatch", "This pending send no longer matches the draft. Discard it and send the draft again.", "Bekleyen mesaj taslakla uyuşmuyor. Vazgeçip taslağı yeniden gönder."],
   ["delivery_not_retryable", "This delivery cannot be retried. Refresh its status before continuing.", "Bu mesaj tekrar denenemez. Durumunu yenile."],
   ["direct_message_reply_outside_conversation scoped_reply_target_outside_channel", "The reply target is unavailable here. Choose another message to reply to.", "Yanıtlanacak mesaj burada yok. Başka bir mesaj seç."],
+  ["gif_invalid", "That GIF can't be sent. Choose another.", "Bu GIF gönderilemiyor. Başka bir GIF seç."],
   ["direct_message_change_unavailable", "This message cannot be changed. Choose one of your own available messages.", "Bu mesaj değiştirilemez. Kendi mesajlarından birini seç."],
   ["direct_message_edit_empty", "A message cannot be empty. Enter text before saving.", "Mesaj boş olamaz. Kaydetmeden önce bir şey yaz."],
   ["direct_message_reaction_unavailable", "This message is unavailable. Refresh the conversation before reacting.", "Bu mesaj artık yok. Tepki vermeden önce sohbeti yenile."],
