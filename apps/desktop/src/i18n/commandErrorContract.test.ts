@@ -65,3 +65,19 @@ it("explains the retryable unsynced friend request in both locales", () => {
   expect(presentCommandError("en", "friend_request_not_synced").message).toBe("This request hasn't reached this device yet. Try again in a moment.");
   expect(presentCommandError("tr", "friend_request_not_synced").message).toBe("Bu istek henüz bu cihaza ulaşmadı. Birazdan tekrar dene.");
 });
+
+it("covers every mini app catalog refusal in both locales", () => {
+  const codes = [
+    "webxdc_catalog_not_configured", "webxdc_catalog_privacy_required", "webxdc_catalog_not_fetched",
+    "webxdc_catalog_unknown_app", "webxdc_catalog_needs_newer_app", "webxdc_catalog_offline",
+    "webxdc_catalog_too_large", "webxdc_catalog_size_mismatch", "webxdc_catalog_sha_mismatch",
+    "webxdc_catalog_signature", "webxdc_catalog_invalid",
+  ];
+  for (const code of codes) {
+    for (const locale of ["en", "tr"] as const) {
+      const error = presentCommandError(locale, code);
+      expect(error.message.length, code).toBeGreaterThan(15);
+      expect(error.detailCode, code).toBeNull();
+    }
+  }
+});

@@ -266,6 +266,10 @@ pub enum VaultError {
     UnlockThrottled { retry_at_ms: u64 },
     #[error("vault plaintext is invalid")]
     InvalidPayload,
+    /// An unreleased pre-baseline build wrote this payload in the 0.0.1 layout. The data is
+    /// good pre-release data, so the desktop offers Start fresh rather than an app update.
+    #[error("{0} was written by an older pre-release build; start fresh")]
+    OlderFormat(&'static str),
     /// A newer app wrote this record, payload, throttle or journal in a format this build does
     /// not read. The data is good; updating the app opens it, and this build never rewrites it.
     #[error("{0} was written by a newer app; update the app to open it")]
