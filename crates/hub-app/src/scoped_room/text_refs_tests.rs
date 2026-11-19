@@ -514,3 +514,22 @@ fn compose_masks_outside_references_and_shifts_their_ranges() {
     }];
     assert_eq!(compose(text, &[], &kept).0, text);
 }
+
+/// Review scoped-room-rest: the word filter masks a blocked word inside a
+/// member reference whose name this device does not hold; the raw span cannot
+/// carry the word through unmasked.
+#[test]
+fn a_blocked_word_inside_an_unnamed_reference_is_masked() {
+    let refs = [ShownRef {
+        start: 0,
+        end: 5,
+        replacement: None,
+        target: ScopedTextReferenceTarget::Member {
+            account_id: AccountId::from_bytes([7; 32]),
+            named: false,
+        },
+    }];
+    let (shown_text, ranges) = compose("@scam", &[(1, 5)], &refs);
+    assert_eq!(shown_text, "***");
+    assert!(ranges.is_empty(), "a fully masked reference shows no range");
+}
