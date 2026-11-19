@@ -8,11 +8,21 @@
 // window, a private profile, off-screen, killed by profile path, with a 120 s
 // guard.
 //
+// `--case=visible` is the r2 baseline. `--case=covered` puts a plain topmost
+// window exactly over the fixture before the capture starts, as another app
+// covering the shared one would. `--case=minimized` minimizes the fixture two
+// seconds into the run. The Chromium paint-throttling switches r2 passed
+// (`--disable-renderer-backgrounding`, `--disable-backgrounding-occluded-windows`)
+// are left off, so a covered or minimized window behaves as it does in a normal
+// browser; only the probe's own one-second clock keeps its timer exemption.
+//
 //   npm run build:web
 //   npm run build:screen-fps-probe
-//   node e2e/screen-fps-probe/window-probe.mjs
+//   node e2e/screen-fps-probe/window-probe.mjs --case=visible
+//   node e2e/screen-fps-probe/window-probe.mjs --case=covered
+//   node e2e/screen-fps-probe/window-probe.mjs --case=minimized
 //
-// It prints the per-second table and writes target/screen-fps-probe/window.json.
+// It prints the per-second table and writes target/screen-fps-probe/window-<case>.json.
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -29,9 +39,16 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..", "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
 const dist = path.join(desktopDir, "dist", "e2e");
-const outFile = path.join(repoRoot, "target", "screen-fps-probe", "window.json");
+const caseArg = process.argv.find((argument) => argument.startsWith("--case="));
+const probeCase = caseArg?.slice("--case=".length) ?? "visible";
+assert.ok(
+  probeCase === "visible" || probeCase === "covered" || probeCase === "minimized",
+  `unknown --case=${probeCase}`,
+);
+const outFile = path.join(repoRoot, "target", "screen-fps-probe", `window-${probeCase}.json`);
 const seconds = 20;
 let edge = null;
+let cover = null;
 
 const bundle = await readFile(path.join(dist, "probe.js"), "utf8");
 const probeSource = bundle
@@ -111,22 +128,99 @@ function killProfileProcesses() {
   }
 }
 
+/** A plain, unfocused, solid window that covers the fixture without touching the owner's screen. */
+function startCover(bounds) {
+  const left = Math.round(bounds.left - 20);
+  const top = Math.round(bounds.top - 40);
+  const width = Math.round(bounds.width + 40);
+  const height = Math.round(bounds.height + 80);
+  const script = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @"
+using System;
+using System.Windows.Forms;
+public class YappersCoverForm : Form {
+  protected override bool ShowWithoutActivation { get { return true; } }
+  protected override CreateParams CreateParams {
+    get {
+      CreateParams cp = base.CreateParams;
+      cp.ExStyle |= 0x08000000;
+      return cp;
+    }
+  }
+}
+"@ -ReferencedAssemblies System.Windows.Forms
+$form = New-Object YappersCoverForm
+$form.Text = "YappersFpsCover"
+$form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+$form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+$form.Location = New-Object System.Drawing.Point(${left}, ${top})
+$form.Size = New-Object System.Drawing.Size(${width}, ${height})
+$form.TopMost = $true
+$form.ShowInTaskbar = $false
+$form.BackColor = [System.Drawing.Color]::FromArgb(18, 18, 20)
+$form.Show()
+[Console]::Out.WriteLine("ready")
+[Console]::Out.Flush()
+[System.Windows.Forms.Application]::Run($form)
+`;
+  cover = spawn("powershell.exe", ["-NoProfile", "-STA", "-Command", script], {
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const child = cover;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error("the cover window did not start"));
+    }, 30_000);
+    let output = "";
+    child.stdout.on("data", (chunk) => {
+      output += chunk.toString();
+      if (settled || !output.includes("ready")) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(child);
+    });
+    child.stderr.on("data", (chunk) => process.stderr.write(chunk));
+    child.on("exit", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`the cover window exited (${code})`));
+    });
+  });
+}
+
+function stopCover() {
+  if (cover === null) return;
+  spawnSync("taskkill", ["/pid", String(cover.pid), "/T", "/F"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  cover = null;
+}
+
 const watchdog = setTimeout(() => {
+  stopCover();
   killProfileProcesses();
   process.exitCode = 2;
 }, 120_000);
 
 function table(result, fixtureFrames) {
   const lines = [
-    `# window capture, ${result.seconds} s (${result.codec}, asked ${result.asked.width}x${result.asked.height}@${result.asked.fps}, hint ${result.contentHint}, encoded ${result.encodedSize.width}x${result.encodedSize.height}, content ${fixtureFrames} canvas frames)`,
+    `# window capture, ${probeCase}, ${result.seconds} s (${result.codec}, asked ${result.asked.width}x${result.asked.height}@${result.asked.fps}, hint ${result.contentHint}, encoded ${result.encodedSize.width}x${result.encodedSize.height}, content ${fixtureFrames} canvas frames)`,
     "",
-    "| s | settings fps | settings size | displaySurface | delivered | given | encoded | sent | batches | keyframes | encode ms | pipeline drops | host drops | content frames |",
-    "|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    "| s | visibility | settings fps | settings size | displaySurface | delivered | given | encoded | sent | batches | keyframes | encode ms | pipeline drops | host drops | content frames |",
+    "|---:|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
   ];
   for (const row of result.rows) {
     const s = row.settings;
     lines.push(
-      `| ${row.second} | ${s.frameRate ?? "-"} | ${s.width ?? "-"}x${s.height ?? "-"} | ${s.displaySurface ?? "-"} | ${row.deliveredDelta} | ${row.givenDelta} | ${row.encodedDelta} | ${row.sentDelta} | ${row.batchesDelta} | ${row.keyframesDelta} | ${row.encodeMsAvg.toFixed(1)} | ${row.pipelineDroppedDelta} | ${row.hostDroppedDelta} | ${row.fixtureDelta ?? "-"} |`,
+      `| ${row.second} | ${row.visibility ?? "-"} | ${s.frameRate ?? "-"} | ${s.width ?? "-"}x${s.height ?? "-"} | ${s.displaySurface ?? "-"} | ${row.deliveredDelta} | ${row.givenDelta} | ${row.encodedDelta} | ${row.sentDelta} | ${row.batchesDelta} | ${row.keyframesDelta} | ${row.encodeMsAvg.toFixed(1)} | ${row.pipelineDroppedDelta} | ${row.hostDroppedDelta} | ${row.fixtureDelta ?? "-"} |`,
     );
   }
   const t = result.totals;
@@ -145,9 +239,9 @@ try {
     `--user-data-dir=${profile}`,
     "--no-first-run",
     "--no-default-browser-check",
+    // Only the probe's own one-second clock keeps its exemption; paint
+    // throttling and occlusion handling stay at the browser defaults.
     "--disable-background-timer-throttling",
-    "--disable-renderer-backgrounding",
-    "--disable-backgrounding-occluded-windows",
     "--auto-select-window-capture-source-by-title=YappersFpsFixture",
     "--lang=en-US",
     "--window-position=-32000,-32000",
@@ -181,8 +275,37 @@ try {
     }
   });
   probe.on("pageerror", (error) => console.error("[probe pageerror]", error.message));
+
+  const cdp = await browser.newBrowserCDPSession();
+  const { targetInfos } = await cdp.send("Target.getTargets");
+  const target = targetInfos.find(
+    (info) => info.type === "page" && info.url.startsWith(`http://127.0.0.1:${port}/`),
+  );
+  assert.ok(target, "the probe target is missing from the browser");
+  const { windowId, bounds } = await cdp.send("Browser.getWindowForTarget", {
+    targetId: target.targetId,
+  });
+
+  if (probeCase === "covered") {
+    await startCover(bounds);
+    // Let Chromium's occlusion tracker see the cover before the capture starts.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+  }
+
   await probe.evaluate(probeSource);
   await probe.click("#go");
+  if (probeCase === "minimized") {
+    for (let i = 0; i < 20; i += 1) {
+      if ((await probe.evaluate(() => window.__result?.state)) === "running") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    // Two baseline seconds, then the fixture is minimized for the rest.
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    await cdp.send("Browser.setWindowBounds", {
+      windowId,
+      bounds: { windowState: "minimized" },
+    });
+  }
   for (let i = 0; i < 60; i += 1) {
     const state = await probe.evaluate(() => window.__result?.state);
     if (state === "done" || state === "failed") break;
@@ -191,11 +314,12 @@ try {
   const state = await probe.evaluate(() => window.__result);
   if (state.state !== "done") throw new Error(`probe failed: ${state.error}`);
   const fixtureFrames = await probe.evaluate(() => window.__frames);
-  await writeFile(outFile, JSON.stringify({ ...state.result, fixtureFrames }, null, 2));
+  await writeFile(outFile, JSON.stringify({ ...state.result, case: probeCase, fixtureFrames }, null, 2));
   process.stdout.write(`${table(state.result, fixtureFrames)}\n\nResult: ${outFile}\n`);
   await browser.close().catch(() => undefined);
 } finally {
   clearTimeout(watchdog);
+  stopCover();
   killProfileProcesses();
   server.close();
   await new Promise((resolve) => setTimeout(resolve, 1500));

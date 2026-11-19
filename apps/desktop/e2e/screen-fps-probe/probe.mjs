@@ -271,6 +271,9 @@ export async function runProbe({
     const fixtureFrame = fixtureFrames();
     const row = {
       second: elapsed,
+      // Chromium's page visibility, which is not the whole story: a minimized
+      // window can stay "visible" while it stops painting.
+      visibility: document.visibilityState,
       fixtureFrame,
       fixtureDelta:
         fixtureFrame === null ? null : fixtureFrame - (previous.fixtureFrame ?? 0),
