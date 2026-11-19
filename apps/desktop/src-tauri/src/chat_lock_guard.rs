@@ -78,7 +78,7 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
     ),
     (
         "webxdc_send_instance",
-        TargetSpec::Field("peerAccountId", DM),
+        TargetSpec::Nested("request", "peerAccountId", DM),
     ),
     (
         "dm_fetch_attachment",
@@ -1402,6 +1402,44 @@ mod tests {
             let body = payload_for(spec, &dm_hex, &room_hex);
             assert!(!refuses(&state, spec, &body), "{name} must run while open");
         }
+    }
+
+    /// The command takes its peer inside `request`, so the guard must read the real invoke
+    /// body rather than a payload built from the target spec.
+    #[tokio::test]
+    async fn webxdc_send_instance_is_refused_from_its_real_invoke_body() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        state.chat_lock_set_session_for_test(true);
+        state
+            .chat_lock_set(
+                &format!("dm:{}", crate::state::encode_id(&[7; 32])),
+                true,
+                crate::state::ChatLockGate {
+                    password: None,
+                    use_password: true,
+                    reason: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        state.chat_lock_set_session_for_test(false);
+        let spec = TARGETS
+            .iter()
+            .find_map(|(name, spec)| (*name == "webxdc_send_instance").then_some(spec))
+            .expect("webxdc_send_instance is a target command");
+        let body = InvokeBody::Json(serde_json::json!({
+            "request": {
+                "peerAccountId": crate::state::encode_id(&[7; 32]),
+                "fileName": "app.xdc",
+                "bundle": [1, 2, 3]
+            }
+        }));
+        assert!(
+            refuses(&state, spec, &body),
+            "a locked DM must refuse webxdc_send_instance's real invoke body"
+        );
     }
 
     #[test]
