@@ -1012,6 +1012,41 @@ pub(crate) fn salvage_fixture(store: &Store, seed: u8) -> (DeviceKeyBundle, Acco
     (device, account, peer)
 }
 
+/// Test-only bridge for the salvage tests: writes one friend's shared copy into `store` and
+/// answers the device, accounts and delivery it uses.
+#[cfg(test)]
+pub(crate) fn salvage_friend_copy_fixture(
+    store: &Store,
+    seed: u8,
+) -> (DeviceKeyBundle, AccountId, AccountId, DeliveryId) {
+    let device = test_device(seed);
+    let account = test_account(seed);
+    let peer = test_account(seed.wrapping_add(1));
+    let delivery_id = DeliveryId::from_bytes([seed; 16]);
+    let body = text_body("salvaged friend copy");
+    store
+        .message_archive()
+        .admit_friend_copy(
+            &device,
+            account,
+            crate::CopiedArchiveMessage {
+                sibling_device_id: DeviceId::from_bytes([0x6f; 32]),
+                sibling_device_generation: 1,
+                peer_account_id: peer,
+                direction: LocalMessageDirection::Outgoing,
+                delivery_id,
+                packet_id: PacketId::from_bytes([seed; 32]),
+                created_at_ms: 1_000,
+                content_type: DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &body,
+            },
+            2_000,
+            &mut TestEntropy(seed),
+        )
+        .unwrap();
+    (device, account, peer, delivery_id)
+}
+
 /// Test-only bridge for a large salvage import: writes `count` distinct outgoing DMs in one
 /// transaction and answers the device and accounts they use.
 #[cfg(test)]

@@ -16,6 +16,7 @@ use hub_core::{
         DecodedDmHistoryEntry, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt, DmHistoryMessage,
         DmHistoryReaction, DmHistoryRead,
     },
+    dm_history_share::{DM_HISTORY_SHARE_ORIGIN_FRIEND_COPY, DmHistoryMessageExt},
     ids::AccountId,
     wire::{ActivityDirection, ContentType},
 };
@@ -642,7 +643,12 @@ fn message_entry(
         content_type: ContentType::new(content_type.to_owned())
             .map_err(|_| SalvageDmError::Unreadable)?,
         body: BoundedBytes::new(body).map_err(|_| SalvageDmError::Unreadable)?,
-        ext: Default::default(),
+        ext: DmHistoryMessageExt {
+            origin: message
+                .is_friend_copy()
+                .then_some(DM_HISTORY_SHARE_ORIGIN_FRIEND_COPY),
+            ..Default::default()
+        },
     }))
 }
 
@@ -744,6 +750,40 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    /// M2: a friend's shared copy stays a friend copy after the import, so the peer's real
+    /// delivery can still replace it, and its unverified text is never trusted as delivered.
+    #[test]
+    fn a_salvaged_friend_copy_keeps_its_friend_copy_origin() {
+        let source_directory = tempdir().unwrap();
+        let source = Store::open(Some(source_directory.path())).unwrap();
+        let (old_device, account, peer, delivery_id) =
+            crate::message_archive::tests::salvage_friend_copy_fixture(&source, 33);
+        drop(source);
+
+        let destination_directory = tempdir().unwrap();
+        let destination = Store::open(Some(destination_directory.path())).unwrap();
+        let new_device = crate::message_archive::tests::salvage_device(34);
+        let report = import_dm_history(
+            &destination,
+            &source_directory.path().join("hub.redb"),
+            account,
+            &old_device,
+            &new_device,
+            3_000,
+            || false,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(report.messages, 1);
+        let message = destination
+            .message_archive()
+            .message(account, delivery_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(message.peer_account_id(), peer);
+        assert_eq!(message.origin(), crate::ArchivedMessageOrigin::FriendCopy);
     }
 
     /// M3: a retry after a failed, cancelled or killed import has no work folder left. The
