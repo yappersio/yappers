@@ -494,7 +494,9 @@ use hub_core::{
         validate_scoped_denial_context, validate_space_created_context,
         validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
     },
-    room_scoped_governance::decode_governance_record,
+    room_scoped_governance::{
+        ChannelField, SubjectKey, decode_governance_record, decode_governance_record_body,
+    },
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_scoped_writer::{
         RoomScopedWriterActionKind, decode_room_scoped_writer_anchored,
@@ -1158,13 +1160,15 @@ pub struct ScopedSpaceState {
     /// Each channel's pins with effect, live or ended, keyed by the pin's own
     /// operation id (ADR 0055 plan slice S41b).
     pins: BTreeMap<RoomChannelId, BTreeMap<RoomOperationId, ScopedPin>>,
-    /// Each channel's current app pin (plan slice S1): the latest admitted
-    /// `CHANNEL_APP_SET` with effect.
-    channel_apps: BTreeMap<RoomChannelId, (RoomOperationId, RoomChannelAppSetAction)>,
-    /// Every admitted `CHANNEL_APP_SET` with effect, by its own operation id,
-    /// with its signed time and channel: the ledger rule finds in it the pin a
-    /// later one had seen (plan slice S1, owner addition 2026-11-17).
-    channel_app_history: BTreeMap<RoomOperationId, (u64, RoomChannelId, RoomChannelAppSetAction)>,
+    /// Each channel's current app pins (plan slice S1): the effective
+    /// `CHANNEL_APP_SET`s no other current one had seen, keyed by their
+    /// conflict key (see [`app_pin_conflict_key`]); the greatest is the
+    /// channel's app ([`ScopedSpaceState::channel_app`]).
+    channel_app_heads: AppPinHeads,
+    /// Every effective pin whose header states no app write, by channel and
+    /// operation id, with its signed time: the ledger rule's fallback for
+    /// records that state no header (the reduction oracle's fixtures).
+    channel_app_fallback: AppPinFallback,
     /// Every message create with an admitted tombstone (ADR 0055 plan slice
     /// S21), keyed by the create's own operation id. Deletion is terminal --
     /// nothing in this reducer ever removes an entry once added -- and wins
@@ -1295,8 +1299,8 @@ impl ScopedSpaceState {
             group_link_revocations: BTreeMap::new(),
             archived: None,
             pins: BTreeMap::new(),
-            channel_apps: BTreeMap::new(),
-            channel_app_history: BTreeMap::new(),
+            channel_app_heads: BTreeMap::new(),
+            channel_app_fallback: BTreeMap::new(),
             deleted_messages: BTreeSet::new(),
             message_edits: BTreeMap::new(),
             attachment_origins: BTreeMap::new(),
@@ -2130,16 +2134,18 @@ impl ScopedSpaceState {
             .map(|channel| channel.channel_type)
     }
 
-    /// The channel's current app pin (plan slice S1): the latest admitted
-    /// `CHANNEL_APP_SET` with effect and its record.
+    /// The channel's current app pin (plan slice S1): the admitted
+    /// `CHANNEL_APP_SET` with effect the conflict order makes current, and
+    /// its record.
     #[must_use]
     pub fn channel_app(
         &self,
         channel_id: RoomChannelId,
     ) -> Option<(RoomOperationId, &RoomChannelAppSetAction)> {
-        self.channel_apps
+        self.channel_app_heads
             .get(&channel_id)
-            .map(|(operation_id, app)| (*operation_id, app))
+            .and_then(|heads| heads.last_key_value())
+            .map(|(_, (operation_id, app))| (*operation_id, app))
     }
 
     /// Whether the channel is deleted (ADR 0055 plan slice S41b): a
@@ -4933,22 +4939,197 @@ fn authorize_channel_app_set(
     verdict
 }
 
-/// The app pin `operation` had seen that is its channel's current one: of
-/// the effective pins in its causal past that no other such pin had seen,
-/// the greatest `(created_at_ms, operation_id)` (the conflict order the
-/// subject model applies).
-fn current_app_pin_in_causal_past<'a>(
-    state: &'a ScopedSpaceState,
+/// A pin author's named precedence in the conflict order (ADR 0055 design
+/// section 3.1.4), the subject model's [`governance::cuts::named_precedence`]
+/// as the fold reads it: the owner highest, then an Admin, a role holder and
+/// a plain member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum AppPinPrecedence {
+    Member,
+    RoleHolder,
+    Admin,
+    Owner,
+}
+
+/// A pin's place in the conflict order (see [`app_pin_conflict_key`]).
+type AppPinKey = (AppPinPrecedence, u64, RoomOperationId);
+
+/// Each channel's current pins, by their conflict key: the operation id and
+/// action of each.
+type AppPinHeads =
+    BTreeMap<RoomChannelId, BTreeMap<AppPinKey, (RoomOperationId, RoomChannelAppSetAction)>>;
+
+/// Each channel's effective pins whose header states no app field, by
+/// operation id, with their signed time (see [`ScopedSpaceState`]).
+type AppPinFallback =
+    BTreeMap<RoomChannelId, BTreeMap<RoomOperationId, (u64, RoomChannelAppSetAction)>>;
+
+/// The precedence `operation`'s named authority proves (ADR 0055 design
+/// section 3.1.4, check 2). A wire record states that authority in its
+/// header, which is replayed exactly; a record whose header names none (the
+/// reduction oracle's fixtures, and the fold histories of the design tests)
+/// has it derived from the fold's own state, as authoring derives it.
+fn app_pin_precedence(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> AppPinPrecedence {
+    named_authority_precedence(state, operation)
+        .unwrap_or_else(|| standing_precedence(state, operation))
+}
+
+/// The precedence `operation`'s governance header names, `None` when it
+/// names no authority at all (see [`app_pin_precedence`]).
+fn named_authority_precedence(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Option<AppPinPrecedence> {
+    let record =
+        decode_governance_record_body(operation.unsigned.id_body.operation_body.as_slice()).ok()?;
+    let authority = record.header.authority.as_slice();
+    if authority.is_empty() {
+        return None;
+    }
+    let author = operation.unsigned.id_body.author_account_id;
+    let first = authority[0];
+    let Some(first_record) = state.admitted.get(&first) else {
+        return Some(AppPinPrecedence::Member);
+    };
+    let owns = operation_ownership(state, first_record).filter(|(owner, _)| *owner == author);
+    if owns.is_some() && state.is_effective(first) {
+        return Some(AppPinPrecedence::Owner);
+    }
+    let incarnation = owns.map_or(first, |(_, membership)| membership);
+    let mut precedence = AppPinPrecedence::Member;
+    for named in &authority[1..] {
+        let Some(named_record) = state.admitted.get(named) else {
+            continue;
+        };
+        let claimed = match decode_room_scoped_control_action(named_record) {
+            Ok(DecodedRoomScopedControlAction::AdminAppointed(appointment))
+                if appointment.subject_account_id == author
+                    && appointment.subject_membership_operation_id == incarnation
+                    && state.is_effective(*named) =>
+            {
+                AppPinPrecedence::Admin
+            }
+            Ok(DecodedRoomScopedControlAction::RoleAssigned(_)) => AppPinPrecedence::RoleHolder,
+            _ => AppPinPrecedence::Member,
+        };
+        precedence = precedence.max(claimed);
+    }
+    Some(precedence)
+}
+
+/// Whom an ownership record makes owner, and under which membership
+/// incarnation: the genesis its founder, or an acceptance its author (see the
+/// subject model's `ownership_of`). `None` for any other record.
+fn operation_ownership(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Option<(AccountId, RoomOperationId)> {
+    match decode_room_scoped_control_action(operation).ok()? {
+        DecodedRoomScopedControlAction::SpaceCreated(created) => Some((
+            created.genesis.creator_account_id,
+            operation.unsigned.operation_id,
+        )),
+        DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => {
+            let offer = state.admitted.get(&acceptance.offer_operation_id)?;
+            let DecodedRoomScopedControlAction::OwnershipOffered(offer) =
+                decode_room_scoped_control_action(offer).ok()?
+            else {
+                return None;
+            };
+            let author = operation.unsigned.id_body.author_account_id;
+            (offer.new_owner_account_id == author)
+                .then_some((author, offer.new_owner_membership_operation_id))
+        }
+        _ => None,
+    }
+}
+
+/// The precedence the fold's own state proves for `operation`'s author at its
+/// position: ownership first, then an Admin appointment, then any role
+/// assignment of its current incarnation (see [`app_pin_precedence`]).
+fn standing_precedence(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> AppPinPrecedence {
+    if state.owned_link(operation).is_ok() {
+        return AppPinPrecedence::Owner;
+    }
+    if author_is_admin(state, operation) {
+        return AppPinPrecedence::Admin;
+    }
+    let author = operation.unsigned.id_body.author_account_id;
+    let Some(incarnation) = state.membership(author) else {
+        return AppPinPrecedence::Member;
+    };
+    let role_holder = state
+        .loss_index()
+        .accounts
+        .get(&author)
+        .is_some_and(|losses| {
+            losses.grants.values().any(|grant| {
+                grant.role_id.is_some() && grant.membership_operation_id == incarnation
+            })
+        });
+    if role_holder {
+        AppPinPrecedence::RoleHolder
+    } else {
+        AppPinPrecedence::Member
+    }
+}
+
+/// A pin's place in the conflict order (ADR 0055 design section 3.1.4): its
+/// class (0 for every `CHANNEL_APP_SET`), named precedence, time, then id.
+fn app_pin_conflict_key(
+    state: &ScopedSpaceState,
+    pin: RoomOperationId,
+    created_at_ms: u64,
+) -> AppPinKey {
+    let precedence = state
+        .admitted
+        .get(&pin)
+        .map_or(AppPinPrecedence::Member, |operation| {
+            app_pin_precedence(state, operation)
+        });
+    (precedence, created_at_ms, pin)
+}
+
+/// The subject a pin writes: its channel's app field.
+fn app_subject(channel_id: RoomChannelId) -> SubjectKey {
+    SubjectKey::ChannelField {
+        channel_id,
+        field: ChannelField::App,
+    }
+}
+
+/// The pin ids `operation`'s header names as the app field's heads, `None`
+/// when its header writes no app field (the reduction oracle's fixtures carry
+/// empty headers). An honest wire record names the pins it saw here.
+fn stated_app_pin_supersedes(
     operation: &SignedRoomScopedOperation,
     channel_id: RoomChannelId,
-) -> Option<(RoomOperationId, &'a RoomChannelAppSetAction)> {
-    let past = causal_past(state, operation);
-    let candidates: Vec<(RoomOperationId, u64, &RoomChannelAppSetAction)> = state
-        .channel_app_history
+) -> Option<Vec<RoomOperationId>> {
+    let record =
+        decode_governance_record_body(operation.unsigned.id_body.operation_body.as_slice()).ok()?;
+    let subject = app_subject(channel_id);
+    record
+        .header
+        .writes
+        .as_slice()
         .iter()
-        .filter(|(pin, (_, channel, _))| *channel == channel_id && past.contains(*pin))
-        .map(|(pin, (created_at_ms, _, app))| (*pin, *created_at_ms, app))
-        .collect();
+        .find(|write| write.subject == subject)
+        .map(|write| write.supersedes.as_slice().to_vec())
+}
+
+/// Of `candidates` (effective pins of one channel, each with its signed time),
+/// the current one: those no other candidate had seen, the greatest by the
+/// conflict order (see [`app_pin_conflict_key`]).
+fn current_app_pin_among(
+    state: &ScopedSpaceState,
+    candidates: &[(RoomOperationId, u64, RoomChannelAppSetAction)],
+) -> Option<(RoomOperationId, RoomChannelAppSetAction)> {
     let seen_by: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>> = candidates
         .iter()
         .filter_map(|(pin, _, _)| {
@@ -4965,8 +5146,94 @@ fn current_app_pin_in_causal_past<'a>(
                 other != pin && seen_by.get(other).is_some_and(|seen| seen.contains(pin))
             })
         })
-        .max_by_key(|(pin, created_at_ms, _)| (*created_at_ms, *pin))
-        .map(|(pin, _, app)| (*pin, *app))
+        .max_by_key(|(pin, created_at_ms, _)| app_pin_conflict_key(state, *pin, *created_at_ms))
+        .map(|(pin, _, app)| (*pin, app.clone()))
+}
+
+/// The app pin `operation` had seen that is its channel's current one: the
+/// greatest by [`app_pin_conflict_key`] among the pins its header names (of
+/// those with effect), or -- for a record whose header names no app field --
+/// among the effective pins in its causal past. The first reads the state the
+/// subject model reads, in its named order; the second is the oracle's
+/// headerless fallback.
+fn current_app_pin_in_causal_past(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    channel_id: RoomChannelId,
+) -> Option<(RoomOperationId, RoomChannelAppSetAction)> {
+    if let Some(superseded) = stated_app_pin_supersedes(operation, channel_id) {
+        let candidates: Vec<(RoomOperationId, u64, RoomChannelAppSetAction)> = superseded
+            .into_iter()
+            .filter(|pin| state.is_effective(*pin))
+            .filter_map(|pin| {
+                let record = state.admitted.get(&pin)?;
+                let body = &record.unsigned.id_body;
+                if body.scope.channel_id != Some(channel_id) {
+                    return None;
+                }
+                let DecodedRoomScopedControlAction::ChannelAppSet(app) =
+                    decode_room_scoped_control_action(record).ok()?
+                else {
+                    return None;
+                };
+                Some((pin, body.created_at_ms, app))
+            })
+            .collect();
+        return current_app_pin_among(state, &candidates);
+    }
+    let past = causal_past(state, operation);
+    let candidates: Vec<(RoomOperationId, u64, RoomChannelAppSetAction)> = state
+        .channel_app_fallback
+        .get(&channel_id)
+        .into_iter()
+        .flat_map(|pins| pins.iter())
+        .filter(|(pin, _)| past.contains(*pin))
+        .map(|(pin, (created_at_ms, app))| (*pin, *created_at_ms, app.clone()))
+        .collect();
+    current_app_pin_among(state, &candidates)
+}
+
+/// Applies an admitted pin: removes the pins it names as the app field's
+/// heads and adds it, so the channel's heads are the pins no other current
+/// one had seen, and the greatest by [`app_pin_conflict_key`] is its app.
+fn apply_app_pin(
+    state: &mut ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    channel_id: RoomChannelId,
+    app: &RoomChannelAppSetAction,
+) {
+    let operation_id = operation.unsigned.operation_id;
+    let created_at_ms = operation.unsigned.id_body.created_at_ms;
+    let stated = stated_app_pin_supersedes(operation, channel_id);
+    let removed: BTreeSet<RoomOperationId> = match &stated {
+        Some(superseded) => superseded.iter().copied().collect(),
+        None => {
+            let targets: BTreeSet<RoomOperationId> = state
+                .channel_app_heads
+                .get(&channel_id)
+                .into_iter()
+                .flat_map(|heads| heads.values().map(|(pin, _)| *pin))
+                .collect();
+            reached_in_causal_past(state, operation, &targets)
+        }
+    };
+    if stated.is_none() {
+        state
+            .channel_app_fallback
+            .entry(channel_id)
+            .or_default()
+            .insert(operation_id, (created_at_ms, app.clone()));
+    }
+    // The operation joins `state.admitted` only after this apply, so its
+    // precedence is read from the record itself.
+    let key = (
+        app_pin_precedence(state, operation),
+        created_at_ms,
+        operation_id,
+    );
+    let heads = state.channel_app_heads.entry(channel_id).or_default();
+    heads.retain(|_, (pin, _)| !removed.contains(pin));
+    heads.insert(key, (operation_id, app.clone()));
 }
 
 /// Approves a message the word filter holds (test round 1, T34) under the
@@ -8883,18 +9150,13 @@ fn apply_admitted_governance(
                 pin.unpins.insert(operation_id);
             }
         }
-        // Plan slice S1: a plain overwrite, as every channel setting is; the
-        // latest admitted pin is the channel's current one. The history keeps
-        // every effective pin for the ledger rule.
+        // Plan slice S1: the pin the conflict order makes current -- named
+        // precedence, then time, then id -- not whichever folded last. The
+        // record's own header names the heads it saw, so only the current
+        // ones are kept, never the whole history.
         DecodedRoomScopedControlAction::ChannelAppSet(action) => {
             if let Some(channel_id) = body.scope.channel_id {
-                state.channel_app_history.insert(
-                    operation_id,
-                    (body.created_at_ms, channel_id, action.clone()),
-                );
-                state
-                    .channel_apps
-                    .insert(channel_id, (operation_id, action));
+                apply_app_pin(state, operation, channel_id, &action);
             }
         }
         // Test round 1, T34: the word filter and its approvals change no

@@ -65,18 +65,19 @@ use hub_core::{
         DecodedRoomScopedControlAction, RoomAdminAppointedAction, RoomAdminRemovedAction,
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
-        RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelCreatedAction,
-        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType,
-        RoomObservedUnbanAction, RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction,
-        RoomOwnershipOfferedAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
-        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
-        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedControlAction,
-        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
-        RoomScopedJoinPolicy, RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey,
-        RoomSpaceAvatarSetAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
-        RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
-        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
-        default_room_target_invite_expiry, derive_room_scoped_room_id,
+        RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelAppLedgerFlags,
+        RoomChannelAppSetAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
+        RoomChannelPlacementSetAction, RoomChannelType, RoomObservedUnbanAction,
+        RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction,
+        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
+        RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
+        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
+        RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
+        decode_room_scoped_control_action, default_room_target_invite_expiry,
+        derive_room_scoped_room_id,
     },
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::{
@@ -814,6 +815,8 @@ impl HistoryBuilder<'_> {
             12 => self.place_channel(),
             13 => self.set_avatar(),
             14 => self.set_join_policy(),
+            15 => self.create_app_channel(),
+            16 => self.set_channel_app(),
             24 => self.kick(),
             25 => self.ban(),
             26 => self.unban(),
@@ -1008,9 +1011,20 @@ impl HistoryBuilder<'_> {
         self.state.channels.keys().copied().collect()
     }
 
-    /// Creates a channel and, when the fold admits it, announces its first
-    /// epoch right after, as authoring does.
+    /// Creates a text channel and, when the fold admits it, announces its
+    /// first epoch right after, as authoring does.
     fn create_channel(&mut self) {
+        self.create_channel_of_type(RoomChannelType::TEXT);
+    }
+
+    /// Creates an app room (plan slice S1).
+    fn create_app_channel(&mut self) {
+        self.create_channel_of_type(RoomChannelType::APP);
+    }
+
+    /// Creates a channel of `channel_type` and, when the fold admits it,
+    /// announces its first epoch right after, as authoring does.
+    fn create_channel_of_type(&mut self, channel_type: RoomChannelType) {
         let author = self.governor();
         let channel = RoomChannelIdBody {
             version: WireVersion::new(),
@@ -1021,7 +1035,7 @@ impl HistoryBuilder<'_> {
         let action = RoomChannelCreatedAction {
             version: WireVersion::new(),
             kind: RoomChannelCreatedKind::GENESIS,
-            channel_type: RoomChannelType::TEXT,
+            channel_type,
             channel,
             name: RoomChannelName::new("general".to_string()).unwrap(),
             icon: None,
@@ -1042,6 +1056,52 @@ impl HistoryBuilder<'_> {
         if admitted {
             self.sign_epoch(author, channel_id, None);
         }
+    }
+
+    /// Pins an app room's mini app (plan slice S1): an app room the fold
+    /// admitted, created first when there is none. The author is a governor,
+    /// so a member without `install_app` sometimes has its pin refused; three
+    /// times in four the pin names the current one, so upgrades follow and
+    /// concurrent pins occur too.
+    fn set_channel_app(&mut self) {
+        let apps: Vec<RoomChannelId> = self
+            .state
+            .channels
+            .iter()
+            .filter(|(_, channel)| {
+                channel.channel_type == RoomChannelType::APP && channel.archived.is_none()
+            })
+            .map(|(channel_id, _)| *channel_id)
+            .collect();
+        let Some(channel_id) = apps.get(self.rng.below(apps.len().max(1))).copied() else {
+            self.create_app_channel();
+            return;
+        };
+        let author = self.governor();
+        let mut parents = Vec::new();
+        if self.rng.below(4) != 0
+            && let Some((pin, _)) = self.state.channel_app(channel_id)
+        {
+            parents.push(pin);
+        }
+        let action = RoomChannelAppSetAction {
+            version: WireVersion::new(),
+            bundle: CiphertextBlobHash::from_bytes(self.nonce()),
+            size: 1_000 + self.rng.below(1_000) as u64,
+            state_epoch: self.rng.below(8) as u32,
+            ledger: if self.rng.below(2) == 0 {
+                RoomChannelAppLedgerFlags::LEDGER
+            } else {
+                RoomChannelAppLedgerFlags::OFF
+            },
+            name: RoomChannelName::new(format!("App {}", self.step)).unwrap(),
+            icon_hash: None,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::channel_app_set(&action).unwrap();
+        let mut draft = self.channel_draft(channel_id, &control);
+        draft.parents = parents;
+        self.sign(author, draft);
     }
 
     /// Grants access to a channel (ADR 0055 plan slice S34c): one time in

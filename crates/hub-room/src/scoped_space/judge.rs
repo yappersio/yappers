@@ -882,7 +882,9 @@ impl Standing {
     }
 
     /// Plan slice S1: `install_app`, which `manage_space` implies. A mask
-    /// holding either grants the pin.
+    /// holding either grants the pin. Only the fold oracle judges a pin
+    /// (the subject model has its own `Ctx::verdict_install_app`).
+    #[cfg(feature = "fold-oracle")]
     pub(super) fn verdict_install_app(&self, denied: ScopedRejectReason) -> ScopedAuthorization {
         let grants = |mask: RoomPermissions| {
             mask.contains(RoomPermissions::INSTALL_APP)

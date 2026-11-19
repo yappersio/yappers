@@ -13571,6 +13571,37 @@ fn a_ledger_pin_refuses_a_new_state_epoch() {
     );
 }
 
+/// Plan slice S1: pin upgrades are a latest-state subject, so the tracker's
+/// rebuild of H sequential pins costs roughly linearly, not H² dominance
+/// checks. Doubling the pins must not quadruple the work.
+#[test]
+fn app_pin_upgrades_cost_linear_causal_tests() {
+    fn rebuild_tests(pins: u8) -> u64 {
+        let cast = cast();
+        let mut story = Story::new(&cast, 240 + u64::from(pins), member_bits());
+        let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+        let mut previous = creation;
+        for index in 0..pins {
+            previous = story.set_channel_app(
+                0,
+                channel,
+                app_pin(index + 1, 1, 1_000 + u64::from(index)),
+                vec![previous],
+            );
+        }
+        let mut evaluator = evaluate(&story.inputs());
+        let before = evaluator.causal_tests();
+        let _ = evaluator.current_state();
+        evaluator.causal_tests() - before
+    }
+    let small = rebuild_tests(100);
+    let large = rebuild_tests(200);
+    assert!(
+        large <= 3 * small.max(1),
+        "{small} causal tests for 100 pins, {large} for 200"
+    );
+}
+
 /// Plan slice S1 owner addition: ledger mode is turned off only by a pin that
 /// keeps the epoch; once off, a later pin may start a new epoch.
 #[test]

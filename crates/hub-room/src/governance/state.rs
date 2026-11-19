@@ -1063,14 +1063,28 @@ fn current_among(
             record.verdict.is_effective() && includes(*node)
         })
         .collect();
+    let effective_set: BTreeSet<NodeId> = effective.iter().copied().collect();
+    // A record a direct namer dominates needs no pairwise scan (the same
+    // fast path `subject_heads` takes): a sequential setting history, every
+    // version named by the next, stays linear instead of quadratic.
+    let dominated = |node: NodeId| {
+        let named_by_a_dominant = graph
+            .namers
+            .get(&graph.nodes[node].id())
+            .is_some_and(|namers| {
+                namers.iter().any(|namer| {
+                    effective_set.contains(namer) && ctx.dominates(*namer, subject, node)
+                })
+            });
+        named_by_a_dominant
+            || effective
+                .iter()
+                .any(|other| *other != node && ctx.dominates(*other, subject, node))
+    };
     effective
         .iter()
         .copied()
-        .filter(|node| {
-            !effective
-                .iter()
-                .any(|other| other != node && ctx.dominates(*other, subject, *node))
-        })
+        .filter(|node| !dominated(*node))
         .max_by_key(|node| conflict_key(ctx, *node))
 }
 

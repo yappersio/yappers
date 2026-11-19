@@ -5489,13 +5489,27 @@ impl<'a> Ctx<'a> {
             .effective_of(subject)
             .filter(|pin| self.dominates(node, subject, *pin))
             .collect();
+        let seen_set: BTreeSet<NodeId> = seen.iter().copied().collect();
+        // A pin its direct namer (the next pin's header) dominates needs no
+        // pairwise scan: a sequential history of upgrades stays linear.
+        let dominated = |pin: NodeId| {
+            let named_by_a_dominant =
+                self.graph
+                    .namers
+                    .get(&self.record(pin).id())
+                    .is_some_and(|namers| {
+                        namers.iter().any(|namer| {
+                            seen_set.contains(namer) && self.dominates(*namer, subject, pin)
+                        })
+                    });
+            named_by_a_dominant
+                || seen
+                    .iter()
+                    .any(|other| *other != pin && self.dominates(*other, subject, pin))
+        };
         seen.iter()
             .copied()
-            .filter(|pin| {
-                !seen
-                    .iter()
-                    .any(|other| other != pin && self.dominates(*other, subject, *pin))
-            })
+            .filter(|pin| !dominated(*pin))
             .max_by_key(|pin| self.conflict_key(*pin))
             .and_then(|pin| match &self.record(pin).action {
                 Action::ChannelAppSet(app) => Some((pin, app)),
