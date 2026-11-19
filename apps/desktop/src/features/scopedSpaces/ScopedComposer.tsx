@@ -11,6 +11,7 @@ import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedChannelSummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { scopedSendGif } from "../../bridge/scopedMessagesBridge";
+import { scopedSendSticker } from "../../bridge/scopedExpressionsBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { toast } from "../../shared/ui/overlay/toast";
 import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
@@ -43,6 +44,7 @@ import {
 } from "../composer/composerFiles";
 import { DropOverlay } from "../composer/DropOverlay";
 import { ExpressionPicker, type PickedGif } from "../expressions/ExpressionPicker";
+import type { PickedSticker } from "../expressions/StickerTab";
 import { mentionCandidates } from "../composer/mentionModel";
 import { channelCandidates } from "../composer/channelModel";
 import { referencesForSend } from "../composer/referenceModel";
@@ -173,6 +175,10 @@ export interface ScopedComposerProps {
   readOnly: boolean;
   /** The reader holds `attach_files` in this channel: the attach control, paste and drop of files. */
   canAttach: boolean;
+  /** The reader holds `manage_expressions` in this Space: pack management. */
+  canManageExpressions?: boolean;
+  /** The reader holds `manage_channels` in this Space: may enable the pack. */
+  canManageChannels?: boolean;
   /** The Space's members once loaded: who an @mention offers. */
   members: readonly ScopedSpaceMember[] | null;
   contacts: readonly ContactSnapshot[];
@@ -238,6 +244,8 @@ export function ScopedComposer({
   placeholder,
   readOnly,
   canAttach,
+  canManageExpressions = false,
+  canManageChannels = false,
   members,
   contacts,
   localName,
@@ -519,6 +527,22 @@ export function ScopedComposer({
     const replyTo = strip.reply?.targetId ?? null;
     strip.clear();
     void scopedSendGif(spaceId, channelId, gif, replyTo).catch((error) => {
+      toast.show({
+        tone: "danger",
+        title: commandErrorMessage(locale, commandErrorCode(error)),
+        owner: "expressions",
+      });
+    });
+  }
+
+  function sendSticker(sticker: PickedSticker) {
+    const replyTo = strip.reply?.targetId ?? null;
+    strip.clear();
+    const outgoing =
+      sticker.kind === "personal"
+        ? ({ kind: "personal", stickerId: sticker.stickerId, title: sticker.title } as const)
+        : ({ kind: "space", packItem: sticker.packItem } as const);
+    void scopedSendSticker(spaceId, channelId, outgoing, replyTo).catch((error) => {
       toast.show({
         tone: "danger",
         title: commandErrorMessage(locale, commandErrorCode(error)),
@@ -852,7 +876,8 @@ export function ScopedComposer({
         inputRef={mergedInput}
         attachIcon={glyphs?.attach}
         sendIcon={glyphs?.send}
-        trailing={<ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} />}
+        trailing={<ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker}
+          space={{ spaceId, canManageExpressions, canManageChannels }} />}
         onPaste={onPaste}
         onInputKeyDown={mention.onKeyDown}
         onInputSelect={mention.onSelect}

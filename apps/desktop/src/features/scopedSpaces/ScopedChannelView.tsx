@@ -105,6 +105,10 @@ export interface ScopedChannelViewProps {
   canPin: boolean;
   /** The reader holds `attach_files` in this channel. */
   canAttachFiles: boolean;
+  /** The reader holds `manage_expressions` in this Space (sticker packs). */
+  canManageExpressions?: boolean;
+  /** The reader holds `manage_channels` in this Space (enabling the sticker pack). */
+  canManageChannels?: boolean;
   /** The reader holds `add_reactions`. */
   canReact: boolean;
   /** A search result to jump to (its message is loaded) and highlight for 2 s. */
@@ -173,6 +177,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   canDeleteOthers,
   canPin,
   canAttachFiles,
+  canManageExpressions = false,
+  canManageChannels = false,
   canReact,
   highlightId,
   onHighlightEnd,
@@ -507,6 +513,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
           placeholder={composerPlaceholder}
           readOnly={readOnly}
           canAttach={canAttachFiles}
+          canManageExpressions={canManageExpressions}
+          canManageChannels={canManageChannels}
           members={members}
           contacts={contacts}
           localName={localName}

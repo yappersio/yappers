@@ -16,6 +16,7 @@ import { mobileReducedMotion } from "../../mobile/mobileSpring";
 import { EmojiPickerBody } from "../composer/EmojiPicker";
 import { useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
 import { GifTab } from "./GifTab";
+import { StickerTab, type PickedSticker, type StickerSpaceContext } from "./StickerTab";
 import { giphyAllowed, needsGifPrivacy } from "./expressionSessionStore";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
@@ -40,6 +41,9 @@ export interface ExpressionPickerProps {
   onPickEmoji(emoji: string): void;
   /** Sends the pick immediately as its own message; the draft stays. */
   onSendGif?(gif: PickedGif): void | Promise<void>;
+  onSendSticker?(sticker: PickedSticker): void | Promise<void>;
+  /** The Space the composer writes into: enables its sticker pack. */
+  space?: StickerSpaceContext;
   disabled?: boolean;
   onOpenChange?(open: boolean): void;
   portal?: boolean;
@@ -59,6 +63,8 @@ const TAB_LABEL_KEYS = { gif: "gif", sticker: "stickers", emoji: "emoji" } as co
 export function ExpressionPicker({
   onPickEmoji,
   onSendGif,
+  onSendSticker,
+  space,
   disabled = false,
   onOpenChange,
   portal = true,
@@ -89,6 +95,8 @@ export function ExpressionPicker({
             onClose={() => change(false)}
             onPickEmoji={onPickEmoji}
             onSendGif={onSendGif}
+            onSendSticker={onSendSticker}
+            space={space}
             initialTab={initialTab}
           />
         )}
@@ -135,6 +143,8 @@ export function ExpressionPicker({
           onClose={(options) => close(options)}
           onPickEmoji={onPickEmoji}
           onSendGif={onSendGif}
+          onSendSticker={onSendSticker}
+          space={space}
           initialTab={initialTab}
         />
       )}
@@ -188,11 +198,15 @@ function TriggerButton({
 export function ExpressionPickerBody({
   onPickEmoji,
   onSendGif,
+  onSendSticker,
+  space,
   onClose,
   initialTab,
 }: {
   onPickEmoji(emoji: string): void;
   onSendGif?(gif: PickedGif): void | Promise<void>;
+  onSendSticker?(sticker: PickedSticker): void | Promise<void>;
+  space?: StickerSpaceContext;
   onClose?(options?: { focus?: "preserve" | "trigger" }): void;
   initialTab?: ExpressionTab;
 }) {
@@ -268,7 +282,13 @@ export function ExpressionPickerBody({
             onPick={onSendGif}
           />
         ) : (
-          <StickerTab />
+          <StickerTab
+            space={space}
+            onPick={(sticker) => {
+              onClose?.({ focus: "trigger" });
+              return onSendSticker?.(sticker);
+            }}
+          />
         )}
       </div>
       {tab === "gif" && (
@@ -334,30 +354,20 @@ function GifPrivacyDialog({
   );
 }
 
-function StickerTab() {
-  const { messages } = useI18n();
-  const text = messages.expressions;
-  return (
-    <div
-      data-scope="expression-picker"
-      data-part="sticker-empty"
-      className="hub-has-scope hub-scope-expression-picker hub-has-part hub-part-sticker-empty"
-    >
-      <p>{text.sticker.none}</p>
-    </div>
-  );
-}
-
 /** The phone's expressions sheet: the same tabs in the existing sheet chrome. */
 function MobileExpressionSheet({
   onClose,
   onPickEmoji,
   onSendGif,
+  onSendSticker,
+  space,
   initialTab,
 }: {
   onClose(): void;
   onPickEmoji(emoji: string): void;
   onSendGif?(gif: PickedGif): void | Promise<void>;
+  onSendSticker?(sticker: PickedSticker): void | Promise<void>;
+  space?: StickerSpaceContext;
   initialTab?: ExpressionTab;
 }) {
   const { messages } = useI18n();
@@ -453,6 +463,8 @@ function MobileExpressionSheet({
             });
           }}
           onSendGif={onSendGif}
+          onSendSticker={onSendSticker}
+          space={space}
           onClose={onClose}
           initialTab={initialTab}
         />

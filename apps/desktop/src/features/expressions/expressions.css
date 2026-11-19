@@ -145,7 +145,145 @@
   }
 }
 
-/* One received GIF: its claimed size reserved, never wider than 320x240. */
+/* Stickers: personal, favourite and Space-pack tiles (design slice D8). */
+.hub-scope-expression-picker.hub-part-sticker {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-block-size: 0;
+}
+
+.hub-expression-sticker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-1-5);
+}
+
+.hub-expression-sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--hub-space-1-5);
+  max-block-size: 260px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.hub-expression-sticker-tile {
+  position: relative;
+  min-inline-size: 0;
+  aspect-ratio: 1;
+}
+
+.hub-expression-sticker-pick {
+  display: grid;
+  place-items: center;
+  inline-size: 100%;
+  block-size: 100%;
+  padding: var(--hub-space-1);
+  background: var(--hub-surface-content-muted);
+  border: 1px solid var(--hub-border-subtle);
+  border-radius: var(--hub-radius-control);
+  cursor: pointer;
+}
+
+.hub-expression-sticker-pick img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.hub-expression-sticker-pick:focus-visible,
+.hub-expression-sticker-star:focus-visible,
+.hub-expression-sticker-remove:focus-visible {
+  outline: 2px solid var(--hub-border-focus);
+  outline-offset: 2px;
+}
+
+.hub-expression-sticker-broken {
+  color: var(--hub-text-secondary);
+  font-size: var(--hub-font-size-xs);
+}
+
+.hub-expression-sticker-star {
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-end: 2px;
+  display: grid;
+  place-items: center;
+  inline-size: 20px;
+  block-size: 20px;
+  padding: 0;
+  color: var(--hub-text-secondary);
+  background: var(--hub-surface-overlay-solid, var(--hub-surface-content));
+  border: 1px solid var(--hub-border-subtle);
+  border-radius: var(--hub-radius-pill);
+  cursor: pointer;
+}
+
+.hub-expression-sticker-star[aria-pressed="true"] {
+  color: var(--hub-text-accent, var(--hub-text-primary));
+}
+
+.hub-expression-sticker-remove,
+.hub-expression-sticker-space-add {
+  position: absolute;
+  inset-block-end: 2px;
+  inset-inline-end: 2px;
+  padding: 0 var(--hub-space-1);
+  color: var(--hub-text-secondary);
+  background: var(--hub-surface-overlay-solid, var(--hub-surface-content));
+  border: 1px solid var(--hub-border-subtle);
+  border-radius: var(--hub-radius-control);
+  cursor: pointer;
+}
+
+.hub-expression-sticker-space-add {
+  inset-inline-start: 2px;
+  inset-inline-end: auto;
+  font-size: var(--hub-font-size-xs);
+}
+
+.hub-expression-sticker-remove {
+  inset-block-start: 2px;
+  inset-block-end: auto;
+  inset-inline-start: 2px;
+  inset-inline-end: auto;
+  inline-size: 20px;
+  block-size: 20px;
+}
+
+.hub-expression-sticker-note,
+.hub-expression-sticker-bound {
+  color: var(--hub-text-secondary);
+  text-align: center;
+}
+
+.hub-expression-sticker-manager {
+  display: grid;
+  gap: var(--hub-space-4);
+  max-block-size: min(60vh, 520px);
+  overflow-y: auto;
+}
+
+.hub-expression-sticker-manager h3 {
+  margin: 0 0 var(--hub-space-2);
+  font: var(--hub-font-title-sm);
+}
+
+@media (max-width: 640px) {
+  .hub-expression-sticker-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (forced-colors: active) {
+  .hub-expression-sticker-pick,
+  .hub-expression-sticker-star,
+  .hub-expression-sticker-remove {
+    border: 1px solid CanvasText;
+  }
+}
+
 .hub-scope-gif-card.hub-part-root {
   margin: 0;
   max-inline-size: 320px;
