@@ -267,10 +267,16 @@ function Test-UpdaterGateEvidence {
     $finishedAt = Get-PropertyValue $value "finishedAt"
     $started = $null
     $finished = $null
-    if (-not [datetimeoffset]::TryParse([string]$startedAt, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$started)) {
+    try {
+        $started = [datetimeoffset]::Parse([string]$startedAt, [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    catch {
         Add-Problem "updater gate evidence has no ISO-8601 startedAt: $path"
     }
-    if (-not [datetimeoffset]::TryParse([string]$finishedAt, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$finished)) {
+    try {
+        $finished = [datetimeoffset]::Parse([string]$finishedAt, [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    catch {
         Add-Problem "updater gate evidence has no ISO-8601 finishedAt: $path"
     }
     if ($null -ne $started -and $null -ne $finished -and $finished -lt $started) {
