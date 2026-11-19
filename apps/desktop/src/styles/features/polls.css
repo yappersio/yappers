@@ -5,11 +5,11 @@
 
 .hub-scope-poll.hub-part-card {
   display: grid;
-  gap: var(--hub-space-2, 8px);
-  margin-block: var(--hub-space-2, 8px) var(--hub-space-1, 4px);
-  padding: var(--hub-space-3, 12px);
+  gap: var(--hub-space-2);
+  margin-block: var(--hub-space-2) var(--hub-space-1);
+  padding: var(--hub-space-3);
   border: 1px solid var(--hub-line-default);
-  border-radius: var(--hub-radius-panel, 12px);
+  border-radius: var(--hub-radius-panel);
   background: var(--hub-surface-raised);
   color: var(--hub-text-primary);
   max-inline-size: 36rem;
@@ -19,18 +19,18 @@
   display: flex;
   align-items: start;
   justify-content: space-between;
-  gap: var(--hub-space-2, 8px);
+  gap: var(--hub-space-2);
 }
 
 .hub-scope-poll.hub-part-question {
   margin: 0;
-  font: var(--hub-type-title-sm, 600 15px/1.3 system-ui);
+  font: var(--hub-type-body);
   overflow-wrap: anywhere;
 }
 
 .hub-scope-poll.hub-part-options {
   display: grid;
-  gap: var(--hub-space-1, 6px);
+  gap: var(--hub-space-1);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -41,7 +41,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--hub-space-1, 6px);
+  gap: var(--hub-space-1);
 }
 
 .hub-scope-poll.hub-part-option-button,
@@ -50,22 +50,22 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--hub-space-2, 8px);
+  gap: var(--hub-space-2);
   inline-size: 100%;
   min-inline-size: 0;
   min-block-size: 40px;
-  padding: var(--hub-space-2, 8px) var(--hub-space-3, 12px);
+  padding: var(--hub-space-2) var(--hub-space-3);
   border: 1px solid var(--hub-line-default);
-  border-radius: var(--hub-radius-control, 8px);
+  border-radius: var(--hub-radius-control);
   background: var(--hub-surface-sunken);
   color: inherit;
-  font: var(--hub-type-body, 400 14px/1.4 system-ui);
+  font: var(--hub-type-body);
   text-align: start;
   overflow: hidden;
   transition:
-    background-color var(--hub-motion-fast, 120ms) var(--hub-ease-standard, ease),
-    border-color var(--hub-motion-fast, 120ms) var(--hub-ease-standard, ease),
-    opacity var(--hub-motion-fast, 120ms) var(--hub-ease-standard, ease);
+    background-color var(--hub-motion-micro) var(--hub-ease-standard),
+    border-color var(--hub-motion-micro) var(--hub-ease-standard),
+    opacity var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
 .hub-scope-poll.hub-part-option-button {
@@ -77,7 +77,7 @@
 }
 
 .hub-scope-poll.hub-part-option-button:focus-visible {
-  outline: var(--hub-focus-ring, 2px solid var(--hub-accent));
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
   outline-offset: 2px;
 }
 
@@ -101,7 +101,7 @@
 
 .hub-scope-poll.hub-part-option-count {
   color: var(--hub-text-secondary);
-  font: var(--hub-type-meta, 500 12px/1.3 system-ui);
+  font: var(--hub-type-meta);
   white-space: nowrap;
 }
 
@@ -110,7 +110,7 @@
   inset-inline: 0;
   inset-block-end: 0;
   block-size: 2px;
-  background: var(--hub-line-subtle, var(--hub-line-default));
+  background: var(--hub-line-subtle);
 }
 
 .hub-scope-poll.hub-part-bar-fill {
@@ -118,7 +118,7 @@
   block-size: 100%;
   inline-size: var(--poll-share, 0%);
   background: var(--hub-accent);
-  transition: inline-size var(--hub-motion-medium, 180ms) var(--hub-ease-standard, ease);
+  transition: inline-size var(--hub-motion-control) var(--hub-ease-standard);
 }
 
 .hub-scope-poll.hub-part-meta {
@@ -127,7 +127,7 @@
   gap: 0 2px;
   margin: 0;
   color: var(--hub-text-tertiary);
-  font: var(--hub-type-meta, 500 12px/1.3 system-ui);
+  font: var(--hub-type-meta);
 }
 
 .hub-scope-poll.hub-part-voters-wrap {
@@ -139,12 +139,12 @@
   align-items: center;
   gap: 2px;
   min-block-size: 32px;
-  padding: 0 var(--hub-space-1, 6px);
+  padding: 0 var(--hub-space-1);
   border: 0;
-  border-radius: var(--hub-radius-control, 8px);
+  border-radius: var(--hub-radius-control);
   background: transparent;
   color: var(--hub-text-secondary);
-  font: var(--hub-type-meta, 500 12px/1.3 system-ui);
+  font: var(--hub-type-meta);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -154,22 +154,22 @@
 }
 
 .hub-scope-poll.hub-part-voters-toggle:focus-visible {
-  outline: var(--hub-focus-ring, 2px solid var(--hub-accent));
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
   outline-offset: 2px;
 }
 
 .hub-scope-poll.hub-part-voters {
   display: grid;
   grid-column: 1 / -1;
-  gap: var(--hub-space-2, 8px);
+  gap: var(--hub-space-2);
   max-block-size: 14rem;
-  margin-block-start: var(--hub-space-1, 6px);
-  padding: var(--hub-space-2, 8px);
+  margin-block-start: var(--hub-space-1);
+  padding: var(--hub-space-2);
   overflow: auto;
   border: 1px solid var(--hub-line-default);
-  border-radius: var(--hub-radius-control, 8px);
-  background: var(--hub-surface-overlay, var(--hub-surface-raised));
-  box-shadow: var(--hub-shadow-overlay, 0 8px 24px rgb(0 0 0 / 18%));
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-overlay);
+  box-shadow: var(--hub-shadow-float);
 }
 
 .hub-scope-poll.hub-part-voters-list {
@@ -181,24 +181,24 @@
 }
 
 .hub-scope-poll.hub-part-voter {
-  font: var(--hub-type-body, 400 14px/1.4 system-ui);
+  font: var(--hub-type-body);
   overflow-wrap: anywhere;
 }
 
 .hub-scope-poll.hub-part-voter[data-mine] {
-  color: var(--hub-accent-ink, var(--hub-accent));
+  color: var(--hub-accent-ink);
   font-weight: 600;
 }
 
 /* The create dialog's form. */
 .hub-scope-poll.hub-part-create {
   display: grid;
-  gap: var(--hub-space-3, 12px);
+  gap: var(--hub-space-3);
 }
 
 .hub-scope-poll.hub-part-option-list {
   display: grid;
-  gap: var(--hub-space-2, 8px);
+  gap: var(--hub-space-2);
   margin: 0;
   padding: 0;
   border: 0;
@@ -213,7 +213,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
-  gap: var(--hub-space-2, 8px);
+  gap: var(--hub-space-2);
 }
 
 .hub-scope-poll.hub-part-voters-setting {
@@ -226,7 +226,7 @@
   .hub-scope-poll.hub-part-card {
     max-inline-size: none;
     margin-inline: 0;
-    padding: var(--hub-space-2, 8px);
+    padding: var(--hub-space-2);
   }
 
   .hub-scope-poll.hub-part-option-button,
@@ -236,8 +236,8 @@
 
   .hub-scope-poll.hub-part-voters {
     max-block-size: 45vh;
-    margin-block-start: var(--hub-space-2, 8px);
-    padding-block-end: var(--hub-space-2, 8px);
+    margin-block-start: var(--hub-space-2);
+    padding-block-end: var(--hub-space-2);
   }
 }
 
