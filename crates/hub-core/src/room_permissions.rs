@@ -48,13 +48,20 @@ impl RoomPermissions {
     /// (the Space mirror). A Space-level permission no channel override
     /// reaches; MANAGE_SPACE grants the same (see [`Self::grants_mirror`]).
     pub const MIRROR_SPACE: Self = Self(1 << 18);
+    // Bit 19 is approom S1's INSTALL_APP on a lane not yet merged. It stays a
+    // hole here: a bit this build does not know grants nothing.
+    /// Play a soundboard clip in a call of this Space, listen-only included.
+    pub const USE_SOUNDBOARD: Self = Self(1 << 20);
+    /// Add, rename and remove the Space's soundboard clips.
+    pub const MANAGE_SOUNDS: Self = Self(1 << 21);
     pub const GROUP_MEMBER_BASE: Self = Self::VIEW_CHANNEL
         .union(Self::SEND_MESSAGE)
         .union(Self::JOIN_VOICE)
         .union(Self::SPEAK)
         .union(Self::ADD_REACTIONS)
         .union(Self::ATTACH_FILES)
-        .union(Self::STREAM);
+        .union(Self::STREAM)
+        .union(Self::USE_SOUNDBOARD);
     pub const GROUP_MEMBER_DEFAULT: Self = Self::GROUP_MEMBER_BASE.union(Self::INVITE);
     pub const fn is_group_member_mask(self) -> bool {
         self.difference(Self::INVITE.union(Self::EDIT_INFO)).bits()
@@ -65,8 +72,10 @@ impl RoomPermissions {
         .union(Self::PIN_MESSAGES)
         .union(Self::STREAM);
 
-    /// Every permission this build knows.
-    pub const ALL_ASSIGNABLE: Self = Self(0x7ffff);
+    /// Every permission this build knows: bits 0..=18 and 20..=21. Bit 19 is
+    /// approom S1's INSTALL_APP and is deliberately left a hole, so this build
+    /// never grants a permission it does not implement.
+    pub const ALL_ASSIGNABLE: Self = Self(0x37ffff);
 
     /// Any mask, unknown bits included.
     #[must_use]

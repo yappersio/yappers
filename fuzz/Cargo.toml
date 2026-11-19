@@ -12,6 +12,7 @@ cargo-fuzz = true
 [dependencies]
 hub-core = { path = "../crates/hub-core" }
 hub-app = { path = "../crates/hub-app" }
+hub-audio = { path = "../crates/hub-audio" }
 libfuzzer-sys = "=0.4.13"
 
 [[bin]]
@@ -105,6 +106,13 @@ bench = false
 [[bin]]
 name = "mailbox_request"
 path = "fuzz_targets/mailbox_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sound_clip"
+path = "fuzz_targets/sound_clip.rs"
 test = false
 doc = false
 bench = false

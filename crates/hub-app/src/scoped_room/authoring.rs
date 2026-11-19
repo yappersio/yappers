@@ -57,8 +57,9 @@ use crate::HubApp;
 pub(super) const SCOPED_ROOM_WORK_LIMIT: u64 = hub_room::MAX_SCOPED_LOG_ACTIONS as u64;
 
 /// G5: members get view and send, (plan milestone M12) join and speak in
-/// voice channels and (ADR 0055 plan slice S42c, owner decision 75) react to
-/// messages, beside whatever their roles add.
+/// voice channels, (ADR 0055 plan slice S42c, owner decision 75) react to
+/// messages and (2026-11-18 soundboard design, section 3.2) play sounds,
+/// beside whatever their roles add.
 pub(super) const DEFAULT_MEMBER_PERMISSIONS: RoomPermissions = RoomPermissions::from_bits(
     RoomPermissions::VIEW_CHANNEL.bits()
         | RoomPermissions::SEND_MESSAGE.bits()
@@ -66,7 +67,8 @@ pub(super) const DEFAULT_MEMBER_PERMISSIONS: RoomPermissions = RoomPermissions::
         | RoomPermissions::SPEAK.bits()
         | RoomPermissions::ADD_REACTIONS.bits()
         | RoomPermissions::ATTACH_FILES.bits()
-        | RoomPermissions::STREAM.bits(),
+        | RoomPermissions::STREAM.bits()
+        | RoomPermissions::USE_SOUNDBOARD.bits(),
 );
 
 pub(super) fn space_scope(room_id: RoomId) -> RoomScopeIdBody {
