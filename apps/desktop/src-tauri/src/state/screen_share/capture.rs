@@ -19,6 +19,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Whether this process installed the platform's capture hook. The hook is process-wide, so
+/// every account's gate reports capture as available, not only the gate current at install.
+static GUARD_INSTALLED: AtomicBool = AtomicBool::new(false);
+
 /// How long an arming lasts if no capture starts: the page calls
 /// `getDisplayMedia` right after it arms.
 #[cfg_attr(target_os = "android", allow(dead_code))]
@@ -61,6 +65,7 @@ impl CaptureGate {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub(crate) fn guard_installed(&self) {
         self.guard_ready.store(true, Ordering::Release);
+        GUARD_INSTALLED.store(true, Ordering::Release);
     }
 
     /// Whether `uri` is a page of the app itself -- the bundled origin, or the
@@ -83,15 +88,28 @@ impl CaptureGate {
     }
 
     /// Whether the webview can capture the screen on this platform: its hook
-    /// is installed, so no capture starts unguarded.
+    /// is installed, so no capture starts unguarded. The hook is process-wide,
+    /// so a gate built for a later account answers yes as well.
     pub(crate) fn webview_capture(&self) -> bool {
-        self.guard_ready.load(Ordering::Acquire)
+        self.guard_ready.load(Ordering::Acquire) || GUARD_INSTALLED.load(Ordering::Acquire)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The guard flag is process-wide; tests that read or set it take this lock and reset it.
+    static GUARD_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn with_clean_guard(test: impl FnOnce()) {
+        let _held = GUARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        GUARD_INSTALLED.store(false, Ordering::Release);
+        test();
+        GUARD_INSTALLED.store(false, Ordering::Release);
+    }
 
     #[test]
     fn a_capture_nobody_armed_is_not_allowed() {
@@ -169,9 +187,24 @@ mod tests {
 
     #[test]
     fn the_webview_captures_only_once_its_hook_is_in() {
-        let gate = CaptureGate::default();
-        assert!(!gate.webview_capture());
-        gate.guard_ready.store(true, Ordering::Release);
-        assert!(gate.webview_capture());
+        with_clean_guard(|| {
+            let gate = CaptureGate::default();
+            assert!(!gate.webview_capture());
+            gate.guard_ready.store(true, Ordering::Release);
+            assert!(gate.webview_capture());
+        });
+    }
+
+    /// Finding 3: the platform hook is installed once per process, so a gate built for the
+    /// account that opens after a swap reports capture support too.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[test]
+    fn a_later_accounts_gate_knows_the_process_hook_is_installed() {
+        with_clean_guard(|| {
+            let first = CaptureGate::default();
+            let later = CaptureGate::default();
+            first.guard_installed();
+            assert!(later.webview_capture());
+        });
     }
 }
