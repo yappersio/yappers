@@ -4,8 +4,9 @@
 //!
 //! The unused-space measure walks every table tree, and redb exposes no cheaper way to
 //! count allocated pages at the pinned version. The weekly check therefore runs on the
-//! open's background audit thread ([`check_after_open`]) and only asks for the next
-//! start to compact; the open path itself reads the request and nothing else.
+//! start path ([`check_at_start`]), before any writer of the application exists, and only
+//! asks for the next start to compact; the open path itself reads the request and nothing
+//! else.
 use redb::ReadableDatabase;
 use std::{path::Path, time::Instant};
 
@@ -75,10 +76,10 @@ pub(crate) fn run(
     compact_requested(database, now, bytes, progress)
 }
 
-/// The weekly automatic check, on the open's background audit thread. It measures the
-/// unused space off the open path and asks the next start to compact, because compaction
-/// cannot run beside a live database.
-pub(crate) fn check_after_open(database: &redb::Database, path: &Path) -> StoreResult<()> {
+/// The weekly automatic check, on the start path. The measure holds redb's single writer for
+/// a whole-tree walk, so it runs before the application's writers exist; it only asks the next
+/// start to compact, because compaction cannot run beside a live database.
+pub(crate) fn check_at_start(database: &redb::Database, path: &Path) -> StoreResult<()> {
     let now = hub_core::time::unix_now_ms().unwrap_or(0) / 1_000;
     let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     check(database, now, bytes, MIN_FREE_BYTES)
