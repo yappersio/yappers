@@ -1434,12 +1434,10 @@ impl Book {
         }) {
             return None;
         }
-        let exempt = room.on_screen.is_some_and(|open| {
-            room.topics
-                .values()
-                .any(|topic| topic.channel == open && topic.serves(id))
-        });
-        Some(room.due_for(now, exempt))
+        // No page is selected yet, so nothing here may ignore live quiet:
+        // `request` chooses the page and applies that page's own exemption.
+        // Waking at `due` keeps the loop asleep until it can really send.
+        Some(room.due(now))
     }
     /// Only successful WriterQueue ownership records a nonce/cursor/phase.
     pub(super) fn request(
@@ -3604,6 +3602,28 @@ mod tests {
                 .get(&channel)
                 .is_some_and(|sources| sources.tried.contains(&peer)),
             "the giving-up peer is counted tried"
+        );
+    }
+
+    /// M4: while no request is selected, the session sleeps until it may
+    /// actually send; live quiet does not wake the history loop over and over
+    /// for a page `request` still refuses.
+    #[test]
+    fn live_quiet_does_not_wake_a_session_with_no_selected_request() {
+        let book = Book::default();
+        let room = RoomId::from_bytes([0x71; 32]);
+        let channel = RoomChannelId::from_bytes([0x72; 32]);
+        let start = Instant::now();
+        let id = book.register(room, AccountId::from_bytes([0x73; 32]), start);
+        assert!(book.select(room, channel, 0).unwrap());
+        book.show(room, Some(channel)).unwrap();
+        book.live(room, Some(channel), start);
+        let due = book
+            .next_due(room, id, start)
+            .expect("the channel is selected");
+        assert!(
+            due > start,
+            "the loop sleeps until the live quiet ends, not wakes now"
         );
     }
 
