@@ -115,7 +115,8 @@ fn cleanup_of_an_abandoned_partial_candidate_reclaims_its_exact_reservation() {
         wall_ms: f.clock.wall_ms + DAY_MS,
         monotonic_ms: f.clock.monotonic_ms + DAY_MS,
     };
-    f.store.cleanup_records(later).unwrap().into_outcome();
+    let cleaned = f.store.cleanup_records(later).unwrap();
+    assert_eq!(*cleaned.outcome(), 1);
     let usage = f
         .store
         .read(|tx| counters::allocation_usage(tx, f.allocation))
