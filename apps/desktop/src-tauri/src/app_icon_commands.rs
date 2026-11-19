@@ -129,7 +129,9 @@ fn set_dock_icon(png: &[u8]) {
         return;
     };
     // The dock keeps its own reference; ours ends with this switch.
-    let image = unsafe { Retained::from_raw(image) };
+    let Some(image) = (unsafe { Retained::from_raw(image.as_ptr()) }) else {
+        return;
+    };
     let application: *mut AnyObject = unsafe { msg_send![application_class, sharedApplication] };
     let _marker = MainThreadMarker::new();
     let _: () = unsafe { msg_send![application, setApplicationIconImage: &*image] };
