@@ -2985,6 +2985,74 @@ async fn a_peer_declaring_sent_without_storing_anything_loses_its_pull_claim() {
     drop(honest);
 }
 
+/// C1: a want whose claim the session lost is not retried inside the same
+/// [`sync::PullProbe::advance`] call while another session wants the topic:
+/// the loop moves on (or ends) and the next tick retries the want, instead of
+/// re-inserting it and finding the same barred topic again forever.
+#[tokio::test(start_paused = true)]
+async fn a_barred_pull_want_does_not_loop_inside_advance_pulls() {
+    let member = TestAccount::create("c1-barred-want").await;
+    let rooms = member.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&member.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let channel_id = rooms
+        .create_channel(&member.device, room_id, "general", 1_010)
+        .expect("create channel");
+    let topic = channel_topic(room_id, channel_id);
+    let repairs = member.app.scoped_room_runtime.repairs();
+    let (queue, _frames) = sync::WriterQueue::new_for_test();
+    let (other_queue, _other_frames) = sync::WriterQueue::new_for_test();
+    let mut probe = sync::PullProbe::new(&member.app, room_id, &queue);
+    let other = repairs.join(
+        room_id,
+        AccountId::from_bytes([0x69; 32]),
+        &other_queue,
+        None,
+    );
+    // The probe takes the channel's claim, then loses it after four windows
+    // with nothing new stored; another session wants the topic meanwhile.
+    probe.want(topic, RoomScopedTopicPullPart::ALL);
+    probe
+        .advance(&member.app, room_id, &queue)
+        .expect("the pull claims the topic");
+    assert_eq!(probe.running().get(&topic), Some(&2));
+    other.set_pull_wants([topic]);
+    for _ in 0..4 {
+        probe.end(
+            &member.app,
+            room_id,
+            member.account_id(),
+            &member.device,
+            topic,
+            1,
+            false,
+        );
+        // A window asked for keeps the next one in flight, so every ended
+        // window counts as an idle one.
+        probe
+            .advance(&member.app, room_id, &queue)
+            .expect("the pull asks for its next window");
+    }
+    assert!(probe.running().is_empty(), "the idle pull lost its claim");
+    // A later event wants the topic again; the probe is barred while the
+    // other session wants it, and must return instead of spinning here.
+    probe.want(topic, RoomScopedTopicPullPart::ALL);
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let outcome = probe.advance(&member.app, room_id, &queue);
+        let _ = done.send(outcome.is_ok());
+    });
+    assert!(
+        finished
+            .recv_timeout(Duration::from_secs(2))
+            .is_ok_and(|ok| ok),
+        "a barred want is retried on the next tick, never inside this call"
+    );
+    drop(other);
+}
+
 /// SR-A1 (M1): a range asked for again, farther -- the peer lost what the
 /// first answer brought -- is answered again, whole, from the tip: what was
 /// sent is never taken for held there, only the requester's tip, which it

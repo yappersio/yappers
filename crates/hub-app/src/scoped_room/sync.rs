@@ -5198,6 +5198,10 @@ fn advance_pulls(
     });
     let window = pull_window(room);
     let space_topic = derive_room_scope_id(&authoring::space_scope(room_id))?;
+    // S6: wants whose session is barred stay out of the loop's candidates
+    // until it ends, so a barred topic cannot be picked again and again in
+    // one call; they wait for the next tick.
+    let mut barred = Vec::new();
     while peer.pulls.len() < SCOPED_SYNC_MAX_PULLS {
         let Some((topic, part)) = next_wanted_pull(peer, space_topic) else {
             break;
@@ -5227,10 +5231,11 @@ fn advance_pulls(
                 PullClaim::Granted => {}
                 PullClaim::Elsewhere => continue,
                 PullClaim::Barred => {
-                    // S6: the want comes back, so the topic is pulled once
-                    // the session that displaced this one has ended.
+                    // S6: the want comes back after the loop, so the topic
+                    // is pulled once the session that displaced this one has
+                    // ended -- and never before the loop's other candidates.
                     if let Some(wanted) = wanted {
-                        peer.wanted_pulls.insert(topic, wanted);
+                        barred.push((topic, wanted));
                     }
                     continue;
                 }
@@ -5262,6 +5267,9 @@ fn advance_pulls(
             }
             None => repair.release_pull(&topic),
         }
+    }
+    for (topic, wanted) in barred {
+        peer.wanted_pulls.insert(topic, wanted);
     }
     for (topic, pull) in &mut peer.pulls {
         while pull.part != RoomScopedTopicPullPart::OBJECTS
