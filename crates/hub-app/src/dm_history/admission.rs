@@ -100,11 +100,25 @@ pub(crate) async fn apply_friend_entry(
                 hub_store::MessageArchiveInsertOutcome::Inserted { .. }
             ))
         }
-        DecodedDmHistoryEntry::Edit(edit) => {
-            // Only the friend's own message, or a friend copy already here, may be edited.
+        DecodedDmHistoryEntry::Edit(mut edit) => {
+            // The friend's device names the edit's direction as it sees it: its own edit is SENT
+            // there and RECEIVED here, as a message's is.
+            let author = match edit.ext.direction {
+                Some(ActivityDirection::SENT) => Some(LocalMessageDirection::Incoming),
+                Some(ActivityDirection::RECEIVED) => Some(LocalMessageDirection::Outgoing),
+                None => None,
+                Some(_) => return Ok(false),
+            };
+            edit.ext.direction = author.map(|author| match author {
+                LocalMessageDirection::Incoming => ActivityDirection::RECEIVED,
+                LocalMessageDirection::Outgoing => ActivityDirection::SENT,
+            });
+            // Only the friend's own message, or a friend copy already here, may be edited, and
+            // only by its author.
             let target = archive.message(identity.account_id(), edit.target)?;
             let applies = target.is_some_and(|target| {
-                target.is_friend_copy() || target.direction() == LocalMessageDirection::Incoming
+                (target.is_friend_copy() || target.direction() == LocalMessageDirection::Incoming)
+                    && author.is_none_or(|author| target.direction() == author)
             });
             if !applies {
                 return Ok(false);

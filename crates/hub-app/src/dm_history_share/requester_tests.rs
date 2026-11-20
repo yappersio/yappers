@@ -43,7 +43,8 @@ use super::{
     pull::{pull_attempts_for_test, pull_share, reset_pull_attempts_for_test},
     serve_tests::{
         FRIEND_WORDS, FriendServer, PatternEntropy, REQUESTER_WORDS, TestDevice, account,
-        archive_message_at, befriend, befriend_all_at, now_ms, signed_grant_range,
+        archive_edit_and_reactions, archive_message_at, befriend, befriend_all_at, now_ms,
+        signed_grant_range,
     },
 };
 
@@ -352,6 +353,65 @@ async fn every_range_arrives_newest_first_and_ends_done() {
         .unwrap();
     assert_eq!(message.direction(), LocalMessageDirection::Incoming);
     assert_eq!(message.origin(), ArchivedMessageOrigin::FriendCopy);
+    server.shutdown().await;
+}
+
+/// The friend's page carries its edit of its own message right after the message: the
+/// requester imports both and the pull goes on to the older message past them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_with_the_friends_edit_imports_the_edit_and_ends_done() {
+    let requester = account(REQUESTER_WORDS, &[67]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[77]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let server = FriendServer::start(&friend);
+    let created = now_ms() - 2 * day();
+    archive_message_at(&friend, requester.account, 5, created);
+    archive_edit_and_reactions(&friend, requester.account, 5, created);
+    archive_message_at(&friend, requester.account, 6, created - 10);
+
+    let until = now_ms();
+    let request_id = [0x61; 16];
+    let grant = signed_grant_range(
+        &friend,
+        &requester,
+        request_id,
+        super::grant_since_ms(7, until),
+        until,
+    );
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester, &friend, request_id, 7, grant, until,
+        ))
+        .unwrap();
+    pull(&requester, &friend).await;
+    let row = requester
+        .app
+        .store()
+        .dm_history_share_outgoing(requester.account, friend.account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, OutgoingShareState::Done);
+    assert!(message_origin(&requester, 5).is_some());
+    assert!(
+        message_origin(&requester, 6).is_some(),
+        "the pull goes on past the edit"
+    );
+    let page = requester
+        .app
+        .store()
+        .message_archive()
+        .timeline_history_entries(requester.account, friend.account, 0, u64::MAX, None, 8)
+        .unwrap();
+    assert!(
+        page.entries.iter().any(|entry| matches!(
+            entry,
+            hub_store::MessageArchiveHistoryEntry::Edit { edit, .. }
+                if edit.target() == DeliveryId::from_bytes([5; 16])
+        )),
+        "the friend's edit is applied"
+    );
     server.shutdown().await;
 }
 
