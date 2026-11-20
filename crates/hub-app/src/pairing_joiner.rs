@@ -530,6 +530,14 @@ impl PendingDevicePairing {
         self.complete_until(pending(), |_| {}).await
     }
 
+    /// Test-only: an approver that confirms the comparison out of band
+    /// (`pairing_comparison::confirmed_for_test`) runs no comparison exchange, so this joiner
+    /// takes the comparison as confirmed too. Set before the approver connects.
+    #[cfg(test)]
+    pub(crate) fn auto_match_comparisons_for_test(&self) {
+        self.comparison_service.auto_match_comparisons_for_test();
+    }
+
     /// Test-only joiner that answers the words as soon as its screen has them.
     #[cfg(test)]
     pub(crate) async fn complete_with_match_for_test(
