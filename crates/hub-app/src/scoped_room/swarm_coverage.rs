@@ -80,19 +80,13 @@ impl ScopedRoomUseCases {
         Ok(json!({"membershipOperationId":hex(membership.as_bytes()), "channels":channels}))
     }
 
-    /// Multi-account Seeder: how many operations this account authored in `room`'s Space scope
-    /// and every channel scope its governance names, so a probe sees any own authoring of a
-    /// serving-only app as a count that grew.
+    /// Multi-account Seeder: how many operations this account authored in `room`, over every
+    /// scope this store knows of it (Space, channels, its writer lanes and catalogs), so a probe
+    /// sees any own authoring of a serving-only app as a count that grew.
     pub fn swarm_own_operation_count(&self, room: RoomId) -> Result<u64, ScopedRoomError> {
         let local = self.local_account_id()?;
-        let state = governance::state(&self.app, room)?;
-        let scopes = std::iter::once(super::authoring::space_scope(room)).chain(
-            state
-                .channels()
-                .map(|(channel, _)| super::authoring::channel_scope(room, channel)),
-        );
         let mut count = 0_u64;
-        for scope in scopes {
+        for scope in self.app.store().room_scoped_known_scopes(room)? {
             let operations = super::authoring::fetch_scope_operations(self.app.store(), scope)?;
             count += operations
                 .iter()
@@ -100,6 +94,12 @@ impl ScopedRoomUseCases {
                 .count() as u64;
         }
         Ok(count)
+    }
+
+    /// Multi-account Seeder: when `room`'s owed key rotation is due on this device, if one is
+    /// owed (a manager that admitted a loss while it only served records one).
+    pub fn swarm_owed_rotation_due(&self, room: RoomId) -> Result<Option<u64>, ScopedRoomError> {
+        Ok(self.app.store().room_scoped_owed_rotation_earliest(room)?)
     }
 
     /// Two point reads, scoped to a channel this Space actually contains.

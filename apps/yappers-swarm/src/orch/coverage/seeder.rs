@@ -2,19 +2,26 @@
 //! account that is not in use keeps its Space and files available to others, authors nothing,
 //! keeps its status hidden, and hands its store over to a full open without a lock left behind.
 //!
-//! 1. The owner W makes a Space S and invites the seeding account A2, the late member L and K.
-//!    A2 gets the `mirror_space` standing, mirrors S and turns its status sharing off; then its
-//!    own process quits and the host bot A starts A2's seeder through the real inactive-runtime
-//!    start in Seeder mode (`seeder_start`).
-//! 2. L goes offline. W posts the history and the files; A2's seeder holds every file, then W
-//!    kicks K (an owed key rotation for whoever may manage channels, never for A2) and W and K
-//!    go offline: A2 is the only member online.
-//! 3. L comes back: it converges on S and fetches every file, which only A2 can serve.
-//! 4. L sees A2 offline throughout, and A2's own operations in S did not grow.
-//! 5. A2's own process opens in full while its seeder serves L a fetch: the host stops the
-//!    seeder first, and the full open finishes (no store lock left).
-//! 6. Scale: the host seeds 1, 4 and 8 fresh accounts; its threads stay flat and its memory
-//!    grows about linearly.
+//! 1. The owner W makes a Space S and invites the seeding account A2, the host account A, the
+//!    late member L and K. A2 gets `mirror_space` and `manage_channels` (a manager, so a loss
+//!    owes it a key rotation), A gets `kick` only (a moderator who rotates nothing). A2 mirrors
+//!    S and turns its status sharing off; then its own process quits and the host bot A starts
+//!    A2's seeder through the real inactive-runtime start in Seeder mode (`seeder_start`).
+//! 2. L goes offline. W posts the history and the files; A2's seeder holds every file; W goes
+//!    offline and A kicks K while A2 seeds: A2 records the owed rotation (a local row) and
+//!    authors nothing. K goes offline.
+//! 3. L comes back: it converges on S and fetches every file; of the members holding them only
+//!    A2 is online.
+//! 4. L and A see A2 present but never online, sampled through the convergence, and A2's own
+//!    operations in S (every scope it holds, its writer lanes included) did not grow.
+//! 5. While its seeder serves L a fetch, the host stops it and opens A2 in full in the same
+//!    process at once, as the desktop's swap does (the store must be free); then A2's own
+//!    process opens and pays the owed rotation.
+//! 6. Scale: the host seeds 1, 4 and 8 fresh accounts; its threads stay within the pool's few
+//!    of one seeder's and its memory grows about linearly.
+//!
+//! Not driven here: the desktop host's own swap code (`AccountHost`, covered by its host tests
+//! with a real store), a ticket join against A2, a pending leave or a checkpoint.
 //!
 //! Every measurement is written to the run's event log (`coverage_seeder_*`).
 
@@ -34,8 +41,11 @@ const FILE_BYTES: u64 = 64 * 1024;
 const BOUND: Duration = Duration::from_secs(300);
 /// The scale steps: seeders the host runs at once.
 const SCALE: [u64; 3] = [1, 4, 8];
-/// Threads the host may gain from one to eight seeders (the pool's are shared).
-const THREAD_SLACK: i64 = 8;
+/// Threads the host may gain from one to eight seeders beyond one's: the pool's are shared, so
+/// only its blocking threads, which start on demand, may still appear.
+const THREAD_SLACK: i64 = 2;
+/// How often A2's presence is sampled once L converged.
+const PRESENCE_SAMPLES: usize = 3;
 /// How far the memory per seeder may grow beyond linear (design: 4 seeders at most 4.4 x one).
 const RSS_LINEAR: f64 = 1.1;
 
@@ -59,7 +69,8 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
             .account_id(&plan.id)
             .ok_or_else(|| format!("{} has no account id", plan.id))
     };
-    let (seeding_id, late_id, kicked_id) = (id(&seeding)?, id(&late)?, id(&kicked)?);
+    let (host_id, seeding_id, late_id, kicked_id) =
+        (id(&host)?, id(&seeding)?, id(&late)?, id(&kicked)?);
     let w = owner.devices[0].as_str();
     let a = host.devices[0].as_str();
 
@@ -68,6 +79,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let space = created["spaceId"].clone();
     let channel = created["channels"][0]["channelId"].clone();
     for (member, member_id) in [
+        (&host, &host_id),
         (&seeding, &seeding_id),
         (&late, &late_id),
         (&kicked, &kicked_id),
@@ -88,20 +100,29 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         .await?;
         joined_membership(exec, &owner, member, member_id, &space).await?;
     }
-    let role = call(
-        exec,
-        w,
-        "define_role",
-        json!({"spaceId":space,"name":"Keepers","permissions":["mirror_space"]}),
-    )
-    .await?;
-    call(
-        exec,
-        w,
-        "assign_role",
-        json!({"spaceId":space,"roleId":role["roleId"],"accountId":seeding_id}),
-    )
-    .await?;
+    for (name, permissions, holder) in [
+        (
+            "Keepers",
+            json!(["mirror_space", "manage_channels"]),
+            &seeding_id,
+        ),
+        ("Moderators", json!(["kick"]), &host_id),
+    ] {
+        let role = call(
+            exec,
+            w,
+            "define_role",
+            json!({"spaceId":space,"name":name,"permissions":permissions}),
+        )
+        .await?;
+        call(
+            exec,
+            w,
+            "assign_role",
+            json!({"spaceId":space,"roleId":role["roleId"],"accountId":holder}),
+        )
+        .await?;
+    }
     poll(
         exec,
         &seeding.devices[0],
@@ -184,20 +205,40 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let held = wait_held(exec, a, &data_dir, &space, FILES * FILE_BYTES).await?;
     exec.log
         .write(&json!({"event":"coverage_seeder_held", "heldBytes":held}));
-    call(
+    // W (the owner, a manager too) goes first, so no other manager rotates for the kick.
+    online(exec, &owner, false).await?;
+    poll(
         exec,
-        w,
+        a,
         "kick",
         json!({"spaceId":space,"accountId":kicked_id}),
+        |_| true,
     )
     .await?;
-    online(exec, &owner, false).await?;
+    let owed = poll(
+        exec,
+        a,
+        "seeder_owed",
+        json!({"dataDir":data_dir,"spaceId":space}),
+        |value| value["dueAtMs"].is_u64(),
+    )
+    .await
+    .map_err(|error| format!("the seeding manager recorded no owed rotation: {error}"))?;
+    exec.log
+        .write(&json!({"event":"coverage_seeder_owed", "owed":owed}));
     online(exec, &kicked, false).await?;
 
     // 3. L converges from A2 alone and fetches every file from it.
     online(exec, &late, true).await?;
     let l = late.devices[0].as_str();
     let missing = wait_converged(exec, l, &space, &nonces).await?;
+    let mut samples = Vec::new();
+    for _ in 0..PRESENCE_SAMPLES {
+        for observer in [l, a] {
+            samples.push(presence_of(exec, observer, &space, &seeding_id).await?);
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
     if !missing.is_empty() {
         return Err(format!(
             "{} of {} items missing on the late member with only the seeder online",
@@ -208,18 +249,12 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let (first, rest) = files.split_at(files.len() / 2);
     verify_files(exec, l, &space, &channel, first).await?;
 
-    // 4. A2 stays hidden to L and authored nothing, the kick's rotation included.
-    let presence = call(exec, l, "presence", json!({"spaceId":space})).await?;
-    let shown = presence["members"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|member| member["accountId"] == seeding_id.as_str())
-        .cloned()
-        .unwrap_or(Value::Null);
-    if shown["online"] == true {
+    // 4. A2 stays hidden to L and A, and authored nothing, the owed rotation included.
+    exec.log
+        .write(&json!({"event":"coverage_seeder_presence", "samples":samples}));
+    if let Some(shown) = samples.iter().find(|shown| shown["online"] == true) {
         return Err(format!(
-            "the seeder shows online to the late member with sharing off: {shown}"
+            "the seeder shows online with its sharing off: {shown}"
         ));
     }
     let own_after = own_operations(exec, a, &data_dir, &space).await?;
@@ -234,19 +269,49 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let fetches = verify_files(exec, l, &space, &channel, rest);
     let handover = async {
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let stopped = call(exec, a, "seeder_stop", json!({"dataDir":data_dir})).await?;
+        let opened = call(exec, a, "seeder_open_full", json!({"dataDir":data_dir})).await?;
+        if opened["released"] != true {
+            return Err("the host's full open still held the store".to_owned());
+        }
         online(exec, &seeding, true).await?;
-        Ok::<Value, String>(stopped)
+        Ok::<Value, String>(opened)
     };
     let (fetched, stopped) = tokio::join!(fetches, handover);
     let stopped = stopped.map_err(|error| format!("the full open after the seeder: {error}"))?;
     exec.log.write(&json!({"event":"coverage_seeder_handover",
-        "stopMs":stopped["stopMs"], "restFetched":fetched.is_ok(),
+        "stopMs":stopped["stopMs"], "openMs":stopped["openMs"], "restFetched":fetched.is_ok(),
         "restError":fetched.as_ref().err()}));
     fetched.map_err(|error| format!("the rest of the files after the handover: {error}"))?;
+    // A2's own full open pays what it owed while it seeded.
+    poll(
+        exec,
+        &seeding.devices[0],
+        "owed_rotation",
+        json!({"spaceId":space}),
+        |value| value["dueAtMs"].is_null(),
+    )
+    .await
+    .map_err(|error| format!("the full open did not pay the owed rotation: {error}"))?;
 
     // 6. The cost of 1, 4 and 8 seeders on one host.
     scale(exec, a).await
+}
+
+/// `subject`'s entry in `observer`'s presence of `space`; an error when it lists none.
+async fn presence_of(
+    exec: &Exec,
+    observer: &str,
+    space: &Value,
+    subject: &str,
+) -> Result<Value, String> {
+    let presence = call(exec, observer, "presence", json!({"spaceId":space})).await?;
+    presence["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|member| member["accountId"] == subject)
+        .cloned()
+        .ok_or_else(|| format!("{observer} lists no presence entry for the seeder: {presence}"))
 }
 
 /// How many operations the seeding account authored in `space`, read through its seeder.

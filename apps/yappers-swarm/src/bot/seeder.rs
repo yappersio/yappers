@@ -12,6 +12,11 @@
 //! - `seeder_mirrored { dataDir, spaceId }`: whether the seeder mirrors the Space.
 //! - `seeder_mirror_spaces { dataDir }`: the seeder's mirror settings and what it holds, as
 //!   `mirror_state` reads the bot's own (`status: [{ spaceId, heldBytes, ... }]`).
+//! - `seeder_owed { dataDir, spaceId }` and `owed_rotation { spaceId }` (this bot's own
+//!   account): when the Space's owed key rotation is due, `null` when none is owed.
+//! - `own_ops { spaceId }`: `seeder_own_ops` for this bot's own account.
+//! - `seeder_open_full { dataDir }`: stops the seeder, then opens its account in full in this
+//!   process at once, as the host's swap does (the store must be free), and closes it again.
 //! - `seeder_scale { count, settleMs }`: creates `count` closed accounts in this bot's work
 //!   directory (once), seeds them all, and answers the process's threads and resident memory
 //!   before and while they seed, and how long the starts and the concurrent stop took.
@@ -70,6 +75,17 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
         "seeder_own_ops" => own_ops(bot, args),
         "seeder_mirrored" => mirrored(bot, args),
         "seeder_mirror_spaces" => mirror_spaces(bot, args).await,
+        "seeder_owed" => seeder_owed(bot, args),
+        "owed_rotation" => owed(&bot.state, args),
+        "own_ops" => {
+            let space = string(args, "spaceId");
+            space.and_then(|space| {
+                swarm_hooks::own_operation_count(&bot.state, space)
+                    .map(|count| json!({ "count": count }))
+                    .map_err(|error| CmdError::new("own_ops", error))
+            })
+        }
+        "seeder_open_full" => open_full(bot, args).await,
         "seeder_scale" => scale(bot, args).await,
         _ => return None,
     })
@@ -141,6 +157,46 @@ async fn mirror_spaces(bot: &Bot, args: &Value) -> CmdResult {
         .seeders
         .with(&directory, |seeder| Arc::clone(seeder.state()))?;
     super::view::to_json(&swarm_hooks::mirror_spaces(&state).await?)
+}
+
+fn owed(state: &swarm_hooks::DesktopState, args: &Value) -> CmdResult {
+    let due = swarm_hooks::owed_rotation_due(state, string(args, "spaceId")?)
+        .map_err(|error| CmdError::new("owed_rotation", error))?;
+    Ok(json!({ "dueAtMs": due }))
+}
+
+fn seeder_owed(bot: &Bot, args: &Value) -> CmdResult {
+    let directory = PathBuf::from(string(args, "dataDir")?);
+    bot.seeders
+        .with(&directory, |seeder| owed(seeder.state(), args))?
+}
+
+async fn open_full(bot: &Bot, args: &Value) -> CmdResult {
+    let directory = PathBuf::from(string(args, "dataDir")?);
+    let seeder = bot
+        .seeders
+        .take(&directory)
+        .ok_or_else(|| CmdError::new("seeder_not_running", directory.display().to_string()))?;
+    let started = now_ms();
+    seeder.stop().await;
+    let stop_ms = now_ms().saturating_sub(started);
+    let opened = swarm_hooks::open(directory, None)
+        .await
+        .map_err(|error| CmdError::new("seeder_full_open_failed", error))?;
+    let open_ms = now_ms().saturating_sub(started) - stop_ms;
+    let _ = opened.shutdown_network().await;
+    // The account's own process opens it next: wait until this open let the store go.
+    let released = Arc::downgrade(&opened);
+    drop(opened);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while released.strong_count() > 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(json!({
+        "stopMs": stop_ms,
+        "openMs": open_ms,
+        "released": released.strong_count() == 0,
+    }))
 }
 
 async fn scale(bot: &Bot, args: &Value) -> CmdResult {

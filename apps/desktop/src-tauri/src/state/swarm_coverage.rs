@@ -61,13 +61,24 @@ pub fn peer_devices(state: &DesktopState, peer: String) -> Result<serde_json::Va
 }
 
 /// Multi-account Seeder: how many operations this account authored in the Space `room`, across
-/// its Space scope and every channel scope (a serving-only app's count never grows).
+/// every scope this store knows of it (a serving-only app's count never grows).
 pub fn own_operation_count(state: &DesktopState, room: String) -> Result<u64, String> {
     let room = super::scoped_spaces::parse_scoped_room_id(&room).map_err(|_| "invalid Space ID")?;
     state
         .app
         .scoped_rooms()
         .swarm_own_operation_count(room)
+        .map_err(|e| e.to_string())
+}
+
+/// Multi-account Seeder: when the Space `room`'s owed key rotation is due on this device, or
+/// `None` when none is owed.
+pub fn owed_rotation_due(state: &DesktopState, room: String) -> Result<Option<u64>, String> {
+    let room = super::scoped_spaces::parse_scoped_room_id(&room).map_err(|_| "invalid Space ID")?;
+    state
+        .app
+        .scoped_rooms()
+        .swarm_owed_rotation_due(room)
         .map_err(|e| e.to_string())
 }
 
