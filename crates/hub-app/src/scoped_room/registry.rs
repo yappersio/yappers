@@ -616,9 +616,6 @@ pub(crate) struct ScopedRoomRuntime {
     #[cfg(test)]
     local_member_cap: std::sync::atomic::AtomicUsize,
     authorities: Mutex<BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>>,
-    /// Webxdc S6r2: the app rooms this process opened, whose writer lanes sync pulls like any
-    /// channel's (`super::app_room::app_room_lanes_deferred`).
-    opened_app_rooms: Mutex<BTreeSet<(RoomId, RoomChannelId)>>,
     /// ADR 0062 R6: per room, each account this device holds a device removal of, to its current
     /// manifest -- what `AuthorityHeads` tells session peers.
     removal_heads: Mutex<BTreeMap<RoomId, BTreeMap<AccountId, hub_core::ids::ManifestId>>>,
@@ -866,22 +863,6 @@ pub(crate) struct ScopedRoomRuntime {
 }
 
 impl ScopedRoomRuntime {
-    /// Webxdc S6r2: from now on this process pulls the app room's writer lanes.
-    pub(super) fn open_app_room_lanes(&self, room_id: RoomId, channel_id: RoomChannelId) {
-        self.opened_app_rooms
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert((room_id, channel_id));
-    }
-
-    /// Webxdc S6r2: whether this process opened the app room.
-    pub(super) fn app_room_lanes_opened(&self, room_id: RoomId, channel_id: RoomChannelId) -> bool {
-        self.opened_app_rooms
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&(room_id, channel_id))
-    }
-
     pub(crate) fn invalidate_dashboard(&self, scopes: &[crate::StateInvalidationScope]) {
         self.dashboard
             .lock()

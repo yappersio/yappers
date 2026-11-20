@@ -239,6 +239,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "webxdc_update_rates",
     "webxdc_pending_updates",
     "webxdc_removed_instances",
+    "webxdc_opened_app_rooms",
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistedRowsFingerprint {
@@ -397,7 +398,9 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "space_wake_registrations",
     "space_wake_routes",
     "store_audit_state",
-    // Mini apps: an update waiting for its instance message, and the per-author flood buckets.
+    // Mini apps: an update waiting for its instance message, the per-author flood buckets, and
+    // which app rooms this device pulls the lanes of.
+    "webxdc_opened_app_rooms",
     "webxdc_pending_updates",
     "webxdc_update_rates",
 ];
@@ -812,7 +815,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            242 + crate::mailbox::schema::TABLES.len()
+            243 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

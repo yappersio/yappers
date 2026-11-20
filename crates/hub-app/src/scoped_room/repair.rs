@@ -982,6 +982,11 @@ struct RepairState {
     /// A claim of `pulls` was given back since the state was last changed:
     /// the room's sessions must hear of it.
     returned: bool,
+    /// Webxdc S6r2: the app room topics opened lately, each with its serial,
+    /// the newest [`MAX_LANE_REQUESTS`]: every session of the room asks its
+    /// peer for their lanes ([`RepairSession::lane_requests_after`]).
+    lane_requests: VecDeque<(u64, RoomScopeId)>,
+    lane_request_serial: u64,
     /// A driver task runs.
     driver: bool,
     /// The deadline the driver sleeps until, as it last looked.
@@ -2621,6 +2626,8 @@ struct WantFrame {
 /// ([`RepairSession::claims_returned`]).
 /// ADR 0062 R6: the refused operations one room remembers.
 const MAX_REMEMBERED_REFUSALS: usize = 4_096;
+/// Webxdc S6r2: the app room openings one room remembers for its sessions.
+const MAX_LANE_REQUESTS: usize = 64;
 
 struct RoomRepairs {
     state: Mutex<RepairState>,
@@ -2707,6 +2714,27 @@ pub(super) struct Repairs {
 }
 
 impl Repairs {
+    /// Webxdc S6r2: an app room of `room_id` was just opened: every session of
+    /// the room asks its peer for the lanes of `topic` now, woken as by a
+    /// returned claim, instead of at its next anti-entropy round. Nothing
+    /// happens without a session; the room's next one pulls them anyway.
+    pub(super) fn request_lanes(&self, room_id: RoomId, topic: RoomScopeId) {
+        let Some(room) = self.existing(room_id) else {
+            return;
+        };
+        {
+            let mut state = room.lock();
+            state.lane_request_serial += 1;
+            let serial = state.lane_request_serial;
+            state.lane_requests.push_back((serial, topic));
+            while state.lane_requests.len() > MAX_LANE_REQUESTS {
+                state.lane_requests.pop_front();
+            }
+        }
+        room.returned
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
     fn rooms(&self) -> MutexGuard<'_, BTreeMap<RoomId, Arc<RoomRepairs>>> {
         self.rooms.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -3463,6 +3491,19 @@ impl RepairSession {
     /// session lives, which holds the room's sender.
     pub(super) fn claims_returned(&self) -> watch::Receiver<u64> {
         self.room.returned.subscribe()
+    }
+
+    /// Webxdc S6r2: the app room topics opened after serial `after`, and the
+    /// newest serial, which the session passes next time.
+    pub(super) fn lane_requests_after(&self, after: u64) -> (u64, Vec<RoomScopeId>) {
+        let state = self.room.lock();
+        let topics = state
+            .lane_requests
+            .iter()
+            .filter(|(serial, _)| *serial > after)
+            .map(|(_, topic)| *topic)
+            .collect();
+        (state.lane_request_serial, topics)
     }
 
     /// The topics other sessions of the room pull now; a stale claim

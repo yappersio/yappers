@@ -664,6 +664,10 @@ pub(crate) const WEBXDC_PENDING_UPDATES: TableDefinition<&[u8], &[u8]> =
 /// It goes with the instance message (`webxdc_removed_instances`).
 pub(crate) const WEBXDC_REMOVED_INSTANCES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_removed_instances");
+/// Webxdc S6r2: the app rooms this device opened, room || channel -> empty. Sync pulls an app
+/// room's writer lanes only once it is here; it goes when the room is deleted or the Space left.
+pub(crate) const WEBXDC_OPENED_APP_ROOMS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_opened_app_rooms");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.

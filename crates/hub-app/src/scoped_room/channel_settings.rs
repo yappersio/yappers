@@ -192,7 +192,7 @@ impl ScopedRoomUseCases {
         let control = RoomScopedControlAction::channel_archived(&action)?;
         // The channel leaves the Space list's channel count, the channel
         // list and its own open view.
-        self.author_channel_setting(
+        let archived = self.author_channel_setting(
             device,
             room_id,
             channel_id,
@@ -207,7 +207,13 @@ impl ScopedRoomUseCases {
                 },
             ],
             now_ms,
-        )
+        )?;
+        // Webxdc S6r2: a deleted app room is no longer pulled.
+        self.app
+            .store()
+            .webxdc_state()
+            .forget_app_rooms_opened(room_id, Some(channel_id))?;
+        Ok(archived)
     }
 
     /// Renames the Space (`SPACE_UPDATED`, ADR 0055 owner decision 70).

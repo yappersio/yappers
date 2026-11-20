@@ -2211,6 +2211,8 @@ async fn run_scoped_sync_loop_body(
     // parked behind another session's pull go ahead -- a pull cut short by
     // its session's end included, which no frame of this one tells of.
     let mut claims_returned = repair.claims_returned();
+    // Webxdc S6r2: app rooms opened from now on are pulled by this session at once.
+    let (mut lanes_requested, _) = repair.lane_requests_after(u64::MAX);
     let mut claims_open = true;
     // Plan slice V4: the states of every voice channel both sides read.
     voice.request_channels(queue)?;
@@ -2751,6 +2753,13 @@ async fn run_scoped_sync_loop_body(
             }
             LoopStep::ClaimsReturned(open) => {
                 claims_open = open;
+                let (serial, opened) = repair.lane_requests_after(lanes_requested);
+                lanes_requested = serial;
+                for topic in opened {
+                    if gossip.peer_may_read(&topic) {
+                        peer.want_pull(topic, RoomScopedTopicPullPart::LANES);
+                    }
+                }
                 advance_pulls(app, room_id, queue, &repair, &mut peer)?;
                 release_parked_heads(app, gossip, &repair, &mut peer)?;
             }
@@ -4701,6 +4710,17 @@ async fn handle_heads_digest(
     if own == digest {
         let before = peer.opening.status();
         peer.opening.matched(topic, digest);
+        // Webxdc S6r2/r3: a topic this side advertised before it held all of it -- an app
+        // room opened after the opening, whose lanes came since -- is advertised afresh, so
+        // the peer can acknowledge the whole catalog and the opening completes.
+        if peer
+            .opening
+            .local_snapshot()
+            .get(&topic)
+            .is_some_and(|advertised| *advertised != own)
+        {
+            peer.opening.request_refresh();
+        }
         send_opening_ack(queue, peer)?;
         if peer.opening.status() != before {
             app.scoped_room_runtime

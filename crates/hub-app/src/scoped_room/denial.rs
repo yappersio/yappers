@@ -323,14 +323,20 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let account_id = self.local_account_id()?;
-        self.author_denial(
+        let left = self.author_denial(
             device,
             room_id,
             RoomScopedDenialKind::MEMBER_LEFT,
             account_id,
             None,
             now_ms,
-        )
+        )?;
+        // Webxdc S6r2: the Space's app rooms are no longer pulled once it is left.
+        self.app
+            .store()
+            .webxdc_state()
+            .forget_app_rooms_opened(room_id, None)?;
+        Ok(left)
     }
 
     /// Cuts `subject_account_id`'s use of its latest statement-free loss

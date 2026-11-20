@@ -886,6 +886,14 @@ fn replay_pending_updates(
     Ok(())
 }
 
+/// `room(32) || channel(32)`: one opened app room's key.
+fn app_room_key(room_id: RoomId, channel_id: RoomChannelId) -> [u8; 64] {
+    let mut key = [0_u8; 64];
+    key[..32].copy_from_slice(room_id.as_bytes());
+    key[32..].copy_from_slice(channel_id.as_bytes());
+    key
+}
+
 pub(crate) fn encode_instance(record: &WebxdcInstance) -> Result<Vec<u8>, WebxdcStateError> {
     let encoded = postcard::to_allocvec(record)
         .map_err(|_| WebxdcStateError::Corrupt("instance row could not be encoded"))?;
@@ -1257,6 +1265,70 @@ impl<'store> WebxdcStateRepository<'store> {
         };
         write.commit()?;
         Ok(held)
+    }
+
+    /// Webxdc S6r2: notes that this device opened the app room `channel_id` of `room_id`, so
+    /// sync pulls its writer lanes from now on, also after a restart. Idempotent.
+    pub fn mark_app_room_opened(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<(), WebxdcStateError> {
+        let key = app_room_key(room_id, channel_id);
+        {
+            let read = self.store.database().begin_read()?;
+            if read
+                .open_table(schema::WEBXDC_OPENED_APP_ROOMS)?
+                .get(key.as_slice())?
+                .is_some()
+            {
+                return Ok(());
+            }
+        }
+        let write = crate::durable_write(&self.store.database())?;
+        write
+            .open_table(schema::WEBXDC_OPENED_APP_ROOMS)?
+            .insert(key.as_slice(), [].as_slice())?;
+        write.commit()?;
+        Ok(())
+    }
+
+    /// Webxdc S6r2: whether this device opened the app room (one point read).
+    pub fn app_room_opened(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<bool, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        Ok(read
+            .open_table(schema::WEBXDC_OPENED_APP_ROOMS)?
+            .get(app_room_key(room_id, channel_id).as_slice())?
+            .is_some())
+    }
+
+    /// Webxdc S6r2: forgets the opened mark of one app room, or of every app room of
+    /// `room_id` when `channel_id` is `None` (the Space was left), in one write.
+    pub fn forget_app_rooms_opened(
+        &self,
+        room_id: RoomId,
+        channel_id: Option<RoomChannelId>,
+    ) -> Result<(), WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        {
+            let mut table = write.open_table(schema::WEBXDC_OPENED_APP_ROOMS)?;
+            match channel_id {
+                Some(channel_id) => {
+                    table.remove(app_room_key(room_id, channel_id).as_slice())?;
+                }
+                None => {
+                    let start = app_room_key(room_id, RoomChannelId::from_bytes([0; 32]));
+                    let end = app_room_key(room_id, RoomChannelId::from_bytes([0xff; 32]));
+                    table.retain_in(start.as_slice()..=end.as_slice(), |_, _| false)?;
+                }
+            }
+        }
+        write.commit()?;
+        Ok(())
     }
 
     /// Accept one update from a verified author. The author's account and device
@@ -2144,6 +2216,42 @@ mod tests {
         );
         assert!(state.forget_instance(ACCOUNT, &INSTANCE).unwrap());
         assert!(state.instance(ACCOUNT, &INSTANCE).unwrap().is_none());
+    }
+
+    /// Webxdc S6r2: the opened mark survives a reopen of the store and goes with its room.
+    #[test]
+    fn an_opened_app_room_is_remembered_until_it_is_forgotten() {
+        let temp = tempfile::tempdir().unwrap();
+        let room = RoomId::from_bytes([0x41; 32]);
+        let other = RoomId::from_bytes([0x42; 32]);
+        let (game, chess) = (
+            RoomChannelId::from_bytes([0x43; 32]),
+            RoomChannelId::from_bytes([0x44; 32]),
+        );
+        {
+            let store = Store::open(Some(temp.path())).unwrap();
+            let state = store.webxdc_state();
+            assert!(!state.app_room_opened(room, game).unwrap());
+            state.mark_app_room_opened(room, game).unwrap();
+            state.mark_app_room_opened(room, game).unwrap();
+            state.mark_app_room_opened(room, chess).unwrap();
+            state.mark_app_room_opened(other, game).unwrap();
+        }
+        let store = Store::open(Some(temp.path())).unwrap();
+        let state = store.webxdc_state();
+        assert!(
+            state.app_room_opened(room, game).unwrap(),
+            "kept across a restart"
+        );
+        state.forget_app_rooms_opened(room, Some(chess)).unwrap();
+        assert!(!state.app_room_opened(room, chess).unwrap());
+        assert!(state.app_room_opened(room, game).unwrap());
+        state.forget_app_rooms_opened(room, None).unwrap();
+        assert!(!state.app_room_opened(room, game).unwrap());
+        assert!(
+            state.app_room_opened(other, game).unwrap(),
+            "another Space keeps its marks"
+        );
     }
 
     fn app_room_place(lane: u8, pin: u8) -> WebxdcPlace {

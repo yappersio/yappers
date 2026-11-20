@@ -37,10 +37,11 @@
 //! this device opens the room ([`ScopedRoomUseCases::app_room_instance`]) it
 //! asks for no lanes, objects or lane heads of it
 //! ([`app_room_lanes_deferred`]); once opened, an `ALL` pull of the room is
-//! followed by a `LANES` pull. The first open in this process marks the
-//! room, and the next exchange with a peer pulls its lanes; live sync goes on
-//! after. The mark is the process's: after a restart a room is pulled again
-//! once it is opened again (what it holds stays; a live push still lands).
+//! followed by a `LANES` pull. The first open marks the room in the
+//! device-local store (`webxdc_opened_app_rooms`, kept across restarts) and
+//! asks every session of the Space for its lanes at once
+//! (`ScopedRoomRepairs::request_lanes`); live sync and the normal rounds go
+//! on after. The mark goes when the room is deleted or the Space left.
 //!
 //! # Moderation
 //!
@@ -330,10 +331,16 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<Option<WebxdcInstance>, ScopedRoomError> {
         let account = self.local_account_authority(room_id)?.account_id();
-        // Opening the room is what makes sync pull its lanes (see "Lazy lanes").
-        self.app
-            .scoped_room_runtime
-            .open_app_room_lanes(room_id, channel_id);
+        // Opening the room is what makes sync pull its lanes (see "Lazy lanes"): the first
+        // open asks the Space's sessions for them now, not at the next anti-entropy round.
+        let webxdc = self.app.store().webxdc_state();
+        if !webxdc.app_room_opened(room_id, channel_id)? {
+            webxdc.mark_app_room_opened(room_id, channel_id)?;
+            self.app
+                .scoped_room_runtime
+                .repairs()
+                .request_lanes(room_id, index::channel_topic(room_id, channel_id)?);
+        }
         let webxdc = self.app.store().webxdc_state();
         let Some(pin) = self.channel_app_pin(room_id, channel_id)? else {
             self.drop_app_room_epochs(account, room_id, channel_id, None)?;
@@ -482,18 +489,25 @@ impl ScopedRoomUseCases {
 }
 
 /// Webxdc S6r2: whether sync leaves `channel_id`'s writer lanes alone for now:
-/// it is an app room this process has not opened (see the module's "Lazy
-/// lanes").
+/// it is an app room this device has not opened, or one deleted since (see
+/// the module's "Lazy lanes").
 pub(super) fn app_room_lanes_deferred(
     app: &std::sync::Arc<crate::HubApp>,
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Result<bool, ScopedRoomError> {
     let state = governance::state(app, room_id)?;
-    Ok(state.channel_type(channel_id) == Some(RoomChannelType::APP)
-        && !app
-            .scoped_room_runtime
-            .app_room_lanes_opened(room_id, channel_id))
+    if state.channel_type(channel_id) != Some(RoomChannelType::APP) {
+        return Ok(false);
+    }
+    let webxdc = app.store().webxdc_state();
+    let opened = webxdc.app_room_opened(room_id, channel_id)?;
+    // A deleted room's mark goes the first time sync looks at it.
+    if opened && state.is_channel_archived(channel_id) {
+        webxdc.forget_app_rooms_opened(room_id, Some(channel_id))?;
+        return Ok(true);
+    }
+    Ok(!opened)
 }
 
 /// What sync does with the writer lanes of a channel topic (webxdc S6r2).
@@ -501,9 +515,9 @@ pub(super) fn app_room_lanes_deferred(
 pub(super) enum TopicLanes {
     /// A channel that is no app room: its lanes are pulled as ever.
     Pull,
-    /// An app room this process opened: its lanes are pulled by name (`LANES`).
+    /// An app room this device opened: its lanes are pulled by name (`LANES`).
     OpenedAppRoom,
-    /// An app room this process has not opened ([`app_room_lanes_deferred`]).
+    /// An app room this device has not opened ([`app_room_lanes_deferred`]).
     Defer,
     /// No channel this device knows yet: its kind is learned from its authority part.
     Unknown,

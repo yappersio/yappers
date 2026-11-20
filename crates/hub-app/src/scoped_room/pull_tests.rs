@@ -1133,6 +1133,8 @@ async fn an_app_rooms_lanes_are_pulled_on_first_open_not_at_join() {
         .scoped_rooms()
         .app_room_instance(&newcomer.device, room_id, app_room, 3_000)
         .expect("open the app room");
+    // S6r3: the open asks the sessions at once; no anti-entropy round passes first.
+    let opened_at = tokio::time::Instant::now();
     assert!(
         until(
             || has_message_text(&newcomer, room_id, app_room, "move 9"),
@@ -1140,6 +1142,31 @@ async fn an_app_rooms_lanes_are_pulled_on_first_open_not_at_join() {
         )
         .await,
         "the first open never pulled the app room's lanes"
+    );
+    assert!(
+        opened_at.elapsed() < sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL,
+        "the lanes waited for anti-entropy: {:?}",
+        opened_at.elapsed()
+    );
+    // S6r3: the opened room's topic settles, so the session's opening completes.
+    assert!(
+        until(
+            || newcomer_session.opening_status() == sync::OpeningStatus::Complete,
+            &sessions
+        )
+        .await,
+        "the opening stayed {:?}: {}",
+        newcomer_session.opening_status(),
+        newcomer_session.opening_debug_for_test()
+    );
+    assert!(
+        newcomer
+            .app
+            .store()
+            .webxdc_state()
+            .app_room_opened(room_id, app_room)
+            .unwrap(),
+        "the opened mark is kept in the store"
     );
     let _ = newcomer_session.stop().await;
     let _ = owner_session.stop().await;
