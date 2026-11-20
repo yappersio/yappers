@@ -277,7 +277,16 @@
   min-inline-size: 0;
   max-inline-size: 100%;
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+}
+
+/* On a narrow window the three names stand alone: a one-line description no longer fits. */
+@media (max-width: 30rem) {
+  .hub-scope-go-live.hub-part-body
+    .hub-scope-choice-cards.hub-part-items:has(> :nth-child(3))
+    .hub-part-item-description {
+    display: none;
+  }
 }
 
 .hub-scope-go-live.hub-part-body .hub-scope-choice-cards.hub-part-item {
