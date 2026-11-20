@@ -12,7 +12,9 @@
 mod bloat;
 mod busy;
 mod commands;
+mod expressions;
 mod faults;
+mod hosted;
 mod mem_map;
 #[cfg(feature = "mem-profile")]
 pub mod mem_profile;
@@ -195,6 +197,8 @@ pub struct Bot {
     pub mirror_revocations: mirror::Revocations,
     /// The other accounts' seeders this bot hosts (the seeder probe).
     pub seeders: seeder::Seeders,
+    /// Other accounts this bot holds open in full beside its own (the account-switch probe).
+    pub hosted: hosted::Hosted,
     /// What the harness's own work costs this process.
     pub busy: busy::Busy,
     /// What the start cost, read once at the ready event (`perf_stats`
@@ -288,6 +292,7 @@ async fn run(args: BotArgs, started: std::time::Instant) -> ExitCode {
         voice,
         mirror_revocations: mirror::Revocations::default(),
         seeders: seeder::Seeders::default(),
+        hosted: hosted::Hosted::default(),
         busy: busy::Busy::default(),
         startup: std::sync::OnceLock::new(),
     });
