@@ -507,6 +507,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
           placeholder={composerPlaceholder}
           readOnly={readOnly}
           canAttach={canAttachFiles}
+          canPoll={!readOnly}
           members={members}
           contacts={contacts}
           localName={localName}

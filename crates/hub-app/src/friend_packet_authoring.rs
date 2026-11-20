@@ -8,7 +8,9 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessagePin,
+        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_POLL_CONTENT_TYPE,
+        DIRECT_MESSAGE_POLL_END_CONTENT_TYPE, DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE,
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessagePin, DirectMessagePollVote,
         DirectMessageReaction,
     },
     friend::{FRIEND_DECISION_CONTENT_TYPE, FriendDecisionPayload},
@@ -91,6 +93,37 @@ impl<'app> FriendPacketAuthoring<'app> {
         )
     }
 
+    /// Polls: a poll's fallback message, whose enqueue keeps the definition
+    /// it owes, sealed, in the same write until a definition of it is held.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_owing_poll<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        peer_account: AccountId,
+        content_type: ContentType,
+        payload: &[u8],
+        created_at_ms: u64,
+        owed_poll: &hub_core::direct_message::DirectMessagePoll,
+        entropy: &mut E,
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
+        self.enqueue_completing_send_attempt(
+            device,
+            local_manifest_authority,
+            peer_account,
+            content_type,
+            PayloadClass::INLINE,
+            payload,
+            created_at_ms,
+            None,
+            None,
+            None,
+            Some(owed_poll),
+            entropy,
+            true,
+        )
+    }
+
     /// #182: an inline friend packet that expires at `expires_at_ms`, for a test fixture.
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
@@ -115,6 +148,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             created_at_ms,
             None,
             Some(expires_at_ms),
+            None,
             None,
             entropy,
             true,
@@ -147,6 +181,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             None,
             Some(expires_at_ms),
             Some(hub_store::DmHistoryShareCommit::Approval(approval)),
+            None,
             entropy,
             true,
         )
@@ -177,6 +212,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             None,
             Some(expires_at_ms),
             Some(hub_store::DmHistoryShareCommit::Request(request)),
+            None,
             entropy,
             true,
         )
@@ -210,6 +246,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             completes,
             None,
             None,
+            None,
             entropy,
             true,
         )
@@ -228,6 +265,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         completes: Option<hub_store::PendingSendRequest>,
         expires_at_ms: Option<u64>,
         share: Option<hub_store::DmHistoryShareCommit<'_>>,
+        owed_poll: Option<&hub_core::direct_message::DirectMessagePoll>,
         entropy: &mut E,
         retry_view_invalidation: bool,
     ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
@@ -278,6 +316,9 @@ impl<'app> FriendPacketAuthoring<'app> {
                     | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
                     | DIRECT_MESSAGE_REACTION_CONTENT_TYPE
                     | DIRECT_MESSAGE_PIN_CONTENT_TYPE
+                    | DIRECT_MESSAGE_POLL_CONTENT_TYPE
+                    | DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE
+                    | DIRECT_MESSAGE_POLL_END_CONTENT_TYPE
             );
         let changes_dm = matches!(
             content_type.as_str(),
@@ -285,6 +326,9 @@ impl<'app> FriendPacketAuthoring<'app> {
                 | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
                 | DIRECT_MESSAGE_REACTION_CONTENT_TYPE
                 | DIRECT_MESSAGE_PIN_CONTENT_TYPE
+                | DIRECT_MESSAGE_POLL_CONTENT_TYPE
+                | DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE
+                | DIRECT_MESSAGE_POLL_END_CONTENT_TYPE
         );
         let deletes_dm = content_type.as_str() == DIRECT_MESSAGE_DELETE_CONTENT_TYPE;
         // #37: a new DM sorts after the newest one this conversation shows here.
@@ -325,6 +369,17 @@ impl<'app> FriendPacketAuthoring<'app> {
             }
             let now = self.app.message_clock.now_ms(created_at_ms);
             greatest.map_or(now, |seen| now.max(seen.saturating_add(1)))
+        } else if archive_text && content_type.as_str() == DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE {
+            let vote = decode_canonical_body::<DirectMessagePollVote>(payload)?;
+            let seen = self
+                .app
+                .store()
+                .message_archive()
+                .poll_vote(local_account, peer_account, vote.target, local_account)
+                .map_err(hub_store::OutboxStoreError::from)?
+                .map_or(0, |held| held.voted_at_ms());
+            let now = self.app.message_clock.now_ms(created_at_ms);
+            now.max(seen.saturating_add(1))
         } else {
             created_at_ms
         };
@@ -371,7 +426,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             crate::friend_test_hooks::app(self.app),
             self.app,
         );
-        if !archive_text && completes.is_some() {
+        if !archive_text && (completes.is_some() || owed_poll.is_some()) {
             return Err(FriendPacketAuthoringError::UnsupportedFriendPacketContent);
         }
         let mut intent_seed = [0; 32];
@@ -399,6 +454,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                     admitted_at_ms: created_at_ms,
                     completes,
                     carry_to_siblings,
+                    owed_poll,
                     mailbox,
                 },
                 entropy,
@@ -494,6 +550,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                     completes,
                     expires_at_ms,
                     share,
+                    None,
                     entropy,
                     false,
                 );
@@ -597,6 +654,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             PayloadClass::INLINE,
             payload,
             created_at_ms,
+            None,
             None,
             None,
             None,

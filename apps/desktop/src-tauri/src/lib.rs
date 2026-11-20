@@ -652,6 +652,10 @@ pub fn run() {
             commands::pending_sends_discard,
             commands::edit_direct_message,
             commands::react_to_direct_message,
+            commands::send_direct_poll,
+            commands::direct_poll_voters,
+            commands::set_direct_poll_vote,
+            commands::end_direct_poll,
             commands::pin_direct_message,
             commands::pinned_direct_messages,
             commands::send_dm_typing,
@@ -805,6 +809,10 @@ pub fn run() {
             scoped_commands::scoped_targeted_invites,
             scoped_commands::scoped_redeem_invite_link,
             scoped_commands::scoped_set_reaction,
+            scoped_commands::scoped_create_poll,
+            scoped_commands::scoped_set_poll_vote,
+            scoped_commands::scoped_poll_voters,
+            scoped_commands::scoped_end_poll,
             scoped_commands::scoped_message_reactors,
             scoped_commands::scoped_pin_message,
             scoped_commands::scoped_unpin_message,
@@ -1225,10 +1233,20 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     spawn_content_gc(app.clone(), runtime);
     spawn_backup_production(runtime);
     spawn_device_cleanup_resume(runtime);
+    spawn_owed_poll_definitions(runtime);
     if let Ok(status) = state.app_lock_status() {
         mirror_privacy_cover(status.password_set());
     }
     content_signals::spawn(runtime);
+}
+
+/// Polls: sends the definitions this device's own DM poll messages still owe
+/// after a quit or crash between the message and its definition.
+fn spawn_owed_poll_definitions(runtime: &std::sync::Arc<account_host::AccountRuntime>) {
+    let state = std::sync::Arc::clone(runtime.state());
+    runtime.spawn("owed-poll-definitions", async move {
+        state.resume_owed_poll_definitions().await;
+    });
 }
 
 /// L5: finishes a removed device's message cleanup a quit or crash left half done.

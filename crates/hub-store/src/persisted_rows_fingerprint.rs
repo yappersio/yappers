@@ -83,6 +83,11 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "message_archive_log_meta",
     "message_archive_pending",
     "message_archive_pending_cleanup",
+    "message_archive_poll_ends",
+    "message_archive_poll_owed",
+    "message_archive_poll_tallies",
+    "message_archive_poll_votes",
+    "message_archive_polls",
     "message_archive_quarantine",
     "message_archive_reactions",
     "message_archive_records",
@@ -194,6 +199,11 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "room_scoped_owed_join_seals",
     "room_scoped_owed_rotation",
     "room_scoped_pending_leaves",
+    "room_scoped_poll_definitions",
+    "room_scoped_poll_ends",
+    "room_scoped_poll_tallies",
+    "room_scoped_poll_votes",
+    "room_scoped_poll_voters",
     "room_scoped_postings",
     "room_scoped_reaction_chips",
     "room_scoped_reaction_reactors",
@@ -331,7 +341,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            224 + crate::mailbox::schema::TABLES.len()
+            235 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

@@ -2221,6 +2221,7 @@ async fn run_scoped_sync_loop_body(
     profiles.start(queue);
     // #51: the reaction states of the newest messages, by summary.
     super::reaction_sync::session_started(app, room_id, peer_account_id, queue, None);
+    super::poll_sync::session_started(app, room_id, peer_account_id, queue, None);
     // P-PRESENCE-SCALE D2 and D4: the channel this device views, and the
     // mention notices waiting for this peer.
     viewing.tell(queue);
@@ -2333,6 +2334,7 @@ async fn run_scoped_sync_loop_body(
             .reaction_continuations
             .values()
             .map(|(due, _)| *due)
+            .chain(peer.poll_continuations.values().map(|(due, _)| *due))
             .min();
         let history_due = peer.history_session.as_ref().and_then(|session| {
             app.scoped_room_runtime.history_backfill().next_due(
@@ -2471,6 +2473,42 @@ async fn run_scoped_sync_loop_body(
                         if !queued {
                             peer.reaction_continuations
                                 .insert(topic, (now + Duration::from_secs(1), next));
+                        }
+                    }
+                }
+                let ready: Vec<_> = peer
+                    .poll_continuations
+                    .iter()
+                    .filter_map(|(topic, (due, _))| (*due <= now).then_some(*topic))
+                    .collect();
+                for topic in ready {
+                    let (_, cursor) = peer
+                        .poll_continuations
+                        .remove(&topic)
+                        .expect("due poll continuation");
+                    if gossip.peer_may_read(&topic) {
+                        let targets =
+                            hub_core::room_scoped_session::RoomScopedPollTargets::new(vec![
+                                hub_core::room_scoped_session::RoomScopedPollSummary {
+                                    target: cursor.target,
+                                    definition_digest: None,
+                                    votes: (0, [0; 16]),
+                                    ended_at_ms: None,
+                                },
+                            ])
+                            .expect("one target fits");
+                        let queued = queue.enqueue_live(RoomScopedFrame {
+                            version: WireVersion::new(),
+                            kind: RoomScopedFrameKind::PollStatesWant {
+                                topic,
+                                targets,
+                                cursor: Some(cursor),
+                                ext: Default::default(),
+                            },
+                        })?;
+                        if !queued {
+                            peer.poll_continuations
+                                .insert(topic, (now + Duration::from_secs(1), cursor));
                         }
                     }
                 }
@@ -2690,6 +2728,13 @@ async fn run_scoped_sync_loop_body(
                 voice.topics_gained(&gained, queue)?;
                 presence.topics_gained(&gained, queue);
                 profiles.topics_gained(&gained, queue);
+                super::poll_sync::session_started(
+                    app,
+                    room_id,
+                    peer_account_id,
+                    queue,
+                    Some(&gained),
+                );
                 super::reaction_sync::session_started(
                     app,
                     room_id,
@@ -2964,6 +3009,49 @@ async fn handle_inbound_frame(
                     topic,
                     &targets,
                     &mut peer.reaction_answers,
+                    cursor,
+                );
+            }
+            Ok(LoopControl::Continue)
+        }
+        // Polls: see `super::poll_sync`. A record's signature and its
+        // author's or voter's standing decide, never the peer that relays
+        // it; a peer that may not read the channel is ignored.
+        RoomScopedFrameKind::PollStates { topic, poll } => {
+            if gossip.peer_may_read(&topic)
+                && let Some(channel_id) = super::poll_sync::channel_of(app, room_id, topic)
+                && let Ok(Some(accepted)) = app
+                    .scoped_rooms()
+                    .receive_poll_states(device, room_id, channel_id, poll.clone())
+            {
+                super::poll_sync::forward(
+                    app,
+                    room_id,
+                    vec![super::poll_sync::from_wire(accepted)],
+                    Some(voice.session),
+                );
+            }
+            if gossip.peer_may_read(&topic) && let Some(next) = poll.next {
+                let due = tokio::time::Instant::now();
+                peer.poll_continuations.insert(topic, (due, next));
+            }
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::PollStatesWant {
+            topic,
+            targets,
+            cursor,
+            ..
+        } => {
+            if gossip.peer_may_read(&topic) {
+                super::poll_sync::serve(
+                    app,
+                    room_id,
+                    peer_account_id,
+                    queue,
+                    topic,
+                    targets.as_slice(),
+                    &mut peer.poll_answers,
                     cursor,
                 );
             }
@@ -8438,6 +8526,16 @@ struct PeerKnowledge {
     history_budget: HistoryBudget,
     /// #51: the reaction states this session may still be answered.
     reaction_answers: super::reaction_sync::AnswerBudget,
+    /// Polls: the vote pages this session may still be answered.
+    poll_answers: super::poll_sync::AnswerBudget,
+    /// Polls: the cursors of this session's poll catch-up.
+    poll_continuations: BTreeMap<
+        RoomScopeId,
+        (
+            tokio::time::Instant,
+            hub_core::room_scoped_session::RoomScopedPollCursor,
+        ),
+    >,
     reaction_continuations: BTreeMap<
         RoomScopeId,
         (

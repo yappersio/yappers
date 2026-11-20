@@ -948,6 +948,10 @@ pub struct ScopedMessageView {
     /// counts, and a deleted or held-back message has none (see
     /// `super::reactions`).
     pub reactions: Vec<ScopedReactionSummary>,
+    /// Polls: the card this reader sees for a marked message whose
+    /// definition this device holds, `None` for a message that is not a
+    /// poll or whose definition has not arrived. See `super::poll_states`.
+    pub poll: Option<super::ScopedPollView>,
     /// Whether a live pin names the message (ADR 0055 plan slice S42c, owner
     /// decision 76); never for a deleted or held-back message.
     pub pinned: bool,
@@ -2663,6 +2667,7 @@ impl ScopedRoomUseCases {
                 edited: false,
                 delivery,
                 reactions: Vec::new(),
+                poll: None,
                 pinned: false,
                 blocked_author,
                 reply_to: None,
@@ -2684,6 +2689,7 @@ impl ScopedRoomUseCases {
                 edited: false,
                 delivery,
                 reactions: Vec::new(),
+                poll: None,
                 pinned: false,
                 blocked_author,
                 reply_to: None,
@@ -2718,6 +2724,7 @@ impl ScopedRoomUseCases {
         };
         let content = shown.content;
         let review = shown.review;
+        let poll = ext.poll.is_some().then(super::ScopedPollView::unresolved);
 
         Ok(ScopedMessageView {
             message_id,
@@ -2730,6 +2737,7 @@ impl ScopedRoomUseCases {
             edited,
             delivery,
             reactions: Vec::new(),
+            poll,
             pinned: false,
             blocked_author,
             // Test round 1, T20: `mark_message_views` resolves the target

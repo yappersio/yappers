@@ -259,6 +259,19 @@ impl DesktopState {
         draft: hub_app::DirectMessageDraft,
         request_id: Option<hub_store::SendRequestId>,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        self.send_packet_owing_poll(peer_account, draft, request_id, None)
+            .await
+    }
+
+    /// [`Self::send_packet_for_request`], with the definition a poll's
+    /// fallback message owes kept in the message's own commit.
+    pub(super) async fn send_packet_owing_poll(
+        &self,
+        peer_account: hub_core::ids::AccountId,
+        draft: hub_app::DirectMessageDraft,
+        request_id: Option<hub_store::SendRequestId>,
+        owed_poll: Option<&hub_core::direct_message::DirectMessagePoll>,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let hub_app::DirectMessageDraft {
             content_type,
             payload,
@@ -330,8 +343,18 @@ impl DesktopState {
             }
             // R-DESK-1: the enqueue writes the outbox and its index on the store.
             let delivery = hub_app::run_store_work(|| {
-                hub_app::with_stored_account_view(|| match request_id {
-                    Some(request_id) => enqueue_friend_packet_completing_send(
+                hub_app::with_stored_account_view(|| match (request_id, owed_poll) {
+                    (_, Some(owed)) => hub_app::enqueue_friend_packet_owing_poll(
+                        &self.app,
+                        device.signing_device(),
+                        binding.account_id,
+                        binding.peer_account,
+                        content_type.clone(),
+                        &payload,
+                        authored_at_ms,
+                        owed,
+                    ),
+                    (Some(request_id), None) => enqueue_friend_packet_completing_send(
                         &self.app,
                         device.signing_device(),
                         binding.account_id,
@@ -341,7 +364,7 @@ impl DesktopState {
                         authored_at_ms,
                         request_id,
                     ),
-                    None => enqueue_friend_packet_for_retry(
+                    (None, None) => enqueue_friend_packet_for_retry(
                         &self.app,
                         device.signing_device(),
                         binding.account_id,
@@ -634,7 +657,7 @@ impl DesktopState {
         Ok(DeliveryActionResponse::from_cancel((revision, report)))
     }
 
-    fn packet_delivery_response(
+    pub(super) fn packet_delivery_response(
         &self,
         account_id: hub_core::ids::AccountId,
         delivery: FriendPacketDelivery,

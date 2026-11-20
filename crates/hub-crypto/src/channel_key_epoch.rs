@@ -33,6 +33,11 @@ use hub_core::{
         ContentFormatError, ContentKind,
     },
     ids::{ChannelKeyEpochId, CiphertextBlobHash, ContentId},
+    room_scoped_poll::{
+        POLL_DEFINITION_PAYLOAD_BYTES, POLL_SEAL_NONCE_BYTES, POLL_VOTE_PAYLOAD_BYTES,
+        PollDefinitionSealHeader, PollVoteSealHeader, RoomScopedPollDefinitionStateUnsigned,
+        RoomScopedPollVoteStateUnsigned, SealedPollDefinition, SealedPollVote,
+    },
     room_scoped_reaction::{
         REACTION_SET_NONCE_BYTES, REACTION_SET_PAYLOAD_BYTES, ReactionSealHeader,
         RoomScopedReactionStateUnsigned, SealedReactionSet,
@@ -59,6 +64,8 @@ const CHANNEL_EPOCH_KEY_COMMITMENT_DOMAIN: &str = "hub.channel-epoch-key-commitm
 const CHANNEL_HISTORY_KEY_COMMITMENT_DOMAIN: &str = "hub.channel-history-key-commitment.v1";
 const CHANNEL_HISTORY_LINK_DOMAIN: &str = "hub.channel-history-link.v1";
 const CHANNEL_REACTION_SET_KEY_DOMAIN: &str = "hub.channel-reaction-set-key.v1";
+const CHANNEL_POLL_DEFINITION_KEY_DOMAIN: &str = "hub.channel-poll-definition-key.v1";
+const CHANNEL_POLL_VOTE_KEY_DOMAIN: &str = "hub.channel-poll-vote-key.v1";
 
 /// A channel's current-epoch symmetric key. Sealed once per currently
 /// authorized device by [`crate::seal_compact_key_grant`]; every
@@ -385,6 +392,124 @@ pub fn open_reaction_set(
         reactor_account_id: unsigned.reactor_account_id,
     };
     let key = reaction_set_key(epoch_key, &header);
+    open_payload(
+        &key,
+        &unsigned.sealed.nonce,
+        unsigned.sealed.ciphertext.as_slice(),
+        &unsigned.seal_aad(),
+    )
+}
+
+/// Polls: the key one poll definition seals under: BLAKE3 derive-key over the
+/// target message's epoch key and the clear (room, channel, target, author)
+/// the state names.
+fn poll_definition_key(
+    epoch_key: &ChannelEpochKey,
+    header: &PollDefinitionSealHeader,
+) -> Zeroizing<[u8; 32]> {
+    poll_key(
+        epoch_key,
+        &header.key_material(),
+        CHANNEL_POLL_DEFINITION_KEY_DOMAIN,
+    )
+}
+
+/// Polls: the key one poll vote seals under: BLAKE3 derive-key over the
+/// target message's epoch key and the clear (room, channel, target, voter)
+/// the state names.
+fn poll_vote_key(epoch_key: &ChannelEpochKey, header: &PollVoteSealHeader) -> Zeroizing<[u8; 32]> {
+    poll_key(
+        epoch_key,
+        &header.key_material(),
+        CHANNEL_POLL_VOTE_KEY_DOMAIN,
+    )
+}
+
+fn poll_key(epoch_key: &ChannelEpochKey, header: &[u8; 128], domain: &str) -> Zeroizing<[u8; 32]> {
+    let mut material = Zeroizing::new([0_u8; 32 + 128]);
+    material[..32].copy_from_slice(epoch_key.as_bytes());
+    material[32..].copy_from_slice(header);
+    Zeroizing::new(blake3::derive_key(domain, &material[..]))
+}
+
+/// Polls: seals `plaintext`, a canonical poll definition payload, for the
+/// state `aad` binds ([`hub_core::room_scoped_poll::definition_seal_aad`]),
+/// under its target's epoch key, with a fresh nonce.
+pub fn seal_poll_definition(
+    epoch_key: &ChannelEpochKey,
+    header: &PollDefinitionSealHeader,
+    aad: &[u8],
+    plaintext: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<SealedPollDefinition, CryptoError> {
+    if plaintext.len() > POLL_DEFINITION_PAYLOAD_BYTES {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
+    let mut nonce = [0_u8; POLL_SEAL_NONCE_BYTES];
+    entropy.fill(&mut nonce)?;
+    let key = poll_definition_key(epoch_key, header);
+    let ciphertext = seal_payload(&key, &nonce, plaintext, aad)?;
+    Ok(SealedPollDefinition {
+        nonce,
+        ciphertext: BoundedBytes::new(ciphertext).map_err(|_| CryptoError::InvalidProtocolBody)?,
+    })
+}
+
+/// Polls: opens the definition `unsigned` seals under its target's epoch key.
+pub fn open_poll_definition(
+    epoch_key: &ChannelEpochKey,
+    unsigned: &RoomScopedPollDefinitionStateUnsigned,
+) -> Result<Vec<u8>, CryptoError> {
+    let header = PollDefinitionSealHeader {
+        room_id: unsigned.room_id,
+        channel_id: unsigned.channel_id,
+        target_create_operation_id: unsigned.target_create_operation_id,
+        author_account_id: unsigned.author_account_id,
+    };
+    let key = poll_definition_key(epoch_key, &header);
+    open_payload(
+        &key,
+        &unsigned.sealed.nonce,
+        unsigned.sealed.ciphertext.as_slice(),
+        &unsigned.seal_aad(),
+    )
+}
+
+/// Polls: seals `plaintext`, a canonical poll vote payload, for the state
+/// `aad` binds ([`hub_core::room_scoped_poll::vote_seal_aad`]), under its
+/// target's epoch key, with a fresh nonce.
+pub fn seal_poll_vote(
+    epoch_key: &ChannelEpochKey,
+    header: &PollVoteSealHeader,
+    aad: &[u8],
+    plaintext: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<SealedPollVote, CryptoError> {
+    if plaintext.len() > POLL_VOTE_PAYLOAD_BYTES {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
+    let mut nonce = [0_u8; POLL_SEAL_NONCE_BYTES];
+    entropy.fill(&mut nonce)?;
+    let key = poll_vote_key(epoch_key, header);
+    let ciphertext = seal_payload(&key, &nonce, plaintext, aad)?;
+    Ok(SealedPollVote {
+        nonce,
+        ciphertext: BoundedBytes::new(ciphertext).map_err(|_| CryptoError::InvalidProtocolBody)?,
+    })
+}
+
+/// Polls: opens the vote `unsigned` seals under its target's epoch key.
+pub fn open_poll_vote(
+    epoch_key: &ChannelEpochKey,
+    unsigned: &RoomScopedPollVoteStateUnsigned,
+) -> Result<Vec<u8>, CryptoError> {
+    let header = PollVoteSealHeader {
+        room_id: unsigned.room_id,
+        channel_id: unsigned.channel_id,
+        target_create_operation_id: unsigned.target_create_operation_id,
+        voter_account_id: unsigned.voter_account_id,
+    };
+    let key = poll_vote_key(epoch_key, &header);
     open_payload(
         &key,
         &unsigned.sealed.nonce,

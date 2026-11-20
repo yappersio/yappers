@@ -4173,6 +4173,7 @@ impl<'a> IndexBatch<'a> {
         if derives(create.standing, message.tombstones) {
             if task.phase != 6 {
                 super::reaction_states::unhide_target(&mut self.rows, topic, task.target)?;
+                super::poll_states::unhide_target(&mut self.rows, topic, task.target);
                 task.phase = 6;
                 task.cursor = None;
                 self.derive(message.edit.map_or(task.target, |(_, edit)| edit))?;
@@ -4948,6 +4949,21 @@ impl<'a> IndexBatch<'a> {
             if !self.rows.range(table, &first, &last, 1)?.is_empty() {
                 super::reaction_states::recount(&mut self.rows, self.room_id, topic, reactor);
             }
+            if super::poll_states::has_votes(&self.rows, topic, reactor)? {
+                match reactor {
+                    Some(voter) => {
+                        super::poll_states::recount_voter(
+                            &mut self.rows,
+                            self.room_id,
+                            topic,
+                            voter,
+                        )?;
+                    }
+                    None => {
+                        super::poll_states::recount_channel(&mut self.rows, self.room_id, topic)?;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -5486,6 +5502,11 @@ impl<'a> IndexBatch<'a> {
                                 topic,
                                 None,
                             );
+                            super::poll_states::recount_channel(
+                                &mut self.rows,
+                                self.room_id,
+                                topic,
+                            )?;
                         }
                         if self
                             .rows
@@ -6337,6 +6358,7 @@ impl<'a> IndexBatch<'a> {
         self.derive(message.edit.map_or(target, |(_, edit)| edit))?;
         let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
         super::reaction_states::restore_target(&mut self.rows, topic, target)?;
+        super::poll_states::unhide_target(&mut self.rows, topic, target);
         Ok(())
     }
 
@@ -8088,6 +8110,21 @@ impl IndexBatch<'_> {
 /// share one only when their author reused a nonce -- the first by
 /// `(created_at, op)`; `None` when this device stores none. A few point
 /// reads, however long the channel's history.
+/// The author of the message create `target`, if this device stores it as a
+/// create. A poll definition's and early end's clear `author_account_id`
+/// must match it.
+pub(super) fn message_author(
+    app: &HubApp,
+    room_id: RoomId,
+    target: RoomOperationId,
+) -> Result<Option<AccountId>, ScopedRoomError> {
+    let batch = IndexBatch::new(app, room_id);
+    let Some(row) = batch.stored_content(target)? else {
+        return Ok(None);
+    };
+    Ok((row.kind == ContentKind::Create).then_some(row.chain.lane.account_id))
+}
+
 pub(super) fn listed_message(
     app: &HubApp,
     room_id: RoomId,

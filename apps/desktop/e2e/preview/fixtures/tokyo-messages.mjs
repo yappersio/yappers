@@ -133,6 +133,54 @@ export const TOKYO_MESSAGES = {
     ["deniz", 2970, "I'll look at them tonight"],
     ["aiko", 150, "We banned that spam account again, heads up"],
   ],
+  "polls-open": [
+    ["aiko", 240, "Poll: Saturday dinner? (update to vote)", { poll: {
+      question: "Saturday dinner?",
+      options: [
+        { text: "Izakaya in Komachi-dori", count: 4, chosen: false },
+        { text: "Ramen near the station", count: 2, chosen: false },
+        { text: "Cook at the hostel", count: 1, chosen: false },
+      ],
+      multiple: false, showVoters: true, endsAtMs: null, endedAtMs: null,
+      totalVotes: 6, myChoices: 0, canVote: true, canEnd: true,
+    } }],
+  ],
+  "polls-voted": [
+    ["kenji", 230, "Poll: Which camera comes along? (update to vote)", { poll: {
+      question: "Which camera comes along?",
+      options: [
+        { text: "Pentax 67", count: 3, chosen: true },
+        { text: "Fuji X100V", count: 5, chosen: false },
+        { text: "Phone only", count: 1, chosen: false },
+      ],
+      multiple: true, showVoters: true, endsAtMs: null, endedAtMs: null,
+      totalVotes: 7, myChoices: 1, canVote: true, canEnd: true,
+    } }],
+  ],
+  "polls-ended": [
+    ["sofia", 220, "Poll: First stop after the train? (update to vote)", { poll: {
+      question: "First stop after the train?",
+      options: [
+        { text: "Great Buddha", count: 8, chosen: false },
+        { text: "Hase-dera", count: 3, chosen: false },
+        { text: "Coffee first", count: 6, chosen: true },
+      ],
+      multiple: false, showVoters: true, endsAtMs: null, endedAtMs: 1_700_000_000_000,
+      totalVotes: 12, myChoices: 4, canVote: false, canEnd: false,
+    } }],
+  ],
+  "polls-counts": [
+    ["mert", 210, "Poll: Karaoke set list? (update to vote)", { poll: {
+      question: "Karaoke set list?",
+      options: [
+        { text: "Tarkan only", count: 2, chosen: false },
+        { text: "Anime openings", count: 3, chosen: true },
+        { text: "Let Elif decide", count: 4, chosen: false },
+      ],
+      multiple: true, showVoters: false, endsAtMs: null, endedAtMs: null,
+      totalVotes: 5, myChoices: 2, canVote: true, canEnd: false,
+    } }],
+  ],
   welcome: [
     ["aiko", 9200, "Say hi and tell us your favourite konbini snack"],
     ["noah", 400, "Hi all! Noah here, moved to Nakameguro last month. Tamago sando forever"],

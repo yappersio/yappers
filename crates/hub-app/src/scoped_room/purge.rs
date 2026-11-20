@@ -613,11 +613,13 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
             && let index::CoveredRows::Author { account_id, .. } = rows
         {
             super::reaction_states::forget_reactor(reactions.rows(), topic, account_id)?;
+            super::poll_states::forget_voter(reactions.rows(), room_id, topic, account_id)?;
         }
         let page =
             index::covered_objects_page(app, room_id, channel_id, rows, cursor.as_deref(), budget)?;
         for create in &page.creates {
             super::reaction_states::forget_target(reactions.rows(), topic, *create, true)?;
+            super::poll_states::forget_target(reactions.rows(), room_id, topic, *create)?;
             index::edit_times(reactions.rows(), room_id, channel_id, *create, false)?;
         }
         budget = budget.saturating_sub(page.read);

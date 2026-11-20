@@ -75,6 +75,7 @@ impl Fixture {
                 admitted_at_ms: 1000,
                 completes: None,
                 carry_to_siblings: true,
+                owed_poll: None,
                 mailbox: PacketSendOptions {
                     intent_seed: [20; 32],
                     receipts_allowed,

@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 256] = [
+const EXPECTED_TABLES: [&str; 267] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -79,6 +79,11 @@ const EXPECTED_TABLES: [&str; 256] = [
     "mirror_room_interests",
     "mirror_content_interests",
     "message_archive_reactions",
+    "message_archive_polls",
+    "message_archive_poll_votes",
+    "message_archive_poll_tallies",
+    "message_archive_poll_ends",
+    "message_archive_poll_owed",
     "message_archive_dm_pins",
     "message_archive_dm_pinned_by_time",
     "own_account_backup_versions",
@@ -305,6 +310,12 @@ const EXPECTED_TABLES: [&str; 256] = [
     "room_scoped_reaction_states",
     "room_scoped_reaction_reactors",
     "account_view_dirty_peers",
+    "room_scoped_poll_definitions",
+    "room_scoped_poll_votes",
+    "room_scoped_poll_voters",
+    "room_scoped_poll_tallies",
+    "room_scoped_poll_ends",
+    "account_view_accepted_peers",
     "content_pin_reconciliation",
     "chat_locks",
     "chat_lock_settings",

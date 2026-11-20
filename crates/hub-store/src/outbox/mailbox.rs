@@ -189,6 +189,7 @@ impl OutboxRepository<'_> {
                     admitted_at_ms: input.admitted_at_ms,
                     completes: input.completes,
                     carry_to_siblings: input.carry_to_siblings,
+                    owed_poll: input.owed_poll,
                 }),
                 dm_history_share: None,
             }),

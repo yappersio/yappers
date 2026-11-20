@@ -10,6 +10,8 @@ import type { ContactSnapshot, SpaceAttachmentSelection } from "../../bridge/bac
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedChannelSummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { toast } from "../../shared/ui/overlay/toast";
+import { scopedCreatePoll } from "../../bridge/scopedMessagesBridge";
 import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -24,6 +26,7 @@ import {
 import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
+import { PollCreateDialog, type NewPoll } from "../messageBody/PollCreateDialog";
 import { isPerfDiagnostics, startPerfDiagnostics, usePerfReportDelivery } from "../composer/perfDiagnostics";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
@@ -170,6 +173,8 @@ export interface ScopedComposerProps {
   readOnly: boolean;
   /** The reader holds `attach_files` in this channel: the attach control, paste and drop of files. */
   canAttach: boolean;
+  /** The reader may create a poll here: the plus opens Attach files / Create poll. */
+  canPoll: boolean;
   /** The Space's members once loaded: who an @mention offers. */
   members: readonly ScopedSpaceMember[] | null;
   contacts: readonly ContactSnapshot[];
@@ -235,6 +240,7 @@ export function ScopedComposer({
   placeholder,
   readOnly,
   canAttach,
+  canPoll,
   members,
   contacts,
   localName,
@@ -258,6 +264,8 @@ export function ScopedComposer({
   const [adding, setAdding] = useState(false);
   const [removingIndex, setRemovingIndex] = useState<number | null>(null);
   const [discarding, setDiscarding] = useState(false);
+  const [pollOpen, setPollOpen] = useState(false);
+  const [pollBusy, setPollBusy] = useState(false);
   const stash = useRef("");
   const editingId = editing?.messageId ?? null;
   const busy = sendState === "sending" || picking || adding || removingIndex !== null || discarding;
@@ -799,6 +807,8 @@ export function ScopedComposer({
           )
         }
         onAttach={editing !== null || !canAttach ? undefined : () => void pickAttachments()}
+        onCreatePoll={canPoll && editing === null && selection === null ? () => setPollOpen(true) : undefined}
+        createPollLabel={text.pollCreate}
         onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
         attachBusy={picking || adding}
         attachBlockedReason={newcomer !== null && canAttach ? text.attachNewcomer(newcomer) : null}
@@ -850,6 +860,34 @@ export function ScopedComposer({
           retry: text.retry,
           attach: text.attachFiles,
           counter: (count, max) => text.counter(numbers.format(count), numbers.format(max)),
+        }}
+      />
+      <PollCreateDialog
+        open={pollOpen}
+        busy={pollBusy}
+        onClose={() => { if (!pollBusy) setPollOpen(false); }}
+        onCreate={async (poll: NewPoll) => {
+          setPollBusy(true);
+          try {
+            await scopedCreatePoll(
+              spaceId,
+              channelId,
+              poll.question,
+              poll.options,
+              poll.multiple,
+              poll.showVoters,
+              poll.endsAtMs,
+            );
+            setPollOpen(false);
+          } catch (error) {
+            toast.show({
+              tone: "danger",
+              title: text.pollCreateFailed,
+              description: messages.scopedSpaces.errorMessage(commandErrorCode(error)),
+            });
+          } finally {
+            setPollBusy(false);
+          }
         }}
       />
       {mention.list}

@@ -38,6 +38,11 @@ mod media_key_grant;
 pub use channel_object_grant::verify_channel_object_key_grant_signature;
 mod room_scoped_reaction;
 pub use room_scoped_reaction::verify_room_scoped_reaction_state;
+mod room_scoped_poll;
+pub use room_scoped_poll::{
+    verify_room_scoped_poll_definition_state, verify_room_scoped_poll_end_state,
+    verify_room_scoped_poll_vote_state,
+};
 mod room_target_join;
 pub use media_admission::{MediaAdmissionSigningKey, verify_media_admission_lease_signature};
 pub use media_key_grant::verify_media_key_grant_signature;

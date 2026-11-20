@@ -4,6 +4,8 @@
 /fuzz/target/
 /fuzz/artifacts/
 /fuzz/coverage/
+!apps/yappers-swarm/src/orch/coverage/
+!apps/yappers-swarm/src/orch/coverage/**
 
 # Local Hub state and secrets
 /.hub-data/

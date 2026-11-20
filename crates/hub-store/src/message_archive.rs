@@ -29,6 +29,7 @@ mod pending_cleanup;
 pub(crate) mod pins;
 pub use pins::{ArchivedPin, DmPinCursor, DmPinnedPage, PinOutcome};
 // Inactive until complete pending/history and audit/repair wiring is reviewed.
+pub(crate) mod polls;
 #[allow(dead_code)]
 pub(crate) mod reactions;
 mod read_receipts;
@@ -41,6 +42,11 @@ pub use carrier::{
     DM_SIBLING_CARRIER_MAX_INTENTS, DmSiblingCarrierIntent, DmSiblingCarrierSubject,
 };
 pub use pending_cleanup::PendingArchiveCleanupProgress;
+pub use polls::{
+    ArchivedPollDefinition, ArchivedPollEnd, ArchivedPollTally, ArchivedPollVote,
+    MAX_DM_POLL_VOTES, OwedPollDefinition,
+};
+pub(crate) use polls::{prepare_owed_poll, put_owed_poll_in_write};
 pub(crate) use reactions::incoming_history_suppressed;
 pub use reactions::{ArchivedReaction, MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS};
 

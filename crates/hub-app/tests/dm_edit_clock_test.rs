@@ -82,7 +82,7 @@ async fn a_visible_edit_can_be_replaced_after_correcting_a_fast_clock() {
     let first = local
         .app
         .message_history()
-        .edit_draft(account, friend, target, "first edit")
+        .edit_draft(&local.device, account, friend, target, "first edit")
         .unwrap();
     local
         .app
@@ -112,7 +112,7 @@ async fn a_visible_edit_can_be_replaced_after_correcting_a_fast_clock() {
     let second = local
         .app
         .message_history()
-        .edit_draft(account, friend, target, "corrected edit")
+        .edit_draft(&local.device, account, friend, target, "corrected edit")
         .unwrap();
     let result = local.app.friend_packet_authoring().enqueue(
         Arc::clone(&local.device),

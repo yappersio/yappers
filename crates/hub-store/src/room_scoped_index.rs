@@ -566,6 +566,74 @@ pub fn reaction_chips_key(
     concat_key(&[topic.as_bytes(), target.as_bytes(), &emoji_hash])
 }
 
+/// Polls: one signed definition per (channel, target message). Keyed by
+/// [`poll_definitions_key`].
+pub(crate) const POLL_DEFINITIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_poll_definitions");
+/// One [`POLL_DEFINITIONS`] key's length: topic(32) ++ target(32).
+pub const POLL_DEFINITIONS_KEY_BYTES: usize = 32 + 32;
+/// `topic(32) ++ target(32)`.
+pub fn poll_definitions_key(
+    topic: RoomScopeId,
+    target: RoomOperationId,
+) -> [u8; POLL_DEFINITIONS_KEY_BYTES] {
+    concat_key(&[topic.as_bytes(), target.as_bytes()])
+}
+
+/// Polls: one signed latest-state vote per (channel, target, voter). Keyed
+/// by [`poll_votes_key`].
+pub(crate) const POLL_VOTES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_poll_votes");
+/// One [`POLL_VOTES`] key's length: topic(32) ++ target(32) ++ voter(32).
+pub const POLL_VOTES_KEY_BYTES: usize = 32 + 32 + 32;
+/// `topic(32) ++ target(32) ++ voter(32)`: read by target for a tally and a
+/// voters page.
+pub fn poll_votes_key(
+    topic: RoomScopeId,
+    target: RoomOperationId,
+    voter: AccountId,
+) -> [u8; POLL_VOTES_KEY_BYTES] {
+    concat_key(&[topic.as_bytes(), target.as_bytes(), voter.as_bytes()])
+}
+
+/// Polls: the same votes by voter, empty values, so a member loss touches
+/// only the polls that member voted in. Keyed by [`poll_voters_key`].
+pub(crate) const POLL_VOTERS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_poll_voters");
+/// `topic(32) ++ voter(32) ++ target(32)`.
+pub fn poll_voters_key(
+    topic: RoomScopeId,
+    voter: AccountId,
+    target: RoomOperationId,
+) -> [u8; POLL_VOTES_KEY_BYTES] {
+    concat_key(&[topic.as_bytes(), voter.as_bytes(), target.as_bytes()])
+}
+
+/// Polls: one tally row per (channel, target). Keyed by
+/// [`poll_tallies_key`].
+pub(crate) const POLL_TALLIES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_poll_tallies");
+/// One [`POLL_TALLIES`] key's length: topic(32) ++ target(32).
+pub const POLL_TALLIES_KEY_BYTES: usize = 32 + 32;
+/// `topic(32) ++ target(32)`.
+pub fn poll_tallies_key(
+    topic: RoomScopeId,
+    target: RoomOperationId,
+) -> [u8; POLL_TALLIES_KEY_BYTES] {
+    concat_key(&[topic.as_bytes(), target.as_bytes()])
+}
+
+/// Polls: one signed early end per (channel, target). Keyed by
+/// [`poll_ends_key`].
+pub(crate) const POLL_ENDS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_poll_ends");
+/// One [`POLL_ENDS`] key's length: topic(32) ++ target(32).
+pub const POLL_ENDS_KEY_BYTES: usize = 32 + 32;
+/// `topic(32) ++ target(32)`.
+pub fn poll_ends_key(topic: RoomScopeId, target: RoomOperationId) -> [u8; POLL_ENDS_KEY_BYTES] {
+    concat_key(&[topic.as_bytes(), target.as_bytes()])
+}
+
 pub(crate) const ATTACHMENT_REFS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_attachment_refs");
 /// One [`ATTACHMENT_REFS`] key's length: topic(32) ++ origin(32) ++
@@ -816,6 +884,13 @@ pub enum RoomScopedIndexTable {
     ReactionStates,
     ReactionReactors,
     ReactionChips,
+    /// Polls: [`POLL_DEFINITIONS`], [`POLL_VOTES`], [`POLL_VOTERS`],
+    /// [`POLL_TALLIES`] and [`POLL_ENDS`].
+    PollDefinitions,
+    PollVotes,
+    PollVoters,
+    PollTallies,
+    PollEnds,
     AttachmentRefs,
     MessagePayloadRefs,
     /// P2.1 (schema 88): [`MENTIONS`] and the unread counters.
@@ -876,6 +951,11 @@ impl RoomScopedIndexTable {
             Self::ReactionStates => PhysicalTable::alone(REACTION_STATES),
             Self::ReactionReactors => PhysicalTable::alone(REACTION_REACTORS),
             Self::ReactionChips => PhysicalTable::alone(REACTION_CHIPS),
+            Self::PollDefinitions => PhysicalTable::alone(POLL_DEFINITIONS),
+            Self::PollVotes => PhysicalTable::alone(POLL_VOTES),
+            Self::PollVoters => PhysicalTable::alone(POLL_VOTERS),
+            Self::PollTallies => PhysicalTable::alone(POLL_TALLIES),
+            Self::PollEnds => PhysicalTable::alone(POLL_ENDS),
             Self::AttachmentRefs => PhysicalTable::alone(ATTACHMENT_REFS),
             Self::MessagePayloadRefs => PhysicalTable::alone(MESSAGE_PAYLOAD_REFS),
             Self::Mentions => PhysicalTable::alone(MENTIONS),
@@ -1452,6 +1532,11 @@ mod tests {
         assert_eq!(reaction_states_key(TOPIC, OP, ACCOUNT).len(), 96);
         assert_eq!(reaction_reactors_key(TOPIC, ACCOUNT, OP).len(), 96);
         assert_eq!(reaction_chips_key(TOPIC, OP, hash).len(), 80);
+        assert_eq!(poll_definitions_key(TOPIC, OP).len(), 64);
+        assert_eq!(poll_votes_key(TOPIC, OP, ACCOUNT).len(), 96);
+        assert_eq!(poll_voters_key(TOPIC, ACCOUNT, OP).len(), 96);
+        assert_eq!(poll_tallies_key(TOPIC, OP).len(), 64);
+        assert_eq!(poll_ends_key(TOPIC, OP).len(), 64);
         assert_eq!(attachment_refs_key(TOPIC, OP, OP2).len(), 96);
         assert_eq!(message_payload_refs_key(OP).len(), 32);
         assert_eq!(objectless_key(ROOM, TOPIC, 1, OP).len(), 104);
@@ -1730,6 +1815,11 @@ mod tests {
             REACTION_STATES.name().to_owned(),
             REACTION_REACTORS.name().to_owned(),
             REACTION_CHIPS.name().to_owned(),
+            POLL_DEFINITIONS.name().to_owned(),
+            POLL_VOTES.name().to_owned(),
+            POLL_VOTERS.name().to_owned(),
+            POLL_TALLIES.name().to_owned(),
+            POLL_ENDS.name().to_owned(),
             ATTACHMENT_REFS.name().to_owned(),
             MESSAGE_PAYLOAD_REFS.name().to_owned(),
             MENTIONS.name().to_owned(),

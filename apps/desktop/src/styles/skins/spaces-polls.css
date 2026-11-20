@@ -1,0 +1,181 @@
+/* Polls: each concept's card recipe. The feature file draws structure from
+   tokens; this layer only picks the values the concepts' mockups give it.
+   Every look of an experience shares its recipe, and every value comes from
+   that look's own tokens -- no raw palette, shadow, radius or timing here. */
+
+/* sky: a raised reading surface, one subtle line, control radius, accent-soft
+   selection and the count in badge type. sky-dark uses the same recipe. */
+.hub-exp-sky [data-chat-surface] .hub-scope-poll.hub-part-card {
+  border-color: var(--hub-line-default);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-raised);
+  box-shadow: var(--hub-shadow-raised);
+}
+
+.hub-exp-sky [data-chat-surface] .hub-scope-poll.hub-part-option[data-chosen] .hub-scope-poll.hub-part-option-button,
+.hub-exp-sky [data-chat-surface] .hub-scope-poll.hub-part-option[data-chosen] .hub-scope-poll.hub-part-option-static {
+  background: var(--hub-accent-soft);
+  border-color: var(--hub-line-accent);
+}
+
+.hub-exp-sky [data-chat-surface] .hub-scope-poll.hub-part-option-count {
+  font: var(--hub-type-badge);
+  font-stretch: var(--hub-type-badge-stretch);
+  letter-spacing: var(--hub-type-badge-tracking);
+  text-transform: var(--hub-type-badge-case);
+}
+
+/* night: a sunken glass card, hairline edge, cyan accent for the selected bar and check. */
+.hub-exp-night [data-chat-surface] .hub-scope-poll.hub-part-card {
+  border-color: var(--hub-line-default);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-sunken);
+  box-shadow: var(--hub-shadow-raised);
+}
+
+.hub-exp-night [data-chat-surface] .hub-scope-poll.hub-part-option-button,
+.hub-exp-night [data-chat-surface] .hub-scope-poll.hub-part-option-static {
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-raised);
+}
+
+.hub-exp-night [data-chat-surface] .hub-scope-poll.hub-part-option[data-chosen] .hub-scope-poll.hub-part-option-button,
+.hub-exp-night [data-chat-surface] .hub-scope-poll.hub-part-option[data-chosen] .hub-scope-poll.hub-part-option-static {
+  border-color: var(--hub-accent);
+  background: var(--hub-accent-soft);
+}
+
+.hub-exp-night [data-chat-surface] .hub-scope-poll.hub-part-option-check,
+.hub-exp-night [data-chat-surface] .hub-scope-poll.hub-part-bar-fill {
+  color: var(--hub-accent);
+  background: var(--hub-accent);
+}
+
+/* lens: a raised sheet, panel radius, accent-soft selection, quiet shadow. lens-dark shares it. */
+.hub-exp-lens [data-chat-surface] .hub-scope-poll.hub-part-card {
+  border-color: var(--hub-line-subtle);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-raised);
+  box-shadow: var(--hub-shadow-float);
+}
+
+.hub-exp-lens [data-chat-surface] .hub-scope-poll.hub-part-option[data-chosen] .hub-scope-poll.hub-part-option-button,
+.hub-exp-lens [data-chat-surface] .hub-scope-poll.hub-part-option[data-chosen] .hub-scope-poll.hub-part-option-static {
+  background: var(--hub-accent-soft);
+  border-color: var(--hub-line-accent);
+}
+
+/* horizon: interactive glass rows, control radius, the concept's chip spacing. */
+.hub-exp-horizon [data-chat-surface] .hub-scope-poll.hub-part-card {
+  border-color: var(--hub-line-default);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-raised);
+}
+
+.hub-exp-horizon [data-chat-surface] .hub-scope-poll.hub-part-option-button,
+.hub-exp-horizon [data-chat-surface] .hub-scope-poll.hub-part-option-static {
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-sunken);
+}
+
+.hub-exp-horizon [data-chat-surface] .hub-scope-poll.hub-part-option[data-chosen] .hub-scope-poll.hub-part-option-button,
+.hub-exp-horizon [data-chat-surface] .hub-scope-poll.hub-part-option[data-chosen] .hub-scope-poll.hub-part-option-static {
+  background: var(--hub-accent-soft);
+  border-color: var(--hub-line-accent);
+}
+
+/* pixel: square, one-unit warm frame, a blocky bar with no gradient. pixel-dark shares it. */
+.hub-exp-pixel [data-chat-surface] .hub-scope-poll.hub-part-card {
+  border: 1px solid var(--hub-line-default);
+  border-radius: 0;
+  background: var(--hub-surface-raised);
+  box-shadow: var(--hub-shadow-raised);
+}
+
+.hub-exp-pixel [data-chat-surface] .hub-scope-poll.hub-part-option-button,
+.hub-exp-pixel [data-chat-surface] .hub-scope-poll.hub-part-option-static,
+.hub-exp-pixel [data-chat-surface] .hub-scope-poll.hub-part-voters,
+.hub-exp-pixel [data-chat-surface] .hub-scope-poll.hub-part-voters-toggle {
+  border-radius: 0;
+  border-color: var(--hub-line-default);
+}
+
+.hub-exp-pixel [data-chat-surface] .hub-scope-poll.hub-part-option[data-chosen] .hub-scope-poll.hub-part-option-button,
+.hub-exp-pixel [data-chat-surface] .hub-scope-poll.hub-part-option[data-chosen] .hub-scope-poll.hub-part-option-static {
+  background: var(--hub-accent-soft);
+  border-color: var(--hub-line-accent);
+}
+
+.hub-exp-pixel [data-chat-surface] .hub-scope-poll.hub-part-bar-fill {
+  background: var(--hub-accent);
+}
+
+/* relay: square, mono meta and counts, an accent line as the bar. */
+.hub-exp-relay [data-chat-surface] .hub-scope-poll.hub-part-card {
+  border-radius: 0;
+  border-color: var(--hub-line-default);
+  background: var(--hub-surface-raised);
+}
+
+.hub-exp-relay [data-chat-surface] .hub-scope-poll.hub-part-option-button,
+.hub-exp-relay [data-chat-surface] .hub-scope-poll.hub-part-option-static,
+.hub-exp-relay [data-chat-surface] .hub-scope-poll.hub-part-voters,
+.hub-exp-relay [data-chat-surface] .hub-scope-poll.hub-part-voters-toggle {
+  border-radius: 0;
+}
+
+.hub-exp-relay [data-chat-surface] .hub-scope-poll.hub-part-meta,
+.hub-exp-relay [data-chat-surface] .hub-scope-poll.hub-part-option-count {
+  font-family: var(--hub-font-mono);
+}
+
+.hub-exp-relay [data-chat-surface] .hub-scope-poll.hub-part-bar-fill {
+  background: var(--hub-accent);
+}
+
+/* terminal: square, mono labels, bracket-like option markers, terminal accent, no rounded chip. */
+.hub-exp-terminal [data-chat-surface] .hub-scope-poll.hub-part-card {
+  border-radius: 0;
+  border-color: var(--hub-line-default);
+  background: var(--hub-surface-sunken);
+}
+
+.hub-exp-terminal [data-chat-surface] .hub-scope-poll.hub-part-question,
+.hub-exp-terminal [data-chat-surface] .hub-scope-poll.hub-part-option-label,
+.hub-exp-terminal [data-chat-surface] .hub-scope-poll.hub-part-meta,
+.hub-exp-terminal [data-chat-surface] .hub-scope-poll.hub-part-option-count {
+  font-family: var(--hub-font-mono);
+}
+
+.hub-exp-terminal [data-chat-surface] .hub-scope-poll.hub-part-option-button,
+.hub-exp-terminal [data-chat-surface] .hub-scope-poll.hub-part-option-static,
+.hub-exp-terminal [data-chat-surface] .hub-scope-poll.hub-part-voters,
+.hub-exp-terminal [data-chat-surface] .hub-scope-poll.hub-part-voters-toggle {
+  border-radius: 0;
+}
+
+.hub-exp-terminal [data-chat-surface] .hub-scope-poll.hub-part-option-label::before {
+  content: "[ ";
+  color: var(--hub-accent);
+}
+
+.hub-exp-terminal [data-chat-surface] .hub-scope-poll.hub-part-option-label::after {
+  content: " ]";
+  color: var(--hub-accent);
+}
+
+.hub-exp-terminal [data-chat-surface] .hub-scope-poll.hub-part-option[data-chosen] .hub-scope-poll.hub-part-option-button,
+.hub-exp-terminal [data-chat-surface] .hub-scope-poll.hub-part-option[data-chosen] .hub-scope-poll.hub-part-option-static {
+  background: var(--hub-accent-soft);
+  border-color: var(--hub-accent);
+}
+
+.hub-exp-terminal [data-chat-surface] .hub-scope-poll.hub-part-bar-fill {
+  background: var(--hub-accent);
+}
+
+/* horizon and night are dark-only experiences; their dark looks share the same recipe. */
+.hub-exp-night [data-chat-surface] .hub-scope-poll.hub-part-bar-fill,
+.hub-exp-horizon [data-chat-surface] .hub-scope-poll.hub-part-bar-fill {
+  background: var(--hub-accent);
+}

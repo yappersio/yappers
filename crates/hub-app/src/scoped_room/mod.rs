@@ -274,8 +274,16 @@ pub use channel_permissions::{
     ScopedPermissionSource,
 };
 mod pins;
+mod poll_states;
+mod poll_sync;
+mod polls;
+#[cfg(test)]
+mod polls_tests;
 mod projection;
 pub use dashboard::{ScopedDashboardChannel, ScopedDashboardParticipant, ScopedSpaceDashboard};
+#[cfg(feature = "scale-lab")]
+pub use poll_states::{lab_poll_view_reads, lab_poll_view_reads_reset};
+pub use polls::{MAX_SCOPED_POLL_VOTERS, ScopedPollOption, ScopedPollView, ScopedPollVotersPage};
 #[cfg(test)]
 mod projection_tests;
 // ADR 0055 plan slice S46g: topic pulls, `WantOps` per lane chain and the
@@ -553,6 +561,7 @@ use hub_core::{
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     channel_tombstone::ChannelMessageTombstone,
     codec::encode_canonical_body,
+    direct_message::PollMarker,
     governance::GovernanceEnvelope,
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, IrohEndpointId, ManifestId, RoomCategoryId,
@@ -1079,6 +1088,69 @@ pub enum ScopedRoomError {
         channel_id: RoomChannelId,
         message_id: RoomMessageId,
     },
+    /// Polls: a definition or tally this device does not hold of the message.
+    #[error("room {room_id:?} channel {channel_id:?} message {message_id:?} has no poll")]
+    PollNotFound {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    },
+    /// Polls: the vote or end names a poll whose scheduled or early end has
+    /// passed.
+    #[error("room {room_id:?} channel {channel_id:?} message {message_id:?} poll is closed")]
+    PollClosed {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    },
+    /// Polls: the author already ended this poll (or its scheduled end has
+    /// passed), so it cannot be ended again.
+    #[error("room {room_id:?} channel {channel_id:?} message {message_id:?} poll already ended")]
+    PollAlreadyEnded {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    },
+    /// Polls: only the message's author may end its poll early.
+    #[error(
+        "room {room_id:?} channel {channel_id:?} message {message_id:?} poll is not this account's"
+    )]
+    PollNotAuthor {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    },
+    /// Polls: the choice set names an option the poll does not have, or sets
+    /// more than one bit on a single-choice poll.
+    #[error(
+        "room {room_id:?} channel {channel_id:?} message {message_id:?} poll choices are invalid"
+    )]
+    PollChoices {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    },
+    /// Polls: a voters request names an option past the poll's options.
+    #[error(
+        "room {room_id:?} channel {channel_id:?} message {message_id:?} poll has no option {option}"
+    )]
+    PollOptionOutOfRange {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+        option: usize,
+    },
+    /// Polls: a marked fallback message is not editable; its definition is
+    /// immutable and its text is wire content.
+    #[error("room {room_id:?} channel {channel_id:?} operation {operation_id:?} is a poll message")]
+    PollMessageNotEditable {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        operation_id: RoomOperationId,
+    },
+    /// Polls: a poll body failed its own shape check.
+    #[error(transparent)]
+    Poll(#[from] hub_core::direct_message::DirectMessagePollError),
     /// ADR 0055 plan slice S41c, owner decision 71: `channel_id` is deleted
     /// here, so nothing is written to it or read of its content any more
     /// (`channel_settings::require_live_channel`).
@@ -3673,7 +3745,17 @@ impl ScopedRoomUseCases {
         text: &str,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
-        self.author_text(device, room_id, channel_id, text, &[], None, None, now_ms)
+        self.author_text(
+            device,
+            room_id,
+            channel_id,
+            text,
+            &[],
+            None,
+            None,
+            now_ms,
+            None,
+        )
     }
 
     /// #220: [`Self::send_text`] with the text's references, byte ranges of
@@ -3687,7 +3769,9 @@ impl ScopedRoomUseCases {
         refs: &[TextRef],
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
-        self.author_text(device, room_id, channel_id, text, refs, None, None, now_ms)
+        self.author_text(
+            device, room_id, channel_id, text, refs, None, None, now_ms, None,
+        )
     }
 
     /// [`Self::send_text`] for a message answering the message
@@ -3715,6 +3799,7 @@ impl ScopedRoomUseCases {
             reply_to,
             None,
             now_ms,
+            None,
         )
     }
 
@@ -3739,6 +3824,7 @@ impl ScopedRoomUseCases {
             Some(target_operation_id),
             None,
             now_ms,
+            None,
         )
     }
 
@@ -3800,6 +3886,7 @@ impl ScopedRoomUseCases {
             reply_to,
             Some(request),
             now_ms,
+            None,
         ) {
             Err(ScopedRoomError::Admission(hub_store::RoomScopedAdmissionError::PendingSend(
                 hub_store::PendingSendError::AlreadySent(receipt),
@@ -3832,6 +3919,7 @@ impl ScopedRoomUseCases {
         reply_to: Option<RoomOperationId>,
         completes: Option<hub_store::PendingSendRequest>,
         now_ms: u64,
+        poll: Option<&polls::PollDraft>,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -3931,10 +4019,13 @@ impl ScopedRoomUseCases {
             object_nonce,
             message: Some(message_id_body),
         };
-        let body = ChannelMessageBody {
-            payload: channel_message_payload(text, &refs)?,
-            reply_to,
-        };
+        let mut payload = channel_message_payload(text, &refs)?;
+        if poll.is_some() {
+            payload.ext.poll = Some(PollMarker {
+                version: WireVersion::new(),
+            });
+        }
+        let body = ChannelMessageBody { payload, reply_to };
         let payload_bytes = body.encode()?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
@@ -3977,6 +4068,27 @@ impl ScopedRoomUseCases {
         // ADR 0055 plan slice S46d: judged by its lane position in the
         // content index, never by a fold of the channel's content.
         index::require_content(&self.app, room_id, &signed)?;
+        // A poll's definition commits with its message.
+        let own_poll = poll
+            .map(|draft| {
+                let poll_membership = context_state.membership(account_id).ok_or(
+                    ScopedRoomError::NotSpaceMember {
+                        room_id,
+                        account_id,
+                    },
+                )?;
+                self.own_definition(
+                    device,
+                    room_id,
+                    channel_id,
+                    account_id,
+                    poll_membership,
+                    operation_id,
+                    &epoch_key,
+                    draft,
+                )
+            })
+            .transpose()?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -4011,6 +4123,7 @@ impl ScopedRoomUseCases {
                 )
             }),
             None,
+            own_poll,
         )?;
 
         Ok(ScopedMessageSent {
@@ -4184,6 +4297,16 @@ impl ScopedRoomUseCases {
             message: Some(message_id_body),
         };
         let shown = self.shown_message_body(device, room_id, channel_id, create_operation_id)?;
+        if shown
+            .as_ref()
+            .is_some_and(|body| body.payload.ext.poll.is_some())
+        {
+            return Err(ScopedRoomError::PollMessageNotEditable {
+                room_id,
+                channel_id,
+                operation_id: create_operation_id,
+            });
+        }
         let body = edited_body(channel_message_payload(text, &refs)?, shown);
         let payload_bytes = body.encode()?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
@@ -5290,6 +5413,7 @@ impl ScopedRoomUseCases {
             None,
             None,
             Some(owed_rotation),
+            None,
         )
     }
 
@@ -5311,6 +5435,7 @@ impl ScopedRoomUseCases {
             attachment_custody_at_ms,
             None,
             None,
+            None,
         )
     }
 
@@ -5328,6 +5453,7 @@ impl ScopedRoomUseCases {
         attachment_custody_at_ms: Option<u64>,
         completes: Option<(hub_store::PendingSendRequest, hub_store::SendReceipt)>,
         owed_rotation: Option<OwedRotation>,
+        own_poll: Option<poll_states::OwnDefinition>,
     ) -> Result<(), ScopedRoomError> {
         let Some(author_account_id) = operations
             .first()
@@ -5406,6 +5532,9 @@ impl ScopedRoomUseCases {
                     ));
                 }
             }
+        }
+        if let Some(own) = own_poll {
+            poll_states::put_definition(index_batch.rows(), own.topic, own.target, &own.stored)?;
         }
         let index::IndexFinish {
             rows: mut index_rows,

@@ -49,6 +49,15 @@ impl ConversationPlaceholderSnapshot {
     }
 }
 
+/// Polls: what sending one DM poll did.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectPollResponse {
+    message: PacketDeliveryResponse,
+    definition_delivery_id: Option<String>,
+    setup_failed: bool,
+}
+
 /// The page of a conversation that holds one DM (test round 1, T20), for
 /// jumping to a replied-to DM that is not loaded yet: newest first,
 /// `next_before_seq` paging older messages as a page's does, and `has_newer`
@@ -153,6 +162,9 @@ struct ConversationMessageSnapshot {
     reply_to: Option<ConversationReplySnapshot>,
     attachments: Vec<DmAttachmentSnapshot>,
     reactions: Vec<ConversationReactionSnapshot>,
+    /// Polls: the card for a marked DM whose definition this device holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    poll: Option<ConversationPollSnapshot>,
     /// #142: whether the shared register pins this DM; sent only when true.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pinned: bool,
@@ -182,6 +194,58 @@ struct ConversationReactionSnapshot {
     emoji: String,
     count: usize,
     reacted_by_me: bool,
+}
+
+/// Polls: one option of a DM poll card.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationPollOptionSnapshot {
+    text: String,
+    count: u32,
+    chosen: bool,
+}
+
+/// Polls: a DM's card, with this reader's own choice and standing.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationPollSnapshot {
+    question: String,
+    options: Vec<ConversationPollOptionSnapshot>,
+    multiple: bool,
+    show_voters: bool,
+    ends_at_ms: Option<u64>,
+    ended_at_ms: Option<u64>,
+    total_votes: u32,
+    my_choices: u16,
+    can_vote: bool,
+    can_end: bool,
+}
+
+impl ConversationPollSnapshot {
+    fn of(poll: hub_app::ConversationPoll) -> Self {
+        let options = poll
+            .options
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| ConversationPollOptionSnapshot {
+                text,
+                count: poll.counts.get(index).copied().unwrap_or_default(),
+                chosen: poll.my_choices & (1 << index) != 0,
+            })
+            .collect();
+        Self {
+            question: poll.question,
+            options,
+            multiple: poll.multiple,
+            show_voters: poll.show_voters,
+            ends_at_ms: poll.ends_at_ms,
+            ended_at_ms: poll.ended_at_ms,
+            total_votes: poll.total_votes,
+            my_choices: poll.my_choices,
+            can_vote: poll.can_vote,
+            can_end: poll.can_end,
+        }
+    }
 }
 
 /// The DM a reply answers (test round 1, T20), resolved from this device's
@@ -474,6 +538,263 @@ impl DesktopState {
         self.send_packet_for_request(peer, draft, None).await
     }
 
+    /// Polls: sends a poll's fallback message, which keeps the definition it
+    /// owes in the same commit, then the definition; or, when
+    /// `target_delivery_id` names a fallback this device sent, only the owed
+    /// definition again. A definition that does not go out after the message
+    /// did answers `setup_failed` with the message: the owed definition stays
+    /// and goes out on a retry or on the next start
+    /// ([`Self::resume_owed_poll_definitions`]).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_direct_poll(
+        &self,
+        peer_account_id: String,
+        question: String,
+        options: Vec<String>,
+        multiple: bool,
+        show_voters: bool,
+        ends_at_ms: Option<u64>,
+        target_delivery_id: Option<String>,
+    ) -> Result<DirectPollResponse, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let target = target_delivery_id
+            .as_deref()
+            .map(parse_delivery_id)
+            .transpose()?;
+        let (message, delivery) = match target {
+            Some(target) => (self.sent_poll_message(peer, target)?, target),
+            None => {
+                let ready = self.ready_account()?;
+                let StartupAccount::Ready(identity) = ready else {
+                    unreachable!("ready_account returned a non-ready account")
+                };
+                let draft = hub_app::run_store_work(|| {
+                    self.app.message_history().poll_message_draft(
+                        identity.account_id(),
+                        peer,
+                        &question,
+                        options,
+                        multiple,
+                        show_voters,
+                        ends_at_ms,
+                    )
+                })
+                .map_err(map_change_error)?;
+                let sent = self
+                    .send_packet_owing_poll(peer, draft.message, None, Some(&draft.owed))
+                    .await?;
+                let delivery = parse_delivery_id(&sent.delivery_id)?;
+                (sent, delivery)
+            }
+        };
+        match self.send_owed_poll_definition(peer, delivery).await {
+            Ok(definition) => Ok(DirectPollResponse {
+                message,
+                definition_delivery_id: Some(definition.delivery_id),
+                setup_failed: false,
+            }),
+            Err(error) => {
+                tracing::warn!(?error, "dm poll: the owed definition did not go out");
+                Ok(DirectPollResponse {
+                    message,
+                    definition_delivery_id: None,
+                    setup_failed: true,
+                })
+            }
+        }
+    }
+
+    /// The delivery of the poll message `target` this device sent to `peer`.
+    fn sent_poll_message(
+        &self,
+        peer: hub_core::ids::AccountId,
+        target: hub_core::ids::DeliveryId,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        let account = identity.account_id();
+        let message =
+            hub_app::run_store_work(|| self.app.store().message_archive().message(account, target))
+                .map_err(|_| DesktopStateError::MessageHistory)?
+                .filter(|message| {
+                    message.peer_account_id() == peer
+                        && message.direction() == hub_crypto::LocalMessageDirection::Outgoing
+                })
+                .ok_or(DesktopStateError::MessageHistory)?;
+        Ok(hub_app::run_store_work(|| {
+            self.packet_delivery_response(
+                account,
+                hub_app::FriendPacketDelivery {
+                    peer_account: peer,
+                    delivery_id: target,
+                    packet_id: message.packet_id(),
+                    path: hub_app::FriendDeliveryPath::Deferred,
+                    delivery_state_degraded: false,
+                },
+            )
+        }))
+    }
+
+    /// Sends the definition the own poll message `target` owes `peer`.
+    async fn send_owed_poll_definition(
+        &self,
+        peer: hub_core::ids::AccountId,
+        target: hub_core::ids::DeliveryId,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let draft = {
+            let _operation = self.operations.write().await;
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::MessageHistory);
+            }
+            let account = device.identity().account_id();
+            let draft = hub_app::run_store_work(|| {
+                self.app.message_history().poll_definition_draft(
+                    device.signing_device(),
+                    account,
+                    peer,
+                    target,
+                )
+            });
+            device.lock();
+            draft.map_err(map_change_error)?
+        };
+        self.send_packet_for_request(peer, draft, None).await
+    }
+
+    /// Polls: sends every definition this device's own poll messages still
+    /// owe, as a start does after a quit or crash between the two packets.
+    /// A definition that fails stays owed for the next start or a retry.
+    pub async fn resume_owed_poll_definitions(&self) {
+        let owed = match self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await
+        {
+            Ok((device, _binding)) => {
+                let account = device.identity().account_id();
+                let owed = hub_app::run_store_work(|| {
+                    self.app
+                        .message_history()
+                        .owed_poll_targets(device.signing_device(), account)
+                });
+                device.lock();
+                owed
+            }
+            Err(error) => {
+                tracing::debug!(?error, "dm poll: no device to resume owed definitions");
+                return;
+            }
+        };
+        let owed = match owed {
+            Ok(owed) => owed,
+            Err(error) => {
+                tracing::warn!(?error, "dm poll: reading the owed definitions failed");
+                return;
+            }
+        };
+        for (peer, target) in owed {
+            if let Err(error) = self.send_owed_poll_definition(peer, target).await {
+                tracing::warn!(?error, "dm poll: an owed definition stays owed");
+            }
+        }
+    }
+
+    /// Polls: the accounts whose latest choices on a DM poll include
+    /// `option`, at most 50; empty when the poll hides voters.
+    pub async fn direct_poll_voters(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        option: u16,
+        limit: usize,
+    ) -> Result<crate::state::ScopedPollVotersResponse, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let target = parse_delivery_id(&delivery_id)?;
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        let account = identity.account_id();
+        let voters = self
+            .app
+            .message_history()
+            .poll_voters(account, peer, target, usize::from(option), limit)
+            .map_err(map_change_error)?;
+        Ok(crate::state::ScopedPollVotersResponse {
+            account_ids: voters
+                .iter()
+                .map(|account_id| crate::state::encode_id(account_id.as_bytes()))
+                .collect(),
+            next: None,
+        })
+    }
+
+    /// Polls: sets this account's whole current choice set on a DM poll, or
+    /// withdraws it with zero.
+    pub async fn set_direct_poll_vote(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        choices: u16,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let target = parse_delivery_id(&delivery_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let draft = {
+            let _operation = self.operations.write().await;
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::MessageHistory);
+            }
+            let draft = hub_app::run_store_work(|| {
+                self.app.message_history().poll_vote_draft(
+                    device.identity().account_id(),
+                    peer,
+                    target,
+                    choices,
+                )
+            });
+            device.lock();
+            draft.map_err(map_change_error)?
+        };
+        self.send_packet_for_request(peer, draft, None).await
+    }
+
+    /// Polls: ends the author's DM poll early.
+    pub async fn end_direct_poll(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let target = parse_delivery_id(&delivery_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let draft = {
+            let _operation = self.operations.write().await;
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::MessageHistory);
+            }
+            let draft = hub_app::run_store_work(|| {
+                self.app.message_history().poll_end_draft(
+                    device.identity().account_id(),
+                    peer,
+                    target,
+                )
+            });
+            device.lock();
+            draft.map_err(map_change_error)?
+        };
+        self.send_packet_for_request(peer, draft, None).await
+    }
+
     /// #142: pins or unpins one DM of the conversation. A target this device
     /// does not hold is `dm_pin_target_missing`; one already in the asked
     /// state changes nothing and queues nothing.
@@ -587,15 +908,26 @@ impl DesktopState {
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let target = parse_delivery_id(&delivery_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
         let draft = {
             let _operation = self.operations.write().await;
-            let StartupAccount::Ready(identity) = self.ready_account()? else {
-                unreachable!("ready_account returned a non-ready account")
-            };
-            self.app
-                .message_history()
-                .edit_draft(identity.account_id(), peer_account, target, &text)
-                .map_err(map_change_error)?
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::MessageHistory);
+            }
+            let draft = hub_app::run_store_work(|| {
+                self.app.message_history().edit_draft(
+                    device.signing_device(),
+                    device.identity().account_id(),
+                    peer_account,
+                    target,
+                    &text,
+                )
+            });
+            device.lock();
+            draft.map_err(map_change_error)?
         };
         self.send_packet_for_request(peer_account, draft, None)
             .await
@@ -829,6 +1161,14 @@ fn map_change_error(error: MessageHistoryError) -> DesktopStateError {
         MessageHistoryError::ReactionAtCapacity => {
             DesktopStateError::DirectMessageReactionAtCapacity
         }
+        MessageHistoryError::PollTargetUnavailable => DesktopStateError::PollNotFound,
+        MessageHistoryError::PollAlreadyDefined => DesktopStateError::PollSetupFailed,
+        MessageHistoryError::PollMessageNotEditable => DesktopStateError::PollMessageNotEditable,
+        MessageHistoryError::PollNotAuthor => DesktopStateError::PollNotAuthor,
+        MessageHistoryError::PollClosed => DesktopStateError::PollClosed,
+        MessageHistoryError::PollAlreadyEnded => DesktopStateError::PollAlreadyEnded,
+        MessageHistoryError::PollInvalidChoices => DesktopStateError::PollInvalidChoices,
+        MessageHistoryError::PollShape(_) => DesktopStateError::PollInvalidChoices,
         MessageHistoryError::Limit(_) => DesktopStateError::PacketPayloadTooLarge,
         _ => DesktopStateError::MessageHistory,
     }
@@ -868,6 +1208,7 @@ impl ConversationMessageSnapshot {
                 mentions_me,
                 unreadable: message.unreadable,
                 reactions: Vec::new(),
+                poll: None,
                 reply_to: None,
                 pinned: false,
                 pinned_at_ms: None,
@@ -898,6 +1239,7 @@ impl ConversationMessageSnapshot {
                     reacted_by_me: reaction.reactors.contains(&local_account),
                 })
                 .collect(),
+            poll: message.poll.map(ConversationPollSnapshot::of),
             reply_to: message.reply_to.map(ConversationReplySnapshot::from),
             pinned: message.pinned,
             pinned_at_ms: message.pinned.then_some(message.pinned_at_ms),
@@ -982,6 +1324,7 @@ mod tests {
             reply_to,
             attachments: Vec::new(),
             reactions: Vec::new(),
+            poll: None,
             pinned: false,
             pinned_at_ms: 0,
             pinned_by_me: false,

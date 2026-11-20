@@ -399,6 +399,21 @@ pub enum MessageArchiveHistoryEntry {
         peer_account_id: AccountId,
         decision: hub_core::dm_history_share::DmHistoryShareDecision,
     },
+    /// Polls: a DM poll definition.
+    Poll {
+        history_seq: u64,
+        definition: super::polls::ArchivedPollDefinition,
+    },
+    /// Polls: one voter's latest state.
+    PollVote {
+        history_seq: u64,
+        vote: super::polls::ArchivedPollVote,
+    },
+    /// Polls: an author's early end.
+    PollEnd {
+        history_seq: u64,
+        end: super::polls::ArchivedPollEnd,
+    },
 }
 
 impl MessageArchiveHistoryEntry {
@@ -411,7 +426,10 @@ impl MessageArchiveHistoryEntry {
             | Self::Delete { history_seq, .. }
             | Self::Read { history_seq, .. }
             | Self::Pin { history_seq, .. }
-            | Self::ShareDecision { history_seq, .. } => *history_seq,
+            | Self::ShareDecision { history_seq, .. }
+            | Self::Poll { history_seq, .. }
+            | Self::PollVote { history_seq, .. }
+            | Self::PollEnd { history_seq, .. } => *history_seq,
         }
     }
 }
@@ -532,6 +550,8 @@ pub(crate) struct PreparedMessageArchiveInsert {
     digest: [u8; 32],
     pending_reactions: Option<super::reactions::PreparedPendingReactions>,
     pending_digest: Option<[u8; 32]>,
+    pending_polls: Option<super::polls::PreparedPendingPolls>,
+    pending_polls_digest: Option<[u8; 32]>,
 }
 
 enum PreparedMessageArchiveInsertKind {
@@ -571,9 +591,10 @@ impl PreparedMessageArchiveInsert {
             digest,
             pending_reactions: None,
             pending_digest: None,
+            pending_polls: None,
+            pending_polls_digest: None,
         }
     }
-
     pub(super) fn insert(
         expected_global: GlobalUsage,
         message: ArchivedMessage,
@@ -592,6 +613,8 @@ impl PreparedMessageArchiveInsert {
             digest,
             pending_reactions: None,
             pending_digest: None,
+            pending_polls: None,
+            pending_polls_digest: None,
         }
     }
 
@@ -612,6 +635,8 @@ impl PreparedMessageArchiveInsert {
             digest,
             pending_reactions: None,
             pending_digest: None,
+            pending_polls: None,
+            pending_polls_digest: None,
         }
     }
 
@@ -635,6 +660,27 @@ impl PreparedMessageArchiveInsert {
         self.pending_reactions.as_ref()
     }
 
+    pub(super) fn with_pending_polls(
+        mut self,
+        plan: super::polls::PreparedPendingPolls,
+    ) -> Result<Self, MessageArchiveStoreError> {
+        let message = match &self.kind {
+            PreparedMessageArchiveInsertKind::Existing { message, .. }
+            | PreparedMessageArchiveInsertKind::Insert { message, .. }
+            | PreparedMessageArchiveInsertKind::Replace { message, .. } => message,
+        };
+        if !plan.matches_record(message) {
+            return Err(MessageArchiveStoreError::PreparedStateChanged);
+        }
+        self.pending_polls_digest = Some(plan.fingerprint()?);
+        self.pending_polls = Some(plan);
+        Ok(self)
+    }
+
+    pub(super) fn pending_polls(&self) -> Option<&super::polls::PreparedPendingPolls> {
+        self.pending_polls.as_ref()
+    }
+
     pub(super) fn is_valid(&self) -> bool {
         self.digest == prepared_digest(&self.kind)
             && self
@@ -642,6 +688,11 @@ impl PreparedMessageArchiveInsert {
                 .as_ref()
                 .map(|plan| plan.fingerprint().ok())
                 == self.pending_digest.map(Some)
+            && self
+                .pending_polls
+                .as_ref()
+                .map(|plan| plan.fingerprint().ok())
+                == self.pending_polls_digest.map(Some)
     }
 
     pub(super) fn existing_record(&self) -> Option<(&ArchivedMessage, &[u8])> {

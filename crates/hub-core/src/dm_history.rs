@@ -34,7 +34,10 @@ use crate::{
         CanonicalWireError, OpaqueExtensions, UnknownPart, decode_canonical_body,
         encode_canonical_body, extensions,
     },
-    direct_message::{DIRECT_MESSAGE_BODY_BYTES, DIRECT_MESSAGE_TEXT_BYTES, DirectMessageText},
+    direct_message::{
+        DIRECT_MESSAGE_BODY_BYTES, DIRECT_MESSAGE_TEXT_BYTES, DirectMessageText, POLL_CHOICE_BITS,
+        PollChoices, PollOptions, PollQuestion, validate_poll_options, validate_poll_question,
+    },
     dm_history_share::{DmHistoryMessageExt, DmHistoryShareDecision},
     ids::{AccountId, DeliveryId, PacketId},
     limits::{
@@ -94,6 +97,30 @@ pub const DM_HISTORY_REACTION_ENTRY_BYTES: usize = 2 * DeliveryId::BYTE_LEN
 /// region.
 pub const DM_HISTORY_PIN_ENTRY_BYTES: usize =
     2 * DeliveryId::BYTE_LEN + AccountId::BYTE_LEN + 1 + 10 + SMALL_EXTENSION_BYTES;
+/// Polls: one encoded [`DmHistoryPoll`]'s bound: target and definition
+/// delivery ids (16 + 16) + author (32) + the question (2 + 1,200) + the
+/// options (1 + 10 * (2 + 320)) + the flags (1 + 1) + the scheduled end
+/// (1 + 10) + the creation time (10) + the extension region.
+pub const DM_HISTORY_POLL_ENTRY_BYTES: usize = 2 * DeliveryId::BYTE_LEN
+    + AccountId::BYTE_LEN
+    + 2
+    + crate::direct_message::POLL_QUESTION_BYTES
+    + 1
+    + crate::direct_message::POLL_OPTIONS * (2 + crate::direct_message::POLL_OPTION_BYTES)
+    + 1
+    + 1
+    + (1 + 10)
+    + 10
+    + SMALL_EXTENSION_BYTES;
+/// Polls: one encoded [`DmHistoryPollVote`]'s bound: target and vote delivery
+/// ids (16 + 16) + voter (32) + choices (2) + the vote time (10) + the
+/// extension region.
+pub const DM_HISTORY_POLL_VOTE_ENTRY_BYTES: usize =
+    2 * DeliveryId::BYTE_LEN + AccountId::BYTE_LEN + 2 + 10 + SMALL_EXTENSION_BYTES;
+/// Polls: one encoded [`DmHistoryPollEnd`]'s bound: target and end delivery
+/// ids (16 + 16) + author (32) + the end time (10) + the extension region.
+pub const DM_HISTORY_POLL_END_ENTRY_BYTES: usize =
+    2 * DeliveryId::BYTE_LEN + AccountId::BYTE_LEN + 10 + SMALL_EXTENSION_BYTES;
 
 /// One encoded [`DmHistoryRead`]'s bound: the time
 /// (10) + the extension region.
@@ -110,6 +137,9 @@ const _: () = assert!(
         && DM_HISTORY_EDIT_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
         && DM_HISTORY_REACTION_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
         && DM_HISTORY_PIN_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
+        && DM_HISTORY_POLL_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
+        && DM_HISTORY_POLL_VOTE_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
+        && DM_HISTORY_POLL_END_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
 );
 
 /// A history log's random id; a changed id tells a sibling to restart its
@@ -247,6 +277,12 @@ impl DmHistoryEntryKind {
     /// #142: a DM pin or unpin. Even, so an older sibling keeps the row's
     /// payload as received and moves its cursor past it.
     pub const PIN: Self = Self(10);
+    /// Polls: a DM poll definition. Even, so an older sibling skips it.
+    pub const POLL: Self = Self(12);
+    /// Polls: a DM poll vote. Even, so an older sibling skips it.
+    pub const POLL_VOTE: Self = Self(14);
+    /// Polls: a DM poll end. Even, so an older sibling skips it.
+    pub const POLL_END: Self = Self(16);
 
     #[must_use]
     pub const fn code(self) -> u16 {
@@ -256,7 +292,7 @@ impl DmHistoryEntryKind {
     /// Whether this build knows the kind.
     #[must_use]
     pub const fn is_known(self) -> bool {
-        matches!(self.0, 1..=3 | 5 | 6 | 8 | 10)
+        matches!(self.0, 1..=3 | 5 | 6 | 8 | 10 | 12 | 14 | 16)
     }
 }
 
@@ -313,6 +349,15 @@ impl DmHistoryEntry {
             DecodedDmHistoryEntry::Pin(body) => {
                 (DmHistoryEntryKind::PIN, encode_canonical_body(body)?)
             }
+            DecodedDmHistoryEntry::Poll(body) => {
+                (DmHistoryEntryKind::POLL, encode_canonical_body(body)?)
+            }
+            DecodedDmHistoryEntry::PollVote(body) => {
+                (DmHistoryEntryKind::POLL_VOTE, encode_canonical_body(body)?)
+            }
+            DecodedDmHistoryEntry::PollEnd(body) => {
+                (DmHistoryEntryKind::POLL_END, encode_canonical_body(body)?)
+            }
         };
         let actual = payload.len();
         Ok(Self {
@@ -353,6 +398,15 @@ impl DmHistoryEntry {
             DmHistoryEntryKind::PIN => {
                 decode_canonical_body(payload).map(DecodedDmHistoryEntry::Pin)
             }
+            DmHistoryEntryKind::POLL => {
+                decode_canonical_body(payload).map(DecodedDmHistoryEntry::Poll)
+            }
+            DmHistoryEntryKind::POLL_VOTE => {
+                decode_canonical_body(payload).map(DecodedDmHistoryEntry::PollVote)
+            }
+            DmHistoryEntryKind::POLL_END => {
+                decode_canonical_body(payload).map(DecodedDmHistoryEntry::PollEnd)
+            }
             kind => Err(CanonicalWireError::Unknown(UnknownPart::Kind(kind.code()))),
         }
     }
@@ -379,6 +433,12 @@ pub enum DecodedDmHistoryEntry {
     Read(DmHistoryRead),
     Reaction(DmHistoryReaction),
     Pin(DmHistoryPin),
+    /// Polls: a poll definition with its options and settings.
+    Poll(DmHistoryPoll),
+    /// Polls: a vote's whole current choice set.
+    PollVote(DmHistoryPollVote),
+    /// Polls: an author's early end.
+    PollEnd(DmHistoryPollEnd),
     /// #182: a friend device's local share decision, never sent to the requester.
     ShareDecision(DmHistoryShareDecision),
 }
@@ -432,6 +492,91 @@ impl DmHistoryPin {
             || all_zero(self.actor.as_bytes())
             || self.target == self.pin_delivery_id
             || self.changed_at_ms == 0
+        {
+            return Err(DmHistoryShapeError::InvalidEntry);
+        }
+        Ok(())
+    }
+}
+
+/// Polls: one account's poll definition, as its own devices and shared
+/// history replay it. `definition_delivery_id` is the definition packet's
+/// delivery id; `author` is the poll message's author.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryPoll {
+    pub target: DeliveryId,
+    pub definition_delivery_id: DeliveryId,
+    pub author: AccountId,
+    pub question: PollQuestion,
+    pub options: PollOptions,
+    pub multiple: bool,
+    pub show_voters: bool,
+    pub ends_at_ms: Option<u64>,
+    pub created_at_ms: u64,
+    pub ext: OpaqueExtensions,
+}
+
+impl DmHistoryPoll {
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        if all_zero(self.target.as_bytes())
+            || all_zero(self.definition_delivery_id.as_bytes())
+            || all_zero(self.author.as_bytes())
+            || self.target == self.definition_delivery_id
+            || self.created_at_ms == 0
+            || self.ends_at_ms == Some(0)
+            || validate_poll_question(&self.question).is_err()
+            || validate_poll_options(&self.options).is_err()
+        {
+            return Err(DmHistoryShapeError::InvalidEntry);
+        }
+        Ok(())
+    }
+}
+
+/// Polls: one voter's whole current choice set for a poll message, as the
+/// voter's other devices and shared history replay it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryPollVote {
+    pub target: DeliveryId,
+    pub vote_delivery_id: DeliveryId,
+    pub voter: AccountId,
+    pub choices: PollChoices,
+    pub voted_at_ms: u64,
+    pub ext: OpaqueExtensions,
+}
+
+impl DmHistoryPollVote {
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        if all_zero(self.target.as_bytes())
+            || all_zero(self.vote_delivery_id.as_bytes())
+            || all_zero(self.voter.as_bytes())
+            || self.target == self.vote_delivery_id
+            || self.voted_at_ms == 0
+            || self.choices & !POLL_CHOICE_BITS != 0
+        {
+            return Err(DmHistoryShapeError::InvalidEntry);
+        }
+        Ok(())
+    }
+}
+
+/// Polls: one author's early end of a poll message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryPollEnd {
+    pub target: DeliveryId,
+    pub end_delivery_id: DeliveryId,
+    pub author: AccountId,
+    pub ended_at_ms: u64,
+    pub ext: OpaqueExtensions,
+}
+
+impl DmHistoryPollEnd {
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        if all_zero(self.target.as_bytes())
+            || all_zero(self.end_delivery_id.as_bytes())
+            || all_zero(self.author.as_bytes())
+            || self.target == self.end_delivery_id
+            || self.ended_at_ms == 0
         {
             return Err(DmHistoryShapeError::InvalidEntry);
         }
@@ -616,6 +761,27 @@ canonical_body!(
     "dm-history-pin-v1",
     DM_HISTORY_PIN_ENTRY_BYTES,
     DmHistoryPin::validate_shape;
+    ext = SMALL_EXTENSION_BYTES
+);
+canonical_body!(
+    DmHistoryPoll,
+    "dm-history-poll-v1",
+    DM_HISTORY_POLL_ENTRY_BYTES,
+    DmHistoryPoll::validate_shape;
+    ext = SMALL_EXTENSION_BYTES
+);
+canonical_body!(
+    DmHistoryPollVote,
+    "dm-history-poll-vote-v1",
+    DM_HISTORY_POLL_VOTE_ENTRY_BYTES,
+    DmHistoryPollVote::validate_shape;
+    ext = SMALL_EXTENSION_BYTES
+);
+canonical_body!(
+    DmHistoryPollEnd,
+    "dm-history-poll-end-v1",
+    DM_HISTORY_POLL_END_ENTRY_BYTES,
+    DmHistoryPollEnd::validate_shape;
     ext = SMALL_EXTENSION_BYTES
 );
 canonical_body!(

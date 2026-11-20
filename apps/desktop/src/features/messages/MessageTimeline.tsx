@@ -42,7 +42,7 @@ import {
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useReadingObscured } from "../../shared/ui/overlay/useReadingObscured";
 import { useNavigate } from "react-router";
-import { LayoutGrid } from "lucide-react";
+import { LayoutGrid , Square } from "lucide-react";
 import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorkspaceSource";
 import { showDmMessage } from "./dmJump";
 import { Ban, Copy, Info, Pencil, Pin, PinOff, Reply, RotateCcw, SmilePlus, Trash2 } from "lucide-react";
@@ -74,6 +74,9 @@ import {
 } from "../../bridge/backend";
 import type { ScopedReaction } from "../../bridge/scopedMessageDto";
 import { ScopedReactionBar } from "../scopedSpaces/ScopedReactionBar";
+import { PollCard, directPollVoters } from "../messageBody/PollCard";
+import { withPollCard } from "../messageBody/pollBody";
+import { endDirectPoll, setDirectPollVote } from "../../bridge/backend";
 import { ScopedReactionPicker } from "../scopedSpaces/ScopedReactionPicker";
 import {
   DM_REACTION_DEBOUNCE_MS,
@@ -948,6 +951,14 @@ const DirectMessageRow = memo(function DirectMessageRow({
         onSelect: startReply,
       });
     }
+    if (message.poll?.canEnd === true) {
+      items.push({
+        id: "end-poll",
+        label: messages.scopedSpaces.pollEnd,
+        icon: <Square aria-hidden="true" />,
+        onSelect: () => void requestEndPoll(),
+      });
+    }
     if (message.text.trim().length > 0) {
       items.push({
         id: "copy",
@@ -1021,12 +1032,63 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const hasMenu =
     message.text.trim().length > 0 || actionable || replyable || changeable || reactable;
 
+  const votePoll = useCallback(
+    async (choices: number): Promise<boolean> => {
+      try {
+        await setDirectPollVote(message.peerAccountId, message.deliveryId, choices);
+        return true;
+      } catch (error) {
+        toast.show({
+          tone: "danger",
+          title: messages.scopedSpaces.pollFailed,
+          description: messages.scopedSpaces.errorMessage(commandErrorCode(error)),
+        });
+        return false;
+      }
+    },
+    [message.deliveryId, message.peerAccountId, messages, toast],
+  );
+
+  const requestEndPoll = useCallback(async () => {
+    const answer = await confirm({
+      title: messages.scopedSpaces.pollEndTitle,
+      description: messages.scopedSpaces.pollEndDetail,
+      confirmLabel: messages.scopedSpaces.pollEnd,
+      tone: "danger",
+      target: {
+        key: `dm-poll:${message.deliveryId}`,
+        isCurrent: () => message.poll?.canEnd === true,
+      },
+    });
+    if (answer.status !== "confirmed") return;
+    try {
+      await endDirectPoll(message.peerAccountId, message.deliveryId);
+    } catch (error) {
+      toast.show({
+        tone: "danger",
+        title: messages.scopedSpaces.pollFailed,
+        description: messages.scopedSpaces.errorMessage(commandErrorCode(error)),
+      });
+    }
+  }, [confirm, message.deliveryId, message.peerAccountId, message.poll?.canEnd, messages, toast]);
+
   // The files a message carries (test round 1, T29h) under its text and the cards that come with it.
   const files = message.attachments;
+  const shown = message.poll == null
+    ? body
+    : withPollCard(
+        body,
+        <PollCard
+          poll={message.poll}
+          naming={reactionNaming}
+          voters={directPollVoters(message.peerAccountId, message.deliveryId)}
+          onVote={votePoll}
+        />,
+      );
   const content: MessageRowContent = {
     kind: "available",
-    text: editing ? null : body.text,
-    body: body.body,
+    text: editing ? null : shown.text,
+    body: shown.body,
     embeds: editing ? (
       <DmMessageEditor
         peerAccountId={message.peerAccountId}
@@ -1036,7 +1098,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
         onDone={endEdit}
       />
     ) : (
-      body.embeds
+      shown.embeds
     ),
     attachments:
       files.length === 0 ? undefined : (
