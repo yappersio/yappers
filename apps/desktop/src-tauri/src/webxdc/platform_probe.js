@@ -2,7 +2,8 @@
 // main page when the native child view has no debugger endpoint. It creates an
 // account in a fresh data directory, opens the hostile fixture against a
 // loopback sink twice (the second run proves the encrypted storage survives a
-// close), delivers one host update each time, reads the live probe state back,
+// close), stores one update from the instance's peer each time and lets the
+// product delivery pass hand it to the app, reads the live probe state back,
 // closes the view and writes one JSON report for `webxdc-probe.mjs`.
 //
 // Opening a new account slot reloads the main page, so the phase and the
@@ -197,6 +198,7 @@
         updates: null,
         status: null,
         proxyProbe: null,
+        incomingSent: false,
         closed: null,
       };
       await persist(state);
@@ -210,6 +212,16 @@
       60_000,
       "the app did not register its update listener",
     );
+    // An incoming update from the instance's peer, stored and delivered by the
+    // product path; the app's listener must receive it with the peer's sender.
+    if (!current.incomingSent) {
+      await invoke("webxdc_e2e_deliver_update", {
+        payload: JSON.stringify({ probe: "incoming", run: number }),
+        sequence: number,
+      });
+      current.incomingSent = true;
+      await persist(state);
+    }
     await waitFor(
       async () => (await snapshot())?.done === true,
       180_000,

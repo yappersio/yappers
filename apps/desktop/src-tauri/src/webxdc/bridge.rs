@@ -997,4 +997,81 @@ mod tests {
             "heartbeat"
         ));
     }
+
+    /// Review item 8: the delivery script built from a stored row carries the
+    /// instance's keyed digests only; no raw account or device id of the author,
+    /// the peer or the causal set ever reaches the page.
+    #[test]
+    fn a_delivered_update_never_carries_raw_account_or_device_ids() {
+        let (scope, _directory) = scope(bridge(), true);
+        let author_device = hub_core::ids::DeviceId::from_bytes([0x21; 32]);
+        let instance = hub_app::webxdc::decode_instance_hex(&scope.instance).unwrap();
+        let store = scope.state.store_for_test();
+        let first = store
+            .webxdc_state()
+            .append_update(
+                scope.account,
+                &instance,
+                scope.peer,
+                author_device,
+                1,
+                br#"{"vote":"yes"}"#.to_vec(),
+                "voted".to_owned(),
+                Vec::new(),
+                1_000,
+                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+            )
+            .unwrap();
+        assert!(matches!(
+            first,
+            hub_store::WebxdcUpdateOutcome::Inserted { .. }
+        ));
+        let seen = hub_core::webxdc::WebxdcSeen {
+            account: scope.peer,
+            device: author_device,
+            serial: 1,
+        };
+        store
+            .webxdc_state()
+            .append_update(
+                scope.account,
+                &instance,
+                scope.peer,
+                author_device,
+                2,
+                br#"{"vote":"no"}"#.to_vec(),
+                String::new(),
+                vec![seen],
+                1_100,
+                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+            )
+            .unwrap();
+        let stored = scope
+            .state
+            .webxdc_updates_after(scope.account, &scope.instance, 0, 8)
+            .unwrap();
+        assert_eq!(stored.len(), 2);
+        let raw = [
+            crate::state::encode_id(scope.account.as_bytes()),
+            crate::state::encode_id(scope.peer.as_bytes()),
+            crate::state::encode_id(author_device.as_bytes()),
+        ];
+        for update in &stored {
+            let script =
+                BridgeState::delivery_script(&DeliveredUpdate::from_stored(update).unwrap());
+            for id in &raw {
+                assert!(!script.contains(id.as_str()), "a raw id reached the page");
+            }
+            assert!(
+                script.contains(&update.sender.addr),
+                "the keyed sender is there"
+            );
+        }
+        assert!(
+            stored[1]
+                .seen
+                .iter()
+                .all(|entry| !raw.contains(&entry.addr))
+        );
+    }
 }

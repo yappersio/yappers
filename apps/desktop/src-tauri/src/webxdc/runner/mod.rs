@@ -693,6 +693,16 @@ impl RunnerSlot {
         Ok(())
     }
 
+    /// The account and instance handle of the open view, for the runtime-e2e
+    /// probe's incoming update.
+    #[cfg(feature = "runtime-e2e")]
+    pub(crate) fn open_instance(&self) -> Option<(AccountId, String)> {
+        lock_host(&self.host)
+            .meta
+            .as_ref()
+            .map(|meta| (meta.account, meta.instance.clone()))
+    }
+
     /// The update payloads of the open instance, in local arrival order, for
     /// the runtime-e2e probe's order check.
     #[cfg(feature = "runtime-e2e")]

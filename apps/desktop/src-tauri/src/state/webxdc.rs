@@ -415,6 +415,44 @@ impl DesktopState {
             .map_err(|_| WebxdcHostError::StateUnavailable)
     }
 
+    /// One update from the probe instance's peer, through the product's store
+    /// write, so the platform probe proves an incoming update reaches the page
+    /// with the peer's keyed sender. Only an unsigned runtime-e2e build has it.
+    #[cfg(feature = "runtime-e2e")]
+    pub(crate) fn webxdc_append_probe_peer_update(
+        &self,
+        account: AccountId,
+        instance_hex: &str,
+        payload: Vec<u8>,
+        sequence: u64,
+    ) -> Result<(), WebxdcHostError> {
+        let instance =
+            decode_instance_hex(instance_hex).ok_or(WebxdcHostError::InstanceUnavailable)?;
+        let record = self
+            .app
+            .webxdc()
+            .instance(account, &instance)
+            .map_err(|_| WebxdcHostError::StateUnavailable)?
+            .ok_or(WebxdcHostError::InstanceUnavailable)?;
+        self.app
+            .store()
+            .webxdc_state()
+            .append_update(
+                account,
+                &instance,
+                record.peer,
+                hub_core::ids::DeviceId::from_bytes([0x0b; 32]),
+                sequence,
+                payload,
+                "incoming probe".to_owned(),
+                Vec::new(),
+                hub_core::time::unix_now_ms_saturating(),
+                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+            )
+            .map(|_| ())
+            .map_err(|_| WebxdcHostError::StateUnavailable)
+    }
+
     /// Every update payload of one instance, in local arrival order, for the
     /// runtime-e2e probe's order check.
     #[cfg(feature = "runtime-e2e")]

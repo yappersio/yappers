@@ -598,6 +598,8 @@ pub fn run() {
             #[cfg(all(desktop, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_open_hostile,
             #[cfg(all(desktop, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_deliver_update,
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_updates,
             #[cfg(all(desktop, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_probe_snapshot,

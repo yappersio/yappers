@@ -43,6 +43,25 @@ export function assertPlatformRunStatus(run, label, platform) {
   );
 }
 
+/// The update the host stored from the instance's peer reached the app's
+/// listener, with a keyed sender that is not the page's own (review item 8).
+export function assertIncomingUpdate(run, label, number) {
+  const updates = Array.isArray(run.probe?.listenerUpdates) ? run.probe.listenerUpdates : [];
+  const incoming = updates.find(
+    (update) => update?.payload?.probe === "incoming" && update.payload.run === number,
+  );
+  assert.ok(incoming, `${label}: the peer's update did not reach the app's listener`);
+  const sender = incoming.yappers?.sender?.addr ?? "";
+  assert.match(sender, /^[0-9a-f]{64}$/u, `${label}: the incoming sender must be a keyed address`);
+  const own = updates.find((update) => update?.payload?.probe === "delivered");
+  assert.ok(own, `${label}: the page's own update must be there to compare with`);
+  assert.notEqual(
+    sender,
+    own.yappers?.sender?.addr,
+    `${label}: the incoming update must carry the peer's sender, not the page's`,
+  );
+}
+
 /// Wait for the injected main-page probe to write its final report, or fail
 /// with the app's stderr when the process exits or the report stops moving.
 export async function waitForReport(

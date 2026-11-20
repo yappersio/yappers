@@ -28,7 +28,11 @@ import {
   assertRuntimeE2eExecutable,
   runtimeTargetDirectory,
 } from "./runtime/runtime-feature.mjs";
-import { assertPlatformRunStatus, waitForReport } from "./webxdc-platform-checks.mjs";
+import {
+  assertIncomingUpdate,
+  assertPlatformRunStatus,
+  waitForReport,
+} from "./webxdc-platform-checks.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
@@ -568,6 +572,7 @@ async function runPlatformSmoke() {
       assertPlatformRunStatus(run, label, process.platform);
       const probe = run.probe;
       assert.ok(probe && probe.done === true, `${label}: the app did not finish its probe`);
+      assertIncomingUpdate(run, label, index + 1);
       const burst = assertBurstUpdates(run.updates, label);
       probe.results.update_burst = {
         probe: "update_burst",

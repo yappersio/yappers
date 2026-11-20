@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { assertPlatformRunStatus, waitForReport } from "./webxdc-platform-checks.mjs";
+import {
+  assertIncomingUpdate,
+  assertPlatformRunStatus,
+  waitForReport,
+} from "./webxdc-platform-checks.mjs";
 
 function healthyRun(overrides = {}) {
   return {
@@ -88,4 +92,19 @@ test("a persistent store or a surviving data directory fails the run", () => {
     () => assertPlatformRunStatus(healthyRun({ closed: { dataDirRemoved: false } }), "run 1", "linux"),
     /view data directory must be gone/,
   );
+});
+
+function probeWith(updates) {
+  return { probe: { listenerUpdates: updates } };
+}
+
+const OWN = { payload: { probe: "delivered" }, yappers: { sender: { addr: "a".repeat(64) } } };
+
+test("the peer's incoming update must reach the listener with the peer's keyed sender", () => {
+  const incoming = { payload: { probe: "incoming", run: 1 }, yappers: { sender: { addr: "b".repeat(64) } } };
+  assert.doesNotThrow(() => assertIncomingUpdate(probeWith([OWN, incoming]), "run 1", 1));
+  assert.throws(() => assertIncomingUpdate(probeWith([OWN]), "run 1", 1), /did not reach/);
+  const echoed = { ...incoming, yappers: { sender: { addr: "a".repeat(64) } } };
+  assert.throws(() => assertIncomingUpdate(probeWith([OWN, echoed]), "run 1", 1), /peer's sender/);
+  assert.throws(() => assertIncomingUpdate(probeWith([OWN, incoming]), "run 2", 2), /did not reach/);
 });

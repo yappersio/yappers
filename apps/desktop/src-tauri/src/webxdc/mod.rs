@@ -875,6 +875,40 @@ fn seed_probe_instance(
     Ok(())
 }
 
+/// Store one update from the open probe instance's peer and run the product
+/// delivery pass, so the platform probe proves an incoming update reaches the
+/// app's listener (review item 8). Only an unsigned runtime-e2e build has it.
+#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[tauri::command]
+pub(crate) async fn webxdc_e2e_deliver_update(
+    app: AppHandle,
+    state: Active,
+    payload: String,
+    sequence: u64,
+) -> Result<WebxdcStatus, CommandError> {
+    let payload: serde_json::Value = serde_json::from_str(&payload)
+        .map_err(|_| CommandError::from_code("webxdc_invalid_request"))?;
+    let encoded = serde_json::to_vec(&payload)
+        .map_err(|_| CommandError::from_code("webxdc_invalid_request"))?;
+    if encoded.len() > bridge::MAX_UPDATE_BYTES || sequence == 0 {
+        return Err(CommandError::from_code("webxdc_invalid_request"));
+    }
+    let runner = &status_slot().runner;
+    let (account, instance) = runner
+        .open_instance()
+        .ok_or_else(|| CommandError::from_code("webxdc_not_open"))?;
+    state
+        .webxdc_append_probe_peer_update(account, &instance, encoded, sequence)
+        .map_err(|_| CommandError::from_code("webxdc_storage_unavailable"))?;
+    let current = crate::account_host::current(&app)
+        .ok_or_else(|| CommandError::from_code("webxdc_not_open"))?;
+    runner
+        .deliver_all_pending(&app, &current)
+        .await
+        .map_err(|_| CommandError::from_code("webxdc_not_open"))?;
+    Ok(runner.status())
+}
+
 /// The update payloads the store holds for the open instance, in arrival order,
 /// so the probe can prove a burst arrives whole and in order.
 #[cfg(all(desktop, feature = "runtime-e2e"))]
