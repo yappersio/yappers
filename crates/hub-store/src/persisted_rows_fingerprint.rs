@@ -270,6 +270,10 @@ pub fn read_only_fingerprints(data_dir: &Path) -> Result<ReadOnlyFingerprints, S
 /// audit bookkeeping. The data fingerprint leaves them out so an update's user rows can be
 /// compared exactly; the full fingerprint still covers every table.
 const OPERATIONAL_TABLES: &[&str] = &[
+    "account_view_dirty_peers",
+    "account_view_header",
+    "account_view_peers",
+    "account_view_state",
     "audio_sessions",
     "content_lease_contents",
     "content_lease_expiries",
@@ -278,6 +282,7 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "content_pin_reconciliation",
     "content_pin_usage",
     "device_routes",
+    "document_account_index",
     "hub_card_current",
     "hub_cards",
     "inbox",
@@ -332,6 +337,7 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "message_archive_log_meta",
     "message_archive_pending",
     "message_archive_pending_cleanup",
+    "message_archive_poll_tallies",
     "message_archive_usage",
     "meta",
     "mirror_content_interests",
@@ -372,8 +378,12 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "room_scoped_history_window",
     "room_scoped_last_seen",
     "room_scoped_late_unread",
+    "room_scoped_poll_tallies",
+    "room_scoped_poll_voters",
     "room_scoped_read_markers",
     "room_scoped_touches",
+    "space_wake_cleared_registration_counts",
+    "space_wake_cleared_registrations",
     "space_wake_members",
     "space_wake_registration_counts",
     "space_wake_registrations",
@@ -391,10 +401,6 @@ const USER_DATA_TABLES: &[&str] = &[
     "account_blocks",
     "account_core_anchors",
     "account_evidence_revision",
-    "account_view_accepted_contacts",
-    "account_view_accepted_peers",
-    "account_view_checkpoints",
-    "account_view_touched_pairs",
     "backup_held_copies",
     "backup_held_meta",
     "backup_holder_checks",
@@ -437,6 +443,10 @@ const USER_DATA_TABLES: &[&str] = &[
     "message_archive_local_cleared_deliveries",
     "message_archive_local_clears",
     "message_archive_own_floors",
+    "message_archive_poll_ends",
+    "message_archive_poll_owed",
+    "message_archive_poll_votes",
+    "message_archive_polls",
     "message_archive_quarantine",
     "message_archive_reactions",
     "message_archive_read_cursors",
@@ -448,6 +458,7 @@ const USER_DATA_TABLES: &[&str] = &[
     "own_room_link_keys",
     "pairing_bootstraps",
     "pairing_catch_up",
+    "parked_backup_relationships",
     "parked_unknown",
     "pending_account_restore",
     "pending_send_receipts",
@@ -515,6 +526,9 @@ const USER_DATA_TABLES: &[&str] = &[
     "room_scoped_owed_join_seals",
     "room_scoped_owed_rotation",
     "room_scoped_pending_leaves",
+    "room_scoped_poll_definitions",
+    "room_scoped_poll_ends",
+    "room_scoped_poll_votes",
     "room_scoped_postings",
     "room_scoped_reaction_chips",
     "room_scoped_reaction_reactors",
@@ -781,7 +795,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            235 + crate::mailbox::schema::TABLES.len()
+            234 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();
