@@ -400,7 +400,7 @@ impl HubApp {
         outcome
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) async fn create_seeded_account_platform_fixture(
         &self,
         words: &str,

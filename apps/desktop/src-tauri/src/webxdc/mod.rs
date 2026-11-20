@@ -576,6 +576,68 @@ pub(crate) fn webxdc_e2e_probe_proxy() -> Result<u64, CommandError> {
         .map_err(|_| CommandError::from_code("webxdc_not_open"))
 }
 
+/// The process's native application windows, for the platform smoke's popup
+/// check: on WebKitGTK a popup can only appear as a new `gtk::ApplicationWindow`
+/// that wry's `create` handler builds, and on macOS as a new `NSWindow` in
+/// `NSApp.windows` (every one, hidden or not), since WKWebView refuses a
+/// gestureless `window.open` before the runner's handler. `None` on Windows,
+/// whose engine always reaches that handler, which records the refusal.
+#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[tauri::command]
+pub(crate) async fn webxdc_e2e_native_windows(
+    app: AppHandle,
+) -> Result<Option<usize>, CommandError> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let count = gtk::Window::list_toplevels()
+                .iter()
+                .filter(|window| window.is::<gtk::ApplicationWindow>())
+                .count();
+            let _ = sender.send(count);
+        })
+        .map_err(|_| CommandError::from_code("webxdc_open_failed"))?;
+        receiver
+            .await
+            .map(Some)
+            .map_err(|_| CommandError::from_code("webxdc_open_failed"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{msg_send, rc::Retained, runtime::AnyClass};
+        use objc2_foundation::NSArray;
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let count = AnyClass::get(c"NSApplication").map(|class| {
+                // SAFETY: AppKit getters read on the main thread; both may answer nil.
+                let windows: Option<Retained<NSArray>> = unsafe {
+                    let application: Option<Retained<objc2::runtime::AnyObject>> =
+                        msg_send![class, sharedApplication];
+                    match application {
+                        Some(application) => msg_send![&*application, windows],
+                        None => None,
+                    }
+                };
+                windows.map_or(0, |windows| windows.count())
+            });
+            let _ = sender.send(count);
+        })
+        .map_err(|_| CommandError::from_code("webxdc_open_failed"))?;
+        receiver
+            .await
+            .map_err(|_| CommandError::from_code("webxdc_open_failed"))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = app;
+        Ok(None)
+    }
+}
+
 /// The hostile fixture's live probe state, for the platform smoke that has no
 /// debugger attached to the native child view. Returns a JSON string, or the
 /// string `null` before the page has installed its probe object.

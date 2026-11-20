@@ -545,6 +545,10 @@ pub fn free_space(path: &Path) -> StoreResult<u64> {
 
 /// Bytes available on the filesystem holding `path`.
 #[cfg(unix)]
+#[allow(
+    clippy::useless_conversion,
+    reason = "statvfs block counts are u64 on Linux but u32 on macOS"
+)]
 pub fn free_space(path: &Path) -> StoreResult<u64> {
     use std::ffi::CString;
     let path = CString::new(path.as_os_str().as_encoded_bytes())
@@ -554,10 +558,7 @@ pub fn free_space(path: &Path) -> StoreResult<u64> {
     if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
         return Err(StoreError::Corrupt("cannot read free disk space"));
     }
-    // `f_bavail` and `f_frsize` are 32 bits on some unix targets and 64 on others.
-    #[allow(clippy::useless_conversion)]
-    let free = u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize));
-    Ok(free)
+    Ok(u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize)))
 }
 
 /// Bytes available on the filesystem holding `path`.

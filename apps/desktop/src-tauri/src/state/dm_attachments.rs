@@ -1065,7 +1065,7 @@ impl DesktopState {
     /// `destination_parent`, the DM twin of `scoped_export_attachment`: under
     /// the sender's file name made safe, never replacing a file (`name (n).ext`
     /// when the name is taken). `dm_attachment_not_downloaded` until fetched.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub async fn dm_export_attachment(
         &self,
         peer_account_id: String,

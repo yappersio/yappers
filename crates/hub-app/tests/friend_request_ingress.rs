@@ -14,6 +14,8 @@ use hub_app::{
     LocalDiagnosticRuntime, ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState,
     RetryPolicy, StateInvalidationScope,
 };
+#[cfg(windows)]
+use hub_core::ids::DeviceId;
 use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
@@ -24,7 +26,7 @@ use hub_core::{
         derive_document_id, derive_operation_id, derive_scope_id,
     },
     hub_card::HubCardUnsigned,
-    ids::{AccountId, DeliveryId, DeviceId, FriendRequestId, IrohEndpointId},
+    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId},
     manifest::{
         DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned,
         GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes, RelayUrls,
@@ -545,6 +547,7 @@ fn finalized_authority(
     sequence.finalize()
 }
 
+#[cfg(windows)]
 fn artifact_page_count(page_plan: &ArtifactAuthorityPagePlan) -> usize {
     let mut cursor = page_plan.cursor();
     let mut count = 0;
@@ -2936,6 +2939,8 @@ mod current_account;
 mod current_admission;
 #[path = "friend_request_ingress/friend_packet_authority_tests.rs"]
 mod friend_packet_authority_tests;
+// Its only test is Windows-only, so the module is too.
+#[cfg(windows)]
 #[path = "friend_request_ingress/proofless_runtime_tests.rs"]
 mod proofless_runtime_tests;
 mod support;

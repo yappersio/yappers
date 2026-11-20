@@ -1377,13 +1377,18 @@ pub async fn show_pairing_code(
     let invitation_state = std::sync::Arc::clone(state.state());
     let (stop, stopped) = tokio::sync::oneshot::channel();
     state.runtime().spawn("pairing-invitation", async move {
-        let result = tokio::select! {
-            result = invitation_state.drive_pairing_invitation(handle, session_id, |update| {
+        // Boxed as `dyn Send`: on Linux the spawn's `Send` proof otherwise walks
+        // through the network start into iroh's netlink types and overflows.
+        let drive: Pin<Box<dyn Future<Output = _> + Send + '_>> = Box::pin(
+            invitation_state.drive_pairing_invitation(handle, session_id, |update| {
                 emit_revision(&task_app, &invitation_state, update.revision());
                 if matches!(update, crate::state::PairingInvitationUpdate::Claimed(_)) {
                     restore_pairing_code_capture(&task_app, &invitation_state);
                 }
-            }) => Some(result),
+            }),
+        );
+        let result = tokio::select! {
+            result = drive => Some(result),
             _ = stopped => None,
         };
         if root_opened {
@@ -2022,7 +2027,11 @@ pub async fn remove_devices(
             let background = app.clone();
             let removal_state = std::sync::Arc::clone(state.state());
             state.runtime().spawn("device-removal", async move {
-                let revision = removal_state.finish_device_removal(follow_up).await;
+                // Boxed as `dyn Send` for the same Linux `Send` proof depth as
+                // the pairing invitation task.
+                let finish: Pin<Box<dyn Future<Output = u64> + Send + '_>> =
+                    Box::pin(removal_state.finish_device_removal(follow_up));
+                let revision = finish.await;
                 emit_revision(&background, &removal_state, revision);
             });
             Ok(response)

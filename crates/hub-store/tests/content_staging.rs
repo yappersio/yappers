@@ -1,6 +1,8 @@
 use std::io::Read;
 
-use hub_store::{ContentSourceFile, ContentStagingError};
+use hub_store::ContentSourceFile;
+#[cfg(windows)]
+use hub_store::ContentStagingError;
 
 const PLAINTEXT: &[u8] = b"staged verified content";
 

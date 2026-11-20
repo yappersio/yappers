@@ -1,9 +1,8 @@
 use std::{path::Path, sync::Arc};
 
-use hub_crypto::{
-    AccountMnemonic, DeviceRecoveryMaterial, VaultPassword, VaultProtectorKind, VaultRecord,
-    VaultRecordKind,
-};
+use hub_crypto::{AccountMnemonic, DeviceRecoveryMaterial, VaultPassword};
+#[cfg(windows)]
+use hub_crypto::{VaultProtectorKind, VaultRecord, VaultRecordKind};
 use hub_net::EndpointMode;
 
 use super::*;

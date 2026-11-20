@@ -157,7 +157,7 @@ impl ConfirmedAccountPairingApproval {
 
 impl AccountNetworkSupervisor {
     /// Test-only approval whose gate answers Match.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) async fn approve_pairing_for_test(
         &mut self,
         qr: &PairingQrPayload,
@@ -1242,6 +1242,7 @@ mod tests {
         .unwrap();
     }
 
+    #[cfg(windows)]
     async fn wait_for_device_status(
         app: &HubApp,
         device_id: hub_core::ids::DeviceId,

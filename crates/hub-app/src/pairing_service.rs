@@ -1313,7 +1313,7 @@ where
             .send(PairingComparisonEvent::Ended(reason));
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn comparison_confirm_for_test(
         &self,
         session_id: PairingSessionId,
@@ -1336,7 +1336,7 @@ where
     }
 
     /// Test-only: the next own-tag answer carries a wrong tag, as a faulty joiner would send.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn answer_wrong_comparison_tag_for_test(&self) {
         self.answer_wrong_comparison_tag
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1358,7 +1358,7 @@ where
         answer
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn auto_match_comparisons_for_test(&self) {
         self.auto_match_comparison
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1389,7 +1389,7 @@ where
     }
 
     /// The T49 gate tests need the person to answer explicitly.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn manual_comparison_for_test(&self) {
         self.auto_match_comparison
             .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1795,7 +1795,7 @@ fn record_authorization_proposal_for_test(session_id: PairingSessionId) {
 }
 
 /// Test-only: how many authorization requests for `session_id` reached the joiner.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn authorization_proposals_recorded_for_test(session_id: PairingSessionId) -> usize {
     authorization_proposals_for_test()
         .lock()
@@ -1814,7 +1814,7 @@ fn authorization_proposals_for_test() -> &'static Mutex<Vec<PairingSessionId>> {
 
 /// Test-only: whether `endpoint_id` closed a pairing connection with the comparison-ended
 /// close code and reached [`PairingConfirmationService::comparison_ended_by_peer`].
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn peer_comparison_end_recorded_for_test(
     endpoint_id: &hub_core::ids::IrohEndpointId,
 ) -> bool {

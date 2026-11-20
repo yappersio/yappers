@@ -29,7 +29,11 @@ import {
   assertRuntimeE2eExecutable,
   runtimeTargetDirectory,
 } from "./runtime/runtime-feature.mjs";
-import { assertPlatformRunStatus, waitForReport } from "./webxdc-platform-checks.mjs";
+import {
+  assertPlatformRunStatus,
+  assertWindowOpenRefused,
+  waitForReport,
+} from "./webxdc-platform-checks.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
@@ -686,10 +690,7 @@ async function runPlatformSmoke() {
         run.status?.refusedNavigations?.some((url) => url.includes("scripted.svg")),
         `${label}: SVG navigation was not refused: ${JSON.stringify(run.status?.refusedNavigations)}`,
       );
-      assert.ok(
-        run.status?.refusedNewWindows?.some((url) => url.includes("/window-open")),
-        `${label}: window.open was not refused: ${JSON.stringify(run.status?.refusedNewWindows)}`,
-      );
+      assertWindowOpenRefused(run, probe.results, label);
       assert.ok(
         run.status?.pageLoads?.some((line) => line.includes("/index.html")),
         `${label}: the app view did not load the xdc document: ${JSON.stringify(run.status?.pageLoads)}`,
