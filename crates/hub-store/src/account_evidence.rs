@@ -131,14 +131,18 @@ pub(crate) fn record_accepted_contacts_in_write(
     accepted.sort_unstable();
     accepted.dedup();
     accepted_index::publish(write, account_id, &accepted)?;
-    crate::profile_cache::reclaim_in_write(
+    let accepted_accounts = accepted
+        .iter()
+        .copied()
+        .map(AccountId::from_bytes)
+        .collect();
+    crate::profile_cache::reclaim_in_write(write, account_id, &accepted_accounts)?;
+    // Review H2: a friend blocked or removed loses its waiting mini app updates here.
+    crate::webxdc_state::reclaim_pending_in_write(
         write,
         account_id,
-        &accepted
-            .iter()
-            .copied()
-            .map(AccountId::from_bytes)
-            .collect(),
+        &accepted_accounts,
+        hub_core::time::unix_now_ms_saturating(),
     )?;
     write
         .open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?

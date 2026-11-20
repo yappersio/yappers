@@ -63,6 +63,12 @@ impl Maintenance {
         issues += records.issues;
         let sends = repo.retire_sends(account, now)?;
         issues += sends.issues;
+        // Review H2: a mini app update still waiting for its instance past its TTL goes
+        // here, at start and on every retention turn, not only when the instance is touched.
+        if let Err(error) = store.webxdc_state().sweep_expired_pending(account, now) {
+            tracing::debug!(%error, "mini app waiting updates could not be swept");
+            issues += 1;
+        }
         more |= sends.scanned == 64;
         Ok((issues, more))
     }

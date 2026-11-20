@@ -276,9 +276,17 @@ pub const WEBXDC_AUTHOR_RATE_BURST: u32 = 60;
 /// How long one author's full burst takes to refill.
 pub const WEBXDC_AUTHOR_RATE_WINDOW_MS: u64 = 60_000;
 
-/// The most updates one instance may hold before its DM arrives. It matches the remote
-/// author's burst, so everything the buffer holds can be applied when the instance lands.
+/// The most updates one instance may hold from this account's own devices before its DM
+/// arrives. It matches the remote author's burst, so everything the buffer holds can be applied
+/// when the instance lands.
 pub const WEBXDC_PENDING_UPDATES_PER_INSTANCE: usize = 60;
+
+/// The most updates one friend may have waiting, across every instance id it names: the
+/// instance id is the sender's choice, so the bound is the sender's, not the instance's.
+pub const WEBXDC_PENDING_UPDATES_PER_AUTHOR: usize = 60;
+
+/// The most bytes of sealed rows one friend may have waiting, across every instance id.
+pub const WEBXDC_PENDING_BYTES_PER_AUTHOR: usize = 512 * 1024;
 
 /// A waiting update older than this is deleted instead of applied.
 pub const WEBXDC_PENDING_UPDATE_TTL_MS: u64 = 24 * 60 * 60 * 1000;
@@ -352,16 +360,50 @@ fn take_author_token(
     Ok(allowed)
 }
 
+/// A waiting row's key leads with the author, so one prefix scan bounds a sender across every
+/// instance id it names: account, author account, instance, author device, author serial.
+fn pending_author_prefix(account: AccountId, author_account: AccountId) -> Vec<u8> {
+    let mut key = Vec::with_capacity(AccountId::BYTE_LEN * 2);
+    key.extend_from_slice(account.as_bytes());
+    key.extend_from_slice(author_account.as_bytes());
+    key
+}
+
+fn pending_instance_prefix(
+    account: AccountId,
+    author_account: AccountId,
+    instance: &WebxdcInstanceId,
+) -> Vec<u8> {
+    let mut key = pending_author_prefix(account, author_account);
+    key.extend_from_slice(instance);
+    key
+}
+
 fn pending_key(
     account: AccountId,
     instance: &WebxdcInstanceId,
     update: &WebxdcPendingUpdate,
 ) -> Vec<u8> {
-    let mut key = update_prefix(account, instance);
-    key.extend_from_slice(update.author_account.as_bytes());
+    let mut key = pending_instance_prefix(account, update.author_account, instance);
     key.extend_from_slice(update.author_device.as_bytes());
     key.extend_from_slice(&update.author_serial.to_be_bytes());
     key
+}
+
+/// The instance a waiting row's key names.
+fn pending_key_instance(key: &[u8]) -> Option<WebxdcInstanceId> {
+    key.get(AccountId::BYTE_LEN * 2..AccountId::BYTE_LEN * 2 + INSTANCE_ID_BYTES)?
+        .try_into()
+        .ok()
+}
+
+/// The author account a waiting row's key names.
+fn pending_key_author(key: &[u8]) -> Option<AccountId> {
+    let bytes: [u8; 32] = key
+        .get(AccountId::BYTE_LEN..AccountId::BYTE_LEN * 2)?
+        .try_into()
+        .ok()?;
+    Some(AccountId::from_bytes(bytes))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -408,12 +450,8 @@ fn encode_pending(
     Ok(encoded)
 }
 
-fn decode_pending(
-    row: &[u8],
-    key: &hub_crypto::WebxdcStorageKey,
-    account: AccountId,
-    instance: &WebxdcInstanceId,
-) -> Result<WebxdcPendingUpdate, WebxdcStateError> {
+/// A waiting row's clear part: its author, sequence and arrival time, read without the key.
+fn decode_pending_outer(row: &[u8]) -> Result<SealedPendingRow, WebxdcStateError> {
     let (version, encoded) = row
         .split_first()
         .ok_or(WebxdcStateError::Corrupt("pending update row is empty"))?;
@@ -422,8 +460,17 @@ fn decode_pending(
             "pending update row version is unsupported",
         ));
     }
-    let stored: SealedPendingRow = postcard::from_bytes(encoded)
-        .map_err(|_| WebxdcStateError::Corrupt("pending update row does not decode"))?;
+    postcard::from_bytes(encoded)
+        .map_err(|_| WebxdcStateError::Corrupt("pending update row does not decode"))
+}
+
+fn decode_pending(
+    row: &[u8],
+    key: &hub_crypto::WebxdcStorageKey,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+) -> Result<WebxdcPendingUpdate, WebxdcStateError> {
+    let stored = decode_pending_outer(row)?;
     let instance_hex = data_encoding::HEXLOWER.encode(instance);
     let plaintext = key
         .open(account, &instance_hex, &stored.sealed)
@@ -453,8 +500,10 @@ fn decode_pending(
     Ok(update)
 }
 
-/// Keep an update whose instance is not here yet. The per-instance buffer is bounded and
-/// old rows expire, so a sender that never sends the instance cannot grow the store.
+/// Keep an update whose instance is not here yet. A friend's waiting rows are bounded in count
+/// and bytes across every instance id it names (the id is its choice); this account's own
+/// devices are bounded per instance. Rows past their TTL go on every buffer and every sweep
+/// ([`sweep_pending_in_write`]), so a sender that never sends the instance cannot grow the store.
 fn buffer_pending_update(
     write: &redb::WriteTransaction,
     key_for_row: &hub_crypto::WebxdcStorageKey,
@@ -462,8 +511,15 @@ fn buffer_pending_update(
     instance: &WebxdcInstanceId,
     update: WebxdcPendingUpdate,
 ) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
-    let prefix = update_prefix(account, instance);
+    let own = update.author_account == account;
+    let prefix = if own {
+        pending_instance_prefix(account, account, instance)
+    } else {
+        pending_author_prefix(account, update.author_account)
+    };
+    let row_key = pending_key(account, instance, &update);
     let mut live = 0_usize;
+    let mut live_bytes = 0_usize;
     let mut expired = Vec::new();
     let mut existing = None;
     {
@@ -473,7 +529,7 @@ fn buffer_pending_update(
             if !key.value().starts_with(&prefix) {
                 break;
             }
-            let stored = decode_pending(value.value(), key_for_row, account, instance)?;
+            let stored = decode_pending_outer(value.value())?;
             if update.received_at_ms.saturating_sub(stored.received_at_ms)
                 > WEBXDC_PENDING_UPDATE_TTL_MS
             {
@@ -481,11 +537,14 @@ fn buffer_pending_update(
                 continue;
             }
             live += 1;
-            if stored.author_account == update.author_account
-                && stored.author_device == update.author_device
-                && stored.author_serial == update.author_serial
-            {
-                existing = Some(stored);
+            live_bytes = live_bytes.saturating_add(value.value().len());
+            if key.value() == row_key.as_slice() {
+                existing = Some(decode_pending(
+                    value.value(),
+                    key_for_row,
+                    account,
+                    instance,
+                )?);
             }
         }
     }
@@ -507,15 +566,106 @@ fn buffer_pending_update(
             },
         );
     }
-    if live >= WEBXDC_PENDING_UPDATES_PER_INSTANCE {
+    let encoded = encode_pending(&update, key_for_row, account, instance)?;
+    let full = if own {
+        live >= WEBXDC_PENDING_UPDATES_PER_INSTANCE
+    } else {
+        live >= WEBXDC_PENDING_UPDATES_PER_AUTHOR
+            || live_bytes.saturating_add(encoded.len()) > WEBXDC_PENDING_BYTES_PER_AUTHOR
+    };
+    if full {
         return Ok(WebxdcUpdateOutcome::PendingLimit);
     }
-    let encoded = encode_pending(&update, key_for_row, account, instance)?;
-    let row_key = pending_key(account, instance, &update);
     write
         .open_table(schema::WEBXDC_PENDING_UPDATES)?
         .insert(row_key.as_slice(), encoded.as_slice())?;
     Ok(WebxdcUpdateOutcome::Pending)
+}
+
+/// One waiting row as stored: its key and its sealed value.
+type PendingRow = (Vec<u8>, Vec<u8>);
+
+/// The waiting rows of `instance` from the only two authors that can ever apply to it: the
+/// instance's peer and this account's own devices. Another author's rows for the id are left
+/// to the sweep; they would be refused anyway.
+fn pending_rows_of_instance(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    instance: &WebxdcInstanceId,
+) -> Result<Vec<PendingRow>, WebxdcStateError> {
+    let table = write.open_table(schema::WEBXDC_PENDING_UPDATES)?;
+    let mut rows = Vec::new();
+    let mut authors = vec![peer];
+    if peer != account {
+        authors.push(account);
+    }
+    for author in authors {
+        let prefix = pending_instance_prefix(account, author, instance);
+        for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
+            let (key, value) = entry?;
+            if !key.value().starts_with(&prefix) {
+                break;
+            }
+            rows.push((key.value().to_vec(), value.value().to_vec()));
+        }
+    }
+    Ok(rows)
+}
+
+/// Whether a waiting row is past its TTL at `now_ms`; a row that does not decode is too.
+fn pending_expired(row: &[u8], now_ms: u64) -> bool {
+    decode_pending_outer(row).map_or(true, |row| {
+        now_ms.saturating_sub(row.received_at_ms) > WEBXDC_PENDING_UPDATE_TTL_MS
+    })
+}
+
+/// The account view's write drops the waiting rows of every friend no longer `accepted`
+/// (blocked or removed), with the expired ones, as the profile cache is reclaimed there.
+pub(crate) fn reclaim_pending_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    accepted: &std::collections::BTreeSet<AccountId>,
+    now_ms: u64,
+) -> Result<(), StoreError> {
+    sweep_pending_in_write(write, account, now_ms, |author| accepted.contains(&author))
+        .map(|_| ())
+        .map_err(|error| match error {
+            WebxdcStateError::Store(error) => error,
+            _ => StoreError::Corrupt("mini app waiting updates could not be reclaimed"),
+        })
+}
+
+/// Delete `account`'s waiting rows past their TTL at `now_ms`, and every row of a friend
+/// `keep` refuses (one blocked or removed since); this account's own rows only expire. The
+/// clear part of a row is enough, so no key is needed. Returns how many rows went.
+pub(crate) fn sweep_pending_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    now_ms: u64,
+    keep: impl Fn(AccountId) -> bool,
+) -> Result<usize, WebxdcStateError> {
+    let mut gone = Vec::new();
+    {
+        let table = write.open_table(schema::WEBXDC_PENDING_UPDATES)?;
+        for entry in table.range::<&[u8]>(account.as_bytes().as_slice()..)? {
+            let (key, value) = entry?;
+            if !key.value().starts_with(account.as_bytes()) {
+                break;
+            }
+            let expired = pending_expired(value.value(), now_ms);
+            let kept = pending_key_author(key.value())
+                .is_some_and(|author| author == account || keep(author));
+            if expired || !kept {
+                gone.push(key.value().to_vec());
+            }
+        }
+    }
+    let mut table = write.open_table(schema::WEBXDC_PENDING_UPDATES)?;
+    for key in &gone {
+        table.remove(key.as_slice())?;
+    }
+    Ok(gone.len())
 }
 
 /// Apply every waiting update of a new instance, oldest arrival first, and delete the rows.
@@ -526,20 +676,14 @@ fn replay_pending_updates(
     record: &WebxdcInstance,
     now_ms: u64,
 ) -> Result<(), WebxdcStateError> {
-    let prefix = update_prefix(record.account, &record.instance);
     let mut pending = Vec::new();
+    for (key, value) in
+        pending_rows_of_instance(write, record.account, record.peer, &record.instance)?
     {
-        let table = write.open_table(schema::WEBXDC_PENDING_UPDATES)?;
-        for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
-            let (key, value) = entry?;
-            if !key.value().starts_with(&prefix) {
-                break;
-            }
-            pending.push((
-                key.value().to_vec(),
-                decode_pending(value.value(), seal_key, record.account, &record.instance)?,
-            ));
-        }
+        pending.push((
+            key,
+            decode_pending(&value, seal_key, record.account, &record.instance)?,
+        ));
     }
     pending.sort_by_key(|(_, update)| {
         (
@@ -800,14 +944,15 @@ impl<'store> WebxdcStateRepository<'store> {
         let seal_key = self.store.webxdc_storage_key()?;
         let read = self.store.database().begin_read()?;
         let table = read.open_table(schema::WEBXDC_PENDING_UPDATES)?;
-        let prefix = update_prefix(account, instance);
         let mut updates = Vec::new();
-        for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
+        for entry in table.range::<&[u8]>(account.as_bytes().as_slice()..)? {
             let (key, value) = entry?;
-            if !key.value().starts_with(&prefix) {
+            if !key.value().starts_with(account.as_bytes()) {
                 break;
             }
-            updates.push(decode_pending(value.value(), &seal_key, account, instance)?);
+            if pending_key_instance(key.value()) == Some(*instance) {
+                updates.push(decode_pending(value.value(), &seal_key, account, instance)?);
+            }
         }
         updates.sort_by_key(|update| {
             (
@@ -966,6 +1111,39 @@ impl<'store> WebxdcStateRepository<'store> {
         let removed = delete_instance_in_write(&write, account, instance)?;
         write.commit()?;
         Ok(removed)
+    }
+
+    /// Delete `account`'s waiting updates past their TTL at `now_ms`, in one write: the
+    /// mailbox retention turn runs it at start and on its timer, so a row never waits for its
+    /// instance to be touched again. Returns how many rows went.
+    pub fn sweep_expired_pending(
+        &self,
+        account: AccountId,
+        now_ms: u64,
+    ) -> Result<usize, WebxdcStateError> {
+        // The turn runs often and the buffer is usually empty: look before a durable write.
+        {
+            let read = self.store.database().begin_read()?;
+            let table = read.open_table(schema::WEBXDC_PENDING_UPDATES)?;
+            let mut due = false;
+            for entry in table.range::<&[u8]>(account.as_bytes().as_slice()..)? {
+                let (key, value) = entry?;
+                if !key.value().starts_with(account.as_bytes()) {
+                    break;
+                }
+                if pending_expired(value.value(), now_ms) {
+                    due = true;
+                    break;
+                }
+            }
+            if !due {
+                return Ok(0);
+            }
+        }
+        let write = crate::durable_write(&self.store.database())?;
+        let swept = sweep_pending_in_write(&write, account, now_ms, |_| true)?;
+        write.commit()?;
+        Ok(swept)
     }
 
     /// Delete the instance whose message is `delivery`: the delete cascade.
@@ -1145,8 +1323,15 @@ pub(crate) fn delete_instance_in_write(
             cursors.remove(row_key.as_slice())?;
         }
     }
-    for definition in [schema::WEBXDC_UPDATE_RATES, schema::WEBXDC_PENDING_UPDATES] {
-        let mut table = write.open_table(definition)?;
+    {
+        let rows = pending_rows_of_instance(write, account, record.peer, instance)?;
+        let mut table = write.open_table(schema::WEBXDC_PENDING_UPDATES)?;
+        for (row_key, _) in rows {
+            table.remove(row_key.as_slice())?;
+        }
+    }
+    {
+        let mut table = write.open_table(schema::WEBXDC_UPDATE_RATES)?;
         let mut keys = Vec::new();
         for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
             let (row_key, _) = entry?;
@@ -1582,8 +1767,186 @@ mod tests {
         assert_eq!(updates[0].summary, "note");
     }
 
+    fn append_pending(
+        store: &Store,
+        instance: WebxdcInstanceId,
+        payload: Vec<u8>,
+        at_ms: u64,
+    ) -> WebxdcUpdateOutcome {
+        store
+            .webxdc_state()
+            .append_update(
+                ACCOUNT,
+                &instance,
+                PEER,
+                DEVICE,
+                1,
+                payload,
+                String::new(),
+                Vec::new(),
+                at_ms,
+                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+            )
+            .unwrap()
+    }
+
+    fn pending_rows(store: &Store) -> usize {
+        let read = store.database().begin_read().unwrap();
+        read.open_table(schema::WEBXDC_PENDING_UPDATES)
+            .unwrap()
+            .iter()
+            .unwrap()
+            .count()
+    }
+
+    /// Review H2: the instance id is the sender's choice, so a fresh id per update must not
+    /// widen the buffer: one friend's waiting rows are bounded across every id it names.
     #[test]
-    fn pending_updates_are_bounded_per_instance_and_all_apply_when_the_instance_lands() {
+    fn one_friend_cannot_buffer_past_its_bound_with_fresh_instance_ids() {
+        let (store, _temp) = open();
+        let bound = crate::webxdc_state::WEBXDC_PENDING_UPDATES_PER_AUTHOR;
+        for index in 0..bound {
+            let instance = [
+                0x60,
+                u8::try_from(index).unwrap(),
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+            ];
+            assert_eq!(
+                append_pending(&store, instance, br#"{"n":1}"#.to_vec(), 1_000),
+                WebxdcUpdateOutcome::Pending,
+                "update {index} waits for its instance"
+            );
+        }
+        assert_eq!(
+            append_pending(&store, [0x61; 16], br#"{"n":1}"#.to_vec(), 1_000),
+            WebxdcUpdateOutcome::PendingLimit,
+            "a new instance id does not open a new buffer"
+        );
+        assert_eq!(pending_rows(&store), bound);
+    }
+
+    /// Review H2: the friend's waiting bytes are bounded too, across instance ids.
+    #[test]
+    fn one_friends_waiting_bytes_are_bounded_across_instance_ids() {
+        let (store, _temp) = open();
+        let big = format!("\"{}\"", "x".repeat(15_000)).into_bytes();
+        let mut waiting = 0_usize;
+        for index in 0..crate::webxdc_state::WEBXDC_PENDING_UPDATES_PER_AUTHOR {
+            let instance = [
+                0x62,
+                u8::try_from(index).unwrap(),
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+            ];
+            match append_pending(&store, instance, big.clone(), 1_000) {
+                WebxdcUpdateOutcome::Pending => waiting += 1,
+                WebxdcUpdateOutcome::PendingLimit => break,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(
+            waiting * 15_000 <= crate::webxdc_state::WEBXDC_PENDING_BYTES_PER_AUTHOR,
+            "{waiting} large rows passed the byte bound"
+        );
+        assert!(waiting < crate::webxdc_state::WEBXDC_PENDING_UPDATES_PER_AUTHOR);
+        assert_eq!(pending_rows(&store), waiting);
+    }
+
+    /// Review H2: an expired waiting row is swept without its instance ever being touched.
+    #[test]
+    fn the_sweep_deletes_expired_waiting_rows_of_untouched_instances() {
+        let (store, _temp) = open();
+        assert_eq!(
+            append_pending(&store, [0x63; 16], br#"{"n":1}"#.to_vec(), 1_000),
+            WebxdcUpdateOutcome::Pending
+        );
+        assert_eq!(
+            store
+                .webxdc_state()
+                .sweep_expired_pending(ACCOUNT, 1_000 + WEBXDC_PENDING_UPDATE_TTL_MS)
+                .unwrap(),
+            0,
+            "a row inside its TTL stays"
+        );
+        assert_eq!(
+            store
+                .webxdc_state()
+                .sweep_expired_pending(ACCOUNT, 1_001 + WEBXDC_PENDING_UPDATE_TTL_MS)
+                .unwrap(),
+            1
+        );
+        assert_eq!(pending_rows(&store), 0);
+    }
+
+    /// Review H2: a friend no longer accepted (blocked or removed) loses its waiting rows; this
+    /// account's own waiting rows stay.
+    #[test]
+    fn a_friend_no_longer_accepted_loses_its_waiting_rows() {
+        let (store, _temp) = open();
+        assert_eq!(
+            append_pending(&store, [0x64; 16], br#"{"n":1}"#.to_vec(), 1_000),
+            WebxdcUpdateOutcome::Pending
+        );
+        assert_eq!(
+            store
+                .webxdc_state()
+                .append_update(
+                    ACCOUNT,
+                    &[0x65; 16],
+                    ACCOUNT,
+                    DEVICE,
+                    1,
+                    br#"{"n":1}"#.to_vec(),
+                    String::new(),
+                    Vec::new(),
+                    1_000,
+                    hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
+                )
+                .unwrap(),
+            WebxdcUpdateOutcome::Pending
+        );
+        let write = crate::durable_write(&store.database()).unwrap();
+        let accepted = std::collections::BTreeSet::new();
+        reclaim_pending_in_write(&write, ACCOUNT, &accepted, 1_000).unwrap();
+        write.commit().unwrap();
+        assert_eq!(pending_rows(&store), 1, "only the own row stays");
+        assert_eq!(
+            store
+                .webxdc_state()
+                .pending_updates(ACCOUNT, &[0x65; 16])
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn pending_updates_are_bounded_per_friend_and_all_apply_when_the_instance_lands() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         let key = test_key();
@@ -1608,7 +1971,7 @@ mod tests {
         assert_eq!(
             append_at(&store, PEER, DEVICE, burst + 1, 1_000),
             WebxdcUpdateOutcome::PendingLimit,
-            "the per-instance pending buffer is bounded"
+            "the friend's pending buffer is bounded"
         );
         let write = crate::durable_write(&store.database()).unwrap();
         insert_instance_in_write_at(&write, &key, &record(), 1_000).unwrap();
