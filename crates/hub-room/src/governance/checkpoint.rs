@@ -1886,12 +1886,35 @@ fn stubs(
     coverage: &Coverage,
     previous: Option<RoomOperationId>,
 ) -> Vec<Vec<u8>> {
+    let previous_entries: BTreeSet<Vec<u8>> = match committed_stub_union(graph, previous) {
+        Some(entries) => entries,
+        None => previous
+            .and_then(|id| graph.get(id))
+            .map(|node| stubs_oracle(graph, scope, group, &checkpoint_tops(graph, node)))
+            .unwrap_or_default()
+            .into_iter()
+            .collect(),
+    };
+    // A record the previous checkpoint already committed cannot change its
+    // own eligibility, and an older record cannot see a newer dot: only the
+    // records since that checkpoint can be new stubs or new dominators.
+    let committed: BTreeSet<RoomOperationId> = previous_entries
+        .iter()
+        .filter_map(|entry| {
+            entry
+                .get(1..33)?
+                .try_into()
+                .ok()
+                .map(RoomOperationId::from_bytes)
+        })
+        .collect();
     let mut candidates: BTreeSet<NodeId> = BTreeSet::new();
     let mut present: BTreeMap<SubjectId, Vec<NodeId>> = BTreeMap::new();
     for (node, record) in graph.nodes.iter().enumerate() {
         if record.removed
             || record.body().scope != scope
             || !covered_by(graph, node, &coverage.tops)
+            || committed.contains(&record.id())
         {
             continue;
         }
@@ -1932,15 +1955,6 @@ fn stubs(
             ),
         );
     }
-    let previous_entries: BTreeSet<Vec<u8>> = match committed_stub_union(graph, previous) {
-        Some(entries) => entries,
-        None => previous
-            .and_then(|id| graph.get(id))
-            .map(|node| stubs_oracle(graph, scope, group, &checkpoint_tops(graph, node)))
-            .unwrap_or_default()
-            .into_iter()
-            .collect(),
-    };
     let mut entries = Vec::new();
     for candidate in &candidates {
         let record = &graph.nodes[*candidate];

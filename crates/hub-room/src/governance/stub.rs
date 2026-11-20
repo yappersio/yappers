@@ -637,7 +637,7 @@ impl Graph {
         let record = &self.nodes[node];
         let chain = &self.chains[record.chain];
         let mut frontier: Vec<(ChainRef, u64, RoomOperationId)> = self
-            .frontier_tops(&self.derive_frontier(node))
+            .frontier_tops(&self.causal_frontier(node))
             .into_iter()
             .map(|(chain, (seq, id))| (self.chains[chain].chain_ref, seq, id))
             .collect();

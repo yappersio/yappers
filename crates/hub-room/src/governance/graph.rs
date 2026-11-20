@@ -2854,6 +2854,13 @@ impl Graph {
         }
     }
 
+    /// Any record's causal frontier: from the stored frontiers its causal
+    /// past reaches, else the full walk. What a stub records as its past.
+    pub(super) fn causal_frontier(&self, node: NodeId) -> Derived {
+        self.derive_frontier_from_bases(node)
+            .unwrap_or_else(|| self.derive_frontier(node))
+    }
+
     /// A loss's past frontier: from the stored frontiers its causal past
     /// reaches instead of walking it whole. Falls back to the full walk in a
     /// stub graph, which stays the oracle for the test cross-check.
