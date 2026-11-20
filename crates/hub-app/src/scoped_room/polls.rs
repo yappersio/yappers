@@ -681,8 +681,7 @@ impl ScopedRoomUseCases {
     ) -> Result<Vec<hub_core::room_scoped_poll::RoomScopedPollVoteState>, ScopedRoomError> {
         let topic = index::channel_topic(room_id, channel_id)?;
         let (start, end) = poll_states::pair_range(topic, target);
-        Ok(self
-            .app
+        self.app
             .store()
             .room_scoped_index_range(
                 hub_store::RoomScopedIndexTable::PollVotes,
@@ -692,7 +691,7 @@ impl ScopedRoomUseCases {
             )?
             .into_iter()
             .map(|(_, value)| poll_states::StoredVote::decode(&value).map(|stored| stored.record))
-            .collect::<Result<Vec<_>, _>>()?)
+            .collect()
     }
 
     /// The scale lab's seam: the stored poll row counts of `target`.
