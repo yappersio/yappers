@@ -383,6 +383,46 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             .await?;
             Ok(json!({}))
         }
+        "webxdc_create_app_room" => Ok(json!({
+            "channelId": swarm_hooks::webxdc_create_app_room(
+                &bot.state,
+                &a.str("spaceId")?,
+                &a.str("name")?,
+            )
+            .await?
+        })),
+        "webxdc_set_room_app" => Ok(json!({
+            "pinOperationId": swarm_hooks::webxdc_set_room_app(
+                &bot.state,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+                format!("PK probe room bundle {}", a.str("version")?).into_bytes(),
+                a.opt_str("reset").as_deref() == Some("true"),
+            )
+            .await?
+        })),
+        "webxdc_room_payloads" => Ok(
+            match swarm_hooks::webxdc_room_payloads(
+                &bot.state,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+            )
+            .await?
+            {
+                Some((epoch, payloads)) => json!({"epoch": epoch, "payloads": payloads}),
+                None => json!({"epoch": null, "payloads": null}),
+            },
+        ),
+        "webxdc_room_update" => {
+            swarm_hooks::webxdc_room_update(
+                &bot.state,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+                &a.str("payload")?,
+            )
+            .await?;
+            Ok(json!({}))
+        }
         "poll_create" => poll_create(bot, &a).await,
         "poll_vote" => poll_vote(bot, &a).await,
         "poll_end" => poll_end(bot, &a).await,

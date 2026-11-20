@@ -40,10 +40,6 @@ pub(crate) fn is_xdc_url(url: &str) -> bool {
 /// The context an app declares; the app room is a Space app channel, the
 /// group a group chat and the DM a direct conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "S5 groups and S6 app rooms add the other contexts"
-)]
 pub(crate) enum WebxdcContext {
     Dm,
     Group,
@@ -577,9 +573,172 @@ pub(crate) async fn webxdc_send_channel_instance(
                 &request.channel_id,
                 request.file_name,
                 request.bundle,
-                manifest_name,
-                summary.icon_hash,
+                Some((manifest_name, summary.icon_hash)),
             )
+            .await
+            .map_err(CommandError::from)
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct WebxdcAppRoomRequest {
+    pub(crate) room_id: String,
+    pub(crate) channel_id: String,
+}
+
+/// Webxdc S6: what an app room shows: whether the reader may set its app, and
+/// its current pin, if any.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WebxdcAppRoomDto {
+    pub(crate) can_install: bool,
+    pub(crate) pin: Option<WebxdcAppRoomPinDto>,
+}
+
+/// Webxdc S6: an app room's current pin: the app, its version (the bundle
+/// hash), who pinned it when, and -- once the pinned bundle's message is on
+/// this device -- the instance the runner opens and the bundle file to fetch.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WebxdcAppRoomPinDto {
+    pub(crate) name: String,
+    pub(crate) bundle_hash: String,
+    pub(crate) bundle_bytes: u64,
+    pub(crate) state_epoch: u32,
+    pub(crate) ledger: bool,
+    pub(crate) pinned_by: String,
+    pub(crate) pinned_at_ms: u64,
+    pub(crate) instance: Option<String>,
+    /// The create of the message carrying the bundle, and its attachment origin.
+    pub(crate) bundle_operation_id: Option<String>,
+    pub(crate) bundle_origin_id: Option<String>,
+    /// The bundle file as its message names it, what a download checks.
+    pub(crate) bundle_file_name: Option<String>,
+    pub(crate) bundle_media_type: Option<String>,
+    pub(crate) bundle_ciphertext_bytes: Option<u64>,
+}
+
+impl WebxdcAppRoomPinDto {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn of(pin: &hub_app::ChannelAppPin, record: Option<&hub_store::WebxdcInstance>) -> Self {
+        let bundle = record.and_then(|record| match record.place {
+            hub_store::WebxdcPlace::AppRoom {
+                bundle_create,
+                bundle_origin,
+                ..
+            } => Some((record.instance_hex(), bundle_create, bundle_origin)),
+            _ => None,
+        });
+        Self {
+            name: plain_manifest_name(&pin.name),
+            bundle_hash: data_encoding::HEXLOWER.encode(&pin.bundle_hash),
+            bundle_bytes: pin.size,
+            state_epoch: pin.state_epoch,
+            ledger: pin.ledger,
+            pinned_by: crate::state::encode_id(pin.pinned_by.as_bytes()),
+            pinned_at_ms: pin.pinned_at_ms,
+            instance: bundle.as_ref().map(|(instance, _, _)| instance.clone()),
+            bundle_operation_id: bundle
+                .as_ref()
+                .map(|(_, create, _)| crate::state::encode_id(create.as_bytes())),
+            bundle_origin_id: bundle
+                .as_ref()
+                .map(|(_, _, origin)| crate::state::encode_id(origin.as_bytes())),
+            bundle_file_name: bundle
+                .as_ref()
+                .and(record)
+                .map(|record| record.bundle.file_name.clone()),
+            bundle_media_type: bundle
+                .as_ref()
+                .and(record)
+                .map(|record| record.bundle.media_type.clone()),
+            bundle_ciphertext_bytes: bundle
+                .as_ref()
+                .and(record)
+                .map(|record| record.bundle.ciphertext_bytes),
+        }
+    }
+}
+
+/// Webxdc S6: an app room's pin and instance, as the channel view opens it. The
+/// instance row is written (or upgraded within its state epoch) here, the first time
+/// this device sees the pin with its bundle's message. The chat lock guard refuses a
+/// locked Space before this runs.
+#[tauri::command]
+pub(crate) async fn webxdc_app_room(
+    state: Active,
+    request: WebxdcAppRoomRequest,
+) -> Result<WebxdcAppRoomDto, CommandError> {
+    #[cfg(not(desktop))]
+    {
+        let _ = (state, request);
+        Err(CommandError::from_code("webxdc_unavailable"))
+    }
+    #[cfg(desktop)]
+    {
+        let room = state
+            .webxdc_app_room(&request.room_id, &request.channel_id)
+            .await
+            .map_err(CommandError::from)?;
+        Ok(WebxdcAppRoomDto {
+            can_install: room.can_install,
+            pin: room
+                .pin
+                .as_ref()
+                .map(|pin| WebxdcAppRoomPinDto::of(pin, room.instance.as_ref())),
+        })
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct WebxdcSetChannelAppRequest {
+    pub(crate) room_id: String,
+    pub(crate) channel_id: String,
+    pub(crate) file_name: String,
+    pub(crate) bundle: Vec<u8>,
+    /// Start empty state (a new epoch) instead of keeping the room's.
+    pub(crate) reset_state: bool,
+    pub(crate) ledger: bool,
+}
+
+/// Webxdc S6: set or change an app room's app: the bundle, verified by the runner's
+/// reader, is published as a file in the room, then pinned by its hash. Needs
+/// `install_app`; refused for a new state epoch in ledger mode.
+#[tauri::command]
+pub(crate) async fn webxdc_set_channel_app(
+    state: Active,
+    request: WebxdcSetChannelAppRequest,
+) -> Result<String, CommandError> {
+    #[cfg(not(desktop))]
+    {
+        let _ = (state, request);
+        Err(CommandError::from_code("webxdc_unavailable"))
+    }
+    #[cfg(desktop)]
+    {
+        let summary = archive::XdcArchive::summary(&request.bundle)
+            .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
+        let name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
+        let name = if name.trim().is_empty() {
+            request.file_name.trim_end_matches(".xdc").to_owned()
+        } else {
+            name
+        };
+        state
+            .webxdc_set_channel_app(crate::state::webxdc::ChannelAppChange {
+                room_id: &request.room_id,
+                channel_id: &request.channel_id,
+                file_name: request.file_name.clone(),
+                bundle: request.bundle,
+                name,
+                icon_hash: summary.icon_hash,
+                reset_state: request.reset_state,
+                ledger: request.ledger,
+            })
             .await
             .map_err(CommandError::from)
     }
@@ -719,6 +878,9 @@ async fn open_input(
                 crate::state::webxdc::WebxdcHostError::BundleUnavailable => {
                     CommandError::from_code("webxdc_bundle_missing")
                 }
+                crate::state::webxdc::WebxdcHostError::BundleMismatch => {
+                    CommandError::from_code("webxdc_bundle_mismatch")
+                }
                 crate::state::webxdc::WebxdcHostError::InstanceUnavailable => {
                     CommandError::from_code("webxdc_instance_missing")
                 }
@@ -726,10 +888,11 @@ async fn open_input(
             }
         })?;
     let _ = app;
-    // A channel's app runs as a group's (`webxdc.yappers.context`); app rooms are S6.
+    // A text channel's app runs as a group's (`webxdc.yappers.context`), an app room's as a room's.
     let context = match prepared.record.context() {
         hub_store::WebxdcContext::Dm => WebxdcContext::Dm,
         hub_store::WebxdcContext::Channel => WebxdcContext::Group,
+        hub_store::WebxdcContext::AppRoom => WebxdcContext::Room,
     };
     Ok(OpenInput {
         x,

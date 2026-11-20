@@ -8,6 +8,7 @@ use super::{
 use fixture::{fixture, setup};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
+mod app_room;
 mod calls;
 mod catch_up;
 mod dm_history;
@@ -400,6 +401,7 @@ coverage_ranks! {
     39 => join_usable::run(exec).await,
     40 => polls::polls(exec).await,
     42 => webxdc_lane::run(exec).await,
+    43 => app_room::run(exec).await,
 }
 
 #[cfg(test)]

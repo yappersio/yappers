@@ -42,7 +42,12 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         3
     } else if rank == 19 && base.activity_ms > 150_000 {
         4
-    } else if rank == 11 || rank == 31 || rank == 42 || (rank == 7 && base.activity_ms > 150_000) {
+    } else if rank == 11
+        || rank == 31
+        || rank == 42
+        || rank == 43
+        || (rank == 7 && base.activity_ms > 150_000)
+    {
         3
     } else {
         2
@@ -236,7 +241,7 @@ mod isolation_tests {
         let mut devices = std::collections::BTreeSet::new();
         for rank in (1..=13)
             .chain(16..=27)
-            .chain([30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 42])
+            .chain([30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 42, 43])
         {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {

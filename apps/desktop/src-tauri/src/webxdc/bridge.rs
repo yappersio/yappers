@@ -88,12 +88,26 @@ pub(crate) struct SeenUpdate {
 
 /// Host-verified order metadata on every delivered update (note 33 owner
 /// addition). The app receives it as `update.yappers` and cannot forge it.
+///
+/// In an app room in ledger mode (webxdc S6) `ledger.time` is the update's
+/// signed time: every member orders the room's updates the same strict way
+/// by (`ledger.time`, `sender.addr`, `sender.device`, `sequence`). The host
+/// refuses an update whose payload claims a top-level `yappers` field there.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OrderMetadata {
     pub(crate) sender: VerifiedSender,
     pub(crate) sequence: u64,
     pub(crate) seen: Vec<SeenUpdate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ledger: Option<LedgerOrder>,
+}
+
+/// Ledger mode's order key beyond the sender and sequence.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LedgerOrder {
+    pub(crate) time: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -142,6 +156,7 @@ impl DeliveredUpdate {
                 },
                 sequence: update.sequence,
                 seen: update.seen.iter().map(seen_update).collect(),
+                ledger: update.ledger_time_ms.map(|time| LedgerOrder { time }),
             },
         })
     }
@@ -237,6 +252,9 @@ pub(crate) struct BridgeScope {
     /// The chat whose lock covers the app's writes too.
     pub(crate) lock: hub_store::ChatLockTarget,
     pub(crate) can_write: bool,
+    /// Webxdc S6: the app room is in ledger mode, where the `yappers` payload
+    /// field is the host's.
+    pub(crate) ledger: bool,
     pub(crate) key: Arc<WebxdcStorageKey>,
     pub(crate) state: Arc<DesktopState>,
     /// `None` only in the bridge's pure unit tests, which never consult it.
@@ -408,6 +426,14 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             };
             if encoded.len() > MAX_UPDATE_BYTES {
                 bridge.drop_message("update-too-large");
+                return Applied::Nothing;
+            }
+            if scope.ledger
+                && payload
+                    .as_object()
+                    .is_some_and(|object| object.contains_key("yappers"))
+            {
+                bridge.drop_message("forged-metadata");
                 return Applied::Nothing;
             }
             if !bridge.limiter.allow(now) {
@@ -685,6 +711,7 @@ mod tests {
             instance: hub_app::webxdc::encode_instance_hex(&instance),
             lock: hub_store::ChatLockTarget::dm(peer),
             can_write,
+            ledger: false,
             key,
             state,
             app: None,
@@ -749,6 +776,23 @@ mod tests {
         let stale: Value =
             serde_json::from_str(r#"{"type":"storage","op":"set","area":"local"}"#).unwrap();
         assert!(!has_only_fields(&stale, "storage"));
+    }
+
+    /// Webxdc S6: in ledger mode an update claiming the host's `yappers` field
+    /// is dropped before it is queued; other payloads still go.
+    #[test]
+    fn a_ledger_room_drops_an_update_that_forges_host_metadata() {
+        let bridge = bridge();
+        let (mut scope, _directory) = scope(Arc::clone(&bridge), true);
+        scope.ledger = true;
+        apply_at(
+            &scope,
+            update(r#"{"points":9,"yappers":{"sender":"x"}}"#),
+            Instant::now(),
+        );
+        assert_eq!(lock_bridge(&bridge).last_dropped, "forged-metadata");
+        apply_at(&scope, update(r#"{"points":9}"#), Instant::now());
+        assert_eq!(lock_bridge(&bridge).dropped, 1);
     }
 
     #[test]
@@ -886,6 +930,7 @@ mod tests {
                 device: "d".repeat(64),
                 sequence: 3,
             }],
+            ledger_time_ms: None,
         };
         let delivered = DeliveredUpdate::from_stored(&update).unwrap();
         assert_eq!(delivered.serial, 7);
@@ -897,6 +942,16 @@ mod tests {
         assert!(script.starts_with("window.__webxdcReceiveUpdate("));
         assert!(script.contains("\"yappers\""));
         assert!(script.contains("\"sender\""));
+        assert!(
+            !script.contains("\"ledger\""),
+            "no ledger order outside ledger mode"
+        );
+        let ledger = DeliveredUpdate::from_stored(&WebxdcDeliveredUpdate {
+            ledger_time_ms: Some(1_234),
+            ..update
+        })
+        .unwrap();
+        assert!(BridgeState::delivery_script(&ledger).contains("\"ledger\":{\"time\":1234}"));
     }
 
     #[tokio::test(flavor = "multi_thread")]

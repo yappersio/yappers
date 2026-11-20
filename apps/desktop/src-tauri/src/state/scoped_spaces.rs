@@ -288,7 +288,7 @@ pub struct ScopedSpaceChannelsResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedCreateChannelResponse {
-    channel_id: String,
+    pub(crate) channel_id: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -464,10 +464,8 @@ struct ScopedSpaceAvatarSummaryDto {
 }
 
 /// What a channel carries, by its stable wire name (plan milestone M12, ADR
-/// 0055 owner decision 43): messages, live voice, or -- plan slice S1 -- an
-/// app room. Its creation names it for good. This build renders an app room
-/// as the "needs a newer Yappers" card (`ScopedChannelType::App`), and
-/// refuses to create one through the channel command.
+/// 0055 owner decision 43): messages, live voice, or -- plan slice S1, run
+/// since webxdc S6 -- an app room. Its creation names it for good.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopedChannelType {
@@ -1370,6 +1368,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AppInstanceNotFound => ScopedErrorKind::NotFound,
         E::InvalidAppUpdate => ScopedErrorKind::InvalidInput,
         E::AppBundleNotDownloaded => ScopedErrorKind::AttachmentNotDownloaded,
+        // Webxdc S6: an app room's bundle that does not match its pin never runs.
+        E::AppBundleMismatch => ScopedErrorKind::InvalidInput,
         E::AccountNotInitialized | E::AccountAuthorityUnavailable => ScopedErrorKind::Internal,
         E::SpaceNotFound { .. }
         | E::InviteNotFound { .. }
@@ -1792,6 +1792,21 @@ impl DesktopState {
         icon: Option<String>,
     ) -> Result<ScopedCreateChannelResponse, DesktopStateError> {
         self.create_scoped_channel(space_id, name, access, icon, ScopedChannelType::Voice)
+            .await
+    }
+
+    /// Webxdc S6: creates an app room (channel type 3) with the access list
+    /// `access` states and `icon`, by the same rules as
+    /// [`Self::scoped_create_channel`]. Its writer lanes carry the room's app
+    /// updates and the published bundles, so a lane is opened as for text.
+    pub async fn scoped_create_app_channel(
+        &self,
+        space_id: String,
+        name: String,
+        access: ScopedChannelAccessChoice,
+        icon: Option<String>,
+    ) -> Result<ScopedCreateChannelResponse, DesktopStateError> {
+        self.create_scoped_channel(space_id, name, access, icon, ScopedChannelType::App)
             .await
     }
 

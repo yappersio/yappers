@@ -341,6 +341,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["webxdc_invalid_update", "The mini app sent an update that cannot be delivered.", "Mini uygulama iletilemeyecek bir güncelleme gönderdi."],
   ["webxdc_update_conflict", "This mini app sent an update that conflicts with one it already sent. The update was not delivered.", "Bu mini uygulama, zaten gönderdiği bir güncellemeyle çakışan bir güncelleme gönderdi. Güncelleme iletilmedi."],
   ["webxdc_bundle_missing", "This mini app's file is not on this device yet. Download it from the message first.", "Bu mini uygulamanın dosyası henüz bu cihazda değil. Önce mesajdan indir."],
+  ["webxdc_bundle_mismatch", "This app room's file does not match the app that was set, so it will not run.", "Bu uygulama odasının dosyası ayarlanan uygulamayla eşleşmiyor, bu yüzden çalıştırılmayacak."],
   ["webxdc_catalog_not_configured", "This build has no trusted app catalog key. Install an official Yappers build to use the catalog.", "Bu sürümde güvenilen uygulama kataloğu anahtarı yok. Kataloğu kullanmak için resmî bir Yappers sürümü kur."],
   ["webxdc_catalog_privacy_required", "Confirm first: GitHub will see your IP address and the URLs of the catalog, the app you download and any icons shown.", "Önce onayla: GitHub IP adresini, kataloğun, indirdiğin uygulamanın ve gösterilen simgelerin adreslerini görecek."],
   ["webxdc_catalog_not_fetched", "The app catalog is not loaded for this account. Refresh the catalog and try again.", "Uygulama kataloğu bu hesap için yüklenmedi. Kataloğu yenileyip tekrar dene."],

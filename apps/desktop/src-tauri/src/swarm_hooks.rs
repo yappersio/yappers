@@ -407,8 +407,7 @@ pub async fn webxdc_send_channel_app(
             channel_id,
             "probe.xdc".to_owned(),
             bundle,
-            "Probe".to_owned(),
-            None,
+            Some(("Probe".to_owned(), None)),
         )
         .await
         .and_then(|sent| {
@@ -438,6 +437,68 @@ pub async fn webxdc_channel_update(
 ) -> Result<(), DesktopStateError> {
     state
         .webxdc_channel_update_for_probe(space_id, channel_id, operation_id, payload)
+        .await
+}
+
+/// Webxdc S6: create an open app room named `name` in `space_id`; answers its channel id.
+pub async fn webxdc_create_app_room(
+    state: &DesktopState,
+    space_id: &str,
+    name: &str,
+) -> Result<String, DesktopStateError> {
+    state
+        .scoped_create_app_channel(
+            space_id.to_owned(),
+            name.to_owned(),
+            crate::state::ScopedChannelAccessChoice::Open,
+            None,
+        )
+        .await
+        .map(|created| created.channel_id)
+}
+
+/// Webxdc S6: set the app room's app to `bundle`, as `webxdc_set_channel_app` does without
+/// its bundle check (the probe's bundle is a stand-in the runner never opens).
+pub async fn webxdc_set_room_app(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+    bundle: Vec<u8>,
+    reset_state: bool,
+) -> Result<String, DesktopStateError> {
+    state
+        .webxdc_set_channel_app(crate::state::webxdc::ChannelAppChange {
+            room_id: space_id,
+            channel_id,
+            file_name: "probe-room.xdc".to_owned(),
+            bundle,
+            name: "Probe room".to_owned(),
+            icon_hash: None,
+            reset_state,
+            ledger: false,
+        })
+        .await
+}
+
+/// Webxdc S6: the app room's state epoch and payloads on this device, after materializing
+/// what reached the room; `None` while the room runs no app here yet.
+pub async fn webxdc_room_payloads(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+) -> Result<Option<(u32, Vec<String>)>, DesktopStateError> {
+    state.webxdc_room_payloads(space_id, channel_id).await
+}
+
+/// Webxdc S6: write one update into the app room's app.
+pub async fn webxdc_room_update(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+    payload: &str,
+) -> Result<(), DesktopStateError> {
+    state
+        .webxdc_room_update_for_probe(space_id, channel_id, payload)
         .await
 }
 

@@ -793,15 +793,16 @@ impl DesktopState {
 
     /// Webxdc S5: send one `.xdc` into a group or Space text channel as a mini app message:
     /// the bundle bytes become the message's one file, staged and committed as any
-    /// attachment message, and the message starts the app. The caller verified the bundle.
+    /// attachment message, and with `app` (its name and icon hash) the message starts the
+    /// app. Without `app` it is an app room's published bundle (S6), a plain file the pin
+    /// names. The caller verified the bundle.
     pub(crate) async fn scoped_send_app(
         &self,
         room_id: &str,
         channel_id: &str,
         file_name: String,
         bundle: Vec<u8>,
-        manifest_name: String,
-        icon_hash: Option<[u8; 32]>,
+        app: Option<(String, Option<[u8; 32]>)>,
     ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
         let room_id = super::scoped_spaces::parse_scoped_room_id(room_id)?;
         let channel_id = super::scoped_spaces::parse_scoped_channel_id(channel_id)?;
@@ -849,7 +850,7 @@ impl DesktopState {
                     text: "",
                     refs: &[],
                     reply_to: None,
-                    app: Some((manifest_name, icon_hash)),
+                    app,
                 },
                 outgoing,
                 &blobs,

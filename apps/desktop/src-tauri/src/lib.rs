@@ -595,6 +595,8 @@ pub fn run() {
             webxdc::webxdc_send_instance,
             webxdc::webxdc_channel_instance,
             webxdc::webxdc_send_channel_instance,
+            webxdc::webxdc_app_room,
+            webxdc::webxdc_set_channel_app,
             webxdc_catalog::webxdc_catalog_fetch,
             webxdc_catalog::webxdc_catalog_download,
             #[cfg(all(desktop, feature = "runtime-e2e"))]

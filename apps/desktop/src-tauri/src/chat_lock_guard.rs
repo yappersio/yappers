@@ -96,6 +96,14 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         TargetSpec::Nested("request", "roomId", ROOM),
     ),
     (
+        "webxdc_app_room",
+        TargetSpec::Nested("request", "roomId", ROOM),
+    ),
+    (
+        "webxdc_set_channel_app",
+        TargetSpec::Nested("request", "roomId", ROOM),
+    ),
+    (
         "dm_fetch_attachment",
         TargetSpec::Field("peerAccountId", DM),
     ),
@@ -1505,6 +1513,17 @@ mod tests {
                 serde_json::json!({
                     "roomId": room, "channelId": channel,
                     "operationId": crate::state::encode_id(&[11; 32])
+                }),
+            ),
+            (
+                "webxdc_app_room",
+                serde_json::json!({ "roomId": room, "channelId": channel }),
+            ),
+            (
+                "webxdc_set_channel_app",
+                serde_json::json!({
+                    "roomId": room, "channelId": channel, "fileName": "app.xdc",
+                    "bundle": [1], "resetState": false, "ledger": false
                 }),
             ),
         ] {

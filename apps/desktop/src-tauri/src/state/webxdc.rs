@@ -46,6 +46,25 @@ pub(crate) struct WebxdcPreparedStorage {
     pub(crate) updates: Vec<WebxdcDeliveredUpdate>,
 }
 
+/// Webxdc S6: what [`DesktopState::webxdc_app_room`] reads of an app room.
+pub(crate) struct AppRoomView {
+    pub(crate) can_install: bool,
+    pub(crate) pin: Option<hub_app::ChannelAppPin>,
+    pub(crate) instance: Option<WebxdcInstance>,
+}
+
+/// Webxdc S6: one "Set app / Change app" of an app room.
+pub(crate) struct ChannelAppChange<'a> {
+    pub(crate) room_id: &'a str,
+    pub(crate) channel_id: &'a str,
+    pub(crate) file_name: String,
+    pub(crate) bundle: Vec<u8>,
+    pub(crate) name: String,
+    pub(crate) icon_hash: Option<[u8; 32]>,
+    pub(crate) reset_state: bool,
+    pub(crate) ledger: bool,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum WebxdcHostError {
     #[error("the device key is unavailable")]
@@ -60,6 +79,9 @@ pub(crate) enum WebxdcHostError {
     InstanceUnavailable,
     #[error("the mini app bundle is not available on this device")]
     BundleUnavailable,
+    /// Webxdc S6: the app room's bundle does not match its pin; it never runs.
+    #[error("the mini app bundle does not match its pin")]
+    BundleMismatch,
     #[error("the mini app state is unavailable")]
     StateUnavailable,
 }
@@ -116,6 +138,11 @@ impl DesktopState {
                 room_id,
                 channel_id,
                 ..
+            }
+            | hub_store::WebxdcPlace::AppRoom {
+                room_id,
+                channel_id,
+                ..
             } => {
                 let scoped = self.app.scoped_rooms();
                 // Whatever reached the channel since the app last ran is materialized
@@ -134,7 +161,12 @@ impl DesktopState {
                 let bundle = scoped
                     .channel_app_bundle(device.signing_device(), &blobs, &record)
                     .await
-                    .map_err(|_| WebxdcHostError::BundleUnavailable);
+                    .map_err(|error| match error {
+                        hub_app::ScopedRoomError::AppBundleMismatch => {
+                            WebxdcHostError::BundleMismatch
+                        }
+                        _ => WebxdcHostError::BundleUnavailable,
+                    });
                 (None, can_write, bundle)
             }
         };
@@ -500,6 +532,116 @@ impl DesktopState {
         result
     }
 
+    /// Webxdc S6: an app room's current pin, its instance on this device (written or
+    /// upgraded here; `None` until the pinned bundle's message is here) and whether the
+    /// local account may set the room's app.
+    pub(crate) async fn webxdc_app_room(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+    ) -> Result<AppRoomView, DesktopStateError> {
+        let room_id = super::scoped_spaces::parse_scoped_room_id(room_id)?;
+        let channel_id = super::scoped_spaces::parse_scoped_channel_id(channel_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.read().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::Webxdc("webxdc_unavailable"));
+        }
+        let scoped = self.app.scoped_rooms();
+        let result = (|| {
+            Ok(AppRoomView {
+                can_install: scoped.can_install_app(room_id)?,
+                pin: scoped.channel_app_pin(room_id, channel_id)?,
+                instance: scoped.app_room_instance(
+                    device.signing_device(),
+                    room_id,
+                    channel_id,
+                    hub_core::time::unix_now_ms_saturating(),
+                )?,
+            })
+        })()
+        .map_err(super::scoped_spaces::map_scoped_room_error);
+        device.lock();
+        result
+    }
+
+    /// Webxdc S6: publish `change.bundle` as a file in the app room, then pin it by its
+    /// hash; returns the pin's operation id. The file goes first, so a member who sees the
+    /// pin finds its bundle.
+    pub(crate) async fn webxdc_set_channel_app(
+        &self,
+        change: ChannelAppChange<'_>,
+    ) -> Result<String, DesktopStateError> {
+        let room_id = super::scoped_spaces::parse_scoped_room_id(change.room_id)?;
+        let channel_id = super::scoped_spaces::parse_scoped_channel_id(change.channel_id)?;
+        let request = hub_app::ChannelAppPinRequest {
+            bundle_hash: hub_app::app_bundle_hash(&change.bundle),
+            size: change.bundle.len() as u64,
+            name: change.name,
+            icon_hash: change.icon_hash,
+            reset_state: change.reset_state,
+            ledger: change.ledger,
+        };
+        // Refused before the file is published: no `install_app`, or a reset in ledger mode.
+        let scoped = self.app.scoped_rooms();
+        if !scoped
+            .can_install_app(room_id)
+            .map_err(super::scoped_spaces::map_scoped_room_error)?
+        {
+            return Err(super::scoped_spaces::map_scoped_room_error(
+                hub_app::ScopedRoomError::Rejected(
+                    hub_app::ScopedRejectReason::InstallAppPermissionDenied,
+                ),
+            ));
+        }
+        if change.reset_state
+            && scoped
+                .channel_app_pin(room_id, channel_id)
+                .map_err(super::scoped_spaces::map_scoped_room_error)?
+                .is_some_and(|pin| pin.ledger)
+        {
+            return Err(super::scoped_spaces::map_scoped_room_error(
+                hub_app::ScopedRoomError::Rejected(
+                    hub_app::ScopedRejectReason::LedgerModeEpochDenied,
+                ),
+            ));
+        }
+        self.scoped_send_app(
+            change.room_id,
+            change.channel_id,
+            change.file_name,
+            change.bundle,
+            None,
+        )
+        .await?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.write().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::Webxdc("webxdc_unavailable"));
+        }
+        let result = hub_app::run_store_work(|| {
+            self.app
+                .scoped_rooms()
+                .set_channel_app(
+                    device.signing_device(),
+                    room_id,
+                    channel_id,
+                    &request,
+                    hub_core::time::unix_now_ms_saturating(),
+                )
+                .map(|operation| super::encode_id(operation.as_bytes()))
+                .map_err(super::scoped_spaces::map_scoped_room_error)
+        });
+        device.lock();
+        result
+    }
+
     /// Webxdc S5: the payloads of the mini app the channel message `create` starts, after
     /// materializing what reached the channel, in local serial order; `None` when the
     /// message is not here or starts no app. What the swarm probe compares across devices.
@@ -547,6 +689,71 @@ impl DesktopState {
                 .map(|update| String::from_utf8_lossy(&update.payload).into_owned())
                 .collect(),
         ))
+    }
+
+    /// Webxdc S6: the app room's state epoch and the payloads its app holds here, after
+    /// materializing what reached the room, in local serial order; `None` while it runs no
+    /// app here. What the swarm probe compares across devices.
+    #[cfg(feature = "swarm-hooks")]
+    pub(crate) async fn webxdc_room_payloads(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+    ) -> Result<Option<(u32, Vec<String>)>, DesktopStateError> {
+        let Some(record) = self.webxdc_app_room(room_id, channel_id).await?.instance else {
+            return Ok(None);
+        };
+        let hub_store::WebxdcPlace::AppRoom { state_epoch, .. } = record.place else {
+            return Ok(None);
+        };
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.read().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::Webxdc("webxdc_unavailable"));
+        }
+        let key = WebxdcStorageKey::for_device(device.signing_device());
+        let synced = self
+            .app
+            .scoped_rooms()
+            .sync_channel_app(device.signing_device(), &record);
+        device.lock();
+        synced.map_err(super::scoped_spaces::map_scoped_room_error)?;
+        let updates = self
+            .app
+            .webxdc()
+            .updates(
+                &key,
+                &record,
+                0,
+                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT.updates,
+            )
+            .map_err(super::map_webxdc_error)?;
+        Ok(Some((
+            state_epoch,
+            updates
+                .into_iter()
+                .map(|update| String::from_utf8_lossy(&update.payload).into_owned())
+                .collect(),
+        )))
+    }
+
+    /// Webxdc S6: author one update of the app room's app, for the swarm probe.
+    #[cfg(feature = "swarm-hooks")]
+    pub(crate) async fn webxdc_room_update_for_probe(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        payload: &str,
+    ) -> Result<(), DesktopStateError> {
+        let record = self
+            .webxdc_app_room(room_id, channel_id)
+            .await?
+            .instance
+            .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
+        self.webxdc_send_channel_update(&record, payload, "").await
     }
 
     /// Webxdc S5: author one update of the channel app `create` starts, for the swarm probe.
@@ -759,7 +966,10 @@ impl DesktopState {
 pub(crate) fn webxdc_lock_target(record: &WebxdcInstance) -> hub_store::ChatLockTarget {
     match record.place {
         hub_store::WebxdcPlace::Dm { peer, .. } => hub_store::ChatLockTarget::dm(peer),
-        hub_store::WebxdcPlace::Channel { room_id, .. } => hub_store::ChatLockTarget::room(room_id),
+        hub_store::WebxdcPlace::Channel { room_id, .. }
+        | hub_store::WebxdcPlace::AppRoom { room_id, .. } => {
+            hub_store::ChatLockTarget::room(room_id)
+        }
     }
 }
 

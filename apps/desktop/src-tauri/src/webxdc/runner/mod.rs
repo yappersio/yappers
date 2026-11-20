@@ -343,6 +343,7 @@ impl RunnerSlot {
             instance: input.instance.clone(),
             lock: prepared.lock,
             can_write: input.can_write,
+            ledger: prepared.record.is_ledger(),
             key: Arc::clone(&key),
             state: Arc::clone(&state),
             app: Some(app.clone()),
@@ -1208,6 +1209,7 @@ mod tests {
             sender: sender.clone(),
             sequence: serial,
             seen: Vec::new(),
+            ledger_time_ms: None,
         };
         let updates = vec![update(1, b"hello"), update(2, br#"{"n":2}"#)];
         let (deliverable, skipped) = deliverable_updates(&updates);
