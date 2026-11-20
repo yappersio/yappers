@@ -1,4 +1,4 @@
-//! `--coverage webxdc-lane` (webxdc S5, rank 40): a mini app in a three-member group over the
+//! `--coverage webxdc-lane` (webxdc S5, rank 42): a mini app in a three-member group over the
 //! real network. The first member sends an app into the group's text channel; every device
 //! resolves the same app from the message; the first two members write updates, and a third
 //! member that was offline while they wrote catches up through the channel's own sync. Then

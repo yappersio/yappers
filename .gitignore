@@ -44,7 +44,9 @@ Thumbs.db
 
 # Local logs and coverage
 *.log
-coverage/
+# JS test coverage output (vitest writes `coverage/` next to its package).
+/coverage/
+/apps/*/coverage/
 lcov.info
 .archive/
 
