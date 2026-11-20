@@ -21,6 +21,8 @@ export type ReplyQuoteFacts =
       /** One line, without markup; empty for a message with no text (an attachment alone). */
       excerpt: string;
       hasAttachments: boolean;
+      /** The quoted expression to localize instead of the excerpt. */
+      expression: "gif" | "sticker" | null;
     }
   | { state: "deleted" }
   | { state: "missing" };
@@ -51,6 +53,7 @@ export function spaceReplyFacts(
     authorName,
     excerpt: quoteExcerpt(reply.excerpt),
     hasAttachments: reply.hasAttachments,
+    expression: reply.expression ?? null,
   };
 }
 
@@ -74,5 +77,6 @@ export function dmReplyFacts(
     authorName: reply.authorAccountId === names.accountId ? names.selfName : names.peerName,
     excerpt: quoteExcerpt(reply.excerpt),
     hasAttachments: false,
+    expression: reply.expression ?? null,
   };
 }

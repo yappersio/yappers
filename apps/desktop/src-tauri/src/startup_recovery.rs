@@ -285,7 +285,7 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
             None => {
                 startup.set_failure(None);
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                crate::account_host::spawn_light_reconcile(&app);
+                crate::account_host::spawn_inactive_reconcile(&app);
                 return Ok(());
             }
         },

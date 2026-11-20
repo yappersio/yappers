@@ -121,6 +121,13 @@ pub struct PastedPiece {
     upload: Option<String>,
 }
 
+impl PastedPiece {
+    /// The tray this piece is addressed to; the chat-lock guard refuses a locked one.
+    pub(crate) fn target(&self) -> &PastedTarget {
+        &self.target
+    }
+}
+
 /// How a paste stands after a piece: more is wanted, or the tray holds the file.
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]

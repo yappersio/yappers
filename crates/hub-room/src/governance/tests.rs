@@ -2891,6 +2891,23 @@ impl<'a> Story<'a> {
         author: usize,
         icon: Option<RoomIconId>,
     ) -> (RoomChannelId, RoomOperationId) {
+        self.create_channel_marked(author, icon, false)
+    }
+
+    /// Review M2: a text channel `author` creates marked as the Space's
+    /// expressions channel, and the creation's id.
+    fn create_expressions_channel(&mut self, author: usize) -> (RoomChannelId, RoomOperationId) {
+        self.create_channel_marked(author, None, true)
+    }
+
+    /// A text channel shown with `icon`, marked as the expressions channel
+    /// when `expressions` is set.
+    fn create_channel_marked(
+        &mut self,
+        author: usize,
+        icon: Option<RoomIconId>,
+        expressions: bool,
+    ) -> (RoomChannelId, RoomOperationId) {
         self.tick();
         let channel = RoomChannelIdBody {
             version: WireVersion::new(),
@@ -2905,7 +2922,10 @@ impl<'a> Story<'a> {
             channel,
             name: RoomChannelName::new("general".to_string()).unwrap(),
             icon,
-            ext: Default::default(),
+            ext: hub_core::room_scoped_control::RoomChannelCreatedExt {
+                expressions: expressions.then_some(()),
+                ..Default::default()
+            },
         };
         let control = RoomScopedControlAction::channel_created(&action).unwrap();
         let draft = Draft {
@@ -9425,9 +9445,10 @@ fn the_scale_fixtures_keep_their_verdicts() {
     let concurrent = concurrent_checkpoints_fixture(80);
     let mut concurrent_inputs = concurrent.before;
     concurrent_inputs.push(GovernanceInput::from_operation(Arc::new(concurrent.above)).unwrap());
-    // Plan slice S1 and the soundboard: the two checkpoint fixtures' id-keyed
-    // pins moved because their ids bind the state root, whose owner MEMBER
-    // row now commits INSTALL_APP and the soundboard bits. The label-keyed
+    // Plan slice S1, the soundboard and the sticker pack: the two checkpoint
+    // fixtures' id-keyed pins moved because their ids bind the state root,
+    // whose owner MEMBER row now commits INSTALL_APP, the soundboard bits and
+    // MANAGE_EXPRESSIONS. The label-keyed
     // pins did not move, and the 20-member control, which has no checkpoint,
     // did not move either, so no verdict of a non-checkpoint record changed.
     for (name, inputs, expected, expected_labels) in [
@@ -9440,13 +9461,13 @@ fn the_scale_fixtures_keep_their_verdicts() {
         (
             "12 checkpoints",
             &chain,
-            "2073dea6cd57edfef74014373b771ea6065b556bf0bfae52b0a9f6dc4811a2b9",
+            "44a9cdbe7a388e1d9cf5746a59da04f6e5fe34e806f8442a5287036169bf23e7",
             "fd7ec1c1442cd4b1f5f1e4d498e615f884cf3219402b779b28d1168bd0d142e4",
         ),
         (
             "80 concurrent checkpoints",
             &concurrent_inputs,
-            "f757ffd24ddc332a752c5302bdc6d51b39a7cbed024d5c55474b795f6f4abd07",
+            "a91d9c415c2eeb5262e244cc503e78b7f53259c419a8bb16e244501474957c5a",
             "791d7366a1a9b72c8312c9799fc3cb9005849b988fdf86d8095b4771668512ab",
         ),
     ] {
@@ -12244,6 +12265,11 @@ mod self_leave_tests;
 
 #[path = "wire_tests.rs"]
 mod wire_tests;
+
+/// Review M2: who may mark the Space's expressions channel, and that the
+/// Space holds one.
+#[path = "expressions_channel_tests.rs"]
+mod expressions_channel_tests;
 
 /// Growth fixtures for the rules lane (the 24-governance-growth-audit,
 /// G0/R1/R2): ignored measurements of one write at H, 2H and 4H.

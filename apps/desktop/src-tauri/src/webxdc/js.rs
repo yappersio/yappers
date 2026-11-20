@@ -11,6 +11,10 @@ use crate::state::webxdc::WEBXDC_STORAGE_QUOTA_BYTES;
 /// The host's API, compiled into the binary and served at `webxdc.js`.
 pub(crate) const WEBXDC_JS: &str = include_str!("webxdc.js");
 
+/// The runtime half of the resource-hint block (`hints.rs` is the served
+/// half), part of the prelude in every frame.
+const HINTS_JS: &str = include_str!("hints.js");
+
 /// Everything the prelude and `webxdc.js` know before the first app line runs.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,8 +54,9 @@ impl InitialData {
 }
 
 /// The prelude that runs before any app script. It removes constructors and
-/// storage the engine offers, then leaves the host's data for `webxdc.js`.
-/// `document.cookie` is denied too: only the encrypted shim may keep state.
+/// storage the engine offers, blocks resource hints added from script, then
+/// leaves the host's data for `webxdc.js`. `document.cookie` is denied too:
+/// only the encrypted shim may keep state.
 pub(crate) fn prelude(initial: &InitialData) -> String {
     let data = json_for_script(initial);
     format!(
@@ -76,6 +81,7 @@ pub(crate) fn prelude(initial: &InitialData) -> String {
   }}
   deny('RTCPeerConnection', window);
   deny('webkitRTCPeerConnection', window);
+  deny('RTCDataChannel', window);
   deny('WebSocket', window);
   deny('webkitWebSocket', window);
   deny('WebTransport', window);
@@ -85,6 +91,9 @@ pub(crate) fn prelude(initial: &InitialData) -> String {
   try {{ deny('serviceWorker', navigator); }} catch (_) {{}}
   try {{ deny('sendBeacon', navigator); }} catch (_) {{}}
   try {{ deny('storage', navigator); }} catch (_) {{}}
+  try {{ deny('mediaDevices', navigator); }} catch (_) {{}}
+  try {{ deny('getUserMedia', navigator); }} catch (_) {{}}
+  try {{ deny('webkitGetUserMedia', navigator); }} catch (_) {{}}
   try {{
     Object.defineProperty(Document.prototype, 'cookie', {{
       configurable: true,
@@ -94,7 +103,7 @@ pub(crate) fn prelude(initial: &InitialData) -> String {
   }} catch (_) {{}}
   window.__WEBXDC_INITIAL__ = {data};
 }})();
-"#
+{HINTS_JS}"#
     )
 }
 
@@ -131,6 +140,10 @@ mod tests {
         for name in [
             "RTCPeerConnection",
             "webkitRTCPeerConnection",
+            "RTCDataChannel",
+            "mediaDevices",
+            "getUserMedia",
+            "webkitGetUserMedia",
             "WebSocket",
             "WebTransport",
             "EventSource",
@@ -157,6 +170,36 @@ mod tests {
             "the data must not close the tag"
         );
         assert!(prelude.contains("\\u003c/script\\u003e"));
+    }
+
+    #[test]
+    fn the_prelude_carries_the_hint_block_and_it_is_safe_inline() {
+        let prelude = prelude(&initial());
+        assert!(
+            prelude.contains(HINTS_JS),
+            "the hint block is part of the prelude"
+        );
+        for token in [
+            "'preconnect', 'dns-prefetch', 'prefetch', 'preload', 'modulepreload', 'prerender'",
+            "wrapMethod(ElementProto, 'setAttribute'",
+            "wrapSetter(LinkProto, 'rel'",
+            "wrapSetter(ElementProto, 'innerHTML'",
+            "wrapMethod(proto('DOMParser'), 'parseFromString'",
+            "scrubGetter('responseXML')",
+        ] {
+            assert!(
+                HINTS_JS.contains(token),
+                "the hint block must cover {token}"
+            );
+        }
+        for hint in crate::webxdc::hints::HINT_TOKENS {
+            assert!(HINTS_JS.contains(&format!("'{hint}'")), "{hint} is listed");
+        }
+        let lower = HINTS_JS.to_ascii_lowercase();
+        assert!(
+            !lower.contains("</script") && !lower.contains("<!--"),
+            "the block is inlined in a script element"
+        );
     }
 
     #[test]

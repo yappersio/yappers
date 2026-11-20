@@ -14,6 +14,7 @@ import {
 
 import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
 import { GoLiveDialogView, type GoLiveChoiceState } from "./GoLiveDialog";
+import type { VideoInput } from "../calls/videoDevices";
 import { offeredPresets } from "./goLiveModel";
 import type { EncoderChoice } from "./screenSharePresets";
 
@@ -56,6 +57,7 @@ function capabilities(
 
 const CHOICE: GoLiveChoiceState = {
   surface: "monitor",
+  deviceId: null,
   quality: { resolution: "p1080", frameRate: 30, bestFor: "motion" },
   bestFor: "motion",
   sound: true,
@@ -71,6 +73,9 @@ function render({
   denied = false,
   open = true,
   locale = "en",
+  offersDevice = false,
+  offersScreen = true,
+  devices = null,
 }: {
   caps?: ScreenShareCapabilities;
   choice?: GoLiveChoiceState;
@@ -81,6 +86,9 @@ function render({
   denied?: boolean;
   open?: boolean;
   locale?: "en" | "tr";
+  offersDevice?: boolean;
+  offersScreen?: boolean;
+  devices?: VideoInput[] | null;
 } = {}): string {
   return inLocale(
     locale,
@@ -92,6 +100,9 @@ function render({
       offered={loading ? [] : offeredPresets(caps, privacyMode)}
       privacyMode={privacyMode}
       soundAvailable={soundAvailable}
+      offersDevice={offersDevice}
+      offersScreen={offersScreen}
+      devices={devices}
       loading={loading}
       working={working}
       denied={denied}
@@ -273,7 +284,7 @@ describe("GoLiveDialogView", () => {
   it("in privacy mode offers 720p and 1080p at 30 fps at most, and says fewer viewers are fed directly", () => {
     const html = render({
       privacyMode: true,
-      choice: { surface: "monitor", quality: { resolution: "p720", frameRate: 30, bestFor: "motion" }, bestFor: "motion", sound: true },
+      choice: { surface: "monitor", deviceId: null, quality: { resolution: "p720", frameRate: 30, bestFor: "motion" }, bestFor: "motion", sound: true },
     });
     expect(byRole(html, "radio", "720p")).not.toBeNull();
     expect(byRole(html, "radio", "1080p")).not.toBeNull();
@@ -296,4 +307,55 @@ describe("GoLiveDialogView", () => {
     expect(byRole(html, "radio", "Pencere")).not.toBeNull();
     expect(byRole(html, "button", "Yay\u0131na ba\u015fla")).not.toBeNull();
   });
+
+  it("offers a video device as the third card only where this device streams one", () => {
+    expect(byRole(render(), "radio", "Video device")).toBeNull();
+    const html = render({ offersDevice: true });
+    expect(byRole(html, "radio", "Video device")).not.toBeNull();
+    expect(byRole(render({ offersDevice: true, locale: "tr" }), "radio", "Video cihazı")).not.toBeNull();
+  });
+
+  it("lists the devices with the chosen one shown, and its tip names OBS", () => {
+    const html = render({
+      offersDevice: true,
+      choice: { ...CHOICE, surface: "device", deviceId: "obs" },
+      devices: [
+        { deviceId: "webcam", label: "Integrated Webcam" },
+        { deviceId: "obs", label: "OBS Virtual Camera" },
+      ],
+    });
+    expect(words(html)).toContain("OBS Virtual Camera");
+    expect(words(html)).toContain("The stream starts with the device you chose.");
+    // The (?) tip is named for what it explains; its text opens on hover or focus.
+    expect(byRole(html, "button", "About video devices")).not.toBeNull();
+  });
+
+  it("holds Go live while no video device is listed, and says a refused camera is refused", () => {
+    const none = render({
+      offersDevice: true,
+      choice: { ...CHOICE, surface: "device", deviceId: null },
+      devices: [],
+    });
+    expect(byRole(none, "button", "Go live")?.attrs["aria-disabled"]).toBe("true");
+    const denied = render({
+      offersDevice: true,
+      denied: true,
+      choice: { ...CHOICE, surface: "device", deviceId: "obs" },
+      devices: [{ deviceId: "obs", label: "OBS Virtual Camera" }],
+    });
+    expect(words(denied)).toContain("Allow camera access for Yappers in your system settings.");
+  });
+
+  it("offers only the video device where the screen is not captured (Linux)", () => {
+    const html = render({
+      offersDevice: true,
+      offersScreen: false,
+      choice: { ...CHOICE, surface: "device", deviceId: "obs" },
+      devices: [{ deviceId: "obs", label: "OBS Virtual Camera" }],
+    });
+    expect(byRole(html, "radio", "Video device")).not.toBeNull();
+    expect(byRole(html, "radio", "Screen")).toBeNull();
+    expect(byRole(html, "radio", "Window")).toBeNull();
+  });
 });
+

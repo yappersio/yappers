@@ -168,7 +168,8 @@ export function createNativeShareController(
 
   const start = async (request: StartRequest): Promise<ShareResult> => {
     if (attempt !== null || session !== null) return { ok: false, reason: "busy" };
-    const surface = request.surface ?? "monitor";
+    // A video device never reaches here: the routed controller sends it to the page.
+    const surface = request.surface === "window" ? "window" : "monitor";
     const quality = request.quality ?? {
       resolution: "p1080",
       frameRate: 30,
@@ -379,7 +380,8 @@ export function createRoutedShareController(
       return () => void listeners.delete(listener);
     },
     async start(request) {
-      const chosen = request.capabilities.native ? native : webview;
+      // A video device is the page's own capture, on macOS too: only a display is native.
+      const chosen = request.capabilities.native && request.surface !== "device" ? native : webview;
       if (chosen !== active) {
         if (active.getState().phase !== "idle") return { ok: false, reason: "busy" };
         active = chosen;

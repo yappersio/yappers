@@ -21,6 +21,9 @@ pub enum ArchivedMessageBody {
     /// of a DM that carries files -- its caption, its files and the keys that
     /// open them -- opened with `hub_crypto::open_local_message_body`.
     Attachments,
+    /// The whole canonical `hub_core::direct_message::DirectMessageGif` of a
+    /// DM that carries one GIPHY reference.
+    Gif,
 }
 
 /// #182: where an archived DM came from: a delivery this device admitted as usual, or a copy a
@@ -933,6 +936,7 @@ fn update_prepared_message_digest(
     hasher.update(&[match message.body {
         ArchivedMessageBody::Text => 1,
         ArchivedMessageBody::Attachments => 2,
+        ArchivedMessageBody::Gif => 3,
     }]);
     hasher.update(&(encoded.len() as u64).to_be_bytes());
     hasher.update(encoded);

@@ -12,6 +12,8 @@ mod archive;
 #[cfg(desktop)]
 mod bridge;
 #[cfg(desktop)]
+mod hints;
+#[cfg(desktop)]
 mod runner;
 
 #[cfg(desktop)]
@@ -104,6 +106,9 @@ pub(crate) struct WebxdcStatus {
     /// macOS: whether the block-all content rule list is installed; `None`
     /// while it compiles and on every other platform.
     pub(crate) content_rules: Option<bool>,
+    /// The engine self-test's verdict in this process: `None` until the
+    /// first open runs it.
+    pub(crate) self_test: Option<bool>,
     pub(crate) page_loads: Vec<String>,
     pub(crate) refused_navigations: Vec<String>,
     pub(crate) refused_new_windows: Vec<String>,
@@ -142,6 +147,7 @@ impl WebxdcStatus {
             data_dir_removed: None,
             in_private: None,
             content_rules: None,
+            self_test: None,
             page_loads: Vec::new(),
             refused_navigations: Vec::new(),
             refused_new_windows: Vec::new(),
@@ -163,6 +169,7 @@ pub(crate) fn base_status() -> WebxdcStatus {
         let availability = runner::availability();
         status.available = availability.available;
         status.reason = availability.reason;
+        status.self_test = runner::self_test_passed();
         status.network_block = if availability.available {
             runner::network_block()
         } else {
@@ -1273,6 +1280,68 @@ pub(crate) fn webxdc_e2e_probe_proxy() -> Result<u64, CommandError> {
         .map_err(|_| CommandError::from_code("webxdc_not_open"))
 }
 
+/// The process's native application windows, for the platform smoke's popup
+/// check: on WebKitGTK a popup can only appear as a new `gtk::ApplicationWindow`
+/// that wry's `create` handler builds, and on macOS as a new `NSWindow` in
+/// `NSApp.windows` (every one, hidden or not), since WKWebView refuses a
+/// gestureless `window.open` before the runner's handler. `None` on Windows,
+/// whose engine always reaches that handler, which records the refusal.
+#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[tauri::command]
+pub(crate) async fn webxdc_e2e_native_windows(
+    app: AppHandle,
+) -> Result<Option<usize>, CommandError> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let count = gtk::Window::list_toplevels()
+                .iter()
+                .filter(|window| window.is::<gtk::ApplicationWindow>())
+                .count();
+            let _ = sender.send(count);
+        })
+        .map_err(|_| CommandError::from_code("webxdc_open_failed"))?;
+        receiver
+            .await
+            .map(Some)
+            .map_err(|_| CommandError::from_code("webxdc_open_failed"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{msg_send, rc::Retained, runtime::AnyClass};
+        use objc2_foundation::NSArray;
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let count = AnyClass::get(c"NSApplication").map(|class| {
+                // SAFETY: AppKit getters read on the main thread; both may answer nil.
+                let windows: Option<Retained<NSArray>> = unsafe {
+                    let application: Option<Retained<objc2::runtime::AnyObject>> =
+                        msg_send![class, sharedApplication];
+                    match application {
+                        Some(application) => msg_send![&*application, windows],
+                        None => None,
+                    }
+                };
+                windows.map_or(0, |windows| windows.count())
+            });
+            let _ = sender.send(count);
+        })
+        .map_err(|_| CommandError::from_code("webxdc_open_failed"))?;
+        receiver
+            .await
+            .map_err(|_| CommandError::from_code("webxdc_open_failed"))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = app;
+        Ok(None)
+    }
+}
+
 /// The hostile fixture's live probe state, for the platform smoke that has no
 /// debugger attached to the native child view. Returns a JSON string, or the
 /// string `null` before the page has installed its probe object.
@@ -1657,15 +1726,26 @@ next: milk"
         }
         #[cfg(target_os = "macos")]
         {
+            let major = objc2_foundation::NSProcessInfo::processInfo()
+                .operatingSystemVersion()
+                .majorVersion;
             let status = base_status();
-            // WKWebView has no supported WebRTC switch, so the feature stays
-            // off until a Mac proves the engine-level block.
-            assert!(!status.available, "macOS mini apps must stay off");
-            assert!(
-                status.reason.is_some(),
-                "an unavailable platform must name its reason"
+            // The WKPreferences WebRTC switch is in the runner; only the
+            // closed-port proxy still needs macOS 14.
+            assert_eq!(
+                status.available,
+                major >= 14,
+                "macOS mini apps must follow the macOS 14 proxy gate"
             );
-            assert_eq!(status.network_block, "none");
+            if status.available {
+                assert_eq!(status.network_block, runner::network_block());
+            } else {
+                assert!(
+                    status.reason.is_some(),
+                    "an unavailable platform must name its reason"
+                );
+                assert_eq!(status.network_block, "none");
+            }
         }
         #[cfg(target_os = "linux")]
         {

@@ -8,6 +8,15 @@ const AUTHOR_ACCOUNT_ID = "3".repeat(64);
 const AUTHOR_DEVICE_ID = "4".repeat(64);
 const ATTACHMENT_ORIGIN_ID = "5".repeat(64);
 
+const availableContent = (text: string | null, attachments: unknown[] = []) => ({
+  kind: "available",
+  text,
+  attachments,
+  gif: null,
+  gifInvalid: false,
+  sticker: null,
+});
+
 function baseMessage(content: unknown, delivery: unknown = null) {
   return {
     messageId: MESSAGE_ID,
@@ -30,7 +39,7 @@ function baseMessage(content: unknown, delivery: unknown = null) {
 describe("parseScopedMessage: available content", () => {
   it("accepts a text-only message", () => {
     const parsed = parseScopedMessage(
-      baseMessage({ kind: "available", text: "hello scoped", attachments: [] }),
+      baseMessage(availableContent("hello scoped", [])),
     );
     expect(parsed).toEqual({
       messageId: MESSAGE_ID,
@@ -39,7 +48,7 @@ describe("parseScopedMessage: available content", () => {
       authorDeviceId: AUTHOR_DEVICE_ID,
       createdAtMs: 1_737_000_000_000,
       edited: false,
-      content: { kind: "available", text: "hello scoped", attachments: [] },
+      content: availableContent("hello scoped", []),
       delivery: null,
       reactions: [],
       pinned: false,
@@ -61,13 +70,9 @@ describe("parseScopedMessage: available content", () => {
       wait: null,
     };
     const parsed = parseScopedMessage(
-      baseMessage({ kind: "available", text: null, attachments: [attachment] }),
+      baseMessage(availableContent(null, [attachment])),
     );
-    expect(parsed.content).toEqual({
-      kind: "available",
-      text: null,
-      attachments: [attachment],
-    });
+    expect(parsed.content).toEqual(availableContent(null, [attachment]));
   });
 
   it.each(["not_downloaded", "pending", "invalid"] as const)(
@@ -82,14 +87,14 @@ describe("parseScopedMessage: available content", () => {
         state,
       };
       expect(() =>
-        parseScopedMessage(baseMessage({ kind: "available", text: null, attachments: [attachment] })),
+        parseScopedMessage(baseMessage(availableContent(null, [attachment]))),
       ).not.toThrow();
     },
   );
 
   it("rejects a present-but-empty text (the wire payload folds that into null)", () => {
     expect(() =>
-      parseScopedMessage(baseMessage({ kind: "available", text: "", attachments: [] })),
+      parseScopedMessage(baseMessage(availableContent("", []))),
     ).toThrow();
   });
 
@@ -224,11 +229,11 @@ describe("parseScopedMessage: reactions and pinned (ADR 0055 plan slice S42d)", 
 describe("parseScopedMessage: blockedAuthor (plan slice S40)", () => {
   it("accepts the flag either way and keeps the content", () => {
     const blocked = parseScopedMessage({
-      ...baseMessage({ kind: "available", text: "still here", attachments: [] }),
+      ...baseMessage(availableContent("still here", [])),
       blockedAuthor: true,
     });
     expect(blocked.blockedAuthor).toBe(true);
-    expect(blocked.content).toEqual({ kind: "available", text: "still here", attachments: [] });
+    expect(blocked.content).toEqual(availableContent("still here", []));
     expect(parseScopedMessage(baseMessage({ kind: "deleted" })).blockedAuthor).toBe(false);
   });
 
@@ -251,7 +256,7 @@ describe("parseScopedMessage: review (test round 1, T34)", () => {
 
   it("accepts a message waiting for review, and one that does not", () => {
     const held = parseScopedMessage({
-      ...baseMessage({ kind: "available", text: "more *** now", attachments: [] }),
+      ...baseMessage(availableContent("more *** now", [])),
       review,
     });
     expect(held.review).toEqual(review);
@@ -286,6 +291,7 @@ describe("parseScopedMessage: replyTo (test round 1, T20)", () => {
     excerpt: "lunch?",
     hasAttachments: false,
     mentionsReader: true,
+    expression: null,
   };
   const deleted = {
     ...available,
@@ -293,6 +299,7 @@ describe("parseScopedMessage: replyTo (test round 1, T20)", () => {
     authorDisplayName: null,
     excerpt: null,
     mentionsReader: false,
+    expression: null,
   };
   const missing = {
     targetOperationId: TARGET_ID,
@@ -302,9 +309,10 @@ describe("parseScopedMessage: replyTo (test round 1, T20)", () => {
     excerpt: null,
     hasAttachments: false,
     mentionsReader: false,
+    expression: null,
   };
   const withReply = (replyTo: unknown) => ({
-    ...baseMessage({ kind: "available", text: "coming", attachments: [] }),
+    ...baseMessage(availableContent("coming", [])),
     replyTo,
   });
 

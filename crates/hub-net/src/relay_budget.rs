@@ -105,6 +105,20 @@ impl RelayBudget {
         GLOBAL.get_or_init(RelayBudget::default)
     }
 
+    /// A budget of its own, for an endpoint with its own relay client: an inactive account's
+    /// seeder (multi-account Seeder), whose relayed blobs must not eat the open account's share.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether a call or voice session runs on this budget now
+    /// ([`Self::enter_audio_session`]).
+    #[must_use]
+    pub fn audio_session_active(&self) -> bool {
+        self.0.audio_sessions.load(Ordering::Acquire) > 0
+    }
+
     /// Claims `bytes_per_second` for `priority` until the returned claim
     /// drops. A protocol may hold several claims.
     #[must_use]
@@ -266,5 +280,23 @@ mod tests {
             budget.blob_bytes_per_second(),
             RELAY_BLOB_MIN_BYTES_PER_SECOND
         );
+    }
+
+    /// Multi-account Seeder: a budget of its own shares nothing with another, and tells whether a
+    /// call holds it.
+    #[test]
+    fn an_own_budget_is_apart_from_the_process_one() {
+        let own = RelayBudget::new();
+        let _voice = own.claim(RelayPriority::Voice, 500 * 1024);
+        assert!(!own.audio_session_active());
+        let call = own.enter_audio_session();
+        assert!(own.audio_session_active());
+        assert_eq!(
+            RelayBudget::new().blob_bytes_per_second(),
+            RELAY_CLIENT_BYTES_PER_SECOND * RELAY_BLOB_SHARE_PERCENT / 100,
+            "another own budget sees neither the claim nor the call"
+        );
+        drop(call);
+        assert!(!own.audio_session_active());
     }
 }

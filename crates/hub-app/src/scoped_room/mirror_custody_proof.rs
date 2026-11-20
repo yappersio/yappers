@@ -427,6 +427,9 @@ impl ScopedRoomUseCases {
         let view_content = super::ScopedMessageContent::Available {
             text: body.payload.text.map(|text| text.into_inner()),
             attachments: Vec::new(),
+            gif: None,
+            gif_invalid: false,
+            sticker: None,
         };
         let review = self
             .filter_message_content_in_state(

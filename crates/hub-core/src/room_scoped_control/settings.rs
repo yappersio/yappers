@@ -1,4 +1,5 @@
 use super::*;
+use crate::giphy::GiphyRating;
 
 /// Fresh random per-avatar content-encryption key (ADR 0055 plan slice S24a,
 /// owner decision 22). It travels in the clear inside the signed
@@ -248,17 +249,26 @@ impl RoomChannelArchivedAction {
 pub const GROUP_DESCRIPTION_BYTES: usize = 1024;
 pub type RoomDescription = BoundedString<GROUP_DESCRIPTION_BYTES>;
 
+extensions! {
+    /// A Space update's extension region. Its one field is the Space-wide
+    /// GIPHY content rating; even, so an older client keeps it and uses
+    /// GIPHY's `pg-13` default.
+    pub struct RoomSpaceUpdatedExt {
+        2 => giphy_rating: GiphyRating,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomSpaceUpdatedAction {
     pub version: WireVersion,
     pub name: Option<RoomName>,
     pub description: Option<RoomDescription>,
-    pub ext: OpaqueExtensions,
+    pub ext: RoomSpaceUpdatedExt,
 }
 
 impl RoomSpaceUpdatedAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        if self.name.is_none() && self.description.is_none() {
+        if self.name.is_none() && self.description.is_none() && self.ext.giphy_rating.is_none() {
             return Err(RoomScopedControlShapeError::InvalidDisplayName);
         }
         // An empty name unnames a group; a Space rename refuses one before it signs.

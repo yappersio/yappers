@@ -263,6 +263,7 @@ fn a_reply_resolves_its_target_once_held_and_mentions_only_the_answered_author()
         Some(ScopedMessageReply {
             target_operation_id: lunch,
             state: ScopedReplyState::Missing,
+            expression: None,
         })
     );
 
@@ -405,6 +406,7 @@ fn a_reply_to_a_message_of_another_channel_is_refused_or_reads_missing() {
         Some(ScopedMessageReply {
             target_operation_id: elsewhere,
             state: ScopedReplyState::Missing,
+            expression: None,
         })
     );
     assert!(matches!(

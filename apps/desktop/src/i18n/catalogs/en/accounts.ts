@@ -52,9 +52,18 @@ export const accountsMessages = {
     toast: "Account removed",
   },
   section: "Accounts",
-  keepConnected: {
-    label: "Keep others connected",
-    description: "Messages and calls arrive for accounts you are not using.",
+  whileInactive: {
+    label: "While not in use",
+    off: "Off",
+    offHint: "Only push notifications reach it.",
+    light: "Notices",
+    lightHint: "Messages and calls arrive and notify you.",
+    seeder: "Notices and sharing",
+    seederHint:
+      "Also keeps its Spaces and files available to others. Uses some bandwidth, pauses on battery or metered networks. Shows online if you share your status.",
+    lockedHint: "Accounts with an app password only get push notifications.",
+    unavailableHint: "Only push notifications reach it for now.",
+    linkHint: "People in your Spaces may see that these accounts are on the same device.",
   },
   startup: {
     other: "Use another account",

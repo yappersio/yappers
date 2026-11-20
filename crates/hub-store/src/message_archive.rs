@@ -16,6 +16,8 @@ pub(crate) use copied_history::{
     prepare_copied_history,
 };
 mod history;
+mod unknown_body;
+pub use unknown_body::direct_message_body_has_unknown;
 pub(crate) mod local_clear;
 mod mailbox_source;
 pub(crate) use history::{

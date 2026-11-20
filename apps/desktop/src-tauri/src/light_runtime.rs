@@ -1,11 +1,16 @@
-//! The light runtime of an inactive account (owner, 2026-11-15).
+//! The runtime of an inactive account (owner, 2026-11-15; multi-account Seeder 2026-11-20).
 //!
-//! An inactive account keeps one small runtime: the account endpoint with its DM/call ingress
+//! An inactive account keeps one small runtime in the mode its owner chose
+//! ([`crate::account_slots::WhileInactive`]). Light: the account endpoint with its DM/call ingress
 //! ([`hub_app::AccountProtocolServer`]) and the existing mailbox receive owner
-//! ([`hub_app::MailboxPollRuntime`]). It never starts the full account network, a Space session,
-//! voice or content work. A new DM is already in the slot's store when the mailbox poll returns;
-//! the watcher here raises the same system notification path as the open account, with the
-//! account's local label, and records the unread count the picker and switcher show.
+//! ([`hub_app::MailboxPollRuntime`]). Seeder: the same, on an endpoint that also serves its
+//! Spaces, files, backups and own devices ([`hub_app::SeederRuntime`]), started on the shared
+//! low-priority pool ([`crate::seeder_pool`]) within the budget every seeder shares. Neither
+//! starts the full account network, voice or calls, and both open the slot's app serving-only
+//! ([`hub_app::HubApp::set_serving_only`]): it authors no signed record. A new DM is already in
+//! the slot's store when the mailbox poll returns; the watcher here raises the same system
+//! notification path as the open account, with the account's local label, and records the unread
+//! count the picker and switcher show.
 //!
 //! A slot whose device vault needs the app password is never started: [`slot_is_eligible`] reads
 //! the vault record's protector kind without opening the vault, and the host leaves such a slot
@@ -31,8 +36,10 @@ use crate::state::notice_settings::AccountNoticeSettings;
 
 /// How many DMs one page of a notice read inspects; the read pages until the read mark.
 const NOTICE_PAGE_MESSAGES: usize = 50;
-/// The bound on stopping one light runtime's tasks.
-const LIGHT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+/// The bound on stopping one inactive runtime's tasks.
+const INACTIVE_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often a stop looks whether the last holder of the slot's app let it go.
+const STORE_RELEASE_POLL: Duration = Duration::from_millis(10);
 
 /// Makes the next mailbox poll start fail, so the light start's server-shutdown path
 /// can be tested without a real registration failure.
@@ -56,17 +63,55 @@ fn start_mailbox_poll(
     MailboxPollRuntime::spawn(inbox, endpoint, MailboxPollRuntimeConfig::default())
 }
 
-/// Shuts a started server down after the rest of the light start failed, so its
-/// endpoint and resources do not outlive the attempt.
-async fn shut_down_failed_start(server: AccountProtocolServer) {
+/// Shuts a started server or seeder down after the rest of the start failed, so its
+/// endpoint, blob store and resources do not outlive the attempt.
+async fn shut_down_failed_start(serving: Serving, state: &DesktopState) {
     #[cfg(test)]
     FAILED_START_SHUTDOWNS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    let _ = server.shutdown().await;
+    serving.shutdown().await;
+    state.close_seeder_blobs().await;
 }
 
-/// Why a light runtime did not start. Every reason leaves the slot push-only.
+/// What a seeder start takes from the host: the budget every seeder shares and the device's
+/// content conditions.
+pub(crate) struct SeederStart {
+    pub(crate) budget: Arc<hub_app::SeederBudget>,
+    pub(crate) signals: tokio::sync::watch::Receiver<hub_app::ContentResourceSignals>,
+}
+
+/// Opens the slot's blob store and starts its seeder on the shared pool, so everything it
+/// spawns runs there.
+async fn start_seeder(
+    state: &Arc<DesktopState>,
+    seeder: SeederStart,
+) -> Result<hub_app::SeederRuntime, InactiveRuntimeError> {
+    let blobs = state
+        .open_seeder_blobs()
+        .await
+        .map_err(InactiveRuntimeError::Start)?;
+    let config = hub_app::SeederRuntimeConfig {
+        mode: state.network_mode(),
+        relays: state.relay_choice(),
+        content: hub_app::AccountContentRuntimeConfig::new(blobs, seeder.signals),
+        budget: seeder.budget,
+        hidden_since_ms: state.presence_hidden_since_ms(),
+    };
+    let app = Arc::clone(state.app());
+    let started = crate::seeder_pool::run(hub_app::SeederRuntime::start(app, config))
+        .await
+        .map_err(InactiveRuntimeError::Start)?;
+    match started {
+        Ok(seeder) => Ok(seeder),
+        Err(error) => {
+            state.close_seeder_blobs().await;
+            Err(InactiveRuntimeError::Start(error.to_string()))
+        }
+    }
+}
+
+/// Why an inactive runtime did not start. Every reason leaves the slot push-only.
 #[derive(Debug)]
-pub(crate) enum LightRuntimeError {
+pub(crate) enum InactiveRuntimeError {
     /// The slot needs the app password, so it is never opened in the background.
     PasswordSealed,
     /// A deadhand wipe or removal is pending for this slot.
@@ -75,7 +120,7 @@ pub(crate) enum LightRuntimeError {
     Start(String),
 }
 
-impl std::fmt::Display for LightRuntimeError {
+impl std::fmt::Display for InactiveRuntimeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::PasswordSealed => {
@@ -98,7 +143,7 @@ pub(crate) fn slot_is_eligible(entry: &AccountEntry, directory: &Path, now_ms: u
 
 /// Whether the slot's device vault is sealed with the app password. Reads the vault files only:
 /// no store and no vault is opened. A slot without a readable device record is not started.
-fn vault_needs_password(directory: &Path) -> bool {
+pub(crate) fn vault_needs_password(directory: &Path) -> bool {
     let records = match hub_store::read_vault_records(directory) {
         Ok(records) => records,
         Err(error) => {
@@ -235,11 +280,37 @@ impl LightNotices {
     }
 }
 
-/// One inactive account's light runtime.
-pub(crate) struct LightRuntime {
+/// What serves the inactive account's endpoint: the light server alone, or a seeder.
+enum Serving {
+    Light(AccountProtocolServer),
+    Seeder(hub_app::SeederRuntime),
+}
+
+impl Serving {
+    fn server(&self) -> &AccountProtocolServer {
+        match self {
+            Self::Light(server) => server,
+            Self::Seeder(seeder) => seeder.server(),
+        }
+    }
+
+    /// The seeder goes offline in its Spaces, ends its sessions and content work, then its
+    /// endpoint; the light server ends its endpoint.
+    async fn shutdown(self) {
+        match self {
+            Self::Light(server) => {
+                let _ = server.shutdown().await;
+            }
+            Self::Seeder(seeder) => seeder.shutdown().await,
+        }
+    }
+}
+
+/// One inactive account's runtime, light or seeder.
+pub(crate) struct InactiveRuntime {
     slot: SlotId,
     state: Arc<DesktopState>,
-    server: Option<AccountProtocolServer>,
+    serving: Option<Serving>,
     poll: Option<MailboxPollRuntime>,
     tasks: Vec<tauri::async_runtime::JoinHandle<()>>,
     /// One permit is held for the duration of a blocking notice read; `stop` takes it
@@ -247,19 +318,27 @@ pub(crate) struct LightRuntime {
     read_gate: Arc<tokio::sync::Semaphore>,
 }
 
-impl LightRuntime {
-    /// Opens the slot and starts its endpoint, mailbox poll and notification watchers.
+impl InactiveRuntime {
+    /// Opens the slot and starts its endpoint, mailbox poll and notification watchers; with a
+    /// `seeder` budget, a seeder on the shared pool instead of the light server.
     pub(crate) async fn start(
         app: &AppHandle,
         slot: SlotId,
         directory: &Path,
         now_ms: u64,
-    ) -> Result<Self, LightRuntimeError> {
+        seeder: Option<Arc<hub_app::SeederBudget>>,
+    ) -> Result<Self, InactiveRuntimeError> {
         let resource_dir = app.path().resource_dir().ok();
         let sink = Arc::new(AppLightSink { app: app.clone() });
         let local_only = std::env::var_os(crate::network::HUB_NETWORK_LOCAL_ONLY_ENV)
             .is_some_and(|value| value == "1");
         let mode_override = light_mode_override(None, local_only);
+        let seeder = seeder.map(|budget| SeederStart {
+            budget,
+            signals: app
+                .state::<crate::account_host::AccountHost>()
+                .subscribe_content_signals(),
+        });
         Self::start_with_sink(
             slot,
             directory,
@@ -267,6 +346,7 @@ impl LightRuntime {
             mode_override,
             now_ms,
             sink,
+            seeder,
         )
         .await
     }
@@ -280,25 +360,56 @@ impl LightRuntime {
         mode_override: Option<hub_net::EndpointMode>,
         now_ms: u64,
         sink: Arc<dyn LightNoticeSink>,
-    ) -> Result<Self, LightRuntimeError> {
+        seeder: Option<SeederStart>,
+    ) -> Result<Self, InactiveRuntimeError> {
         if hub_app::deadhand_wipe_pending(directory, now_ms) {
-            return Err(LightRuntimeError::WipePending);
+            return Err(InactiveRuntimeError::WipePending);
         }
         if vault_needs_password(directory) {
-            return Err(LightRuntimeError::PasswordSealed);
+            return Err(InactiveRuntimeError::PasswordSealed);
         }
         let state = Arc::new(
             DesktopState::open_light_runtime(directory, resource_dir, mode_override)
                 .await
-                .map_err(|error| LightRuntimeError::Start(error.to_string()))?,
+                .map_err(|error| InactiveRuntimeError::Start(error.to_string()))?,
         );
-        let server = AccountProtocolServer::start_light(
-            Arc::clone(state.app()),
-            state.network_mode(),
-            &state.relay_choice(),
-        )
-        .await
-        .map_err(|error| LightRuntimeError::Start(error.to_string()))?;
+        // A failed start drops its clones of the slot's app, but a task it spawned may drop one
+        // a moment later on its own runtime: the host opens or wipes the slot only once it is
+        // free, as after a stop.
+        let app = Arc::downgrade(state.app());
+        let started =
+            Self::start_opened(slot.clone(), directory, state, now_ms, sink, seeder).await;
+        if started.is_err() {
+            let deadline = tokio::time::Instant::now() + INACTIVE_STOP_TIMEOUT;
+            wait_store_released(&app, &slot, deadline).await;
+        }
+        started
+    }
+
+    /// The rest of a start, over the slot's opened store.
+    async fn start_opened(
+        slot: SlotId,
+        directory: &Path,
+        state: Arc<DesktopState>,
+        now_ms: u64,
+        sink: Arc<dyn LightNoticeSink>,
+        seeder: Option<SeederStart>,
+    ) -> Result<Self, InactiveRuntimeError> {
+        // Owner decision 2026-11-20: every inactive runtime authors nothing, Light too.
+        state.app().set_serving_only();
+        let serving = match seeder {
+            Some(seeder) => Serving::Seeder(start_seeder(&state, seeder).await?),
+            None => Serving::Light(
+                AccountProtocolServer::start_light(
+                    Arc::clone(state.app()),
+                    state.network_mode(),
+                    &state.relay_choice(),
+                )
+                .await
+                .map_err(|error| InactiveRuntimeError::Start(error.to_string()))?,
+            ),
+        };
+        let server = serving.server();
         let account = server.identity().account_id();
         let device = server.shared_signing_device();
         let inbox = Arc::new(MailboxInbox::new(
@@ -309,14 +420,14 @@ impl LightRuntime {
         let mut poll = match start_mailbox_poll(inbox, server.endpoint().clone()) {
             Ok(poll) => poll,
             Err(error) => {
-                shut_down_failed_start(server).await;
-                return Err(LightRuntimeError::Start(error.to_string()));
+                shut_down_failed_start(serving, &state).await;
+                return Err(InactiveRuntimeError::Start(error.to_string()));
             }
         };
         if let Err(error) = poll.wait_startup().await {
             let _ = poll.shutdown().await;
-            shut_down_failed_start(server).await;
-            return Err(LightRuntimeError::Start(error.to_string()));
+            shut_down_failed_start(serving, &state).await;
+            return Err(InactiveRuntimeError::Start(error.to_string()));
         }
         let notices = Arc::new(LightNotices {
             sink,
@@ -324,7 +435,7 @@ impl LightRuntime {
             settings: crate::state::notice_settings::read(directory),
         });
         let read_gate = Arc::new(tokio::sync::Semaphore::new(1));
-        let tasks = vec![
+        let mut tasks = vec![
             spawn_dm_watcher(
                 Arc::clone(&notices),
                 Arc::clone(&state),
@@ -335,19 +446,28 @@ impl LightRuntime {
             ),
             spawn_call_watcher(notices, Arc::clone(&state), account),
         ];
+        if matches!(serving, Serving::Seeder(_)) {
+            tasks.push(spawn_mirror_revocations(Arc::clone(&state)));
+        }
         Ok(Self {
             slot,
             state,
-            server: Some(server),
+            serving: Some(serving),
             poll: Some(poll),
             tasks,
             read_gate,
         })
     }
 
+    /// Whether this runtime seeds.
+    #[cfg(test)]
+    pub(crate) fn seeds(&self) -> bool {
+        matches!(self.serving, Some(Serving::Seeder(_)))
+    }
+
     /// Runs one mailbox opportunity now: the host test's deterministic delivery, as the poll's
     /// own cadence does on a timer.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) async fn poll_now(
         &self,
     ) -> Result<hub_app::MailboxPollReport, hub_app::MailboxPollRuntimeError> {
@@ -358,23 +478,25 @@ impl LightRuntime {
             .await
     }
 
-    /// The slot's store, for the host test's read after delivery.
-    #[cfg(test)]
+    /// The slot's store, for the host test's read after delivery and the swarm's seeder probe.
+    #[cfg(any(test, feature = "swarm-hooks"))]
     pub(crate) fn state(&self) -> &Arc<DesktopState> {
         &self.state
     }
 
-    /// The account tasks this runtime adds: the DM watcher and the call watcher. The mailbox
-    /// poll owns its own one actor.
+    /// The account tasks this runtime adds: the DM watcher and the call watcher, and a seeder's
+    /// mirror revocation watcher. The mailbox poll owns its own one actor.
     #[cfg(test)]
-    pub(crate) const fn task_count(&self) -> usize {
-        2
+    pub(crate) fn task_count(&self) -> usize {
+        self.tasks.len()
     }
 
-    /// Stops every task, the poll and the endpoint, then closes the slot's store.
+    /// Stops every task, the poll and the endpoint (a seeder first goes offline and ends its
+    /// sessions and content work), then closes the slot's blob store and store.
     pub(crate) async fn stop(mut self) {
-        let deadline = tokio::time::Instant::now() + LIGHT_STOP_TIMEOUT;
-        for task in self.tasks.drain(..) {
+        let deadline = tokio::time::Instant::now() + INACTIVE_STOP_TIMEOUT;
+        let tasks = std::mem::take(&mut self.tasks);
+        for task in &tasks {
             task.abort();
         }
         // Aborting the watcher does not cancel its `spawn_blocking` read, which still holds
@@ -382,7 +504,7 @@ impl LightRuntime {
         if !wait_for_blocking_reads(&self.read_gate, deadline).await {
             tracing::warn!(
                 slot = %self.slot.as_str(),
-                "light runtime: a notice read still held the store at the stop bound"
+                "inactive runtime: a notice read still held the store at the stop bound"
             );
         }
         if let Some(poll) = self.poll.take()
@@ -390,17 +512,50 @@ impl LightRuntime {
                 .await
                 .is_err()
         {
-            tracing::warn!(slot = %self.slot.as_str(), "light runtime: mailbox poll did not stop in time");
+            tracing::warn!(slot = %self.slot.as_str(), "inactive runtime: mailbox poll did not stop in time");
         }
-        if let Some(server) = self.server.take()
-            && tokio::time::timeout_at(deadline, server.shutdown())
+        if let Some(serving) = self.serving.take()
+            && tokio::time::timeout_at(deadline, serving.shutdown())
                 .await
                 .is_err()
         {
-            tracing::warn!(slot = %self.slot.as_str(), "light runtime: endpoint did not stop in time");
+            tracing::warn!(slot = %self.slot.as_str(), "inactive runtime: endpoint did not stop in time");
+        }
+        if tokio::time::timeout_at(deadline, self.state.close_seeder_blobs())
+            .await
+            .is_err()
+        {
+            tracing::warn!(slot = %self.slot.as_str(), "inactive runtime: blob store did not close in time");
+        }
+        // An aborted watcher drops its state on its own runtime's next turn: wait for each, so
+        // none still holds the store when this returns.
+        for task in tasks {
+            if tokio::time::timeout_at(deadline, task).await.is_err() {
+                tracing::warn!(slot = %self.slot.as_str(), "inactive runtime: a watcher did not end in time");
+            }
         }
         // Dropping the state closes redb and the slot's lock before the full runtime opens it.
+        // A task the runtimes ended may still drop its app clone a moment later on its own
+        // runtime (the seeder's run on the shared pool): wait for the last one, within the bound.
+        let app = Arc::downgrade(self.state.app());
         drop(self.state);
+        wait_store_released(&app, &self.slot, deadline).await;
+    }
+}
+
+/// Waits, until `deadline`, for the last clone of a slot's app (and with it its store and
+/// `.hub.lock`) to be dropped.
+async fn wait_store_released(
+    app: &std::sync::Weak<hub_app::HubApp>,
+    slot: &SlotId,
+    deadline: tokio::time::Instant,
+) {
+    while app.strong_count() > 0 {
+        if tokio::time::Instant::now() >= deadline {
+            tracing::warn!(slot = %slot.as_str(), "inactive runtime: the store was still held at the stop bound");
+            return;
+        }
+        tokio::time::sleep(STORE_RELEASE_POLL).await;
     }
 }
 
@@ -565,6 +720,27 @@ fn unread_after(
 /// Rings once for a new incoming DM call, through the same notice path. The call itself stays
 /// in the light runtime's state; opening the account hands the ringing call to the full
 /// runtime's own state only after the old runtime has stopped.
+/// A seeder's mirror revocations: a Space whose mirror standing the account lost drops its saved
+/// consent durably, as the open account's `spawn_revocation_events` does, without the page event
+/// (no page shows this account). Ends once the app's revocation watch is gone.
+fn spawn_mirror_revocations(state: Arc<DesktopState>) -> tauri::async_runtime::JoinHandle<()> {
+    let mut revocations = state.app().scoped_rooms().subscribe_mirror_revocations();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let dropped = state.take_mirror_revocations().await;
+            if !dropped.is_empty() {
+                tracing::info!(
+                    spaces = dropped.len(),
+                    "inactive runtime: a seeder's mirror consent was dropped after a lost standing"
+                );
+            }
+            if revocations.changed().await.is_err() {
+                return;
+            }
+        }
+    })
+}
+
 fn spawn_call_watcher(
     notices: Arc<LightNotices>,
     state: Arc<DesktopState>,
@@ -661,6 +837,7 @@ mod tests {
             push_waiting: false,
             auto_open: false,
             unread_count: 0,
+            while_inactive: crate::account_slots::WhileInactive::Light,
         }
     }
 
@@ -717,17 +894,18 @@ mod tests {
             directory.path(),
             hub_core::time::unix_now_ms_saturating()
         ));
-        let result = LightRuntime::start_with_sink(
+        let result = InactiveRuntime::start_with_sink(
             SlotId::parse("0001020304050607").unwrap(),
             directory.path(),
             None,
             Some(EndpointMode::LocalOnly),
             hub_core::time::unix_now_ms_saturating(),
             Arc::new(SilentSink),
+            None,
         )
         .await;
         assert!(
-            matches!(result, Err(LightRuntimeError::PasswordSealed)),
+            matches!(result, Err(InactiveRuntimeError::PasswordSealed)),
             "a password-sealed slot must never open a light store"
         );
     }
@@ -826,7 +1004,9 @@ mod tests {
     }
 
     /// The light runtime starts the light protocol profile (whose handler set its own test
-    /// asserts in `hub-app`) and constructs no Space, voice or content runtime.
+    /// asserts in `hub-app`) and constructs no Space, voice or content runtime. Only the seeder
+    /// start (`start_seeder`) builds a content config, for `hub_app::SeederRuntime`, which owns
+    /// every Space and content runtime a seeder runs.
     #[test]
     fn the_light_runtime_starts_the_light_protocol_profile_only() {
         let source = include_str!("light_runtime.rs");
@@ -834,6 +1014,18 @@ mod tests {
             .split("#[cfg(test)]\nmod tests")
             .next()
             .expect("the production module precedes its tests");
+        let (before_seeder, seeder_and_after) = production
+            .split_once("async fn start_seeder(")
+            .expect("the seeder start is one function");
+        let (seeder, after_seeder) = seeder_and_after
+            .split_once("\n}\n")
+            .expect("the seeder start ends");
+        assert!(
+            seeder.contains("hub_app::SeederRuntime::start(")
+                && seeder.contains("crate::seeder_pool::run("),
+            "a seeder starts through hub-app's seeder runtime, on the shared pool"
+        );
+        let production = format!("{before_seeder}{after_seeder}");
         assert!(
             production.contains("AccountProtocolServer::start_light("),
             "the light runtime must start the light profile"
@@ -890,6 +1082,9 @@ mod tests {
             attachments: Vec::new(),
             reactions: Vec::new(),
             poll: None,
+            gif: None,
+            gif_invalid: false,
+            sticker: None,
             pinned: false,
             pinned_at_ms: 0,
             pinned_by_me: false,
@@ -924,13 +1119,14 @@ mod tests {
 
         let before = FAILED_START_SHUTDOWNS.load(Ordering::Acquire);
         FAIL_MAILBOX_POLL_START.store(true, Ordering::Release);
-        let result = LightRuntime::start_with_sink(
+        let result = InactiveRuntime::start_with_sink(
             SlotId::parse("0001020304050607").unwrap(),
             directory.path(),
             None,
             Some(EndpointMode::LocalOnly),
             hub_core::time::unix_now_ms_saturating(),
             Arc::new(SilentSink),
+            None,
         )
         .await;
         assert!(result.is_err(), "the poll start was made to fail");

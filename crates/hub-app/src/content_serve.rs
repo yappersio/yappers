@@ -272,6 +272,30 @@ impl ContentServePolicyRuntime {
         blobs: FilesystemBlobStore,
         signals: watch::Receiver<ContentResourceSignals>,
     ) -> Self {
+        Self::spawn_with_seeder(
+            app,
+            account_id,
+            device,
+            provider_endpoint,
+            blobs,
+            signals,
+            None,
+        )
+    }
+
+    /// [`Self::spawn`] for a seeder (multi-account Seeder): copies of other people's files are
+    /// also paced by the upload every seeder shares, and refused while the seeders pause. Own
+    /// uploads and DM files are served as always.
+    #[must_use]
+    pub(crate) fn spawn_with_seeder(
+        app: Arc<HubApp>,
+        account_id: AccountId,
+        device: Arc<hub_crypto::DeviceKeyBundle>,
+        provider_endpoint: IrohEndpointId,
+        blobs: FilesystemBlobStore,
+        signals: watch::Receiver<ContentResourceSignals>,
+        seeder: Option<Arc<crate::SeederBudget>>,
+    ) -> Self {
         let mask = EventMask {
             connected: ConnectMode::Intercept,
             get: RequestMode::InterceptLog,
@@ -293,6 +317,7 @@ impl ContentServePolicyRuntime {
             messages,
             cancel.child_token(),
             Transfers::default(),
+            seeder,
         ));
         Self {
             events,
@@ -393,6 +418,7 @@ async fn run(
     mut messages: tokio::sync::mpsc::Receiver<ProviderMessage>,
     cancel: CancellationToken,
     transfers: Transfers,
+    seeder: Option<Arc<crate::SeederBudget>>,
 ) {
     // Loads the outbox's pending DMs into the audience beside the loop: only a DM file's
     // admission waits for it, within that admission's own deadline.
@@ -619,6 +645,7 @@ async fn run(
                         let pacing_signals = shared.signals.clone();
                         let cursor = Arc::clone(&bandwidth_cursor);
                         let pacing_cancel = cancel.child_token();
+                        let pacing_seeder = seeder.clone();
                         tasks.spawn(async move {
                             let allowed = cancellable_throttle(
                                 &pacing_cancel,
@@ -629,6 +656,7 @@ async fn run(
                                     Some(request),
                                     message.inner.size,
                                     cursor,
+                                    pacing_seeder.as_deref(),
                                 ),
                             )
                             .await;
@@ -1390,6 +1418,7 @@ async fn throttle(
     request: Option<ActiveRequest>,
     bytes: u64,
     bandwidth_cursor: Arc<BandwidthPacer>,
+    seeder: Option<&crate::SeederBudget>,
 ) -> Result<(), AbortReason> {
     let Some(request) = request else {
         return Err(AbortReason::Permission);
@@ -1435,6 +1464,10 @@ async fn throttle(
         return Ok(());
     }
     let reserved = reservation.expect("a policy chunk was charged before any denial");
+    // Multi-account Seeder: while the seeders pause, no copy of another person's file is served.
+    if seeder.is_some_and(|seeder| seeder.paused().any()) {
+        return Err(AbortReason::RateLimited);
+    }
     let mut signals_closed = false;
     loop {
         let current_signals = *signals.borrow_and_update();
@@ -1479,6 +1512,14 @@ async fn throttle(
             }
             if current.revision != policy.revision {
                 continue;
+            }
+            // Multi-account Seeder: within the upload every seeder shares too.
+            if let Some(seeder) = seeder {
+                tokio::select! {
+                    biased;
+                    () = request.lifetime.cancelled() => return Err(AbortReason::Permission),
+                    () = seeder.upload().take(bytes) => {}
+                }
             }
             return Ok(());
         }

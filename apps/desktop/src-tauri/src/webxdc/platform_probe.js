@@ -177,7 +177,11 @@
     if (existing?.closed) return;
     const status = await invoke("webxdc_status");
     let opened = existing?.opened ?? null;
+    // The native window count before the app opens; a popup the engine
+    // creates without reaching the runner's handler would raise it.
+    let windowsBefore = existing?.nativeWindows?.before ?? null;
     if (!status.open) {
+      windowsBefore = await invoke("webxdc_e2e_native_windows");
       opened = await invoke("webxdc_e2e_open_hostile", {
         request: {
           x: 40,
@@ -199,6 +203,7 @@
         status: null,
         proxyProbe: null,
         incomingSent: false,
+        nativeWindows: { before: windowsBefore, after: null },
         closed: null,
       };
       await persist(state);
@@ -234,6 +239,10 @@
     current.updates = await invoke("webxdc_e2e_updates");
     current.status = await invoke("webxdc_status");
     current.proxyProbe = await invoke("webxdc_e2e_probe_proxy");
+    current.nativeWindows = {
+      before: current.nativeWindows?.before ?? null,
+      after: await invoke("webxdc_e2e_native_windows"),
+    };
     current.closed = await invoke("webxdc_close");
     await persist(state);
   }

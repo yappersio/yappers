@@ -1363,6 +1363,8 @@ pub struct ScopedSyncHandle {
     /// Whether a join exchange just ran over this session, on either side: see
     /// [`Self::mark_joined`].
     joined: bool,
+    /// Multi-account Seeder: the shared session permit this session holds while it lives.
+    seeder_permit: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 /// Local close accounting only; this does not grant transport authority.
@@ -1391,6 +1393,11 @@ fn exchange_status(opening: &Opening) -> OpeningStatus {
 }
 
 impl ScopedSyncHandle {
+    /// Multi-account Seeder: keeps `permit` until this session is dropped.
+    pub(super) fn hold_seeder_permit(&mut self, permit: Option<tokio::sync::OwnedSemaphorePermit>) {
+        self.seeder_permit = permit;
+    }
+
     /// Marks this session as the one a join exchange just ran over -- the joiner's, or the
     /// issuer's that admitted it -- which the joiner's history still has to cross: a double
     /// dial does not end it for a while (`super::session_runtime`'s `install_session`).
@@ -1660,6 +1667,7 @@ pub fn spawn_scoped_sync(
         peer_device,
         serving,
         joined: false,
+        seeder_permit: None,
     }
 }
 
@@ -1775,6 +1783,7 @@ pub(super) fn spawn_from_established_stream(
         peer_device,
         serving,
         joined: false,
+        seeder_permit: None,
     }
 }
 
@@ -1799,7 +1808,8 @@ pub(super) fn spawn_from_established_stream(
 /// [`super::establish_and_join_scoped_session`] ever runs -- so this
 /// function itself needs no visibility classification of its own: an
 /// `Invitee` join or a join-link `Requester` exchange, neither ever refused
-/// by this cap, simply never reaches this call at all. Best-effort, exactly
+/// by this cap, reaches this call only on a serving-only app (multi-account
+/// Seeder), which never acts as a join issuer. Best-effort, exactly
 /// like every other close this module ever writes: a failure to get the
 /// close frame onto the wire is reported to the caller (for logging only)
 /// but never changes the outcome -- the session was already refused the
@@ -2958,6 +2968,11 @@ async fn handle_inbound_frame(
             device_id,
             device_generation,
         } => {
+            // Multi-account Seeder: a serving-only app neither stops counting the seals nor
+            // seals again; another `manage_channels` device answers.
+            if app.serving_only() {
+                return Ok(LoopControl::Continue);
+            }
             if let Some(channel_id) = super::key_wanted::disown(
                 app,
                 room_id,

@@ -641,7 +641,7 @@ fn validate_local(
     Ok(())
 }
 impl HubApp {
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn dm_typing_received_slots_for_test(
         &self,
     ) -> Vec<(AccountId, hub_core::ids::DeviceId, u32, Instant, bool)> {

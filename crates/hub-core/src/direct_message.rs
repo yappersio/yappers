@@ -53,10 +53,12 @@ use crate::{
         encode_canonical_body, extensions, private,
     },
     content::{CONTENT_MAX_CIPHERTEXT_BYTES, CONTENT_MAX_PLAINTEXT_BYTES, ContentFileName},
+    giphy::{GIPHY_GIF_BYTES, GiphyGif},
     ids::{CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
     limits::{
         FRAME_EXTENSION_BYTES, MAX_EXTENSION_ENTRIES, ROOM_ATTACHMENT_REFS, SMALL_EXTENSION_BYTES,
     },
+    sticker::StickerMarker,
     wire::{ContentType, WireVersion},
 };
 
@@ -514,6 +516,58 @@ pub enum DirectMessagePollEndError {
     InvalidTarget,
 }
 
+/// The friend-packet content type of a DM carrying one GIPHY GIF reference.
+/// Dotted deliberately: an older reader recognizes the
+/// `application/vnd.hub.direct-message.` prefix and shows its visible
+/// "needs a newer version" row.
+pub const DIRECT_MESSAGE_GIF_CONTENT_TYPE: &str = "application/vnd.hub.direct-message.gif.v1";
+
+/// One encoded [`DirectMessageGif`]'s exact worst case without its extension
+/// region: `version` (1) + the reply `Option` tag and delivery id (17) + one
+/// [`GIPHY_GIF_BYTES`] GIF (1,299) = 1,317.
+pub const DIRECT_MESSAGE_GIF_BYTES: usize = 1 + 1 + DeliveryId::BYTE_LEN + GIPHY_GIF_BYTES;
+
+/// A DM carrying one GIPHY GIF reference: the delivery it answers when it is
+/// a reply, and the GIF. Its text is empty by construction; the UI shows the
+/// localized "GIF".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectMessageGif {
+    pub version: WireVersion,
+    pub reply_to: Option<DeliveryId>,
+    pub gif: GiphyGif,
+    pub ext: OpaqueExtensions,
+}
+
+impl DirectMessageGif {
+    /// A zero reply target names no delivery. The GIF's URL grammar is
+    /// checked by [`GiphyGif::validate`] where a GIF is authored and read, so
+    /// one bad reference renders as "GIF unavailable" instead of making the
+    /// DM undecodable.
+    pub fn validate_shape(&self) -> Result<(), DirectMessageError> {
+        if self
+            .reply_to
+            .is_some_and(|reply_to| reply_to.as_bytes() == &[0; DeliveryId::BYTE_LEN])
+        {
+            return Err(DirectMessageError::InvalidTarget);
+        }
+        Ok(())
+    }
+}
+
+impl private::Sealed for DirectMessageGif {}
+impl CanonicalBody for DirectMessageGif {
+    const BODY_NAME: &'static str = "direct-message-gif-v1";
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_GIF_BYTES + FRAME_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid direct message gif"))
+    }
+}
+
 /// The friend-packet content type of a DM that carries files (test round 1,
 /// T29h).
 pub const DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE: &str =
@@ -546,6 +600,21 @@ const DIRECT_MESSAGE_ATTACHMENT_BYTES: usize = 530 + DIRECT_MESSAGE_ATTACHMENT_E
 /// prefix included.
 pub const DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
 
+extensions! {
+    /// A DM's own extension region.
+    pub struct DirectMessageAttachmentsExt {
+        /// Marks a message whose one attachment is a sticker. Even: an older
+        /// client shows the ordinary `.webp` attachment, and this build does
+        /// the same when the marker does not validate or the bytes do not
+        /// match it.
+        2 => sticker: StickerMarker,
+        /// The mini app instance this DM starts (note 33, S3): one of its
+        /// files is the bundle. Even: a build that does not know it keeps the
+        /// DM and shows the bundle as a plain attachment.
+        4 => app: crate::webxdc::WebxdcAppMeta,
+    }
+}
+
 /// One encoded [`DirectMessageAttachments`]'s exact worst case: `version`
 /// (1), `reply_to` (1 + 16), the text (3-byte varint at 16384, and 16384)
 /// and the files (1-byte count, and 8 * 786): 1 + 17 + 16387 + 6289 = 22694.
@@ -566,7 +635,8 @@ pub const DIRECT_MESSAGE_BODY_BYTES: usize =
     DIRECT_MESSAGE_ATTACHMENTS_BYTES + FRAME_EXTENSION_BYTES;
 const _: () = assert!(
     DIRECT_MESSAGE_BYTES <= DIRECT_MESSAGE_ATTACHMENTS_BYTES
-        && DIRECT_MESSAGE_EDIT_BYTES <= DIRECT_MESSAGE_ATTACHMENTS_BYTES,
+        && DIRECT_MESSAGE_EDIT_BYTES <= DIRECT_MESSAGE_ATTACHMENTS_BYTES
+        && DIRECT_MESSAGE_GIF_BYTES <= DIRECT_MESSAGE_ATTACHMENTS_BYTES,
     "a DM with files is the largest DM body"
 );
 
@@ -647,15 +717,6 @@ pub struct DirectMessageAttachments {
     pub text: DirectMessageAttachmentsText,
     pub attachments: BoundedVec<DirectMessageAttachment, DIRECT_MESSAGE_ATTACHMENTS>,
     pub ext: DirectMessageAttachmentsExt,
-}
-
-extensions! {
-    /// The body extension of a DM that carries files. Field 2 is the mini app
-    /// instance (note 33, S3): even, so a build that does not know it keeps the
-    /// DM and shows the bundle as a plain attachment.
-    pub struct DirectMessageAttachmentsExt {
-        2 => app: crate::webxdc::WebxdcAppMeta,
-    }
 }
 
 impl DirectMessageAttachments {

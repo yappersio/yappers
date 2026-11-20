@@ -35,6 +35,9 @@ export function accountsHandlers(world) {
         pushWaiting: false,
         autoOpen: false,
         unreadCount: 0,
+        whileInactive: "light",
+        inactiveEligible: true,
+        passwordSealed: false,
       });
       return null;
     },
@@ -60,12 +63,12 @@ export function accountsHandlers(world) {
       for (const row of world.accounts) row.autoOpen = enabled && row.slot === slot;
       return list(world);
     },
-    accounts_keep_inactive_connected() {
-      return world.keepInactiveConnected !== false;
-    },
-    accounts_set_keep_inactive_connected({ enabled }) {
-      world.keepInactiveConnected = enabled === true;
-      return world.keepInactiveConnected;
+    accounts_set_while_inactive({ slot, mode }) {
+      const entry = find(slot);
+      if (entry === undefined) throw { code: "account_slot_unknown" };
+      if (!entry.inactiveEligible) throw { code: "account_while_inactive_write_failed" };
+      entry.whileInactive = mode;
+      return list(world);
     },
     accounts_report_unread({ count }) {
       const active = world.accounts.find((entry) => entry.active);

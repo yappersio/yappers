@@ -83,13 +83,24 @@ fn check_download(bytes: &[u8], app: &CatalogApp) -> Result<(), CatalogError> {
 
 /// The two small catalog files have a short total deadline.
 fn catalog_client() -> Result<Client, CatalogError> {
-    client(Some(REQUEST_TIMEOUT), None)
+    catalog_client_within(REQUEST_TIMEOUT)
+}
+
+/// The catalog client with `deadline` as its total bound; the product uses
+/// `REQUEST_TIMEOUT`, the tests a short real-time one.
+fn catalog_client_within(deadline: Duration) -> Result<Client, CatalogError> {
+    client(Some(deadline), None)
 }
 
 /// The app body is capped at 10 MiB. Only the connect and each idle read are
 /// bounded, so a slow link that keeps making progress can finish.
 fn download_client() -> Result<Client, CatalogError> {
-    client(None, Some(REQUEST_TIMEOUT))
+    download_client_idle(REQUEST_TIMEOUT)
+}
+
+/// The download client with `idle` as its per-read bound and no total one.
+fn download_client_idle(idle: Duration) -> Result<Client, CatalogError> {
+    client(None, Some(idle))
 }
 
 fn client(total: Option<Duration>, read: Option<Duration>) -> Result<Client, CatalogError> {
@@ -350,8 +361,20 @@ mod tests {
         proxy_task.await.unwrap();
     }
 
-    /// Serve one byte a second, so the body takes longer than the catalog's
-    /// 30-second total deadline while every read is still prompt.
+    /// The deadline tests run on real time with short bounds: a paused clock
+    /// jumps past a bound while a real loopback socket is still connecting
+    /// (seen on macOS), and then one test hung. The body below takes
+    /// `TRICKLE_BYTES * TRICKLE_GAP` (2 s): four times the catalog bound, while
+    /// each gap is a fifteenth of the download's idle-read bound.
+    const TRICKLE_BYTES: usize = 20;
+    const TRICKLE_GAP: Duration = Duration::from_millis(100);
+    const SHORT_TOTAL: Duration = Duration::from_millis(500);
+    const SHORT_IDLE: Duration = Duration::from_millis(1_500);
+    /// A hard real-time limit, so neither test can hang a run.
+    const HARD_LIMIT: Duration = Duration::from_secs(20);
+
+    /// Serve one byte every `TRICKLE_GAP`, so the body outlasts a total
+    /// deadline while every read is still prompt.
     async fn trickle_body(bytes: usize) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -364,7 +387,7 @@ mod tests {
                 format!("HTTP/1.1 200 OK\r\nContent-Length: {bytes}\r\nConnection: close\r\n\r\n");
             socket.write_all(headers.as_bytes()).await.unwrap();
             for _ in 0..bytes {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::time::sleep(TRICKLE_GAP).await;
                 if socket.write_all(b"x").await.is_err() {
                     return;
                 }
@@ -373,44 +396,49 @@ mod tests {
         (address, server)
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_progressing_download_is_not_cut_off_by_a_total_deadline() {
-        let (address, server) = trickle_body(31).await;
-        let client = download_client().unwrap();
-        let result = tokio::time::timeout(
-            Duration::from_secs(60),
-            get_bytes(
+        tokio::time::timeout(HARD_LIMIT, async {
+            let (address, server) = trickle_body(TRICKLE_BYTES).await;
+            let client = download_client_idle(SHORT_IDLE).unwrap();
+            let started = std::time::Instant::now();
+            let result = get_bytes(
                 &client,
                 &format!("http://{address}/"),
                 64,
                 |_| true,
                 CatalogError::TooLarge,
-            ),
-        )
+            )
+            .await;
+            assert_eq!(result, Ok(vec![b'x'; TRICKLE_BYTES]));
+            assert!(
+                started.elapsed() > SHORT_IDLE,
+                "the body must outlast one idle bound to prove no total deadline applies"
+            );
+            server.await.unwrap();
+        })
         .await
-        .unwrap();
-        assert_eq!(result, Ok(vec![b'x'; 31]));
-        server.await.unwrap();
+        .expect("the download test must finish within its hard limit");
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn the_catalog_client_keeps_its_total_deadline() {
-        let (address, server) = trickle_body(31).await;
-        let client = catalog_client().unwrap();
-        let result = tokio::time::timeout(
-            Duration::from_secs(60),
-            get_bytes(
+        tokio::time::timeout(HARD_LIMIT, async {
+            let (address, server) = trickle_body(TRICKLE_BYTES).await;
+            let client = catalog_client_within(SHORT_TOTAL).unwrap();
+            let result = get_bytes(
                 &client,
                 &format!("http://{address}/"),
                 64,
                 |_| true,
                 CatalogError::TooLarge,
-            ),
-        )
+            )
+            .await;
+            assert_eq!(result, Err(CatalogError::Offline));
+            server.await.unwrap();
+        })
         .await
-        .unwrap();
-        assert_eq!(result, Err(CatalogError::Offline));
-        server.await.unwrap();
+        .expect("the catalog test must finish within its hard limit");
     }
 
     /// Answer with a declared body length and no body; the client refuses on

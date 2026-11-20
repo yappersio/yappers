@@ -15,6 +15,7 @@ const message = (extra: Record<string, unknown> = {}) => ({
   unreadable: false,
   replyTo: null,
   attachments: [],
+  gif: null,
   reactions: [],
   ...extra,
 });
@@ -38,5 +39,45 @@ describe("conversation page parsing (#142)", () => {
 
   it("still refuses an unknown key", () => {
     expect(() => parseConversationPage(page([message({ surprise: 1 })]))).toThrow();
+  });
+});
+
+describe("GIF DM parsing", () => {
+  const gif = {
+    id: "abc123",
+    title: "A waving crab",
+    animatedUrl: "https://media.giphy.com/media/abc123/giphy.gif",
+    stillUrl: "https://media.giphy.com/media/abc123/giphy_s.gif",
+    width: 480,
+    height: 270,
+  };
+
+  it("reads a GIF reference and a localized reply expression", () => {
+    const [parsed] = parseConversationPage(page([message({
+      text: "",
+      gif,
+      replyTo: {
+        deliveryId: "d".repeat(32),
+        state: "available",
+        authorAccountId: "e".repeat(64),
+        excerpt: "",
+        mentionsReader: false,
+        expression: "gif",
+      },
+    })])).messages;
+    expect(parsed.gif?.id).toBe("abc123");
+    expect(parsed.replyTo?.expression).toBe("gif");
+  });
+
+  it("reads the invalid-GIF mark without an image", () => {
+    const [parsed] = parseConversationPage(page([message({ gif: null, gifInvalid: true })]))
+      .messages;
+    expect(parsed.gif).toBeNull();
+    expect(parsed.gifInvalid).toBe(true);
+  });
+
+  it("refuses a GIF with an unknown key", () => {
+    expect(() => parseConversationPage(page([message({ gif: { ...gif, surprise: 1 } })])))
+      .toThrow();
   });
 });

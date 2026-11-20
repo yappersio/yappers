@@ -32,10 +32,19 @@ describe("the accounts copy", () => {
     expect(text.remove.inactive).toBe("Switch to this account to remove it.");
     expect(text.remove.offline).toBe("Couldn't turn off its notifications. Remove anyway?");
     expect(text.remove.toast).toBe("Account removed");
-    expect(text.keepConnected.label).toBe("Keep others connected");
-    expect(text.keepConnected.description).toBe(
-      "Messages and calls arrive for accounts you are not using.",
-    );
+    expect(text.whileInactive).toEqual({
+      label: "While not in use",
+      off: "Off",
+      offHint: "Only push notifications reach it.",
+      light: "Notices",
+      lightHint: "Messages and calls arrive and notify you.",
+      seeder: "Notices and sharing",
+      seederHint:
+        "Also keeps its Spaces and files available to others. Uses some bandwidth, pauses on battery or metered networks. Shows online if you share your status.",
+      lockedHint: "Accounts with an app password only get push notifications.",
+      unavailableHint: "Only push notifications reach it for now.",
+      linkHint: "People in your Spaces may see that these accounts are on the same device.",
+    });
     expect(text.startup.other).toBe("Use another account");
     expect(text.startup.remove).toBe("Remove this account from this device");
     expect(text.onboarding.back("Work")).toBe("Back to Work");
@@ -78,10 +87,19 @@ describe("the accounts copy", () => {
     expect(text.remove.inactive).toBe("Kaldırmak için önce bu hesaba geç.");
     expect(text.remove.offline).toBe("Bildirimleri kapatılamadı. Yine de kaldırılsın mı?");
     expect(text.remove.toast).toBe("Hesap kaldırıldı");
-    expect(text.keepConnected.label).toBe("Diğerleri bağlı kalsın");
-    expect(text.keepConnected.description).toBe(
-      "Kullanmadığın hesaplara da mesaj ve arama gelir.",
-    );
+    expect(text.whileInactive).toEqual({
+      label: "Kullanılmadığında",
+      off: "Kapalı",
+      offHint: "Yalnızca anlık bildirimler gelir.",
+      light: "Bildirimler",
+      lightHint: "Mesaj ve aramalar gelir, sana haber verir.",
+      seeder: "Bildirimler ve paylaşım",
+      seederHint:
+        "Ayrıca Space'lerini ve dosyalarını başkalarına açık tutar. Biraz internet kullanır, pilde veya kotalı ağda durur. Durumunu paylaşıyorsan çevrimiçi görünür.",
+      lockedHint: "Uygulama şifresi olan hesaplara yalnızca anlık bildirim gelir.",
+      unavailableHint: "Şimdilik yalnızca anlık bildirimler gelir.",
+      linkHint: "Space'lerindeki kişiler bu hesapların aynı cihazda olduğunu görebilir.",
+    });
     expect(text.startup.other).toBe("Başka hesaba geç");
     expect(text.startup.remove).toBe("Bu hesabı bu cihazdan kaldır");
     expect(text.onboarding.back("Work")).toBe("Work hesabına dön");

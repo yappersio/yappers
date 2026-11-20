@@ -21,6 +21,9 @@ const RECORD_FLAG_REPLY: u8 = 1;
 /// [`RECORD_VERSION`] flag: the sealed body is [`ArchivedMessageBody::Attachments`] (test round
 /// 1, T29h), not text.
 const RECORD_FLAG_ATTACHMENTS: u8 = 2;
+/// [`RECORD_VERSION`] flag: the sealed body is [`ArchivedMessageBody::Gif`], a DM carrying one
+/// GIPHY reference. Exactly one body flag is set.
+const RECORD_FLAG_GIF: u8 = 4;
 pub(super) const CHECKSUM_BYTES: usize = 32;
 const RECORD_HEADER_BYTES: usize = 1
     + 1
@@ -82,8 +85,10 @@ pub(super) fn encode_record(
     if message.reply_to.is_some() {
         flags |= RECORD_FLAG_REPLY;
     }
-    if message.body == ArchivedMessageBody::Attachments {
-        flags |= RECORD_FLAG_ATTACHMENTS;
+    match message.body {
+        ArchivedMessageBody::Text => {}
+        ArchivedMessageBody::Attachments => flags |= RECORD_FLAG_ATTACHMENTS,
+        ArchivedMessageBody::Gif => flags |= RECORD_FLAG_GIF,
     }
     body.push(flags);
     body.push(message.origin.code());
@@ -124,16 +129,20 @@ pub(crate) fn decode_record(
     }
     let mut reader = SliceReader::new(&encoded[..body_len]);
     let flags = reader.u8()?;
-    if flags & !(RECORD_FLAG_REPLY | RECORD_FLAG_ATTACHMENTS) != 0 || archive_seq == 0 {
+    let body_flags = flags & (RECORD_FLAG_ATTACHMENTS | RECORD_FLAG_GIF);
+    if flags & !(RECORD_FLAG_REPLY | RECORD_FLAG_ATTACHMENTS | RECORD_FLAG_GIF) != 0
+        || body_flags == RECORD_FLAG_ATTACHMENTS | RECORD_FLAG_GIF
+        || archive_seq == 0
+    {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     let origin = ArchivedMessageOrigin::from_code(reader.u8()?)
         .ok_or(MessageArchiveStoreError::InvalidRecord)?;
     let has_reply = flags & RECORD_FLAG_REPLY != 0;
-    let body = if flags & RECORD_FLAG_ATTACHMENTS == 0 {
-        ArchivedMessageBody::Text
-    } else {
-        ArchivedMessageBody::Attachments
+    let body = match body_flags {
+        RECORD_FLAG_ATTACHMENTS => ArchivedMessageBody::Attachments,
+        RECORD_FLAG_GIF => ArchivedMessageBody::Gif,
+        _ => ArchivedMessageBody::Text,
     };
     let device_id = DeviceId::from_bytes(reader.array()?);
     let device_generation = reader.u32()?;

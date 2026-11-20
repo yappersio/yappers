@@ -147,7 +147,12 @@ impl ScopedRoomUseCases {
         let mut mention_count = 0u32;
         let mut mentions_partial = false;
         let mut last_activity_ms = None;
-        for (channel, _) in state.channels() {
+        for (channel, channel_record) in state.channels() {
+            // The hidden expressions channel contributes no list row, unread
+            // count, mention or activity.
+            if channel_record.expressions {
+                continue;
+            }
             let Some(history) = state.channel_history(local, channel) else {
                 continue;
             };

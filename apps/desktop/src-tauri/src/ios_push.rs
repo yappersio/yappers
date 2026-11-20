@@ -172,7 +172,7 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
                 return match route {
                     crate::account_host::WakeRoute::Handled => {
                         let state = crate::account_host::current(app.app_handle())?;
-                        serde_json::to_value(state.handle_push_wake(*class, budget).await).ok()
+                        serde_json::to_value(state.handle_push_wake(class, budget).await).ok()
                     }
                     crate::account_host::WakeRoute::ColdNotice => {
                         Some(serde_json::json!({"incomingCall": null, "timedOut": true}))

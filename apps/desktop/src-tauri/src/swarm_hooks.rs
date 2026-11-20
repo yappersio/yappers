@@ -726,9 +726,80 @@ pub use crate::state::swarm_coverage::{
     backdated_record, directory_left_fixture, relay_operations,
 };
 pub use crate::state::swarm_coverage::{
-    effective_space_relays, ensure_space_session, history_evidence, peer_devices,
-    relationship_lane_evidence, space_message_time, word_filter_position,
+    create_closed_account, effective_space_relays, ensure_space_session, history_evidence,
+    owed_rotation_due, own_operation_count, peer_devices, relationship_lane_evidence,
+    space_message_time, word_filter_position,
 };
+
+/// Multi-account Seeder: an inactive slot's seeder a bot hosts beside its own account, started
+/// through the real inactive-runtime start ([`crate::light_runtime::InactiveRuntime`]) on the
+/// shared low-priority pool, with no notices shown.
+pub struct HostedSeeder(crate::light_runtime::InactiveRuntime);
+
+/// The budget every seeder a bot hosts shares, with the device's content conditions unknown (as
+/// the bots' own are).
+#[must_use]
+pub fn seeder_budget() -> Arc<hub_app::SeederBudget> {
+    let (_, signals) = watch::channel(hub_app::ContentResourceSignals::unknown());
+    Arc::new(hub_app::SeederBudget::new(signals))
+}
+
+/// Starts the seeder of the closed account in `data_dir` within `budget`, bound as the product's
+/// inactive start binds (`HUB_NETWORK_LOCAL_ONLY=1` keeps it on loopback, as the bot itself).
+pub async fn start_seeder(
+    data_dir: PathBuf,
+    budget: Arc<hub_app::SeederBudget>,
+) -> Result<HostedSeeder, String> {
+    struct Silent;
+    impl crate::light_runtime::LightNoticeSink for Silent {
+        fn title(&self, _slot: &crate::account_slots::SlotId) -> String {
+            String::new()
+        }
+        fn content_hidden(&self) -> bool {
+            true
+        }
+        fn show(&self, _title: &str, _body: &str) {}
+        fn activity(&self, _slot: &crate::account_slots::SlotId, _count: u32) {}
+    }
+    let (_, signals) = watch::channel(hub_app::ContentResourceSignals::unknown());
+    // The slot id only names the runtime in its logs: an FNV-1a of the directory.
+    let named = data_dir
+        .to_string_lossy()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    let slot = crate::account_slots::SlotId::parse(&format!("{named:016x}"))
+        .map_err(|error| error.to_string())?;
+    crate::light_runtime::InactiveRuntime::start_with_sink(
+        slot,
+        &data_dir,
+        None,
+        std::env::var_os(crate::network::HUB_NETWORK_LOCAL_ONLY_ENV)
+            .is_some_and(|value| value == "1")
+            .then_some(hub_net::EndpointMode::LocalOnly),
+        hub_core::time::unix_now_ms_saturating(),
+        Arc::new(Silent),
+        Some(crate::light_runtime::SeederStart { budget, signals }),
+    )
+    .await
+    .map(HostedSeeder)
+    .map_err(|error| error.to_string())
+}
+
+impl HostedSeeder {
+    /// The seeder's own store, for the probe's reads (presence, own operations, files held).
+    #[must_use]
+    pub fn state(&self) -> &Arc<DesktopState> {
+        self.0.state()
+    }
+
+    /// Stops it as the host does before a full open of its slot: offline, sessions, content,
+    /// endpoint, blob store, then the store.
+    pub async fn stop(self) {
+        self.0.stop().await;
+    }
+}
 
 pub use crate::state::swarm_coverage::{push_test_register, push_test_wake};
 

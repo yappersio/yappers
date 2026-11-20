@@ -24,6 +24,7 @@ import { dmCallWorldFor } from "./fixtures/dm-calls.mjs";
 import { FIFTY_CONTACTS, linkMapSpaces } from "./fixtures/link-maps.mjs";
 import { screenShareWorldFor } from "./fixtures/screen-share.mjs";
 import { MESSAGE_LAB_CHANNEL, withMessageLab, withMessageLabDm } from "./fixtures/message-body.mjs";
+import { withGifs, withGifsDm } from "./fixtures/gifs.mjs";
 import { MOCKUP_EXPERIENCES } from "./fixtures/mockups.mjs";
 import { MAILBOX_RECOVERY_SCENARIOS, mailboxRecoveryFieldsFor } from "./fixtures/mailbox-recovery.mjs";
 import { accountsFor } from "./fixtures/accounts.mjs";
@@ -44,6 +45,7 @@ import { PEOPLE_HOME_SCENARIOS } from "./scenarios/people-home.mjs";
 import { DEVICES_ACTIVITY_SCENARIOS } from "./scenarios/devices-activity.mjs";
 import { DM_CALLS_SCENARIOS } from "./scenarios/dm-calls.mjs";
 import { SCREEN_SHARE_SCENARIOS } from "./scenarios/screen-share.mjs";
+import { EXPRESSIONS_SCENARIOS } from "./scenarios/expressions.mjs";
 import { SETTINGS_SCENARIOS } from "./scenarios/settings.mjs";
 import { SYNC_STATUS_SCENARIOS } from "./scenarios/sync-status.mjs";
 import { ONBOARDING_SCENARIOS } from "./scenarios/onboarding.mjs";
@@ -55,6 +57,8 @@ import { buildSpaceState, participantRecord } from "./scoped-state.mjs";
 export const PREVIEW_SCENARIOS = {
   ...MAILBOX_RECOVERY_SCENARIOS,
   default: "Connected account with five busy Spaces, friends and direct messages",
+  gifs: "Like default, with a received GIF, a sticker and an unavailable GIF in Tokyo Crew's #general",
+  "gifs-privacy": "Like gifs, in privacy mode: received GIFs wait for a tap and the picker asks before GIPHY",
   downloads: "Downloaded received and own files with long names",
   "startup-optimizing": "Startup storage optimization phase",
   "push-privacy": "Wake-up push follows the mobile privacy-mode default",
@@ -322,13 +326,16 @@ function directMessagesFor(empty, scenario) {
     ["out", 20, "My copy", [{ file: "Sent by me.png", type: "image/png", bytes: 1200, state: "available" }]],
     ["in", 10, "Received", [{ file: "İstanbul  李小龍 — çok-uzun-dosya-adı-2026-arşiv-çalışması.png", type: "image/png", bytes: 3456789, state: "available" }]],
   ] } };
-  return withMessageLabDm(
+  return withGifsDm(
     scenario,
-    Object.fromEntries(
-      Object.entries(DIRECT_MESSAGES).map(([peerKey, history]) => [
-        accountId(peerKey),
-        structuredClone(history),
-      ]),
+    withMessageLabDm(
+      scenario,
+      Object.fromEntries(
+        Object.entries(DIRECT_MESSAGES).map(([peerKey, history]) => [
+          accountId(peerKey),
+          structuredClone(history),
+        ]),
+      ),
     ),
   );
 }
@@ -352,7 +359,8 @@ export function buildPreviewWorld(scenario, options = {}) {
   const baseSpecs =
     mockup !== null ? mockup.spaces : empty ? [] : scenario === "new-space" ? [SUNDAY_HIKES] : DEFAULT_SPACES;
   const spaceSpecs =
-    linkMapSpaces(scenario, baseSpecs) ?? withMessageLab(scenario, baseSpecs) ?? baseSpecs;
+    linkMapSpaces(scenario, baseSpecs) ?? withGifs(scenario, baseSpecs)
+      ?? withMessageLab(scenario, baseSpecs) ?? baseSpecs;
   const crowdSpecs = scenario === "dock-200" || scenario === "dock-many" || scenario === "content-landmarks"
     ? Array.from({ length: scenario === "dock-200" ? 195 : scenario === "content-landmarks" ? 15 : 10 }, (_, index) => ({
     ...DEFAULT_SPACES[3], key: `dock-${index}`, name: CROWD_SPACES[index % CROWD_SPACES.length].name +
@@ -583,7 +591,6 @@ export function buildPreviewWorld(scenario, options = {}) {
     failures: scenario === "error" ? { ...SCOPED_READ_FAILURES } : {},
     localKey: LOCAL_KEY,
     accounts: accountsFor(scenario),
-    keepInactiveConnected: true,
     snapshot: onboarding
       ? onboardingSnapshot()
       : readySnapshot({
@@ -667,6 +674,7 @@ const SCENARIO_MODULES = {
   messages: MESSAGES_SCENARIOS,
   "dm-calls": DM_CALLS_SCENARIOS,
   "screen-share": SCREEN_SHARE_SCENARIOS,
+  gifs: EXPRESSIONS_SCENARIOS,
   "people-home": PEOPLE_HOME_SCENARIOS,
   "devices-activity": DEVICES_ACTIVITY_SCENARIOS,
   settings: SETTINGS_SCENARIOS,

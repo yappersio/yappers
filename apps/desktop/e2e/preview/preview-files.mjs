@@ -294,6 +294,7 @@ const PREVIEW_CLIP_WEBM =
 
 export function previewFileBytes(fileName) {
   const extension = fileName.split(".").pop()?.toLowerCase() ?? "";
+  if (fileName === "sticker.webp") return toBuffer(previewPng(fileName, 96, 96));
   if (extension === "gif") return fixtureBytes("R0lGODlhQAAwAIEAAPAoPAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQIFAAAACwAAAAAQAAwAAAIWgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtGnRgAAh+QQIFAAAACwAAAAAQAAwAIEeZPAAAAAAAAAAAAAIWgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtGnRgAA7");
   if (extension === "webp") return fixtureBytes("UklGRiQAAABXRUJQVlA4TBcAAAAvP8ALAAdQ33qUrP8BICH8Xy9G9D/1AwA=");
   if (["png", "jpg", "jpeg"].includes(extension)) return toBuffer(previewPng(fileName));

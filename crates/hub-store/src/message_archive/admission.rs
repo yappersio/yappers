@@ -17,11 +17,12 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_POLL_CONTENT_TYPE,
-        DIRECT_MESSAGE_POLL_END_CONTENT_TYPE, DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE,
-        DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage, DirectMessageAttachments,
-        DirectMessageDelete, DirectMessageEdit, DirectMessagePin, DirectMessagePoll,
-        DirectMessagePollEnd, DirectMessagePollVote, DirectMessageReaction,
+        DIRECT_MESSAGE_GIF_CONTENT_TYPE, DIRECT_MESSAGE_PIN_CONTENT_TYPE,
+        DIRECT_MESSAGE_POLL_CONTENT_TYPE, DIRECT_MESSAGE_POLL_END_CONTENT_TYPE,
+        DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage,
+        DirectMessageAttachments, DirectMessageDelete, DirectMessageEdit, DirectMessageGif,
+        DirectMessagePin, DirectMessagePoll, DirectMessagePollEnd, DirectMessagePollVote,
+        DirectMessageReaction,
     },
     ids::{AccountId, DeliveryId, PacketId},
     packet::PacketEnvelope,
@@ -1456,6 +1457,20 @@ fn archive_body<'plaintext>(
                 kind: ArchivedMessageBody::Attachments,
                 attachments: attachment_refs(&attachments),
                 webxdc,
+            }
+        }
+        DIRECT_MESSAGE_GIF_CONTENT_TYPE => {
+            let gif = decode_canonical_body::<DirectMessageGif>(plaintext)
+                .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+            if gif.reply_to == Some(delivery_id) {
+                return Err(MessageArchiveStoreError::InvalidPlaintext);
+            }
+            ArchiveBody {
+                sealed: Cow::Borrowed(plaintext),
+                reply_to: gif.reply_to,
+                kind: ArchivedMessageBody::Gif,
+                attachments: Vec::new(),
+                webxdc: None,
             }
         }
         _ => return Err(MessageArchiveStoreError::InvalidEnvelope),

@@ -272,3 +272,81 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
     ));
     blobs.shutdown().await.unwrap();
 }
+
+/// A 1 x 1 RGBA PNG.
+const STICKER_PNG: [u8; 70] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+    0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 100, 96, 248, 95, 15, 0, 2,
+    135, 1, 128, 235, 71, 186, 146, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+/// Review M4: a sticker DM is one WebP with the marker; it opens as a sticker
+/// whose checked bytes read back, and the next send of the same sticker in
+/// the conversation reuses this account's own copy.
+#[tokio::test]
+async fn a_sticker_dm_is_sent_shown_checked_and_reused() {
+    let fixture = Fixture::new().await;
+    let local = fixture.local_account_id();
+    let peer = fixture.peer_account_id();
+    let directory = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let sticker = hub_app::import_sticker(&STICKER_PNG, "wave").unwrap();
+    let marker = hub_core::sticker::StickerMarker {
+        title: sticker.title.clone(),
+        width: sticker.width,
+        height: sticker.height,
+        sticker_id: sticker.sticker_id,
+        pack_item: None,
+    };
+    let first = hub_app::stage_direct_message_sticker(
+        &fixture.app,
+        &blobs,
+        &fixture.local.device,
+        local,
+        peer,
+        sticker.bytes.clone(),
+        2_700,
+    )
+    .await
+    .unwrap();
+    assert!(!first.reused);
+    let draft = fixture
+        .app
+        .message_history()
+        .direct_message_sticker(local, peer, first.attachment.clone(), marker, None)
+        .unwrap();
+    fixture.send_outgoing_as(draft.content_type.as_str(), &draft.payload, 2_800, 150);
+    let messages = conversation(&fixture);
+    let shown = messages[0].sticker.as_ref().expect("the DM is a sticker");
+    assert_eq!(shown.sticker_id, sticker.sticker_id);
+    assert_eq!(shown.title, "wave");
+    assert_eq!(
+        hub_app::direct_message_sticker_bytes(
+            &fixture.app,
+            &fixture.local.device,
+            &blobs,
+            local,
+            peer,
+            messages[0].delivery_id,
+        )
+        .await
+        .unwrap(),
+        sticker.bytes
+    );
+
+    let second = hub_app::stage_direct_message_sticker(
+        &fixture.app,
+        &blobs,
+        &fixture.local.device,
+        local,
+        peer,
+        sticker.bytes.clone(),
+        2_900,
+    )
+    .await
+    .unwrap();
+    assert!(second.reused, "the conversation's own copy is reused");
+    assert_eq!(second.attachment.content_id, first.attachment.content_id);
+}

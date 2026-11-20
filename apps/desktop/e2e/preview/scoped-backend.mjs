@@ -30,6 +30,7 @@ import { createScopedContext } from "./scoped-context.mjs";
 import { governanceHandlers } from "./scoped-governance.mjs";
 import { linkPreviewHandlers } from "./scoped-link-preview.mjs";
 import { messageHandlers } from "./scoped-messages.mjs";
+import { expressionsHandlers } from "./scoped-expressions.mjs";
 import { presenceHandlers, typingScript } from "./scoped-presence.mjs";
 import { screenShareBackend } from "./screen-share-backend.mjs";
 import { sharedContentHandlers } from "./scoped-shared-content.mjs";
@@ -63,6 +64,7 @@ export function createScopedBackend(world, host) {
     // The word filter (test round 1, T34) wraps the message commands it changes the meaning of.
     ...wordFilterHandlers(context, messageHandlers(context)),
     ...sharedContentHandlers(context),
+    ...expressionsHandlers(context),
     ...linkPreviewHandlers(context),
     ...governanceHandlers(context),
     ...voice.commands,

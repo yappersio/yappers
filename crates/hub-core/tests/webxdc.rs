@@ -138,7 +138,7 @@ fn an_app_instance_is_a_plain_attachment_to_a_build_that_ignores_its_extension()
     let decoded = decode_canonical_body::<DirectMessageAttachments>(&encoded).unwrap();
     assert_eq!(decoded, body);
     assert_eq!(decoded.ext.app, Some(app));
-    // Every build knows the content type and the file; only field 2 is new.
+    // Every build knows the content type and the file; only field 4 is new.
     assert_eq!(
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
         "application/vnd.hub.direct-message-attachments.v1"

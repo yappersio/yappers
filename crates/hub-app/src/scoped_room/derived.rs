@@ -182,7 +182,7 @@ const RELEASED: u8 = 2;
 /// releases once nothing shown references it (`super::attachment_release`):
 /// keyed by the message's topic in the epoch's place and the origin in the
 /// operation's. States 3 to 10 belong to the reaction states and the channel
-/// activity.
+/// activity, 12 to 16 to the poll jobs ([`queue_states`]).
 const RELEASE: u8 = 11;
 /// #51: the value of a waiting row whose message's reaction states wait for
 /// the epoch's key with it.
@@ -1875,6 +1875,48 @@ mod mention_tests {
         }
         assert!(mentions_name("hello @Deniz Kaya!", "Deniz   Kaya"));
         assert!(!mentions_name("@a", "a"));
+    }
+}
+
+/// Every state byte a decrypt queue row of a room may carry, with its owner. The derived
+/// worker reads each state's rows as that owner's jobs, so two owners sharing a byte would
+/// run each other's rows: a poll job once took the attachment release rows as voter drops.
+#[cfg(test)]
+fn queue_states() -> [(u8, &'static str); 17] {
+    [
+        (QUEUED, "derive queued"),
+        (AWAITING_KEY, "derive awaiting key"),
+        (RELEASED, "epoch released"),
+        (reaction_states::STATE_QUEUED, "reaction state queued"),
+        (reaction_states::CHANNEL_RECOUNT, "reaction channel recount"),
+        (reaction_states::REACTOR_RECOUNT, "reaction reactor recount"),
+        (reaction_states::TARGET_FORGET, "reaction target forget"),
+        (reaction_states::TARGET_DROP, "reaction target drop"),
+        (reaction_states::REACTOR_DROP, "reaction reactor drop"),
+        (reaction_states::TARGET_RESTORE, "reaction target restore"),
+        (index::ACTIVITY_QUEUED, "activity queued"),
+        (RELEASE, "attachment release"),
+        (poll_states::VOTER_DROP, "poll voter drop"),
+        (poll_states::TARGET_DROP, "poll target drop"),
+        (poll_states::TARGET_RECOUNT, "poll target recount"),
+        (poll_states::VOTER_RECOUNT, "poll voter recount"),
+        (poll_states::CHANNEL_RECOUNT, "poll channel recount"),
+    ]
+}
+
+#[cfg(test)]
+mod queue_state_tests {
+    use std::collections::BTreeMap;
+
+    /// No two owners of decrypt queue rows share a state byte.
+    #[test]
+    fn every_decrypt_queue_state_has_one_owner() {
+        let mut owners = BTreeMap::new();
+        for (state, owner) in super::queue_states() {
+            if let Some(other) = owners.insert(state, owner) {
+                panic!("decrypt queue state {state} belongs to both {other} and {owner}");
+            }
+        }
     }
 }
 

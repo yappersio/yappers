@@ -1,5 +1,9 @@
-use hub_crypto::{EntropyError, EntropySource, VaultPassword, VaultRecordKind};
-use hub_store::{AccountViewCheckpointStoreError, Store, VaultKey};
+#[cfg(windows)]
+use hub_crypto::VaultRecordKind;
+use hub_crypto::{EntropyError, EntropySource, VaultPassword};
+#[cfg(windows)]
+use hub_store::VaultKey;
+use hub_store::{AccountViewCheckpointStoreError, Store};
 use hub_viewbase::validate_complete_governance;
 
 use super::*;

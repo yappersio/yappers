@@ -227,6 +227,7 @@ export const SCOPED_PERMISSIONS = [
   "join_voice",
   "kick",
   "manage_channels",
+  "manage_expressions",
   "manage_roles",
   "manage_sounds",
   "manage_space",

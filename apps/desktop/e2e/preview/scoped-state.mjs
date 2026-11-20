@@ -30,6 +30,7 @@ export const ALL_PERMISSIONS = [
   "join_voice",
   "kick",
   "manage_channels",
+  "manage_expressions",
   "manage_roles",
   "manage_sounds",
   "manage_space",
@@ -86,6 +87,9 @@ export function messageRecord(spaceKey, channelKey, localKey, index, entry) {
             attachments: (extra.attachments ?? []).map((spec, attachmentIndex) =>
               attachmentRecord(`${label}:${attachmentIndex}`, spec),
             ),
+            gif: extra.gif ?? null,
+            gifInvalid: extra.gifInvalid === true,
+            sticker: extra.sticker ?? null,
           },
     delivery: author === localKey ? (extra.delivery ?? "delivered") : null,
     reactions: reactionRecords(extra.reactions ?? []),
@@ -99,6 +103,12 @@ export function messageRecord(spaceKey, channelKey, localKey, index, entry) {
 }
 
 /** The first line of a message's text, at most 120 characters (`REPLY_EXCERPT_CHARS`). */
+/** The expression kind a reply quote shows for available `content`, `null` for plain text. */
+export function expressionOf(content) {
+  if (content.gif !== null || content.gifInvalid === true) return "gif";
+  return content.sticker !== null ? "sticker" : null;
+}
+
 function replyExcerpt(text) {
   return [...(text ?? "").split("\n")[0]].slice(0, 120).join("");
 }
@@ -122,6 +132,7 @@ export function withReplies(records, entries, localKey) {
         excerpt: null,
         hasAttachments: false,
         mentionsReader: false,
+        expression: null,
       };
       return;
     }
@@ -137,6 +148,8 @@ export function withReplies(records, entries, localKey) {
       mentionsReader:
         target.authorAccountId === accountId(localKey) &&
         record.authorAccountId !== accountId(localKey),
+      // A quoted GIF or sticker shows as its kind, never as its text.
+      expression: deleted ? null : expressionOf(target.content),
     };
   });
   return records;

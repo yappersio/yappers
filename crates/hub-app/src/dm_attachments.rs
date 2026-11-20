@@ -120,6 +120,27 @@ impl FetchRotations {
     }
 }
 
+/// Where one staged DM file's plaintext is read from: a picked file, or
+/// bytes already in memory (a sticker never touches a temporary file).
+#[derive(Clone)]
+enum DmStagingSource {
+    File(PathBuf),
+    Memory(Arc<[u8]>),
+}
+
+/// One DM sticker ready to frame (review M4): its one file, staged now or
+/// reused from an earlier sticker DM this account sent in the same
+/// conversation. A reused file is not this send's to release.
+#[derive(Clone, Debug)]
+pub struct StagedDirectMessageSticker {
+    pub attachment: DirectMessageAttachment,
+    pub reused: bool,
+}
+
+/// How many pages of the conversation's newest DMs, of the archive's page
+/// size, a sticker send looks through for its own earlier copy.
+const STICKER_REUSE_PAGES: usize = 3;
+
 /// One file a DM is about to carry: the picked file, its name, and the media
 /// type it claims.
 #[derive(Clone, Debug)]
@@ -287,7 +308,19 @@ pub async fn stage_direct_message_attachments(
     require_contact(app, local_account, peer_account_id)?;
     let mut staged = Vec::with_capacity(files.len());
     for file in files {
-        match stage_one(app, blobs, device, file, now_ms, progress.clone()).await {
+        let source = DmStagingSource::File(file.source_path);
+        match stage_one(
+            app,
+            blobs,
+            device,
+            source,
+            file.file_name,
+            file.media_type,
+            now_ms,
+            progress.clone(),
+        )
+        .await
+        {
             Ok(attachment) => staged.push(attachment),
             Err(error) => {
                 release_direct_message_attachments(app, &staged, now_ms);
@@ -302,19 +335,21 @@ pub async fn stage_direct_message_attachments(
 /// no staging file, no fsync and no second ciphertext hash pass. The plaintext
 /// is hashed once ahead of the stream because the container manifest precedes
 /// the chunks and the import cannot seek back.
+#[allow(clippy::too_many_arguments)]
 async fn stage_one(
     app: &HubApp,
     blobs: &FilesystemBlobStore,
     device: &DeviceKeyBundle,
-    file: DirectMessageOutgoingAttachment,
+    source: DmStagingSource,
+    file_name: ContentFileName,
+    media_type: ContentType,
     now_ms: u64,
     progress: Option<AttachmentUploadProgress>,
 ) -> Result<DirectMessageAttachment, DirectMessageAttachmentError> {
     let (sink, import) = blobs.stream_ciphertext_import()?;
-    let source_path = file.source_path.clone();
     let task: BlockingContentTask<StreamedDirectMessageContent, DirectMessageAttachmentError> =
         BlockingContentTask::spawn(move |_cancelled| {
-            encrypt_direct_message_attachment_to_stream(&source_path, sink, progress)
+            encrypt_direct_message_attachment_to_stream(&source, sink, progress)
         });
     let StreamedDirectMessageContent {
         encrypted,
@@ -365,8 +400,8 @@ async fn stage_one(
         ciphertext_bytes: stored.ciphertext_size,
         plaintext_bytes,
         content_key: DirectMessageContentKey::from_bytes(*key),
-        file_name: file.file_name,
-        media_type: file.media_type,
+        file_name,
+        media_type,
         provider_device_id: device.device_id(),
         provider_device_generation: device.generation(),
         ext: Default::default(),
@@ -380,19 +415,38 @@ struct StreamedDirectMessageContent {
     plaintext_bytes: u64,
 }
 
-/// Runs on a blocking thread: opens `source_path`, hashes its plaintext once,
+/// Runs on a blocking thread: opens `source`, hashes its plaintext once,
 /// then stream-encrypts it under a fresh content key straight into `sink`.
 fn encrypt_direct_message_attachment_to_stream(
-    source_path: &Path,
+    source: &DmStagingSource,
+    sink: CiphertextSink,
+    progress: Option<AttachmentUploadProgress>,
+) -> Result<StreamedDirectMessageContent, DirectMessageAttachmentError> {
+    match source {
+        DmStagingSource::File(path) => {
+            let mut file = ContentSourceFile::open(path)?;
+            let plaintext_bytes = file.byte_len();
+            encrypt_dm_reader_to_stream(file.reader(), plaintext_bytes, sink, progress)
+        }
+        DmStagingSource::Memory(bytes) => encrypt_dm_reader_to_stream(
+            &mut io::Cursor::new(&bytes[..]),
+            bytes.len() as u64,
+            sink,
+            progress,
+        ),
+    }
+}
+
+/// [`encrypt_direct_message_attachment_to_stream`] over one opened source.
+fn encrypt_dm_reader_to_stream(
+    reader: &mut (impl io::Read + Seek),
+    plaintext_bytes: u64,
     mut sink: CiphertextSink,
     progress: Option<AttachmentUploadProgress>,
 ) -> Result<StreamedDirectMessageContent, DirectMessageAttachmentError> {
-    let mut source = ContentSourceFile::open(source_path)?;
-    let plaintext_bytes = source.byte_len();
-    let plaintext_blake3 = plaintext_content_hash(source.reader(), plaintext_bytes)?;
-    source.reader().seek(SeekFrom::Start(0))?;
+    let plaintext_blake3 = plaintext_content_hash(reader, plaintext_bytes)?;
+    reader.seek(SeekFrom::Start(0))?;
     let mut entropy = OsEntropy;
-    let reader = source.reader();
     let encrypted = encrypt_content_container_stream(
         &mut UploadProgressReader::new(reader, progress.as_ref()),
         plaintext_bytes,
@@ -418,6 +472,180 @@ fn streamed_content_error(error: ContentCryptoError) -> DirectMessageAttachmentE
         }
         error => DirectMessageAttachmentError::ContentCrypto(error),
     }
+}
+
+/// Stages one sticker's canonical `bytes` for a DM to `peer_account_id`
+/// (review M4). An earlier sticker DM this account itself sent in the same
+/// conversation, whose one file this device holds and decrypts to exactly
+/// `bytes`, is reused as it is: one encrypted copy per sticker and
+/// conversation. A peer's sticker is never reused. Otherwise the bytes are
+/// encrypted from memory like any file. Refused when the peer is no accepted
+/// contact.
+pub async fn stage_direct_message_sticker(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    bytes: Vec<u8>,
+    now_ms: u64,
+) -> Result<StagedDirectMessageSticker, DirectMessageAttachmentError> {
+    require_contact(app, local_account, peer_account_id)?;
+    if let Some(attachment) =
+        reusable_dm_sticker(app, blobs, device, local_account, peer_account_id, &bytes).await?
+    {
+        return Ok(StagedDirectMessageSticker {
+            attachment,
+            reused: true,
+        });
+    }
+    let attachment = stage_one(
+        app,
+        blobs,
+        device,
+        DmStagingSource::Memory(Arc::from(bytes)),
+        ContentFileName::new("sticker.webp".to_owned())
+            .map_err(|_| DirectMessageAttachmentError::InvalidSelection)?,
+        ContentType::new("image/webp".to_owned())
+            .map_err(|_| DirectMessageAttachmentError::InvalidSelection)?,
+        now_ms,
+        None,
+    )
+    .await?;
+    Ok(StagedDirectMessageSticker {
+        attachment,
+        reused: false,
+    })
+}
+
+/// The one file of this account's own newest sticker DM to `peer_account_id`
+/// that names `bytes`' id, is held here and decrypts to exactly `bytes`.
+async fn reusable_dm_sticker(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    bytes: &[u8],
+) -> Result<Option<DirectMessageAttachment>, DirectMessageAttachmentError> {
+    let mut before = None;
+    for _ in 0..STICKER_REUSE_PAGES {
+        let page = app
+            .store()
+            .message_archive()
+            .page(
+                local_account,
+                peer_account_id,
+                before,
+                hub_store::MAX_MESSAGE_ARCHIVE_PAGE,
+            )
+            .map_err(MessageHistoryError::from)?;
+        if let Some(attachment) = reusable_on_page(
+            app,
+            blobs,
+            device,
+            local_account,
+            peer_account_id,
+            bytes,
+            &page,
+        )
+        .await
+        {
+            return Ok(Some(attachment));
+        }
+        let Some(next) = page.next_before else {
+            return Ok(None);
+        };
+        before = Some(next);
+    }
+    Ok(None)
+}
+
+/// [`reusable_dm_sticker`] over one archive page.
+async fn reusable_on_page(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    bytes: &[u8],
+    page: &hub_store::MessageArchivePage,
+) -> Option<DirectMessageAttachment> {
+    let sticker_id = *blake3::hash(bytes).as_bytes();
+    for message in &page.messages {
+        if message.direction() != LocalMessageDirection::Outgoing
+            || message.body() != hub_store::ArchivedMessageBody::Attachments
+        {
+            continue;
+        }
+        let Ok(opened) = open_archived(device, message) else {
+            continue;
+        };
+        let (Some(marker), [attachment]) = (&opened.sticker, opened.attachments.as_slice()) else {
+            continue;
+        };
+        if marker.sticker_id != sticker_id || !direct_message_attachment_is_local(app, attachment) {
+            continue;
+        }
+        let held = preview_direct_message_attachment(
+            app,
+            device,
+            blobs,
+            local_account,
+            peer_account_id,
+            message.delivery_id(),
+            attachment.content_id,
+            hub_core::sticker::STICKER_MAX_BYTES,
+        )
+        .await;
+        if held.is_ok_and(|held| held == bytes) {
+            return Some(attachment.clone());
+        }
+    }
+    None
+}
+
+/// The canonical WebP of the sticker DM delivered as `delivery_id` in the
+/// conversation with `peer_account_id` (review M4), only once this device
+/// holds it, its bytes hash to the marker's id and decode to the marker's
+/// dimensions; anything else is [`DirectMessageAttachmentError::ContentMismatch`]
+/// and the conversation shows the ordinary file card.
+pub async fn direct_message_sticker_bytes(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    blobs: &FilesystemBlobStore,
+    local_account: AccountId,
+    peer_account_id: AccountId,
+    delivery_id: DeliveryId,
+) -> Result<Vec<u8>, DirectMessageAttachmentError> {
+    let message = app
+        .store()
+        .message_archive()
+        .message(local_account, delivery_id)
+        .map_err(MessageHistoryError::from)?
+        .filter(|message| message.peer_account_id() == peer_account_id)
+        .ok_or(DirectMessageAttachmentError::MessageNotFound)?;
+    let opened = open_archived(device, &message)?;
+    let (Some(marker), [attachment]) = (&opened.sticker, opened.attachments.as_slice()) else {
+        return Err(DirectMessageAttachmentError::ContentMismatch);
+    };
+    let bytes = preview_direct_message_attachment(
+        app,
+        device,
+        blobs,
+        local_account,
+        peer_account_id,
+        delivery_id,
+        attachment.content_id,
+        hub_core::sticker::STICKER_MAX_BYTES,
+    )
+    .await?;
+    if *blake3::hash(&bytes).as_bytes() != marker.sticker_id
+        || crate::validate_sticker_bytes(&bytes).ok() != Some((marker.width, marker.height))
+    {
+        return Err(DirectMessageAttachmentError::ContentMismatch);
+    }
+    Ok(bytes)
 }
 
 /// Drops the outgoing pins [`stage_direct_message_attachments`] took for

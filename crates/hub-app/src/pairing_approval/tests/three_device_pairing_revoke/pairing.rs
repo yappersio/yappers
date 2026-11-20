@@ -241,6 +241,7 @@ pub(super) async fn refresh_joiner_manifest(
     router.shutdown().await.unwrap();
 }
 
+#[cfg(windows)]
 pub(super) async fn sync_joiner_account(
     approver_app: &Arc<HubApp>,
     fixture: &Fixture,

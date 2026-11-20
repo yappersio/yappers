@@ -50,6 +50,7 @@ pub(crate) mod test_hooks {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    #[cfg(windows)]
     pub(crate) fn fail_next(account_id: AccountId) {
         failures().insert(account_id);
     }

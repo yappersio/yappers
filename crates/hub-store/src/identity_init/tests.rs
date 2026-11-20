@@ -15,9 +15,11 @@ use hub_core::{
     },
     wire::{PairingMode, PairingNonce, WireVersion},
 };
+#[cfg(windows)]
+use hub_crypto::create_pairing_authorization_proposal;
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
-    VaultPassword, VaultRecord, VaultRecordKind, create_pairing_authorization_proposal,
+    VaultPassword, VaultRecord, VaultRecordKind,
 };
 use hub_viewbase::validate_complete_governance;
 

@@ -23,6 +23,7 @@
 import { createDmFileCommands, dmFileView } from "./dm-files-backend.mjs";
 import { LOCAL_DEVICE_ID } from "./fixtures/people.mjs";
 import { accountId, hexId, minutesAgo } from "./ids.mjs";
+import { previewPng } from "./preview-files.mjs";
 
 const PAGE_SIZE = 20;
 /** Wall-clock delay before a sent packet's own activity entry steps from "pending" to "received" (scoped-voice.mjs's own LINK_SETUP_MS is the same order of magnitude). */
@@ -47,7 +48,7 @@ export function createDirectMessageBackend(world, host, mock) {
       peerAccountId,
       {
         readThroughSeq: history.readThrough,
-        messages: history.messages.map(([direction, minutes, text, files, replyTo], index) => ({
+        messages: history.messages.map(([direction, minutes, text, files, replyTo, expression], index) => ({
           direction: direction === "out" ? "outgoing" : "incoming",
           createdAtMs: minutesAgo(minutes),
           // P-MULTI-DEVICE-DM, D4: a DM the world says its author edited, a minute after writing it.
@@ -62,6 +63,9 @@ export function createDirectMessageBackend(world, host, mock) {
           friendCopy: index === 0,
           // The DM this one answers (test round 1, T20): the index of an earlier one, or "missing".
           replyTo: replyTo ?? null,
+          // A GIF or sticker the DM carries (test round 1, GIFs): `{ gif }` or `{ sticker }`.
+          gif: expression?.gif ?? null,
+          sticker: expression?.sticker ?? null,
         })),
       },
     ]),
@@ -130,6 +134,7 @@ export function createDirectMessageBackend(world, host, mock) {
         authorAccountId: null,
         excerpt: null,
         mentionsReader: false,
+        expression: null,
       };
     }
     const target = conversation(peerAccountId).messages[message.replyTo];
@@ -139,6 +144,8 @@ export function createDirectMessageBackend(world, host, mock) {
       authorAccountId: target.direction === "outgoing" ? host.accountId() : peerAccountId,
       excerpt: [...target.text.split("\n")[0]].slice(0, 120).join(""),
       mentionsReader: target.direction === "outgoing" && message.direction === "incoming",
+      // A quoted GIF or sticker shows as its kind, never as its text.
+      expression: target.gif !== null ? "gif" : target.sticker !== null ? "sticker" : null,
     };
   }
 
@@ -160,6 +167,11 @@ export function createDirectMessageBackend(world, host, mock) {
       replyTo: replyView(peerAccountId, message),
       attachments: (message.files ?? []).map((file, index) => dmFileView(peerAccountId, message.seq, index, file)),
       reactions: structuredClone(message.reactions ?? []),
+      gif: structuredClone(message.gif ?? null),
+      // Sent only when the DM carries one, as the host does.
+      ...(message.sticker === null || message.sticker === undefined
+        ? {}
+        : { sticker: structuredClone(message.sticker) }),
     };
   }
 
@@ -245,6 +257,10 @@ export function createDirectMessageBackend(world, host, mock) {
   }
 
   const commands = {
+    /** A DM sticker's bytes: the preview's own placeholder image, never a real file. */
+    dm_sticker_bytes() {
+      return Array.from(previewPng("sticker.png", 96, 96));
+    },
     get_conversation_page(args) {
       const { messages, readThroughSeq } = conversation(args.peerAccountId);
       const before =

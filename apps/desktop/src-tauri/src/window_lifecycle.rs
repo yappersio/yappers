@@ -497,7 +497,7 @@ fn request_quit(app: &AppHandle) {
         crate::crash_capture::spawn_logged(async move {
             if let Some(host) = app.try_state::<crate::account_host::AccountHost>()
                 && !host
-                    .stop_all_light_runtimes_within(QUIT_SHUTDOWN_TIMEOUT)
+                    .stop_all_inactive_runtimes_within(QUIT_SHUTDOWN_TIMEOUT)
                     .await
             {
                 tracing::warn!("light runtimes were still running at the quit deadline");
@@ -517,7 +517,7 @@ fn request_quit(app: &AppHandle) {
         crate::webxdc::close_then(crate::webxdc::close_for_account_change(&app), async {
             if let Some(host) = app.try_state::<crate::account_host::AccountHost>()
                 && !host
-                    .stop_all_light_runtimes_within(QUIT_SHUTDOWN_TIMEOUT)
+                    .stop_all_inactive_runtimes_within(QUIT_SHUTDOWN_TIMEOUT)
                     .await
             {
                 tracing::warn!("light runtimes were still running at the quit deadline");
@@ -591,11 +591,11 @@ mod tests {
             .expect("the picker branch ends")
             .0;
         assert!(
-            picker.contains("stop_all_light_runtimes_within"),
+            picker.contains("stop_all_inactive_runtimes_within"),
             "the picker quit must stop light runtimes"
         );
         assert!(
-            picker.find("stop_all_light_runtimes_within").unwrap()
+            picker.find("stop_all_inactive_runtimes_within").unwrap()
                 < picker.find("app.exit(").unwrap(),
             "the lights stop before the process exits"
         );

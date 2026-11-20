@@ -11,7 +11,8 @@
 // flag, encode client, pipeline, preview and stats; starting, stopping or failing one never
 // touches the other.
 //
-// `start` opens the capture (`getDisplayMedia` for a screen, `getUserMedia` for a camera), goes
+// `start` opens the capture (`getDisplayMedia` for a screen, `getUserMedia` for a camera and for
+// a video device streamed as the screen track, such as OBS Virtual Camera), goes
 // live in the call through the bridge, and runs the whole chain: the capture track's frames go to
 // the encode worker (`encodeRuntime.ts`), each encoded frame is pushed to the share
 // (`pushPipeline.ts`, `bridge/screenShareBridge.ts`), and what the share tells its sharer is
@@ -66,6 +67,8 @@ import { cameraFrames, selectCameraFramePath, type CameraFramePath } from "./cam
 import {
   CAMERA_SMALL_SIZE,
   presetOf,
+  presetsFor,
+  type ShareSource,
   type CameraEncodingPlan,
   type PresetCapability,
   type ScreenShareCapabilities,
@@ -94,10 +97,16 @@ import {
 import type { EncoderChoice, Size } from "./screenSharePresets";
 import { screenCapture, insideCap } from "./screenCapture";
 
-export type ShareSurface = "monitor" | "window";
+/** What the screen track streams: a display, one window, or a video device (a camera, OBS). */
+export type ShareSurface = "monitor" | "window" | "device";
 
 /** The state's own word for what a publisher sends: a screen surface, or the camera. */
 export type PublisherSurface = ShareSurface | "camera";
+
+/** Whose presets a surface streams at: a video device's, or the screen's. */
+function sourceOf(surface: PublisherSurface): ShareSource {
+  return surface === "device" ? "device" : "screen";
+}
 
 /** Which camera a camera publisher sends: the front one, or the back one. */
 export type CameraFacing = "user" | "environment";
@@ -159,6 +168,8 @@ export interface ShareControllerState {
 export interface StartRequest {
   /** The screen's source kind; a camera needs none. */
   surface?: ShareSurface;
+  /** The video device a `device` surface opens (`MediaDeviceInfo.deviceId`). */
+  deviceId?: string;
   /** The screen's quality; a camera's shape comes from the host's table. */
   quality?: ShareQuality;
   capabilities: ScreenShareCapabilities;
@@ -236,6 +247,10 @@ export interface ShareControllerDependencies {
   publishesCameraLow?: boolean;
   /** The session's "two encoders run" answer; the first camera start probes it. */
   dualEncoders?(main: DualEncoderPlan, low: DualEncoderPlan): Promise<boolean>;
+  /** The camera chosen in Settings (`deviceId`), `null` for the default one. */
+  preferredCamera?(): string | null;
+  /** The chosen camera is gone and the default one opened instead: tell the person. */
+  cameraFallback?(): void;
 }
 
 /** What a capture strategy hands the publisher. */
@@ -250,6 +265,8 @@ export interface Captured {
 
 export interface CaptureContext {
   surface: ShareSurface;
+  /** The video device of a `device` surface, `null` for any other. */
+  deviceId: string | null;
   quality: ShareQuality;
   facing: CameraFacing | null;
   bestFor: BestFor;
@@ -429,7 +446,7 @@ export function createPublisher(
 
   /** The preset's own cap, as the host lists it. */
   const capOf = (candidate: Session, resolution: ShareResolution): Size => {
-    const preset = candidate.request.capabilities.presets.find(
+    const preset = presetsFor(candidate.request.capabilities, sourceOf(candidate.surface)).find(
       (each) => each.resolution === resolution,
     );
     const base =
@@ -582,11 +599,18 @@ export function createPublisher(
   };
 
   /** Where a camera's frames are read (MD-13); a screen's frames are the capture's stream. */
+  /**
+   * Where the frames of `capturedTrack` are read. A `getUserMedia` track (the camera's, or a video
+   * device's) takes the camera's path; a display capture is read by the page.
+   */
   const frameInput = async (
     encoder: EncodeClient,
     capturedTrack: MediaStreamTrack,
+    surface: PublisherSurface,
   ): Promise<{ input: EncodeFrameInput; path: CameraFramePath }> => {
-    if (!capture.camera) return { input: { readable: dependencies.readFrames(capturedTrack) }, path: "page" };
+    if (surface !== "camera" && surface !== "device") {
+      return { input: { readable: dependencies.readFrames(capturedTrack) }, path: "page" };
+    }
     const capabilities = await encoder
       .workerCapabilities()
       .catch(() => ({ trackProcessor: false }));
@@ -791,7 +815,7 @@ export function createPublisher(
         },
       });
       candidate.encoder = encoder;
-      const given = await frameInput(encoder, candidate.track);
+      const given = await frameInput(encoder, candidate.track, candidate.surface);
       candidate.cameraFrames = given.path;
       input = given.input;
     } catch (error) {
@@ -901,9 +925,16 @@ export function createPublisher(
         }
       }
     } else {
-      preset = presetOf(request.capabilities, quality.resolution, quality.frameRate);
+      preset = presetOf(
+        request.capabilities,
+        quality.resolution,
+        quality.frameRate,
+        sourceOf(request.surface ?? "monitor"),
+      );
     }
-    if ((!camera && !request.capabilities.canCapture) || preset === undefined || preset.encoder === null) {
+    // A video device needs no display capture, only a preset its page encoder takes.
+    const displayCapture = !camera && request.surface !== "device";
+    if ((displayCapture && !request.capabilities.canCapture) || preset === undefined || preset.encoder === null) {
       return { ok: false, reason: "unsupported" };
     }
     const current = { cancelRequested: false };
@@ -938,6 +969,7 @@ export function createPublisher(
       const captured = await capture.reopen(
         {
           surface: candidate.surface === "camera" ? "monitor" : candidate.surface,
+          deviceId: candidate.request.deviceId ?? null,
           quality: candidate.quality,
           facing: candidate.facing,
           bestFor: candidate.bestFor,
@@ -957,7 +989,7 @@ export function createPublisher(
       listenForEnd(candidate, captured.track);
       candidate.sourceSize = captured.size;
       candidate.facing = captured.facing;
-      const source = await frameInput(candidate.encoder, captured.track);
+      const source = await frameInput(candidate.encoder, captured.track, candidate.surface);
       candidate.cameraFrames = source.path;
       candidate.encoder.replaceSource(source.input);
       const cap = capture.cap(candidate.preset, candidate.camera ? captured.size : null);
@@ -996,7 +1028,12 @@ export function createPublisher(
       return { ok: false, reason: "busy" };
     }
     if (candidate.camera) return { ok: false, reason: "unsupported" };
-    const preset = presetOf(candidate.request.capabilities, next.resolution, next.frameRate);
+    const preset = presetOf(
+      candidate.request.capabilities,
+      next.resolution,
+      next.frameRate,
+      sourceOf(candidate.surface),
+    );
     if (
       preset === undefined ||
       preset.encoder === null ||
@@ -1233,9 +1270,14 @@ export function createScreenPublisher(): ShareController {
   );
 }
 
-/** The camera publisher: the page's own capture and encoding. */
-export function createCameraPublisher(): ShareController {
-  const dependencies = browserDependencies("camera");
+/**
+ * The camera publisher: the page's own capture and encoding, opening the camera `choice` names
+ * and telling when the default one stands in.
+ */
+export function createCameraPublisher(
+  choice: Pick<ShareControllerDependencies, "preferredCamera" | "cameraFallback"> = {},
+): ShareController {
+  const dependencies = { ...browserDependencies("camera"), ...choice };
   return createPublisher("camera", cameraCapture(dependencies), dependencies);
 }
 

@@ -9,6 +9,14 @@ export default defineConfig({
   // Generated caches belong to this checkout, never to a shared node_modules.
   cacheDir: ".ui-local/vite-cache",
   plugins: [react(), emojiGraphicsPlugin(), bootAppearancePlugin(LOOK_IDS)],
+  // The GIPHY key is read only at build time from the process environment and
+  // inlined here; a build without it has no key and the GIF tab stays off.
+  define: {
+    __GIPHY_KEY__: JSON.stringify(
+      (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+        ?.GIPHY_KEY1 ?? "",
+    ),
+  },
   clearScreen: false,
   build: {
     assetsInlineLimit: 0,

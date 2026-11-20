@@ -50,6 +50,8 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
 
+mod self_test;
+
 /// wry serves a Windows custom scheme as `http://<scheme>.localhost`; the two
 /// native engines serve it as `<scheme>://localhost`.
 #[cfg(windows)]
@@ -91,7 +93,6 @@ pub(crate) struct Availability {
 }
 
 impl Availability {
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub(super) const fn yes() -> Self {
         Self {
             available: true,
@@ -99,7 +100,6 @@ impl Availability {
         }
     }
 
-    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub(super) const fn no(reason: &'static str) -> Self {
         Self {
             available: false,
@@ -108,8 +108,20 @@ impl Availability {
     }
 }
 
+/// The platform gate, closed for the rest of the process once the engine
+/// self-test found WebRTC or capture reachable.
 pub(crate) fn availability() -> Availability {
-    platform::availability()
+    let platform = platform::availability();
+    if platform.available && self_test::failed() {
+        return Availability::no(self_test::FAILED_REASON);
+    }
+    platform
+}
+
+/// Whether the engine self-test passed in this process; `None` before the
+/// first open runs it.
+pub(crate) fn self_test_passed() -> Option<bool> {
+    self_test::passed()
 }
 
 /// The engine-level network block this platform installs, in one line for the
@@ -276,11 +288,17 @@ impl RunnerSlot {
         input: OpenInput,
     ) -> Result<WebxdcStatus, CommandError> {
         let _operation = self.operation.lock().await;
-        if !availability().available {
+        if !platform::availability().available {
             return Err(CommandError::from_code("webxdc_unavailable"));
         }
         if self.is_open() {
             return Err(CommandError::from_code("webxdc_busy"));
+        }
+        // Fail closed: no app opens in this process until a throwaway view of
+        // the same configuration proved WebRTC and capture unreachable.
+        if let Err(reason) = self_test::ensure(app).await {
+            tracing::warn!(%reason, "a mini app was refused: the engine self-test failed in this process");
+            return Err(CommandError::from_code("webxdc_unavailable"));
         }
         let view_url = view_url(&input);
         let prepared = input.batch;
@@ -352,31 +370,34 @@ impl RunnerSlot {
             save: Arc::new(bridge::SaveSchedule::default()),
             sends: Arc::new(bridge::SendQueue::default()),
         };
-        let build = BuildRequest {
-            meta: BuildMeta {
-                x: input.x,
-                y: input.y,
-                width: input.width,
-                height: input.height,
-                instance: prepared.record.instance_hex(),
-                peer: prepared.peer,
-                context: input.context,
-                can_write: input.can_write,
-                manifest_name,
-                account: prepared.account,
-                key,
-                state,
-                data_dir,
-                view_url,
-                proxy_port,
-                last_serial: initial_serials,
+        let instance = prepared.record.instance_hex();
+        let meta = BuildMeta {
+            instance: instance.clone(),
+            peer: prepared.peer,
+            context: input.context,
+            can_write: input.can_write,
+            manifest_name,
+            account: prepared.account,
+            key,
+            state,
+            view_url: view_url.clone(),
+            proxy_port,
+            last_serial: initial_serials,
+        };
+        let request = ViewRequest {
+            bounds: Rect {
+                position: LogicalPosition::new(input.x, input.y).into(),
+                size: LogicalSize::new(input.width, input.height).into(),
             },
-            scope,
+            instance,
+            data_dir,
+            view_url,
             archive: Arc::new(archive),
             host: Arc::clone(&host),
+            ipc: ViewIpc::App(Box::new(scope)),
             proxy,
         };
-        let build_host = Arc::clone(&build.host);
+        let build_host = Arc::clone(&host);
         let build_bridge = Arc::clone(&bridge);
         let ui_app = app.clone();
         on_ui_thread(app, move || {
@@ -385,7 +406,7 @@ impl RunnerSlot {
                     return Err("the mini app view is already open".to_owned());
                 }
                 lock_host(&build_host).pending_events.clear();
-                let (open, meta) = match platform::build(&ui_app, build) {
+                let open = match platform::build(&ui_app, request) {
                     Ok(built) => built,
                     Err(error) => {
                         lock_host(&build_host).pending_events.clear();
@@ -841,20 +862,30 @@ fn content_rules_status(state: Option<&Arc<AtomicU8>>) -> Option<bool> {
     })
 }
 
-/// Everything the platform build needs besides the engine configuration.
-struct BuildRequest {
-    meta: BuildMeta,
-    scope: BridgeScope,
+/// Everything a platform build needs besides its own engine configuration.
+/// The app view and the engine self-test build through the same request, so
+/// the self-test proves the configuration every app gets.
+struct ViewRequest {
+    bounds: Rect,
+    /// The instance the view shows; empty for the engine self-test.
+    instance: String,
+    data_dir: PathBuf,
+    view_url: String,
     archive: Arc<XdcArchive>,
     host: Arc<Mutex<HostState>>,
+    ipc: ViewIpc,
     proxy: ProxyTrap,
 }
 
+/// Where the view's bridge messages go: the product bridge for an app, or
+/// the one-shot report channel of the engine self-test.
+enum ViewIpc {
+    App(Box<BridgeScope>),
+    SelfTest(self_test::ReportSender),
+}
+
+/// The host metadata an open app view carries besides the engine's answers.
 struct BuildMeta {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
     instance: String,
     peer: Option<AccountId>,
     context: WebxdcContext,
@@ -863,7 +894,6 @@ struct BuildMeta {
     account: AccountId,
     key: Arc<WebxdcStorageKey>,
     state: Arc<DesktopState>,
-    data_dir: PathBuf,
     view_url: String,
     proxy_port: u16,
     last_serial: u64,
@@ -905,9 +935,9 @@ fn open_meta(
 /// The builder every platform shares: the isolation handlers and the `xdc`
 /// scheme, with no URL yet so a platform can apply its engine block first.
 fn webview_builder<'a>(
-    meta: &BuildMeta,
+    bounds: Rect,
     host: &Arc<Mutex<HostState>>,
-    scope: BridgeScope,
+    ipc: ViewIpc,
     archive: &Arc<XdcArchive>,
     context: &'a mut WebContext,
 ) -> WebViewBuilder<'a> {
@@ -918,10 +948,7 @@ fn webview_builder<'a>(
     let protocol_archive = Arc::clone(archive);
     let navigation_archive = Arc::clone(archive);
     WebViewBuilder::new_with_web_context(context)
-        .with_bounds(Rect {
-            position: LogicalPosition::new(meta.x, meta.y).into(),
-            size: LogicalSize::new(meta.width, meta.height).into(),
-        })
+        .with_bounds(bounds)
         .with_visible(true)
         .with_focused(false)
         .with_incognito(true)
@@ -935,8 +962,9 @@ fn webview_builder<'a>(
                 responder.respond(archive::serve(&protocol_archive, request));
             },
         )
-        .with_ipc_handler(move |request| {
-            bridge::handle(&scope, request);
+        .with_ipc_handler(move |request| match &ipc {
+            ViewIpc::App(scope) => bridge::handle(scope, request),
+            ViewIpc::SelfTest(report) => report.deliver(request),
         })
         .with_navigation_handler(move |url| {
             let allowed = archive::navigable(&navigation_archive, &url);

@@ -64,6 +64,149 @@ async fn delete_draft_cancels_own_pending_dm_only() {
     );
 }
 
+/// A GIF DM opens with its validated reference, no text and no files; a
+/// reply to it quotes the localized GIF marker, never the GIPHY title.
+#[tokio::test]
+async fn a_gif_dm_opens_with_its_reference_and_replies_quote_gif() {
+    let fixture = Fixture::new().await;
+    fixture
+        .receive_from(
+            &fixture.peer,
+            DIRECT_MESSAGE_GIF_CONTENT_TYPE,
+            &gif_body(None),
+            71,
+            3_000,
+        )
+        .await;
+    let messages = conversation(&fixture);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text, "");
+    assert!(messages[0].attachments.is_empty());
+    assert!(!messages[0].gif_invalid);
+    let gif = messages[0].gif.as_ref().unwrap();
+    assert_eq!(gif.id, "abc123");
+    assert_eq!(gif.title, "A waving crab");
+    assert_eq!(gif.width, 480);
+    assert_eq!(gif.height, 270);
+
+    let target = messages[0].delivery_id;
+    let draft = fixture
+        .app
+        .message_history()
+        .direct_message(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            "nice",
+            Some(target),
+        )
+        .unwrap();
+    fixture.send_outgoing_as(draft.content_type.as_str(), &draft.payload, 3_100, 141);
+    let messages = conversation(&fixture);
+    let reply = messages[0].reply_to.as_ref().unwrap();
+    assert_eq!(reply.expression, Some(hub_app::ConversationExpression::Gif));
+    assert_eq!(
+        reply.state,
+        ConversationReplyState::Available {
+            author_account_id: fixture.peer_account_id(),
+            excerpt: String::new(),
+            mentions_reader: false,
+        }
+    );
+}
+
+/// The authoring path frames the dotted DM GIF content type and refuses an
+/// invalid reference before anything is sent.
+#[tokio::test]
+async fn a_gif_dm_draft_carries_the_dotted_type_and_validates_its_reference() {
+    let fixture = Fixture::new().await;
+    let history = fixture.app.message_history();
+    let draft = history
+        .direct_message_gif(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            gif(None).gif,
+            None,
+        )
+        .unwrap();
+    assert_eq!(draft.content_type.as_str(), DIRECT_MESSAGE_GIF_CONTENT_TYPE);
+
+    let mut invalid = gif(None).gif;
+    invalid.width = 0;
+    assert!(matches!(
+        history.direct_message_gif(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            invalid,
+            None,
+        ),
+        Err(hub_app::MessageHistoryError::InvalidGif)
+    ));
+}
+
+/// Review H1: a GIF the local account sends is archived as its own outgoing
+/// message, so the sender's timeline (and its other devices) hold it.
+#[tokio::test]
+async fn a_sent_gif_dm_is_archived_for_the_sender() {
+    let fixture = Fixture::new().await;
+    let draft = fixture
+        .app
+        .message_history()
+        .direct_message_gif(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            gif(None).gif,
+            None,
+        )
+        .unwrap();
+    fixture.send_outgoing_as(draft.content_type.as_str(), &draft.payload, 3_000, 143);
+    let messages = conversation(&fixture);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].direction, LocalMessageDirection::Outgoing);
+    assert_eq!(messages[0].gif.as_ref().unwrap().id, "abc123");
+    assert!(!messages[0].gif_invalid);
+}
+
+/// A hostile GIF URL decodes but never renders: the row is "GIF
+/// unavailable", and a reply to it still quotes the localized marker.
+#[tokio::test]
+async fn an_invalid_gif_dm_is_marked_instead_of_rendering() {
+    let fixture = Fixture::new().await;
+    let mut invalid = gif(None);
+    invalid.gif.animated_url =
+        postcard::from_bytes(&postcard::to_allocvec("https://evil.test/x.gif").unwrap()).unwrap();
+    let body = encode_canonical_body(&invalid).unwrap();
+    fixture
+        .receive_from(
+            &fixture.peer,
+            DIRECT_MESSAGE_GIF_CONTENT_TYPE,
+            &body,
+            72,
+            3_000,
+        )
+        .await;
+    let messages = conversation(&fixture);
+    assert!(messages[0].gif.is_none());
+    assert!(messages[0].gif_invalid);
+    assert_eq!(messages[0].text, "");
+
+    let draft = fixture
+        .app
+        .message_history()
+        .direct_message(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            "what was that",
+            Some(messages[0].delivery_id),
+        )
+        .unwrap();
+    fixture.send_outgoing_as(draft.content_type.as_str(), &draft.payload, 3_100, 142);
+    let messages = conversation(&fixture);
+    assert_eq!(
+        messages[0].reply_to.as_ref().unwrap().expression,
+        Some(hub_app::ConversationExpression::Gif)
+    );
+}
+
 #[tokio::test]
 async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
     let fixture = Fixture::new().await;
@@ -93,6 +236,7 @@ async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
                 excerpt: "lunch?".to_owned(),
                 mentions_reader: false,
             },
+            expression: None,
         })
     );
     assert_eq!(messages[1].reply_to, None);
@@ -123,6 +267,7 @@ async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
         Some(ConversationReply {
             delivery_id: DeliveryId::from_bytes([0x77; 16]),
             state: ConversationReplyState::Missing,
+            expression: None,
         })
     );
     assert_eq!(messages[1].text, "see you");
@@ -135,6 +280,7 @@ async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
                 excerpt: "on my way".to_owned(),
                 mentions_reader: true,
             },
+            expression: None,
         })
     );
 }
@@ -257,6 +403,40 @@ async fn an_unknown_dm_type_is_receipted_parked_and_shown_only_when_visible() {
             "the sender's delivery completes"
         );
     }
+    assert!(conversation(&fixture).is_empty(), "nothing is archived");
+}
+
+/// Review H3: a GIF DM from a newer build that carries a critical (odd) ext
+/// field is receipted and parked for a later format level, never an inbox error.
+#[tokio::test]
+async fn a_gif_dm_with_a_critical_unknown_field_is_parked() {
+    let fixture = Fixture::new().await;
+    // An empty ext region is left off the body; append one of three bytes:
+    // field 1 (odd, critical), length 1, value 0.
+    let mut body = gif_body(None);
+    body.extend_from_slice(&[3, 1, 1, 0]);
+    assert!(matches!(
+        hub_core::codec::decode_canonical_body::<DirectMessageGif>(&body),
+        Err(hub_core::codec::CanonicalWireError::Unknown(_))
+    ));
+    fixture
+        .receive_from(
+            &fixture.peer,
+            DIRECT_MESSAGE_GIF_CONTENT_TYPE,
+            &body,
+            77,
+            3_300,
+        )
+        .await;
+    let parked = fixture
+        .app
+        .store()
+        .parked_unknown(
+            ParkedUnknownCategory::DirectMessageContent,
+            fixture.peer_account_id(),
+        )
+        .unwrap();
+    assert_eq!(parked.len(), 1, "the GIF is kept for a newer build");
     assert!(conversation(&fixture).is_empty(), "nothing is archived");
 }
 

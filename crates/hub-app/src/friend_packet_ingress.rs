@@ -441,10 +441,28 @@ impl FriendPacketIngress {
                     return Ok(receive!(receive_dropped_with_prepared_authority));
                 }
                 Ok(match content {
+                    // Review H3: a DM of a known kind whose body carries a critical part this
+                    // build does not know is receipted and parked, as on the mailbox path.
+                    SupportedFriendPacketContent::DirectMessage
+                    | SupportedFriendPacketContent::DirectMessageAttachments
+                    | SupportedFriendPacketContent::DirectMessageGif
+                    | SupportedFriendPacketContent::DirectMessageEdit
+                    | SupportedFriendPacketContent::DirectMessageDelete
+                    | SupportedFriendPacketContent::DirectMessageReaction
+                    | SupportedFriendPacketContent::DirectMessagePin
+                        if hub_store::direct_message_body_has_unknown(
+                            envelope.content_type.as_str(),
+                            verified_packet.plaintext(),
+                        )
+                        .unwrap_or(false) =>
+                    {
+                        receive!(receive_unknown_content_with_prepared_authority, now_ms)
+                    }
                     // P-MULTI-DEVICE-DM, D4: an edit or delete changes the archived DM it names,
                     // or waits for it.
                     SupportedFriendPacketContent::DirectMessage
                     | SupportedFriendPacketContent::DirectMessageAttachments
+                    | SupportedFriendPacketContent::DirectMessageGif
                     | SupportedFriendPacketContent::DirectMessageEdit
                     | SupportedFriendPacketContent::DirectMessageDelete
                     | SupportedFriendPacketContent::DirectMessageReaction

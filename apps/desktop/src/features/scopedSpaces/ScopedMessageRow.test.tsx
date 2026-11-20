@@ -606,3 +606,37 @@ describe("ScopedMessageRow text (test round 1, wave 4)", () => {
     });
   });
 });
+
+// Review M1: a sticker that does not preview falls back to its ordinary
+// attachment card, never an empty row; the sticker view gets that card.
+describe("a sticker row's fallback", () => {
+  it("hands the sticker view the attachment card it shows on failure", async () => {
+    const { rowContent } = await import("./ScopedMessageRow");
+    const attachment = {
+      originOperationId: "f".repeat(64),
+      fileName: "report.zip",
+      mediaType: "image/webp",
+      ciphertextBytes: 400,
+      plaintextBytes: 300,
+      state: "available" as const,
+    };
+    const sticker = message({
+      content: {
+        kind: "available", text: null, attachments: [attachment], gif: null, gifInvalid: false,
+        sticker: { title: "", width: 64, height: 64, stickerId: "e".repeat(64), packItem: null },
+      },
+    });
+    const card = <span>attachment card</span>;
+    const renderSticker = vi.fn((_attachment: unknown, fallback: unknown) => fallback as ReactNode);
+    const content = rowContent(
+      sticker,
+      enCatalog.scopedSpaces,
+      () => card,
+      { text: null, body: undefined, embeds: undefined } as never,
+      undefined,
+      renderSticker,
+    );
+    expect(renderSticker.mock.calls[0]?.[1]).toBe(card);
+    expect(content.kind === "available" ? content.embeds : null).toBe(card);
+  });
+});

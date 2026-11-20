@@ -545,6 +545,10 @@ pub fn free_space(path: &Path) -> StoreResult<u64> {
 
 /// Bytes available on the filesystem holding `path`.
 #[cfg(unix)]
+#[allow(
+    clippy::useless_conversion,
+    reason = "statvfs block counts are u64 on Linux but u32 on macOS"
+)]
 pub fn free_space(path: &Path) -> StoreResult<u64> {
     use std::ffi::CString;
     let path = CString::new(path.as_os_str().as_encoded_bytes())

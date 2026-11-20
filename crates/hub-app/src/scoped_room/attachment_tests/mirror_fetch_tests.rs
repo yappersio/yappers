@@ -242,6 +242,7 @@ impl MirrorFixture {
                         total_bytes: 100 * GIB,
                     })
                 }),
+                seeder: None,
             },
         }
     }

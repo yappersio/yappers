@@ -8,6 +8,7 @@ pub(super) static REBUILT_VIEW_PRE_PUBLISH_HOOKS: std::sync::OnceLock<
     std::sync::Mutex<BTreeMap<AccountId, RebuiltViewPrePublishHook>>,
 > = std::sync::OnceLock::new();
 
+#[cfg(windows)]
 pub(crate) fn set_rebuilt_view_pre_publish_hook(
     account_id: AccountId,
     hook: RebuiltViewPrePublishHook,

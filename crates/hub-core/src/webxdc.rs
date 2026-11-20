@@ -73,9 +73,9 @@ pub type WebxdcInstanceId = [u8; WEBXDC_INSTANCE_ID_BYTES];
 pub type WebxdcSalt = [u8; WEBXDC_SALT_BYTES];
 
 /// The app metadata a DM that carries a `.xdc` names. It rides the DM body's
-/// extension region in even field 2, so an older build ignores it and shows
-/// the bundle as a plain attachment. `content_id` names which of the DM's
-/// files is the bundle.
+/// extension region in even field 4 (field 14 of a channel message), so an
+/// older build ignores it and shows the bundle as a plain attachment.
+/// `content_id` names which of the DM's files is the bundle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebxdcAppMeta {
     pub instance: WebxdcInstanceId,

@@ -16,7 +16,7 @@ use hub_core::sync::LockExt;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
-use crate::account_slots::{AccountSlots, AccountSlotsError, SlotId};
+use crate::account_slots::{AccountSlots, AccountSlotsError, SlotId, WhileInactive};
 use crate::commands::CommandError;
 use crate::link_image::{LinkImageError, LinkImageFetcher};
 use crate::startup_recovery::DesktopStartup;
@@ -51,13 +51,28 @@ pub(crate) struct AccountHost {
     /// the registry already names the new account and Retry only finishes the bound.
     retry_runtime: Mutex<Option<Arc<AccountRuntime>>>,
     retry_state: Mutex<Option<Arc<DesktopState>>>,
-    /// The light runtime of every eligible inactive slot, started after the open account.
+    /// The runtime of every eligible inactive slot in its mode, started after the open account.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    light: tokio::sync::Mutex<HashMap<SlotId, LightHandle>>,
+    inactive: tokio::sync::Mutex<InactiveRuntimes>,
+    /// Wakes a stop waiting for a slot's start to land.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    inactive_started: tokio::sync::Notify,
+    /// The budget every Seeder of this process shares, made at the first seeder start.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    seeder_budget: std::sync::OnceLock<Arc<hub_app::SeederBudget>>,
+    /// The device's content conditions, which the open account's watcher keeps current; every
+    /// seeder's budget and content server read them.
+    content_signals: tokio::sync::watch::Sender<hub_app::ContentResourceSignals>,
+    /// The hourly eligibility tick runs once per process.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    eligibility_tick: AtomicBool,
+    /// The slots a removal wipes now: none of them may start an inactive runtime.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    inactive_removing: Mutex<std::collections::HashSet<SlotId>>,
     /// A whole-device wipe owns every slot: no light runtime may start until the
     /// process restarts, or the wipe failed and the app keeps running.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    lights_suspended: AtomicBool,
+    inactive_suspended: AtomicBool,
     #[cfg(test)]
     light_fake: AtomicBool,
     #[cfg(test)]
@@ -72,6 +87,12 @@ pub(crate) struct AccountHost {
     crash_after: std::sync::atomic::AtomicU8,
     #[cfg(test)]
     step_hook: Mutex<Option<StepHook>>,
+    /// Fake inactive starts open the slot's real store and hold it until their slow stop.
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+    inactive_fake_holds_store: AtomicBool,
+    /// Awaited by the next fake inactive start, so a test holds a start open.
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+    inactive_start_hook: Mutex<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>>,
     #[cfg(test)]
     unregister_times_out: AtomicBool,
     #[cfg(test)]
@@ -185,32 +206,85 @@ impl AccountRuntime {
     }
 }
 
-/// One inactive slot's light runtime, or the recorder a host test drives in its place.
+/// One inactive slot's runtime in the mode it was started in, or the recorder a host test
+/// drives in its place.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-enum LightHandle {
-    Real(Box<crate::light_runtime::LightRuntime>),
-    #[cfg(test)]
-    Fake,
+struct InactiveHandle {
+    mode: WhileInactive,
+    kind: InactiveKind,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-impl LightHandle {
+enum InactiveKind {
+    Real(Box<crate::light_runtime::InactiveRuntime>),
+    #[cfg(test)]
+    Fake,
+    /// A fake whose stop takes this long, for the concurrent-stop test.
+    #[cfg(test)]
+    SlowFake(Duration),
+    /// A fake that holds the slot's real store (its redb lock) until its slow stop ends, as a
+    /// real runtime does while it goes offline and closes.
+    #[cfg(test)]
+    HeldStore(Box<DesktopState>),
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl InactiveHandle {
+    /// The host test's recorder in `mode`.
+    #[cfg(test)]
+    const fn fake(mode: WhileInactive) -> Self {
+        Self {
+            mode,
+            kind: InactiveKind::Fake,
+        }
+    }
+
     async fn stop(self) {
-        match self {
-            Self::Real(runtime) => runtime.stop().await,
+        match self.kind {
+            InactiveKind::Real(runtime) => runtime.stop().await,
             #[cfg(test)]
-            Self::Fake => {}
+            InactiveKind::Fake => {}
+            #[cfg(test)]
+            InactiveKind::SlowFake(stop) => tokio::time::sleep(stop).await,
+            #[cfg(test)]
+            InactiveKind::HeldStore(state) => {
+                tokio::time::sleep(HELD_STORE_STOP).await;
+                drop(state);
+            }
         }
     }
 
     #[cfg(test)]
     fn task_count(&self) -> usize {
-        match self {
-            Self::Fake => 2,
-            Self::Real(runtime) => runtime.task_count(),
+        match &self.kind {
+            InactiveKind::Fake | InactiveKind::SlowFake(_) | InactiveKind::HeldStore(_) => 2,
+            InactiveKind::Real(runtime) => runtime.task_count(),
         }
     }
 }
+
+/// The inactive runtimes: those running, and the slots whose start runs outside the swap lock
+/// now. A stop of a starting slot waits for its start to land first.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Default)]
+struct InactiveRuntimes {
+    running: HashMap<SlotId, InactiveHandle>,
+    starting: std::collections::HashSet<SlotId>,
+}
+
+/// The pause between two inactive starts of one reconcile, before its jitter.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const INACTIVE_START_STAGGER: std::time::Duration = std::time::Duration::from_secs(2);
+/// How often the host re-checks every inactive slot's eligibility: a dead-hand deadline that
+/// passes while a slot runs stops it within this.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const INACTIVE_ELIGIBILITY_TICK: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+/// How long the host test's store-holding fake takes to stop.
+#[cfg(test)]
+const HELD_STORE_STOP: std::time::Duration = std::time::Duration::from_millis(400);
+/// The bound on each inactive runtime's stop; every stop runs at once.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const INACTIVE_STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Counts the live [`Active`] values and wakes the swap when the last one drops.
 struct InFlight {
@@ -311,9 +385,20 @@ impl AccountHost {
             retry_runtime: Mutex::new(None),
             retry_state: Mutex::new(None),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            light: tokio::sync::Mutex::new(HashMap::new()),
+            inactive: tokio::sync::Mutex::new(InactiveRuntimes::default()),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            lights_suspended: AtomicBool::new(false),
+            inactive_started: tokio::sync::Notify::new(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            seeder_budget: std::sync::OnceLock::new(),
+            content_signals: tokio::sync::watch::Sender::new(
+                hub_app::ContentResourceSignals::unknown(),
+            ),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            eligibility_tick: AtomicBool::new(false),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            inactive_removing: Mutex::new(std::collections::HashSet::new()),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            inactive_suspended: AtomicBool::new(false),
             #[cfg(test)]
             light_fake: AtomicBool::new(false),
             #[cfg(test)]
@@ -328,6 +413,10 @@ impl AccountHost {
             crash_after: std::sync::atomic::AtomicU8::new(0),
             #[cfg(test)]
             step_hook: Mutex::new(None),
+            #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+            inactive_fake_holds_store: AtomicBool::new(false),
+            #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+            inactive_start_hook: Mutex::new(None),
             #[cfg(test)]
             unregister_times_out: AtomicBool::new(false),
             #[cfg(test)]
@@ -614,40 +703,86 @@ impl AccountHost {
             .map_err(|error| CommandError::from_code(slot_error_code(&error)))
     }
 
-    /// Whether inactive accounts keep their light runtime (the owner's default).
-    pub(crate) fn keep_inactive_connected(&self) -> bool {
-        self.slots
-            .lock_unpoisoned()
-            .as_ref()
-            .is_none_or(crate::account_slots::AccountSlots::keep_inactive_connected)
-    }
-
-    /// Records the light-mode switch. Turning it off stops every light runtime at once.
-    pub(crate) async fn set_keep_inactive_connected(
+    /// Records what `slot` does while it is not the one in use. The caller then runs the
+    /// reconcile, which stops its runtime and starts it again in the new mode.
+    pub(crate) fn set_while_inactive(
         &self,
-        enabled: bool,
+        slot: &SlotId,
+        mode: WhileInactive,
     ) -> Result<(), CommandError> {
-        {
-            let mut slots = self.slots.lock_unpoisoned();
-            let slots = slots
-                .as_mut()
-                .ok_or_else(|| CommandError::from_code("accounts_registry_write_failed"))?;
-            slots
-                .set_keep_inactive_connected(enabled)
-                .map_err(|error| CommandError::from_code(slot_error_code(&error)))?;
-        }
-        if !enabled {
-            self.stop_all_light_runtimes().await;
-        }
-        Ok(())
+        let mut slots = self.slots.lock_unpoisoned();
+        let slots = slots
+            .as_mut()
+            .ok_or_else(|| CommandError::from_code("account_while_inactive_write_failed"))?;
+        slots
+            .set_while_inactive(slot, mode)
+            .map_err(|error| match error {
+                AccountSlotsError::UnknownSlot => CommandError::from_code(slot_error_code(&error)),
+                _ => CommandError::from_code("account_while_inactive_write_failed"),
+            })
     }
 
-    /// The eligible inactive slots, in registry order, with their directories.
+    /// Whether `entry` may run while not in use at all: it holds an account, its last open did
+    /// not fail, no wipe is pending and the app password does not seal it. Phones never run one.
+    pub(crate) fn inactive_eligible(
+        &self,
+        entry: &crate::account_slots::AccountEntry,
+        slot: &SlotId,
+    ) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let Some(directory) = self.slot_dir(slot) else {
+                return false;
+            };
+            self.light_slot_is_eligible(
+                entry,
+                slot,
+                &directory,
+                hub_core::time::unix_now_ms_saturating(),
+            )
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let _ = (entry, slot);
+            false
+        }
+    }
+
+    /// Whether the app password seals `slot`'s account, the reason its row names when it may not
+    /// run while not in use. Phones say no: they hide the choice.
+    pub(crate) fn password_sealed(&self, slot: &SlotId) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            #[cfg(test)]
+            if self.light_fake.load(Ordering::Acquire) {
+                return self.light_blocked.lock_unpoisoned().contains(slot);
+            }
+            self.slot_dir(slot)
+                .is_some_and(|directory| crate::light_runtime::vault_needs_password(&directory))
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let _ = slot;
+            false
+        }
+    }
+
+    /// Publishes the device's content conditions to every seeder; the open account's watcher
+    /// calls it with each reading.
+    pub(crate) fn set_content_signals(&self, signals: hub_app::ContentResourceSignals) {
+        self.content_signals.send_if_modified(|current| {
+            let changed = *current != signals;
+            *current = signals;
+            changed
+        });
+    }
+
+    /// The eligible inactive slots that run in some mode, in registry order, with their
+    /// directories and modes.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn light_candidates(&self) -> Vec<(SlotId, PathBuf)> {
-        if !self.keep_inactive_connected()
-            || self.light_network_is_disabled()
-            || self.lights_suspended.load(Ordering::Acquire)
+    fn inactive_candidates(&self) -> Vec<(SlotId, PathBuf, WhileInactive)> {
+        if self.light_network_is_disabled()
+            || self.inactive_suspended.load(Ordering::Acquire)
             || self.whole_device_wipe_pending()
         {
             return Vec::new();
@@ -661,6 +796,11 @@ impl AccountHost {
         slots
             .accounts()
             .iter()
+            .filter(|entry| entry.while_inactive != WhileInactive::Off)
+            .filter(|entry| {
+                let removing = self.inactive_removing.lock_unpoisoned();
+                !removing.iter().any(|slot| slot.as_str() == entry.slot)
+            })
             .filter(|entry| {
                 active
                     .as_ref()
@@ -670,7 +810,7 @@ impl AccountHost {
                 let slot = SlotId::parse(&entry.slot).ok()?;
                 let directory = slots.slot_dir(&slot);
                 self.light_slot_is_eligible(entry, &slot, &directory, now)
-                    .then_some((slot, directory))
+                    .then_some((slot, directory, entry.while_inactive))
             })
             .collect()
     }
@@ -704,91 +844,230 @@ impl AccountHost {
         crate::light_runtime::slot_is_eligible(entry, directory, now_ms)
     }
 
-    /// Starts and stops light runtimes until every eligible inactive slot has one and no other
-    /// slot does. One swap, open, retry or removal at a time.
+    /// Starts and stops inactive runtimes until every eligible inactive slot runs one in its
+    /// mode and no other slot does. The stops run under the swap lock; each start runs outside
+    /// it, one after another with a short stagger, and lands only if its slot still wants that
+    /// mode, so a swap issued meanwhile never waits for every start.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) async fn reconcile_light_runtimes(&self, app: Option<&AppHandle>) {
-        let _swap = self.swap.lock().await;
-        self.reconcile_light_runtimes_locked(app).await;
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    async fn reconcile_light_runtimes_locked(&self, app: Option<&AppHandle>) {
-        let candidates = self.light_candidates();
-        let mut lights = self.light.lock().await;
-        let stale = lights
-            .keys()
-            .filter(|slot| !candidates.iter().any(|(wanted, _)| wanted == *slot))
-            .cloned()
-            .collect::<Vec<_>>();
-        for slot in stale {
-            if let Some(handle) = lights.remove(&slot) {
-                handle.stop().await;
-            }
-        }
-        // A switch-off that landed while the stale handles stopped wins: no runtime starts.
-        if !self.keep_inactive_connected() {
-            return;
-        }
-        let now = hub_core::time::unix_now_ms_saturating();
-        for (slot, directory) in candidates {
-            // A wipe that landed after the candidate list was read owns every slot.
-            if self.lights_suspended.load(Ordering::Acquire) || self.whole_device_wipe_pending() {
-                break;
-            }
-            if lights.contains_key(&slot) {
-                continue;
-            }
-            #[cfg(test)]
-            let handle = if self.light_fake.load(Ordering::Acquire) {
-                Some(LightHandle::Fake)
-            } else {
-                Self::start_real_light(app, &slot, &directory, now).await
+    ///
+    /// A start that lands unwanted (its slot was opened, removed or given another mode while it
+    /// ran) is stopped, and the reconcile runs again, so a mode chosen meanwhile still starts.
+    pub(crate) async fn reconcile_inactive_runtimes(&self, app: Option<&AppHandle>) {
+        loop {
+            let missing = {
+                let _swap = self.swap.lock().await;
+                self.stop_stale_inactive_runtimes().await
             };
-            #[cfg(not(test))]
-            let handle = Self::start_real_light(app, &slot, &directory, now).await;
-            if let Some(handle) = handle {
-                lights.insert(slot, handle);
+            let now = hub_core::time::unix_now_ms_saturating();
+            let mut changed_meanwhile = false;
+            for (index, (slot, directory, mode)) in missing.into_iter().enumerate() {
+                if index > 0 && !self.fake_inactive() {
+                    let jitter =
+                        Duration::from_millis(hub_core::time::unix_now_ms_saturating() % 1_000);
+                    tokio::time::sleep(INACTIVE_START_STAGGER + jitter).await;
+                }
+                if !self.claim_inactive_start(&slot, mode).await {
+                    continue;
+                }
+                let handle = self.start_inactive(app, &slot, &directory, mode, now).await;
+                changed_meanwhile |= self.land_inactive_start(slot, mode, handle).await;
+            }
+            if !changed_meanwhile {
+                return;
             }
         }
     }
 
+    /// Stops every runtime whose slot no longer wants it in its mode, all at once, and answers
+    /// the candidates that run nothing yet. Called under the swap lock.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    async fn start_real_light(
+    async fn stop_stale_inactive_runtimes(&self) -> Vec<(SlotId, PathBuf, WhileInactive)> {
+        let candidates = self.inactive_candidates();
+        let stale = {
+            let mut runtimes = self.inactive.lock().await;
+            let stale_slots = runtimes
+                .running
+                .iter()
+                .filter(|(slot, handle)| {
+                    !candidates
+                        .iter()
+                        .any(|(wanted, _, mode)| wanted == *slot && *mode == handle.mode)
+                })
+                .map(|(slot, _)| slot.clone())
+                .collect::<Vec<_>>();
+            stale_slots
+                .into_iter()
+                .filter_map(|slot| runtimes.running.remove(&slot))
+                .collect::<Vec<_>>()
+        };
+        stop_concurrently(stale).await;
+        let runtimes = self.inactive.lock().await;
+        candidates
+            .into_iter()
+            .filter(|(slot, _, _)| {
+                !runtimes.running.contains_key(slot) && !runtimes.starting.contains(slot)
+            })
+            .collect()
+    }
+
+    /// Whether `slot` still wants to run in `mode`.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn wants_inactive(&self, slot: &SlotId, mode: WhileInactive) -> bool {
+        self.inactive_candidates()
+            .iter()
+            .any(|(candidate, _, wanted)| candidate == slot && *wanted == mode)
+    }
+
+    /// Marks `slot` as starting in `mode` if it still wants that and runs nothing.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    /// "Wanted" is read under the runtimes' lock: a swap or removal makes the slot unwanted
+    /// before its stop takes that lock, so a claim either sees that or is seen by the stop.
+    async fn claim_inactive_start(&self, slot: &SlotId, mode: WhileInactive) -> bool {
+        let mut runtimes = self.inactive.lock().await;
+        if runtimes.running.contains_key(slot)
+            || runtimes.starting.contains(slot)
+            || !self.wants_inactive(slot, mode)
+        {
+            return false;
+        }
+        runtimes.starting.insert(slot.clone());
+        true
+    }
+
+    /// Keeps a finished start if its slot still wants that mode. Else it stops it while the
+    /// slot still counts as starting, so a swap or removal waiting for the start goes on only
+    /// once the store is free. Answers whether it stopped an unwanted start.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn land_inactive_start(
+        &self,
+        slot: SlotId,
+        mode: WhileInactive,
+        handle: Option<InactiveHandle>,
+    ) -> bool {
+        let unwanted = {
+            let mut runtimes = self.inactive.lock().await;
+            match handle {
+                Some(handle) if self.wants_inactive(&slot, mode) => {
+                    runtimes.running.insert(slot.clone(), handle);
+                    None
+                }
+                other => other,
+            }
+        };
+        let stopped = unwanted.is_some();
+        if let Some(handle) = unwanted {
+            handle.stop().await;
+        }
+        self.inactive.lock().await.starting.remove(&slot);
+        self.inactive_started.notify_waiters();
+        stopped
+    }
+
+    /// Whether the host test's recorder stands in for every inactive runtime.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn fake_inactive(&self) -> bool {
+        #[cfg(test)]
+        if self.light_fake.load(Ordering::Acquire) {
+            return true;
+        }
+        false
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    async fn start_inactive(
+        &self,
         app: Option<&AppHandle>,
         slot: &SlotId,
         directory: &Path,
+        mode: WhileInactive,
         now_ms: u64,
-    ) -> Option<LightHandle> {
+    ) -> Option<InactiveHandle> {
+        #[cfg(test)]
+        if self.light_fake.load(Ordering::Acquire) {
+            let held = self
+                .inactive_fake_holds_store
+                .load(Ordering::Acquire)
+                .then(|| DesktopState::open(Some(directory)).expect("the fake holds the store"));
+            let hook = self.inactive_start_hook.lock_unpoisoned().take();
+            if let Some(hook) = hook {
+                hook.await;
+            }
+            return Some(match held {
+                Some(state) => InactiveHandle {
+                    mode,
+                    kind: InactiveKind::HeldStore(Box::new(state)),
+                },
+                None => InactiveHandle::fake(mode),
+            });
+        }
         let app = app?;
-        match crate::light_runtime::LightRuntime::start(app, slot.clone(), directory, now_ms).await
+        let seeder = (mode == WhileInactive::Seeder).then(|| self.seeder_budget());
+        match crate::light_runtime::InactiveRuntime::start(
+            app,
+            slot.clone(),
+            directory,
+            now_ms,
+            seeder,
+        )
+        .await
         {
-            Ok(runtime) => Some(LightHandle::Real(Box::new(runtime))),
+            Ok(runtime) => Some(InactiveHandle {
+                mode,
+                kind: InactiveKind::Real(Box::new(runtime)),
+            }),
             Err(error) => {
-                tracing::warn!(slot = %slot.as_str(), %error, "light runtime: not started");
+                tracing::warn!(slot = %slot.as_str(), ?mode, %error, "inactive runtime: not started");
                 None
             }
         }
     }
 
-    /// Stops one slot's light runtime, if it runs. Called before a full open of that slot.
+    /// The budget every seeder shares, made once with the device's content conditions.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) async fn stop_light_runtime(&self, slot: &SlotId) {
-        let handle = self.light.lock().await.remove(slot);
-        if let Some(handle) = handle {
-            handle.stop().await;
+    fn seeder_budget(&self) -> Arc<hub_app::SeederBudget> {
+        Arc::clone(
+            self.seeder_budget.get_or_init(|| {
+                Arc::new(hub_app::SeederBudget::new(self.content_signals.subscribe()))
+            }),
+        )
+    }
+
+    /// The device's content conditions, for a seeder's content server.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn subscribe_content_signals(
+        &self,
+    ) -> tokio::sync::watch::Receiver<hub_app::ContentResourceSignals> {
+        self.content_signals.subscribe()
+    }
+
+    /// Stops one slot's inactive runtime, if it runs, after a start of it already under way has
+    /// landed. Called before a full open of that slot.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) async fn stop_inactive_runtime(&self, slot: &SlotId) {
+        loop {
+            let started = self.inactive_started.notified();
+            tokio::pin!(started);
+            started.as_mut().enable();
+            let mut runtimes = self.inactive.lock().await;
+            if !runtimes.starting.contains(slot) {
+                let handle = runtimes.running.remove(slot);
+                drop(runtimes);
+                if let Some(handle) = handle {
+                    handle.stop().await;
+                }
+                return;
+            }
+            drop(runtimes);
+            started.await;
         }
     }
 
-    /// Stops every light runtime within one bound, for the quit deadline. A reconcile
-    /// that holds the light lock across an endpoint start cannot delay the exit forever.
-    pub(crate) async fn stop_all_light_runtimes_within(
-        &self,
-        timeout: std::time::Duration,
-    ) -> bool {
+    /// Stops every inactive runtime within one bound, for the quit deadline. A reconcile that
+    /// holds the runtimes' lock across a stop cannot delay the exit forever.
+    pub(crate) async fn stop_all_inactive_runtimes_within(&self, timeout: Duration) -> bool {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
-            tokio::time::timeout(timeout, self.stop_all_light_runtimes())
+            tokio::time::timeout(timeout, self.stop_all_inactive_runtimes())
                 .await
                 .is_ok()
         }
@@ -799,16 +1078,30 @@ impl AccountHost {
         }
     }
 
-    /// Stops every light runtime: the switch off, app quit, or a wipe.
-    pub(crate) async fn stop_all_light_runtimes(&self) {
+    /// Stops every inactive runtime at once, each within its own bound: app quit or a wipe.
+    /// No start begins from here (a failed wipe resumes them), and a start in flight lands as
+    /// unwanted and stops before this returns.
+    pub(crate) async fn stop_all_inactive_runtimes(&self) {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
+            self.suspend_inactive_runtimes();
             let handles = {
-                let mut lights = self.light.lock().await;
-                lights.drain().map(|(_, handle)| handle).collect::<Vec<_>>()
+                let mut runtimes = self.inactive.lock().await;
+                runtimes
+                    .running
+                    .drain()
+                    .map(|(_, handle)| handle)
+                    .collect::<Vec<_>>()
             };
-            for handle in handles {
-                handle.stop().await;
+            stop_concurrently(handles).await;
+            loop {
+                let started = self.inactive_started.notified();
+                tokio::pin!(started);
+                started.as_mut().enable();
+                if self.inactive.lock().await.starting.is_empty() {
+                    return;
+                }
+                started.await;
             }
         }
     }
@@ -816,14 +1109,14 @@ impl AccountHost {
     /// A whole-device wipe owns every slot from here: no reconcile may start a
     /// light runtime again, even if the best-effort wipe marker could not be written.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) fn suspend_light_runtimes(&self) {
-        self.lights_suspended.store(true, Ordering::Release);
+    pub(crate) fn suspend_inactive_runtimes(&self) {
+        self.inactive_suspended.store(true, Ordering::Release);
     }
 
     /// The wipe failed and the app keeps running: lights may start again.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub(crate) fn resume_light_runtimes(&self) {
-        self.lights_suspended.store(false, Ordering::Release);
+    pub(crate) fn resume_inactive_runtimes(&self) {
+        self.inactive_suspended.store(false, Ordering::Release);
     }
 
     /// Records activity a light runtime saw and tells the page, so the picker and switcher
@@ -1140,7 +1433,7 @@ impl AccountHost {
         startup.start_app_services_once(app);
         runtime.start_services_once(app);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        spawn_light_reconcile(app);
+        spawn_inactive_reconcile(app);
     }
 
     /// Whether another slot already caches `account_id`.
@@ -1291,7 +1584,7 @@ impl AccountHost {
             }
         }
         self.remove_inactive_slot(target).await?;
-        platform.light_after_open();
+        platform.inactive_after_open();
         Ok(is_active)
     }
 
@@ -1343,6 +1636,19 @@ impl AccountHost {
     /// kill after the registry write leaves nothing to open. A route-list failure does not
     /// stop the wipe.
     pub(crate) async fn remove_inactive_slot(&self, slot: &SlotId) -> Result<(), CommandError> {
+        // No inactive runtime may hold the store the wipe destroys: none starts from here, and a
+        // running one (or one whose start is under way) stops first.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let _removing = {
+            self.inactive_removing
+                .lock_unpoisoned()
+                .insert(slot.clone());
+            self.stop_inactive_runtime(slot).await;
+            RemovingSlot {
+                host: self,
+                slot: slot.clone(),
+            }
+        };
         let directory = self
             .slot_dir(slot)
             .ok_or_else(|| CommandError::from_code("account_slot_unknown"))?;
@@ -1959,11 +2265,11 @@ impl AccountHost {
         drop(old_app);
         let resource_dir = platform.resource_dir();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        self.stop_light_runtime(&target).await;
+        self.stop_inactive_runtime(&target).await;
         self.open_target(&target, platform, resource_dir.as_deref())
             .await;
         platform.reload_page(&target);
-        platform.light_after_open();
+        platform.inactive_after_open();
         Ok(SwapReport {
             drained: true,
             restarted: false,
@@ -2111,7 +2417,7 @@ impl AccountHost {
         self.crash_point(7)?;
         // 8. Open the target.
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        self.stop_light_runtime(&target).await;
+        self.stop_inactive_runtime(&target).await;
         self.step(SwapStep::TargetOpenStarted);
         let resource_dir = platform.resource_dir();
         self.open_target(&target, platform, resource_dir.as_deref())
@@ -2121,7 +2427,7 @@ impl AccountHost {
         self.crash_point(8)?;
         // 9. Reload: the new page binds at step 10.
         platform.reload_page(&target);
-        platform.light_after_open();
+        platform.inactive_after_open();
         Ok(SwapReport {
             drained: true,
             restarted: false,
@@ -2161,7 +2467,7 @@ impl AccountHost {
         }
         self.step(SwapStep::RegistryWritten);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        self.stop_light_runtime(&target).await;
+        self.stop_inactive_runtime(&target).await;
         self.step(SwapStep::TargetOpenStarted);
         let resource_dir = platform.resource_dir();
         self.open_target(&target, platform, resource_dir.as_deref())
@@ -2169,7 +2475,7 @@ impl AccountHost {
         drop(background);
         self.step(SwapStep::TargetOpened);
         platform.reload_page(&target);
-        platform.light_after_open();
+        platform.inactive_after_open();
         Ok(SwapReport {
             drained: true,
             restarted: false,
@@ -2257,7 +2563,7 @@ impl AccountHost {
         self.step(SwapStep::RegistryWritten);
         self.crash_point(7)?;
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        self.stop_light_runtime(&target).await;
+        self.stop_inactive_runtime(&target).await;
         self.step(SwapStep::TargetOpenStarted);
         let resource_dir = platform.resource_dir();
         self.open_target(&target, platform, resource_dir.as_deref())
@@ -2266,7 +2572,7 @@ impl AccountHost {
         self.step(SwapStep::TargetOpened);
         self.crash_point(8)?;
         platform.reload_page(&target);
-        platform.light_after_open();
+        platform.inactive_after_open();
         Ok(SwapReport {
             drained: true,
             restarted: false,
@@ -2544,17 +2850,61 @@ impl AccountHost {
     }
 
     #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
-    pub(crate) async fn light_running_for_test(&self, slot: &SlotId) -> bool {
-        self.light.lock().await.contains_key(slot)
+    pub(crate) async fn inactive_running_for_test(&self, slot: &SlotId) -> bool {
+        self.inactive.lock().await.running.contains_key(slot)
+    }
+
+    /// The mode `slot`'s inactive runtime runs in, if one runs.
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+    pub(crate) async fn inactive_mode_for_test(&self, slot: &SlotId) -> Option<WhileInactive> {
+        self.inactive
+            .lock()
+            .await
+            .running
+            .get(slot)
+            .map(|handle| handle.mode)
+    }
+
+    /// Fake inactive starts hold the slot's real store until their slow stop ends.
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+    pub(crate) fn fake_inactive_holds_store_for_test(&self) {
+        self.inactive_fake_holds_store
+            .store(true, Ordering::Release);
+    }
+
+    /// The next fake inactive start awaits `hold` before it lands.
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+    pub(crate) fn hold_next_inactive_start_for_test(
+        &self,
+        hold: impl Future<Output = ()> + Send + 'static,
+    ) {
+        *self.inactive_start_hook.lock_unpoisoned() = Some(Box::pin(hold));
+    }
+
+    /// Runs `count` fake runtimes whose stop each takes `stop_ms`, as if `count` slots seeded.
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+    pub(crate) async fn run_slow_fakes_for_test(&self, count: u8, stop_ms: u64) {
+        let mut runtimes = self.inactive.lock().await;
+        for index in 0..count {
+            let slot = SlotId::parse(&format!("{index:016x}")).unwrap();
+            runtimes.running.insert(
+                slot,
+                InactiveHandle {
+                    mode: WhileInactive::Seeder,
+                    kind: InactiveKind::SlowFake(Duration::from_millis(stop_ms)),
+                },
+            );
+        }
     }
 
     #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
     pub(crate) async fn light_task_count_for_test(&self) -> usize {
-        self.light
+        self.inactive
             .lock()
             .await
+            .running
             .values()
-            .map(LightHandle::task_count)
+            .map(InactiveHandle::task_count)
             .sum()
     }
 
@@ -2811,12 +3161,67 @@ pub(crate) fn light_content_hidden<R: Runtime>(app: &AppHandle<R>) -> bool {
 
 /// Reconciles the light runtimes after an open, swap or removal, off the calling task.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn spawn_light_reconcile(app: &AppHandle) {
+pub(crate) fn spawn_inactive_reconcile(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let host = app.state::<AccountHost>();
-        host.reconcile_light_runtimes(Some(&app)).await;
+        host.reconcile_inactive_runtimes(Some(&app)).await;
+        host.spawn_eligibility_tick(&app);
     });
+}
+
+/// Lets a slot start an inactive runtime again once its removal ended, wiped or refused.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct RemovingSlot<'a> {
+    host: &'a AccountHost,
+    slot: SlotId,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl Drop for RemovingSlot<'_> {
+    fn drop(&mut self) {
+        self.host
+            .inactive_removing
+            .lock_unpoisoned()
+            .remove(&self.slot);
+    }
+}
+
+/// Stops every handle at once, each within [`INACTIVE_STOP_TIMEOUT`]: N runtimes stop in the
+/// time of one, not N times it.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn stop_concurrently(handles: Vec<InactiveHandle>) {
+    let mut stops = tokio::task::JoinSet::new();
+    for handle in handles {
+        stops.spawn(async move {
+            if tokio::time::timeout(INACTIVE_STOP_TIMEOUT, handle.stop())
+                .await
+                .is_err()
+            {
+                tracing::warn!("inactive runtime: a stop ran past its bound");
+            }
+        });
+    }
+    while stops.join_next().await.is_some() {}
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl AccountHost {
+    /// Starts, once per process, the hourly reconcile that stops a slot whose eligibility ended
+    /// while it ran (a dead-hand inactivity deadline that passed, a wipe marked).
+    fn spawn_eligibility_tick(&self, app: &AppHandle) {
+        if self.eligibility_tick.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(INACTIVE_ELIGIBILITY_TICK).await;
+                let host = app.state::<AccountHost>();
+                host.reconcile_inactive_runtimes(Some(&app)).await;
+            }
+        });
+    }
 }
 
 #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
@@ -2867,7 +3272,7 @@ pub(crate) trait SwapPlatform: Send + Sync {
     fn request_restart(&self);
     fn resource_dir(&self) -> Option<PathBuf>;
     /// Reconciles the inactive slots' light runtimes after the page reloads.
-    fn light_after_open(&self) {}
+    fn inactive_after_open(&self) {}
 }
 
 /// The script a swap runs before the page reloads: the slot mirror is written for the next
@@ -2978,9 +3383,9 @@ impl SwapPlatform for AppPlatform<'_> {
         self.0.path().resource_dir().ok()
     }
 
-    fn light_after_open(&self) {
+    fn inactive_after_open(&self) {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        spawn_light_reconcile(self.0);
+        spawn_inactive_reconcile(self.0);
     }
 }
 
@@ -3824,16 +4229,20 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(400));
         // The timed-out swap stopped before step 8, so the target's light is still running.
         tauri::async_runtime::block_on(async {
-            host.light.lock().await.insert(b.clone(), LightHandle::Fake);
+            host.inactive
+                .lock()
+                .await
+                .running
+                .insert(b.clone(), InactiveHandle::fake(WhileInactive::Light));
         });
         assert!(tauri::async_runtime::block_on(
-            host.light_running_for_test(&b)
+            host.inactive_running_for_test(&b)
         ));
         tauri::async_runtime::block_on(host.retry_drain_locked(&platform)).unwrap();
         assert!(host.failure().is_none());
         assert_eq!(host.current_slot().unwrap(), b);
         assert!(
-            !tauri::async_runtime::block_on(host.light_running_for_test(&b)),
+            !tauri::async_runtime::block_on(host.inactive_running_for_test(&b)),
             "Retry opened the target while its light runtime still held the store"
         );
     }
@@ -4286,7 +4695,11 @@ mod tests {
         std::fs::remove_file(&registry).unwrap();
         std::fs::create_dir(&registry).unwrap();
         tauri::async_runtime::block_on(async {
-            host.light.lock().await.insert(b.clone(), LightHandle::Fake);
+            host.inactive
+                .lock()
+                .await
+                .running
+                .insert(b.clone(), InactiveHandle::fake(WhileInactive::Light));
         });
         let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
         let error = tauri::async_runtime::block_on(host.swap_for_test(b.clone(), false, &platform))
@@ -4297,7 +4710,7 @@ mod tests {
         assert_eq!(slot, a.as_str());
         assert_ne!(session, 0, "the reloaded page binds a working session");
         assert!(
-            tauri::async_runtime::block_on(host.light_running_for_test(&b)),
+            tauri::async_runtime::block_on(host.inactive_running_for_test(&b)),
             "the target's light runtime still exists after the refused swap"
         );
         assert!(host.active().is_ok());
@@ -4656,6 +5069,40 @@ mod tests {
         assert!(!directory.exists());
     }
 
+    /// Multi-account Seeder: a removal never wipes a slot an inactive runtime holds. The runtime
+    /// stops before the wipe, and no reconcile starts one while the removal runs.
+    #[test]
+    fn a_removal_stops_the_slots_inactive_runtime_before_the_wipe() {
+        let (_root, host, _a, b) = two_slots();
+        host.use_fake_light_for_test();
+        tauri::async_runtime::block_on(async {
+            host.inactive
+                .lock()
+                .await
+                .running
+                .insert(b.clone(), InactiveHandle::fake(WhileInactive::Seeder));
+        });
+        host.inactive_removing.lock_unpoisoned().insert(b.clone());
+        ready_entry(&host, &b);
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
+        assert!(
+            !tauri::async_runtime::block_on(host.inactive_running_for_test(&b)),
+            "a slot under removal is no candidate: the reconcile stops it and starts nothing"
+        );
+        host.inactive_removing.lock_unpoisoned().clear();
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
+        assert!(tauri::async_runtime::block_on(
+            host.inactive_running_for_test(&b)
+        ));
+        tauri::async_runtime::block_on(host.remove_inactive_slot(&b)).unwrap();
+        assert!(
+            !tauri::async_runtime::block_on(host.inactive_running_for_test(&b)),
+            "the removal stopped the runtime before it wiped the slot"
+        );
+        assert!(host.entry_for_test(&b).is_none());
+        assert!(host.inactive_removing.lock_unpoisoned().is_empty());
+    }
+
     /// The wipe refused before its marker lands answers its own code, not a registry failure.
     #[test]
     fn a_slot_wipe_that_cannot_start_answers_account_remove_wipe_failed() {
@@ -5003,13 +5450,13 @@ mod tests {
         let (_root, host, active, other) = two_slots();
         host.use_fake_light_for_test();
         ready_entry(&host, &other);
-        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
         assert!(
-            tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            tauri::async_runtime::block_on(host.inactive_running_for_test(&other)),
             "the ready inactive slot runs one light runtime"
         );
         assert!(
-            !tauri::async_runtime::block_on(host.light_running_for_test(&active)),
+            !tauri::async_runtime::block_on(host.inactive_running_for_test(&active)),
             "the open account runs the full runtime, never a light one"
         );
         assert_eq!(
@@ -5025,25 +5472,269 @@ mod tests {
         host.use_fake_light_for_test();
         ready_entry(&host, &other);
         host.block_light_for_test(&other);
-        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
         assert!(!tauri::async_runtime::block_on(
-            host.light_running_for_test(&other)
+            host.inactive_running_for_test(&other)
         ));
 
         host.unblock_light_for_test(&other);
-        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
         assert!(tauri::async_runtime::block_on(
-            host.light_running_for_test(&other)
+            host.inactive_running_for_test(&other)
         ));
-        tauri::async_runtime::block_on(host.set_keep_inactive_connected(false)).unwrap();
-        assert!(!host.keep_inactive_connected());
+        host.set_while_inactive(&other, WhileInactive::Off).unwrap();
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
         assert!(!tauri::async_runtime::block_on(
-            host.light_running_for_test(&other)
+            host.inactive_running_for_test(&other)
         ));
-        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+    }
+
+    /// Multi-account Seeder: a mode change stops the slot's runtime and starts it again in the
+    /// new mode; a slot that stops being eligible stops at the next reconcile.
+    #[test]
+    fn a_mode_change_restarts_the_slot_in_its_new_mode() {
+        let (_root, host, _active, other) = two_slots();
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
+        assert_eq!(
+            tauri::async_runtime::block_on(host.inactive_mode_for_test(&other)),
+            Some(WhileInactive::Light)
+        );
+        host.set_while_inactive(&other, WhileInactive::Seeder)
+            .unwrap();
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
+        assert_eq!(
+            tauri::async_runtime::block_on(host.inactive_mode_for_test(&other)),
+            Some(WhileInactive::Seeder)
+        );
+        let entry = host
+            .entries()
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.slot == other.as_str())
+            .unwrap();
+        assert!(host.inactive_eligible(&entry, &other));
+        host.block_light_for_test(&other);
+        assert!(
+            !host.inactive_eligible(&entry, &other),
+            "a password-sealed slot is shown as push only"
+        );
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
+        assert_eq!(
+            tauri::async_runtime::block_on(host.inactive_mode_for_test(&other)),
+            None,
+            "a slot that stopped being eligible stops at the next reconcile, Seeder too"
+        );
+    }
+
+    /// Multi-account Seeder: a start runs outside the swap lock, so a swap into that slot issued
+    /// meanwhile waits for the start to land, then stops it before the full open.
+    #[test]
+    fn a_swap_during_an_inactive_start_waits_for_it_and_stops_it() {
+        let (_root, host, _active, other) = two_slots();
+        let host = Arc::new(host);
+        host.use_fake_light_for_test();
+        ready_entry(&host, &other);
+        host.set_while_inactive(&other, WhileInactive::Seeder)
+            .unwrap();
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        host.hold_next_inactive_start_for_test(async move {
+            let _ = held.await;
+        });
+        tauri::async_runtime::block_on(async {
+            let reconcile = {
+                let host = Arc::clone(&host);
+                tokio::spawn(async move { host.reconcile_inactive_runtimes(None).await })
+            };
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !host.inactive.lock().await.starting.contains(&other) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the start is under way");
+            let swap_lock = tokio::time::timeout(Duration::from_secs(1), host.swap.lock())
+                .await
+                .expect("a start never holds the swap lock");
+            drop(swap_lock);
+            let stop = {
+                let host = Arc::clone(&host);
+                let other = other.clone();
+                tokio::spawn(async move { host.stop_inactive_runtime(&other).await })
+            };
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!stop.is_finished(), "the stop waits for the start to land");
+            release.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), stop)
+                .await
+                .expect("the stop ends once the start landed")
+                .unwrap();
+            reconcile.await.unwrap();
+        });
         assert!(!tauri::async_runtime::block_on(
-            host.light_running_for_test(&other)
+            host.inactive_running_for_test(&other)
         ));
+    }
+
+    /// Holds the next fake inactive start open until `release` fires, starts a reconcile and
+    /// waits until `slot`'s start is under way (its fake already holds the slot's store).
+    async fn reconcile_with_held_start(
+        host: &Arc<AccountHost>,
+        slot: &SlotId,
+    ) -> (
+        tokio::task::JoinHandle<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        host.hold_next_inactive_start_for_test(async move {
+            let _ = held.await;
+        });
+        let reconcile = {
+            let host = Arc::clone(host);
+            tokio::spawn(async move { host.reconcile_inactive_runtimes(None).await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !host.inactive.lock().await.starting.contains(slot) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the start is under way");
+        (reconcile, release)
+    }
+
+    /// Lets a held start land a moment after the caller begins to wait for it.
+    fn release_soon(release: tokio::sync::oneshot::Sender<()>) {
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = release.send(());
+        });
+    }
+
+    /// Review HIGH-1: a swap into a slot whose inactive start is in flight makes the slot
+    /// unwanted (the registry names it first), so the landed start is stopped; the full open
+    /// must wait until that stop let the store go. Both legs, A to B and back to A.
+    #[test]
+    fn a_swap_into_a_slot_whose_start_is_in_flight_opens_it_after_the_store_is_free() {
+        let (_root, host, a, b) = two_slots();
+        let host = Arc::new(host);
+        host.use_fake_light_for_test();
+        host.fake_inactive_holds_store_for_test();
+        ready_entry(&host, &a);
+        ready_entry(&host, &b);
+        let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
+        for target in [&b, &a] {
+            tauri::async_runtime::block_on(async {
+                // The first leg's reconcile ran again after its unwanted start and already
+                // started the slot it left: stop it, so this leg's start is the held one.
+                host.stop_inactive_runtime(target).await;
+                let (reconcile, release) = reconcile_with_held_start(&host, target).await;
+                release_soon(release);
+                let report = host
+                    .swap_for_test(target.clone(), false, &platform)
+                    .await
+                    .expect("the swap ends");
+                assert!(!report.restarted);
+                reconcile.await.unwrap();
+            });
+            assert_eq!(
+                host.failure(),
+                None,
+                "the full open of {} found its store still held by the inactive start",
+                target.as_str()
+            );
+            assert_eq!(host.current_slot().as_ref(), Some(target));
+            assert!(!tauri::async_runtime::block_on(
+                host.inactive_running_for_test(target)
+            ));
+        }
+    }
+
+    /// Review HIGH-1: a removal during the slot's inactive start wipes only after the landed
+    /// start let the store go.
+    #[test]
+    fn a_removal_during_an_inactive_start_wipes_after_the_store_is_free() {
+        let (_root, host, _a, b) = two_slots();
+        let host = Arc::new(host);
+        host.use_fake_light_for_test();
+        host.fake_inactive_holds_store_for_test();
+        ready_entry(&host, &b);
+        let directory = host.slot_dir(&b).unwrap();
+        tauri::async_runtime::block_on(async {
+            let (reconcile, release) = reconcile_with_held_start(&host, &b).await;
+            release_soon(release);
+            host.remove_inactive_slot(&b)
+                .await
+                .expect("the wipe finds the store free");
+            reconcile.await.unwrap();
+        });
+        assert!(!directory.join("hub.redb").exists());
+        assert!(host.entry_for_test(&b).is_none());
+    }
+
+    /// Review MEDIUM-1: the quit or wipe stop of every inactive runtime also waits for a start in
+    /// flight, which then never runs on.
+    #[test]
+    fn stopping_every_inactive_runtime_waits_for_a_start_in_flight() {
+        let (_root, host, _a, b) = two_slots();
+        let host = Arc::new(host);
+        host.use_fake_light_for_test();
+        host.fake_inactive_holds_store_for_test();
+        ready_entry(&host, &b);
+        let directory = host.slot_dir(&b).unwrap();
+        tauri::async_runtime::block_on(async {
+            let (reconcile, release) = reconcile_with_held_start(&host, &b).await;
+            release_soon(release);
+            host.stop_all_inactive_runtimes().await;
+            {
+                let runtimes = host.inactive.lock().await;
+                assert!(runtimes.starting.is_empty() && runtimes.running.is_empty());
+            }
+            DesktopState::open(Some(directory.as_path())).expect("no start still holds the store");
+            reconcile.await.unwrap();
+        });
+        assert!(!tauri::async_runtime::block_on(
+            host.inactive_running_for_test(&b)
+        ));
+    }
+
+    /// Review MEDIUM-2: a mode chosen while the slot's start is in flight runs once it lands.
+    #[test]
+    fn a_mode_change_during_a_start_applies_when_the_start_lands() {
+        let (_root, host, _a, b) = two_slots();
+        let host = Arc::new(host);
+        host.use_fake_light_for_test();
+        ready_entry(&host, &b);
+        tauri::async_runtime::block_on(async {
+            let (reconcile, release) = reconcile_with_held_start(&host, &b).await;
+            host.set_while_inactive(&b, WhileInactive::Seeder).unwrap();
+            // The settings command's own reconcile sees the start in flight and leaves it.
+            host.reconcile_inactive_runtimes(None).await;
+            release.send(()).unwrap();
+            reconcile.await.unwrap();
+        });
+        assert_eq!(
+            tauri::async_runtime::block_on(host.inactive_mode_for_test(&b)),
+            Some(WhileInactive::Seeder)
+        );
+    }
+
+    /// Multi-account Seeder: the quit stop of 8 seeders, each taking most of a second, runs them
+    /// all at once and ends within one bound, not eight.
+    #[test]
+    fn the_quit_stop_of_eight_seeders_runs_them_at_once() {
+        let (_root, host, _active, _other) = two_slots();
+        tauri::async_runtime::block_on(host.run_slow_fakes_for_test(8, 800));
+        let started = std::time::Instant::now();
+        assert!(tauri::async_runtime::block_on(
+            host.stop_all_inactive_runtimes_within(Duration::from_secs(3))
+        ));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(
+            tauri::async_runtime::block_on(host.light_task_count_for_test()),
+            0
+        );
     }
 
     #[test]
@@ -5052,9 +5743,9 @@ mod tests {
         host.use_fake_light_for_test();
         ready_entry(&host, &other);
         host.set_light_network_disabled_for_test();
-        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
         assert!(
-            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            !tauri::async_runtime::block_on(host.inactive_running_for_test(&other)),
             "HUB_NETWORK_DISABLED=1 must keep every inactive account off the network"
         );
     }
@@ -5065,9 +5756,9 @@ mod tests {
         host.use_fake_light_for_test();
         ready_entry(&host, &other);
         host.mark_whole_device_wipe().unwrap();
-        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
         assert!(
-            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            !tauri::async_runtime::block_on(host.inactive_running_for_test(&other)),
             "a queued reconcile must not start a light while the whole-device wipe is pending"
         );
     }
@@ -5077,16 +5768,16 @@ mod tests {
         let (_root, host, _active, other) = two_slots();
         host.use_fake_light_for_test();
         ready_entry(&host, &other);
-        host.suspend_light_runtimes();
-        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        host.suspend_inactive_runtimes();
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
         assert!(
-            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            !tauri::async_runtime::block_on(host.inactive_running_for_test(&other)),
             "a whole-device wipe suspends every light start"
         );
-        host.resume_light_runtimes();
-        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        host.resume_inactive_runtimes();
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
         assert!(
-            tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            tauri::async_runtime::block_on(host.inactive_running_for_test(&other)),
             "a failed wipe lets the reconcile run again"
         );
     }
@@ -5096,9 +5787,9 @@ mod tests {
         let (_root, host, _active, other) = two_slots();
         host.use_fake_light_for_test();
         ready_entry(&host, &other);
-        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
         assert!(tauri::async_runtime::block_on(
-            host.light_running_for_test(&other)
+            host.inactive_running_for_test(&other)
         ));
         let log = Arc::new(Mutex::new(Vec::new()));
         let platform = TestPlatform::new(Arc::clone(&log));
@@ -5107,7 +5798,7 @@ mod tests {
                 .expect("the swap reaches its target open");
         assert!(!report.restarted);
         assert!(
-            !tauri::async_runtime::block_on(host.light_running_for_test(&other)),
+            !tauri::async_runtime::block_on(host.inactive_running_for_test(&other)),
             "the target is the full runtime from here, not a light one"
         );
     }
@@ -5117,11 +5808,11 @@ mod tests {
         let (_root, host, _active, other) = two_slots();
         host.use_fake_light_for_test();
         ready_entry(&host, &other);
-        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
         assert!(tauri::async_runtime::block_on(
-            host.light_running_for_test(&other)
+            host.inactive_running_for_test(&other)
         ));
-        tauri::async_runtime::block_on(host.stop_all_light_runtimes());
+        tauri::async_runtime::block_on(host.stop_all_inactive_runtimes());
         assert_eq!(
             tauri::async_runtime::block_on(host.light_task_count_for_test()),
             0
@@ -5133,9 +5824,9 @@ mod tests {
         let (_root, host, _active, other) = two_slots();
         host.use_fake_light_for_test();
         ready_entry(&host, &other);
-        tauri::async_runtime::block_on(host.reconcile_light_runtimes(None));
+        tauri::async_runtime::block_on(host.reconcile_inactive_runtimes(None));
         assert!(tauri::async_runtime::block_on(
-            host.stop_all_light_runtimes_within(Duration::from_secs(1))
+            host.stop_all_inactive_runtimes_within(Duration::from_secs(1))
         ));
         assert_eq!(
             tauri::async_runtime::block_on(host.light_task_count_for_test()),

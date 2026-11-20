@@ -1023,6 +1023,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           canDeleteOthers={canDeleteOthers}
           canPin={channelCapabilities.pin}
           canAttachFiles={channelCapabilities.attachFiles}
+          canManageExpressions={space?.permissions.includes("manage_expressions") ?? false}
+          canManageChannels={canManageChannels}
           canReact={channelCapabilities.react}
           highlightId={highlight?.channelId === textChannel.channelId ? highlight.messageId : null}
           onHighlightEnd={endHighlight}

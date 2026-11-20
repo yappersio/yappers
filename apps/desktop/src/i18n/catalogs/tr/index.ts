@@ -25,6 +25,7 @@ import { experiencePixelMessages } from "./experiencePixel";
 import { experienceRelayMessages } from "./experienceRelay";
 import { experienceSkyMessages } from "./experienceSky";
 import { feedbackMessages } from "./feedback";
+import { expressionsMessages } from "./expressions";
 import { homeMessages } from "./home";
 import { iconPickerMessages } from "./iconPicker";
 import { inviteFlowMessages } from "./inviteFlow";
@@ -74,6 +75,7 @@ export const trCatalog: MessageCatalog = {
   diagnostics: diagnosticsMessages,
   dock: dockMessages,
   feedback: feedbackMessages,
+  expressions: expressionsMessages,
   home: homeMessages,
   messages: messagesMessages,
   messageBody: messageBodyMessages,

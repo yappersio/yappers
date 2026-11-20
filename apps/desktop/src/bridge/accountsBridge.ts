@@ -34,6 +34,13 @@ export type AccountsPhase = (typeof ACCOUNTS_PHASES)[number];
 export const ACCOUNT_SLOT_STATES = ["ready", "setup", "attention"] as const;
 export type AccountSlotState = (typeof ACCOUNT_SLOT_STATES)[number];
 
+/**
+ * What an account does while it is not the one in use (multi-account Seeder): nothing but push,
+ * notices of messages and calls, or notices plus keeping its Spaces and files available.
+ */
+export const WHILE_INACTIVE_MODES = ["off", "light", "seeder"] as const;
+export type WhileInactiveMode = (typeof WHILE_INACTIVE_MODES)[number];
+
 /** The longest label the host keeps, in characters. */
 export const ACCOUNT_LABEL_MAX_CHARS = 32;
 
@@ -60,6 +67,12 @@ export interface AccountSlotEntry {
   autoOpen: boolean;
   /** New activity the host knows without opening the slot's store. */
   unreadCount: number;
+  /** The chosen mode for while the account is not in use. */
+  whileInactive: WhileInactiveMode;
+  /** Whether the account may run while not in use at all; an app password keeps it push-only. */
+  inactiveEligible: boolean;
+  /** Whether the app password seals it, which is why it only gets push notifications. */
+  passwordSealed: boolean;
 }
 
 /** What `accounts_bind_ui` answers: the open slot and the session the page is bound to. */
@@ -112,6 +125,9 @@ export function parseAccountSlotEntry(value: unknown): AccountSlotEntry {
       "pushWaiting",
       "autoOpen",
       "unreadCount",
+      "whileInactive",
+      "inactiveEligible",
+      "passwordSealed",
     ],
     "Account slot",
   );
@@ -133,6 +149,9 @@ export function parseAccountSlotEntry(value: unknown): AccountSlotEntry {
   assertBoolean(entry.pushWaiting, "Account slot pushWaiting");
   assertBoolean(entry.autoOpen, "Account slot autoOpen");
   assertSafeCount(entry.unreadCount, "Account slot unreadCount", U32_MAX);
+  assertClosedValue(entry.whileInactive, WHILE_INACTIVE_MODES, "Account slot whileInactive");
+  assertBoolean(entry.inactiveEligible, "Account slot inactiveEligible");
+  assertBoolean(entry.passwordSealed, "Account slot passwordSealed");
   return {
     slot: entry.slot,
     label: entry.label,
@@ -146,6 +165,9 @@ export function parseAccountSlotEntry(value: unknown): AccountSlotEntry {
     pushWaiting: entry.pushWaiting,
     autoOpen: entry.autoOpen,
     unreadCount: entry.unreadCount,
+    whileInactive: entry.whileInactive,
+    inactiveEligible: entry.inactiveEligible,
+    passwordSealed: entry.passwordSealed,
   };
 }
 
@@ -263,21 +285,18 @@ export async function accountsSetAutoOpen(
   );
 }
 
-/** Whether inactive accounts keep their light mailbox runtime. */
-export async function accountsKeepInactiveConnected(): Promise<boolean> {
-  return invoke<unknown>("accounts_keep_inactive_connected").then((value) => {
-    assertBoolean(value, "Accounts keep inactive connected");
-    return value;
-  });
-}
-
-/** Turns the inactive-account light runtime off or on; answers the stored choice. */
-export async function accountsSetKeepInactiveConnected(enabled: boolean): Promise<boolean> {
-  assertBoolean(enabled, "Accounts keep inactive connected");
-  return invoke<unknown>("accounts_set_keep_inactive_connected", { enabled }).then((value) => {
-    assertBoolean(value, "Accounts keep inactive connected");
-    return value;
-  });
+/**
+ * Records what `slot` does while it is not the one in use; the host restarts its runtime in the
+ * new mode and answers the new list.
+ */
+export async function accountsSetWhileInactive(
+  slot: string,
+  mode: WhileInactiveMode,
+): Promise<AccountSlotEntry[]> {
+  assertClosedValue(mode, WHILE_INACTIVE_MODES, "Accounts while inactive");
+  return invoke<unknown>("accounts_set_while_inactive", { slot: slotArgument(slot), mode }).then(
+    parseAccountSlots,
+  );
 }
 
 /** Records the open account's unread badge for the picker; the host keeps it in the registry. */

@@ -4083,6 +4083,13 @@ impl<'a> Ctx<'a> {
                 {
                     return Ok(reject(Reason::InvalidPayload));
                 }
+                if update.ext.giphy_rating.is_some() {
+                    return self.require(
+                        node,
+                        RoomPermissions::MANAGE_SPACE,
+                        Reason::SpaceUpdatePermissionDenied,
+                    );
+                }
                 self.require_info(node, Reason::SpaceUpdatePermissionDenied)
             }
             Action::SpaceArchived(_) => {
@@ -4385,10 +4392,26 @@ impl<'a> Ctx<'a> {
         if earlier {
             return Ok(reject(ScopedRejectReason::ChannelAlreadyExists));
         }
-        self.require(
+        let created = self.require(
             node,
             RoomPermissions::MANAGE_CHANNELS,
             ScopedRejectReason::ChannelCreatePermissionDenied,
+        )?;
+        let marks_expressions = matches!(
+            &record.action,
+            Action::ChannelCreated(action) if crate::scoped_space::marks_expressions_channel(action)
+        );
+        if !marks_expressions || created != GovernanceVerdict::Effective {
+            return Ok(created);
+        }
+        // Review M2: the expressions channel also takes manage_expressions.
+        // Which marked channel holds the pack is the reader's choice over the
+        // live state (a live text channel every member reads, the lowest
+        // channel id), since later grants and archives decide that.
+        self.require(
+            node,
+            RoomPermissions::MANAGE_EXPRESSIONS,
+            ScopedRejectReason::ExpressionsChannelCreatePermissionDenied,
         )
     }
 

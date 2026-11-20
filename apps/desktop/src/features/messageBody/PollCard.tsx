@@ -155,7 +155,7 @@ export function PollCard({
                 data-part="bar"
                 data-chosen={chosen ? "" : undefined}
                 aria-hidden="true"
-                style={{ "--poll-share": `${percent}%` } as CSSProperties}
+                style={{ "--poll-share": String(percent / 100) } as CSSProperties}
                 className="hub-has-scope hub-scope-poll hub-has-part hub-part-bar"
               >
                 <span data-scope="poll" data-part="bar-fill" className="hub-has-scope hub-scope-poll hub-has-part hub-part-bar-fill" />

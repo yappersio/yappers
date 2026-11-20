@@ -258,6 +258,37 @@
   gap: var(--hub-space-3);
 }
 
+/* A third card (Video device) joins the same row. */
+.hub-scope-go-live.hub-part-body
+  .hub-scope-choice-cards.hub-part-items:has(> :nth-child(3)) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* Three to a row leave each card narrow: less side padding, and a long name wraps inside it. */
+.hub-scope-go-live.hub-part-body
+  .hub-scope-choice-cards.hub-part-items:has(> :nth-child(3))
+  .hub-part-item {
+  padding-inline: var(--hub-space-2);
+}
+
+.hub-scope-go-live.hub-part-body
+  .hub-scope-choice-cards.hub-part-items:has(> :nth-child(3))
+  :is(.hub-part-item-label, .hub-part-item-description) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+/* On a narrow window the three names stand alone: a one-line description no longer fits. */
+@media (max-width: 30rem) {
+  .hub-scope-go-live.hub-part-body
+    .hub-scope-choice-cards.hub-part-items:has(> :nth-child(3))
+    .hub-part-item-description {
+    display: none;
+  }
+}
+
 .hub-scope-go-live.hub-part-body .hub-scope-choice-cards.hub-part-item {
   justify-items: center;
   gap: var(--hub-space-1);
@@ -294,6 +325,25 @@
 }
 
 .hub-scope-go-live.hub-part-window-tip-label {
+  color: inherit;
+}
+
+/* The Video device card's device list, its label and (?) just under the cards. */
+.hub-scope-go-live.hub-part-device {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  margin-block-start: calc(var(--hub-space-2) - var(--hub-space-4));
+}
+
+.hub-scope-go-live.hub-part-device-tip {
+  display: flex;
+  align-items: center;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+}
+
+.hub-scope-go-live.hub-part-device-tip-label {
   color: inherit;
 }
 
