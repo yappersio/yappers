@@ -393,10 +393,10 @@ fn an_unknown_poll_frame_tag_stays_unknown() {
         },
     };
     let mut bytes = encode_canonical_body(&value).unwrap();
-    bytes[1] = 71;
+    bytes[1] = 72;
     assert!(matches!(
         decode_canonical_body::<RoomScopedFrame>(&bytes),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(71)))
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(72)))
     ));
 }
 

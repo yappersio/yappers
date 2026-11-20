@@ -168,9 +168,9 @@ frame_kinds! {
     60 => ReactionStates { topic, states, next },
     61 => ReactionStatesWant { topic, targets, cursor, ext },
     // Polls: one poll's definition, a page of votes and its end, plus the
-    // catch-up ask. Tags 69/70 stay open to older builds as unknown.
-    69 => PollStates { topic, poll },
-    70 => PollStatesWant { topic, targets, cursor, ext },
+    // catch-up ask. Tags 70/71 stay open to older builds as unknown (69 is SoundHave).
+    70 => PollStates { topic, poll },
+    71 => PollStatesWant { topic, targets, cursor, ext },
     62 => ReportRelay { topic, entries, ext },
     63 => ReportStatusRelay { topic, entries, ext },
     64 => ReportReceipt { topic, reports, ext },
