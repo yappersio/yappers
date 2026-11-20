@@ -352,7 +352,7 @@ fn at_heads(
         PreviousCheckpoint::Discover => previous_checkpoint_in(graph, scope, &covered),
         PreviousCheckpoint::Named(previous) => previous,
     };
-    if let Some(digest) = cached_digest(graph, coverage.root, previous) {
+    if let Some(digest) = cached_digest(graph, &coverage, previous) {
         return digest;
     }
     if let Some(digest) = digest_from_live(
@@ -365,7 +365,7 @@ fn at_heads(
         previous,
         || (covered.clone(), stub_ids.clone()),
     ) {
-        cache_digest(graph, coverage.root, previous, &digest);
+        cache_digest(graph, &coverage, previous, &digest);
         return digest;
     }
     #[cfg(test)]
@@ -373,7 +373,7 @@ fn at_heads(
         .authoring_fresh_builds
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let digest = digest_fresh(graph, scope, &covered, &stub_ids, previous);
-    cache_digest(graph, coverage.root, previous, &digest);
+    cache_digest(graph, &coverage, previous, &digest);
     digest
 }
 
@@ -992,12 +992,28 @@ pub(super) struct KeptDigest {
     pub(super) last_used_ms: u64,
 }
 
-/// One already-made digest for `root` and `previous`, if the graph holds one.
+/// Whether `coverage`'s root names exactly one covered set, so a digest
+/// kept by it may answer for another checkpoint (opus-governance HIGH). The
+/// root commits each chain's highest covered sequence only: on a linear
+/// chain that is the whole prefix below it, but two branches of a forked
+/// chain share it, and a digest of one branch must never answer for the
+/// other. A chain once forked stays forked, so a digest kept while every
+/// covered chain was linear was made for this very set.
+fn root_names_one_set(graph: &Graph, coverage: &Coverage) -> bool {
+    coverage.tops.keys().all(|chain| !graph.chain_forked(chain))
+}
+
+/// One already-made digest for `coverage`'s root and `previous`, if the
+/// graph holds one and the root names one covered set.
 fn cached_digest(
     graph: &Graph,
-    root: [u8; 32],
+    coverage: &Coverage,
     previous: Option<RoomOperationId>,
 ) -> Option<CheckpointDigest> {
+    if !root_names_one_set(graph, coverage) {
+        return None;
+    }
+    let root = coverage.root;
     let cache = graph
         .checkpoint_digests
         .lock()
@@ -1011,13 +1027,17 @@ fn cached_digest(
 }
 
 /// Keeps `digest` by its covered root and previous checkpoint, the most recent
-/// first.
+/// first, when the root names one covered set.
 fn cache_digest(
     graph: &Graph,
-    root: [u8; 32],
+    coverage: &Coverage,
     previous: Option<RoomOperationId>,
     digest: &CheckpointDigest,
 ) {
+    if !root_names_one_set(graph, coverage) {
+        return;
+    }
+    let root = coverage.root;
     let mut cache = graph
         .checkpoint_digests
         .lock()
@@ -1121,7 +1141,7 @@ fn digest_of_checkpoint(
     graph.nodes[node]
         .stub_delta
         .get_or_init(|| stubs(graph, scope, graph_is_group(graph), coverage, previous));
-    if let Some(digest) = cached_digest(graph, coverage.root, previous) {
+    if let Some(digest) = cached_digest(graph, coverage, previous) {
         return digest;
     }
     let roots: Vec<NodeId> = graph.nodes[node]
@@ -1140,11 +1160,11 @@ fn digest_of_checkpoint(
         previous,
         || covered_with_stubs(graph, &[node], false),
     ) {
-        cache_digest(graph, coverage.root, previous, &digest);
+        cache_digest(graph, coverage, previous, &digest);
         return digest;
     }
     if let Some(digest) = extend_digest(graph, node, coverage, now_ms, previous) {
-        cache_digest(graph, coverage.root, previous, &digest);
+        cache_digest(graph, coverage, previous, &digest);
         return digest;
     }
     #[cfg(test)]
@@ -1159,7 +1179,7 @@ fn digest_of_checkpoint(
     if report.capped == 0 {
         keep_digest(graph, node, now_ms, evaluator);
     }
-    cache_digest(graph, coverage.root, previous, &digest);
+    cache_digest(graph, coverage, previous, &digest);
     digest
 }
 

@@ -920,6 +920,13 @@ impl Graph {
         self.buckets.get(&watch).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether the chain `chain` holds two records or stubs at one sequence.
+    pub(super) fn chain_forked(&self, chain: &ChainRef) -> bool {
+        self.chain_by_ref
+            .get(chain)
+            .is_some_and(|index| self.chains[*index].forked)
+    }
+
     /// The chain `operation` belongs to, once one of its records is stored.
     pub(super) fn chain_of(&self, operation: &SignedRoomScopedOperation) -> Option<usize> {
         let chain_ref = chain_ref(&operation.unsigned.id_body)?;
