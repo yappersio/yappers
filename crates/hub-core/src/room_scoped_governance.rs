@@ -126,6 +126,8 @@ pub enum SpaceField {
     NewMemberWait,
     Description,
     Infrastructure,
+    /// The Space-wide GIPHY content rating (test round 1, GIFs, D2).
+    GiphyRating,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -142,6 +144,7 @@ open_field!(
     NewMemberWait = 7,
     Description = 8,
     Infrastructure = 10,
+    GiphyRating = 11,
 );
 
 /// The channel setting a [`SubjectKey::ChannelField`] subject names (ADR

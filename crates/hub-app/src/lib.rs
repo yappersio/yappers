@@ -107,6 +107,7 @@ mod own_devices;
 mod runtime_actor;
 pub mod sibling_wake;
 mod space_waker;
+mod sticker_image;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
 mod dm_pin_reconciliation;
 mod friend_code_resolution;
@@ -233,6 +234,10 @@ pub use clean_image::{
     clean_image, clean_image_cache, clean_image_cache_key, image_dimensions, is_gif,
 };
 pub use photo_metadata::{PhotoStrip, is_photo, strip_photo_metadata, undecodable_photo};
+pub use sticker_image::{
+    ImportedSticker, STICKER_SOURCE_MAX_BYTES, StickerImportError, import_sticker,
+    validate_sticker_bytes,
+};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -376,11 +381,12 @@ pub use device_management::{
 pub use dm_attachments::{
     DirectMessageAttachmentError, DirectMessageAttachmentExportOutcome,
     DirectMessageAttachmentFetchError, DirectMessageAttachmentFetchOutcome,
-    DirectMessageAttachmentInspection, DirectMessageOutgoingAttachment, direct_message_attachment,
-    export_direct_message_attachment, export_direct_message_attachment_with_protection,
-    inspect_direct_message_attachment_prefix, preflight_direct_message_attachment_fetch,
-    preview_direct_message_attachment, release_direct_message_attachments,
-    stage_direct_message_attachments,
+    DirectMessageAttachmentInspection, DirectMessageOutgoingAttachment, StagedDirectMessageSticker,
+    direct_message_attachment, direct_message_sticker_bytes, export_direct_message_attachment,
+    export_direct_message_attachment_with_protection, inspect_direct_message_attachment_prefix,
+    preflight_direct_message_attachment_fetch, preview_direct_message_attachment,
+    release_direct_message_attachments, stage_direct_message_attachments,
+    stage_direct_message_sticker,
 };
 pub use dm_call::{
     DM_CALL_RING_TIMEOUT, DmCallAddresses, DmCallDirection, DmCallEndReason, DmCallError, DmCallId,
@@ -453,11 +459,11 @@ pub use manifest_refresh_runtime::{
     ManifestRefreshRetryRuntimeError, ManifestRefreshRetrySnapshot, ManifestRefreshRetryTrigger,
 };
 pub use message_history::{
-    ConversationAroundPage, ConversationAttachment, ConversationHistoryPage, ConversationMessage,
-    ConversationPlaceholder, ConversationPoll, ConversationReaction, ConversationReply,
-    ConversationReplyState, DirectMessageDraft, DirectMessageSharedContentPage,
-    DirectMessageSharedEntry, DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases,
-    PollMessageDraft,
+    ConversationAroundPage, ConversationAttachment, ConversationExpression, ConversationGif,
+    ConversationHistoryPage, ConversationMessage, ConversationPlaceholder, ConversationPoll,
+    ConversationReaction, ConversationReply, ConversationReplyState, ConversationSticker,
+    DirectMessageDraft, DirectMessageSharedContentPage, DirectMessageSharedEntry,
+    DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases, PollMessageDraft,
 };
 pub use own_devices::{INACTIVE_AFTER_MS, OwnDeviceReview, UNUSED_AFTER_MS};
 pub use pairing_admission::{PairingApproverAdmissionError, VerifiedPairingApproverProof};
@@ -575,20 +581,20 @@ pub use scoped_room::{
     ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,
     ScopedLeaveOutcome, ScopedMemberPhoto, ScopedMemberPresence, ScopedMessageAfterCursor,
     ScopedMessageAroundPage, ScopedMessageAttachmentReference, ScopedMessageContent,
-    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest,
-    ScopedMessageReply, ScopedMessageSearchCursor, ScopedMessageSearchError,
-    ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView, ScopedModerationLogCursor,
-    ScopedModerationLogPage, ScopedModerationLogRow, ScopedNewcomerRestriction,
-    ScopedOutgoingAttachment, ScopedOwnershipOfferSummary, ScopedPeerLink, ScopedPendingJoin,
-    ScopedPinnedPage, ScopedPollOption, ScopedPollView, ScopedPollVotersPage,
-    ScopedProjectionError, ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow,
-    ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState, ScopedRequestSent,
-    ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases, ScopedSendPace,
-    ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
+    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessageExpression, ScopedMessagePage,
+    ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageSearchCursor,
+    ScopedMessageSearchError, ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView,
+    ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
+    ScopedNewcomerRestriction, ScopedOutgoingAttachment, ScopedOwnershipOfferSummary,
+    ScopedPeerLink, ScopedPendingJoin, ScopedPinnedPage, ScopedPollOption, ScopedPollView,
+    ScopedPollVotersPage, ScopedProjectionError, ScopedPrunePreview, ScopedPurgePreview,
+    ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState,
+    ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases,
+    ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
     ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan, ScopedSpaceCreated,
     ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage,
-    ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError,
-    ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTextReference,
+    ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedStickerPackItem,
+    ScopedSyncError, ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTextReference,
     ScopedTextReferenceTarget, ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
     ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
     establish_and_join_scoped_session, scoped_attachment_caption, scoped_session_accept,

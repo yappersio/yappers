@@ -94,6 +94,7 @@ mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
 mod scoped_channel_permission_commands;
 mod scoped_commands;
+mod scoped_expressions_commands;
 mod scoped_moderation_commands;
 mod scoped_role_commands;
 mod scoped_settings_commands;
@@ -646,6 +647,9 @@ pub fn run() {
             commands::get_conversation_page_around,
             commands::get_conversation_placeholders,
             commands::send_direct_message,
+            commands::dm_send_gif,
+            commands::dm_send_sticker,
+            commands::dm_sticker_bytes,
             commands::pending_sends_put,
             commands::pending_sends_list,
             commands::pending_sends_mark,
@@ -791,6 +795,18 @@ pub fn run() {
             scoped_commands::scoped_channel_messages,
             scoped_commands::scoped_channel_messages_around,
             scoped_commands::scoped_send_message,
+            scoped_commands::scoped_send_gif,
+            scoped_expressions_commands::scoped_send_sticker,
+            scoped_expressions_commands::scoped_sticker_bytes,
+            scoped_expressions_commands::scoped_expressions_list,
+            scoped_expressions_commands::scoped_expressions_item_bytes,
+            scoped_expressions_commands::scoped_expressions_add,
+            scoped_expressions_commands::scoped_expressions_remove,
+            scoped_expressions_commands::scoped_giphy_rating,
+            scoped_expressions_commands::scoped_giphy_rating_set,
+            scoped_expressions_commands::expressions_import,
+            scoped_expressions_commands::expressions_delete,
+            scoped_expressions_commands::expressions_sticker_bytes,
             scoped_commands::scoped_edit_message,
             scoped_commands::scoped_delete_message,
             scoped_commands::scoped_mark_channel_read,

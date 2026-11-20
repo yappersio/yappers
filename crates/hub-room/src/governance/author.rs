@@ -140,6 +140,9 @@ fn draft_writes(
             if update.description.is_some() {
                 writes.push(SubjectKey::SpaceField(SpaceField::Description));
             }
+            if update.ext.giphy_rating.is_some() {
+                writes.push(SubjectKey::SpaceField(SpaceField::GiphyRating));
+            }
             writes
         }
         Action::ChannelUpdated(update) => {

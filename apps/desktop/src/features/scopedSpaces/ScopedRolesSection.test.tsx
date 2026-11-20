@@ -92,6 +92,7 @@ describe("spaceSettingsSections", () => {
       "joining",
       "requests",
       "history",
+      "expressions",
       "roles",
       "moderation",
       "members",
@@ -121,6 +122,7 @@ describe("spaceSettingsSections", () => {
       "space",
       "joining",
       "history",
+      "expressions",
       "members",
     ]);
     expect(spaceSettingsSections(false, ["send_message", "view_channel"])).toEqual(["space", "members"]);
@@ -141,6 +143,7 @@ describe("spaceSettingsSections", () => {
       "joining",
       "requests",
       "history",
+      "expressions",
       "roles",
       "members",
     ]);

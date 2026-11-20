@@ -83,6 +83,9 @@ export function messageRecord(spaceKey, channelKey, localKey, index, entry) {
             attachments: (extra.attachments ?? []).map((spec, attachmentIndex) =>
               attachmentRecord(`${label}:${attachmentIndex}`, spec),
             ),
+            gif: extra.gif ?? null,
+            gifInvalid: extra.gifInvalid === true,
+            sticker: extra.sticker ?? null,
           },
     delivery: author === localKey ? (extra.delivery ?? "delivered") : null,
     reactions: reactionRecords(extra.reactions ?? []),

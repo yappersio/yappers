@@ -341,7 +341,7 @@ pub use message_archive::{
     MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
     MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
     MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
-    OwedPollDefinition, PendingArchiveCleanupProgress, PinOutcome,
+    OwedPollDefinition, PendingArchiveCleanupProgress, PinOutcome, direct_message_body_has_unknown,
 };
 pub use mirror_bookkeeping::{
     MirrorBookkeepingError, MirrorContentBinding, MirrorCustodySourceSnapshot,

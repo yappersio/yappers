@@ -872,17 +872,61 @@ impl ScopedRoomUseCases {
         state: Option<&Arc<GovernanceState>>,
     ) -> Result<ShownContent, ScopedRoomError> {
         match content {
-            ScopedMessageContent::Available { text, attachments } => {
+            ScopedMessageContent::Available {
+                text,
+                attachments,
+                gif,
+                gif_invalid,
+                sticker,
+            } => {
                 let state = match state {
                     Some(state) => Arc::clone(state),
                     None => governance::state(&self.app, room_id)?,
                 };
+                // A GIF's text is the protocol fallback `GIF`, never the
+                // author's words; its title is (review M9): the filter masks
+                // or holds the title as it would the text.
+                if let Some(mut gif) = gif {
+                    let title = gif.gif.title.as_str().to_owned();
+                    let filtered =
+                        self.filter_revision(&state, channel_id, revision, Some(title), &[])?;
+                    if let Some(masked) = filtered.text {
+                        gif.gif.title = hub_core::giphy::GiphyTitle::sanitized(&masked);
+                    }
+                    return Ok(ShownContent {
+                        content: ScopedMessageContent::Available {
+                            text: None,
+                            attachments,
+                            gif: Some(gif),
+                            gif_invalid,
+                            sticker,
+                        },
+                        references: Vec::new(),
+                        review: filtered.review,
+                    });
+                }
+                if gif_invalid {
+                    return Ok(ShownContent {
+                        content: ScopedMessageContent::Available {
+                            text: None,
+                            attachments,
+                            gif,
+                            gif_invalid,
+                            sticker,
+                        },
+                        references: Vec::new(),
+                        review: None,
+                    });
+                }
                 let refs = self.local_shown_refs(&state, room_id, text.as_deref(), ext)?;
                 let filtered = self.filter_revision(&state, channel_id, revision, text, &refs)?;
                 Ok(ShownContent {
                     content: ScopedMessageContent::Available {
                         text: filtered.text,
                         attachments,
+                        gif,
+                        gif_invalid,
+                        sticker,
                     },
                     references: filtered.references,
                     review: filtered.review,

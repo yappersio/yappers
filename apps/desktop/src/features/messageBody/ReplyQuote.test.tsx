@@ -52,6 +52,7 @@ const available = (patch: Partial<Available> = {}): ReplyQuoteFacts => ({
   authorName: "Mira",
   excerpt: "hello there",
   hasAttachments: false,
+  expression: null,
   ...patch,
 });
 

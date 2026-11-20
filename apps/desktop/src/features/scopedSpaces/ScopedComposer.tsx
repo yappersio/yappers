@@ -10,8 +10,10 @@ import type { ContactSnapshot, SpaceAttachmentSelection } from "../../bridge/bac
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedChannelSummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { scopedCreatePoll, scopedSendGif } from "../../bridge/scopedMessagesBridge";
+import { scopedSendSticker } from "../../bridge/scopedExpressionsBridge";
+import { commandErrorMessage } from "../../i18n/commandErrors";
 import { toast } from "../../shared/ui/overlay/toast";
-import { scopedCreatePoll } from "../../bridge/scopedMessagesBridge";
 import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -42,7 +44,8 @@ import {
   type PastedSource,
 } from "../composer/composerFiles";
 import { DropOverlay } from "../composer/DropOverlay";
-import { EmojiPicker } from "../composer/EmojiPicker";
+import { ExpressionPicker, type PickedGif } from "../expressions/ExpressionPicker";
+import type { PickedSticker } from "../expressions/StickerTab";
 import { mentionCandidates } from "../composer/mentionModel";
 import { channelCandidates } from "../composer/channelModel";
 import { referencesForSend } from "../composer/referenceModel";
@@ -175,6 +178,10 @@ export interface ScopedComposerProps {
   canAttach: boolean;
   /** The reader may create a poll here: the plus opens Attach files / Create poll. */
   canPoll: boolean;
+  /** The reader holds `manage_expressions` in this Space: pack management. */
+  canManageExpressions?: boolean;
+  /** The reader holds `manage_channels` in this Space: may enable the pack. */
+  canManageChannels?: boolean;
   /** The Space's members once loaded: who an @mention offers. */
   members: readonly ScopedSpaceMember[] | null;
   contacts: readonly ContactSnapshot[];
@@ -241,6 +248,8 @@ export function ScopedComposer({
   readOnly,
   canAttach,
   canPoll,
+  canManageExpressions = false,
+  canManageChannels = false,
   members,
   contacts,
   localName,
@@ -519,6 +528,34 @@ export function ScopedComposer({
     zone: () => root.current?.closest<HTMLElement>("[data-chat-surface]") ?? root.current,
     onDrop: (paths) => void dropFiles(paths),
   });
+
+  function sendGif(gif: PickedGif) {
+    const replyTo = strip.reply?.targetId ?? null;
+    strip.clear();
+    void scopedSendGif(spaceId, channelId, gif, replyTo).catch((error) => {
+      toast.show({
+        tone: "danger",
+        title: commandErrorMessage(locale, commandErrorCode(error)),
+        owner: "expressions",
+      });
+    });
+  }
+
+  function sendSticker(sticker: PickedSticker) {
+    const replyTo = strip.reply?.targetId ?? null;
+    strip.clear();
+    const outgoing =
+      sticker.kind === "personal"
+        ? ({ kind: "personal", stickerId: sticker.stickerId, title: sticker.title } as const)
+        : ({ kind: "space", packItem: sticker.packItem } as const);
+    void scopedSendSticker(spaceId, channelId, outgoing, replyTo).catch((error) => {
+      toast.show({
+        tone: "danger",
+        title: commandErrorMessage(locale, commandErrorCode(error)),
+        owner: "expressions",
+      });
+    });
+  }
 
   function insertEmoji(emoji: string) {
     const { start, end } = currentSelection(input.current, latestValue.current);
@@ -847,7 +884,8 @@ export function ScopedComposer({
         inputRef={mergedInput}
         attachIcon={glyphs?.attach}
         sendIcon={glyphs?.send}
-        trailing={<EmojiPicker onPick={insertEmoji} />}
+        trailing={<ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker}
+          space={{ spaceId, canManageExpressions, canManageChannels }} />}
         onPaste={onPaste}
         onInputKeyDown={mention.onKeyDown}
         onInputSelect={mention.onSelect}

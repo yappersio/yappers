@@ -4083,6 +4083,13 @@ impl<'a> Ctx<'a> {
                 {
                     return Ok(reject(Reason::InvalidPayload));
                 }
+                if update.ext.giphy_rating.is_some() {
+                    return self.require(
+                        node,
+                        RoomPermissions::MANAGE_SPACE,
+                        Reason::SpaceUpdatePermissionDenied,
+                    );
+                }
                 self.require_info(node, Reason::SpaceUpdatePermissionDenied)
             }
             Action::SpaceArchived(_) => {

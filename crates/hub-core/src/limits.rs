@@ -6,8 +6,8 @@ pub const HEADER_BYTES: usize = 16;
 pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
 /// P-FORWARD-COMPAT D9: the format this build reads. It rises when a build learns a kind or a
 /// field an older one parked as unknown, so the parked rows run again once at startup. ADR 0064
-/// resets it to 1 for the generation-1 tag: no parked row of an earlier level survives a fresh
-/// start, and every decoder this build ships is part of level 1.
+/// reset it to 1 for the generation-1 tag; level 2 adds the DM poll and DM GIF content types,
+/// which a build without them parked as visible unknowns.
 pub const FORMAT_LEVEL: u32 = 2;
 /// The most fields one extension region holds, known and unknown together.
 pub const MAX_EXTENSION_ENTRIES: usize = 32;
@@ -461,6 +461,10 @@ pub const KEY_BUNDLE_CHUNK_BYTES: usize =
 /// plan slice S33a): a maximum u64 Postcard varint. A mask keeps the bits a
 /// newer build sets (P-FORWARD-COMPAT D8), so they count in full.
 pub const ROOM_PERMISSIONS_MASK_BYTES: usize = 10;
+/// The most live items one Space sticker pack lists. A flood and storage
+/// bound on a shared asset (120 * 512 KiB = 60 MiB), not a cap on a member's
+/// personal pack, which has none. The add path refuses the 121st.
+pub const SPACE_EXPRESSIONS_MAX_ITEMS: usize = 120;
 /// Bound on the id of an icon of the app's built-in set, kebab-case ASCII:
 /// a role's badge or a channel's icon (test round 1, T10).
 pub const ROOM_ICON_ID_BYTES: usize = 48;

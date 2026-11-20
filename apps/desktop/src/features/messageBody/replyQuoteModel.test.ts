@@ -78,6 +78,7 @@ describe("the quote of a Space reply", () => {
       authorName: "Mira Kaya",
       excerpt: "hello there",
       hasAttachments: true,
+      expression: null,
     });
   });
 
@@ -125,6 +126,7 @@ describe("the quote of a direct-message reply", () => {
       authorName: "Mira",
       excerpt: "hello there",
       hasAttachments: false,
+      expression: null,
     });
     expect(dmReplyFacts(dmReply({ authorAccountId: ME }), names)).toMatchObject({
       authorName: "Selin",

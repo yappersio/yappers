@@ -131,6 +131,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
     joining: "Katılım",
     requests: "Katılma istekleri",
     history: "Geçmiş",
+    expressions: "İfadeler",
     roles: "Roller",
     moderation: "Moderasyon",
     members: "Üyeler",

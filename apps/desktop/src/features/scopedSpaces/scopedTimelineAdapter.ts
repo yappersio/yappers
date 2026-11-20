@@ -380,9 +380,15 @@ export function scopedDeliveryTick(message: ScopedMessage): DeliveryTickState | 
   return spaceDeliveryTick(message.delivery);
 }
 
-/** Whether the message can be edited or deleted by its author from this view. */
+/**
+ * Whether the message can be edited by its author from this view. A GIF or
+ * sticker message has no text to edit (review M8); it is deleted, not edited.
+ */
 export function scopedMessageMutable(message: ScopedMessage, localAccountId: string): boolean {
-  return message.authorAccountId === localAccountId && message.content.kind === "available";
+  const content = message.content;
+  return message.authorAccountId === localAccountId && content.kind === "available"
+    && (content.gif === undefined || content.gif === null) && content.gifInvalid !== true
+    && (content.sticker === undefined || content.sticker === null);
 }
 
 /** The newest message the reader wrote that can still be edited (Up in an empty composer). */

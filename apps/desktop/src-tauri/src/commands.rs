@@ -11,7 +11,7 @@ use crate::state::{
     ConversationPageResponse, ConversationPlaceholderSnapshot, CurrentDeviceRevocationResponse,
     DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
     DirectPinnedMessagesResponse, DiscardSpaceAttachmentSelectionResponse, FriendControlResponse,
-    JoinerPairingAction, JoinerPairingAttemptError, MarkConversationReadResponse,
+    GifInput, JoinerPairingAction, JoinerPairingAttemptError, MarkConversationReadResponse,
     MessageDeliverySnapshot, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
     RecentActivityResponse, StartedJoinerPairing,
 };
@@ -243,6 +243,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DirectMessageReplyOutsideConversation => {
                 "direct_message_reply_outside_conversation"
             }
+            DesktopStateError::GifInvalid => "gif_invalid",
             DesktopStateError::DirectMessageChangeUnavailable => {
                 "direct_message_change_unavailable"
             }
@@ -1819,6 +1820,52 @@ pub async fn end_direct_poll(
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state.end_direct_poll(peer_account_id, delivery_id).await;
     emit_dm_result(&app, &state, result)
+}
+
+/// Sends one GIPHY GIF reference as a DM, answering the DM delivered as
+/// `reply_to` when given; emits the new revision as `send_direct_message`
+/// does. `gif` is validated by the host before anything is signed.
+#[tauri::command]
+pub async fn dm_send_gif(
+    peer_account_id: String,
+    gif: GifInput,
+    reply_to: Option<String>,
+    app: AppHandle,
+    state: Active,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state.send_direct_gif(peer_account_id, gif, reply_to).await;
+    emit_dm_result(&app, &state, result)
+}
+
+/// Sends one personal sticker as a DM (review M4), answering the DM
+/// delivered as `reply_to` when given; emits the new revision as
+/// `send_direct_message` does.
+#[tauri::command]
+pub async fn dm_send_sticker(
+    peer_account_id: String,
+    sticker_id: String,
+    title: String,
+    reply_to: Option<String>,
+    app: AppHandle,
+    state: Active,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state
+        .dm_send_sticker(peer_account_id, sticker_id, title, reply_to)
+        .await;
+    emit_dm_result(&app, &state, result)
+}
+
+/// One DM sticker's canonical WebP, checked against its id (review M4).
+#[tauri::command]
+pub async fn dm_sticker_bytes(
+    peer_account_id: String,
+    delivery_id: String,
+    state: Active,
+) -> Result<Vec<u8>, CommandError> {
+    state
+        .dm_sticker_bytes(peer_account_id, delivery_id)
+        .await
+        .map_err(Into::into)
 }
 
 /// P-MULTI-DEVICE-DM, D4: edits one of the local account's own DMs to say

@@ -20,11 +20,13 @@ use hub_core::{
     codec::encode_canonical_body,
     content::ContentFileName,
     direct_message::{
-        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage,
-        DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
-        DirectMessageContentKey, DirectMessageText,
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
+        DIRECT_MESSAGE_GIF_CONTENT_TYPE, DirectMessage, DirectMessageAttachment,
+        DirectMessageAttachments, DirectMessageAttachmentsText, DirectMessageContentKey,
+        DirectMessageGif, DirectMessageText,
     },
     friend::FriendPacketBody,
+    giphy::{GiphyGif, GiphyGifId, GiphyMediaUrl, GiphyTitle},
     governance::GovernanceRefs,
     ids::{AccountId, CiphertextBlobHash, ContentId, DeliveryId, IrohEndpointId},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
@@ -341,6 +343,28 @@ fn reply_body(reply_to: DeliveryId, text: &str) -> Vec<u8> {
         ext: Default::default(),
     })
     .unwrap()
+}
+
+fn gif(reply_to: Option<DeliveryId>) -> DirectMessageGif {
+    DirectMessageGif {
+        version: WireVersion::new(),
+        reply_to,
+        gif: GiphyGif {
+            id: GiphyGifId::parse("abc123").unwrap(),
+            title: GiphyTitle::sanitized("A waving crab"),
+            animated_url: GiphyMediaUrl::parse("https://media.giphy.com/media/abc123/giphy.gif")
+                .unwrap(),
+            still_url: GiphyMediaUrl::parse("https://media.giphy.com/media/abc123/giphy_s.gif")
+                .unwrap(),
+            width: 480,
+            height: 270,
+        },
+        ext: Default::default(),
+    }
+}
+
+fn gif_body(reply_to: Option<DeliveryId>) -> Vec<u8> {
+    encode_canonical_body(&gif(reply_to)).unwrap()
 }
 
 /// Test round 1, T29h: the files one incoming DM carries, which this device

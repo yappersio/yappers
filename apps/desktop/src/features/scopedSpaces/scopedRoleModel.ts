@@ -30,7 +30,7 @@ export interface ScopedPermissionGroup {
   permissions: readonly ScopedPermission[];
 }
 
-/** The role dialog's checkbox groups in display order; together they hold each of the twenty-two permissions exactly once. */
+/** The role dialog's checkbox groups in display order; together they hold each of the twenty-three permissions exactly once. */
 export const SCOPED_PERMISSION_GROUPS: readonly ScopedPermissionGroup[] = [
   {
     id: "general",
@@ -55,6 +55,7 @@ export const SCOPED_PERMISSION_GROUPS: readonly ScopedPermissionGroup[] = [
       "edit_info",
       "install_app",
       "manage_channels",
+      "manage_expressions",
       "manage_roles",
       "manage_sounds",
       "manage_space",

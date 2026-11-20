@@ -22,6 +22,7 @@ import {
   scopedGroupKeyOf,
   scopedKeyPendingRunStarts,
   scopedLastEditable,
+  scopedMessageMutable,
   scopedMemberIndex,
   scopedNewDividerId,
   scopedRoleLabel,
@@ -432,6 +433,25 @@ describe("message facts", () => {
     ];
     expect(scopedLastEditable(newestFirst, LOCAL)?.messageId).toBe("m1");
     expect(scopedLastEditable([newestFirst[0]], LOCAL)).toBeNull();
+  });
+
+  // Review M8: a GIF or sticker message offers no edit, by menu or by Up.
+  it("never offers a GIF or sticker message for edit", () => {
+    const gif = message("m3", LOCAL, BASE + 2 * MINUTE, {
+      content: {
+        kind: "available", text: null, attachments: [], gifInvalid: true, gif: null, sticker: null,
+      },
+    });
+    const sticker = message("m2", LOCAL, BASE + MINUTE, {
+      content: {
+        kind: "available", text: null, attachments: [], gif: null, gifInvalid: false,
+        sticker: { title: "", width: 64, height: 64, stickerId: "e".repeat(64), packItem: null },
+      },
+    });
+    const plain = message("m1", LOCAL, BASE);
+    expect(scopedMessageMutable(gif, LOCAL)).toBe(false);
+    expect(scopedMessageMutable(sticker, LOCAL)).toBe(false);
+    expect(scopedLastEditable([gif, sticker, plain], LOCAL)?.messageId).toBe("m1");
   });
 
   it("folds whitespace in an excerpt and falls back to file names", () => {

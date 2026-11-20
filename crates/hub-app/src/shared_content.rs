@@ -140,7 +140,10 @@ pub fn scoped_channel_shared_content(
         )?;
         scanned += page.messages.len();
         for message in page.messages {
-            let ScopedMessageContent::Available { text, attachments } = message.content else {
+            let ScopedMessageContent::Available {
+                text, attachments, ..
+            } = message.content
+            else {
                 continue;
             };
             let entry = |item| ScopedSharedEntry {

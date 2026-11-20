@@ -502,6 +502,13 @@ impl Book {
                     _ => None,
                 }
             });
+        state.giphy_rating =
+            current(ctx, space_field(SpaceField::GiphyRating), |_| true).and_then(|node| {
+                match &graph.nodes[node].action {
+                    Action::SpaceUpdated(update) => update.ext.giphy_rating,
+                    _ => None,
+                }
+            });
         state.avatar = None;
         if let Some(node) = current(ctx, space_field(SpaceField::Avatar), |_| true)
             && let Action::SpaceAvatarSet(set) = &graph.nodes[node].action
@@ -1217,6 +1224,9 @@ impl Book {
                 icon,
                 chat,
                 channel_type: creation.channel_type,
+                // Review M2: only a text channel holds the pack.
+                expressions: creation.ext.expressions.is_some()
+                    && creation.channel_type == RoomChannelType::TEXT,
                 archived,
             }),
         );
