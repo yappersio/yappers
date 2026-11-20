@@ -497,9 +497,8 @@ impl HubApp {
                 let root_key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
                 let root = match &root_password {
                     Some(password) => self
-                        .store()
-                        .vault()
-                        .unlock_root_password(root_key, password, now_ms)
+                        .unlock_root_password_blocking(root_key, password, now_ms)
+                        .await
                         .ok(),
                     None => self.unlock_local_root_platform_user().await.ok(),
                 };
@@ -703,18 +702,16 @@ impl HubApp {
             };
             if !device_checked {
                 let verified = self
-                    .store()
-                    .vault()
-                    .unlock_root_password(key, &password, now_ms)
+                    .unlock_root_password_blocking(key, &password, now_ms)
+                    .await
                     .map_err(|error| self.password_unlock_error(key, error, now_ms))?;
                 verified.lock();
             }
             return Ok(root);
         }
         let root = self
-            .store()
-            .vault()
-            .unlock_root_password(key, &password, now_ms)
+            .unlock_root_password_blocking(key, &password, now_ms)
+            .await
             .map_err(|error| self.password_unlock_error(key, error, now_ms))?;
         if root.root().account_id() != identity.account_id() {
             root.lock();
@@ -966,11 +963,19 @@ async fn seal_imported_root(
     password: Option<&VaultPassword>,
 ) -> Result<ImportedRoot, LocalRootImportError> {
     Ok(match password {
-        Some(password) => ImportedRoot::Password(VaultRecord::seal_root_password(
-            mnemonic,
-            password,
-            &mut OsEntropy,
-        )?),
+        // The Argon2 sealing runs on the blocking pool, never on a runtime worker.
+        Some(password) => {
+            let words = mnemonic.expose_words();
+            let password = password.clone();
+            let sealed = tokio::task::spawn_blocking(move || {
+                let mnemonic = AccountMnemonic::import(words.as_str())
+                    .map_err(|_| VaultError::InvalidPayload)?;
+                VaultRecord::seal_root_password(&mnemonic, &password, &mut OsEntropy)
+            })
+            .await
+            .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))?;
+            ImportedRoot::Password(sealed)
+        }
         None => ImportedRoot::Platform(
             VaultRecord::seal_root_platform_user(mnemonic, &mut OsEntropy).await?,
         ),

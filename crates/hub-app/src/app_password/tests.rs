@@ -1037,3 +1037,55 @@ async fn authenticated_payload_damage_is_unreadable_not_a_bad_password() {
     ));
     assert!(app.app_password_status().unwrap().keys_sealed());
 }
+
+/// H-A: the root an action takes from the copy the app password holds open starts its own
+/// clock, so a pairing approval whose person compares the words for more than a minute after
+/// typing the password is not refused as expired.
+#[tokio::test]
+async fn a_root_handed_out_of_the_open_copy_starts_its_own_unlock_clock() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    app.create_seeded_password_account_fixture(MNEMONIC, &password("action clock"));
+    // The password was typed 61 seconds ago (the comparison took that long).
+    app.backdate_open_root_for_test(std::time::Duration::from_secs(61));
+    let root = app.unlock_local_root_platform_user().await.unwrap();
+    assert!(
+        root.unlocked_elapsed() < std::time::Duration::from_secs(60),
+        "the handed-out root counts from the handout, not from the password entry: {:?}",
+        root.unlocked_elapsed()
+    );
+    root.lock();
+}
+
+/// M-C: the Argon2 root unlock runs on the blocking pool; a single-worker runtime keeps
+/// running its other tasks while the key is derived.
+#[tokio::test(flavor = "current_thread")]
+async fn a_password_root_unlock_leaves_the_runtime_free() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    app.create_seeded_password_account_fixture(MNEMONIC, &password("kdf off the runtime"));
+    app.close_app_password_root();
+    let ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ticker = {
+        let ticks = Arc::clone(&ticks);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                ticks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        })
+    };
+    tokio::task::yield_now().await;
+    let before = ticks.load(std::sync::atomic::Ordering::SeqCst);
+    let root = app
+        .unlock_local_root_with_password(password("kdf off the runtime"), 1_000)
+        .await
+        .unwrap();
+    let during = ticks.load(std::sync::atomic::Ordering::SeqCst) - before;
+    ticker.abort();
+    root.lock();
+    assert!(
+        during > 0,
+        "the runtime ran nothing while the key was derived"
+    );
+}
