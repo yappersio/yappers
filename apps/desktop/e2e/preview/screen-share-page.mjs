@@ -260,8 +260,11 @@ export function installScreenShareFakes(permissions = {}) {
       : gate("camera", () => fakeGetDisplayMedia({
         video: { ...options.video, displaySurface: "camera" }, audio: false,
       }));
-    navigator.mediaDevices.enumerateDevices = async () =>
-      [{ kind: "videoinput", deviceId: "", groupId: "", label: "" }];
+    // A webcam and OBS's virtual camera, named as after the camera was allowed.
+    navigator.mediaDevices.enumerateDevices = async () => [
+      { kind: "videoinput", deviceId: "preview-webcam", groupId: "", label: "Integrated Webcam" },
+      { kind: "videoinput", deviceId: "preview-obs", groupId: "", label: "OBS Virtual Camera" },
+    ];
   }
   const clips = new Map();
   window.__HUB_SCREEN_SHARE_FEED__ = {

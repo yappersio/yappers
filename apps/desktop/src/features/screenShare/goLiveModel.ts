@@ -10,6 +10,9 @@
 //     is, never a silent failure at "Go live".
 //   - "Include sound" (SS7) is on by default and kept with the rest; it only counts where the
 //     host can capture the system's sound, and the modal shows it only there.
+//   - A video device (a camera, OBS Virtual Camera) is the third source. Its presets are the
+//     page encoder's (`devicePresets`); the device last streamed is kept with the rest and comes
+//     back while it is plugged in, else the camera chosen for calls, else the first one listed.
 
 import {
   SHARE_FRAME_RATES,
@@ -21,13 +24,19 @@ import {
 
 import type { ScreenShareSettings } from "../../bridge/screenShareBridge";
 
-import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
+import {
+  presetsFor,
+  type PresetCapability,
+  type ScreenShareCapabilities,
+} from "./capabilityProbe";
 import type { BestFor, ShareSurface } from "./shareController";
 
-export const SHARE_SURFACES: readonly ShareSurface[] = ["monitor", "window"];
+export const SHARE_SURFACES: readonly ShareSurface[] = ["monitor", "window", "device"];
 
 export interface GoLiveChoice {
   surface: ShareSurface;
+  /** The video device last streamed, `null` when none was. */
+  deviceId: string | null;
   quality: ShareQuality;
   /** Smooth motion (games, video) or sharp text (documents, code). */
   bestFor: BestFor;
@@ -75,23 +84,42 @@ export function withHostEstimates(
   capabilities: ScreenShareCapabilities,
   settings: Pick<ScreenShareSettings, "presets">,
 ): ScreenShareCapabilities {
+  const estimated = (preset: PresetCapability): PresetCapability => {
+    const host = settings.presets.find(
+      (each) => each.resolution === preset.resolution && each.frameRate === preset.frameRate,
+    );
+    return host === undefined ? preset : { ...preset, directViewers: host.directViewers };
+  };
   return {
     ...capabilities,
-    presets: capabilities.presets.map((preset) => {
-      const host = settings.presets.find(
-        (each) => each.resolution === preset.resolution && each.frameRate === preset.frameRate,
-      );
-      return host === undefined ? preset : { ...preset, directViewers: host.directViewers };
-    }),
+    presets: capabilities.presets.map(estimated),
+    devicePresets: capabilities.devicePresets?.map(estimated),
   };
 }
 
-/** The presets a person may pick: those an encoder takes here, within privacy mode's limits. */
+/** Whether this device streams a video device: a preset takes it. */
+export function offersVideoDevice(capabilities: ScreenShareCapabilities): boolean {
+  return (capabilities.devicePresets ?? []).some((preset) => preset.encoder !== null);
+}
+
+/**
+ * Whether this device can go live at all: it captures its screen, or streams a video device
+ * (Linux's WebKitGTK streams a camera but captures no screen in the page).
+ */
+export function canGoLive(capabilities: ScreenShareCapabilities): boolean {
+  return capabilities.canCapture || offersVideoDevice(capabilities);
+}
+
+/**
+ * The presets a person may pick for `surface`: those an encoder takes here, within privacy
+ * mode's limits.
+ */
 export function offeredPresets(
   capabilities: ScreenShareCapabilities,
   privacyMode: boolean,
+  surface: ShareSurface = "monitor",
 ): PresetCapability[] {
-  return capabilities.presets.filter(
+  return presetsFor(capabilities, surface === "device" ? "device" : "screen").filter(
     (preset) =>
       preset.encoder !== null &&
       (!privacyMode ||
@@ -178,17 +206,39 @@ export function initialChoice(
   saved: GoLiveChoice | null,
   offered: readonly PresetCapability[],
   privacyMode: boolean,
-): { surface: ShareSurface; quality: ShareQuality | null; bestFor: BestFor; sound: boolean } {
+): {
+  surface: ShareSurface;
+  deviceId: string | null;
+  quality: ShareQuality | null;
+  bestFor: BestFor;
+  sound: boolean;
+} {
   const wanted = saved?.quality ?? (privacyMode ? PRIVACY_DEFAULT_QUALITY : DEFAULT_QUALITY);
   const quality = nearestQuality(offered, wanted);
   return {
     surface: saved?.surface ?? "monitor",
+    deviceId: saved?.deviceId ?? null,
     quality,
     bestFor:
       saved?.bestFor ??
       bestForForFrameRate(quality?.frameRate ?? wanted.frameRate, null),
     sound: saved?.sound ?? DEFAULT_SOUND,
   };
+}
+
+/**
+ * The video device the modal shows chosen: `current` while it is listed, else the call's camera,
+ * else the first device listed; `null` when none is.
+ */
+export function deviceToStream(
+  listed: readonly { deviceId: string }[],
+  current: string | null,
+  callCamera: string | null,
+): string | null {
+  const has = (id: string | null) => id !== null && listed.some((each) => each.deviceId === id);
+  if (has(current)) return current;
+  if (has(callCamera)) return callCamera;
+  return listed[0]?.deviceId ?? null;
 }
 
 // -- The last choice, per device ----------------------------------------------------------------
@@ -228,7 +278,8 @@ export function readGoLiveChoice(storage: ChoiceStorage | null): GoLiveChoice | 
     if (raw === null) return null;
     const value: unknown = JSON.parse(raw);
     if (typeof value !== "object" || value === null) return null;
-    const { surface, resolution, frameRate, bestFor, sound } = value as Record<string, unknown>;
+    const { surface, deviceId, resolution, frameRate, bestFor, sound } =
+      value as Record<string, unknown>;
     if (
       !isSurface(surface) ||
       !isResolution(resolution) ||
@@ -239,6 +290,7 @@ export function readGoLiveChoice(storage: ChoiceStorage | null): GoLiveChoice | 
     }
     return {
       surface,
+      deviceId: typeof deviceId === "string" && deviceId !== "" ? deviceId : null,
       quality: { resolution, frameRate, bestFor },
       bestFor,
       sound: typeof sound === "boolean" ? sound : DEFAULT_SOUND,
@@ -256,6 +308,7 @@ export function writeGoLiveChoice(storage: ChoiceStorage | null, choice: GoLiveC
       GO_LIVE_STORAGE_KEY,
       JSON.stringify({
         surface: choice.surface,
+        deviceId: choice.deviceId,
         resolution: choice.quality.resolution,
         frameRate: choice.quality.frameRate,
         bestFor: choice.bestFor,

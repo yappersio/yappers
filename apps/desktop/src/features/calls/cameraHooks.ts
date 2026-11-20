@@ -1,39 +1,13 @@
 import { useSyncExternalStore } from "react";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { cameraOn, cameraPublisher } from "../screenShare/publishers";
 import { screenShareCapabilitiesNow, useScreenShareCapabilities, useShareState } from "../screenShare/useScreenShare";
+import { videoInputStore } from "./videoDevices";
 
-// Device kinds are listed without asking for permission. A phone always has a camera, and its
-// webview may list none until the camera is allowed.
-let cameraDevice: boolean | null = isMobileRuntime() ? true : null;
-const deviceListeners = new Set<() => void>();
-function listCameras() {
-  void navigator.mediaDevices?.enumerateDevices().then(
-    devices => devices.some(device => device.kind === "videoinput"), () => false,
-  ).then(found => {
-    if (found === cameraDevice) return;
-    cameraDevice = found;
-    for (const listener of [...deviceListeners]) listener();
-  });
-}
-function subscribeCameraDevice(listener: () => void) {
-  if (deviceListeners.size === 0 && !isMobileRuntime()) {
-    listCameras();
-    navigator.mediaDevices?.addEventListener("devicechange", listCameras);
-  }
-  deviceListeners.add(listener);
-  return () => {
-    deviceListeners.delete(listener);
-    if (deviceListeners.size === 0) {
-      navigator.mediaDevices?.removeEventListener("devicechange", listCameras);
-    }
-  };
-}
-const cameraDeviceSnapshot = () => cameraDevice;
+const cameraDeviceSnapshot = () => videoInputStore.getSnapshot().present;
 
 /** Whether a camera is plugged in, `null` until known; it follows devices coming and going. */
 export function useCameraDevice(): boolean | null {
-  return useSyncExternalStore(subscribeCameraDevice, cameraDeviceSnapshot, cameraDeviceSnapshot);
+  return useSyncExternalStore(videoInputStore.subscribe, cameraDeviceSnapshot, cameraDeviceSnapshot);
 }
 
 function cameraFacts(
@@ -61,7 +35,7 @@ export function useCamera(): { available: boolean; on: boolean; busy: boolean } 
  * callback): mounting a screen must not start the WebCodecs capability probe at startup.
  */
 export function cameraAvailableNow(): boolean {
-  return cameraFacts(screenShareCapabilitiesNow(), cameraDevice,
+  return cameraFacts(screenShareCapabilitiesNow(), cameraDeviceSnapshot(),
     cameraPublisher.getState()).available;
 }
 

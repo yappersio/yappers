@@ -507,10 +507,53 @@ pub struct ScreenShareSettingsResponse {
     /// The camera's two encodings, main first: the fixed shape the page
     /// encodes at.
     camera_encodings: Vec<CameraEncodingDto>,
-    /// Whether the webview may send its camera in a DM call on Windows, Android,
-    /// or Apple platforms. The frontend still probes frame capture and the encoder.
-    /// `false` hides "Camera".
+    /// Whether the webview may send its camera (a call's camera, and a video
+    /// device streamed through Go live) on Windows, Android, Apple platforms,
+    /// and on Linux when a video input exists. The frontend still probes frame
+    /// capture and the encoder. `false` hides "Camera".
     camera: bool,
+}
+
+/// Whether this platform's webview may send a camera: always on Windows,
+/// Android and Apple platforms; on Linux only when a video input exists.
+fn camera_allowed() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        linux_video_input()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(any(
+            target_os = "windows",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios"
+        ))
+    }
+}
+
+/// Whether Linux lists a video input: a V4L2 node `/dev/videoN` (a camera, or
+/// v4l2loopback's virtual one that OBS Virtual Camera uses).
+#[cfg(target_os = "linux")]
+fn linux_video_input() -> bool {
+    std::fs::read_dir("/dev").is_ok_and(|entries| {
+        has_video_node(
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned()),
+        )
+    })
+}
+
+/// Whether `names` (the entries of `/dev`) hold a V4L2 video node: `video`
+/// followed by its number.
+#[cfg(any(target_os = "linux", test))]
+fn has_video_node(names: impl IntoIterator<Item = String>) -> bool {
+    names.into_iter().any(|name| {
+        name.strip_prefix("video").is_some_and(|number| {
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    })
 }
 
 /// One camera encoding's fixed shape, from hub-app's own table.
@@ -582,12 +625,7 @@ impl ScreenShareSettingsResponse {
                 .into_iter()
                 .map(CameraEncodingDto::of)
                 .collect(),
-            camera: cfg!(any(
-                target_os = "windows",
-                target_os = "android",
-                target_os = "macos",
-                target_os = "ios"
-            )),
+            camera: camera_allowed(),
         }
     }
 }
@@ -1462,15 +1500,7 @@ mod tests {
         assert_eq!(value["uploadEstimateBps"], json!(10_000_000));
         assert_eq!(value["capture"], json!("webview"));
         assert_eq!(value["streamAudio"], json!(false));
-        assert_eq!(
-            value["camera"],
-            json!(cfg!(any(
-                target_os = "windows",
-                target_os = "android",
-                target_os = "macos",
-                target_os = "ios"
-            )))
-        );
+        assert_eq!(value["camera"], json!(camera_allowed()));
         assert_eq!(
             value["streamVolume"],
             json!({ "gainPercent": 150, "muted": true })
@@ -1743,6 +1773,33 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ScreenShareStartedResponse::of(12)).unwrap(),
             json!({ "generation": "12" })
+        );
+    }
+
+    #[test]
+    fn a_linux_video_input_is_a_numbered_v4l2_node() {
+        let names = |list: &[&str]| {
+            list.iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(has_video_node(names(&["null", "video0"])));
+        assert!(has_video_node(names(&["video12"])));
+        assert!(!has_video_node(names(&["null", "tty0", "snd"])));
+        assert!(!has_video_node(names(&["video", "videodev", "video0a"])));
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn camera_is_allowed_on_windows_android_and_apple_platforms() {
+        assert_eq!(
+            camera_allowed(),
+            cfg!(any(
+                target_os = "windows",
+                target_os = "android",
+                target_os = "macos",
+                target_os = "ios"
+            ))
         );
     }
 }

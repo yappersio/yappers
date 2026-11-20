@@ -63,6 +63,14 @@ export const screenShareMessages = {
   windowTipLabel: "Sharing a window",
   windowTip:
     "A window that is covered or minimized may update slowly. Keep it visible, or share your whole screen.",
+  videoDevice: "Video device",
+  videoDeviceDescription: "What a camera or OBS sends",
+  videoDeviceTipLead: "Device to stream",
+  videoDeviceTipLabel: "About video devices",
+  videoDeviceTip: "A camera or a virtual camera, e.g. OBS Virtual Camera.",
+  deviceLabel: "Device",
+  deviceUnnamed: (place: number) => `Camera ${place}`,
+  noVideoDevice: "No video device found",
   resolution: "Resolution",
   resolutionName: (resolution: "p360" | "p720" | "p1080" | "p1440" | "source") => {
     switch (resolution) {
@@ -94,10 +102,12 @@ export const screenShareMessages = {
   privacyModeHint:
     "Relays only, so up to 1080p at 30 fps.",
   onlyThisCall: "Only people in this call can watch.",
-  pickerNext: (surface: "monitor" | "window") =>
-    surface === "window"
-      ? "Next, your system asks which window to share."
-      : "Next, your system asks which screen to share.",
+  pickerNext: (surface: "monitor" | "window" | "device") =>
+    surface === "device"
+      ? "The stream starts with the device you chose."
+      : surface === "window"
+        ? "Next, your system asks which window to share."
+        : "Next, your system asks which screen to share.",
   includeSound: "Include sound",
   includeSoundHint: "All computer audio except Yappers",
   goLive: "Go live",
@@ -118,6 +128,8 @@ export const screenShareMessages = {
   changeSourceFailed: "The new source couldn't be shared. Your stream goes on with the old one.",
   // macOS refused the capture (SS8).
   captureDenied: "Allow Yappers in System Settings > Privacy > Screen Recording.",
+  deviceDenied: "Allow camera access for Yappers in your system settings.",
+  deviceFailed: "Couldn't open this video device. Close other apps using it, or choose another.",
   openSettings: "Open Settings",
   soundBlocked: "Viewers get no sound. Allow system audio recording in System Settings.",
   qualityFailed: "That quality isn't available while you're live.",
@@ -181,6 +193,7 @@ export const screenShareMessages = {
   cameraFailed: "The camera couldn't start",
   cameraNotAllowed: "You can't turn on a camera here",
   cameraBackground: "Camera turned off in the background",
+  cameraFallback: "Your chosen camera isn't connected. Using the default camera.",
 
   // Settings > Voice.
   helpRelay: "Help relay calls and streams",

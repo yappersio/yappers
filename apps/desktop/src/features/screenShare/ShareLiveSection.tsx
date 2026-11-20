@@ -21,7 +21,7 @@ import { offeredPresets } from "./goLiveModel";
 import { useLiveCardCollapsed } from "./liveCardPreference";
 import type { PublishStats } from "./publishStats";
 import { changeShareBestFor, changeShareQuality, changeShareSound, changeShareSource, stopShare } from "./shareActions";
-import type { BestFor, ShareControllerState } from "./shareController";
+import type { BestFor, ShareControllerState, ShareSurface } from "./shareController";
 import { useScreenShareCapabilities, useShareHealthCause, useShareState } from "./useScreenShare";
 import type { StreamHealthCause } from "./streamHealth";
 
@@ -32,12 +32,15 @@ import type { StreamHealthCause } from "./streamHealth";
  * privacy mode, asked when the popover opens.
  */
 function QualityPopover({
+  surface,
   quality,
   bestFor,
   changing,
   onChange,
   onBestFor,
 }: {
+  /** Whose presets the stream changes between: a video device's, or the screen's. */
+  surface: ShareSurface;
   quality: ShareQuality | null;
   bestFor: BestFor;
   changing: boolean;
@@ -77,6 +80,7 @@ function QualityPopover({
       }}
       renderContent={() => (
         <QualityPopoverBody
+          surface={surface}
           quality={quality}
           bestFor={bestFor}
           changing={changing}
@@ -94,12 +98,15 @@ function QualityPopover({
  * said whether privacy mode limits them.
  */
 function QualityPopoverBody({
+  surface,
   quality,
   bestFor,
   changing,
   onChange,
   onBestFor,
 }: {
+  /** Whose presets the stream changes between: a video device's, or the screen's. */
+  surface: ShareSurface;
   quality: ShareQuality | null;
   bestFor: BestFor;
   changing: boolean;
@@ -119,7 +126,7 @@ function QualityPopoverBody({
     };
   }, []);
   if (capabilities === null || quality === null) return null;
-  const offered: PresetCapability[] = offeredPresets(capabilities, privacyMode === true);
+  const offered: PresetCapability[] = offeredPresets(capabilities, privacyMode === true, surface);
   return (
     <div data-scope="share-quality" data-part="body" className="hub-has-scope hub-scope-share-quality hub-has-part hub-part-body">
       <QualityFields
@@ -239,7 +246,7 @@ export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string
       share={share}
       healthCause={healthCause}
       nameOf={nameOf}
-      showPreview={!native}
+      showPreview={!native || share.surface === "device"}
       collapsed={card.collapsed}
       onToggleCollapsed={card.toggle}
       onStop={() => void stopShare()}
@@ -277,7 +284,12 @@ export function ShareLiveView({
     | "preview"
     | "sound"
     | "soundAvailable"
-  > & { bestFor?: BestFor | null; stats?: PublishStats[] };
+  > & {
+    bestFor?: BestFor | null;
+    stats?: PublishStats[];
+    /** What is streamed; a video device has no picker to change it in. */
+    surface?: ShareControllerState["surface"];
+  };
   nameOf(accountId: string): string;
   /** What is wrong with the stream, for the badge's dot (`null`: nothing). */
   healthCause?: StreamHealthCause | null;
@@ -371,20 +383,23 @@ export function ShareLiveView({
             </div>
           </div>
           <div data-scope="share-live" data-part="actions" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-actions">
-            <HubButton
-              variant="ghost"
-              size="sm"
-              icon={<MonitorUp size={16} aria-hidden="true" />}
-              data-share-part="change-source"
-              aria-label={text.changeSourceLabel}
-              disabled={held}
-              onClick={onChangeSource}
-            >
-              {text.changeSource}
-            </HubButton>
+            {share.surface !== "device" && (
+              <HubButton
+                variant="ghost"
+                size="sm"
+                icon={<MonitorUp size={16} aria-hidden="true" />}
+                data-share-part="change-source"
+                aria-label={text.changeSourceLabel}
+                disabled={held}
+                onClick={onChangeSource}
+              >
+                {text.changeSource}
+              </HubButton>
+            )}
             <div data-scope="share-live" data-part="actions-end" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-actions-end">
               {showPreview && <StatsPopover stats={share.stats ?? []} />}
               <QualityPopover
+                surface={share.surface === "device" ? "device" : "monitor"}
                 quality={share.quality}
                 bestFor={share.bestFor ?? "motion"}
                 changing={held}

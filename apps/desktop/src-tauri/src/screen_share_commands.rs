@@ -378,9 +378,55 @@ fn install_platform_guard(app: &AppHandle) {
     });
 }
 
-/// WebKitGTK asks the host before it captures the screen: only the app's own
-/// page may, and only for a capture the gate allows. The `enable-media-stream`
-/// setting, off in wry, turns capture on at all.
+/// Which WebKitGTK view asks for media: the app's main view, or any other
+/// (a mini app's view never has this handler; it keeps WebKitGTK's own deny).
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaView {
+    Main,
+    // The handler is connected to the main view only; the decision still
+    // names the other views so its tests can show they are denied.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Other,
+}
+
+/// What a WebKitGTK user-media request asks for.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, Default)]
+struct MediaAsk {
+    /// A screen or window (`getDisplayMedia`).
+    display: bool,
+    /// A camera, or a virtual one such as OBS Virtual Camera.
+    video: bool,
+    /// A microphone.
+    audio: bool,
+}
+
+/// Whether a user-media request is allowed: only from the main view showing
+/// the app's own page. A screen capture also needs the gate armed by a click
+/// (`display_armed`, asked only for a screen, since asking takes the arm); a
+/// camera or a microphone needs no arm, as on the other desktops. Everything
+/// else is denied.
+#[cfg(any(target_os = "linux", test))]
+fn media_request_allowed(
+    view: MediaView,
+    own_page: bool,
+    ask: MediaAsk,
+    display_armed: impl FnOnce() -> bool,
+) -> bool {
+    if view != MediaView::Main || !own_page {
+        return false;
+    }
+    if ask.display {
+        return display_armed();
+    }
+    ask.video || ask.audio
+}
+
+/// WebKitGTK asks the host before it opens a screen, a camera or a
+/// microphone: only the app's own page in the main view may, a screen only
+/// for a capture the gate allows. The `enable-media-stream` setting, off in
+/// wry, turns media on at all for this view.
 #[cfg(target_os = "linux")]
 fn install_platform_guard(app: &AppHandle) {
     use std::time::Instant;
@@ -404,21 +450,24 @@ fn install_platform_guard(app: &AppHandle) {
         }
         let request_app = app.clone();
         webview.connect_permission_request(move |webview, request| {
-            let display = request
-                .downcast_ref::<UserMediaPermissionRequest>()
-                .is_some_and(|media| {
-                    media.find_property("is-for-display-device").is_some()
-                        && media.property::<bool>("is-for-display-device")
-                });
-            if !display {
+            // Other permission kinds keep WebKitGTK's own handling.
+            let Some(media) = request.downcast_ref::<UserMediaPermissionRequest>() else {
                 return false;
-            }
+            };
+            let flag =
+                |name: &str| media.find_property(name).is_some() && media.property::<bool>(name);
+            let ask = MediaAsk {
+                display: flag("is-for-display-device"),
+                video: flag("is-for-video-device"),
+                audio: flag("is-for-audio-device"),
+            };
             let own_page = webview
                 .uri()
                 .is_some_and(|uri| CaptureGate::allows_page(uri.as_str()));
-            if own_page
-                && capture_allowed(crate::account_host::current(&request_app), Instant::now())
-            {
+            let allowed = media_request_allowed(MediaView::Main, own_page, ask, || {
+                capture_allowed(crate::account_host::current(&request_app), Instant::now())
+            });
+            if allowed {
                 request.allow();
             } else {
                 request.deny();
@@ -434,6 +483,90 @@ fn install_platform_guard(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CAMERA: MediaAsk = MediaAsk {
+        display: false,
+        video: true,
+        audio: false,
+    };
+
+    #[test]
+    fn the_main_view_on_the_apps_own_page_may_open_a_camera_or_a_microphone() {
+        assert!(media_request_allowed(MediaView::Main, true, CAMERA, || {
+            false
+        }));
+        let microphone = MediaAsk {
+            audio: true,
+            ..MediaAsk::default()
+        };
+        assert!(media_request_allowed(
+            MediaView::Main,
+            true,
+            microphone,
+            || false
+        ));
+    }
+
+    #[test]
+    fn a_mini_app_view_or_a_foreign_page_opens_no_media() {
+        assert!(!media_request_allowed(
+            MediaView::Other,
+            true,
+            CAMERA,
+            || true
+        ));
+        assert!(!media_request_allowed(
+            MediaView::Main,
+            false,
+            CAMERA,
+            || true
+        ));
+        let screen = MediaAsk {
+            display: true,
+            ..MediaAsk::default()
+        };
+        assert!(!media_request_allowed(
+            MediaView::Other,
+            true,
+            screen,
+            || true
+        ));
+        assert!(!media_request_allowed(
+            MediaView::Main,
+            false,
+            screen,
+            || true
+        ));
+        assert!(!media_request_allowed(
+            MediaView::Main,
+            true,
+            MediaAsk::default(),
+            || true
+        ));
+    }
+
+    #[test]
+    fn a_screen_needs_the_armed_gate_and_only_a_screen_takes_the_arm() {
+        let screen = MediaAsk {
+            display: true,
+            ..MediaAsk::default()
+        };
+        assert!(media_request_allowed(MediaView::Main, true, screen, || {
+            true
+        }));
+        assert!(!media_request_allowed(
+            MediaView::Main,
+            true,
+            screen,
+            || false
+        ));
+        let asked = std::cell::Cell::new(false);
+        media_request_allowed(MediaView::Main, true, CAMERA, || {
+            asked.set(true);
+            true
+        });
+        assert!(!asked.get());
+    }
 
     #[test]
     fn a_json_base64_frame_reads_as_its_bytes_and_anything_else_as_none() {

@@ -57,6 +57,14 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   windowTipLabel: "Pencere paylaşımı",
   windowTip:
     "Üstü kapalı ya da simge durumundaki bir pencere yavaş güncellenebilir. Görünür tut ya da tüm ekranı paylaş.",
+  videoDevice: "Video cihazı",
+  videoDeviceDescription: "Bir kameranın ya da OBS'nin görüntüsü",
+  videoDeviceTipLead: "Yayınlanacak cihaz",
+  videoDeviceTipLabel: "Video cihazları hakkında",
+  videoDeviceTip: "Bir kamera ya da sanal kamera, örneğin OBS Virtual Camera.",
+  deviceLabel: "Cihaz",
+  deviceUnnamed: (place: number) => `Kamera ${place}`,
+  noVideoDevice: "Video cihazı bulunamadı",
   resolution: "Çözünürlük",
   resolutionName: (resolution: "p360" | "p720" | "p1080" | "p1440" | "source") => {
     switch (resolution) {
@@ -88,10 +96,12 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   privacyModeHint:
     "Yalnızca sunucu üzerinden; en çok 1080p ve 30 fps.",
   onlyThisCall: "Yalnızca bu aramadakiler izleyebilir.",
-  pickerNext: (surface: "monitor" | "window") =>
-    surface === "window"
-      ? "Sonra sistem hangi pencereyi paylaşacağını sorar."
-      : "Sonra sistem hangi ekranı paylaşacağını sorar.",
+  pickerNext: (surface: "monitor" | "window" | "device") =>
+    surface === "device"
+      ? "Yayın seçtiğin cihazla başlar."
+      : surface === "window"
+        ? "Sonra sistem hangi pencereyi paylaşacağını sorar."
+        : "Sonra sistem hangi ekranı paylaşacağını sorar.",
   includeSound: "Sesi de paylaş",
   includeSoundHint: "Yappers dışındaki tüm bilgisayar sesleri",
   goLive: "Yayına başla",
@@ -111,6 +121,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   },
   changeSourceFailed: "Yeni kaynak paylaşılamadı. Yayın eski kaynakla sürüyor.",
   captureDenied: "Sistem Ayarları > Gizlilik > Ekran Kaydı'nda Yappers'a izin ver.",
+  deviceDenied: "Sistem ayarlarında Yappers'ın kameraya erişmesine izin ver.",
+  deviceFailed: "Bu video cihazı açılamadı. Onu kullanan diğer uygulamaları kapat ya da başka bir cihaz seç.",
   openSettings: "Ayarları aç",
   soundBlocked:
     "İzleyenlere ses gitmiyor. Sistem Ayarları'nda sistem sesi kaydına izin ver.",
@@ -188,6 +200,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   cameraFailed: "Kamera açılamadı",
   cameraNotAllowed: "Burada kamera açamazsın",
   cameraBackground: "Arka planda kamera kapandı",
+  cameraFallback: "Seçtiğin kamera bağlı değil. Varsayılan kamera kullanılıyor.",
 
   // Settings > Voice.
   helpRelay: "Arama ve yayınları aktar",

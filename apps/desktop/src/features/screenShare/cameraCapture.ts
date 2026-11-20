@@ -8,6 +8,8 @@
 //   - A flip opens the other camera; the stream continues with the new track, whose first frame
 //     is a keyframe.
 //   - A refused camera is `capture_denied` (its permission is shown, never a closed picker).
+//   - On a desktop the camera chosen in Settings > Voice & video opens instead of the front one.
+//     A chosen camera that is gone opens the default one, and the person is told.
 
 import { reportPageMediaError } from "../../bridge/screenShareBridge";
 
@@ -45,20 +47,28 @@ export function flipped(facing: CameraFacing): CameraFacing {
 
 export type CameraCaptureDependencies = Pick<
   ShareControllerDependencies,
-  "getUserMedia" | "errorCode"
+  "getUserMedia" | "errorCode" | "preferredCamera" | "cameraFallback"
 >;
+
+/** A chosen camera that cannot be opened by its id: unplugged, or its id changed. */
+function deviceGone(name: string): boolean {
+  return name === "NotFoundError" || name === "OverconstrainedError";
+}
 
 export function cameraCapture(dependencies: CameraCaptureDependencies): CaptureStrategy {
   const openAt = async (
     facing: CameraFacing,
     cap: Size,
     fps: number,
+    deviceId: string | null = null,
   ): Promise<Captured | { ok: false; failure: ShareFailure }> => {
     const longest = Math.max(cap.width, cap.height);
     try {
       const stream = await dependencies.getUserMedia({
         video: {
-          facingMode: { ideal: facing },
+          ...(deviceId === null
+            ? { facingMode: { ideal: facing } }
+            : { deviceId: { exact: deviceId } }),
           width: { ideal: cap.width, max: longest },
           height: { ideal: cap.height, max: longest },
           frameRate: { ideal: fps, max: Math.max(fps, 30) },
@@ -84,6 +94,11 @@ export function cameraCapture(dependencies: CameraCaptureDependencies): CaptureS
       };
     } catch (error) {
       const name = error instanceof Error ? error.name : "UnknownError";
+      if (deviceId !== null && deviceGone(name)) {
+        // The chosen camera is gone: the default one stands in, and the person is told.
+        dependencies.cameraFallback?.();
+        return openAt(facing, cap, fps);
+      }
       reportPageMediaError("camera", error);
       // A refused camera is no closed picker: it is shown.
       if (name === "NotAllowedError" || name === "SecurityError") {
@@ -101,7 +116,12 @@ export function cameraCapture(dependencies: CameraCaptureDependencies): CaptureS
       return source === null ? cap : upright(cap, source);
     },
     open(_request: StartRequest, preset: PresetCapability): Promise<Captured | { ok: false; failure: ShareFailure }> {
-      return openAt("user", { width: preset.maxWidth, height: preset.maxHeight }, preset.frameRate);
+      return openAt(
+        "user",
+        { width: preset.maxWidth, height: preset.maxHeight },
+        preset.frameRate,
+        dependencies.preferredCamera?.() ?? null,
+      );
     },
     reopen(
       context: CaptureContext,
@@ -120,7 +140,8 @@ export function cameraCapture(dependencies: CameraCaptureDependencies): CaptureS
         .catch(() => undefined);
       const settings = track.getSettings();
       return { width: settings.width ?? cap.width, height: settings.height ?? cap.height };
-    },    encodeSize(source: Size, cap: Size): Size {
+    },
+    encodeSize(source: Size, cap: Size): Size {
       return fitSize(source, upright(cap, source));
     },
     hint(_bestFor: BestFor): "detail" | "motion" {

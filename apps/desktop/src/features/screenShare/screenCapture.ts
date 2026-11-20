@@ -1,6 +1,10 @@
 // The screen's capture strategy (M5; design 4.11): `getDisplayMedia`, the system picker and the
-// size check. A publisher of this track never sees a camera; the camera's own module is
+// size check. A publisher of this track never sees the call's camera; the camera's own module is
 // `cameraCapture.ts`.
+//
+//   - A video device (a camera, or a virtual one such as OBS Virtual Camera) is streamed as this
+//     track too: `getUserMedia` opens the chosen device at the share's quality, kept within what
+//     the device reports it can do (`getCapabilities`), and the rest is a screen share's.
 //
 //   - The picker is armed with the host before `getDisplayMedia` and disarmed once it settled,
 //     whichever way.
@@ -85,8 +89,50 @@ function stopStream(stream: MediaStream): void {
 
 export type ScreenCaptureDependencies = Pick<
   ShareControllerDependencies,
-  "arm" | "disarm" | "getDisplayMedia"
+  "arm" | "disarm" | "getDisplayMedia" | "getUserMedia"
 >;
+
+/** A video device refused by the system is no closed picker: it is shown, like the camera's. */
+export function classifyDeviceError(error: unknown): CaptureFailure {
+  const name = error instanceof Error ? error.name : "UnknownError";
+  if (name === "NotAllowedError" || name === "SecurityError") return { reason: "capture_denied" };
+  return { reason: "capture_failed", name };
+}
+
+/** What a video device is first asked for: that device, near the share's size and rate. */
+export function deviceConstraints(deviceId: string, cap: Size, fps: number): MediaTrackConstraints {
+  return {
+    deviceId: { exact: deviceId },
+    width: { ideal: cap.width },
+    height: { ideal: cap.height },
+    frameRate: { ideal: fps },
+  };
+}
+
+/** `wanted` kept inside a device's reported `[min, max]`. */
+function within(wanted: number, range: ULongRange | DoubleRange | undefined): number {
+  const max = range?.max ?? wanted;
+  const min = range?.min ?? 0;
+  return Math.max(min, Math.min(wanted, max));
+}
+
+/**
+ * The share's cap and rate as far as the device can give them: never above the share's
+ * quality, never outside the device's own range. `null` capabilities change nothing.
+ */
+export function deviceFit(
+  cap: Size,
+  fps: number,
+  capabilities: MediaTrackCapabilities | null,
+): { size: Size; fps: number } {
+  return {
+    size: {
+      width: within(cap.width, capabilities?.width),
+      height: within(cap.height, capabilities?.height),
+    },
+    fps: within(fps, capabilities?.frameRate),
+  };
+}
 
 export function screenCapture(dependencies: ScreenCaptureDependencies): CaptureStrategy {
   const openAt = async (
@@ -128,6 +174,43 @@ export function screenCapture(dependencies: ScreenCaptureDependencies): CaptureS
     }
   };
 
+  const openDevice = async (
+    deviceId: string | null,
+    cap: Size,
+    fps: number,
+    bestFor: BestFor,
+  ): Promise<Captured | { ok: false; failure: ShareFailure }> => {
+    if (deviceId === null) {
+      return { ok: false, failure: { reason: "capture_failed", name: "NotFoundError" } };
+    }
+    try {
+      const stream = await dependencies.getUserMedia({
+        video: deviceConstraints(deviceId, cap, fps),
+        audio: false,
+      });
+      const [track] = stream.getVideoTracks();
+      if (track === undefined) {
+        stopStream(stream);
+        return { ok: false, failure: { reason: "capture_failed", name: "NoVideoTrack" } };
+      }
+      track.contentHint = contentHintFor(bestFor);
+      const capabilities =
+        typeof track.getCapabilities === "function" ? track.getCapabilities() : null;
+      const fit = deviceFit(cap, fps, capabilities);
+      await track
+        .applyConstraints({
+          width: { ideal: fit.size.width, max: fit.size.width },
+          height: { ideal: fit.size.height, max: fit.size.height },
+          frameRate: { ideal: fit.fps, max: fit.fps },
+        })
+        .catch(() => undefined);
+      return { ok: true, stream, track, size: await settledSize(track, cap), facing: null };
+    } catch (error) {
+      reportPageMediaError("camera", error);
+      return { ok: false, failure: classifyDeviceError(error) };
+    }
+  };
+
   return {
     track: "screen",
     camera: false,
@@ -138,8 +221,17 @@ export function screenCapture(dependencies: ScreenCaptureDependencies): CaptureS
       request: StartRequest,
       preset: PresetCapability,
     ): Promise<Captured | { ok: false; failure: ShareFailure }> {
+      const surface = request.surface ?? "monitor";
+      if (surface === "device") {
+        return openDevice(
+          request.deviceId ?? null,
+          { width: preset.maxWidth, height: preset.maxHeight },
+          preset.frameRate,
+          request.bestFor ?? "motion",
+        );
+      }
       return openAt(
-        request.surface ?? "monitor",
+        surface,
         { width: preset.maxWidth, height: preset.maxHeight },
         preset.frameRate,
         request.bestFor ?? "text",
@@ -149,6 +241,14 @@ export function screenCapture(dependencies: ScreenCaptureDependencies): CaptureS
       context: CaptureContext,
       preset: PresetCapability,
     ): Promise<Captured | { ok: false; failure: ShareFailure }> {
+      if (context.surface === "device") {
+        return openDevice(
+          context.deviceId,
+          { width: preset.maxWidth, height: preset.maxHeight },
+          preset.frameRate,
+          context.bestFor,
+        );
+      }
       return openAt(
         context.surface,
         { width: preset.maxWidth, height: preset.maxHeight },

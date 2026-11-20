@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MediaTrack, ShareNotice, StreamPeer } from "../../bridge/screenShareBridge";
 
 import { screenShareCapabilities, type ScreenShareCapabilities } from "./capabilityProbe";
+import { canGoLive } from "./goLiveModel";
 import { viewerCause, SHARER_WEAK_MS, type StreamHealthCause } from "./streamHealth";
 import { screenPublisher } from "./publishers";
 import type { ShareController, ShareControllerState } from "./shareController";
@@ -102,7 +103,7 @@ export function useShareScreenAvailable(
     (state) => state.phase === "live" || state.phase === "stopping",
     publisher,
   );
-  return capabilities?.canCapture === true || sharing;
+  return (capabilities !== null && canGoLive(capabilities)) || sharing;
 }
 
 // -- What this device can share -----------------------------------------------------------------
@@ -141,7 +142,7 @@ function capabilitySubscribe(listener: () => void): () => void {
 
 /**
  * What this device can share and watch: `null` until the probe has answered. "Share screen" shows
- * only where `canCapture` is true. `enabled` is false for an owner that has no call to serve yet:
+ * only where `canGoLive`: the screen is captured, or a video device is streamed. `enabled` is false for an owner that has no call to serve yet:
  * mounting the shell must not start the WebCodecs probe.
  */
 export function useScreenShareCapabilities(enabled = true): ScreenShareCapabilities | null {

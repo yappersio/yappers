@@ -13,6 +13,7 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { GoLiveDialog } from "../screenShare/GoLiveDialog";
 import { ShareLiveSection } from "../screenShare/ShareLiveSection";
 import type { ScreenShareCapabilities } from "../screenShare/capabilityProbe";
+import { canGoLive } from "../screenShare/goLiveModel";
 import { stopShare } from "../screenShare/shareActions";
 import { useScreenShareCapabilities, useShareState } from "../screenShare/useScreenShare";
 import { parseMediaKey } from "../screenShare/watchController";
@@ -26,7 +27,8 @@ function useGoLive() {
 /**
  * The screen sharing of the voice panel (T13, SS6; `docs/design/screen-share.md`, "What the user
  * gets"), for a Space voice channel and a DM call alike:
- *   - "Share screen", hidden where this device cannot capture (`canCapture`) and until the call
+ *   - "Share screen", hidden where this device can neither capture its screen nor stream a video
+ *     device (`canGoLive`) and until the call
  *     has connected (`canShare`), opens the Go Live modal; it shows busy while the source picker is
  *     open and the share starts, so a second picker cannot open; a camera goes on beside it;
  *   - while this device shares, the live section takes its place (`ShareLiveSection`);
@@ -58,7 +60,8 @@ export function ScreenSharePanelSection({
   const media = useCallMedia();
   const goLive = useGoLive();
   const mobile = isMobileRuntime();
-  const canCapture = shareButton && !mobile && capabilities?.canCapture === true;
+  // A screen, or a video device where the page streams one but captures no screen (Linux).
+  const canCapture = shareButton && !mobile && capabilities !== null && canGoLive(capabilities);
   // A DM call's camera is no screen share: the call view shows it, and the watch of it.
   const camera = cameraOn();
   const watched = media.watchedScreen === null ? null
@@ -241,7 +244,7 @@ export function ShareScreenIconButton({
           }
         }}
       />
-      {capabilities !== null && capabilities.canCapture && (
+      {capabilities !== null && canGoLive(capabilities) && (
         <GoLiveDialog
           open={goLive.open}
           onClose={goLive.hide}
