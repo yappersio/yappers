@@ -1,0 +1,272 @@
+// Mini apps in the preview (note 33, S4): the `webxdc_*` and `webxdc_catalog_*` commands, two app
+// messages in Kenji's conversation for every `webxdc-*` scenario, and a stand-in for the host's
+// native view. The real view is a child window the DOM cannot draw over; the stand-in is a fixed
+// element above every layer, moved by `webxdc_set_bounds` and hidden by `webxdc_set_visible`, so a
+// capture shows exactly what the native view would cover. Its content is a plain mock app in its
+// own neutral colours: the app's pixels, not the look's.
+//
+// URL parameters: `webxdc=unavailable` (a platform that cannot run apps), `catalog=confirmed`
+// (the account already answered the GitHub notice).
+
+import { dmContentId } from "./dm-files-backend.mjs";
+import { accountId, hexId } from "./ids.mjs";
+
+const KENJI = accountId("kenji");
+const VIEW_ID = "hub-preview-webxdc-view";
+
+/** Adds the two app messages to Kenji's conversation (they land after his last message). */
+export function seedWebxdcMessages(world) {
+  const history = world.directMessages[KENJI];
+  if (history === undefined) return;
+  history.messages.push(
+    ["in", 15, "Made us a list for Saturday", [{ file: "checklist.xdc", type: "application/zip", bytes: 62_743, state: "available" }]],
+    ["out", 12, "Rematch tonight?", [{ file: "tictactoe.xdc", type: "application/zip", bytes: 18_211, state: "available" }]],
+  );
+}
+
+function deliveryIdFor(peerAccountId, seq) {
+  return hexId(`delivery:${peerAccountId}:${seq}`).slice(0, 32);
+}
+
+const APPS = {
+  "checklist.xdc": { name: "Checklist", summary: "3 of 5 done · next: rain jackets", updates: 14, bytes: 3_412 },
+  "tictactoe.xdc": { name: "Tic-tac-toe", summary: null, updates: 0, bytes: 0 },
+};
+
+function seededInstances(world, localAccountId) {
+  const history = world.directMessages[KENJI];
+  if (history === undefined) return [];
+  return history.messages.flatMap(([direction, , , files], index) => {
+    const bundle = files?.find((file) => file.file.endsWith(".xdc"));
+    if (bundle === undefined) return [];
+    const app = APPS[bundle.file];
+    const seq = index + 1;
+    return [{
+      instance: hexId(`webxdc:${seq}`).slice(0, 32),
+      peerAccountId: KENJI,
+      createdBy: direction === "out" ? localAccountId : KENJI,
+      context: "dm",
+      manifestName: app.name,
+      iconHash: null,
+      deliveryId: deliveryIdFor(KENJI, seq),
+      bundleContentId: dmContentId(KENJI, seq, 0),
+      bundleFileName: bundle.file,
+      bundleBytes: bundle.bytes,
+      storedUpdates: app.updates,
+      storedBytes: app.bytes,
+      lastSerial: app.updates,
+      lastSeenSerial: app.updates,
+      summary: app.summary,
+    }];
+  });
+}
+
+const CATALOG = {
+  apps: [
+    {
+      id: "org.yappers.checklist",
+      name: { en: "Checklist", tr: "Yapılacaklar" },
+      description: { en: "A shared list for a group: add, tick and reorder together.", tr: "Bir grup için ortak liste: birlikte ekle, işaretle ve sırala." },
+      icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icons/checklist.png",
+      version: "1.0.0",
+      url: "https://github.com/yappers/yappers-apps/releases/download/apps-v1/checklist.xdc",
+      sha256: hexId("sha:checklist"),
+      size: 62_743,
+      licence: "MIT",
+      source: "https://github.com/yappers/yappers-apps/tree/main/apps/checklist",
+      minApi: 1,
+      supported: true,
+    },
+    {
+      id: "org.yappers.tictactoe",
+      name: { en: "Tic-tac-toe", tr: "XOX" },
+      description: { en: "Two players, one board, turns checked by sender.", tr: "İki oyuncu, tek tahta, sıra gönderene göre denetlenir." },
+      icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icons/tictactoe.png",
+      version: "1.0.0",
+      url: "https://github.com/yappers/yappers-apps/releases/download/apps-v1/tictactoe.xdc",
+      sha256: hexId("sha:ttt"),
+      size: 18_211,
+      licence: "MIT",
+      source: "https://github.com/yappers/yappers-apps/tree/main/apps/tictactoe",
+      minApi: 1,
+      supported: true,
+    },
+    {
+      id: "org.webxdc.poll",
+      name: { en: "Poll", tr: "Anket" },
+      description: { en: "Ask a question, everyone votes.", tr: "Bir soru sor, herkes oy versin." },
+      icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icons/poll.png",
+      version: "2.1.0",
+      url: "https://github.com/yappers/yappers-apps/releases/download/apps-v1/poll.xdc",
+      sha256: hexId("sha:poll"),
+      size: 6_624,
+      licence: "MPL-2.0",
+      source: "https://codeberg.org/webxdc/poll",
+      minApi: 1,
+      supported: true,
+    },
+    {
+      id: "org.webxdc.tower",
+      name: { en: "Tower builder", tr: "Kule kurucu" },
+      description: { en: "Build one tall tower together.", tr: "Birlikte tek bir yüksek kule kurun." },
+      icon: "https://raw.githubusercontent.com/yappers/yappers-apps/main/icons/tower.png",
+      version: "3.0.0",
+      url: "https://github.com/yappers/yappers-apps/releases/download/apps-v1/tower.xdc",
+      sha256: hexId("sha:tower"),
+      size: 524_687,
+      licence: "MIT",
+      source: "https://codeberg.org/webxdc/tower-builder",
+      minApi: 2,
+      supported: false,
+    },
+  ],
+  catalogSha256: hexId("catalog"),
+  keyFingerprint: "b3c9 41e0 7a2d 5f18",
+};
+
+/** The stand-in app's markup: a checklist or a board, in the app's own plain colours. */
+function mockApp(fileName) {
+  const box = "font:14px/1.4 system-ui,sans-serif;color:#1d2330;background:#f6f7f9;height:100%;padding:16px;box-sizing:border-box;";
+  if (fileName === "tictactoe.xdc") {
+    const cells = ["X", "O", "", "", "X", "", "O", "", ""].map((mark) =>
+      `<div style="display:grid;place-items:center;background:#fff;border-radius:8px;font-size:32px;font-weight:700;color:${mark === "X" ? "#2f6fdb" : "#d9483b"}">${mark}</div>`).join("");
+    return `<div style="${box}"><div style="font-weight:600;margin-bottom:12px">Your turn (X)</div><div style="display:grid;grid-template-columns:repeat(3,72px);grid-template-rows:repeat(3,72px);gap:6px">${cells}</div></div>`;
+  }
+  const items = [["Trail map", true], ["Water filter", true], ["Snacks", true], ["Rain jackets", false], ["First aid kit", false]]
+    .map(([label, done]) => `<li style="display:flex;gap:10px;align-items:center;padding:8px 10px;background:#fff;border-radius:8px;margin-bottom:6px"><span style="width:18px;height:18px;border-radius:5px;border:2px solid #2f6fdb;background:${done ? "#2f6fdb" : "transparent"}"></span><span style="${done ? "text-decoration:line-through;color:#7a8394" : ""}">${label}</span></li>`).join("");
+  return `<div style="${box}"><div style="font-weight:600;font-size:16px;margin-bottom:4px">Saturday hike</div><div style="color:#7a8394;margin-bottom:12px">3 of 5 done</div><ul style="list-style:none;margin:0;padding:0">${items}</ul></div>`;
+}
+
+export function createWebxdcBackend({ world, localAccountId, params }) {
+  const available = params.get("webxdc") !== "unavailable";
+  let ipConfirmed = params.get("catalog") === "confirmed";
+  let instances = seededInstances(world, localAccountId);
+  let open = null;
+  let visible = false;
+
+  function refuse(code) {
+    throw { code };
+  }
+
+  function status() {
+    return {
+      available,
+      platform: "windows",
+      reason: available ? null : "unavailable",
+      networkBlock: available ? "proxy" : "none",
+      open: open !== null,
+      visible: open !== null && visible,
+      nativeVisible: open !== null && visible,
+      instance: open?.instance.instance ?? null,
+      account: open === null ? null : localAccountId,
+      peerAccount: open?.instance.peerAccountId ?? null,
+      context: open === null ? null : "dm",
+      canWrite: open !== null,
+      manifestName: open?.instance.manifestName ?? null,
+      viewUrl: null,
+      bridgeMessages: 0,
+      dropped: 0,
+      lastDropped: "",
+      rateLimited: 0,
+      updates: 0,
+      lastSerial: 0,
+      lastSeenSerial: 0,
+      heartbeats: 0,
+      storageBytes: open === null ? 0 : 1_284,
+      storageError: false,
+      proxyPort: null,
+      proxyConnections: 0,
+      dataDirRemoved: null,
+      inPrivate: null,
+      contentRules: null,
+      pageLoads: [],
+      refusedNavigations: [],
+      refusedNewWindows: [],
+      refusedDownloads: [],
+    };
+  }
+
+  /** The native view's stand-in: above every DOM layer, as a child window is. */
+  function drawView() {
+    let view = document.getElementById(VIEW_ID);
+    if (open === null) {
+      view?.remove();
+      return;
+    }
+    if (view === null) {
+      view = document.createElement("div");
+      view.id = VIEW_ID;
+      view.setAttribute("data-preview-webxdc-view", "");
+      view.setAttribute("aria-hidden", "true");
+      document.body.append(view);
+    }
+    const { x, y, width, height } = open.rect;
+    view.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:${width}px;height:${height}px;z-index:2147483000;overflow:hidden;display:${visible ? "block" : "none"}`;
+    view.innerHTML = mockApp(open.instance.bundleFileName);
+  }
+
+  function find(instance) {
+    return instances.find((item) => item.instance === instance) ?? refuse("webxdc_instance_missing");
+  }
+
+  const commands = {
+    webxdc_platform_status: () => status(),
+    webxdc_status: () => status(),
+    webxdc_instances: ({ peerAccountId }) => instances.filter((item) => item.peerAccountId === peerAccountId),
+    webxdc_instance: ({ instance }) => find(instance),
+    webxdc_open: ({ request }) => {
+      if (!available) refuse("webxdc_unavailable");
+      if (open !== null) refuse("webxdc_busy");
+      const { x, y, width, height } = request;
+      open = { instance: find(request.instance), rect: { x, y, width, height } };
+      visible = true;
+      drawView();
+      return status();
+    },
+    webxdc_close: () => {
+      open = null;
+      drawView();
+      return status();
+    },
+    webxdc_set_visible: ({ visible: next }) => {
+      if (open === null) refuse("webxdc_not_open");
+      visible = next;
+      drawView();
+      return status();
+    },
+    webxdc_set_bounds: ({ request }) => {
+      if (open === null) refuse("webxdc_not_open");
+      open.rect = { x: request.x, y: request.y, width: request.width, height: request.height };
+      drawView();
+      return status();
+    },
+    webxdc_remove_instance: ({ instance }) => {
+      find(instance);
+      if (open?.instance.instance === instance) commands.webxdc_close();
+      instances = instances.filter((item) => item.instance !== instance);
+      return null;
+    },
+    webxdc_send_instance: ({ request }) => {
+      const instance = hexId(`webxdc:sent:${instances.length}`).slice(0, 32);
+      return { instance, deliveryId: hexId(`delivery:sent:${instance}`).slice(0, 32), packetId: hexId(`packet:${instance}`) };
+    },
+    webxdc_catalog_fetch: async ({ request }) => {
+      if (!ipConfirmed && request.acknowledgeIp !== true) refuse("webxdc_catalog_privacy_required");
+      ipConfirmed = true;
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
+      return structuredClone(CATALOG);
+    },
+    webxdc_catalog_download: async ({ request }) => {
+      const app = CATALOG.apps.find((item) => item.id === request.appId) ?? refuse("webxdc_catalog_unknown_app");
+      if (!app.supported) refuse("webxdc_catalog_needs_newer_app");
+      await new Promise((resolve) => window.setTimeout(resolve, 600));
+      return { id: app.id, name: app.name, version: app.version, sha256: app.sha256, size: 4, bytes: [80, 75, 5, 6] };
+    },
+  };
+
+  return {
+    handles: (command) => Object.hasOwn(commands, command),
+    invoke: (command, args) => commands[command](args ?? {}),
+  };
+}
+

@@ -48,6 +48,7 @@ import { SYNC_STATUS_SCENARIOS } from "./scenarios/sync-status.mjs";
 import { ONBOARDING_SCENARIOS } from "./scenarios/onboarding.mjs";
 import { RECOVERY_SCENARIOS } from "./scenarios/recovery.mjs";
 import { ACCOUNTS_SCENARIOS } from "./scenarios/accounts.mjs";
+import { WEBXDC_SCENARIOS } from "./scenarios/webxdc.mjs";
 import { buildSpaceState, participantRecord } from "./scoped-state.mjs";
 
 export const PREVIEW_SCENARIOS = {
@@ -649,6 +650,7 @@ export const SCENARIO_MODULE_OWNERS = {
   recovery: "P10",
   reporting: "P4",
   accounts: "156",
+  webxdc: "S4",
 };
 
 const SCENARIO_MODULES = {
@@ -670,6 +672,7 @@ const SCENARIO_MODULES = {
   onboarding: ONBOARDING_SCENARIOS,
   recovery: RECOVERY_SCENARIOS,
   accounts: ACCOUNTS_SCENARIOS,
+  webxdc: WEBXDC_SCENARIOS,
 };
 
 /** Every catalogue entry across every owner module, keyed by id (`?scenario=` accepts these too, section 6.3). */

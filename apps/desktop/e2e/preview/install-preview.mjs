@@ -22,6 +22,8 @@ import { createSalvageBackend } from "./salvage-backend.mjs";
 import { createScopedBackend } from "./scoped-backend.mjs";
 import { installScreenShareFakes } from "./screen-share-page.mjs";
 import { createSyncStatusBackend } from "./sync-status-backend.mjs";
+import { createWebxdcBackend, seedWebxdcMessages } from "./webxdc-backend.mjs";
+import { LOCAL_ACCOUNT_ID } from "./fixtures/people.mjs";
 
 /** How often the speaking set moves on: well under the backend's ten times a second. */
 const SPEAKING_TICK_MS = 650;
@@ -72,6 +74,9 @@ export function installPreviewBackend({ scenario, previewId, delayMs, liveClock,
     // The restore hint is a restored device's one-line offer; every share scenario is one.
     world.snapshot.account.restoredAtMs = BASE_TIME_MS - 2 * 3_600_000;
   }
+  // Mini apps (note 33, S4): every `webxdc-*` scenario carries two app messages in Kenji's chat.
+  if (typeof previewId === "string" && previewId.startsWith("webxdc")) seedWebxdcMessages(world);
+  const webxdc = createWebxdcBackend({ world, localAccountId: LOCAL_ACCOUNT_ID, params: new URLSearchParams(window.location.search) });
   // The restore step and the clock notice (#32/#34/#37): `?restore=`, `?unusedDevices=1`, `?clockOffset=`.
   const restoreParams = readRestoreParams(window.location.search);
   applyRestoreParams(world, restoreParams);
@@ -171,6 +176,7 @@ export function installPreviewBackend({ scenario, previewId, delayMs, liveClock,
       throw { code: startupError };
     }
     if (command === "sync_status") return syncStatus.status();
+    if (webxdc.handles(command)) return webxdc.invoke(command, args);
     if (historyShare.handles(command)) return historyShare.invoke(command, args);
     if (pendingSends.handles(command)) return pendingSends.invoke(command,args);
     if (salvage.handles(command)) return salvage.invoke(command, args);
