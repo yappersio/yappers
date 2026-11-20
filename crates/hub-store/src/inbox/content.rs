@@ -49,6 +49,12 @@ pub(crate) enum PreparedFriendContent {
     AudioAccept(AudioAccept),
     AudioReject(AudioReject),
     AudioStop(AudioStop),
+    /// A friend's mini app update (note 33), with the sealing key derived from the
+    /// receiving device, so the mailbox path never waits for a UI unlock.
+    AppUpdate {
+        update: Box<hub_core::webxdc::DirectMessageAppUpdate>,
+        key: hub_crypto::WebxdcStorageKey,
+    },
     /// Content the store keeps nothing of: opaque bytes, or a friend's profile card request
     /// (#58), which the app answers once the receipt is committed.
     Opaque,
@@ -57,7 +63,18 @@ impl PreparedFriendContent {
     /// Historical interpretation never replays transient sessions or replaces
     /// current recovery grants using an old arrival timestamp.
     pub(crate) fn replay_safe(&self) -> bool {
-        matches!(self, Self::Profile(_) | Self::Opaque)
+        matches!(
+            self,
+            Self::Profile(_) | Self::Opaque | Self::AppUpdate { .. }
+        )
+    }
+    /// The mini app instance a committed update changed, for the app's live delivery.
+    pub(crate) fn app_update(&self) -> Option<hub_core::webxdc::WebxdcInstanceId> {
+        if let Self::AppUpdate { update, .. } = self {
+            Some(update.instance)
+        } else {
+            None
+        }
     }
     pub(crate) fn profile(&self) -> Option<&ProfileCard> {
         if let Self::Profile(value) = self {
@@ -91,6 +108,18 @@ impl PreparedFriendContent {
                 control,
                 now_ms,
             )?;
+        }
+        if let Self::AppUpdate { update, key } = self {
+            crate::webxdc_state::receive_friend_update_in_write(
+                write,
+                key,
+                envelope.to_account,
+                envelope.from_account,
+                envelope.from_device,
+                update,
+                now_ms,
+            )
+            .map_err(|error| InboxStoreError::MessageArchive(error.into()))?;
         }
         if let Self::Restore {
             owner,
@@ -132,6 +161,10 @@ pub(crate) fn prepare(
         AUDIO_STOP_CONTENT_TYPE => {
             PreparedFriendContent::AudioStop(decode_canonical_body(plaintext)?)
         }
+        hub_core::webxdc::WEBXDC_UPDATE_CONTENT_TYPE => PreparedFriendContent::AppUpdate {
+            update: Box::new(decode_canonical_body(plaintext)?),
+            key: hub_crypto::WebxdcStorageKey::for_device(device),
+        },
         "application/octet-stream" | PROFILE_CARD_REQUEST_CONTENT_TYPE
             if envelope.payload_class == PayloadClass::INLINE =>
         {

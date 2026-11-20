@@ -195,3 +195,72 @@ fn root_signed_restore_grants_and_profile_carriers_use_existing_friend_rules() {
         Some(AckDisposition::STORED)
     );
 }
+
+/// Note 33, C1: a friend's mini app update that arrives as a mailbox copy is applied in
+/// the receive commit, like the live packet, and never quarantined. The sealing key comes
+/// from the receiving device, so no UI unlock has to fill the store's key slot first.
+#[test]
+fn a_mailbox_app_update_applies_to_its_instance_without_the_ui_key() {
+    use crate::webxdc_state::{WebxdcBundleRef, WebxdcContext, WebxdcInstance};
+    use hub_core::{
+        ids::{CiphertextBlobHash, ContentId},
+        webxdc::{DirectMessageAppUpdate, WEBXDC_UPDATE_CONTENT_TYPE},
+    };
+    let f = Fixture::new();
+    let instance = [0x41; 16];
+    let key = hub_crypto::WebxdcStorageKey::for_device(&f.local.device);
+    let record = WebxdcInstance {
+        account: f.local.account(),
+        instance,
+        context: WebxdcContext::Dm,
+        created_by: f.peer.account(),
+        peer: f.peer.account(),
+        message_delivery_id: DeliveryId::from_bytes([0x42; 16]),
+        salt: [0x43; 32],
+        manifest_name: "Shared list".to_owned(),
+        icon_hash: None,
+        bundle: WebxdcBundleRef {
+            content_id: ContentId::from_bytes([0x44; 32]),
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([0x45; 32]),
+            ciphertext_bytes: 2,
+            plaintext_bytes: 1,
+            file_name: "app.xdc".to_owned(),
+            media_type: "application/x-webxdc".to_owned(),
+        },
+        next_sequence: 1,
+        next_serial: 1,
+        stored_updates: 0,
+        stored_bytes: 0,
+        dropped_updates: 0,
+        last_seen_serial: 0,
+        created_at_ms: 1,
+    };
+    let write = crate::durable_write(&f.store.database()).unwrap();
+    crate::webxdc_state::insert_instance_in_write(&write, &key, &record).unwrap();
+    write.commit().unwrap();
+    let body =
+        DirectMessageAppUpdate::encode(instance, 1, br#"{"item":"milk"}"#, "milk", Vec::new())
+            .unwrap();
+    let case = PacketCase::new(&f, 63, WEBXDC_UPDATE_CONTENT_TYPE, &body);
+    let prepared = f
+        .store
+        .mailbox()
+        .prepare_receive(
+            case.input(&f, ReceiveContent::OtherKnown),
+            &f.local.device,
+            &mut Entropy(163),
+        )
+        .unwrap();
+    assert_eq!(prepared.app_update_instance(), Some(instance));
+    f.store.mailbox().commit_receive(prepared).unwrap();
+    f.store.set_webxdc_storage_key(Some(key));
+    let updates = f
+        .store
+        .webxdc_state()
+        .updates(f.local.account(), &instance, 0, 8)
+        .unwrap();
+    assert_eq!(updates.len(), 1, "the mailbox copy's update is applied");
+    assert_eq!(updates[0].payload, br#"{"item":"milk"}"#.to_vec());
+    assert_eq!(updates[0].author_account, f.peer.account());
+    assert_eq!(updates[0].author_device, f.peer.device.device_id());
+}

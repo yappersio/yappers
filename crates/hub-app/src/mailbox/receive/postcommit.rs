@@ -13,6 +13,7 @@ pub(super) fn ordinary(app: &crate::HubApp, account: AccountId, action: &Action,
             placeholder,
             profile,
             profile_request,
+            app_update,
         } => {
             if result.new_delivery && *history {
                 super::super::parked::notify(app, account, Some(*peer), None);
@@ -34,6 +35,9 @@ pub(super) fn ordinary(app: &crate::HubApp, account: AccountId, action: &Action,
                 app.signal_delivery_retry_for_new_work(account, *peer);
                 if *profile_request {
                     app.answer_profile_card_request(*peer);
+                }
+                if let Some(instance) = app_update {
+                    app.publish_webxdc_update(account, instance);
                 }
             }
             if result.catchup_pending {

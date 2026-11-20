@@ -2,8 +2,8 @@
 //!
 //! One account with three devices and one friend: the first device sends an
 //! app instance, every member stores it, both sides open the bundle, updates
-//! flow both ways with verified sender metadata, an offline update reaches the
-//! friend and the author's sibling through the mailbox, and deleting the
+//! flow both ways with verified sender metadata, an update sent while the friend
+//! is away reaches it through the mailbox alone (the author quits first), and deleting the
 //! instance message removes the instance and its updates everywhere.
 
 use hub_app::DirectMessageDraft;
@@ -461,6 +461,9 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                 |devices| custodied(devices[0], &[offline_delivery]),
             )
             .await;
+            // The author quits before the friend comes back, so its outbox cannot
+            // retry live: only the friend's mailbox copy can deliver the update.
+            d1.stop().await;
             friend.start(&mailbox).await;
             until(
                 &mut [&mut friend],
@@ -479,6 +482,10 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                 },
             )
             .await;
+            // The author comes back for the delete; it needs no content runtime
+            // for that, so it starts plain and its blob store is released.
+            drop(d1_blobs);
+            d1.start(&mailbox).await;
             // Deleting the instance message removes the instance and its updates
             // wherever it is held: the sender and the friend.
             let delete = d1

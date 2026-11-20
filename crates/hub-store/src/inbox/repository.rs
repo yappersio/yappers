@@ -720,32 +720,14 @@ impl<'store> InboxRepository<'store> {
                 if kind != InboxReceiveKind::NewDelivery {
                     return Ok(());
                 }
-                let instance = crate::webxdc_state::instance_in_write(
-                    write,
-                    envelope.to_account,
-                    &update.instance,
-                )
-                .map_err(|error| InboxStoreError::MessageArchive(error.into()))?;
-                // The instance may not have arrived yet; the update waits for it,
-                // so the receipt never implies an update that was forgotten.
-                if let Some(instance) = &instance
-                    && instance.peer != author_account
-                {
-                    return Ok(());
-                }
-                let _ = crate::webxdc_state::append_update_in_write(
+                crate::webxdc_state::receive_friend_update_in_write(
                     write,
                     &webxdc_key,
                     envelope.to_account,
-                    &update.instance,
                     author_account,
                     author_device,
-                    update.serial,
-                    update.payload.as_slice().to_vec(),
-                    update.summary.as_str().to_owned(),
-                    update.seen.as_slice().to_vec(),
+                    &update,
                     admitted_at_ms,
-                    hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT,
                 )
                 .map_err(|error| InboxStoreError::MessageArchive(error.into()))?;
                 Ok(())

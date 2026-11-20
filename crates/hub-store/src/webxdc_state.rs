@@ -1172,6 +1172,40 @@ pub(crate) fn delete_instance_in_write(
     Ok(true)
 }
 
+/// Apply one friend's verified update inside the receipt's own write: the live friend
+/// packet and its mailbox copy both land here. The author is the packet's verified sender;
+/// an update for an instance whose conversation is with another account changes nothing,
+/// and an instance not here yet makes the update wait for it.
+pub(crate) fn receive_friend_update_in_write(
+    write: &redb::WriteTransaction,
+    seal_key: &hub_crypto::WebxdcStorageKey,
+    account: AccountId,
+    author_account: AccountId,
+    author_device: DeviceId,
+    update: &hub_core::webxdc::DirectMessageAppUpdate,
+    received_at_ms: u64,
+) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
+    if instance_in_write(write, account, &update.instance)?
+        .is_some_and(|instance| instance.peer != author_account)
+    {
+        return Ok(WebxdcUpdateOutcome::UnknownInstance);
+    }
+    append_update_in_write(
+        write,
+        seal_key,
+        account,
+        &update.instance,
+        author_account,
+        author_device,
+        update.serial,
+        update.payload.as_slice().to_vec(),
+        update.summary.as_str().to_owned(),
+        update.seen.as_slice().to_vec(),
+        received_at_ms,
+        WEBXDC_INSTANCE_UPDATE_LIMIT,
+    )
+}
+
 /// Accept one verified update inside `write`. See [`WebxdcStateRepository::append_update`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn append_update_in_write(

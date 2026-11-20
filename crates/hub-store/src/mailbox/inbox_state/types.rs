@@ -136,6 +136,13 @@ impl PreparedReceive {
             _ => None,
         }
     }
+    /// The mini app instance this receive updates, if it carries a friend's app update.
+    pub fn app_update_instance(&self) -> Option<hub_core::webxdc::WebxdcInstanceId> {
+        match &self.effect {
+            Effect::Other(effect) => effect.app_update(),
+            _ => None,
+        }
+    }
     /// The key and value bytes the held identity charges when this commit persists it,
     /// including the peer-share flag the commit adds (MB-2).
     pub fn held_charge_bytes(&self) -> super::super::MailboxResult<(usize, usize)> {

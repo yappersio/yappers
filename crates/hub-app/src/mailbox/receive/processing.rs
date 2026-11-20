@@ -35,6 +35,8 @@ pub(super) enum Action {
         profile: Option<Box<hub_core::profile_card::ProfileCard>>,
         /// The friend asked for this account's profile card (#58).
         profile_request: bool,
+        /// The mini app instance a friend's update changed (note 33).
+        app_update: Option<hub_core::webxdc::WebxdcInstanceId>,
     },
     Receipt {
         peer: AccountId,
@@ -159,6 +161,7 @@ pub(super) fn receive(
                             let profile = prepared.profile_card().cloned();
                             let history = prepared.has_history_effect();
                             let known = prepared.has_known_effect();
+                            let app_update = prepared.app_update_instance();
                             let result = repo.commit_receive(prepared)?;
                             Ok(Action::Committed {
                                 peer: key.peer(),
@@ -174,6 +177,7 @@ pub(super) fn receive(
                                 profile: profile.map(Box::new),
                                 profile_request: packet.content_type.as_str()
                                     == hub_core::profile_card::PROFILE_CARD_REQUEST_CONTENT_TYPE,
+                                app_update,
                             })
                         });
                     if !retryable(&result) {
