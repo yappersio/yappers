@@ -9,13 +9,27 @@
 // (the account already answered the GitHub notice).
 
 import { dmContentId } from "./dm-files-backend.mjs";
-import { accountId, hexId } from "./ids.mjs";
+import { accountId, channelId, hexId, spaceId } from "./ids.mjs";
+import { messageRecord } from "./scoped-state.mjs";
 
 const KENJI = accountId("kenji");
 const VIEW_ID = "hub-preview-webxdc-view";
 
-/** Adds the two app messages to Kenji's conversation (they land after his last message). */
+/**
+ * Adds the two app messages to Kenji's conversation (they land after his last message), and one
+ * to Tokyo's #general (S5: a channel's app).
+ */
 export function seedWebxdcMessages(world) {
+  const general = world.spaces
+    ?.find((space) => space.spaceId === spaceId("tokyo"))
+    ?.channels.find((channel) => channel.channelId === channelId("tokyo", "general"));
+  if (general !== undefined) {
+    general.messages.push(messageRecord("tokyo", "general", world.localKey, general.messages.length, [
+      "aiko", 10, "Checklist for Saturday", {
+        attachments: [{ file: "checklist.xdc", type: "application/zip", bytes: 18_432, state: "available" }],
+      },
+    ]));
+  }
   const history = world.directMessages[KENJI];
   if (history === undefined) return;
   history.messages.push(
@@ -160,7 +174,7 @@ export function createWebxdcBackend({ world, localAccountId, params }) {
       instance: open?.instance.instance ?? null,
       account: open === null ? null : localAccountId,
       peerAccount: open?.instance.peerAccountId ?? null,
-      context: open === null ? null : "dm",
+      context: open === null ? null : open.instance.context,
       canWrite: open !== null,
       manifestName: open?.instance.manifestName ?? null,
       viewUrl: null,
@@ -205,8 +219,41 @@ export function createWebxdcBackend({ world, localAccountId, params }) {
     view.innerHTML = mockApp(open.instance.bundleFileName);
   }
 
+  /** Webxdc S5: every channel message carrying a `.xdc` the timeline asks about starts an app here. */
+  const channelApps = new Map();
+  function channelApp({ roomId, channelId, operationId }, bundleOriginId) {
+    if (!channelApps.has(operationId)) {
+      const message = world.spaces
+        ?.flatMap((space) => space.channels)
+        .flatMap((channel) => channel.messages)
+        .find((each) => each.createOperationId === operationId);
+      const bundle = message?.content.attachments?.find((file) => file.fileName.endsWith(".xdc"));
+      channelApps.set(operationId, {
+        instance: hexId(`webxdc:channel:${operationId}`).slice(0, 32),
+        roomId,
+        channelId,
+        operationId,
+        createdBy: message?.authorAccountId ?? localAccountId,
+        context: "group",
+        manifestName: "Shared checklist",
+        iconHash: null,
+        bundleOriginId: bundleOriginId ?? bundle?.originOperationId ?? hexId(`origin:${operationId}`),
+        bundleFileName: "checklist.xdc",
+        bundleBytes: 18_432,
+        storedUpdates: 3,
+        storedBytes: 412,
+        lastSerial: 3,
+        lastSeenSerial: 3,
+        summary: "3 of 5 done",
+      });
+    }
+    return channelApps.get(operationId);
+  }
+
   function find(instance) {
-    return instances.find((item) => item.instance === instance) ?? refuse("webxdc_instance_missing");
+    return instances.find((item) => item.instance === instance)
+      ?? [...channelApps.values()].find((item) => item.instance === instance)
+      ?? refuse("webxdc_instance_missing");
   }
 
   const commands = {
@@ -244,7 +291,16 @@ export function createWebxdcBackend({ world, localAccountId, params }) {
       find(instance);
       if (open?.instance.instance === instance) commands.webxdc_close();
       instances = instances.filter((item) => item.instance !== instance);
+      for (const [operationId, app] of channelApps) if (app?.instance === instance) channelApps.set(operationId, null);
       return null;
+    },
+    webxdc_channel_instance: ({ request }) => (channelApps.has(request.operationId)
+      ? channelApps.get(request.operationId)
+      : channelApp(request)),
+    webxdc_send_channel_instance: ({ request }) => {
+      const operationId = hexId(`webxdc:channel-sent:${channelApps.size}`);
+      channelApp({ roomId: request.roomId, channelId: request.channelId, operationId });
+      return { messageId: hexId(`message:${operationId}`), operationId };
     },
     webxdc_send_instance: ({ request }) => {
       const instance = hexId(`webxdc:sent:${instances.length}`).slice(0, 32);

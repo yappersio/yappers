@@ -16,7 +16,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { catalogSourceOf, forgetCatalogSource } from "./catalogSources";
 import { webxdcDisplayName } from "./WebxdcCard";
 import { closeWebxdcRunner } from "./webxdcRunner";
-import { closeWebxdcInfo, refreshWebxdcInstances, useWebxdcStore } from "./webxdcStore";
+import { closeWebxdcInfo, refreshWebxdcChat, useWebxdcStore, webxdcInfoInstance } from "./webxdcStore";
 
 function Row({ label, children, numeric = false }: { label: string; children: string; numeric?: boolean }) {
   return (
@@ -32,14 +32,12 @@ export function WebxdcInfoDialog({ accountId, selfName }: { accountId: string; s
   const text = messages.webxdc;
   const confirm = useConfirm();
   const info = useWebxdcStore((state) => state.info);
-  const instance = useWebxdcStore((state) =>
-    state.info === null ? undefined : state.instances.get(state.info.chat.peerAccountId)?.find((item) => item.instance === state.info!.instance)
-      ?? (state.runner?.instance.instance === state.info.instance ? state.runner.instance : undefined));
+  const instance = useWebxdcStore(webxdcInfoInstance);
   if (info === null || instance === undefined) return null;
   const name = webxdcDisplayName(instance);
   const source = catalogSourceOf(instance.instance);
   const bytes = (value: number) => formatBytes(value, localeTag, messages.common.units);
-  const addedBy = instance.createdBy === accountId ? selfName : info.chat.name;
+  const addedBy = instance.createdBy === accountId ? selfName : info.addedBy;
 
   async function remove() {
     const result = await confirm({
@@ -61,7 +59,7 @@ export function WebxdcInfoDialog({ accountId, selfName }: { accountId: string; s
     forgetCatalogSource(instance!.instance);
     closeWebxdcInfo();
     await closeWebxdcRunner();
-    await refreshWebxdcInstances(info!.chat.peerAccountId);
+    await refreshWebxdcChat(info!.chat, instance!);
     toast.show({ tone: "positive", title: text.toastRemoved });
   }
 

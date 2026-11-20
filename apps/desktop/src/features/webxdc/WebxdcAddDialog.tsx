@@ -12,6 +12,7 @@ import { commandErrorCode } from "../../bridge/commandErrors";
 import {
   webxdcCatalogDownload,
   webxdcCatalogFetch,
+  webxdcSendChannelInstance,
   webxdcSendInstance,
   type WebxdcCatalog,
   type WebxdcCatalogApp,
@@ -25,7 +26,23 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { rememberCatalogSource } from "./catalogSources";
 import { WebxdcAppIcon } from "./WebxdcCard";
-import { closeWebxdcAdd, refreshWebxdcInstances, useWebxdcStore } from "./webxdcStore";
+import { closeWebxdcAdd, refreshChannelApp, refreshWebxdcInstances, useWebxdcStore, type WebxdcChat } from "./webxdcStore";
+
+/**
+ * Send `bundle` into `chat` as a new app: a DM instance, or a channel message that starts one
+ * (S5). Answers the instance's catalog key: the DM instance id, or the channel message's create
+ * (its card resolves the instance from it).
+ */
+async function sendApp(chat: WebxdcChat, fileName: string, bundle: Uint8Array): Promise<string | null> {
+  if (chat.kind === "dm") {
+    const instance = await webxdcSendInstance(chat.peerAccountId, fileName, bundle);
+    await refreshWebxdcInstances(chat.peerAccountId);
+    return instance;
+  }
+  const operationId = await webxdcSendChannelInstance(chat.roomId, chat.channelId, fileName, bundle);
+  await refreshChannelApp(chat.roomId, chat.channelId, operationId);
+  return null;
+}
 
 type Step =
   | { kind: "choose" }
@@ -53,7 +70,7 @@ export function WebxdcAddDialog() {
   const [error, setError] = useState<string | null>(null);
   const file = useRef<HTMLInputElement | null>(null);
   if (chat === null) return null;
-  const peer = chat.peerAccountId;
+  const target = chat;
   const lang = locale === "tr" ? "tr" : "en";
   const bytes = (value: number) => formatBytes(value, localeTag, messages.common.units);
 
@@ -64,7 +81,6 @@ export function WebxdcAddDialog() {
   }
 
   async function sent(name: string) {
-    await refreshWebxdcInstances(peer);
     toast.show({ tone: "positive", title: text.toastAdded(name) });
     close();
   }
@@ -80,7 +96,7 @@ export function WebxdcAddDialog() {
       const bundle = new Uint8Array(await picked.arrayBuffer().catch(() => {
         throw { code: "webxdc_invalid_bundle" };
       }));
-      await webxdcSendInstance(peer, picked.name, bundle);
+      await sendApp(target, picked.name, bundle);
       await sent(picked.name.replace(/\.xdc$/iu, ""));
     } catch (failure) {
       setError(commandErrorMessage(locale, commandErrorCode(failure)));
@@ -110,8 +126,8 @@ export function WebxdcAddDialog() {
     setError(null);
     try {
       const bundle = await webxdcCatalogDownload(app.id);
-      const instance = await webxdcSendInstance(peer, `${app.id}.xdc`, bundle.bytes);
-      rememberCatalogSource(instance, {
+      const instance = await sendApp(target, `${app.id}.xdc`, bundle.bytes);
+      if (instance !== null) rememberCatalogSource(instance, {
         appId: app.id,
         version: bundle.version,
         sha256: bundle.sha256,

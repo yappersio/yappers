@@ -5,7 +5,8 @@
 import { Blocks } from "lucide-react";
 
 import type { DmAttachmentSnapshot } from "../../bridge/backend";
-import type { WebxdcInstance } from "../../bridge/webxdcBridge";
+import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
+import type { WebxdcAnyInstance } from "../../bridge/webxdcBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { formatBytes } from "../../i18n/format";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -25,7 +26,7 @@ export function WebxdcAppIcon({ size = "md" }: { size?: "sm" | "md" }) {
 }
 
 /** The name the chrome shows: the manifest's, else the file's. */
-export function webxdcDisplayName(instance: Pick<WebxdcInstance, "manifestName" | "bundleFileName">): string {
+export function webxdcDisplayName(instance: Pick<WebxdcAnyInstance, "manifestName" | "bundleFileName">): string {
   return instance.manifestName.trim() || instance.bundleFileName;
 }
 
@@ -36,11 +37,12 @@ export function WebxdcCard({
   senderName,
   bundle,
 }: {
-  instance: WebxdcInstance;
+  instance: WebxdcAnyInstance;
   chat: WebxdcChat;
   selfName: string;
   senderName: string;
-  bundle: DmAttachmentSnapshot;
+  /** The bundle's file in its DM or channel message. */
+  bundle: DmAttachmentSnapshot | ScopedMessageAttachment;
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.webxdc;
@@ -80,7 +82,7 @@ export function WebxdcCard({
           </HubButton>
         ) : (
           <HubButton variant="primary" size="sm" disabled={available === null}
-            onClick={() => requestWebxdcOpen({ instance, chat, selfName, bundle })}
+            onClick={() => requestWebxdcOpen({ instance, chat, selfName, senderName, bundle })}
           >
             {text.cardOpen}
           </HubButton>

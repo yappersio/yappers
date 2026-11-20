@@ -1,4 +1,5 @@
-import { ArrowUp, CirclePlus, Paperclip, Plus } from "lucide-react";
+import { ArrowUp, Blocks, CirclePlus, Paperclip, Plus } from "lucide-react";
+import { openWebxdcAdd, useWebxdcStore } from "../webxdc/webxdcStore";
 import { useMergeRefs } from "@floating-ui/react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MESSAGE_COUNTER_FROM, MESSAGE_TEXT_MAX_CHARACTERS, utf8ByteLength } from "../../shared/format/textLimits";
@@ -269,6 +270,10 @@ export function ScopedComposer({
   const newcomer = editing === null && pacing.newcomerLeftMs !== null ? text.newcomerLeft(newcomerLeftParts(pacing.newcomerLeftMs)) : null;
   const newcomerBlocked = newcomer === null ? null : newcomerBlock(value);
   const attachAllowed = canAttach && newcomer === null;
+  // Webxdc S5: "Add app" sends a file, so it needs what a file needs here (the composer itself is
+  // shown only to a writer of the channel), and a platform that runs apps.
+  const appsAvailable = useWebxdcStore((state) => state.available === true);
+  const appsAllowed = appsAvailable && attachAllowed && editing === null;
 
   // What the async work below reads at the moment it lands, not as it was when it began.
   const selectionRef = useRef<SpaceAttachmentSelection | null>(null);
@@ -799,6 +804,12 @@ export function ScopedComposer({
           )
         }
         onAttach={editing !== null || !canAttach ? undefined : () => void pickAttachments()}
+        attachExtras={appsAllowed ? [{
+          id: "attach-app",
+          label: messages.webxdc.addApp,
+          icon: <Blocks aria-hidden="true" />,
+          onSelect: () => openWebxdcAdd({ kind: "channel", roomId: spaceId, channelId, name: channelName }),
+        }] : undefined}
         onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
         attachBusy={picking || adding}
         attachBlockedReason={newcomer !== null && canAttach ? text.attachNewcomer(newcomer) : null}
@@ -848,7 +859,8 @@ export function ScopedComposer({
           sending: text.sending,
           sent: text.sent,
           retry: text.retry,
-          attach: text.attachFiles,
+          attach: appsAllowed ? messages.webxdc.addMenu : text.attachFiles,
+          attachFiles: messages.webxdc.addFiles,
           counter: (count, max) => text.counter(numbers.format(count), numbers.format(max)),
         }}
       />

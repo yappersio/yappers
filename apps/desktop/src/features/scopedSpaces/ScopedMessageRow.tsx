@@ -33,6 +33,8 @@ import { isReplyKey, scopedReplyOf } from "../composer/replyModel";
 import { composerReplies, useCanReply } from "../composer/replyStore";
 
 import { ScopedMessageAttachmentView } from "./ScopedMessageAttachmentView";
+import { WebxdcCard } from "../webxdc/WebxdcCard";
+import { useChannelApp } from "../webxdc/webxdcStore";
 import { ScopedReactionBar } from "./ScopedReactionBar";
 import { ScopedReactionPicker } from "./ScopedReactionPicker";
 import { ScopedReviewNote } from "./ScopedReviewNote";
@@ -160,6 +162,10 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     message.newcomer === true,
     message.references,
   );
+  // Webxdc S5: a message carrying a `.xdc` may start a mini app; the host answers which (once).
+  const carriesBundle = message.content.kind === "available"
+    && message.content.attachments.some((file) => file.fileName.toLowerCase().endsWith(".xdc"));
+  const app = useChannelApp(spaceId, channelId, message.createOperationId, carriesBundle && pendingId === null);
   const reply =
     message.replyTo !== null && live ? (
       <SpaceReplyQuote reply={message.replyTo} naming={naming} />
@@ -437,10 +443,21 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   }
 
   const tick = scopedDeliveryTick(message);
+  const appChat = { kind: "channel" as const, roomId: spaceId, channelId, name: channelName };
   const content = rowContent(
     message,
     text,
-    (attachment) => (
+    (attachment) => app !== undefined && app !== null && attachment.originOperationId === app.bundleOriginId ? (
+      // A mini app's bundle shows as its card, never as a file (as in a DM).
+      <WebxdcCard
+        key={attachment.originOperationId}
+        instance={app}
+        chat={appChat}
+        selfName={scopedAuthor(localAccountId, naming).name}
+        senderName={scopedAuthor(message.authorAccountId, naming).name}
+        bundle={attachment}
+      />
+    ) : (
       <ScopedMessageAttachmentView
         key={attachment.originOperationId}
         accountId={localAccountId}

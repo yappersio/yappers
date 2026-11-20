@@ -31,6 +31,33 @@ export interface WebxdcInstance {
   summary: string | null;
 }
 
+/**
+ * Webxdc S5: one group or Space text channel message's mini app (`WebxdcChannelInstanceDto`). The
+ * fields a card, the pane and App info read are the DM instance's; where it lives is the channel
+ * message `operationId`, and its bundle is that message's file `bundleOriginId`.
+ */
+export interface WebxdcChannelInstance {
+  instance: string;
+  roomId: string;
+  channelId: string;
+  operationId: string;
+  createdBy: string;
+  context: "group";
+  manifestName: string;
+  iconHash: string | null;
+  bundleOriginId: string;
+  bundleFileName: string;
+  bundleBytes: number;
+  storedUpdates: number;
+  storedBytes: number;
+  lastSerial: number;
+  lastSeenSerial: number;
+  summary: string | null;
+}
+
+/** A DM's or a channel's instance: what the card, the pane and App info show. */
+export type WebxdcAnyInstance = WebxdcInstance | WebxdcChannelInstance;
+
 /** What the pane reads of the host's one runner (`WebxdcStatus`, the fields the UI uses). */
 export interface WebxdcStatus {
   available: boolean;
@@ -84,6 +111,30 @@ export function parseWebxdcInstance(value: unknown): WebxdcInstance {
   return dto as unknown as WebxdcInstance;
 }
 
+const CHANNEL_INSTANCE_KEYS = [
+  "instance", "roomId", "channelId", "operationId", "createdBy", "context", "manifestName", "iconHash",
+  "bundleOriginId", "bundleFileName", "bundleBytes", "storedUpdates", "storedBytes", "lastSerial",
+  "lastSeenSerial", "summary",
+] as const;
+
+export function parseWebxdcChannelInstance(value: unknown): WebxdcChannelInstance {
+  const dto = record(value, "Mini app channel instance");
+  exactKeys(dto, CHANNEL_INSTANCE_KEYS, "Mini app channel instance");
+  assertHexId(dto.instance, "Mini app instance id");
+  for (const field of ["roomId", "channelId", "operationId", "createdBy", "bundleOriginId"] as const) {
+    assertScopedId(dto[field], `Mini app ${field}`);
+  }
+  if (dto.context !== "group") throw new BridgeValidationError("Mini app context is invalid");
+  assertText(dto.manifestName, "Mini app name");
+  if (dto.iconHash !== null) assertText(dto.iconHash, "Mini app icon hash");
+  assertText(dto.bundleFileName, "Mini app file name");
+  for (const field of ["bundleBytes", "storedUpdates", "storedBytes", "lastSerial", "lastSeenSerial"] as const) {
+    assertSafeCount(dto[field], `Mini app ${field}`);
+  }
+  if (dto.summary !== null) assertText(dto.summary, "Mini app summary");
+  return dto as unknown as WebxdcChannelInstance;
+}
+
 export function parseWebxdcStatus(value: unknown): WebxdcStatus {
   const dto = record(value, "Mini app status");
   assertBoolean(dto.available, "Mini app available");
@@ -124,6 +175,43 @@ export async function webxdcSendInstance(peerAccountId: string, fileName: string
   );
   assertHexId(response.instance, "Mini app sent instance");
   return response.instance;
+}
+
+/**
+ * Webxdc S5: the mini app the channel message `operationId` starts, written on this device the
+ * first time a card asks; `null` when the message's `.xdc` is a plain file.
+ */
+export async function webxdcChannelInstance(
+  roomId: string,
+  channelId: string,
+  operationId: string,
+): Promise<WebxdcChannelInstance | null> {
+  assertScopedId(roomId, "roomId");
+  assertScopedId(channelId, "channelId");
+  assertScopedId(operationId, "operationId");
+  const value = await invoke<unknown>("webxdc_channel_instance", { request: { roomId, channelId, operationId } });
+  return value === null ? null : parseWebxdcChannelInstance(value);
+}
+
+/** Webxdc S5: send one verified `.xdc` into a group or Space text channel; answers the message's create. */
+export async function webxdcSendChannelInstance(
+  roomId: string,
+  channelId: string,
+  fileName: string,
+  bundle: Uint8Array,
+): Promise<string> {
+  assertScopedId(roomId, "roomId");
+  assertScopedId(channelId, "channelId");
+  const response = record(
+    await invoke<unknown>("webxdc_send_channel_instance", {
+      request: { roomId, channelId, fileName, bundle: Array.from(bundle) },
+    }),
+    "Mini app channel send",
+  );
+  exactKeys(response, ["messageId", "operationId"], "Mini app channel send");
+  assertScopedId(response.messageId, "Mini app sent message");
+  assertScopedId(response.operationId, "Mini app sent operation");
+  return response.operationId;
 }
 
 /** Open the instance's native view over `rect` (CSS pixels of the main window). */

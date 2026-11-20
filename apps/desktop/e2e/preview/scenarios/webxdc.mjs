@@ -39,6 +39,9 @@ export const WEBXDC_SCENARIOS = [
     { kind: "scroll-target", selector: "[data-scope=webxdc-card]" },
   ] },
   { id: "webxdc-pane-dm", world: "default", route: KENJI_ROUTE, steps: OPEN_APP },
+  // S5: a group or Space text channel's app, its card in #general and its pane.
+  { id: "webxdc-card-channel", world: "default", route: TOKYO_GENERAL_ROUTE, steps: SHOW_CARDS },
+  { id: "webxdc-pane-channel", world: "default", route: TOKYO_GENERAL_ROUTE, steps: OPEN_APP },
   { id: "webxdc-pane-space", world: "default", route: KENJI_ROUTE, steps: [
     ...OPEN_APP_ONLY,
     { kind: "navigate", route: TOKYO_GENERAL_ROUTE },

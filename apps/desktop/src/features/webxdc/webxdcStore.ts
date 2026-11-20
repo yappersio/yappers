@@ -8,23 +8,37 @@ import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
 import type { DmAttachmentSnapshot } from "../../bridge/backend";
-import { webxdcInstances, webxdcPlatformStatus, type WebxdcInstance } from "../../bridge/webxdcBridge";
+import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
+import type { ChatKey } from "../groups/chatModel";
+import {
+  webxdcChannelInstance,
+  webxdcInstances,
+  webxdcPlatformStatus,
+  type WebxdcAnyInstance,
+  type WebxdcChannelInstance,
+  type WebxdcInstance,
+} from "../../bridge/webxdcBridge";
 
-/** The conversation an instance lives in, as the chrome names it. */
-export interface WebxdcChat {
-  kind: "dm";
-  peerAccountId: string;
-  name: string;
+/** The conversation an instance lives in, as the chrome names it: a DM, or a group or Space text channel (S5). */
+export type WebxdcChat =
+  | { kind: "dm"; peerAccountId: string; name: string }
+  | { kind: "channel"; roomId: string; channelId: string; name: string };
+
+/** The chat-lock key of `chat` (`chatLockStore`): the DM, or the channel's Space or group. */
+export function webxdcChatLockKey(chat: WebxdcChat): ChatKey {
+  return chat.kind === "dm" ? `dm:${chat.peerAccountId}` : `group:${chat.roomId}`;
 }
 
 export type WebxdcRunnerPhase = "opening" | "open" | "failed";
 
 export interface WebxdcRunner {
-  instance: WebxdcInstance;
+  instance: WebxdcAnyInstance;
   chat: WebxdcChat;
   selfName: string;
-  /** The bundle's file in its DM: fetched first when it is not on this device. */
-  bundle: DmAttachmentSnapshot;
+  /** Who sent the app, as its card names them: the pane's "sent by" and App info's "added by". */
+  senderName: string;
+  /** The bundle's file in its DM or channel message: fetched first when it is not on this device. */
+  bundle: DmAttachmentSnapshot | ScopedMessageAttachment;
   phase: WebxdcRunnerPhase;
   errorCode: string | null;
   /** Bumped by Try again so the pane starts the open once more. */
@@ -37,14 +51,17 @@ export interface WebxdcState {
   available: boolean | null;
   /** Instances by peer account, oldest first. */
   instances: ReadonlyMap<string, readonly WebxdcInstance[]>;
+  /** Channel apps by their message's create operation; `null`: the `.xdc` is a plain file. */
+  channelApps: ReadonlyMap<string, WebxdcChannelInstance | null>;
   runner: WebxdcRunner | null;
-  info: { instance: string; chat: WebxdcChat } | null;
+  info: { instance: string; chat: WebxdcChat; addedBy: string } | null;
   addTo: WebxdcChat | null;
 }
 
 const EMPTY: Omit<WebxdcState, "accountId"> = {
   available: null,
   instances: new Map(),
+  channelApps: new Map(),
   runner: null,
   info: null,
   addTo: null,
@@ -59,7 +76,7 @@ export function useWebxdcStore<Selected>(selector: (state: WebxdcState) => Selec
 /** A new account starts with nothing of the last one's (the host closed its view already). */
 export function activateWebxdcAccount(accountId: string | null): void {
   if (webxdcStore.getState().accountId === accountId) return;
-  webxdcStore.setState({ accountId, ...EMPTY, instances: new Map() });
+  webxdcStore.setState({ accountId, ...EMPTY, instances: new Map(), channelApps: new Map() });
   if (accountId === null) return;
   void webxdcPlatformStatus().then(
     (status) => {
@@ -89,6 +106,54 @@ export async function refreshWebxdcInstances(peerAccountId: string): Promise<voi
   } catch {
     // A locked chat or a busy store answers later; the cards keep their last state.
   }
+}
+
+/**
+ * Read one channel message's app again (S5): the host writes the instance the first time a card
+ * asks. A failed read keeps what was shown.
+ */
+export async function refreshChannelApp(roomId: string, channelId: string, operationId: string): Promise<void> {
+  const accountId = webxdcStore.getState().accountId;
+  if (accountId === null) return;
+  try {
+    const app = await webxdcChannelInstance(roomId, channelId, operationId);
+    if (webxdcStore.getState().accountId !== accountId) return;
+    const channelApps = new Map(webxdcStore.getState().channelApps);
+    channelApps.set(operationId, app);
+    const runner = webxdcStore.getState().runner;
+    webxdcStore.setState({
+      channelApps,
+      runner: runner !== null && app !== null && runner.instance.instance === app.instance ? { ...runner, instance: app } : runner,
+    });
+  } catch {
+    // A locked Space or a busy store answers later; the card keeps its last state.
+  }
+}
+
+/** Keep one channel message's app card in step: read once when the row shows. */
+export function useChannelApp(roomId: string, channelId: string, operationId: string, isApp: boolean): WebxdcChannelInstance | null | undefined {
+  const accountId = useWebxdcStore((state) => state.accountId);
+  const app = useWebxdcStore((state) => state.channelApps.get(operationId));
+  useEffect(() => {
+    if (accountId !== null && isApp) void refreshChannelApp(roomId, channelId, operationId);
+  }, [accountId, roomId, channelId, operationId, isApp]);
+  return app;
+}
+
+/** Read the chat's instances again, whichever kind of chat it is. */
+export async function refreshWebxdcChat(chat: WebxdcChat, instance: WebxdcAnyInstance): Promise<void> {
+  if (chat.kind === "dm") return refreshWebxdcInstances(chat.peerAccountId);
+  if ("operationId" in instance) return refreshChannelApp(chat.roomId, chat.channelId, instance.operationId);
+}
+
+/** The instance App info shows: the chat's listed one, else the running one. */
+export function webxdcInfoInstance(state: WebxdcState): WebxdcAnyInstance | undefined {
+  const info = state.info;
+  if (info === null) return undefined;
+  const listed = info.chat.kind === "dm"
+    ? state.instances.get(info.chat.peerAccountId)?.find((item) => item.instance === info.instance)
+    : [...state.channelApps.values()].find((item) => item !== null && item.instance === info.instance) ?? undefined;
+  return listed ?? (state.runner?.instance.instance === info.instance ? state.runner.instance : undefined);
 }
 
 /** The `.xdc` messages a page shows, as one key: a new one means the host may hold a new instance. */
@@ -144,11 +209,11 @@ export function retryWebxdcOpen(): void {
 export function clearWebxdcRunner(): void {
   const runner = webxdcStore.getState().runner;
   webxdcStore.setState({ runner: null });
-  if (runner !== null) void refreshWebxdcInstances(runner.chat.peerAccountId);
+  if (runner !== null) void refreshWebxdcChat(runner.chat, runner.instance);
 }
 
-export function openWebxdcInfo(instance: string, chat: WebxdcChat): void {
-  webxdcStore.setState({ info: { instance, chat } });
+export function openWebxdcInfo(instance: string, chat: WebxdcChat, addedBy: string): void {
+  webxdcStore.setState({ info: { instance, chat, addedBy } });
 }
 
 export function closeWebxdcInfo(): void {

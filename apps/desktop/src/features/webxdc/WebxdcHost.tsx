@@ -12,12 +12,12 @@ import { WebxdcAddDialog } from "./WebxdcAddDialog";
 import { WebxdcInfoDialog } from "./WebxdcInfoDialog";
 import { WebxdcRunnerPane } from "./WebxdcRunnerPane";
 import { closeWebxdcRunner } from "./webxdcRunner";
-import { activateWebxdcAccount, useWebxdcStore, webxdcStore } from "./webxdcStore";
+import { activateWebxdcAccount, useWebxdcStore, webxdcChatLockKey, webxdcStore } from "./webxdcStore";
 
 /** Whether the running app's own chat is locked away now. */
 function runnerChatLocked(): boolean {
   const runner = webxdcStore.getState().runner;
-  return runner !== null && chatLockHiddenFor(chatLockStore.getState(), `dm:${runner.chat.peerAccountId}`);
+  return runner !== null && chatLockHiddenFor(chatLockStore.getState(), webxdcChatLockKey(runner.chat));
 }
 
 export function WebxdcHost({ accountId, profileName }: { accountId: string; profileName: string | null }) {
@@ -44,7 +44,7 @@ export function WebxdcHost({ accountId, profileName }: { accountId: string; prof
     };
   }, []);
 
-  const senderName = runner === null ? "" : runner.instance.createdBy === accountId ? selfName : runner.chat.name;
+  const senderName = runner === null ? "" : runner.instance.createdBy === accountId ? selfName : runner.senderName;
   return (
     <>
       {runner !== null && (

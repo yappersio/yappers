@@ -7,6 +7,7 @@ import { commandErrorCode } from "../../bridge/commandErrors";
 import { webxdcClose, webxdcOpen, webxdcPlatformStatus, type WebxdcRect, type WebxdcStatus } from "../../bridge/webxdcBridge";
 import { attachmentMetadataSnapshot } from "../../shared/files/attachmentSafety";
 import { dmTransfers } from "../messages/dmAttachmentStore";
+import { downloadScopedAttachment } from "../scopedSpaces/scopedAttachmentReceiveActions";
 import { clearWebxdcRunner, webxdcStore, type WebxdcRunner } from "./webxdcStore";
 
 /** The view's box in whole CSS pixels, as the host's rect check wants it. */
@@ -24,6 +25,22 @@ export function viewRect(box: { left: number; top: number; width: number; height
 async function ensureBundle(runner: WebxdcRunner): Promise<void> {
   const accountId = webxdcStore.getState().accountId;
   if (accountId === null) throw { code: "account_switching" };
+  if (runner.chat.kind === "channel" || !("deliveryId" in runner.instance)) {
+    // A channel's bundle is its message's file, fetched as any Space file (S5).
+    if (runner.chat.kind !== "channel" || !("operationId" in runner.instance)) throw { code: "webxdc_instance_missing" };
+    const fetched = await downloadScopedAttachment(
+      runner.chat.roomId,
+      runner.chat.channelId,
+      runner.instance.operationId,
+      runner.instance.bundleOriginId,
+      "manual",
+      runner.bundle,
+    );
+    if (!fetched.ok) throw { code: fetched.errorCode };
+    if (fetched.waiting) throw { code: "webxdc_bundle_missing" };
+    return;
+  }
+  if (runner.chat.kind !== "dm") throw { code: "webxdc_instance_missing" };
   const outcome = await dmTransfers.download(
     {
       accountId,
