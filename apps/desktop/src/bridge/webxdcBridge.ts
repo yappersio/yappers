@@ -4,6 +4,7 @@
 // names a URL, a path or another account's chat; the host resolves the instance from its own store.
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, assertSafeCount, assertScopedId, exactKeys, record } from "./scopedValidation";
@@ -321,6 +322,36 @@ export async function webxdcSetVisible(visible: boolean): Promise<WebxdcStatus> 
 /** Move the native view to follow the pane's content box. */
 export async function webxdcSetBounds(rect: WebxdcRect): Promise<WebxdcStatus> {
   return parseWebxdcStatus(await invoke<unknown>("webxdc_set_bounds", { request: rect }));
+}
+
+/** Note 33, S7: the host's event when the open app's realtime channel starts or ends. */
+export const WEBXDC_REALTIME_EVENT = "webxdc-realtime";
+
+/** Which instance's realtime channel changed, and whether it is live now. */
+export interface WebxdcRealtimeChange {
+  instance: string;
+  live: boolean;
+}
+
+export function parseWebxdcRealtimeChange(value: unknown): WebxdcRealtimeChange {
+  const dto = record(value, "Mini app realtime");
+  exactKeys(dto, ["instance", "live"], "Mini app realtime");
+  assertHexId(dto.instance, "Mini app realtime instance");
+  assertBoolean(dto.live, "Mini app realtime live");
+  return { instance: dto.instance as string, live: dto.live };
+}
+
+/** Hands on every well-formed realtime change; a malformed event is ignored. */
+export function listenWebxdcRealtime(onChange: (change: WebxdcRealtimeChange) => void): Promise<UnlistenFn> {
+  return listen<unknown>(WEBXDC_REALTIME_EVENT, (event) => {
+    let change: WebxdcRealtimeChange;
+    try {
+      change = parseWebxdcRealtimeChange(event.payload);
+    } catch {
+      return;
+    }
+    onChange(change);
+  });
 }
 
 /** Delete the instance on this device: its updates, its storage and its runner. */

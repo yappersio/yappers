@@ -16,6 +16,7 @@ export const webxdcMessages = {
   paneFrom: (name: string) => `Sent by ${name}`,
   paneInfo: "App info",
   paneClose: "Close app",
+  paneLive: "Live",
   paneWarning: "Mini app: never type your recovery phrase here",
   paneOpening: "Starting the app",
   paneFailed: "The app didn't start",

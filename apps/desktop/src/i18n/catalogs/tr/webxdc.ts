@@ -15,6 +15,7 @@ export const webxdcMessages = {
   paneFrom: (name: string) => `Gönderen: ${name}`,
   paneInfo: "Uygulama bilgisi",
   paneClose: "Uygulamayı kapat",
+  paneLive: "Canlı",
   paneWarning: "Mini uygulama: kurtarma ifadeni asla buraya yazma",
   paneOpening: "Uygulama başlatılıyor",
   paneFailed: "Uygulama başlamadı",

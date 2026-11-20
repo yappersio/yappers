@@ -32,6 +32,7 @@ use crate::{
         archive::{self, XdcArchive},
         bridge::{self, BridgeScope, BridgeState, DeliveredUpdate},
         js,
+        realtime::RealtimeLink,
     },
 };
 
@@ -180,6 +181,8 @@ struct OpenMeta {
     /// The newest local serial delivered to the app view. Persisted on close
     /// as the instance's unread mark only; the next open replays from 0.
     last_serial: u64,
+    /// Note 33, S7: the view's realtime channel, left when the view closes.
+    realtime: Arc<RealtimeLink>,
 }
 
 fn lock_host(host: &Mutex<HostState>) -> MutexGuard<'_, HostState> {
@@ -277,6 +280,30 @@ where
         .map_err(|_| "the mini app view UI-thread task was dropped".to_owned())?
 }
 
+/// Note 33, S7: run `script` in the open view while it still shows
+/// `instance`; another instance's view never receives it.
+pub(crate) async fn evaluate_in_view(
+    app: &AppHandle,
+    instance: String,
+    script: String,
+) -> Result<(), String> {
+    on_ui_thread(app, move || {
+        OPEN_VIEW.with(|slot| {
+            let slot = slot.borrow();
+            let Some(open) = slot.as_ref() else {
+                return Err("the mini app view is not open".to_owned());
+            };
+            if open.instance != instance {
+                return Err("another mini app view is open".to_owned());
+            }
+            open.view
+                .evaluate_script(&script)
+                .map_err(|error| format!("the mini app frame could not be delivered: {error}"))
+        })
+    })
+    .await
+}
+
 impl RunnerSlot {
     pub(crate) fn is_open(&self) -> bool {
         lock_host(&self.host).meta.is_some()
@@ -357,6 +384,7 @@ impl RunnerSlot {
         let state = crate::account_host::current(app)
             .ok_or_else(|| CommandError::from_code("webxdc_open_failed"))?;
         let drain_state = Arc::clone(&state);
+        let realtime = Arc::new(RealtimeLink::default());
         let scope = BridgeScope {
             account: prepared.account,
             instance: input.instance.clone(),
@@ -369,6 +397,7 @@ impl RunnerSlot {
             bridge: Arc::clone(&bridge),
             save: Arc::new(bridge::SaveSchedule::default()),
             sends: Arc::new(bridge::SendQueue::default()),
+            realtime: Arc::clone(&realtime),
         };
         let instance = prepared.record.instance_hex();
         let meta = BuildMeta {
@@ -383,6 +412,7 @@ impl RunnerSlot {
             view_url: view_url.clone(),
             proxy_port,
             last_serial: initial_serials,
+            realtime,
         };
         let request = ViewRequest {
             bounds: Rect {
@@ -460,6 +490,8 @@ impl RunnerSlot {
 
     pub(crate) async fn close(&self, app: &AppHandle) -> WebxdcStatus {
         let _operation = self.operation.lock().await;
+        // Closing the pane leaves the realtime session first (note 33, S7).
+        self.leave_realtime();
         let data_dir = on_ui_thread(app, || {
             OPEN_VIEW.with(|slot| Ok(slot.borrow_mut().take().map(|open| open.data_dir)))
         })
@@ -528,6 +560,17 @@ impl RunnerSlot {
         })?;
         self.record_visibility(visible, native);
         Ok(self.status())
+    }
+
+    /// Note 33, S7: leave the open view's realtime channel, if it joined one.
+    pub(crate) fn leave_realtime(&self) {
+        let realtime = lock_host(&self.host)
+            .meta
+            .as_ref()
+            .map(|meta| Arc::clone(&meta.realtime));
+        if let Some(realtime) = realtime {
+            realtime.leave();
+        }
     }
 
     /// Move the native view to the host chrome's content box.
@@ -841,6 +884,7 @@ impl RunnerSlot {
             status.data_dir_removed = meta.data_dir_removed;
             status.in_private = meta.in_private;
             status.last_serial = meta.last_serial;
+            status.realtime = meta.realtime.is_live();
             status.last_seen_serial = meta.last_serial;
             status.content_rules = content_rules_status(meta.content_rules.as_ref());
             status.page_loads = meta.page_loads.clone();
@@ -897,6 +941,7 @@ struct BuildMeta {
     view_url: String,
     proxy_port: u16,
     last_serial: u64,
+    realtime: Arc<RealtimeLink>,
 }
 
 /// The host metadata for one view, from the request and the engine's answers.
@@ -929,6 +974,7 @@ fn open_meta(
         refused_new_windows: Vec::new(),
         refused_downloads: Vec::new(),
         last_serial: meta.last_serial,
+        realtime: meta.realtime,
     }
 }
 
@@ -1278,6 +1324,7 @@ mod tests {
                 refused_new_windows: Vec::new(),
                 refused_downloads: Vec::new(),
                 last_serial: 0,
+                realtime: Arc::new(RealtimeLink::default()),
             },
             directory,
         )

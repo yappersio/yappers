@@ -21,7 +21,10 @@ use serde_json::Value;
 use tauri::AppHandle;
 use wry::http::Request;
 
-use crate::webxdc::js;
+use crate::webxdc::{
+    js,
+    realtime::{self, RealtimeLink},
+};
 use crate::{
     account_host,
     state::{DesktopState, webxdc::storage_bytes},
@@ -59,6 +62,14 @@ enum BridgeMessage {
         value: String,
     },
     Heartbeat,
+    /// Note 33, S7: `joinRealtimeChannel()`.
+    RealtimeJoin,
+    /// Note 33, S7: one channel `send`, its bytes as base64.
+    RealtimeSend {
+        data: String,
+    },
+    /// Note 33, S7: the channel's `leave()`.
+    RealtimeLeave,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -262,6 +273,8 @@ pub(crate) struct BridgeScope {
     pub(crate) bridge: Arc<Mutex<BridgeState>>,
     pub(crate) save: Arc<SaveSchedule>,
     pub(crate) sends: Arc<SendQueue>,
+    /// Note 33, S7: the view's realtime channel.
+    pub(crate) realtime: Arc<RealtimeLink>,
 }
 
 /// The ordered outbound updates of one view and the one worker that drains
@@ -363,7 +376,15 @@ pub(crate) fn handle(scope: &BridgeScope, request: Request<String>) {
         lock_bridge(&scope.bridge).drop_message("no-type");
         return;
     };
-    if !matches!(kind, "send-update" | "storage" | "heartbeat") {
+    if !matches!(
+        kind,
+        "send-update"
+            | "storage"
+            | "heartbeat"
+            | "realtime-join"
+            | "realtime-send"
+            | "realtime-leave"
+    ) {
         let mut bridge = lock_bridge(&scope.bridge);
         bridge.drop_message(kind);
         return;
@@ -394,7 +415,8 @@ fn has_only_fields(value: &Value, kind: &str) -> bool {
     let allowed: &[&str] = match kind {
         "send-update" => &["type", "payload", "summary"],
         "storage" => &["type", "op", "key", "value"],
-        "heartbeat" => &["type"],
+        "heartbeat" | "realtime-join" | "realtime-leave" => &["type"],
+        "realtime-send" => &["type", "data"],
         _ => return false,
     };
     object.keys().all(|key| allowed.contains(&key.as_str()))
@@ -494,6 +516,45 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
         BridgeMessage::Heartbeat => {
             bridge.heartbeats = bridge.heartbeats.saturating_add(1);
             bridge.last_heartbeat = Some(now);
+            Applied::Nothing
+        }
+        BridgeMessage::RealtimeJoin => {
+            // Under the chat lock nothing is joined (note 33, S7).
+            if scope.state.chat_lock_blocks(scope.lock) {
+                bridge.drop_message("chat-locked");
+                return Applied::Nothing;
+            }
+            drop(bridge);
+            if let Err(dropped) = scope.realtime.join(
+                &scope.state,
+                scope.app.as_ref(),
+                scope.account,
+                &scope.instance,
+            ) {
+                lock_bridge(&scope.bridge).drop_message(dropped.label());
+            }
+            Applied::Nothing
+        }
+        BridgeMessage::RealtimeSend { data } => {
+            if !scope.can_write {
+                bridge.drop_message("read-only");
+                return Applied::Nothing;
+            }
+            if scope.state.chat_lock_blocks(scope.lock) {
+                drop(bridge);
+                scope.realtime.leave();
+                lock_bridge(&scope.bridge).drop_message("chat-locked");
+                return Applied::Nothing;
+            }
+            let sent = realtime::decode_frame(&data).and_then(|frame| scope.realtime.send(frame));
+            if let Err(dropped) = sent {
+                bridge.drop_message(dropped.label());
+            }
+            Applied::Nothing
+        }
+        BridgeMessage::RealtimeLeave => {
+            drop(bridge);
+            scope.realtime.leave();
             Applied::Nothing
         }
     }
@@ -718,6 +779,7 @@ mod tests {
             bridge,
             save: Arc::new(SaveSchedule::default()),
             sends: Arc::new(SendQueue::default()),
+            realtime: Arc::new(RealtimeLink::default()),
         }
     }
 
@@ -841,6 +903,85 @@ mod tests {
         let bridge = lock_bridge(&bridge);
         assert_eq!(bridge.last_dropped, "chat-locked");
         assert_eq!(bridge.messages, 1);
+    }
+
+    /// Note 33, S7: under the chat lock the app joins no realtime session and
+    /// sends nothing on one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_locked_chat_joins_no_realtime_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
+        state.create_account().await.unwrap();
+        let bridge = bridge();
+        let scope = scope_with_state(Arc::clone(&state), Arc::clone(&bridge), true);
+        state.chat_lock_set_session_for_test(true);
+        state
+            .chat_lock_set(
+                &format!("dm:{}", crate::state::encode_id(TEST_PEER.as_bytes())),
+                true,
+                crate::state::ChatLockGate {
+                    password: None,
+                    use_password: true,
+                    reason: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        state.chat_lock_set_session_for_test(false);
+
+        apply_at(&scope, BridgeMessage::RealtimeJoin, Instant::now());
+        assert_eq!(lock_bridge(&bridge).last_dropped, "chat-locked");
+        assert!(!scope.realtime.is_live());
+        apply_at(
+            &scope,
+            BridgeMessage::RealtimeSend {
+                data: "aGk=".to_owned(),
+            },
+            Instant::now(),
+        );
+        let bridge = lock_bridge(&bridge);
+        assert_eq!(bridge.last_dropped, "chat-locked");
+        assert_eq!(bridge.dropped, 2);
+    }
+
+    /// Note 33, S7: the realtime kinds take only their own fields; a send
+    /// without a joined channel, from a read-only member, or over the webxdc
+    /// size is dropped.
+    #[test]
+    fn realtime_messages_are_closed_and_dropped_without_a_channel() {
+        assert!(has_only_fields(
+            &serde_json::json!({"type":"realtime-send","data":"aGk="}),
+            "realtime-send"
+        ));
+        assert!(!has_only_fields(
+            &serde_json::json!({"type":"realtime-send","data":"aGk=","to":"x"}),
+            "realtime-send"
+        ));
+        assert!(has_only_fields(
+            &serde_json::json!({"type":"realtime-join"}),
+            "realtime-join"
+        ));
+        assert!(!has_only_fields(
+            &serde_json::json!({"type":"realtime-leave","instance":"x"}),
+            "realtime-leave"
+        ));
+        let joined = bridge();
+        let (writer, _directory) = scope(Arc::clone(&joined), true);
+        let send = |data: String| BridgeMessage::RealtimeSend { data };
+        apply_at(&writer, send("aGk=".to_owned()), Instant::now());
+        assert_eq!(lock_bridge(&joined).last_dropped, "realtime-not-joined");
+        let oversized = data_encoding::BASE64.encode(&vec![0; 128_001]);
+        apply_at(&writer, send(oversized), Instant::now());
+        assert_eq!(lock_bridge(&joined).last_dropped, "realtime-too-large");
+        // Without an app handle there is no network: the join is refused.
+        apply_at(&writer, BridgeMessage::RealtimeJoin, Instant::now());
+        assert_eq!(lock_bridge(&joined).last_dropped, "realtime-unavailable");
+        apply_at(&writer, BridgeMessage::RealtimeLeave, Instant::now());
+
+        let read_only = bridge();
+        let (reader, _read_directory) = scope(Arc::clone(&read_only), false);
+        apply_at(&reader, send("aGk=".to_owned()), Instant::now());
+        assert_eq!(lock_bridge(&read_only).last_dropped, "read-only");
     }
 
     #[test]

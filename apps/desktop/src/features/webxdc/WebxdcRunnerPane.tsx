@@ -12,10 +12,11 @@ import { useNavigate } from "react-router";
 
 import { productLocationState } from "../../app/router/routeDescriptors";
 import { commandErrorCode } from "../../bridge/commandErrors";
-import { webxdcSetBounds, webxdcSetVisible } from "../../bridge/webxdcBridge";
+import { listenWebxdcRealtime, webxdcSetBounds, webxdcSetVisible } from "../../bridge/webxdcBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { layerStack } from "../../shared/ui/overlay/layerStack";
+import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { paneLayout, setWebxdcPaneInset, type PaneLayout } from "./paneLayout";
@@ -158,6 +159,24 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
     return () => cancelAnimationFrame(frame);
   }, [phase]);
 
+  // Note 33, S7: "Live" while the app's realtime channel is joined; a new app starts without it.
+  const [live, setLive] = useState(false);
+  useEffect(() => {
+    setLive(false);
+    let stopped = false;
+    let unlisten: (() => void) | null = null;
+    void listenWebxdcRealtime((change) => {
+      if (change.instance === instance.instance) setLive(change.live);
+    }).then((stop) => {
+      if (stopped) stop();
+      else unlisten = stop;
+    }, () => undefined);
+    return () => {
+      stopped = true;
+      unlisten?.();
+    };
+  }, [instance.instance]);
+
   // Leaving the pane (another app replaces it, or the account swaps) closes the view it opened.
   useEffect(() => () => {
     if (opened.current !== null) void closeIfShowing(opened.current);
@@ -172,11 +191,22 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
       <header data-scope="webxdc-pane" data-part="chrome" className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-chrome">
         <WebxdcAppIcon />
         <div data-scope="webxdc-pane" data-part="titles" className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-titles">
-          <h2 data-scope="webxdc-pane" data-part="name" data-type="label"
-            className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-name"
+          <div data-scope="webxdc-pane" data-part="name-row"
+            className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-name-row"
           >
-            {name}
-          </h2>
+            <h2 data-scope="webxdc-pane" data-part="name" data-type="label"
+              className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-name"
+            >
+              {name}
+            </h2>
+            {live && phase === "open" && (
+              <span data-scope="webxdc-pane" data-part="live"
+                className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-live"
+              >
+                <HubBadge kind="label" tone="positive" size="xs" value={text.paneLive} />
+              </span>
+            )}
+          </div>
           <span data-scope="webxdc-pane" data-part="from" data-type="caption"
             className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-from"
           >

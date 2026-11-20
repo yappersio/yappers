@@ -87,6 +87,78 @@ pub(crate) enum WebxdcHostError {
 }
 
 impl DesktopState {
+    /// Note 33, S7: join `instance`'s realtime channel for `account`, the
+    /// account this window serves. Refused under the app lock and the chat
+    /// lock, and for an instance without a live session here.
+    pub(crate) fn webxdc_realtime_join(
+        &self,
+        account: AccountId,
+        instance: hub_core::webxdc::WebxdcInstanceId,
+    ) -> Result<hub_app::WebxdcRealtimeChannel, DesktopStateError> {
+        self.require_app_unlocked()?;
+        if self.event_account_id() != Some(account) {
+            return Err(DesktopStateError::Webxdc("webxdc_unavailable"));
+        }
+        let record = self
+            .app
+            .webxdc()
+            .instance(account, &instance)
+            .map_err(super::map_webxdc_error)?
+            .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
+        if self.chat_lock_blocks(webxdc_lock_target(&record)) {
+            return Err(DesktopStateError::Webxdc("chat_locked"));
+        }
+        self.app
+            .join_webxdc_realtime(account, instance)
+            .map_err(|_| DesktopStateError::Webxdc("webxdc_unavailable"))
+    }
+
+    /// Note 33, S7: leave `instance`'s realtime channel.
+    pub(crate) fn webxdc_realtime_leave(
+        &self,
+        account: AccountId,
+        instance: hub_core::webxdc::WebxdcInstanceId,
+    ) {
+        self.app.leave_webxdc_realtime(account, instance);
+    }
+
+    /// Note 33, S7: send one realtime frame to the instance's peer over live
+    /// connections only. Refused under either lock; a frame the network cannot
+    /// take is gone.
+    pub(crate) async fn webxdc_realtime_send(
+        &self,
+        account: AccountId,
+        instance: hub_core::webxdc::WebxdcInstanceId,
+        frame: Vec<u8>,
+    ) -> Result<hub_app::WebxdcRealtimeSendOutcome, DesktopStateError> {
+        // As typing: `network` is read on its own, never under `operations`.
+        let (sender, running) = {
+            let network = self.network.lock().await;
+            let sender = network
+                .dm_typing_sender()
+                .ok_or(DesktopStateError::FriendNetworkUnavailable)?;
+            (sender, network.running_identity().map(|i| i.account_id()))
+        };
+        self.require_app_unlocked()?;
+        if running != Some(account) || self.event_account_id() != Some(account) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        let record = self
+            .app
+            .webxdc()
+            .instance(account, &instance)
+            .map_err(super::map_webxdc_error)?
+            .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
+        if self.chat_lock_blocks(webxdc_lock_target(&record)) {
+            self.app.leave_webxdc_realtime(account, instance);
+            return Err(DesktopStateError::Webxdc("chat_locked"));
+        }
+        sender
+            .send_app_realtime(instance, frame)
+            .await
+            .map_err(|_| DesktopStateError::Webxdc("webxdc_unavailable"))
+    }
+
     /// Open the persisted storage for `instance`, its record and bundle, and
     /// every stored update. The device is unlocked
     /// outside every lock, then revalidated under the read lock that serves the

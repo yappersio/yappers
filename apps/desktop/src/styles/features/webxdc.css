@@ -154,6 +154,19 @@
   min-inline-size: 0;
 }
 
+/* The name and, while the app's realtime channel is joined (S7), its Live badge. */
+.hub-scope-webxdc-pane.hub-part-name-row {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  min-inline-size: 0;
+}
+
+.hub-scope-webxdc-pane.hub-part-live {
+  display: inline-flex;
+  flex: none;
+}
+
 .hub-scope-webxdc-pane:is(.hub-part-name, .hub-part-from) {
   margin: 0;
   min-inline-size: 0;

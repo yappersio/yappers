@@ -263,13 +263,84 @@
     if (!flushing) deliver(update);
   }
 
+  // Realtime (note 33, S7): one channel at a time, joined on the first call.
+  // Frames are bytes, at most 128,000 each; the host drops what it cannot
+  // send or deliver at once, and nothing is kept for later.
+  var REALTIME_MAX_BYTES = 128000;
+  var realtimeChannel = null;
+  var realtimeListener = null;
+
+  function toBase64(bytes) {
+    var text = "";
+    for (var index = 0; index < bytes.length; index += 0x8000) {
+      text += String.fromCharCode.apply(null, bytes.subarray(index, index + 0x8000));
+    }
+    return btoa(text);
+  }
+
+  function fromBase64(data) {
+    var text = atob(data);
+    var bytes = new Uint8Array(text.length);
+    for (var index = 0; index < text.length; index += 1) {
+      bytes[index] = text.charCodeAt(index);
+    }
+    return bytes;
+  }
+
+  function joinRealtimeChannel() {
+    if (realtimeChannel !== null) {
+      throw new Error("webxdc realtime channel is already joined");
+    }
+    var left = false;
+    var channel = {
+      setListener: function (listener) {
+        if (left) return;
+        realtimeListener = typeof listener === "function" ? listener : null;
+      },
+      send: function (data) {
+        if (left) throw new Error("webxdc realtime channel was left");
+        if (!(data instanceof Uint8Array)) {
+          throw new TypeError("webxdc realtime data must be a Uint8Array");
+        }
+        if (data.length > REALTIME_MAX_BYTES) {
+          throw new Error("webxdc realtime data exceeds 128000 bytes");
+        }
+        post({ type: "realtime-send", data: toBase64(data) });
+      },
+      leave: function () {
+        if (left) return;
+        left = true;
+        realtimeChannel = null;
+        realtimeListener = null;
+        post({ type: "realtime-leave" });
+      }
+    };
+    realtimeChannel = Object.freeze(channel);
+    post({ type: "realtime-join" });
+    return realtimeChannel;
+  }
+
+  function receiveRealtime(data) {
+    if (realtimeChannel === null || realtimeListener === null) return;
+    var bytes;
+    try {
+      bytes = fromBase64(String(data));
+    } catch (_) {
+      return;
+    }
+    try {
+      realtimeListener(bytes);
+    } catch (_) {}
+  }
+
   var api = {
     selfAddr: initial.selfAddr,
     selfName: initial.selfName,
     sendUpdate: sendUpdate,
     setUpdateListener: setUpdateListener,
     sendUpdateInterval: 1000,
-    sendUpdateMaxSize: 16000
+    sendUpdateMaxSize: 16000,
+    joinRealtimeChannel: joinRealtimeChannel
   };
   api.yappers = Object.freeze({
     api: 1,
@@ -287,6 +358,16 @@
     });
   } catch (_) {
     window.webxdc = Object.freeze(api);
+  }
+
+  try {
+    Object.defineProperty(window, "__webxdcReceiveRealtime", {
+      configurable: false,
+      enumerable: false,
+      value: receiveRealtime
+    });
+  } catch (_) {
+    window.__webxdcReceiveRealtime = receiveRealtime;
   }
 
   try {

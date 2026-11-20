@@ -221,13 +221,16 @@ mod tests {
             "MAX_QUEUED_BYTES",
             "SEND_SPACING_MS",
             "webxdc sendUpdate queue is full",
+            // Note 33, S7: realtime, bytes only, through the same bridge.
+            "joinRealtimeChannel: joinRealtimeChannel",
+            "REALTIME_MAX_BYTES = 128000",
+            "type: \"realtime-send\"",
+            "type: \"realtime-join\"",
+            "type: \"realtime-leave\"",
+            "__webxdcReceiveRealtime",
         ] {
             assert!(WEBXDC_JS.contains(token), "the API must expose {token}");
         }
-        assert!(
-            !WEBXDC_JS.contains("joinRealtimeChannel"),
-            "realtime is not part of S2"
-        );
         assert!(
             !WEBXDC_JS.contains("localhost") && !WEBXDC_JS.contains("http"),
             "the API must not name a network origin"

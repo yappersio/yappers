@@ -14,6 +14,8 @@ mod bridge;
 #[cfg(desktop)]
 mod hints;
 #[cfg(desktop)]
+mod realtime;
+#[cfg(desktop)]
 mod runner;
 
 #[cfg(desktop)]
@@ -96,6 +98,8 @@ pub(crate) struct WebxdcStatus {
     pub(crate) updates: u64,
     pub(crate) last_serial: u64,
     pub(crate) last_seen_serial: u64,
+    /// Note 33, S7: the open view joined its realtime channel.
+    pub(crate) realtime: bool,
     pub(crate) heartbeats: u64,
     pub(crate) storage_bytes: usize,
     pub(crate) storage_error: bool,
@@ -139,6 +143,7 @@ impl WebxdcStatus {
             updates: 0,
             last_serial: 0,
             last_seen_serial: 0,
+            realtime: false,
             heartbeats: 0,
             storage_bytes: 0,
             storage_error: false,
@@ -1475,6 +1480,8 @@ pub(crate) async fn close_for_account_change(app: &AppHandle) {
 pub(crate) async fn hide_for_lock(app: &AppHandle) {
     #[cfg(desktop)]
     {
+        // A locked app takes part in no realtime session (note 33, S7).
+        status_slot().runner.leave_realtime();
         if status_slot().runner.is_open()
             && status_slot().runner.set_visible(app, false).await.is_err()
         {

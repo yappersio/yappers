@@ -5,6 +5,7 @@ import {
   parseWebxdcAppRoom,
   parseWebxdcChannelInstance,
   parseWebxdcInstance,
+  parseWebxdcRealtimeChange,
   parseWebxdcStatus,
   webxdcAppRoom,
   webxdcChannelInstance,
@@ -42,6 +43,13 @@ describe("mini app bridge", () => {
     expect(() => parseWebxdcInstance({ ...instance, url: "https://example.com" })).toThrow();
     expect(() => parseWebxdcInstance({ ...instance, context: "web" })).toThrow();
     expect(() => parseWebxdcInstance({ ...instance, instance: "../x" })).toThrow();
+  });
+
+  it("reads a realtime change and refuses any other shape", () => {
+    expect(parseWebxdcRealtimeChange({ instance: "b".repeat(32), live: true })).toEqual({ instance: "b".repeat(32), live: true });
+    expect(() => parseWebxdcRealtimeChange({ instance: "b".repeat(32), live: "yes" })).toThrow();
+    expect(() => parseWebxdcRealtimeChange({ instance: "not hex", live: false })).toThrow();
+    expect(() => parseWebxdcRealtimeChange({ instance: "b".repeat(32), live: false, peer: "x" })).toThrow();
   });
 
   it("reads the status fields the pane uses", () => {
