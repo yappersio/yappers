@@ -1307,10 +1307,13 @@ mod tests {
     async fn the_gate_uses_the_app_password_and_a_hidden_entry_reports_no_unread() {
         let (_directory, state) = ready_state(Some("gate-pass")).await;
         let wrong = state.chat_lock_open(gate("wrong")).await.unwrap_err();
-        assert!(
-            serde_json::to_value(&wrong).unwrap()["retryAtMs"].is_number(),
-            "a wrong entry names its retry wait"
-        );
+        let retry_at_ms = serde_json::to_value(&wrong).unwrap()["retryAtMs"]
+            .as_u64()
+            .expect("a wrong entry names its retry wait");
+        // The miss's backoff runs from before its password check; a fast machine finishes that
+        // check inside it, so wait it out before the right entry.
+        let wait_ms = retry_at_ms.saturating_sub(now_ms().unwrap());
+        tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
         let session = state.chat_lock_open(gate("gate-pass")).await.unwrap();
         assert!(session.status.session_open);
         state.chat_lock_set_code(Some("kilit-1234")).await.unwrap();
