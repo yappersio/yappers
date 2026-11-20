@@ -135,6 +135,7 @@ windows = { workspace = true, features = [
     "Networking_Connectivity",
     "Security_Credentials_UI",
     "UI_Notifications",
+    "Win32_Globalization",
     "Win32_Security",
     "Win32_System_DataExchange",
     "Win32_System_Power",

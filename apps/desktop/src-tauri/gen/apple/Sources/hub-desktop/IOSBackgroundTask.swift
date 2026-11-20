@@ -11,11 +11,11 @@ public func iosBackgroundTaskBegin() -> UInt64 {
   let begin = { () -> UInt64 in
     let id = nextTask
     nextTask += 1
+    // iOS calls the expiration handler on the main thread and wants the task ended before
+    // the handler returns.
     let task = UIApplication.shared.beginBackgroundTask(withName: "account-swap") {
-      DispatchQueue.main.async {
-        guard let held = tasks.removeValue(forKey: id) else { return }
-        UIApplication.shared.endBackgroundTask(held)
-      }
+      guard let held = tasks.removeValue(forKey: id) else { return }
+      UIApplication.shared.endBackgroundTask(held)
     }
     tasks[id] = task
     return id

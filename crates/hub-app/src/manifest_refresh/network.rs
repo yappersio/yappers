@@ -66,18 +66,27 @@ pub(crate) struct ManifestRefreshProcessState {
     pub(crate) accounts: usize,
 }
 
-pub(crate) fn process_state() -> ManifestRefreshProcessState {
-    fn count<T>(active: Option<&'static Mutex<BTreeSet<T>>>) -> usize {
+pub(crate) fn process_state(app: Option<&Arc<HubApp>>) -> ManifestRefreshProcessState {
+    fn count<T>(active: Option<&'static Mutex<BTreeSet<(usize, T)>>>, key: Option<usize>) -> usize
+    where
+        T: Ord,
+    {
+        let Some(key) = key else {
+            return 0;
+        };
         active.map_or(0, |active| {
             active
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .len()
+                .iter()
+                .filter(|(entry_key, _)| *entry_key == key)
+                .count()
         })
     }
+    let key = app.map(app_key);
     ManifestRefreshProcessState {
-        peers: count(MANIFEST_REFRESH_ACTIVE_PEERS.get()),
-        accounts: count(MANIFEST_REFRESH_ACTIVE_ACCOUNTS.get()),
+        peers: count(MANIFEST_REFRESH_ACTIVE_PEERS.get(), key),
+        accounts: count(MANIFEST_REFRESH_ACTIVE_ACCOUNTS.get(), key),
     }
 }
 
@@ -798,6 +807,16 @@ impl Drop for ManifestRefreshPeerGuard {
             active.remove(&self.key);
         }
     }
+}
+
+/// A held responder guard, for the process-state test that another app's
+/// light runtime must not fail this account's swap.
+#[cfg(test)]
+pub(crate) fn hold_peer_guard_for_test(
+    app: &Arc<HubApp>,
+    endpoint_id: IrohEndpointId,
+) -> impl Drop {
+    ManifestRefreshPeerGuard::acquire(app, endpoint_id).expect("the test guard is free")
 }
 
 struct ManifestRefreshAccountGuard {

@@ -86,15 +86,18 @@ pub(super) fn unanswered_request(
     Ok(Some((request_id, requested, history)))
 }
 
-/// DEV-03/REL-07: the peer's request that crossed with an outgoing pending request of this
+/// DEV-03/REL-07: the peer's request that crossed with a live outgoing pending request of this
 /// account. A request to someone who already requested you is an acceptance, so both sides
-/// accept the other's request and the pair settles as one friendship.
+/// accept the other's request and the pair settles as one friendship. Our own request is
+/// consent only while its lifetime runs and no later block (or restored ignore) superseded it;
+/// a stale unanswered request leaves the peer's request for the person to answer.
 #[allow(clippy::type_complexity)]
 pub(super) fn crossed_request(
     app: &HubApp,
     checkpoint: &AccountViewCheckpoint,
     local: AccountId,
     peer: AccountId,
+    now_ms: u64,
 ) -> Result<Option<(FriendRequestId, RequestPlain)>, ResyncError> {
     let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
     if !contacts
@@ -124,7 +127,7 @@ pub(super) fn crossed_request(
             .collect::<BTreeSet<_>>();
     let mut document = hub_viewbase::RelationshipDocument::load(body, &snapshot.bytes)?;
     let mut incoming = Vec::new();
-    let mut outgoing = BTreeSet::new();
+    let mut outgoing = Vec::new();
     let mut answered = BTreeSet::new();
     for record in document.records()? {
         if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
@@ -137,7 +140,10 @@ pub(super) fn crossed_request(
             if request.sender == peer && request.recipient == local {
                 incoming.push((FriendRequestId::from_bytes(request.request_id), request));
             } else if request.sender == local && request.recipient == peer {
-                outgoing.insert(FriendRequestId::from_bytes(request.request_id));
+                outgoing.push((
+                    FriendRequestId::from_bytes(request.request_id),
+                    request.created_at,
+                ));
             }
             continue;
         }
@@ -149,10 +155,26 @@ pub(super) fn crossed_request(
             answered.insert(request);
         }
     }
-    if outgoing.is_empty() || outgoing.iter().all(|id| answered.contains(id)) {
+    if outgoing.is_empty() {
         return Ok(None);
     }
-    let now_ms = hub_core::time::unix_now_ms_saturating();
+    let blocks = app.store().account_block_intervals(local, peer)?;
+    let restored_ignores = app.store().restored_ignores(local)?;
+    let live_own_request = outgoing.iter().any(|(id, created_at)| {
+        !answered.contains(id)
+            && created_at
+                .checked_add(hub_crypto::mailbox::REQUEST_LIFETIME_MS)
+                .is_some_and(|deadline| now_ms < deadline)
+            && !blocks
+                .iter()
+                .any(|interval| interval.blocked_at_ms > *created_at)
+            && restored_ignores
+                .get(&peer)
+                .is_none_or(|ignored_at| *ignored_at <= *created_at)
+    });
+    if !live_own_request {
+        return Ok(None);
+    }
     let cutoff = now_ms.saturating_sub(RESYNC_WINDOW_MS);
     Ok(incoming
         .into_iter()

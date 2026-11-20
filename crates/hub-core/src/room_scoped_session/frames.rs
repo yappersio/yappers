@@ -386,6 +386,15 @@ pub enum RoomScopedFrameKind {
         topic: RoomScopeId,
         objects: RoomScopedObjectHaves,
     },
+    /// Soundboard: the sender's device holds the clips of the sounds
+    /// `sounds` names -- 1 to 16 strictly ascending nonzero
+    /// `(sound id, content id)` pairs -- in the Space `topic` names, and may
+    /// serve them. A notice, sent only to peers in the Space and never
+    /// forwarded; a permit request still decides whether that peer serves.
+    SoundHave {
+        topic: RoomScopeId,
+        sounds: RoomScopedSoundHaves,
+    },
     /// P-KEY-BUNDLE: asks for parts of the key bundle `hash` names -- 0 its
     /// header, `i + 1` its chunk `i` -- from a peer that holds it as its
     /// sealer or a custodian. Any member may be served: every part is
@@ -1025,6 +1034,21 @@ impl RoomScopedFrameKind {
                 }
                 if objects.iter().any(|object| all_zero(object.as_bytes()))
                     || objects.windows(2).any(|pair| pair[0] >= pair[1])
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
+            Self::SoundHave { topic, sounds } => {
+                validate_gossip_topic(topic)?;
+                let sounds = sounds.as_slice();
+                if sounds.is_empty() {
+                    return Err(RoomScopedSessionShapeError::EmptySelector);
+                }
+                if sounds.iter().any(|sound| sound.validate_shape().is_err())
+                    || sounds
+                        .windows(2)
+                        .any(|pair| pair[0].sound_id >= pair[1].sound_id)
                 {
                     return Err(RoomScopedSessionShapeError::InvalidSelector);
                 }

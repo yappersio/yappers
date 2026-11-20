@@ -3,9 +3,18 @@
 // M6's call stage (`features/calls/CallSurface.tsx`): one tile grid, every
 // tile state, focus, paging, the Space Watch card and the Canvas panel.
 
-import { channelId, spaceId } from "../ids.mjs";
+import { accountId, channelId, spaceId } from "../ids.mjs";
 
 const TOKYO_LOUNGE_ROUTE = `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "lounge")}`;
+const AIKO_ROUTE = `/messages/classic/${accountId("aiko")}`;
+/** Aiko's chat starts locked in the preview; its gate opens it, then the call strip shows. */
+const OPEN_AIKO_CHAT = [
+  { kind: "wait-for", selector: "[data-locked-chat-gate] button" },
+  { kind: "click-target", selector: "[data-locked-chat-gate] button" },
+  // The chat's first read after opening raises the preview's two-second failure toast.
+  { kind: "wait", ms: 2_500 },
+  { kind: "wait-for", selector: "[data-call-expansion] .call-surface" },
+];
 
 /** The live camera pictures in the call stage. */
 const LIVE_CAMERA = '.call-surface .call-tile[data-kind="camera"][data-state="live"]';
@@ -95,13 +104,34 @@ export const VOICE_SCENARIOS = [
     { kind: "assert-call-roster", count: 5 },
     { kind: "wait", ms: 400 },
   ] },
-  // The owner's case: a Space voice channel with two connected and no cameras, the chat folded
-  // away for the whole stage width.
+  // The owner's case (2026-11-19): a direct call with no cameras is a strip of two equal squares
+  // over the conversation, the chat at full width under it.
+  { id: "call-media-dm-voice", world: "dm-call-in-call", route: AIKO_ROUTE, steps: [
+    ...OPEN_AIKO_CHAT,
+    { kind: "wait-for", selector: ".call-grid[data-voice-strip] > .call-tile" },
+    { kind: "wait", ms: 400 },
+  ] },
+  // The same call with Aiko's camera on: the strip grows to show the picture, the chat under it.
+  { id: "call-media-dm-camera", world: "dm-call-in-call", route: AIKO_ROUTE, steps: [
+    // The stream is announced before the chat opens, so the stage mounts with the camera bound.
+    { kind: "wait", ms: 1200 },
+    { kind: "seed-call-media", cameras: 1, dm: true },
+    { kind: "wait", ms: 1000 },
+    ...OPEN_AIKO_CHAT,
+    { kind: "wait-for", selector: LIVE_CAMERA },
+    { kind: "wait", ms: 600 },
+  ] },
+  // The same strip enlarged to the large stage (the chat hides until Shrink).
+  { id: "call-media-dm-large", world: "dm-call-in-call", route: AIKO_ROUTE, steps: [
+    ...OPEN_AIKO_CHAT,
+    { kind: "ensure-call-size", large: true },
+    { kind: "wait", ms: 500 },
+  ] },
+  // A Space voice channel with two connected and no cameras: the strip over the channel's chat.
   { id: "call-media-voice-owner", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
     { kind: "seed-call-media", cameras: 0, roster: 1 },
     { kind: "assert-call-roster", count: 2 },
     { kind: "ensure-context-closed" },
-    { kind: "ensure-call-chat", open: false },
     { kind: "wait", ms: 400 },
   ] },
   // The same voice channel before this device joins: the stage's own participant cards, with a
@@ -198,67 +228,20 @@ export const VOICE_SCENARIOS = [
     { kind: "click-target", selector: SCREEN_WATCH },
     { kind: "wait", ms: 90 },
   ] },
-  // The chat folded away: the whole stage width, so the camera strip stands beside the picture.
-  { id: "call-media-five-focus-wide", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+  // Enlarged: the large stage takes the whole place and the chat hides; Shrink returns the strip.
+  { id: "call-media-five-large", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
     { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
     { kind: "wait-for", selector: LIVE_SCREEN },
     { kind: "click-target", selector: SCREEN_WATCH },
     { kind: "wait-for", selector: FOCUS_SCREEN },
-    { kind: "click-target", selector: '[data-call-part="chat"]' },
+    { kind: "ensure-call-size", large: true },
     { kind: "wait", ms: 500 },
   ] },
-  // M6 round 3: the chat beside a live screen and cameras. Open and closed keep the Space sidebar;
-  // folded keeps both side columns and lets the 34% split fall under 280 (widening the second
-  // column where this viewport's split still fits it).
-  { id: "call-media-chat-open", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
-    { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
-    { kind: "wait-for", selector: LIVE_SCREEN },
-    { kind: "wait-for", selector: LIVE_CAMERA },
-    { kind: "ensure-context-closed" },
-    { kind: "wait", ms: 300 },
-    { kind: "ensure-call-chat", open: true },
-    { kind: "wait", ms: 300 },
-  ] },
-  // The open chat beside both side columns, where this viewport's 34% share still reaches 280.
-  { id: "call-media-chat-open-both", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
-    { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
-    { kind: "wait-for", selector: LIVE_SCREEN },
-    { kind: "wait-for", selector: LIVE_CAMERA },
-    { kind: "ensure-context-open" },
+  { id: "call-media-voice-large", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 0, roster: 4 },
+    { kind: "assert-call-roster", count: 5 },
+    { kind: "ensure-call-size", large: true },
     { kind: "wait", ms: 500 },
-  ] },
-  { id: "call-media-chat-closed", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
-    { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
-    { kind: "wait-for", selector: LIVE_SCREEN },
-    { kind: "wait-for", selector: LIVE_CAMERA },
-    { kind: "ensure-context-closed" },
-    { kind: "wait", ms: 300 },
-    { kind: "ensure-call-chat", open: true },
-    { kind: "ensure-call-chat", open: false },
-    { kind: "ensure-context-open" },
-    { kind: "wait", ms: 400 },
-  ] },
-  { id: "call-media-chat-folded", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
-    { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
-    { kind: "wait-for", selector: LIVE_SCREEN },
-    { kind: "wait-for", selector: LIVE_CAMERA },
-    { kind: "ensure-context-open" },
-    { kind: "wait", ms: 400 },
-    { kind: "fold-call-chat" },
-    { kind: "wait", ms: 300 },
-  ] },
-  // M6 round 4: the layout folds the chat, and the Chat key opens it anyway; the stage shrinks.
-  { id: "call-media-chat-forced", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
-    { kind: "seed-call-media", cameras: 3, roster: 5, screen: true },
-    { kind: "wait-for", selector: LIVE_SCREEN },
-    { kind: "wait-for", selector: LIVE_CAMERA },
-    { kind: "ensure-context-open" },
-    { kind: "wait", ms: 400 },
-    { kind: "fold-call-chat" },
-    { kind: "wait", ms: 300 },
-    { kind: "ensure-call-chat", open: true },
-    { kind: "wait", ms: 400 },
-    { kind: "assert-call-layout" },
   ] },
   // The Canvas panel (one floating call panel per Canvas) and the classic host it outranks.
   { id: "call-media-canvas", world: "workspaces-three", route: "/workspaces", steps: [

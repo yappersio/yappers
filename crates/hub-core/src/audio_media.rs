@@ -28,6 +28,7 @@ use crate::{
         MEDIA_KEY_GRANT_UNSIGNED_BYTES, SMALL_EXTENSION_BYTES,
     },
     message::MessageType,
+    soundboard::{SoundboardPlay, SoundboardShapeError},
     video_media::StreamControl,
     wire::{
         AudioCodecProfile, ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, WireVersion,
@@ -357,6 +358,9 @@ pub enum MediaControlMessage {
     /// Tag 3: one hop's link-level video key for its direction of the link,
     /// used by every video lane this device sends on it.
     VideoKey(SignedMediaKeyGrant),
+    /// Tag 4: one sender-signed soundboard play, carried on a direct call's
+    /// live-audio control stream.
+    Soundboard(SoundboardPlay),
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a message as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded message carries it and no build
@@ -383,6 +387,10 @@ impl Serialize for MediaControlMessage {
             Self::VideoKey(grant) => {
                 tuple.serialize_element(&3_u32)?;
                 tuple.serialize_element(grant)?;
+            }
+            Self::Soundboard(play) => {
+                tuple.serialize_element(&4_u32)?;
+                tuple.serialize_element(play)?;
             }
             Self::Unknown { tag } => {
                 tuple.serialize_element(&u32::from(*tag))?;
@@ -415,6 +423,7 @@ impl<'de> Deserialize<'de> for MediaControlMessage {
                     1 => MediaControlMessage::MediaKeyGrant(body(&mut sequence, &self)?),
                     2 => MediaControlMessage::Stream(body(&mut sequence, &self)?),
                     3 => MediaControlMessage::VideoKey(body(&mut sequence, &self)?),
+                    4 => MediaControlMessage::Soundboard(body(&mut sequence, &self)?),
                     // Not this build's to read past: the message stops here,
                     // and the codec reports it unknown.
                     tag => MediaControlMessage::Unknown {
@@ -451,6 +460,9 @@ impl CanonicalBody for MediaControlMessage {
             Self::Stream(nested_field_0) => {
                 crate::codec::validate_nested_body(nested_field_0)?;
             }
+            Self::Soundboard(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
             _ => {}
         }
         Ok(())
@@ -467,6 +479,7 @@ impl CanonicalBody for MediaControlMessage {
             Self::ReceiverReport(_)
             | Self::MediaKeyGrant(_)
             | Self::VideoKey(_)
+            | Self::Soundboard(_)
             | Self::Unknown { .. } => None,
         }
     }
@@ -481,6 +494,10 @@ impl CanonicalBody for MediaControlMessage {
                 .map_err(|_| CanonicalShapeError::new("invalid media-control-message-v1 grant")),
             Self::VideoKey(grant) => grant.validate_shape().map_err(|_| {
                 CanonicalShapeError::new("invalid media-control-message-v1 video key")
+            }),
+            Self::Soundboard(play) => play.validate_shape().map_err(|error| match error {
+                SoundboardShapeError::UnknownScope(tag) => CanonicalShapeError::unknown(tag),
+                _ => CanonicalShapeError::new("invalid media-control-message-v1 soundboard play"),
             }),
             Self::Stream(control) => control
                 .validate_shape()

@@ -280,9 +280,12 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
             .map_err(|failure| StartupCommandError::new(failure.code()))?
         {
             Some(slot) => slot,
-            // Still no single choice: the page stays on the picker.
+            // Still no single choice: the page stays on the picker, with every eligible
+            // ready slot's light runtime.
             None => {
                 startup.set_failure(None);
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                crate::account_host::spawn_light_reconcile(&app);
                 return Ok(());
             }
         },

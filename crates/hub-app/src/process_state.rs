@@ -6,6 +6,10 @@
 //! non-zero count means a task or a guard of the old account is still alive:
 //! the switch reports it rather than pretending the process is clean.
 
+use std::sync::Arc;
+
+use crate::HubApp;
+
 /// The process-wide users a swap found still alive.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProcessStateUsers {
@@ -41,13 +45,17 @@ pub struct ProcessStateBusy {
 }
 
 /// Clears every process-wide cache and drops every cached secret this crate
-/// owns, then reports any account-keyed registry that still has a live user.
+/// owns, then reports any account-keyed registry of `old` that still has a
+/// live user. `None` means no old runtime is left to count (a retry whose
+/// earlier drain finished): only the caches are cleared.
 ///
 /// The caller runs this at step 6 of a swap, after the old runtime's tasks
-/// have been aborted and joined. The clean-image cache is cleared; the
-/// mailbox request-anchor cache and the macOS/iOS DEK cache are dropped and
+/// have been aborted and joined. Another account's live guard -- a light
+/// runtime of an inactive slot -- is not the old account's work and must not
+/// fail the swap. The clean-image cache is cleared; the mailbox
+/// request-anchor cache and the macOS/iOS DEK cache are dropped and
 /// zeroized. Warning rate limits and removal-bypass windows are forgotten.
-pub async fn forget_process_state() -> Result<(), ProcessStateBusy> {
+pub async fn forget_process_state(old: Option<&Arc<HubApp>>) -> Result<(), ProcessStateBusy> {
     crate::clean_image_cache().clear();
     hub_store::mailbox::requests::forget_anchor_cache();
     hub_crypto::purge_system_dek_cache().await;
@@ -56,11 +64,11 @@ pub async fn forget_process_state() -> Result<(), ProcessStateBusy> {
     crate::account_sync_runtime::forget_warn_state();
     crate::relationship_freeze_evidence::forget_process_state();
 
-    let manifest = crate::manifest_refresh::manifest_refresh_process_state();
+    let manifest = crate::manifest_refresh::manifest_refresh_process_state(old);
     let users = ProcessStateUsers {
         manifest_peers: manifest.peers,
         manifest_accounts: manifest.accounts,
-        profile_locks: crate::profile_photo::process_state_locks(),
+        profile_locks: crate::profile_photo::process_state_locks(old.map(Arc::as_ref)),
         dht_nodes: usize::from(hub_net::dht::installed().is_some()),
         #[cfg(test)]
         protocol_hooks: crate::account_protocol_server::process_state_hooks(),
@@ -100,7 +108,7 @@ mod tests {
             })),
         );
 
-        let _ = forget_process_state().await;
+        let _ = forget_process_state(None).await;
 
         assert!(cache.get(&key).is_none());
     }
@@ -108,7 +116,7 @@ mod tests {
     #[tokio::test]
     async fn forgetting_the_process_state_forgets_contact_skip_warnings() {
         let account = AccountId::from_bytes([11; 32]);
-        let _ = forget_process_state().await;
+        let _ = forget_process_state(None).await;
         assert!(crate::account_sync::contact_skip_warning_admitted(
             account,
             "process-state-test"
@@ -118,7 +126,7 @@ mod tests {
             "process-state-test"
         ));
 
-        let _ = forget_process_state().await;
+        let _ = forget_process_state(None).await;
 
         assert!(crate::account_sync::contact_skip_warning_admitted(
             account,
@@ -128,7 +136,7 @@ mod tests {
 
     #[tokio::test]
     async fn forgetting_the_process_state_forgets_pass_failure_warnings() {
-        let _ = forget_process_state().await;
+        let _ = forget_process_state(None).await;
         assert!(crate::account_sync_runtime::pass_failure_warning_admitted(
             "process-state-test"
         ));
@@ -136,7 +144,7 @@ mod tests {
             "process-state-test"
         ));
 
-        let _ = forget_process_state().await;
+        let _ = forget_process_state(None).await;
 
         assert!(crate::account_sync_runtime::pass_failure_warning_admitted(
             "process-state-test"
@@ -147,13 +155,13 @@ mod tests {
     async fn forgetting_the_process_state_forgets_removal_bypass_windows() {
         let local = AccountId::from_bytes([12; 32]);
         let peer = AccountId::from_bytes([13; 32]);
-        let _ = forget_process_state().await;
+        let _ = forget_process_state(None).await;
         crate::relationship_freeze_evidence::remember_bypass(local, peer);
         assert!(crate::relationship_freeze_evidence::bypass_remembered(
             local, peer
         ));
 
-        let _ = forget_process_state().await;
+        let _ = forget_process_state(None).await;
 
         assert!(!crate::relationship_freeze_evidence::bypass_remembered(
             local, peer
@@ -166,25 +174,55 @@ mod tests {
     #[tokio::test]
     async fn a_held_profile_photo_lock_makes_the_process_state_busy() {
         let directory = tempfile::tempdir().unwrap();
-        let app = crate::HubApp::open(Some(directory.path())).unwrap();
+        let app = Arc::new(crate::HubApp::open(Some(directory.path())).unwrap());
         let owner = AccountId::from_bytes([14; 32]);
 
-        let before_locks = match forget_process_state().await {
+        let before_locks = match forget_process_state(Some(&app)).await {
             Ok(()) => 0,
             Err(busy) => busy.users.profile_locks,
         };
 
         let lock = crate::profile_photo::owner_lock(&app, owner);
-        let busy = forget_process_state()
+        let busy = forget_process_state(Some(&app))
             .await
             .expect_err("a held profile-photo lock must make the process state busy");
         assert_eq!(busy.users.profile_locks, before_locks + 1);
         drop(lock);
 
-        let after_locks = match forget_process_state().await {
+        let after_locks = match forget_process_state(Some(&app)).await {
             Ok(()) => 0,
             Err(busy) => busy.users.profile_locks,
         };
         assert_eq!(after_locks, before_locks);
+    }
+
+    /// H1: a light runtime of another account holds process-wide guards while a
+    /// swap runs. They belong to its app, not to the account being swapped
+    /// away, so they must not make the old account's process state busy.
+    #[tokio::test]
+    async fn another_apps_guard_does_not_make_this_accounts_process_state_busy() {
+        let directory_a = tempfile::tempdir().unwrap();
+        let app_a = Arc::new(crate::HubApp::open(Some(directory_a.path())).unwrap());
+        let directory_b = tempfile::tempdir().unwrap();
+        let app_b = Arc::new(crate::HubApp::open(Some(directory_b.path())).unwrap());
+
+        let light_lock = crate::profile_photo::owner_lock(&app_b, AccountId::from_bytes([15; 32]));
+        let manifest_guard = crate::manifest_refresh::hold_peer_guard_for_test(
+            &app_b,
+            hub_core::ids::IrohEndpointId::from_bytes([16; 32]),
+        );
+        let result = forget_process_state(Some(&app_a)).await;
+        assert!(
+            result.is_ok(),
+            "another app's light guard made the old account busy: {result:?}"
+        );
+
+        let busy = forget_process_state(Some(&app_b))
+            .await
+            .expect_err("the guard's own app must still report it");
+        assert_eq!(busy.users.profile_locks, 1);
+        assert_eq!(busy.users.manifest_peers, 1);
+        drop(manifest_guard);
+        drop(light_lock);
     }
 }

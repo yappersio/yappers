@@ -388,6 +388,23 @@ impl DeviceKeyBundle {
         sign(&self.signing_key.0, unsigned)
     }
 
+    /// Signs one soundboard play as the device its person pressed from; the
+    /// play must be well formed and name this device and generation.
+    pub fn sign_soundboard_play(
+        &self,
+        unsigned: hub_core::soundboard::SoundboardPlayUnsigned,
+    ) -> Result<hub_core::soundboard::SoundboardPlay, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.sender_device_id != self.device_id
+            || unsigned.sender_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign(&self.signing_key.0, unsigned)
+    }
+
     /// Signs a voice state as its participant device (plan milestone M12);
     /// the state must be well formed and name this device and generation.
     pub fn sign_voice_state(

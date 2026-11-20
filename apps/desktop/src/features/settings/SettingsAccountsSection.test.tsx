@@ -7,6 +7,11 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import { accountsStore } from "../../features/accounts/accountsStore";
 import { SettingsAccountsSection } from "./SettingsAccountsSection";
 
+const mobileRuntime = vi.hoisted(() => ({ mobile: false }));
+vi.mock("../../shared/platform/mobileRuntime", () => ({
+  isMobileRuntime: () => mobileRuntime.mobile,
+}));
+
 const ACTIVE = "0123456789abcdef";
 const OTHER = "fedcba9876543210";
 
@@ -43,6 +48,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  mobileRuntime.mobile = false;
   accountsStore.setState({ entries: null, loading: false, error: null });
 });
 
@@ -62,8 +68,30 @@ describe("Settings › Accounts", () => {
     expect(html).toContain('placeholder="Aiko"');
     expect(html).toContain(enCatalog.accounts.remove.ok);
     expect(html).toContain(enCatalog.accounts.remove.inactive);
+    expect(html).toContain(enCatalog.accounts.keepConnected.label);
+    expect(html).toContain(enCatalog.accounts.keepConnected.description);
+    expect(html.match(/role="switch"/g)).toHaveLength(1);
     expect(html.match(/data-scope="info-tip" data-part="trigger"/g)).toHaveLength(1);
     expect(html.match(/data-part="avatar"[^>]*data-size="xl"/g)).toHaveLength(2);
+  });
+
+  it("offers the light-mode switch only when another account exists", () => {
+    accountsStore.setState({ entries: [entry()], loading: false, error: null });
+    const html = draw();
+    expect(html).not.toContain(enCatalog.accounts.keepConnected.label);
+    expect(html).not.toContain('role="switch"');
+  });
+
+  it("hides the light-mode switch on mobile, where no light runtime exists", () => {
+    mobileRuntime.mobile = true;
+    accountsStore.setState({
+      entries: [entry(), entry({ slot: OTHER, active: false })],
+      loading: false,
+      error: null,
+    });
+    const html = draw();
+    expect(html).not.toContain(enCatalog.accounts.keepConnected.label);
+    expect(html).not.toContain('role="switch"');
   });
 
   it("shows the state a slot needs attention or is not set up", () => {

@@ -175,6 +175,7 @@ frame_kinds! {
     // #170: the member's sealed Space push registration and the waker's answer.
     67 => WakeRegister { revision, registration, ext },
     68 => WakeRegistered { room, revision, state, ext },
+    69 => SoundHave { topic, sounds },
 }
 
 #[cfg(test)]

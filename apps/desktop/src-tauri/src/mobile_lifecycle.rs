@@ -22,15 +22,16 @@ pub(crate) fn mark_main_window_shown(_app: &AppHandle) {}
 pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     if let RunEvent::WindowEvent { event, .. } = &event {
-        // Record the lifecycle even while a swap runs: the new account applies it at its open.
-        if let Some(host) = app.try_state::<crate::account_host::AccountHost>() {
-            match event {
-                tauri::WindowEvent::Suspended => host.foreground_changed(false),
-                tauri::WindowEvent::Resumed => host.foreground_changed(true),
-                _ => {}
-            }
-        }
-        if let Some(state) = crate::account_host::current(app.app_handle()) {
+        let foreground = match event {
+            tauri::WindowEvent::Suspended => Some(false),
+            tauri::WindowEvent::Resumed => Some(true),
+            _ => None,
+        };
+        // Recorded even while a swap runs, so the new account applies it at its open; the open
+        // account hears it at once (H1).
+        if let Some(state) = foreground
+            .and_then(|foreground| crate::account_host::foreground_changed(app, foreground))
+        {
             match event {
                 tauri::WindowEvent::Suspended => {
                     // #173 D5: the app going to the background closes the Locked chats session.
