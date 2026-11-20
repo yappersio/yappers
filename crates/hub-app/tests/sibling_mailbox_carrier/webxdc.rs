@@ -309,14 +309,14 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
             .await;
             let sender_record = instance_of(&d1, &INSTANCE).unwrap();
             assert_eq!(sender_record.created_by, account);
-            assert_eq!(sender_record.peer, friend_account);
+            assert_eq!(sender_record.dm_peer(), Some(friend_account));
             assert_eq!(sender_record.salt, SALT);
             assert_eq!(sender_record.manifest_name, "Shared list");
-            assert_eq!(sender_record.message_delivery_id, instance_delivery);
+            assert_eq!(sender_record.dm_delivery(), Some(instance_delivery));
             for sibling in [&d2, &d3] {
                 let record = instance_of(sibling, &INSTANCE).unwrap();
                 assert_eq!(record.created_by, account);
-                assert_eq!(record.peer, friend_account);
+                assert_eq!(record.dm_peer(), Some(friend_account));
                 assert_eq!(record.salt, SALT);
             }
             assert_eq!(instance_of(&friend, &INSTANCE).unwrap().created_by, account);

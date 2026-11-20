@@ -922,7 +922,7 @@ impl MessageArchiveRepository<'_> {
         let Some(record) = record else {
             return Ok(crate::WebxdcAuthorOutcome::UnknownInstance);
         };
-        if record.account != account || record.peer != peer {
+        if record.account != account || record.dm_peer() != Some(peer) {
             return Err(MessageArchiveStoreError::InvalidHistoryRequest);
         }
         let author_serial = record.next_sequence;

@@ -8832,6 +8832,65 @@ pub(super) fn mirror_indexed_attachment(
     }))
 }
 
+/// The mini app updates stored under the instance message
+/// `instance_create`, oldest first (by signed time, then id), each as
+/// `(created_at_ms, operation id)`: one prefix range of the instance's
+/// postings, whatever their standing ([`indexed_app_update`] judges each).
+pub(super) fn indexed_app_updates(
+    store: &Store,
+    instance_create: RoomOperationId,
+) -> Result<Vec<(u64, RoomOperationId)>, ScopedRoomError> {
+    let start = app_updates_key(instance_create, 0, RoomOperationId::from_bytes(ZERO_ID));
+    let end = app_updates_key(
+        instance_create,
+        u64::MAX,
+        RoomOperationId::from_bytes(MAX_ID),
+    );
+    store
+        .room_scoped_index_range(Table::AppUpdates, &start, &end, usize::MAX)?
+        .into_iter()
+        .map(|(key, _)| {
+            let mut input = RowReader(&key);
+            input.id()?;
+            let created_at_ms = input.u64()?;
+            let operation_id = RoomOperationId::from_bytes(input.id()?);
+            input.finish()?;
+            Ok((created_at_ms, operation_id))
+        })
+        .collect()
+}
+
+/// The mini app update `operation_id` in `channel_id`, when this device
+/// stores it with effect: its content row says so and the channel's
+/// permissions are settled. `None` for one without effect -- written after
+/// its author lost `send_message` or write access, was kicked or banned, or
+/// on a lane a denial cut -- and for any other operation.
+pub(super) fn indexed_app_update(
+    store: &Store,
+    channel_id: RoomChannelId,
+    operation_id: RoomOperationId,
+) -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
+    let Some(raw) = store.room_scoped_index_get(Table::Content, &content_key(operation_id))? else {
+        return Ok(None);
+    };
+    let row = ContentRow::decode(&raw)?;
+    if row.kind != ContentKind::AppUpdate
+        || row.standing != ContentStanding::Effective
+        || row.chain.lane.channel_id != channel_id
+    {
+        return Ok(None);
+    }
+    let Some(operation) =
+        store.room_scoped_durable_operation(row.chain.lane_scope, operation_id)?
+    else {
+        return Ok(None);
+    };
+    if permission_scope_dirty(store, operation.unsigned.id_body.scope.room_id, channel_id)? {
+        return Ok(None);
+    }
+    Ok(Some(operation))
+}
+
 pub(super) fn indexed_attachment(
     store: &Store,
     origin_operation_id: RoomOperationId,

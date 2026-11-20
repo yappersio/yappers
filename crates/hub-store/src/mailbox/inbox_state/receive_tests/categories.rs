@@ -201,7 +201,7 @@ fn root_signed_restore_grants_and_profile_carriers_use_existing_friend_rules() {
 /// from the receiving device, so no UI unlock has to fill the store's key slot first.
 #[test]
 fn a_mailbox_app_update_applies_to_its_instance_without_the_ui_key() {
-    use crate::webxdc_state::{WebxdcBundleRef, WebxdcContext, WebxdcInstance};
+    use crate::webxdc_state::{WebxdcBundleRef, WebxdcInstance, WebxdcPlace};
     use hub_core::{
         ids::{CiphertextBlobHash, ContentId},
         webxdc::{DirectMessageAppUpdate, WEBXDC_UPDATE_CONTENT_TYPE},
@@ -212,10 +212,11 @@ fn a_mailbox_app_update_applies_to_its_instance_without_the_ui_key() {
     let record = WebxdcInstance {
         account: f.local.account(),
         instance,
-        context: WebxdcContext::Dm,
         created_by: f.peer.account(),
-        peer: f.peer.account(),
-        message_delivery_id: DeliveryId::from_bytes([0x42; 16]),
+        place: WebxdcPlace::Dm {
+            peer: f.peer.account(),
+            message_delivery_id: DeliveryId::from_bytes([0x42; 16]),
+        },
         salt: [0x43; 32],
         manifest_name: "Shared list".to_owned(),
         icon_hash: None,

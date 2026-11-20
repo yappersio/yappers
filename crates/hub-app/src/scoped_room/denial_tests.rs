@@ -51,6 +51,10 @@ const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
 /// hold -- obtained, like `session_runtime_tests.rs`'s own, by binding one
 /// throwaway `LocalOnly` endpoint purely to move the device out of its vault
 /// session.
+/// Webxdc S5's channel mini app tests run on this file's members fixture.
+#[path = "app_lane_tests.rs"]
+mod app_lane_tests;
+
 struct TestAccount {
     _dir: tempfile::TempDir,
     app: Arc<HubApp>,

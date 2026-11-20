@@ -325,9 +325,9 @@ async fn the_peer_creates_the_instance_and_its_updates_are_verified_deduped_and_
         .unwrap();
     let record = fixture.instance(INSTANCE).expect("the instance row");
     assert_eq!(record.account, fixture.local_account());
-    assert_eq!(record.peer, fixture.peer_account());
+    assert_eq!(record.dm_peer(), Some(fixture.peer_account()));
     assert_eq!(record.created_by, fixture.peer_account());
-    assert_eq!(record.context, WebxdcContext::Dm);
+    assert_eq!(record.context(), WebxdcContext::Dm);
     assert_eq!(record.salt, SALT);
     assert_eq!(record.manifest_name, "Shared list");
     assert_eq!(record.icon_hash, Some([0x94; 32]));
@@ -684,7 +684,7 @@ async fn deleting_the_instance_message_removes_the_instance_and_its_updates() {
         .await
         .unwrap();
     assert_eq!(fixture.updates(INSTANCE).len(), 1);
-    let instance_delivery = fixture.instance(INSTANCE).unwrap().message_delivery_id;
+    let instance_delivery = fixture.instance(INSTANCE).unwrap().dm_delivery().unwrap();
     fixture
         .receive(
             hub_core::direct_message::DIRECT_MESSAGE_DELETE_CONTENT_TYPE,

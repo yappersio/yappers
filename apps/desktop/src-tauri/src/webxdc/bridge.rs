@@ -626,7 +626,7 @@ async fn save_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hub_store::{WebxdcContext, WebxdcInstance};
+    use hub_store::{WebxdcInstance, WebxdcPlace};
 
     fn bridge() -> Arc<Mutex<BridgeState>> {
         Arc::new(Mutex::new(BridgeState::default()))
@@ -652,10 +652,11 @@ mod tests {
                 &WebxdcInstance {
                     account,
                     instance,
-                    context: WebxdcContext::Dm,
                     created_by: account,
-                    peer,
-                    message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x12; 16]),
+                    place: WebxdcPlace::Dm {
+                        peer,
+                        message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x12; 16]),
+                    },
                     salt,
                     manifest_name: "Test app".to_owned(),
                     icon_hash: None,

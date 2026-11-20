@@ -44,6 +44,8 @@ pub use admission::{
 // are large enough on their own (streaming encryption, blob-store custody,
 // off-executor blocking work) to warrant it, matching how `read_marker` is
 // already its own sibling rather than living in `projection` or `mod.rs`.
+mod app_lane;
+pub use app_lane::ChannelAppSync;
 mod attachment_authoring;
 pub(crate) use attachment_authoring::repair_scoped_pins_page;
 mod attachment_export;
@@ -719,6 +721,19 @@ pub struct ScopedChannelNeighbors {
 pub enum ScopedRoomError {
     #[error(transparent)]
     PinStore(#[from] hub_store::ContentPinStoreError),
+    /// Webxdc S5: the local mini app store refused.
+    #[error(transparent)]
+    Webxdc(#[from] hub_store::WebxdcStateError),
+    /// Webxdc S5: the mini app instance is not a channel instance this device holds.
+    #[error("mini app instance is not in this channel")]
+    AppInstanceNotFound,
+    /// Webxdc S5: a mini app update that is not JSON text, is over its bounds, or an app
+    /// message that does not name exactly one bundle.
+    #[error("mini app update or app message is invalid")]
+    InvalidAppUpdate,
+    /// Webxdc S5: the mini app bundle is not downloaded on this device yet.
+    #[error("the mini app bundle is not downloaded")]
+    AppBundleNotDownloaded,
     #[error("Space limit reached ({limit}); leave a Space to join another")]
     SpaceLimitReached { limit: usize },
     #[error("local action admission changed; retry")]

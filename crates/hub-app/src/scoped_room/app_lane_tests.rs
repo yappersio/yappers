@@ -1,0 +1,287 @@
+//! Webxdc S5: mini apps in a channel (`super::super::app_lane`), on this
+//! file's members fixture: the instance message, updates round trip between
+//! three members, a late member catching up, a kick stopping writes and the
+//! per-author bound.
+
+use hub_core::content::ContentFileName;
+
+use super::*;
+use crate::scoped_room::ScopedOutgoingAttachment;
+
+/// A blob store of its own for an account that stages a bundle.
+async fn blobs() -> (tempfile::TempDir, hub_net::FilesystemBlobStore) {
+    let dir = tempfile::tempdir().expect("create blob directory");
+    let blobs = hub_net::FilesystemBlobStore::load(dir.path().join("blobs"))
+        .await
+        .expect("load blob store");
+    (dir, blobs)
+}
+
+/// `author` sends a mini app into `channel_id`: one `.xdc` file whose
+/// message starts the app. Returns the message's create operation id.
+async fn send_app(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    now_ms: u64,
+) -> RoomOperationId {
+    let (dir, blobs) = blobs().await;
+    let source = dir.path().join("checklist.xdc");
+    std::fs::write(&source, b"PK\x05\x06 a bundle stand-in").expect("write bundle");
+    let mut staged = author
+        .app
+        .scoped_rooms()
+        .stage_attachments(
+            &author.device,
+            &blobs,
+            room_id,
+            channel_id,
+            vec![ScopedOutgoingAttachment {
+                source_path: source,
+                file_name: ContentFileName::new("checklist.xdc".to_owned()).unwrap(),
+                media_type: hub_core::wire::ContentType::new("application/zip".to_owned()).unwrap(),
+            }],
+            now_ms,
+            None,
+        )
+        .await
+        .expect("stage the bundle");
+    staged
+        .start_app("Checklist", None)
+        .expect("the message starts an app");
+    author
+        .app
+        .scoped_rooms()
+        .commit_staged_attachments(&author.device, &mut staged, "", &[], None, now_ms + 1)
+        .expect("send the app")
+        .operation_id
+}
+
+/// `account`'s instance of the app `create` starts, materialized.
+fn instance(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create: RoomOperationId,
+) -> hub_store::WebxdcInstance {
+    let record = account
+        .app
+        .scoped_rooms()
+        .channel_app_instance(&account.device, room_id, channel_id, create, 9_000)
+        .expect("resolve the app")
+        .expect("the message starts an app");
+    account
+        .app
+        .scoped_rooms()
+        .sync_channel_app(&account.device, &record)
+        .expect("sync the app");
+    record
+}
+
+/// What `account`'s app holds, in serial order: (author, sequence, payload).
+fn updates(
+    account: &TestAccount,
+    record: &hub_store::WebxdcInstance,
+) -> Vec<(AccountId, u64, String)> {
+    let key = hub_crypto::WebxdcStorageKey::for_device(&account.device);
+    account
+        .app
+        .store()
+        .webxdc_state()
+        .updates(&key, record.account, &record.instance, 0, 1_000)
+        .expect("read the app's updates")
+        .into_iter()
+        .map(|update| {
+            (
+                update.author_account,
+                update.author_serial,
+                String::from_utf8(update.payload).unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn lane(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> RoomScopeIdBody {
+    let membership = current_lane(account, room_id, channel_id, account.account_id());
+    authoring::writer_scope(room_id, channel_id, account.account_id(), membership)
+}
+
+/// Three members of a group: the owner sends an app, every member resolves
+/// the same instance from the message, and updates written by two of them
+/// reach all three in the same order, with the lane's signed author and the
+/// author's own sequence.
+#[tokio::test]
+async fn three_members_share_an_apps_updates_through_their_lanes() {
+    let owner = TestAccount::create("s5-owner").await;
+    let bob = TestAccount::create("s5-bob").await;
+    let carol = TestAccount::create("s5-carol").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let create = send_app(&owner, room_id, channel_id, 2_000).await;
+    let owner_lane = lane(&owner, room_id, channel_id);
+    for member in [&bob, &carol] {
+        import_scope(&owner, member, room_id, owner_lane);
+    }
+    let owner_app = instance(&owner, room_id, channel_id, create);
+    let bob_app = instance(&bob, room_id, channel_id, create);
+    let carol_app = instance(&carol, room_id, channel_id, create);
+    assert_eq!(bob_app.instance, owner_app.instance);
+    assert_eq!(carol_app.instance, owner_app.instance);
+    assert_eq!(bob_app.created_by, owner.account_id());
+    assert!(updates(&carol, &carol_app).is_empty());
+
+    owner
+        .app
+        .scoped_rooms()
+        .send_channel_app_update(
+            &owner.device,
+            &owner_app,
+            r#"{"item":"milk"}"#,
+            "milk",
+            2_100,
+        )
+        .expect("the owner writes");
+    import_scope(&owner, &bob, room_id, owner_lane);
+    bob.app
+        .scoped_rooms()
+        .sync_channel_app(&bob.device, &bob_app)
+        .unwrap();
+    bob.app
+        .scoped_rooms()
+        .send_channel_app_update(&bob.device, &bob_app, r#"{"item":"eggs"}"#, "eggs", 2_200)
+        .expect("bob writes");
+    let bob_lane = lane(&bob, room_id, channel_id);
+    for (from, scope) in [(&owner, owner_lane), (&bob, bob_lane)] {
+        for to in [&owner, &bob, &carol] {
+            if from.account_id() != to.account_id() {
+                import_scope(from, to, room_id, scope);
+            }
+        }
+    }
+    let expected = vec![
+        (owner.account_id(), 1, r#"{"item":"milk"}"#.to_owned()),
+        (bob.account_id(), 1, r#"{"item":"eggs"}"#.to_owned()),
+    ];
+    for (account, record) in [(&owner, &owner_app), (&bob, &bob_app), (&carol, &carol_app)] {
+        account
+            .app
+            .scoped_rooms()
+            .sync_channel_app(&account.device, record)
+            .unwrap();
+        assert_eq!(updates(account, record), expected);
+    }
+    // A second pass judges nothing again.
+    let again = carol
+        .app
+        .scoped_rooms()
+        .sync_channel_app(&carol.device, &carol_app)
+        .unwrap();
+    assert_eq!(again, crate::scoped_room::ChannelAppSync::default());
+}
+
+/// A member who catches the channel up only after the app was used gets
+/// every update through the channel's own sync, and its first resolve of
+/// the message is all the work it does for the app.
+#[tokio::test]
+async fn a_late_member_catches_up_on_every_update() {
+    let owner = TestAccount::create("s5-late-owner").await;
+    let carol = TestAccount::create("s5-late-carol").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&carol], 1_000);
+    let create = send_app(&owner, room_id, channel_id, 2_000).await;
+    let owner_app = instance(&owner, room_id, channel_id, create);
+    for (index, now_ms) in [2_100_u64, 2_200, 2_300].into_iter().enumerate() {
+        owner
+            .app
+            .scoped_rooms()
+            .send_channel_app_update(
+                &owner.device,
+                &owner_app,
+                &format!(r#"{{"n":{index}}}"#),
+                "",
+                now_ms,
+            )
+            .unwrap();
+    }
+    import_scope(&owner, &carol, room_id, lane(&owner, room_id, channel_id));
+    let carol_app = instance(&carol, room_id, channel_id, create);
+    let payloads: Vec<String> = updates(&carol, &carol_app)
+        .into_iter()
+        .map(|(_, _, payload)| payload)
+        .collect();
+    assert_eq!(payloads, [r#"{"n":0}"#, r#"{"n":1}"#, r#"{"n":2}"#]);
+}
+
+/// A kicked member's update written after the kick has no effect in the
+/// channel, so no member's app ever shows it; what it wrote before stays.
+#[tokio::test]
+async fn a_kick_stops_the_members_later_updates() {
+    let owner = TestAccount::create("s5-kick-owner").await;
+    let bob = TestAccount::create("s5-kick-bob").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let create = send_app(&owner, room_id, channel_id, 2_000).await;
+    import_scope(&owner, &bob, room_id, lane(&owner, room_id, channel_id));
+    let bob_app = instance(&bob, room_id, channel_id, create);
+    bob.app
+        .scoped_rooms()
+        .send_channel_app_update(&bob.device, &bob_app, r#"{"vote":1}"#, "", 2_100)
+        .unwrap();
+    let bob_lane = lane(&bob, room_id, channel_id);
+    import_scope(&bob, &owner, room_id, bob_lane);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, bob.account_id(), 3_000)
+        .expect("kick bob");
+    bob.app
+        .scoped_rooms()
+        .send_channel_app_update(&bob.device, &bob_app, r#"{"vote":2}"#, "", 3_100)
+        .unwrap();
+    import_scope(&bob, &owner, room_id, bob_lane);
+    let owner_app = instance(&owner, room_id, channel_id, create);
+    let payloads: Vec<String> = updates(&owner, &owner_app)
+        .into_iter()
+        .map(|(_, _, payload)| payload)
+        .collect();
+    assert_eq!(payloads, [r#"{"vote":1}"#]);
+}
+
+/// One member's burst is held to the per-author bucket: past it the store
+/// refuses the rest, every reader alike; the owner's own writes are never
+/// bounded.
+#[tokio::test]
+async fn one_members_burst_is_bounded_and_the_owner_is_not() {
+    let owner = TestAccount::create("s5-burst-owner").await;
+    let bob = TestAccount::create("s5-burst-bob").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let create = send_app(&owner, room_id, channel_id, 2_000).await;
+    import_scope(&owner, &bob, room_id, lane(&owner, room_id, channel_id));
+    let bob_app = instance(&bob, room_id, channel_id, create);
+    let burst = u64::from(hub_store::WEBXDC_AUTHOR_RATE_BURST);
+    for n in 0..=burst {
+        bob.app
+            .scoped_rooms()
+            .send_channel_app_update(&bob.device, &bob_app, &format!("{n}"), "", 2_100)
+            .unwrap();
+    }
+    import_scope(&bob, &owner, room_id, lane(&bob, room_id, channel_id));
+    let owner_app = owner
+        .app
+        .scoped_rooms()
+        .channel_app_instance(&owner.device, room_id, channel_id, create, 9_000)
+        .unwrap()
+        .unwrap();
+    let sync = owner
+        .app
+        .scoped_rooms()
+        .sync_channel_app(&owner.device, &owner_app)
+        .unwrap();
+    assert_eq!(sync.applied as u64, burst);
+    assert_eq!(sync.refused, 1);
+    for n in 0..=burst {
+        owner
+            .app
+            .scoped_rooms()
+            .send_channel_app_update(&owner.device, &owner_app, &format!("{n}"), "", 2_200)
+            .unwrap();
+    }
+    assert_eq!(updates(&owner, &owner_app).len() as u64, 2 * burst + 1);
+}

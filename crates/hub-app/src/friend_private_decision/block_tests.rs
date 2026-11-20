@@ -3348,10 +3348,11 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
             &hub_store::WebxdcInstance {
                 account: alice.account_id,
                 instance: INSTANCE,
-                context: hub_store::WebxdcContext::Dm,
                 created_by: bob.account_id,
-                peer: bob.account_id,
-                message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x52; 16]),
+                place: hub_store::WebxdcPlace::Dm {
+                    peer: bob.account_id,
+                    message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x52; 16]),
+                },
                 salt: [0x53; 32],
                 manifest_name: "Checklist".to_owned(),
                 icon_hash: None,

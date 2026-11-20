@@ -554,7 +554,7 @@ pub use scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink, ScopedJoinLi
 pub use scoped_link_display_hint::ScopedLinkDisplayHint;
 pub use scoped_room::ScopedMirrorStatus;
 pub use scoped_room::{
-    EstablishedScopedSession, JoinWorkError, MAX_SCOPED_CHANNEL_UNREAD_COUNT,
+    ChannelAppSync, EstablishedScopedSession, JoinWorkError, MAX_SCOPED_CHANNEL_UNREAD_COUNT,
     MAX_SCOPED_MESSAGE_PAGE_MESSAGES, MAX_SCOPED_MESSAGE_REACTORS,
     MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS, MAX_SCOPED_PINNED_PAGE_MESSAGES,
     MAX_SCOPED_REACTION_CHIPS, SCOPED_ATTACHMENT_MAX_FILE_BYTES, SCOPED_JOIN_FRAME_READ_TIMEOUT,

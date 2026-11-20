@@ -608,10 +608,11 @@ fn apply_webxdc_in_write(
         &crate::WebxdcInstance {
             account: webxdc.account,
             instance: webxdc.instance,
-            context: crate::WebxdcContext::Dm,
             created_by: webxdc.created_by,
-            peer: webxdc.peer,
-            message_delivery_id: webxdc.message_delivery_id,
+            place: crate::WebxdcPlace::Dm {
+                peer: webxdc.peer,
+                message_delivery_id: webxdc.message_delivery_id,
+            },
             salt: webxdc.salt,
             manifest_name: webxdc.manifest_name.clone(),
             icon_hash: webxdc.icon_hash,

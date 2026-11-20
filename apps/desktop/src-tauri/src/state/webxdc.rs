@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use hub_app::webxdc::{WebxdcDeliveredUpdate, WebxdcOpenSnapshot, decode_instance_hex};
 use hub_core::ids::AccountId;
 use hub_crypto::{MAX_WEBXDC_STORAGE_PLAINTEXT_BYTES, OsEntropy, WebxdcStorageKey};
-use hub_store::{WebxdcContext, WebxdcInstance};
+use hub_store::WebxdcInstance;
 use serde::{Deserialize, Serialize};
 
 use super::{DesktopState, DesktopStateError, StartupAccount};
@@ -34,6 +34,8 @@ pub(crate) struct WebxdcPreparedStorage {
     pub(crate) local: BTreeMap<String, String>,
     pub(crate) self_addr: String,
     pub(crate) record: WebxdcInstance,
+    /// The other account of the instance's conversation.
+    pub(crate) peer: AccountId,
     pub(crate) bundle: Vec<u8>,
     pub(crate) updates: Vec<WebxdcDeliveredUpdate>,
 }
@@ -87,11 +89,11 @@ impl DesktopState {
             .instance(account, &instance)
             .map_err(|_| WebxdcHostError::StateUnavailable)?
             .ok_or(WebxdcHostError::InstanceUnavailable)?;
-        if record.context != WebxdcContext::Dm {
+        let Some(peer) = record.dm_peer() else {
             drop(operation);
             device.lock();
             return Err(WebxdcHostError::InstanceUnavailable);
-        }
+        };
         let blobs = self
             .content_blobs
             .lock()
@@ -141,6 +143,7 @@ impl DesktopState {
             local,
             self_addr,
             record,
+            peer,
             bundle,
             updates: snapshot.updates,
         })
@@ -196,6 +199,7 @@ impl DesktopState {
             local,
             self_addr,
             record: probe_record(account, instance, *salt)?,
+            peer: PROBE_PEER,
             bundle: Vec::new(),
             updates: Vec::new(),
         })
@@ -460,7 +464,9 @@ impl DesktopState {
                 key,
                 account,
                 &instance,
-                record.peer,
+                record
+                    .dm_peer()
+                    .ok_or(WebxdcHostError::InstanceUnavailable)?,
                 hub_core::ids::DeviceId::from_bytes([0x0b; 32]),
                 sequence,
                 payload,
@@ -529,6 +535,10 @@ impl DesktopState {
     }
 }
 
+/// The hostile probe instance's synthetic peer.
+#[cfg(all(desktop, feature = "runtime-e2e"))]
+const PROBE_PEER: AccountId = AccountId::from_bytes([0x77; 32]);
+
 /// The hostile probe's synthetic instance record: no real DM, one fixed salt.
 #[cfg(all(desktop, feature = "runtime-e2e"))]
 fn probe_record(
@@ -539,10 +549,11 @@ fn probe_record(
     Ok(WebxdcInstance {
         account,
         instance,
-        context: WebxdcContext::Dm,
         created_by: account,
-        peer: hub_core::ids::AccountId::from_bytes([0x77; 32]),
-        message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x5c; 16]),
+        place: hub_store::WebxdcPlace::Dm {
+            peer: PROBE_PEER,
+            message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x5c; 16]),
+        },
         salt,
         manifest_name: "Hostile probe".to_owned(),
         icon_hash: None,

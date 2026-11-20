@@ -344,7 +344,7 @@ pub(super) async fn apply_entry(
                 .instance(identity.account_id(), &update.instance)
                 .ok()
                 .flatten()
-                .is_some_and(|record| record.peer != entry.peer)
+                .is_some_and(|record| record.dm_peer() != Some(entry.peer))
             {
                 return Err(DmHistoryError::InvalidPage(
                     "mini app update outside its conversation",

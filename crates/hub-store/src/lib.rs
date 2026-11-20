@@ -455,8 +455,8 @@ pub use vault::{
     remove_vault_directory,
 };
 pub use webxdc_state::{
-    WebxdcAuthorOutcome, WebxdcBundleRef, WebxdcContext, WebxdcInstance, WebxdcStateError,
-    WebxdcStateRepository, WebxdcUpdate, WebxdcUpdateOutcome,
+    WEBXDC_AUTHOR_RATE_BURST, WebxdcAuthorOutcome, WebxdcBundleRef, WebxdcContext, WebxdcInstance,
+    WebxdcPlace, WebxdcStateError, WebxdcStateRepository, WebxdcUpdate, WebxdcUpdateOutcome,
 };
 pub use webxdc_storage::{
     MAX_WEBXDC_INSTANCE_BYTES, MAX_WEBXDC_STORAGE_ROW_BYTES, WebxdcStorageRepository,

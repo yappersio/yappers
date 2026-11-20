@@ -1,4 +1,4 @@
-//! Mini app state on a direct conversation (note 33, S3): the instance rows,
+//! Mini app state (note 33, S3; channels in S5 through `scoped_room::app_lane`): the instance rows,
 //! the update store and the DTOs the desktop runner reads. The wire, the
 //! verification and the store live in `hub-core` and `hub-store`; this module
 //! resolves the host-verified author and causal set into the per-instance keyed
@@ -232,12 +232,14 @@ impl<'app> WebxdcUseCases<'app> {
         let record = self
             .instance(account, instance)?
             .ok_or(WebxdcError::UnknownInstance)?;
+        // A channel instance's updates are lane objects (`ScopedRoomUseCases::send_channel_app_update`).
+        let peer = record.dm_peer().ok_or(WebxdcError::UnknownInstance)?;
         let mut seen = self.app.store().webxdc_state().cursors(account, instance)?;
         seen.sort_by_key(|entry| (entry.account, entry.device));
         seen.truncate(hub_core::webxdc::WEBXDC_MAX_SEEN);
         match self.app.store().message_archive().author_app_update(
             account,
-            record.peer,
+            peer,
             instance,
             author_device,
             key,
@@ -253,7 +255,7 @@ impl<'app> WebxdcUseCases<'app> {
                 self.app.notify_dm_history_changed(account);
                 self.app.signal_mailbox_work(account);
                 Ok(WebxdcUpdateDraft {
-                    peer: record.peer,
+                    peer,
                     content_type: WEBXDC_UPDATE_CONTENT_TYPE.to_owned(),
                     payload: body,
                     update,
@@ -267,7 +269,8 @@ impl<'app> WebxdcUseCases<'app> {
         }
     }
 
-    /// The bundle's decrypted bytes, in memory. The bundle is the instance
+    /// The bundle's decrypted bytes, in memory, for a DM instance (a channel
+    /// instance's is `ScopedRoomUseCases::channel_app_bundle`'s). The bundle is the instance
     /// message's `.xdc` attachment, verified against its content hash before it
     /// is returned; a device that has not downloaded it is
     /// [`WebxdcError::BundleUnavailable`] and the runner asks for a download.
@@ -281,12 +284,15 @@ impl<'app> WebxdcUseCases<'app> {
         let record = self
             .instance(account, instance)?
             .ok_or(WebxdcError::UnknownInstance)?;
+        let (Some(peer), Some(delivery)) = (record.dm_peer(), record.dm_delivery()) else {
+            return Err(WebxdcError::UnknownInstance);
+        };
         let archived = self
             .app
             .store()
             .message_archive()
-            .message(account, record.message_delivery_id)?
-            .filter(|message| message.peer_account_id() == record.peer)
+            .message(account, delivery)?
+            .filter(|message| message.peer_account_id() == peer)
             .ok_or(WebxdcError::InstanceMessageMissing)?;
         if archived.direction() != hub_crypto::LocalMessageDirection::Outgoing
             && archived.direction() != hub_crypto::LocalMessageDirection::Incoming
@@ -298,8 +304,8 @@ impl<'app> WebxdcUseCases<'app> {
             device,
             blobs,
             account,
-            record.peer,
-            record.message_delivery_id,
+            peer,
+            delivery,
             record.bundle.content_id,
             crate::webxdc::MAX_BUNDLE_BYTES,
         )

@@ -271,17 +271,19 @@ pub(crate) struct WebxdcInstanceDto {
 
 impl WebxdcInstanceDto {
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn of(record: &hub_store::WebxdcInstance, summary: Option<String>) -> Self {
-        Self {
+    /// `None` for a channel instance: this DTO names a DM's peer and delivery.
+    fn of(record: &hub_store::WebxdcInstance, summary: Option<String>) -> Option<Self> {
+        let (peer, delivery) = (record.dm_peer()?, record.dm_delivery()?);
+        Some(Self {
             instance: record.instance_hex(),
-            peer_account_id: crate::state::encode_id(record.peer.as_bytes()),
+            peer_account_id: crate::state::encode_id(peer.as_bytes()),
             created_by: crate::state::encode_id(record.created_by.as_bytes()),
-            context: record.context.as_str().to_owned(),
+            context: record.context().as_str().to_owned(),
             manifest_name: plain_manifest_name(&record.manifest_name),
             icon_hash: record
                 .icon_hash
                 .map(|hash| data_encoding::HEXLOWER.encode(&hash)),
-            delivery_id: crate::state::encode_id(record.message_delivery_id.as_bytes()),
+            delivery_id: crate::state::encode_id(delivery.as_bytes()),
             bundle_content_id: crate::state::encode_id(record.bundle.content_id.as_bytes()),
             bundle_file_name: record.bundle.file_name.clone(),
             bundle_bytes: record.bundle.plaintext_bytes,
@@ -290,7 +292,7 @@ impl WebxdcInstanceDto {
             last_serial: record.next_serial.saturating_sub(1),
             last_seen_serial: record.last_seen_serial,
             summary,
-        }
+        })
     }
 }
 
@@ -386,12 +388,17 @@ pub(crate) async fn webxdc_instances(
         let mut instances = state
             .webxdc_instances(account)
             .map_err(|_| CommandError::from_code("webxdc_unavailable"))?;
+        // A channel's apps are listed with their channel's messages, not here.
+        instances.retain(|record| record.dm_peer().is_some());
         if let Some(peer) = peer {
-            instances.retain(|record| record.peer == peer);
+            instances.retain(|record| record.dm_peer() == Some(peer));
         }
         // A locked chat is hidden from the list as the conversation itself is.
-        instances
-            .retain(|record| !state.chat_lock_blocks(hub_store::ChatLockTarget::dm(record.peer)));
+        instances.retain(|record| {
+            record
+                .dm_peer()
+                .is_some_and(|peer| !state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer)))
+        });
         instances.sort_by(|left, right| {
             left.created_at_ms
                 .cmp(&right.created_at_ms)
@@ -400,7 +407,7 @@ pub(crate) async fn webxdc_instances(
         let key = state.webxdc_device_key().await.ok();
         Ok(instances
             .iter()
-            .map(|record| {
+            .filter_map(|record| {
                 WebxdcInstanceDto::of(record, latest_summary(&state, key.as_ref(), record))
             })
             .collect())
@@ -427,12 +434,16 @@ pub(crate) async fn webxdc_instance(
             .webxdc_instance(account, &instance)
             .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
             .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
-        if state.chat_lock_blocks(hub_store::ChatLockTarget::dm(record.peer)) {
+        let Some(peer) = record.dm_peer() else {
+            return Err(CommandError::from_code("webxdc_instance_missing"));
+        };
+        if state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer)) {
             return Err(CommandError::from_code("chat_locked"));
         }
         let key = state.webxdc_device_key().await.ok();
         let summary = latest_summary(&state, key.as_ref(), &record);
-        Ok(WebxdcInstanceDto::of(&record, summary))
+        WebxdcInstanceDto::of(&record, summary)
+            .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))
     }
 }
 
@@ -527,7 +538,8 @@ pub(crate) async fn webxdc_open(
         if let Some(record) = state
             .webxdc_instance(account, &request.instance)
             .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
-            && state.chat_lock_blocks(hub_store::ChatLockTarget::dm(record.peer))
+            && let Some(peer) = record.dm_peer()
+            && state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer))
         {
             return Err(CommandError::from_code("chat_locked"));
         }
@@ -712,7 +724,10 @@ pub(crate) async fn webxdc_remove_instance(
             .webxdc_instance(account, &instance)
             .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
             .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
-        if state.chat_lock_blocks(hub_store::ChatLockTarget::dm(record.peer)) {
+        if record
+            .dm_peer()
+            .is_some_and(|peer| state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer)))
+        {
             return Err(CommandError::from_code("chat_locked"));
         }
         if status_slot().runner.status().instance.as_deref() == Some(instance.as_str()) {

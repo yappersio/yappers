@@ -1278,6 +1278,11 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
             ScopedErrorKind::ActionChanged
         }
         E::HostileChainCapacity { .. } => ScopedErrorKind::StorageUnavailable,
+        // Webxdc S5: a channel mini app.
+        E::Webxdc(_) => ScopedErrorKind::StorageUnavailable,
+        E::AppInstanceNotFound => ScopedErrorKind::NotFound,
+        E::InvalidAppUpdate => ScopedErrorKind::InvalidInput,
+        E::AppBundleNotDownloaded => ScopedErrorKind::AttachmentNotDownloaded,
         E::AccountNotInitialized | E::AccountAuthorityUnavailable => ScopedErrorKind::Internal,
         E::SpaceNotFound { .. }
         | E::InviteNotFound { .. }

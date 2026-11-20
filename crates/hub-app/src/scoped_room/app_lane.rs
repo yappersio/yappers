@@ -1,0 +1,512 @@
+//! Webxdc S5: mini apps in group chats and Space text channels (note 33,
+//! section 2: lane state).
+//!
+//! # Instance
+//!
+//! A channel message whose payload names an app ([`ChannelMessagePayload::app`])
+//! starts an instance; one of its attachments is the bundle. Nothing about it
+//! is stored at join: the instance row is written the first time this device
+//! resolves the message for its card or opens it ([`ScopedRoomUseCases::channel_app_instance`]),
+//! so a channel whose app nobody opens costs nothing beyond its messages.
+//!
+//! # Updates
+//!
+//! A state update is one `APP_UPDATE` channel object in its author's writer
+//! lane, encrypted under the channel's epoch key, its publication naming the
+//! instance message's create ([`ScopedRoomUseCases::send_channel_app_update`]).
+//! The channel judges it as a message (`send_message` and write access at its
+//! lane position): a kicked or banned member's later updates have no effect,
+//! and the existing sync -- gossip push, pulls, history backfill for a late
+//! joiner -- carries it like any message. The content index keeps one posting
+//! per update under the instance's create (`index::store_app_update`), and
+//! nothing else per update.
+//!
+//! [`ScopedRoomUseCases::sync_channel_app`] materializes an instance's updates
+//! into the local mini app store, oldest signed first: only updates with
+//! effect, never one of an account the local account blocks (it waits and
+//! applies after an unblock), each decrypted once (the store remembers which
+//! it judged). The author and device are the lane's signed ones, the sequence
+//! the author's; the store's per-author ledger bounds each remote author and
+//! exempts the local account, as in a DM. No work happens per member.
+
+use hub_core::{
+    bounded::BoundedBytes,
+    channel_message_payload::ChannelMessagePayload,
+    channel_object::{ChannelObjectIdentity, ChannelObjectKind},
+    channel_publication::{
+        ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
+    },
+    codec::encode_canonical_body,
+    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
+    room_operation::RoomOperationKind,
+    room_scoped_operation::{
+        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, derive_room_scoped_operation_id,
+    },
+    webxdc::{
+        DirectMessageAppUpdate, WEBXDC_MAX_SEEN, WEBXDC_MAX_SUMMARY_BYTES, WEBXDC_MAX_UPDATE_BYTES,
+        WebxdcAppMeta,
+    },
+    wire::WireVersion,
+};
+use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy, WebxdcStorageKey};
+use hub_net::FilesystemBlobStore;
+use hub_store::{
+    RoomScopedAdmissionObject, WebxdcBundleRef, WebxdcInstance, WebxdcPlace, WebxdcUpdateOutcome,
+};
+use std::{collections::BTreeMap, sync::PoisonError};
+
+use super::projection::MessageBodyRead;
+use super::{
+    LaneChainId, PermissionTarget, ScopedRoomError, ScopedRoomUseCases, authoring, blocks,
+    governance, index, require_text_channel,
+};
+use crate::StateInvalidationScope;
+
+/// What one [`ScopedRoomUseCases::sync_channel_app`] pass did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChannelAppSync {
+    /// Updates newly stored for the app.
+    pub applied: usize,
+    /// Updates judged and refused by the store (bound, conflict, not JSON).
+    pub refused: usize,
+    /// Updates of blocked authors left waiting.
+    pub held: usize,
+}
+
+impl ScopedRoomUseCases {
+    /// The mini app instance the message `create_operation_id` in `channel_id`
+    /// starts, as this device holds it: written on first use from the
+    /// message's own payload. `None` when the message starts no app, is not
+    /// shown here (deleted, without effect, not opened yet) or the app was
+    /// removed from this chat. A deleted message's instance goes with it.
+    pub fn channel_app_instance(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<Option<WebxdcInstance>, ScopedRoomError> {
+        let account = self.local_account_authority(room_id)?.account_id();
+        let Some(message) = self.resolve_message(room_id, channel_id, create_operation_id)? else {
+            return Ok(None);
+        };
+        let MessageBodyRead::Opened(body) =
+            self.open_message_body(device, room_id, channel_id, &message.create)?
+        else {
+            return Ok(None);
+        };
+        let Some(app) = body.payload.app() else {
+            return Ok(None);
+        };
+        let webxdc = self.app.store().webxdc_state();
+        if message.deleted {
+            webxdc.forget_instance(account, &app.instance)?;
+            return Ok(None);
+        }
+        if let Some(record) = webxdc.instance(account, &app.instance)? {
+            return Ok(match record.place {
+                WebxdcPlace::Channel {
+                    create_operation_id: held,
+                    ..
+                } if held == create_operation_id => Some(record),
+                // Another message reusing an instance id never takes it over.
+                _ => None,
+            });
+        }
+        let Some(record) = channel_instance_record(
+            account,
+            room_id,
+            channel_id,
+            create_operation_id,
+            message.create.unsigned.id_body.author_account_id,
+            &body.payload,
+            app,
+            now_ms,
+        ) else {
+            return Ok(None);
+        };
+        let key = WebxdcStorageKey::for_device(device);
+        if !webxdc.insert_instance(&key, &record)? {
+            // Removed from this chat (a tombstone), or written meanwhile.
+            return Ok(webxdc
+                .instance(account, &app.instance)?
+                .filter(|held| held.place == record.place));
+        }
+        Ok(Some(record))
+    }
+
+    /// Materializes every update of `record`, a channel instance, that this
+    /// device stores with effect and has not judged yet (see the module doc).
+    /// Oldest signed first; one posting read per stored update, one decrypt
+    /// per new one.
+    pub fn sync_channel_app(
+        &self,
+        device: &DeviceKeyBundle,
+        record: &WebxdcInstance,
+    ) -> Result<ChannelAppSync, ScopedRoomError> {
+        let WebxdcPlace::Channel {
+            room_id,
+            channel_id,
+            create_operation_id,
+            ..
+        } = record.place
+        else {
+            return Err(ScopedRoomError::AppInstanceNotFound);
+        };
+        let store = self.app.store();
+        let webxdc = store.webxdc_state();
+        let key = WebxdcStorageKey::for_device(device);
+        let mut sync = ChannelAppSync::default();
+        for (signed_at_ms, operation_id) in index::indexed_app_updates(store, create_operation_id)?
+        {
+            if webxdc.lane_update_applied(record.account, &record.instance, operation_id)? {
+                continue;
+            }
+            let Some(operation) = index::indexed_app_update(store, channel_id, operation_id)?
+            else {
+                continue;
+            };
+            let body = &operation.unsigned.id_body;
+            if blocks::is_blocked(&self.app, body.author_account_id) {
+                sync.held += 1;
+                continue;
+            }
+            let Some(update) = self.open_app_update(device, room_id, channel_id, &operation)?
+            else {
+                continue;
+            };
+            match webxdc.apply_lane_update(
+                &key,
+                record.account,
+                &record.instance,
+                operation_id,
+                body.author_account_id,
+                body.author_device_id,
+                &update,
+                signed_at_ms,
+            )? {
+                WebxdcUpdateOutcome::Inserted { .. } => sync.applied += 1,
+                WebxdcUpdateOutcome::Duplicate => {}
+                _ => sync.refused += 1,
+            }
+        }
+        if sync.applied > 0 {
+            self.app
+                .publish_webxdc_update(record.account, &record.instance);
+        }
+        Ok(sync)
+    }
+
+    /// Authors one state update of `record`, a channel instance: the next
+    /// author sequence, the update body under the channel's current epoch key
+    /// as an `APP_UPDATE` object in this device's writer lane, naming the
+    /// instance message's create, and commits it; then materializes it. The
+    /// payload must be JSON text. Refused before anything is signed like a
+    /// message: no channel access, read-only access, no `send_message`.
+    pub fn send_channel_app_update(
+        &self,
+        device: &DeviceKeyBundle,
+        record: &WebxdcInstance,
+        payload: &str,
+        summary: &str,
+        now_ms: u64,
+    ) -> Result<u64, ScopedRoomError> {
+        let WebxdcPlace::Channel {
+            room_id,
+            channel_id,
+            create_operation_id,
+            ..
+        } = record.place
+        else {
+            return Err(ScopedRoomError::AppInstanceNotFound);
+        };
+        if payload.len() > WEBXDC_MAX_UPDATE_BYTES
+            || summary.len() > WEBXDC_MAX_SUMMARY_BYTES
+            || serde_json::from_str::<serde_json::Value>(payload).is_err()
+            || summary.chars().any(char::is_control)
+        {
+            return Err(ScopedRoomError::InvalidAppUpdate);
+        }
+        self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
+        // What this device already wrote (its earlier updates, also from before this row was
+        // written) is materialized first, so the sequence below never repeats one.
+        self.sync_channel_app(device, record)?;
+        let webxdc = self.app.store().webxdc_state();
+        let mut seen = webxdc.cursors(record.account, &record.instance)?;
+        seen.sort_by_key(|entry| (entry.account, entry.device));
+        seen.truncate(WEBXDC_MAX_SEEN);
+        let serial =
+            webxdc.take_lane_sequence(record.account, &record.instance, device.device_id())?;
+        let body = DirectMessageAppUpdate::encode(
+            record.instance,
+            serial,
+            payload.as_bytes(),
+            summary,
+            seen,
+        )
+        .map_err(|_| ScopedRoomError::InvalidAppUpdate)?;
+        self.author_app_update(
+            device,
+            room_id,
+            channel_id,
+            create_operation_id,
+            &body,
+            now_ms,
+        )?;
+        self.sync_channel_app(device, record)?;
+        Ok(serial)
+    }
+
+    /// The bundle of `record`, a channel instance, decrypted into memory from
+    /// the attachment its message references. A bundle this device has not
+    /// downloaded yet is [`ScopedRoomError::AppBundleNotDownloaded`].
+    pub async fn channel_app_bundle(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        record: &WebxdcInstance,
+    ) -> Result<Vec<u8>, ScopedRoomError> {
+        let WebxdcPlace::Channel {
+            room_id,
+            channel_id,
+            bundle_origin,
+            ..
+        } = record.place
+        else {
+            return Err(ScopedRoomError::AppInstanceNotFound);
+        };
+        match self
+            .preview_scoped_attachment(
+                device,
+                blobs,
+                room_id,
+                channel_id,
+                bundle_origin,
+                crate::webxdc::MAX_BUNDLE_BYTES,
+            )
+            .await
+        {
+            Err(ScopedRoomError::BlobStore(_)) => Err(ScopedRoomError::AppBundleNotDownloaded),
+            result => result,
+        }
+    }
+
+    /// Signs and commits one `APP_UPDATE` carrying `body` (see
+    /// [`Self::send_channel_app_update`]), as [`Self::send_text`] authors a
+    /// message, without what only a message has: text checks, pacing,
+    /// replies, a timeline row.
+    fn author_app_update(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+        body: &[u8],
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;
+        self.refresh_channel_epoch(device, room_id, channel_id, now_ms)?;
+
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let manifest_id = local_authority.current_manifest().manifest_id;
+        let store = self.app.store();
+        let state = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        require_text_channel(&state, channel_id)?;
+        let membership = authoring::writing_membership(&state, room_id, channel_id, account_id)?;
+        let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
+        let now_ms = self.lane_time(&state, writer, account_id, device, now_ms)?;
+        self.anchor_lane(
+            device,
+            &local_authority,
+            &state,
+            LaneChainId {
+                channel_id,
+                account_id,
+                membership,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            },
+            now_ms,
+        )?;
+        let epoch_id = state
+            .channel_key_epoch(channel_id)
+            .ok_or(ScopedRoomError::NoChannelKeyEpoch {
+                room_id,
+                channel_id,
+            })?
+            .epoch_id;
+        let epoch_key = self
+            .resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
+            .ok_or(ScopedRoomError::ChannelEpochKeyUnavailable {
+                room_id,
+                channel_id,
+                epoch_id,
+            })?;
+        let (author_seq, previous) = authoring::next_author_step(
+            store,
+            writer,
+            account_id,
+            device.device_id(),
+            device.generation(),
+        )?;
+        let causal_parents = authoring::causal_parents_excluding(store, writer, previous)?;
+
+        let mut entropy = OsEntropy;
+        let mut object_nonce = [0_u8; 32];
+        entropy.fill(&mut object_nonce)?;
+        let identity = ChannelObjectIdentity {
+            version: WireVersion::new(),
+            scope: writer,
+            kind: ChannelObjectKind::APP_UPDATE,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            object_nonce,
+            message: None,
+        };
+        let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
+            &epoch_key,
+            &identity,
+            body,
+            &mut entropy,
+        )?;
+        let publication = ChannelObjectPublication {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            kind: ChannelPublicationKind::APP_UPDATE,
+            commitment: encrypted.commitment.clone(),
+            original_create_operation_id: Some(create_operation_id),
+            epoch_id,
+        };
+        let id_body = RoomScopedOperationIdBody {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            scope: writer,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: manifest_id,
+            author_seq,
+            previous_operation_id: previous,
+            causal_parents,
+            authority: authoring::writer_authority(room_id, channel_id, membership)?,
+            created_at_ms: now_ms,
+            operation_kind: RoomOperationKind::MESSAGE,
+            operation_body: BoundedBytes::new(encode_canonical_body(&publication)?)?,
+        };
+        let operation_id = derive_room_scoped_operation_id(&id_body)?;
+        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })?;
+        index::require_content(&self.app, room_id, &signed)?;
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), local_authority);
+        self.commit_operations_inner(
+            room_id,
+            vec![signed],
+            vec![RoomScopedAdmissionObject {
+                commitment: encrypted.commitment,
+                ciphertext: encrypted.ciphertext,
+            }],
+            &authorities,
+            vec![StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            }],
+            None,
+            None,
+            None,
+        )?;
+        Ok(operation_id)
+    }
+
+    /// The update body `operation` carries, an `APP_UPDATE` this device
+    /// stores with effect: `None` while its object or epoch key is not here,
+    /// or when it does not decode (a member may publish any bytes; a bad one
+    /// never stops the others).
+    fn open_app_update(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        operation: &hub_core::room_scoped_operation::SignedRoomScopedOperation,
+    ) -> Result<Option<DirectMessageAppUpdate>, ScopedRoomError> {
+        let publication = decode_scoped_channel_publication(operation)?;
+        if publication.kind != ChannelPublicationKind::APP_UPDATE {
+            return Ok(None);
+        }
+        let digest = hub_core::channel_object::derive_channel_object_commitment_digest(
+            &publication.commitment,
+        )?;
+        let Some(object) = self.app.store().room_scoped_object(digest)? else {
+            return Ok(None);
+        };
+        let Some(epoch_key) =
+            self.resolve_channel_epoch_key(room_id, channel_id, device, publication.epoch_id)?
+        else {
+            return Ok(None);
+        };
+        let plaintext = hub_crypto::open_channel_object_with_epoch(
+            &epoch_key,
+            &publication.commitment,
+            &object.ciphertext,
+        )?;
+        Ok(hub_core::codec::decode_canonical_body::<DirectMessageAppUpdate>(&plaintext).ok())
+    }
+}
+
+/// The instance row of a channel message `create_operation_id` by `created_by`
+/// whose `payload` names `app`: its bundle is the attachment `app` names.
+#[allow(clippy::too_many_arguments)]
+fn channel_instance_record(
+    account: AccountId,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create_operation_id: RoomOperationId,
+    created_by: AccountId,
+    payload: &ChannelMessagePayload,
+    app: &WebxdcAppMeta,
+    now_ms: u64,
+) -> Option<WebxdcInstance> {
+    let bundle = payload
+        .attachments
+        .as_slice()
+        .iter()
+        .find(|attachment| attachment.content_id == app.content_id)?;
+    Some(WebxdcInstance {
+        account,
+        instance: app.instance,
+        created_by,
+        place: WebxdcPlace::Channel {
+            room_id,
+            channel_id,
+            create_operation_id,
+            bundle_origin: bundle.origin_operation_id,
+        },
+        salt: app.salt,
+        manifest_name: app.manifest_name.as_str().to_owned(),
+        icon_hash: app.icon_hash,
+        bundle: WebxdcBundleRef {
+            content_id: bundle.content_id,
+            ciphertext_blob_hash: bundle.ciphertext_blob_hash,
+            ciphertext_bytes: bundle.ciphertext_bytes,
+            plaintext_bytes: bundle.plaintext_bytes,
+            file_name: bundle.file_name.as_str().to_owned(),
+            media_type: bundle.media_type.as_str().to_owned(),
+        },
+        next_sequence: 1,
+        next_serial: 1,
+        stored_updates: 0,
+        stored_bytes: 0,
+        dropped_updates: 0,
+        last_seen_serial: 0,
+        created_at_ms: now_ms,
+    })
+}

@@ -208,6 +208,42 @@ pub struct ScopedStagedAttachments {
     writer: RoomScopeIdBody,
     epoch_id: ChannelKeyEpochId,
     attachments: Vec<StagedAttachment>,
+    /// Webxdc S5: the mini app the message starts, its bundle the one staged file
+    /// ([`ScopedStagedAttachments::start_app`]).
+    app: Option<hub_core::webxdc::WebxdcAppMeta>,
+}
+
+impl ScopedStagedAttachments {
+    /// Webxdc S5: makes the message these attachments commit into start a mini app whose
+    /// bundle is the one staged file: a fresh instance id and salt, the manifest's name (at
+    /// most [`hub_core::webxdc::WEBXDC_MAX_MANIFEST_NAME_BYTES`], no control characters) and
+    /// the bundle icon's hash. Refused for anything but exactly one staged file.
+    pub fn start_app(
+        &mut self,
+        manifest_name: &str,
+        icon_hash: Option<[u8; 32]>,
+    ) -> Result<hub_core::webxdc::WebxdcAppMeta, ScopedRoomError> {
+        let [bundle] = self.attachments.as_slice() else {
+            return Err(ScopedRoomError::InvalidAppUpdate);
+        };
+        let mut entropy = OsEntropy;
+        let mut instance = [0_u8; hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES];
+        entropy.fill(&mut instance)?;
+        let mut salt = [0_u8; hub_core::webxdc::WEBXDC_SALT_BYTES];
+        entropy.fill(&mut salt)?;
+        let app = hub_core::webxdc::WebxdcAppMeta {
+            instance,
+            salt,
+            content_id: bundle.commitment.binding.content_id,
+            manifest_name: hub_core::bounded::BoundedString::new(manifest_name.to_owned())
+                .map_err(|_| ScopedRoomError::InvalidAppUpdate)?,
+            icon_hash,
+        };
+        app.validate_shape()
+            .map_err(|_| ScopedRoomError::InvalidAppUpdate)?;
+        self.app = Some(app.clone());
+        Ok(app)
+    }
 }
 
 /// What one [`ScopedRoomUseCases::repair_scoped_attachment_pins`] pass did
@@ -576,6 +612,7 @@ impl ScopedRoomUseCases {
             writer,
             epoch_id,
             attachments: staged,
+            app: None,
         })
     }
 
@@ -726,6 +763,7 @@ impl ScopedRoomUseCases {
         let membership = staged.membership;
         let writer = staged.writer;
         let epoch_id = staged.epoch_id;
+        let app = staged.app.clone();
         let attachments = &staged.attachments;
         attachment_message_body(
             scoped_attachment_caption(text)?,
@@ -734,6 +772,7 @@ impl ScopedRoomUseCases {
                 .map(|attachment| attachment.reference(UNSIGNED_ORIGIN_PLACEHOLDER))
                 .collect(),
             &[],
+            app.clone(),
             reply_to.map(|target_operation_id| ChannelMessageReplyReference {
                 ext: Default::default(),
                 version: WireVersion::new(),
@@ -928,7 +967,8 @@ impl ScopedRoomUseCases {
             object_nonce,
             message: Some(message_id_body),
         };
-        let payload_bytes = attachment_message_body(caption, attachment_refs, &refs, reply_to)?;
+        let payload_bytes =
+            attachment_message_body(caption, attachment_refs, &refs, app, reply_to)?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
             &object_identity,
@@ -1022,10 +1062,12 @@ fn attachment_message_body(
     caption: Option<ChannelMessageText>,
     references: Vec<ChannelMessageAttachmentReference>,
     text_refs: &[TextRef],
+    app: Option<hub_core::webxdc::WebxdcAppMeta>,
     reply_to: Option<ChannelMessageReplyReference>,
 ) -> Result<Vec<u8>, ScopedRoomError> {
     let mut ext = ChannelMessagePayloadExt::default();
     ext.set_text_refs(text_refs);
+    ext.app = app;
     let payload = ChannelMessagePayload {
         ext,
         version: WireVersion::new(),

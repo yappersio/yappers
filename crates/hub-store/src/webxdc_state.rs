@@ -1,8 +1,11 @@
-//! Mini app instances and their updates (note 33, S3). One row per instance
-//! names the DM that carries it, the bundle it points at, the instance salt and
-//! the local sequence counters; one row per accepted update keeps the verified
-//! author, the payload, the summary and the causal set. The store is local: the
-//! DM and the author's own history log are what sync between devices.
+//! Mini app instances and their updates (note 33, S3 and S5). One row per
+//! instance names the message that carries it (a DM, or a group or Space text
+//! channel message), the bundle it points at, the instance salt and the local
+//! sequence counters; one row per accepted update keeps the verified author,
+//! the payload, the summary and the causal set. The store is local: in a DM
+//! the DM and the author's own history log are what sync between devices; in a
+//! channel the updates are the channel's own lane objects, and this store holds
+//! what this device materialized from them when the app was opened.
 //!
 //! Admission is a single write per update: dedupe by `(author, device,
 //! sequence)`, a per-author token bucket, the next local serial in arrival
@@ -11,7 +14,10 @@
 
 use hub_core::{
     direct_message::DirectMessageAttachment,
-    ids::{AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
+    ids::{
+        AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId, RoomChannelId, RoomId,
+        RoomOperationId,
+    },
     webxdc::{
         WEBXDC_INSTANCE_UPDATE_LIMIT, WEBXDC_MAX_SEEN, WEBXDC_MAX_SUMMARY_BYTES,
         WEBXDC_MAX_UPDATE_BYTES, WebxdcInstanceId, WebxdcSalt, WebxdcSeen, WebxdcUpdateLimit,
@@ -26,12 +32,12 @@ const ROW_VERSION: u8 = 1;
 const INSTANCE_ID_BYTES: usize = hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES;
 const SEEN_ENTRY_BYTES: usize = 32 + 32 + 8;
 
-/// Where an instance lives in a chat. Only a DM carries one today; groups and
-/// app rooms join in S5/S6.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// What kind of chat an instance lives in: a DM, or a group or Space text
+/// channel (S5). App rooms join in S6.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WebxdcContext {
-    Dm = 1,
+    Dm,
+    Channel,
 }
 
 impl WebxdcContext {
@@ -39,8 +45,30 @@ impl WebxdcContext {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Dm => "dm",
+            Self::Channel => "channel",
         }
     }
+}
+
+/// The message that carries an instance, which is where the instance lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WebxdcPlace {
+    /// A direct conversation with `peer`; the DM `message_delivery_id`
+    /// carries the bundle. Updates travel as friend packets.
+    Dm {
+        peer: AccountId,
+        message_delivery_id: DeliveryId,
+    },
+    /// A group or Space text channel; the `MESSAGE_CREATED` operation
+    /// `create_operation_id` carries the bundle. Updates are the channel's
+    /// `APP_UPDATE` lane objects naming that create.
+    Channel {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+        /// The `ATTACHMENT` origin of the bundle the create references.
+        bundle_origin: RoomOperationId,
+    },
 }
 
 /// One mini app instance this device holds.
@@ -48,13 +76,10 @@ impl WebxdcContext {
 pub struct WebxdcInstance {
     pub account: AccountId,
     pub instance: WebxdcInstanceId,
-    pub context: WebxdcContext,
     /// The account that sent the instance message.
     pub created_by: AccountId,
-    /// The other account of the conversation.
-    pub peer: AccountId,
-    /// The delivery id of the DM that carries the bundle.
-    pub message_delivery_id: DeliveryId,
+    /// The message that carries the instance.
+    pub place: WebxdcPlace,
     pub salt: WebxdcSalt,
     pub manifest_name: String,
     pub icon_hash: Option<[u8; 32]>,
@@ -78,6 +103,46 @@ impl WebxdcInstance {
     #[must_use]
     pub fn instance_hex(&self) -> String {
         data_encoding::HEXLOWER.encode(&self.instance)
+    }
+
+    /// The kind of chat the instance lives in.
+    #[must_use]
+    pub const fn context(&self) -> WebxdcContext {
+        match self.place {
+            WebxdcPlace::Dm { .. } => WebxdcContext::Dm,
+            WebxdcPlace::Channel { .. } => WebxdcContext::Channel,
+        }
+    }
+
+    /// The other account of a DM instance; `None` in a channel.
+    #[must_use]
+    pub const fn dm_peer(&self) -> Option<AccountId> {
+        match self.place {
+            WebxdcPlace::Dm { peer, .. } => Some(peer),
+            WebxdcPlace::Channel { .. } => None,
+        }
+    }
+
+    /// The delivery id of a DM instance's message; `None` in a channel.
+    #[must_use]
+    pub const fn dm_delivery(&self) -> Option<DeliveryId> {
+        match self.place {
+            WebxdcPlace::Dm {
+                message_delivery_id,
+                ..
+            } => Some(message_delivery_id),
+            WebxdcPlace::Channel { .. } => None,
+        }
+    }
+
+    /// Whether `author` may write into this instance as this store judges it:
+    /// in a DM only its two accounts; in a channel any author whose update
+    /// the channel admitted with effect (the caller checks that first).
+    fn admits_author(&self, author: AccountId) -> bool {
+        match self.place {
+            WebxdcPlace::Dm { peer, .. } => author == self.account || author == peer,
+            WebxdcPlace::Channel { .. } => true,
+        }
     }
 
     fn bytes_in_use(&self) -> usize {
@@ -258,6 +323,17 @@ fn cursor_key(
     let mut key = update_prefix(account, instance);
     key.extend_from_slice(author_account.as_bytes());
     key.extend_from_slice(author_device.as_bytes());
+    key
+}
+
+/// account || instance || the lane update's operation id.
+fn lane_applied_key(
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    operation: RoomOperationId,
+) -> Vec<u8> {
+    let mut key = update_prefix(account, instance);
+    key.extend_from_slice(operation.as_bytes());
     key
 }
 
@@ -728,10 +804,12 @@ fn replay_pending_updates(
     record: &WebxdcInstance,
     now_ms: u64,
 ) -> Result<(), WebxdcStateError> {
+    // Only a DM instance has waiting rows: a channel's updates wait in the channel itself.
+    let Some(peer) = record.dm_peer() else {
+        return Ok(());
+    };
     let mut pending = Vec::new();
-    for (key, value) in
-        pending_rows_of_instance(write, record.account, record.peer, &record.instance)?
-    {
+    for (key, value) in pending_rows_of_instance(write, record.account, peer, &record.instance)? {
         pending.push((
             key,
             decode_pending(&value, seal_key, record.account, &record.instance)?,
@@ -799,7 +877,21 @@ pub(crate) fn decode_instance(row: &[u8]) -> Result<WebxdcInstance, WebxdcStateE
     }
     let record: WebxdcInstance = postcard::from_bytes(encoded)
         .map_err(|_| WebxdcStateError::Corrupt("instance row does not decode"))?;
-    if all_zero(&record.instance) || all_zero(&record.salt) || all_zero(record.peer.as_bytes()) {
+    let place_named = match record.place {
+        WebxdcPlace::Dm { peer, .. } => !all_zero(peer.as_bytes()),
+        WebxdcPlace::Channel {
+            room_id,
+            channel_id,
+            create_operation_id,
+            bundle_origin,
+        } => {
+            !all_zero(room_id.as_bytes())
+                && !all_zero(channel_id.as_bytes())
+                && !all_zero(create_operation_id.as_bytes())
+                && !all_zero(bundle_origin.as_bytes())
+        }
+    };
+    if all_zero(&record.instance) || all_zero(&record.salt) || !place_named {
         return Err(WebxdcStateError::Corrupt(
             "instance row names no instance or peer",
         ));
@@ -1113,6 +1205,121 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(outcome)
     }
 
+    /// Webxdc S5: whether this device already judged the channel lane update `operation` of
+    /// a channel instance: a point read, so a sync decrypts only what arrived since.
+    pub fn lane_update_applied(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        operation: RoomOperationId,
+    ) -> Result<bool, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        Ok(read
+            .open_table(schema::WEBXDC_LANE_APPLIED)?
+            .get(lane_applied_key(account, instance, operation).as_slice())?
+            .is_some())
+    }
+
+    /// Webxdc S5: judge one channel lane update of a channel instance, in one write: append it
+    /// as [`Self::append_update`] does and remember `operation` as judged, whatever the
+    /// outcome, so it is never judged twice. The caller has checked that the channel admitted
+    /// it with effect and decrypted it; the author is the lane's signed author.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_lane_update(
+        &self,
+        key: &hub_crypto::WebxdcStorageKey,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        operation: RoomOperationId,
+        author_account: AccountId,
+        author_device: DeviceId,
+        update: &hub_core::webxdc::DirectMessageAppUpdate,
+        signed_at_ms: u64,
+    ) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let Some(record) = instance_in_write(&write, account, instance)? else {
+            return Ok(WebxdcUpdateOutcome::UnknownInstance);
+        };
+        if record.context() != WebxdcContext::Channel {
+            return Ok(WebxdcUpdateOutcome::UnknownInstance);
+        }
+        let outcome = if update.instance == *instance {
+            append_update_in_write(
+                &write,
+                key,
+                account,
+                instance,
+                author_account,
+                author_device,
+                update.serial,
+                update.payload.as_slice().to_vec(),
+                update.summary.as_str().to_owned(),
+                update.seen.as_slice().to_vec(),
+                signed_at_ms,
+                WEBXDC_INSTANCE_UPDATE_LIMIT,
+            )?
+        } else {
+            WebxdcUpdateOutcome::UnknownInstance
+        };
+        write.open_table(schema::WEBXDC_LANE_APPLIED)?.insert(
+            lane_applied_key(account, instance, operation).as_slice(),
+            [].as_slice(),
+        )?;
+        write.commit()?;
+        Ok(outcome)
+    }
+
+    /// Webxdc S5: the next author sequence of `device` in a channel instance, taken in one
+    /// write: an update signed with it and then lost is never reissued, and an instance row
+    /// written again (after its message was resolved anew) never goes below what the device
+    /// already wrote there, as its materialized updates show (review M2).
+    pub fn take_lane_sequence(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        device: DeviceId,
+    ) -> Result<u64, WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let mut record = instance_in_write(&write, account, instance)?
+            .ok_or(WebxdcStateError::UnknownInstance)?;
+        if record.context() != WebxdcContext::Channel {
+            return Err(WebxdcStateError::UnknownInstance);
+        }
+        let written = write
+            .open_table(schema::WEBXDC_UPDATE_CURSORS)?
+            .get(cursor_key(account, instance, account, device).as_slice())?
+            .map(|value| {
+                <[u8; 8]>::try_from(value.value())
+                    .map(u64::from_be_bytes)
+                    .map_err(|_| WebxdcStateError::Corrupt("update cursor is invalid"))
+            })
+            .transpose()?
+            .unwrap_or(0);
+        let sequence = record.next_sequence.max(written.saturating_add(1));
+        record.next_sequence = sequence
+            .checked_add(1)
+            .ok_or(WebxdcStateError::Corrupt("mini app sequence is exhausted"))?;
+        write.open_table(schema::WEBXDC_INSTANCES)?.insert(
+            instance_key(account, instance).as_slice(),
+            encode_instance(&record)?.as_slice(),
+        )?;
+        write.commit()?;
+        Ok(sequence)
+    }
+
+    /// Webxdc S5: delete a channel instance whose message is gone, with everything it holds
+    /// and no tombstone (the message cannot come back). Returns whether it existed.
+    pub fn forget_instance(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+    ) -> Result<bool, WebxdcStateError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let existed = delete_instance_in_write(&write, account, instance)?;
+        write.commit()?;
+        Ok(existed)
+    }
+
     /// Remember the newest local serial the open app view has received.
     pub fn mark_seen(
         &self,
@@ -1171,15 +1378,32 @@ impl<'store> WebxdcStateRepository<'store> {
         };
         delete_instance_in_write(&write, account, instance)?;
         let key = instance_key(account, instance);
-        write.open_table(schema::WEBXDC_REMOVED_INSTANCES)?.insert(
-            key.as_slice(),
-            record.message_delivery_id.as_bytes().as_slice(),
-        )?;
-        // The message index stays, so deleting the instance message finds the tombstone.
-        write.open_table(schema::WEBXDC_INSTANCE_MESSAGES)?.insert(
-            message_key(account, record.message_delivery_id).as_slice(),
-            instance.as_slice(),
-        )?;
+        match record.place {
+            WebxdcPlace::Dm {
+                message_delivery_id,
+                ..
+            } => {
+                write
+                    .open_table(schema::WEBXDC_REMOVED_INSTANCES)?
+                    .insert(key.as_slice(), message_delivery_id.as_bytes().as_slice())?;
+                // The message index stays, so deleting the instance message finds the
+                // tombstone.
+                write.open_table(schema::WEBXDC_INSTANCE_MESSAGES)?.insert(
+                    message_key(account, message_delivery_id).as_slice(),
+                    instance.as_slice(),
+                )?;
+            }
+            // Reopening a channel message's card must not bring the app back: the
+            // tombstone names the create.
+            WebxdcPlace::Channel {
+                create_operation_id,
+                ..
+            } => {
+                write
+                    .open_table(schema::WEBXDC_REMOVED_INSTANCES)?
+                    .insert(key.as_slice(), create_operation_id.as_bytes().as_slice())?;
+            }
+        }
         write.commit()?;
         Ok(true)
     }
@@ -1274,10 +1498,12 @@ pub(crate) fn insert_instance_in_write_at(
     write
         .open_table(schema::WEBXDC_INSTANCES)?
         .insert(key.as_slice(), row.as_slice())?;
-    write.open_table(schema::WEBXDC_INSTANCE_MESSAGES)?.insert(
-        message_key(record.account, record.message_delivery_id).as_slice(),
-        record.instance.as_slice(),
-    )?;
+    if let Some(delivery) = record.dm_delivery() {
+        write.open_table(schema::WEBXDC_INSTANCE_MESSAGES)?.insert(
+            message_key(record.account, delivery).as_slice(),
+            record.instance.as_slice(),
+        )?;
+    }
     // An update that arrived before this DM was receipted and kept; it applies now, in
     // arrival order, before any later update.
     replay_pending_updates(write, seal_key, record, now_ms)?;
@@ -1372,17 +1598,20 @@ pub(crate) fn delete_instance_in_write(
             author_keys.push(row_key.value().to_vec());
         }
     }
-    for local_serial in updates_seen {
-        crate::message_archive::remove_app_update_in_write(
-            write,
-            account,
-            record.peer,
-            *instance,
-            local_serial,
-        )
-        .map_err(|_| {
-            WebxdcStateError::Corrupt("mini app update history row could not be removed")
-        })?;
+    // Only a DM instance's updates have history rows: a channel's are its lane objects.
+    if let Some(peer) = record.dm_peer() {
+        for local_serial in updates_seen {
+            crate::message_archive::remove_app_update_in_write(
+                write,
+                account,
+                peer,
+                *instance,
+                local_serial,
+            )
+            .map_err(|_| {
+                WebxdcStateError::Corrupt("mini app update history row could not be removed")
+            })?;
+        }
     }
     {
         let mut updates = write.open_table(schema::WEBXDC_UPDATES)?;
@@ -1410,8 +1639,8 @@ pub(crate) fn delete_instance_in_write(
             cursors.remove(row_key.as_slice())?;
         }
     }
-    {
-        let rows = pending_rows_of_instance(write, account, record.peer, instance)?;
+    if let Some(peer) = record.dm_peer() {
+        let rows = pending_rows_of_instance(write, account, peer, instance)?;
         let mut table = write.open_table(schema::WEBXDC_PENDING_UPDATES)?;
         for (row_key, _) in rows {
             table.remove(row_key.as_slice())?;
@@ -1431,12 +1660,28 @@ pub(crate) fn delete_instance_in_write(
             table.remove(row_key.as_slice())?;
         }
     }
+    {
+        let mut table = write.open_table(schema::WEBXDC_LANE_APPLIED)?;
+        let mut keys = Vec::new();
+        for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
+            let (row_key, _) = entry?;
+            if !row_key.value().starts_with(&prefix) {
+                break;
+            }
+            keys.push(row_key.value().to_vec());
+        }
+        for row_key in keys {
+            table.remove(row_key.as_slice())?;
+        }
+    }
     write
         .open_table(schema::WEBXDC_INSTANCES)?
         .remove(key.as_slice())?;
-    write
-        .open_table(schema::WEBXDC_INSTANCE_MESSAGES)?
-        .remove(message_key(account, record.message_delivery_id).as_slice())?;
+    if let Some(delivery) = record.dm_delivery() {
+        write
+            .open_table(schema::WEBXDC_INSTANCE_MESSAGES)?
+            .remove(message_key(account, delivery).as_slice())?;
+    }
     let instance_hex = data_encoding::HEXLOWER.encode(instance);
     write
         .open_table(schema::WEBXDC_STORAGE)?
@@ -1458,7 +1703,7 @@ pub(crate) fn receive_friend_update_in_write(
     received_at_ms: u64,
 ) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
     if instance_in_write(write, account, &update.instance)?
-        .is_some_and(|instance| instance.peer != author_account)
+        .is_some_and(|instance| instance.dm_peer() != Some(author_account))
     {
         return Ok(WebxdcUpdateOutcome::UnknownInstance);
     }
@@ -1535,7 +1780,7 @@ pub(crate) fn append_update_in_write(
             },
         );
     };
-    if author_account != record.account && author_account != record.peer {
+    if !record.admits_author(author_account) {
         return Err(WebxdcStateError::AuthorNotInConversation);
     }
     // The app update contract carries the page's JSON text. A body that is not
@@ -1708,6 +1953,8 @@ pub enum WebxdcStateError {
     InvalidUpdate,
     #[error("mini app update author is not in the conversation")]
     AuthorNotInConversation,
+    #[error("mini app instance is unknown")]
+    UnknownInstance,
     #[error("mini app update limit request is invalid")]
     InvalidLimit,
 }
@@ -1741,10 +1988,11 @@ mod tests {
         WebxdcInstance {
             account: ACCOUNT,
             instance: INSTANCE,
-            context: WebxdcContext::Dm,
             created_by: PEER,
-            peer: PEER,
-            message_delivery_id: DELIVERY,
+            place: WebxdcPlace::Dm {
+                peer: PEER,
+                message_delivery_id: DELIVERY,
+            },
             salt: [0x16; 32],
             manifest_name: "Shared list".to_owned(),
             icon_hash: None,
@@ -1771,6 +2019,74 @@ mod tests {
     fn test_key() -> &'static hub_crypto::WebxdcStorageKey {
         static KEY: std::sync::OnceLock<hub_crypto::WebxdcStorageKey> = std::sync::OnceLock::new();
         KEY.get_or_init(|| hub_crypto::WebxdcStorageKey::for_device(test_device()))
+    }
+
+    /// Webxdc S5: a channel instance judges each lane update once, takes author sequences
+    /// above what this device already wrote there, and forgetting it drops its markers.
+    #[test]
+    fn a_channel_instance_judges_each_lane_update_once_and_never_reissues_a_sequence() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let mut channel = record();
+        channel.place = WebxdcPlace::Channel {
+            room_id: RoomId::from_bytes([0x21; 32]),
+            channel_id: RoomChannelId::from_bytes([0x22; 32]),
+            create_operation_id: RoomOperationId::from_bytes([0x23; 32]),
+            bundle_origin: RoomOperationId::from_bytes([0x24; 32]),
+        };
+        let state = store.webxdc_state();
+        assert!(state.insert_instance(test_key(), &channel).unwrap());
+        let body =
+            hub_core::webxdc::DirectMessageAppUpdate::encode(INSTANCE, 5, b"{}", "", Vec::new())
+                .unwrap();
+        let update: hub_core::webxdc::DirectMessageAppUpdate =
+            hub_core::codec::decode_canonical_body(&body).unwrap();
+        let operation = RoomOperationId::from_bytes([0x25; 32]);
+        assert!(
+            !state
+                .lane_update_applied(ACCOUNT, &INSTANCE, operation)
+                .unwrap()
+        );
+        assert!(matches!(
+            state
+                .apply_lane_update(
+                    test_key(),
+                    ACCOUNT,
+                    &INSTANCE,
+                    operation,
+                    ACCOUNT,
+                    DEVICE,
+                    &update,
+                    1_000
+                )
+                .unwrap(),
+            WebxdcUpdateOutcome::Inserted { .. }
+        ));
+        assert!(
+            state
+                .lane_update_applied(ACCOUNT, &INSTANCE, operation)
+                .unwrap()
+        );
+        // The row starts at 1, but the device already wrote sequence 5 here.
+        assert_eq!(
+            state
+                .take_lane_sequence(ACCOUNT, &INSTANCE, DEVICE)
+                .unwrap(),
+            6
+        );
+        assert_eq!(
+            state
+                .take_lane_sequence(ACCOUNT, &INSTANCE, DEVICE)
+                .unwrap(),
+            7
+        );
+        assert!(state.forget_instance(ACCOUNT, &INSTANCE).unwrap());
+        assert!(
+            !state
+                .lane_update_applied(ACCOUNT, &INSTANCE, operation)
+                .unwrap()
+        );
+        assert!(state.instance(ACCOUNT, &INSTANCE).unwrap().is_none());
     }
 
     fn open() -> (Store, tempfile::TempDir) {

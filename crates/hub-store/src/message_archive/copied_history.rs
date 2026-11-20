@@ -202,7 +202,7 @@ fn prepare_copied_history_with(
             if let Ok(Some(record)) = store
                 .webxdc_state()
                 .instance(source.account, &update.instance)
-                && record.peer != source.peer
+                && record.dm_peer() != Some(source.peer)
             {
                 return Err(MessageArchiveStoreError::InvalidPlaintext);
             }
