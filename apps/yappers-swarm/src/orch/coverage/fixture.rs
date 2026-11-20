@@ -33,6 +33,10 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         if base.activity_ms > 150_000 { 12 } else { 10 }
     } else if rank == 35 {
         5
+    } else if rank == 40 {
+        // The Space owner, the bot hosting the seeder, the seeding account, the late member
+        // and the member the owner kicks while the account seeds.
+        5
     } else if rank == 38 {
         4
     } else if rank == 39 {

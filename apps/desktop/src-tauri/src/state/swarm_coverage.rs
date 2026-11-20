@@ -60,6 +60,29 @@ pub fn peer_devices(state: &DesktopState, peer: String) -> Result<serde_json::Va
     Ok(serde_json::json!({ "devices": devices }))
 }
 
+/// Multi-account Seeder: how many operations this account authored in the Space `room`, across
+/// its Space scope and every channel scope (a serving-only app's count never grows).
+pub fn own_operation_count(state: &DesktopState, room: String) -> Result<u64, String> {
+    let room = super::scoped_spaces::parse_scoped_room_id(&room).map_err(|_| "invalid Space ID")?;
+    state
+        .app
+        .scoped_rooms()
+        .swarm_own_operation_count(room)
+        .map_err(|e| e.to_string())
+}
+
+/// Multi-account Seeder: creates a passwordless account in `data_dir` without the network and
+/// closes it again, as an account the probe then seeds from while it is not in use.
+pub async fn create_closed_account(data_dir: std::path::PathBuf) -> Result<(), String> {
+    let state = DesktopState::open_with_network_progress(Some(&data_dir), None, None)
+        .map_err(|e| format!("{e:?}"))?;
+    state
+        .create_account_with_password(None)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    Ok(())
+}
+
 /// Reads the admitted create's signed time without walking its channel or members.
 pub fn space_message_time(
     state: &DesktopState,

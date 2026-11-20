@@ -80,6 +80,28 @@ impl ScopedRoomUseCases {
         Ok(json!({"membershipOperationId":hex(membership.as_bytes()), "channels":channels}))
     }
 
+    /// Multi-account Seeder: how many operations this account authored in `room`'s Space scope
+    /// and every channel scope its governance names, so a probe sees any own authoring of a
+    /// serving-only app as a count that grew.
+    pub fn swarm_own_operation_count(&self, room: RoomId) -> Result<u64, ScopedRoomError> {
+        let local = self.local_account_id()?;
+        let state = governance::state(&self.app, room)?;
+        let scopes = std::iter::once(super::authoring::space_scope(room)).chain(
+            state
+                .channels()
+                .map(|(channel, _)| super::authoring::channel_scope(room, channel)),
+        );
+        let mut count = 0_u64;
+        for scope in scopes {
+            let operations = super::authoring::fetch_scope_operations(self.app.store(), scope)?;
+            count += operations
+                .iter()
+                .filter(|operation| operation.unsigned.id_body.author_account_id == local)
+                .count() as u64;
+        }
+        Ok(count)
+    }
+
     /// Two point reads, scoped to a channel this Space actually contains.
     pub fn swarm_message_created_at(
         &self,

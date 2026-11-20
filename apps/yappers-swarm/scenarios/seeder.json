@@ -1,0 +1,8 @@
+{
+  "seed": 40,
+  "coverage": [40],
+  "activity": { "duration_s": 60, "max_concurrent_actions": 4 },
+  "dms": { "messages": 10, "attachment_prob": 0.0 },
+  "spaces": { "count": 1, "messages": 10 },
+  "convergence": { "timeout_s": 300 }
+}
