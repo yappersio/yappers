@@ -8927,6 +8927,20 @@ pub(super) fn dequeue_app_updates(
     Ok(())
 }
 
+/// Webxdc S6: drops the whole queue of the app room lane `lane_id` in
+/// `room_id` (an earlier state epoch), in one write.
+pub(super) fn drop_app_update_queue(
+    store: &Store,
+    room_id: RoomId,
+    lane_id: RoomOperationId,
+) -> Result<(), ScopedRoomError> {
+    let queued = queued_app_updates(store, lane_id)?;
+    if queued.is_empty() {
+        return Ok(());
+    }
+    dequeue_app_updates(store, room_id, lane_id, &queued)
+}
+
 /// What the sync of a channel mini app makes of one queued update.
 pub(super) enum AppUpdateRead {
     /// Stored with effect in the app's channel: apply it.

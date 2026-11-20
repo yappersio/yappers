@@ -32,12 +32,13 @@ const ROW_VERSION: u8 = 1;
 const INSTANCE_ID_BYTES: usize = hub_core::webxdc::WEBXDC_INSTANCE_ID_BYTES;
 const SEEN_ENTRY_BYTES: usize = 32 + 32 + 8;
 
-/// What kind of chat an instance lives in: a DM, or a group or Space text
-/// channel (S5). App rooms join in S6.
+/// What kind of chat an instance lives in: a DM, a group or Space text
+/// channel (S5), or a Space app room (S6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WebxdcContext {
     Dm,
     Channel,
+    AppRoom,
 }
 
 impl WebxdcContext {
@@ -46,6 +47,7 @@ impl WebxdcContext {
         match self {
             Self::Dm => "dm",
             Self::Channel => "channel",
+            Self::AppRoom => "room",
         }
     }
 }
@@ -68,6 +70,27 @@ pub enum WebxdcPlace {
         create_operation_id: RoomOperationId,
         /// The `ATTACHMENT` origin of the bundle the create references.
         bundle_origin: RoomOperationId,
+    },
+    /// Webxdc S6: a Space app room (channel type 3) in one state epoch. Its
+    /// updates are the room's `APP_UPDATE` lane objects naming `lane_id`,
+    /// the epoch's lane key; the current pin names the bundle by
+    /// `bundle_hash`, and the message `bundle_create` carries it as the
+    /// `ATTACHMENT` `bundle_origin`.
+    AppRoom {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        state_epoch: u32,
+        lane_id: RoomOperationId,
+        /// The `CHANNEL_APP_SET` this row follows.
+        pin_operation_id: RoomOperationId,
+        /// The pin's hash of the `.xdc` bytes; a bundle that does not match
+        /// never runs.
+        bundle_hash: [u8; 32],
+        bundle_create: RoomOperationId,
+        bundle_origin: RoomOperationId,
+        /// The pin's ledger mode: the host exposes a strict total order and
+        /// refuses an app-forged `yappers` field.
+        ledger: bool,
     },
 }
 
@@ -111,6 +134,7 @@ impl WebxdcInstance {
         match self.place {
             WebxdcPlace::Dm { .. } => WebxdcContext::Dm,
             WebxdcPlace::Channel { .. } => WebxdcContext::Channel,
+            WebxdcPlace::AppRoom { .. } => WebxdcContext::AppRoom,
         }
     }
 
@@ -119,7 +143,7 @@ impl WebxdcInstance {
     pub const fn dm_peer(&self) -> Option<AccountId> {
         match self.place {
             WebxdcPlace::Dm { peer, .. } => Some(peer),
-            WebxdcPlace::Channel { .. } => None,
+            WebxdcPlace::Channel { .. } | WebxdcPlace::AppRoom { .. } => None,
         }
     }
 
@@ -131,7 +155,7 @@ impl WebxdcInstance {
                 message_delivery_id,
                 ..
             } => Some(message_delivery_id),
-            WebxdcPlace::Channel { .. } => None,
+            WebxdcPlace::Channel { .. } | WebxdcPlace::AppRoom { .. } => None,
         }
     }
 
@@ -141,8 +165,24 @@ impl WebxdcInstance {
     fn admits_author(&self, author: AccountId) -> bool {
         match self.place {
             WebxdcPlace::Dm { peer, .. } => author == self.account || author == peer,
-            WebxdcPlace::Channel { .. } => true,
+            WebxdcPlace::Channel { .. } | WebxdcPlace::AppRoom { .. } => true,
         }
+    }
+
+    /// Whether the instance's updates are channel lane objects (a text
+    /// channel's app or an app room), never friend packets.
+    #[must_use]
+    pub const fn is_lane(&self) -> bool {
+        matches!(
+            self.place,
+            WebxdcPlace::Channel { .. } | WebxdcPlace::AppRoom { .. }
+        )
+    }
+
+    /// Whether the instance is an app room in ledger mode.
+    #[must_use]
+    pub const fn is_ledger(&self) -> bool {
+        matches!(self.place, WebxdcPlace::AppRoom { ledger: true, .. })
     }
 
     fn bytes_in_use(&self) -> usize {
@@ -879,6 +919,24 @@ pub(crate) fn decode_instance(row: &[u8]) -> Result<WebxdcInstance, WebxdcStateE
                 && !all_zero(create_operation_id.as_bytes())
                 && !all_zero(bundle_origin.as_bytes())
         }
+        WebxdcPlace::AppRoom {
+            room_id,
+            channel_id,
+            lane_id,
+            pin_operation_id,
+            bundle_hash,
+            bundle_create,
+            bundle_origin,
+            ..
+        } => {
+            !all_zero(room_id.as_bytes())
+                && !all_zero(channel_id.as_bytes())
+                && !all_zero(lane_id.as_bytes())
+                && !all_zero(pin_operation_id.as_bytes())
+                && !all_zero(&bundle_hash)
+                && !all_zero(bundle_create.as_bytes())
+                && !all_zero(bundle_origin.as_bytes())
+        }
     };
     if all_zero(&record.instance) || all_zero(&record.salt) || !place_named {
         return Err(WebxdcStateError::Corrupt(
@@ -1157,6 +1215,50 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(inserted)
     }
 
+    /// Webxdc S6: write an app room's instance row for its current pin. A row of the same
+    /// state epoch (the same `lane_id`) keeps its updates, sequences and counters and takes the
+    /// pin's bundle, name and icon (an upgrade); otherwise the row is new. Returns the row now
+    /// held. `record.place` must be an [`WebxdcPlace::AppRoom`].
+    pub fn put_app_room_instance(
+        &self,
+        key: &hub_crypto::WebxdcStorageKey,
+        record: &WebxdcInstance,
+    ) -> Result<WebxdcInstance, WebxdcStateError> {
+        let WebxdcPlace::AppRoom { lane_id, .. } = record.place else {
+            return Err(WebxdcStateError::UnknownInstance);
+        };
+        let write = crate::durable_write(&self.store.database())?;
+        let held = match instance_in_write(&write, record.account, &record.instance)? {
+            Some(mut held) => {
+                let same_epoch = matches!(
+                    held.place,
+                    WebxdcPlace::AppRoom { lane_id: kept, .. } if kept == lane_id
+                );
+                if !same_epoch {
+                    return Err(WebxdcStateError::UnknownInstance);
+                }
+                held.place = record.place;
+                held.created_by = record.created_by;
+                held.manifest_name.clone_from(&record.manifest_name);
+                held.icon_hash = record.icon_hash;
+                held.bundle = record.bundle.clone();
+                write.open_table(schema::WEBXDC_INSTANCES)?.insert(
+                    instance_key(record.account, &record.instance).as_slice(),
+                    encode_instance(&held)?.as_slice(),
+                )?;
+                held
+            }
+            None => {
+                if !insert_instance_in_write(&write, key, record)? {
+                    return Err(WebxdcStateError::UnknownInstance);
+                }
+                record.clone()
+            }
+        };
+        write.commit()?;
+        Ok(held)
+    }
+
     /// Accept one update from a verified author. The author's account and device
     /// must be those of the instance's two participants; the caller has already
     /// verified the packet or lane signature that named them.
@@ -1213,7 +1315,7 @@ impl<'store> WebxdcStateRepository<'store> {
         let Some(record) = instance_in_write(&write, account, instance)? else {
             return Ok(WebxdcUpdateOutcome::UnknownInstance);
         };
-        if record.context() != WebxdcContext::Channel {
+        if !record.is_lane() {
             return Ok(WebxdcUpdateOutcome::UnknownInstance);
         }
         let outcome = if update.instance == *instance {
@@ -1251,7 +1353,7 @@ impl<'store> WebxdcStateRepository<'store> {
         let write = crate::durable_write(&self.store.database())?;
         let mut record = instance_in_write(&write, account, instance)?
             .ok_or(WebxdcStateError::UnknownInstance)?;
-        if record.context() != WebxdcContext::Channel {
+        if !record.is_lane() {
             return Err(WebxdcStateError::UnknownInstance);
         }
         let written = write
@@ -1372,6 +1474,9 @@ impl<'store> WebxdcStateRepository<'store> {
                     .open_table(schema::WEBXDC_REMOVED_INSTANCES)?
                     .insert(key.as_slice(), create_operation_id.as_bytes().as_slice())?;
             }
+            // An app room's instance follows the pin, never a message: removing it here
+            // only drops what this device holds, and the next open builds it again.
+            WebxdcPlace::AppRoom { .. } => {}
         }
         write.commit()?;
         Ok(true)
@@ -2039,6 +2144,78 @@ mod tests {
         );
         assert!(state.forget_instance(ACCOUNT, &INSTANCE).unwrap());
         assert!(state.instance(ACCOUNT, &INSTANCE).unwrap().is_none());
+    }
+
+    fn app_room_place(lane: u8, pin: u8) -> WebxdcPlace {
+        WebxdcPlace::AppRoom {
+            room_id: RoomId::from_bytes([0x31; 32]),
+            channel_id: RoomChannelId::from_bytes([0x32; 32]),
+            state_epoch: u32::from(lane),
+            lane_id: RoomOperationId::from_bytes([lane; 32]),
+            pin_operation_id: RoomOperationId::from_bytes([pin; 32]),
+            bundle_hash: [pin; 32],
+            bundle_create: RoomOperationId::from_bytes([0x35; 32]),
+            bundle_origin: RoomOperationId::from_bytes([0x36; 32]),
+            ledger: false,
+        }
+    }
+
+    /// Webxdc S6: a new pin in the same state epoch (an upgrade) keeps the
+    /// app room's updates and sequences and takes the new bundle; a row of
+    /// another epoch under the same id is never taken over.
+    #[test]
+    fn an_app_room_upgrade_in_the_same_epoch_keeps_its_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let state = store.webxdc_state();
+        let mut room = record();
+        room.place = app_room_place(1, 0x41);
+        assert_eq!(
+            state.put_app_room_instance(test_key(), &room).unwrap(),
+            room
+        );
+        let body =
+            hub_core::webxdc::DirectMessageAppUpdate::encode(INSTANCE, 1, b"{}", "", Vec::new())
+                .unwrap();
+        let update: hub_core::webxdc::DirectMessageAppUpdate =
+            hub_core::codec::decode_canonical_body(&body).unwrap();
+        assert!(matches!(
+            state
+                .apply_lane_update(
+                    test_key(),
+                    ACCOUNT,
+                    &INSTANCE,
+                    ACCOUNT,
+                    DEVICE,
+                    &update,
+                    1_000
+                )
+                .unwrap(),
+            WebxdcUpdateOutcome::Inserted { .. }
+        ));
+
+        let mut upgrade = room.clone();
+        upgrade.place = app_room_place(1, 0x42);
+        upgrade.manifest_name = "Checklist 2".to_owned();
+        let held = state.put_app_room_instance(test_key(), &upgrade).unwrap();
+        assert_eq!(held.place, upgrade.place);
+        assert_eq!(held.manifest_name, "Checklist 2");
+        assert_eq!(held.stored_updates, 1);
+        assert_eq!(held.next_serial, 2);
+        assert_eq!(
+            state
+                .updates(test_key(), ACCOUNT, &INSTANCE, 0, 10)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let mut other_epoch = room;
+        other_epoch.place = app_room_place(2, 0x43);
+        assert!(matches!(
+            state.put_app_room_instance(test_key(), &other_epoch),
+            Err(WebxdcStateError::UnknownInstance)
+        ));
     }
 
     fn open() -> (Store, tempfile::TempDir) {

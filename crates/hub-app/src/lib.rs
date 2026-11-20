@@ -555,9 +555,10 @@ pub use scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink, Scoped
 pub use scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink, ScopedJoinLinkError};
 pub use scoped_link_display_hint::ScopedLinkDisplayHint;
 pub use scoped_room::ScopedMirrorStatus;
+pub use scoped_room::app_bundle_hash;
 pub use scoped_room::{
-    ChannelAppSync, EstablishedScopedSession, JoinWorkError, MAX_SCOPED_CHANNEL_UNREAD_COUNT,
-    MAX_SCOPED_MESSAGE_PAGE_MESSAGES, MAX_SCOPED_MESSAGE_REACTORS,
+    ChannelAppPin, ChannelAppPinRequest, ChannelAppSync, EstablishedScopedSession, JoinWorkError,
+    MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, MAX_SCOPED_MESSAGE_REACTORS,
     MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS, MAX_SCOPED_PINNED_PAGE_MESSAGES,
     MAX_SCOPED_POLL_VOTERS, MAX_SCOPED_REACTION_CHIPS, SCOPED_ATTACHMENT_MAX_FILE_BYTES,
     SCOPED_JOIN_FRAME_READ_TIMEOUT, SCOPED_JOIN_FRAME_WRITE_TIMEOUT,

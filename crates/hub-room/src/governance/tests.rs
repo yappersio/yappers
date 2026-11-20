@@ -13878,3 +13878,81 @@ fn turning_ledger_mode_off_keeps_the_epoch() {
     assert!(!pin.ledger.is_ledger());
     assert_eq!(pin.state_epoch, 6);
 }
+
+/// Webxdc S6: two `install_app` holders pin the same app room concurrently.
+/// Every arrival order makes the same pin current (the owner's, by the
+/// conflict order), and a peer that pruned the superseded first pin into
+/// its stub agrees with a keeping peer on every verdict and on the pin.
+#[test]
+fn concurrent_app_pins_converge_and_a_pruned_peer_agrees() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 237, RoomPermissions::NONE);
+    let (member_incarnation, _) = join_both(&mut story);
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Member {
+            account_id: MEMBER,
+            membership_operation_id: member_incarnation,
+        },
+        vec![creation],
+    );
+    let role = story.define_role(0, RoomPermissions::INSTALL_APP, vec![]);
+    let assign = story.assign(0, role, MEMBER, member_incarnation, vec![role]);
+    let first = story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![grant]);
+    // Both see `first`, neither sees the other.
+    let by_owner = story.set_channel_app(0, channel, app_pin(2, 1, 2_000), vec![first]);
+    let by_member = story.set_channel_app(2, channel, app_pin(3, 1, 3_000), vec![first]);
+    let inputs = story.inputs();
+    let mut forward = evaluate(&inputs);
+    let mut reversed_inputs = inputs.clone();
+    reversed_inputs[1..].reverse();
+    let mut reversed = evaluate(&reversed_inputs);
+    for pin in [first, by_owner] {
+        assert_eq!(
+            verdict(&forward, pin),
+            GovernanceVerdict::Effective,
+            "{pin:?}"
+        );
+    }
+    assert!(verdict(&forward, assign).is_admitted());
+    for pin in [first, by_owner, by_member] {
+        assert_eq!(forward.verdict(pin), reversed.verdict(pin), "{pin:?}");
+    }
+    let current = forward
+        .current_state()
+        .channel_app(channel)
+        .map(|(id, _)| id);
+    assert_eq!(current, Some(by_owner));
+    assert_eq!(
+        reversed
+            .current_state()
+            .channel_app(channel)
+            .map(|(id, _)| id),
+        current
+    );
+
+    let stub = forward.stub(first).expect("the first pin is present");
+    let (kept, settled): (Vec<GovernanceInput>, Vec<GovernanceInput>) = inputs
+        .into_iter()
+        .partition(|input| input.operation.unsigned.operation_id != first);
+    let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+    pruned.seed_stubs(BTreeMap::from([(first, stub)]));
+    pruned.insert(kept);
+    for pin in [by_owner, by_member] {
+        assert_eq!(pruned.verdict(pin), forward.verdict(pin), "{pin:?}");
+    }
+    assert_eq!(
+        pruned
+            .current_state()
+            .channel_app(channel)
+            .map(|(id, app)| (id, app.clone())),
+        forward
+            .current_state()
+            .channel_app(channel)
+            .map(|(id, app)| (id, app.clone()))
+    );
+    let report = pruned.insert(settled);
+    assert_eq!(report.refused, vec![(first, GovernanceRefusal::Settled)]);
+}

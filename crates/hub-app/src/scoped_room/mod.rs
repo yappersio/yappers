@@ -46,6 +46,8 @@ pub use admission::{
 // already its own sibling rather than living in `projection` or `mod.rs`.
 mod app_lane;
 pub use app_lane::ChannelAppSync;
+mod app_room;
+pub use app_room::{ChannelAppPin, ChannelAppPinRequest, app_bundle_hash};
 mod attachment_authoring;
 pub(crate) use attachment_authoring::repair_scoped_pins_page;
 mod attachment_export;
@@ -743,6 +745,9 @@ pub enum ScopedRoomError {
     /// Webxdc S5: the mini app bundle is not downloaded on this device yet.
     #[error("the mini app bundle is not downloaded")]
     AppBundleNotDownloaded,
+    /// Webxdc S6: the app room's bundle does not match its pin's hash or length; it never runs.
+    #[error("the mini app bundle does not match its pin")]
+    AppBundleMismatch,
     #[error("Space limit reached ({limit}); leave a Space to join another")]
     SpaceLimitReached { limit: usize },
     #[error("local action admission changed; retry")]

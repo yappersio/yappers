@@ -27,7 +27,9 @@ use hub_core::{
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
-    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomScopedDenialKind},
+    room_scoped_control::{
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType, RoomScopedDenialKind,
+    },
     room_scoped_session::{ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
@@ -54,6 +56,9 @@ const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
 /// Webxdc S5's channel mini app tests run on this file's members fixture.
 #[path = "app_lane_tests.rs"]
 mod app_lane_tests;
+/// Webxdc S6's app room tests run on the same fixture.
+#[path = "app_room_tests.rs"]
+mod app_room_tests;
 
 struct TestAccount {
     _dir: tempfile::TempDir,
@@ -145,6 +150,17 @@ fn room_with_members(
     members: &[&TestAccount],
     base_ms: u64,
 ) -> (RoomId, RoomChannelId) {
+    room_with_members_in(owner, members, base_ms, RoomChannelType::TEXT)
+}
+
+/// [`room_with_members`] with a channel of `channel_type` (webxdc S6: an app
+/// room).
+fn room_with_members_in(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+    base_ms: u64,
+    channel_type: RoomChannelType,
+) -> (RoomId, RoomChannelId) {
     let room_id = owner
         .app
         .scoped_rooms()
@@ -165,11 +181,26 @@ fn room_with_members(
             }
         }
     }
-    let channel_id = owner
-        .app
-        .scoped_rooms()
-        .create_channel(&owner.device, room_id, "general", base_ms + 10)
-        .expect("create channel");
+    let channel_id = if channel_type == RoomChannelType::TEXT {
+        owner
+            .app
+            .scoped_rooms()
+            .create_channel(&owner.device, room_id, "general", base_ms + 10)
+    } else {
+        owner.app.scoped_rooms().create_channel_of_type(
+            &owner.device,
+            room_id,
+            "general",
+            channel_type,
+            None,
+            &[(
+                RoomChannelAccessGrantee::Everyone,
+                RoomChannelAccessMode::READ_WRITE,
+            )],
+            base_ms + 10,
+        )
+    }
+    .expect("create channel");
 
     let mut step_ms = base_ms + 20;
     for member in members {

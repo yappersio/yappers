@@ -151,21 +151,19 @@ impl ScopedRoomUseCases {
         device: &DeviceKeyBundle,
         record: &WebxdcInstance,
     ) -> Result<ChannelAppSync, ScopedRoomError> {
-        let WebxdcPlace::Channel {
-            room_id,
-            channel_id,
-            create_operation_id,
-            ..
-        } = record.place
-        else {
-            return Err(ScopedRoomError::AppInstanceNotFound);
+        let (room_id, channel_id, create_operation_id) =
+            lane_of(record).ok_or(ScopedRoomError::AppInstanceNotFound)?;
+        // A text channel's app lives as long as its message: a moderator's (or the author's)
+        // delete ends it here. An app room's epoch lives as long as the pin keeps it.
+        let live = match record.place {
+            WebxdcPlace::AppRoom { state_epoch, .. } => {
+                self.app_room_epoch_is_current(room_id, channel_id, state_epoch)?
+            }
+            _ => self
+                .resolve_message(room_id, channel_id, create_operation_id)?
+                .is_some_and(|message| !message.deleted),
         };
-        // The app lives as long as its message: a moderator's (or the author's) delete
-        // ends it here, and nothing is applied to it after.
-        if self
-            .resolve_message(room_id, channel_id, create_operation_id)?
-            .is_none_or(|message| message.deleted)
-        {
+        if !live {
             self.app
                 .store()
                 .webxdc_state()
@@ -194,6 +192,15 @@ impl ScopedRoomUseCases {
                 continue;
             }
             let update = match self.open_app_update(device, room_id, channel_id, &operation)? {
+                // Ledger mode: the `yappers` field is the host's; an update claiming one is
+                // refused on every reader, whatever its author's client let through.
+                LaneUpdate::Opened(update)
+                    if record.is_ledger() && forges_host_metadata(update.payload.as_slice()) =>
+                {
+                    done.push((signed_at_ms, operation_id));
+                    sync.refused += 1;
+                    continue;
+                }
                 LaneUpdate::Opened(update) => update,
                 LaneUpdate::Later => continue,
                 LaneUpdate::Malformed => {
@@ -239,19 +246,13 @@ impl ScopedRoomUseCases {
         summary: &str,
         now_ms: u64,
     ) -> Result<u64, ScopedRoomError> {
-        let WebxdcPlace::Channel {
-            room_id,
-            channel_id,
-            create_operation_id,
-            ..
-        } = record.place
-        else {
-            return Err(ScopedRoomError::AppInstanceNotFound);
-        };
+        let (room_id, channel_id, create_operation_id) =
+            lane_of(record).ok_or(ScopedRoomError::AppInstanceNotFound)?;
         if payload.len() > WEBXDC_MAX_UPDATE_BYTES
             || summary.len() > WEBXDC_MAX_SUMMARY_BYTES
             || serde_json::from_str::<serde_json::Value>(payload).is_err()
             || summary.chars().any(char::is_control)
+            || (record.is_ledger() && forges_host_metadata(payload.as_bytes()))
         {
             return Err(ScopedRoomError::InvalidAppUpdate);
         }
@@ -314,16 +315,23 @@ impl ScopedRoomUseCases {
         blobs: &FilesystemBlobStore,
         record: &WebxdcInstance,
     ) -> Result<Vec<u8>, ScopedRoomError> {
-        let WebxdcPlace::Channel {
-            room_id,
-            channel_id,
-            bundle_origin,
-            ..
-        } = record.place
-        else {
-            return Err(ScopedRoomError::AppInstanceNotFound);
+        let (room_id, channel_id, bundle_origin, pinned) = match record.place {
+            WebxdcPlace::Channel {
+                room_id,
+                channel_id,
+                bundle_origin,
+                ..
+            } => (room_id, channel_id, bundle_origin, None),
+            WebxdcPlace::AppRoom {
+                room_id,
+                channel_id,
+                bundle_origin,
+                bundle_hash,
+                ..
+            } => (room_id, channel_id, bundle_origin, Some(bundle_hash)),
+            WebxdcPlace::Dm { .. } => return Err(ScopedRoomError::AppInstanceNotFound),
         };
-        match self
+        let bundle = match self
             .preview_scoped_attachment(
                 device,
                 blobs,
@@ -334,16 +342,25 @@ impl ScopedRoomUseCases {
             )
             .await
         {
-            Err(ScopedRoomError::BlobStore(_)) => Err(ScopedRoomError::AppBundleNotDownloaded),
-            result => result,
+            Err(ScopedRoomError::BlobStore(_)) => {
+                return Err(ScopedRoomError::AppBundleNotDownloaded);
+            }
+            result => result?,
+        };
+        // An app room runs only the bundle its pin names (the hash covers its length too).
+        if let Some(hash) = pinned
+            && super::app_bundle_hash(&bundle) != hash
+        {
+            return Err(ScopedRoomError::AppBundleMismatch);
         }
+        Ok(bundle)
     }
 
     /// Signs and commits one `APP_UPDATE` carrying `body` (see
     /// [`Self::send_channel_app_update`]), as [`Self::send_text`] authors a
     /// message, without what only a message has: text checks, pacing,
     /// replies, a timeline row.
-    fn author_app_update(
+    pub(super) fn author_app_update(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
@@ -513,6 +530,40 @@ impl ScopedRoomUseCases {
             },
         )
     }
+}
+
+/// The room, channel and queue key of a lane instance: a text channel's app
+/// (its message's create) or an app room's epoch lane. `None` for a DM.
+fn lane_of(record: &WebxdcInstance) -> Option<(RoomId, RoomChannelId, RoomOperationId)> {
+    match record.place {
+        WebxdcPlace::Channel {
+            room_id,
+            channel_id,
+            create_operation_id,
+            ..
+        } => Some((room_id, channel_id, create_operation_id)),
+        WebxdcPlace::AppRoom {
+            room_id,
+            channel_id,
+            lane_id,
+            ..
+        } => Some((room_id, channel_id, lane_id)),
+        WebxdcPlace::Dm { .. } => None,
+    }
+}
+
+/// Ledger mode (owner addition): whether an update payload claims the host's
+/// own `yappers` metadata field at its top level, where a ledger app reads
+/// the verified sender and order.
+pub(crate) fn forges_host_metadata(payload: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|value| {
+            value
+                .as_object()
+                .map(|object| object.contains_key("yappers"))
+        })
+        .unwrap_or(false)
 }
 
 /// What one queued update's object reads as.

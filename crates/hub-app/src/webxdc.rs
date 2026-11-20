@@ -56,6 +56,11 @@ pub struct WebxdcDeliveredUpdate {
     pub sender: WebxdcSender,
     pub sequence: u64,
     pub seen: Vec<WebxdcSeenUpdate>,
+    /// Webxdc S6 ledger mode: the update's signed time. With the sender and
+    /// sequence it gives every member the same strict total order (time,
+    /// then sender address, then device address, then sequence). `None`
+    /// outside ledger mode.
+    pub ledger_time_ms: Option<u64>,
 }
 
 /// What opening an instance hands the runner: the instance record and every
@@ -153,9 +158,10 @@ impl<'app> WebxdcUseCases<'app> {
         )?;
         let address_key = WebxdcAddressKey::for_instance_salt(&record.salt);
         let max_serial = record.next_serial.saturating_sub(1);
+        let ledger = record.is_ledger();
         Ok(updates
             .into_iter()
-            .map(|update| delivered_update(&address_key, max_serial, update))
+            .map(|update| delivered_update(&address_key, max_serial, ledger, update))
             .collect())
     }
 
@@ -332,9 +338,12 @@ pub(crate) const MAX_BUNDLE_BYTES: u64 = 10 * 1024 * 1024;
 fn delivered_update(
     address_key: &WebxdcAddressKey,
     max_serial: u64,
+    ledger: bool,
     update: WebxdcUpdate,
 ) -> WebxdcDeliveredUpdate {
     WebxdcDeliveredUpdate {
+        // A lane update's row keeps its signed time as its arrival time.
+        ledger_time_ms: ledger.then_some(update.received_at_ms),
         serial: update.local_serial,
         max_serial,
         payload: update.payload,
