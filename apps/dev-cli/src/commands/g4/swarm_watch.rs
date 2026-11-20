@@ -473,8 +473,6 @@ impl Recorder {
                 event = session.events.recv() => match event {
                     // The hub went away without a word: as a lost link.
                     None => break Some(WatchEnd::LinkLost),
-                    // The viewer serves its own session; a watching bot ignores it.
-                    Some(ViewerEvent::Serving(_)) => {}
                     Some(ViewerEvent::Info(info)) => self.info(&mut attempt, info),
                     Some(ViewerEvent::Frame(frame)) => self.frame(&mut attempt, &frame, run.start),
                     Some(ViewerEvent::Notice(ViewerNotice::Reconnecting)) => {
