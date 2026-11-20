@@ -10,7 +10,7 @@
 //!   alone, judged with no record future-dated, so every device holding them
 //!   computes the same rows whatever else it holds or when.
 //! - **Stubs**: of the covered records, those a device may prune (D4): a
-//!   setting, a role update or a mailbox route some other covered record of
+//!   setting or a mailbox route some other covered record of
 //!   each subject it writes had seen. Each stub keeps its id, chain and
 //!   sequence and the newest losses in its causal past, which answer "is a
 //!   loss in this pruned head's past" once it is gone (section 5).
@@ -1739,10 +1739,11 @@ pub(super) fn covered_frontier_matches(graph: &Graph, node: NodeId) -> bool {
 }
 
 /// Whether a covered record is one a device may prune once superseded: a
-/// setting or a role update. Everything a verdict on kept
-/// content may still need -- incarnations, denials, losses and their
-/// statements, grants, roles' definitions, invites, the genesis and the
-/// chain of ownership -- is kept whole.
+/// setting. Everything a verdict on kept content may still need --
+/// incarnations, denials, losses and their statements (a role update, which
+/// may take bits a later update's reduction and the role's `had` read, among
+/// them: opus-governance M3), grants, roles' definitions, invites, the
+/// genesis and the chain of ownership -- is kept whole.
 pub(crate) fn replaceable(action: &Action) -> bool {
     matches!(
         action,
@@ -1756,7 +1757,6 @@ pub(crate) fn replaceable(action: &Action) -> bool {
             | Action::ChannelPlacementSet(_)
             | Action::WordFilterSet(_)
             | Action::WordFilterEntriesSet(_)
-            | Action::RoleUpdated(_)
     )
 }
 

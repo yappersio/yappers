@@ -319,3 +319,73 @@ fn one_authors_several_fixes_all_count() {
         assert_eq!(verdict(&evaluator, kept), GovernanceVerdict::Effective);
     }
 }
+
+/// The removed owner device 1 of [`sibling_cast`] signs `records` Space
+/// renames and then an offer to MEMBER, a title record vouching for them all;
+/// device 0 fixes device 1's past naming no top. Returns the inputs and the
+/// ownership records MEMBER and THIRD sign afterwards: three handovers on
+/// other devices' chains.
+fn removed_device_with_records(
+    cast: &[Author],
+    records: usize,
+) -> (Vec<GovernanceInput>, Vec<GovernanceInput>) {
+    let mut story = Story::new(cast, 7_400, member_bits());
+    let (member, third) = join_both(&mut story);
+    let fix = fix_past(&mut story, 0, 1, Vec::new(), vec![member, third]);
+    let mut last = fix;
+    for index in 0..records {
+        story.tick();
+        let control = super::wire_tests::space_name(&format!("removed {index}"));
+        last = story.space_record(1, &control, vec![last]);
+    }
+    let offer = story.offer(1, MEMBER, member, vec![last]);
+    let accepted = story.accept_offer(2, offer, vec![offer]);
+    let base = story.inputs().len();
+    let mut link = accepted;
+    for hop in 0..3 {
+        link = if hop % 2 == 0 {
+            story.hand_over(2, 4, THIRD, third, vec![link])
+        } else {
+            story.hand_over(4, 2, MEMBER, member, vec![link])
+        };
+    }
+    let mut inputs = story.inputs();
+    let late = inputs.split_off(base);
+    (inputs, late)
+}
+
+/// opus-governance M2: a removed device's records read only their own
+/// chain's title records, found by the jump table: ownership records on
+/// other chains judge none of them again, and twice the records cost about
+/// twice the time.
+#[test]
+fn a_removed_devices_records_stay_linear_under_its_title_record() {
+    let cast = sibling_cast();
+    let mut late_judgments = Vec::new();
+    let mut timings = Vec::new();
+    for records in [200_usize, 400] {
+        let (inputs, late) = removed_device_with_records(&cast, records);
+        let started = std::time::Instant::now();
+        let mut evaluator = evaluate(&inputs);
+        let before = evaluator.judgments();
+        for input in late {
+            let report = evaluator.insert(vec![input]);
+            assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        }
+        timings.push(started.elapsed());
+        late_judgments.push(evaluator.judgments() - before);
+        assert_eq!(evaluator.owner(), Some(THIRD));
+    }
+    eprintln!(
+        "M2 removed device, 200 and 400 records: {timings:?}, late judgments {late_judgments:?}"
+    );
+    assert!(
+        late_judgments[1] <= late_judgments[0] + 16,
+        "ownership records on other chains judged the removed device's records again: \
+         {late_judgments:?}"
+    );
+    assert!(
+        timings[1] <= timings[0] * 3,
+        "the removed device's records grew faster than 3x: {timings:?}"
+    );
+}

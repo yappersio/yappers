@@ -1002,29 +1002,11 @@ fn a_checkpoints_derived_clock_holds_only_its_own_dot() {
     }
 }
 
-fn role_defined(name: &str) -> RoomScopedControlAction {
-    role_defined_with(name, RoomPermissions::PIN_MESSAGES)
-}
-
 fn role_defined_with(name: &str, permissions: RoomPermissions) -> RoomScopedControlAction {
     RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
         version: WireVersion::new(),
         name: RoomChannelName::new(name.into()).unwrap(),
         permissions,
-        color: None,
-        badge: None,
-        hoist: false,
-        ext: Default::default(),
-    })
-    .unwrap()
-}
-
-fn role_updated(role: RoomOperationId, name: &str) -> RoomScopedControlAction {
-    RoomScopedControlAction::role_updated(&RoomRoleUpdatedAction {
-        version: WireVersion::new(),
-        role_id: role,
-        name: RoomChannelName::new(name.into()).unwrap(),
-        permissions: RoomPermissions::PIN_MESSAGES,
         color: None,
         badge: None,
         hoist: false,
@@ -1055,13 +1037,61 @@ fn invite_at(
         RoomScopedControlAction::target_invite_created(&action).unwrap(),
     )
 }
+/// opus-governance M3: a role update is a loss (it may take bits), and a
+/// stub keeps no mask, so a superseded update is never a stub: a pruning peer
+/// keeps it whole and judges a lagging holder's record as a keeping peer does.
+#[test]
+fn a_superseded_role_update_is_never_a_stub() {
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 236, member_bits());
+    let role = story.control(
+        0,
+        None,
+        role_defined_with("kept role", RoomPermissions::PIN_MESSAGES),
+    );
+    for (name, permissions) in [
+        (
+            "adds kick",
+            RoomPermissions::PIN_MESSAGES.union(RoomPermissions::KICK),
+        ),
+        ("drops kick", RoomPermissions::PIN_MESSAGES),
+    ] {
+        story.control(
+            0,
+            None,
+            RoomScopedControlAction::role_updated(&RoomRoleUpdatedAction {
+                version: WireVersion::new(),
+                role_id: role,
+                name: RoomChannelName::new(name.into()).unwrap(),
+                permissions,
+                color: None,
+                badge: None,
+                hoist: false,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        );
+    }
+    let mut last = story.control(0, None, space_name("first"));
+    for index in 0..255 {
+        last = invite_at(&mut story, 0, last, index);
+    }
+    let digest = story
+        .evaluator
+        .checkpoint_digest_at(story.story.space(), &[last])
+        .unwrap();
+    assert_eq!(
+        digest.stub_count, 0,
+        "a superseded role update became a stub"
+    );
+}
+
 #[test]
 fn a_second_checkpoint_commits_only_the_stubs_since_its_previous() {
     let cast = cast();
     let mut story = SignedPermissionStory::new(&cast, 231, member_bits());
-    let role = story.control(0, None, role_defined("delta role"));
-    story.control(0, None, role_updated(role, "first"));
-    let mut last = story.control(0, None, role_updated(role, "second"));
+    story.control(0, None, space_name("first"));
+    let mut last = story.control(0, None, space_name("second"));
     for index in 0..255 {
         last = invite_at(&mut story, 0, last, index);
     }
@@ -1069,7 +1099,7 @@ fn a_second_checkpoint_commits_only_the_stubs_since_its_previous() {
         .evaluator
         .checkpoint_digest_at(story.story.space(), &[last])
         .unwrap();
-    assert_eq!(first.stub_count, 1, "the superseded role update");
+    assert_eq!(first.stub_count, 1, "the superseded rename");
     let checkpoint = story.control(0, None, checkpoint_control(&first, None));
     let mut last = checkpoint;
     for index in 255..511 {
@@ -1097,7 +1127,7 @@ fn a_second_checkpoint_commits_only_the_stubs_since_its_previous() {
 
 #[test]
 fn the_union_of_stub_deltas_along_the_previous_chain_is_the_cumulative_list() {
-    let (inputs, checkpoints) = checkpoint_life_with_role_updates(3);
+    let (inputs, checkpoints) = checkpoint_life_with_setting_updates(3);
     let evaluator = evaluate(&inputs);
     let mut committed: BTreeSet<Vec<u8>> = BTreeSet::new();
     for (round, id) in checkpoints.iter().enumerate() {
@@ -1139,7 +1169,7 @@ fn two_concurrent_checkpoints_after_one_previous_both_take_effect() {
     let admin = story.control(
         0,
         None,
-        role_defined_with("branch admin", RoomPermissions::MANAGE_ROLES),
+        role_defined_with("branch admin", RoomPermissions::MANAGE_SPACE),
     );
     story.control(
         0,
@@ -1153,9 +1183,8 @@ fn two_concurrent_checkpoints_after_one_previous_both_take_effect() {
         })
         .unwrap(),
     );
-    let role = story.control(0, None, role_defined("branch role"));
-    story.control(0, None, role_updated(role, "first"));
-    let mut last = story.control(0, None, role_updated(role, "second"));
+    story.control(0, None, space_name("first"));
+    let mut last = story.control(0, None, space_name("second"));
     for index in 0..255 {
         last = invite_at(&mut story, 0, last, index);
     }
@@ -1164,12 +1193,12 @@ fn two_concurrent_checkpoints_after_one_previous_both_take_effect() {
         .checkpoint_digest_at(story.story.space(), &[last])
         .unwrap();
     let previous = story.control(0, None, checkpoint_control(&first, None));
-    // Both branches draft their role update from the same snapshot, so neither
-    // names the other's update as a head: each supersedes "second" alone.
+    // Both branches draft their rename from the same snapshot, so neither
+    // names the other's rename as a head: each supersedes "second" alone.
     let drafting = evaluate(&story.inputs());
     // Two branches above `previous`, one per author chain: 255 invites and one
-    // role update each, so both checkpoints are due and both newly supersede
-    // the same role update.
+    // Space rename each, so both checkpoints are due and both newly supersede
+    // the same rename.
     for index in 255..510 {
         let _ = invite_at(&mut story, 0, previous, index);
     }
@@ -1177,7 +1206,7 @@ fn two_concurrent_checkpoints_after_one_previous_both_take_effect() {
         &mut story.story,
         &drafting,
         0,
-        &role_updated(role, "branch a"),
+        &space_name("branch a"),
         vec![previous],
     );
     for index in 510..765_u32 {
@@ -1187,7 +1216,7 @@ fn two_concurrent_checkpoints_after_one_previous_both_take_effect() {
         &mut story.story,
         &drafting,
         2,
-        &role_updated(role, "branch b"),
+        &space_name("branch b"),
         vec![previous],
     );
     let branching = evaluate(&story.inputs());
@@ -1236,9 +1265,8 @@ fn two_concurrent_checkpoints_after_one_previous_both_take_effect() {
 fn a_checkpoint_committing_the_cumulative_stub_list_is_a_mismatch() {
     let cast = cast();
     let mut story = SignedPermissionStory::new(&cast, 235, member_bits());
-    let role = story.control(0, None, role_defined("cumulative role"));
-    story.control(0, None, role_updated(role, "first"));
-    let mut last = story.control(0, None, role_updated(role, "second"));
+    story.control(0, None, space_name("first"));
+    let mut last = story.control(0, None, space_name("second"));
     for index in 0..255 {
         last = invite_at(&mut story, 0, last, index);
     }

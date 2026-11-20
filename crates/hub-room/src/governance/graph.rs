@@ -67,6 +67,10 @@ pub(super) enum Watch {
     /// Every record this build cannot apply whose unknown part is critical
     /// (P-FORWARD-COMPAT slice 4).
     CriticalUnknown,
+    /// Every title record (ADR 0063 F7: an ownership offer, acceptance or
+    /// close) of one device chain, so a removed device's record reads only
+    /// its own chain's title records (opus-governance M2).
+    ChainTitles(ChainRef),
 }
 
 /// Whether a stored record is present (see the parent module's
@@ -2666,8 +2670,9 @@ impl Graph {
     }
 
     /// The buckets a present record writes into: its written subjects and
-    /// their families, [`Watch::ForeignDenial`] for a denial of another
-    /// account, and for a critical record this build cannot apply,
+    /// their families, [`Watch::ChainTitles`] for a title record,
+    /// [`Watch::ForeignDenial`] for a denial of another account, and for a
+    /// critical record this build cannot apply,
     /// [`Watch::CriticalUnknown`].
     pub(super) fn touched(&self, node: NodeId) -> Vec<Watch> {
         let record = &self.nodes[node];
@@ -2676,6 +2681,14 @@ impl Graph {
             let subject = SubjectId::of(&write.subject);
             touched.push(Watch::Subject(subject));
             touched.extend(subject.families());
+        }
+        if matches!(
+            record.action,
+            DecodedRoomScopedControlAction::OwnershipOffered(_)
+                | DecodedRoomScopedControlAction::OwnershipAccepted(_)
+                | DecodedRoomScopedControlAction::OwnershipOfferClosed(_)
+        ) {
+            touched.push(Watch::ChainTitles(self.chains[record.chain].chain_ref));
         }
         match &record.action {
             DecodedRoomScopedControlAction::OwnershipOffered(_) => {
@@ -3303,7 +3316,7 @@ impl Graph {
     }
 
     /// The chain operation `steps` positions below `node`.
-    fn ancestor(&self, node: NodeId, mut steps: u64) -> Option<NodeId> {
+    pub(super) fn ancestor(&self, node: NodeId, mut steps: u64) -> Option<NodeId> {
         let mut current = node;
         let mut level = 0;
         while steps > 0 {

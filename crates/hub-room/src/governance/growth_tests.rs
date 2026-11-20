@@ -574,6 +574,45 @@ fn a_live_checkpoint_after_the_idle_window_uses_the_live_state() {
     assert_eq!(uses, 2, "a live checkpoint did not use the live state");
 }
 
+/// The judgments that inserting each checkpoint of a `checkpoints`-round
+/// chained history costs, summed, with every other record inserted before it.
+fn checkpoint_insert_judgments(checkpoints: usize) -> u64 {
+    let (inputs, ids) = checkpoint_life_fixture(checkpoints);
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+    let mut pending = Vec::new();
+    let mut judgments = 0;
+    for input in inputs {
+        if !ids.contains(&input.operation.unsigned.operation_id) {
+            pending.push(input);
+            continue;
+        }
+        let report = evaluator.insert(std::mem::take(&mut pending));
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        let before = evaluator.judgments();
+        let report = evaluator.insert(vec![input]);
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        judgments += evaluator.judgments() - before;
+    }
+    for id in &ids {
+        assert_eq!(verdict(&evaluator, *id), GovernanceVerdict::Effective);
+    }
+    judgments
+}
+
+// opus-governance M1: a new checkpoint judges no earlier checkpoint of its
+// scope again, so twice the checkpoints cost about twice the judgments.
+#[test]
+fn a_new_checkpoint_judges_no_earlier_one_again() {
+    let few = checkpoint_insert_judgments(3);
+    let many = checkpoint_insert_judgments(6);
+    eprintln!("M1 checkpoint insert judgments, 3 and 6 checkpoints: {few} {many}");
+    assert!(
+        many * 2 <= few * 5,
+        "checkpoint judgments grew faster than 2.5x: {few} -> {many}"
+    );
+}
+
 // B6: authoring at the live heads gives the same commitments as the nested
 // replay it replaces.
 #[test]
@@ -1113,7 +1152,7 @@ fn measure_stub_delta_growth() {
     let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
     let mut previous: Option<(u32, f64, f64)> = None;
     for checkpoints in [4_usize, 8, 16] {
-        let (inputs, ids) = checkpoint_life_with_role_updates(checkpoints);
+        let (inputs, ids) = checkpoint_life_with_setting_updates(checkpoints);
         let started = Instant::now();
         let evaluator = evaluate(&inputs);
         let elapsed = started.elapsed();

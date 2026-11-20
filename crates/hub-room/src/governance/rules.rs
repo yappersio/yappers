@@ -3856,37 +3856,29 @@ impl<'a> Ctx<'a> {
         if is_title(node) {
             return true;
         }
-        let body = self.record(node).body();
-        self.subject(OWNER).iter().any(|title| {
-            let title_body = self.record(*title).body();
-            is_title(*title)
-                && title_body.scope == body.scope
-                && title_body.author_account_id == body.author_account_id
-                && title_body.author_device_id == body.author_device_id
-                && title_body.author_device_generation == body.author_device_generation
-                && title_body.author_seq > body.author_seq
-                && self.on_chain_below(self.record(*title).id(), node)
-        })
+        // Only its own device chain's title records (opus-governance M2):
+        // an ownership record on another chain re-judges none of the
+        // removed device's records.
+        let record = self.record(node);
+        let chain = self.graph.chains[record.chain].chain_ref;
+        self.bucket(Watch::ChainTitles(chain))
+            .iter()
+            .any(|title| self.record(*title).seq() > record.seq() && self.below(*title, node))
     }
 
-    /// Whether `node` lies on the device chain below the record `top`,
-    /// walking `previous_operation_id` links down to `node`'s position.
+    /// Whether `node` lies on the device chain below the record `top`.
     fn on_chain_below(&self, top: RoomOperationId, node: NodeId) -> bool {
-        let seq = self.record(node).body().author_seq;
-        let mut current = self.lookup(top);
-        while let Some(at) = current {
-            if at == node {
-                return true;
-            }
-            let body = self.record(at).body();
-            if body.author_seq <= seq {
-                return false;
-            }
-            current = body
-                .previous_operation_id
-                .and_then(|previous| self.lookup(previous));
-        }
-        false
+        self.lookup(top).is_some_and(|top| self.below(top, node))
+    }
+
+    /// Whether `node` is `top` or its ancestor on `top`'s own branch of
+    /// their device chain, found by the jump table in O(log n) steps rather
+    /// than a walk down every previous operation.
+    fn below(&self, top: NodeId, node: NodeId) -> bool {
+        let (top_record, record) = (self.record(top), self.record(node));
+        top_record.chain == record.chain
+            && top_record.seq() >= record.seq()
+            && self.graph.ancestor(top, top_record.seq() - record.seq()) == Some(node)
     }
 
     fn group_approval_required(&self, at: NodeId) -> bool {
@@ -5659,13 +5651,25 @@ impl<'a> Ctx<'a> {
             effective_base: (0, 0),
         };
         let mut past = Vec::new();
-        let checkpoints = self.subject(subject);
+        // The checkpoints its own past holds, read by id from its kept
+        // coverage: a concurrent or later checkpoint of the scope then wakes
+        // no earlier one (opus-governance M1). Only a coverage that met a
+        // stub or came from a restored boundary lists none, and reads the
+        // scope's whole checkpoint bucket instead.
+        let kept = self.graph.nodes[node]
+            .coverage
+            .get()
+            .and_then(|coverage| coverage.seen.as_deref());
+        let checkpoints: Vec<NodeId> = match kept {
+            Some(ids) => ids.iter().filter_map(|id| self.lookup(*id)).collect(),
+            None => self.subject(subject).to_vec(),
+        };
         #[cfg(test)]
         self.graph.checkpoint_subject_scans.fetch_add(
             checkpoints.len() as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
-        for other in checkpoints.iter().copied() {
+        for other in checkpoints {
             let Action::GovernanceCheckpoint(earlier) = &self.record(other).action else {
                 continue;
             };

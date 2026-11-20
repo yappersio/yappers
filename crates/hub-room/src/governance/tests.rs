@@ -7551,51 +7551,38 @@ fn checkpoint_life_fixture(checkpoints: usize) -> (Vec<GovernanceInput>, Vec<Roo
     (inputs, ids)
 }
 
-/// One Space's life with 50 role subjects: `checkpoints` rounds of 50 role
-/// updates, 256 invites and a checkpoint, and the checkpoint ids.
-fn checkpoint_life_with_role_updates(
+/// One Space's life with 50 category subjects: `checkpoints` rounds of 50
+/// category renames (replaceable settings), 256 invites and a checkpoint, and
+/// the checkpoint ids.
+fn checkpoint_life_with_setting_updates(
     checkpoints: usize,
 ) -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
     let fixture_started = std::time::Instant::now();
     let cast = cast();
     let mut story = SignedPermissionStory::new(&cast, 97, member_bits());
-    let roles: Vec<RoomOperationId> = (0..50_usize)
-        .map(|index| {
-            story.control(
-                0,
-                None,
-                RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
-                    version: WireVersion::new(),
-                    name: RoomChannelName::new(format!("role {index}")).unwrap(),
-                    permissions: RoomPermissions::NONE,
-                    color: None,
-                    badge: None,
-                    hoist: false,
-                    ext: Default::default(),
-                })
-                .unwrap(),
-            )
-        })
-        .collect();
-    let mut last = *roles.last().expect("50 roles");
+    let categories: Vec<hub_core::ids::RoomCategoryId> =
+        (0..50_usize).map(|_| story.category()).collect();
+    let mut last = story.story.genesis;
     let mut previous = None;
     let mut ids = Vec::with_capacity(checkpoints);
     for round in 0..checkpoints {
-        for (index, role) in roles.iter().enumerate() {
+        for (index, category) in categories.iter().enumerate() {
             story.parents = None;
             last = story.control(
                 0,
                 None,
-                RoomScopedControlAction::role_updated(&RoomRoleUpdatedAction {
-                    version: WireVersion::new(),
-                    role_id: *role,
-                    name: RoomChannelName::new(format!("role {index} round {round}")).unwrap(),
-                    permissions: RoomPermissions::NONE,
-                    color: None,
-                    badge: None,
-                    hoist: false,
-                    ext: Default::default(),
-                })
+                RoomScopedControlAction::category_updated(
+                    &hub_core::room_scoped_control::RoomCategoryUpdatedAction {
+                        version: WireVersion::new(),
+                        category_id: *category,
+                        name: Some(
+                            RoomChannelName::new(format!("category {index} round {round}"))
+                                .unwrap(),
+                        ),
+                        order_key: None,
+                        ext: Default::default(),
+                    },
+                )
                 .unwrap(),
             );
         }
@@ -7641,11 +7628,11 @@ fn checkpoint_life_with_role_updates(
 }
 
 /// N6 items 4 and 6: the settle split and the `stubs()` cost with replaceable
-/// records over 50 role subjects, 50 per checkpoint. Ignored by default;
+/// records over 50 category subjects, 50 per checkpoint. Ignored by default;
 /// prints each digest's stub scan and the settle sub-steps at 10/20/40/80
 /// checkpoints (80 only when the fixture stays under three minutes).
 #[test]
-#[ignore = "opt-in measurement: signs up to 80 checkpoints, 4,000 role updates and 20,480 invites"]
+#[ignore = "opt-in measurement: signs up to 80 checkpoints, 4,000 category renames and 20,480 invites"]
 fn measure_checkpoint_stub_scan_cost_over_replaceable_history() {
     let _no_cross_check = crate::governance::without_digest_cross_check();
     let _no_stub_cross_check = crate::governance::without_stub_cross_check();
@@ -7654,7 +7641,7 @@ fn measure_checkpoint_stub_scan_cost_over_replaceable_history() {
     let _no_stub_delta_cross_check = crate::governance::without_stub_delta_cross_check();
     for checkpoints in [10_usize, 20, 40, 80] {
         let fixture_started = std::time::Instant::now();
-        let (inputs, ids) = checkpoint_life_with_role_updates(checkpoints);
+        let (inputs, ids) = checkpoint_life_with_setting_updates(checkpoints);
         let fixture_elapsed = fixture_started.elapsed();
         let started = std::time::Instant::now();
         let evaluator = evaluate(&inputs);
@@ -7662,7 +7649,7 @@ fn measure_checkpoint_stub_scan_cost_over_replaceable_history() {
             let _ = verdict(&evaluator, *id);
         }
         report_checkpoint_scan_measurement(
-            "role updates, one batch",
+            "category renames, one batch",
             checkpoints,
             &evaluator,
             started.elapsed(),
