@@ -708,11 +708,16 @@ impl ScopedRoomUseCases {
         });
         // P-SPACE-AUTHZ decision D5: a batch past the bound is refused before
         // any record is signed, counted from the records the channels wait on.
+        // The sync's own channel is the only one whose layer changed, even
+        // when a public channel shares the Space's line.
+        let sync_channel = revocations
+            .last()
+            .and_then(|revocation| revocation.unsigned.id_body.scope.channel_id);
         let mut planned = revocations.len();
         for channel_id in &seen {
             let (state, lanes) = self.fetch_loss_state(room_id, *channel_id)?;
             let unrecorded = state.unrecorded_losses_among(*channel_id, &lanes);
-            planned += if record_every_loss {
+            planned += if record_every_loss && Some(*channel_id) == sync_channel {
                 unrecorded.len()
             } else {
                 unrecorded
@@ -732,11 +737,12 @@ impl ScopedRoomUseCases {
         let mut rotation_budget = loss_batch_limit().saturating_sub(planned);
         let (channels, mut recorded) = (seen.len(), 0);
         for channel_id in seen {
+            let all_losses_here = record_every_loss && Some(channel_id) == sync_channel;
             let records = self.author_loss_records(
                 device,
                 &author,
                 channel_id,
-                (!record_every_loss).then_some(&revocation_ids),
+                (!all_losses_here).then_some(&revocation_ids),
                 &context,
                 now_ms,
             )?;
