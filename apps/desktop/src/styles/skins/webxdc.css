@@ -1,0 +1,29 @@
+/*
+ * Mini apps per look (note 33, S4). Material, radius and type come from each look's tokens; what a
+ * look adds here is its own dialect. Imported into hub.skins by styles/imports/webxdc.css.
+ */
+
+/*
+ * Every look: the stage gives the docked pane its end column under the header (the header keeps the full
+ * width, so its fixed icon slots never move). In hub.skins, after THEME2 places the stage rows. */
+.hub-scope-shell.hub-part-stage[data-webxdc-pane] {
+  grid-template-columns: minmax(0, 1fr) var(--hub-webxdc-pane-w);
+}
+
+.hub-scope-shell.hub-part-stage[data-webxdc-pane] > .hub-scope-shell.hub-part-stage-header {
+  grid-column: 1 / -1;
+}
+
+.hub-scope-shell.hub-part-stage > .hub-scope-webxdc-pane.hub-part-root[data-mode="docked"] {
+  grid-row: 2 / 4;
+  grid-column: 2;
+}
+
+
+.hub-exp-terminal {
+  /* One ink: the app mark is an outlined tile, as the look's file glyphs are. */
+  .hub-scope-webxdc-icon.hub-part-root {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px currentColor;
+  }
+}

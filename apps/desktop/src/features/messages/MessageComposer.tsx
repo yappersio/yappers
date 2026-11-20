@@ -1,3 +1,4 @@
+import { Blocks } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
@@ -32,6 +33,7 @@ import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
 import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
 import { askAboutUnstrippedPhotos } from "../composer/unstrippedPhotos";
+import { openWebxdcAdd, useWebxdcStore } from "../webxdc/webxdcStore";
 import { attachDiagnostics, isSendDiagnostics } from "../composer/sendDiagnostics";
 import { isPerfDiagnostics, startPerfDiagnostics, usePerfReportDelivery } from "../composer/perfDiagnostics";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -90,6 +92,8 @@ export function MessageComposer({
   const { locale, localeTag, messages } = useI18n();
   const text = messages.messages;
   const files = messages.dmFiles;
+  // "Add app" (note 33, S4) where this platform can run mini apps.
+  const appsAvailable = useWebxdcStore((state) => state.available === true);
   const composerText = messages.composer;
   const { effective } = useAppearance();
   const glyphs = COMPOSER_GLYPHS[effective.experience];
@@ -328,6 +332,12 @@ export function MessageComposer({
           )
         }
         onAttach={() => void dmTray.pick(target)}
+        attachExtras={appsAvailable ? [{
+          id: "attach-app",
+          label: messages.webxdc.addApp,
+          icon: <Blocks aria-hidden="true" />,
+          onSelect: () => openWebxdcAdd({ kind: "dm", peerAccountId, name: peerName }),
+        }] : undefined}
         onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
         attachBusy={tray.work?.kind === "picking" || tray.work?.kind === "adding"}
         maxLength={limit}
@@ -355,7 +365,8 @@ export function MessageComposer({
           sending: text.sending,
           sent: text.sent,
           retry: text.retrySend,
-          attach: files.attachFiles,
+          attach: appsAvailable ? messages.webxdc.addMenu : files.attachFiles,
+          attachFiles: messages.webxdc.addFiles,
           counter: (count, max) =>
             text.byteCount(numbers.format(count), numbers.format(max)),
         }}

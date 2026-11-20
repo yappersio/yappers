@@ -173,6 +173,17 @@ function layer(element: FakeNode, overrides: Partial<LayerEntryOptions> = {}): L
 }
 
 describe("layer stack", () => {
+  it("names every open layer's kind and surface, bottom first", () => {
+    const { stack } = setup();
+    const sheet = new FakeNode("sheet");
+    const tip = new FakeNode("tip");
+    stack.push(layer(sheet, { kind: "sheet" }));
+    const handle = stack.push(layer(tip, { kind: "tooltip" }));
+    expect(stack.layers().map((entry) => [entry.kind, entry.element()])).toEqual([["sheet", sheet], ["tooltip", tip]]);
+    handle.remove();
+    expect(stack.layers().map((entry) => entry.kind)).toEqual(["sheet"]);
+  });
+
   it("listens only while it holds an entry", () => {
     const { stack, listening } = setup();
     expect(listening()).toBe(false);

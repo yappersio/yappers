@@ -1,0 +1,257 @@
+// "Add app" (note 33, S4; docs/design/webxdc-catalog.md): a `.xdc` file from this device, or the
+// signed catalog. The catalog is never fetched before the person asks for it, and the GitHub
+// notice comes first for an account that has not answered it (the host keeps that answer per
+// account). Catalog icons are never loaded: the window's policy keeps remote images out, so every
+// app shows the same local mark. "Add to this chat" downloads, the host verifies the signed size
+// and SHA-256, and the bytes go out as a new instance.
+
+import { ChevronRight, FileUp, LayoutGrid } from "lucide-react";
+import { useRef, useState, type ChangeEvent } from "react";
+
+import { commandErrorCode } from "../../bridge/commandErrors";
+import {
+  webxdcCatalogDownload,
+  webxdcCatalogFetch,
+  webxdcSendInstance,
+  type WebxdcCatalog,
+  type WebxdcCatalogApp,
+} from "../../bridge/webxdcBridge";
+import { commandErrorMessage } from "../../i18n/commandErrors";
+import { formatBytes } from "../../i18n/format";
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { toast } from "../../shared/ui/overlay/toast";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubLoading } from "../../shared/ui/primitive/HubLoading";
+import { rememberCatalogSource } from "./catalogSources";
+import { WebxdcAppIcon } from "./WebxdcCard";
+import { closeWebxdcAdd, refreshWebxdcInstances, useWebxdcStore } from "./webxdcStore";
+
+type Step =
+  | { kind: "choose" }
+  | { kind: "privacy" }
+  | { kind: "loading" }
+  | { kind: "list"; catalog: WebxdcCatalog }
+  | { kind: "details"; catalog: WebxdcCatalog; app: WebxdcCatalogApp };
+
+const PRIVACY_REQUIRED = "webxdc_catalog_privacy_required";
+
+function scope(part: string) {
+  return {
+    "data-scope": "webxdc-add",
+    "data-part": part,
+    className: `hub-has-scope hub-scope-webxdc-add hub-has-part hub-part-${part}`,
+  } as const;
+}
+
+export function WebxdcAddDialog() {
+  const { messages, locale, localeTag } = useI18n();
+  const text = messages.webxdc;
+  const chat = useWebxdcStore((state) => state.addTo);
+  const [step, setStep] = useState<Step>({ kind: "choose" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const file = useRef<HTMLInputElement | null>(null);
+  if (chat === null) return null;
+  const peer = chat.peerAccountId;
+  const lang = locale === "tr" ? "tr" : "en";
+  const bytes = (value: number) => formatBytes(value, localeTag, messages.common.units);
+
+  function close() {
+    setStep({ kind: "choose" });
+    setError(null);
+    closeWebxdcAdd();
+  }
+
+  async function sent(name: string) {
+    await refreshWebxdcInstances(peer);
+    toast.show({ tone: "positive", title: text.toastAdded(name) });
+    close();
+  }
+
+  async function fromFile(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const picked = input.files?.[0];
+    input.value = "";
+    if (picked === undefined) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const bundle = new Uint8Array(await picked.arrayBuffer().catch(() => {
+        throw { code: "webxdc_invalid_bundle" };
+      }));
+      await webxdcSendInstance(peer, picked.name, bundle);
+      await sent(picked.name.replace(/\.xdc$/iu, ""));
+    } catch (failure) {
+      setError(commandErrorMessage(locale, commandErrorCode(failure)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadCatalog(acknowledgeIp: boolean) {
+    setError(null);
+    setStep({ kind: "loading" });
+    try {
+      setStep({ kind: "list", catalog: await webxdcCatalogFetch(acknowledgeIp) });
+    } catch (failure) {
+      const code = commandErrorCode(failure);
+      if (code === PRIVACY_REQUIRED && !acknowledgeIp) {
+        setStep({ kind: "privacy" });
+        return;
+      }
+      setStep({ kind: "choose" });
+      setError(commandErrorMessage(locale, code));
+    }
+  }
+
+  async function add(catalog: WebxdcCatalog, app: WebxdcCatalogApp) {
+    setBusy(true);
+    setError(null);
+    try {
+      const bundle = await webxdcCatalogDownload(app.id);
+      const instance = await webxdcSendInstance(peer, `${app.id}.xdc`, bundle.bytes);
+      rememberCatalogSource(instance, {
+        appId: app.id,
+        version: bundle.version,
+        sha256: bundle.sha256,
+        keyFingerprint: catalog.keyFingerprint,
+      });
+      await sent(app.name[lang]);
+    } catch (failure) {
+      setError(commandErrorMessage(locale, commandErrorCode(failure)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const feedback = error === null ? null : (
+    <p data-scope="dialog" data-part="feedback-notice" data-tone="danger" role="alert"
+      className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
+    >
+      {error}
+    </p>
+  );
+
+  let title: string = text.addTitle;
+  let body;
+  let footer = null;
+  switch (step.kind) {
+    case "choose":
+      body = (
+        <ul {...scope("choices")}>
+          <li>
+            <button type="button" {...scope("choice")} aria-busy={busy || undefined} disabled={busy}
+              onClick={() => file.current?.click()}
+            >
+              <span {...scope("choice-icon")} aria-hidden="true"><FileUp focusable={false} /></span>
+              <span {...scope("choice-text")}>
+                <span data-type="label">{text.addFromFile}</span>
+                <span data-type="caption">{text.addFromFileLine}</span>
+              </span>
+              <ChevronRight aria-hidden="true" focusable={false} />
+            </button>
+          </li>
+          <li>
+            <button type="button" {...scope("choice")} disabled={busy} onClick={() => void loadCatalog(false)}>
+              <span {...scope("choice-icon")} aria-hidden="true"><LayoutGrid focusable={false} /></span>
+              <span {...scope("choice-text")}>
+                <span data-type="label">{text.addCatalog}</span>
+                <span data-type="caption">{text.addCatalogLine}</span>
+              </span>
+              <ChevronRight aria-hidden="true" focusable={false} />
+            </button>
+          </li>
+          <input ref={file} type="file" accept=".xdc" hidden tabIndex={-1} onChange={(event) => void fromFile(event)} />
+        </ul>
+      );
+      break;
+    case "privacy":
+      title = text.privacyTitle;
+      body = <p {...scope("privacy")} data-type="body">{text.privacyText}</p>;
+      footer = (
+        <>
+          <HubButton variant="secondary" onClick={() => setStep({ kind: "choose" })}>{messages.common.back}</HubButton>
+          <HubButton variant="primary" onClick={() => void loadCatalog(true)}>{text.privacyConfirm}</HubButton>
+        </>
+      );
+      break;
+    case "loading":
+      title = text.catalogTitle;
+      body = <div {...scope("loading")}><HubLoading size="panel" label={text.catalogLoading} step={text.catalogLoading} /></div>;
+      break;
+    case "list":
+      title = text.catalogTitle;
+      body = step.catalog.apps.length === 0 ? (
+        <p {...scope("empty")} data-type="body">{text.catalogEmpty}</p>
+      ) : (
+        <ul {...scope("apps")}>
+          {step.catalog.apps.map((app) => (
+            <li key={app.id}>
+              <button type="button" {...scope("app")} data-supported={app.supported ? undefined : "false"}
+                onClick={() => setStep({ kind: "details", catalog: step.catalog, app })}
+              >
+                <WebxdcAppIcon />
+                <span {...scope("app-text")}>
+                  <span data-type="label" {...scope("app-name")}>{app.name[lang]}</span>
+                  <span data-type="caption" {...scope("app-line")}>
+                    {app.supported ? app.description[lang] : text.catalogNeedsNewer}
+                  </span>
+                </span>
+                <span data-type="caption" data-numeric="" {...scope("app-size")}>{bytes(app.size)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      );
+      footer = <HubButton variant="secondary" onClick={() => setStep({ kind: "choose" })}>{messages.common.back}</HubButton>;
+      break;
+    case "details": {
+      const { app, catalog } = step;
+      title = app.name[lang];
+      body = (
+        <div {...scope("details")}>
+          <div {...scope("details-head")}>
+            <WebxdcAppIcon />
+            <p data-type="body">{app.description[lang]}</p>
+          </div>
+          <dl data-scope="message-info" data-part="list" data-webxdc="" className="hub-has-scope hub-scope-message-info hub-has-part hub-part-list">
+            {([
+              [text.catalogVersion, app.version],
+              [text.catalogSize, bytes(app.size)],
+              [text.catalogLicence, app.licence],
+              [text.catalogSource, app.source],
+              [text.catalogChecksum, app.sha256],
+            ] as const).map(([label, value]) => (
+              <div key={label} data-scope="message-info" data-part="row" className="hub-has-scope hub-scope-message-info hub-has-part hub-part-row">
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      );
+      footer = (
+        <>
+          <HubButton variant="secondary" disabled={busy} onClick={() => setStep({ kind: "list", catalog })}>
+            {messages.common.back}
+          </HubButton>
+          <HubButton variant="primary" disabled={!app.supported} busy={busy} busyLabel={text.catalogAdding}
+            onClick={() => void add(catalog, app)}
+          >
+            {app.supported ? text.catalogAdd : text.catalogNeedsNewer}
+          </HubButton>
+        </>
+      );
+      break;
+    }
+  }
+
+  return (
+    <HubDialog open onClose={close} size="sm" title={title} titleWrap closeLabel={messages.common.close}
+      dismissLocked={busy} busy={busy} feedback={feedback} footer={footer}
+    >
+      {body}
+    </HubDialog>
+  );
+}

@@ -15,6 +15,7 @@ import { setToastAnchor } from "../../shared/ui/overlay/toast";
 import { mountHost } from "./NavColumn";
 import { useStageHeaderPresent } from "./RegionSlots";
 import { useShellArrivalFallback } from "./spaceTravel";
+import { subscribeWebxdcPaneInset, webxdcPaneInset } from "../../features/webxdc/paneLayout";
 
 // ---------------------------------------------------------------------------
 // What a route's stage declares: a composer (the toast deck rises above it)
@@ -64,12 +65,16 @@ export function useStageNotices(present: boolean): void {
 
 // ---------------------------------------------------------------------------
 
-/** Where toasts and an overlay sheet anchor: beside the stage, a sheet's header on its row. */
+/**
+ * Where toasts and an overlay sheet anchor: beside the stage, a sheet's header on its row. A docked
+ * mini app pane takes the stage's end edge, so the deck moves to its start side.
+ */
 function publishStageAnchors(rect: DOMRect, composer: boolean): void {
+  const pane = webxdcPaneInset();
   setToastAnchor({
-    right: Math.max(0, window.innerWidth - rect.right),
+    right: Math.max(0, window.innerWidth - rect.right) + pane,
     bottom: Math.max(0, window.innerHeight - rect.bottom),
-    width: rect.width,
+    width: Math.max(0, rect.width - pane),
     composer,
   });
   setSheetAnchor({ top: rect.top });
@@ -112,7 +117,11 @@ export function StageFrame({
     const observer = new ResizeObserver(read);
     observer.observe(stage);
     window.addEventListener("resize", read);
+    const stopPane = subscribeWebxdcPaneInset(() => {
+      if (stageBox.current !== null) publishStageAnchors(stageBox.current, composerRef.current);
+    });
     return () => {
+      stopPane();
       observer.disconnect();
       window.removeEventListener("resize", read);
       stageBox.current = null;

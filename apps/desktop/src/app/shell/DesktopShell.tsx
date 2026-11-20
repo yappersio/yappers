@@ -56,6 +56,7 @@ import {
   MirrorLimitNotice,
 } from "../../features/scopedSpaces/ScopedMirrorControl";
 import { RestoreOwner } from "../../features/restore/RestoreOwner";
+import { WebxdcHost } from "../../features/webxdc/WebxdcHost";
 
 type ReadyAccount = Extract<AccountSnapshot, { state: "ready" }>;
 
@@ -175,6 +176,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
           listStatus={listStatus}
         />
       </PersonProfileProvider>
+      <WebxdcHost accountId={account.accountId} profileName={account.profile?.displayName ?? null} />
       <UtilityLayer />
     </>
   );

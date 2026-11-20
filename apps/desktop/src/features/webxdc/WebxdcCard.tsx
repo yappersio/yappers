@@ -1,0 +1,91 @@
+// A mini app message (note 33, S4): a card in place of the `.xdc` file, with the app's name, the
+// newest update's summary as plain clipped text, who sent it and its size, and Open. On a platform
+// that cannot run the sealed view the card stays calm and says where it opens, with a (?) tip.
+
+import { Blocks } from "lucide-react";
+
+import type { DmAttachmentSnapshot } from "../../bridge/backend";
+import type { WebxdcInstance } from "../../bridge/webxdcBridge";
+import { useI18n } from "../../i18n/I18nProvider";
+import { formatBytes } from "../../i18n/format";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
+import { closeWebxdcRunner } from "./webxdcRunner";
+import { requestWebxdcOpen, useWebxdcStore, type WebxdcChat } from "./webxdcStore";
+
+/** The app's mark: a fixed glyph on the look's accent tile, never the bundle's own picture. */
+export function WebxdcAppIcon({ size = "md" }: { size?: "sm" | "md" }) {
+  return (
+    <span data-scope="webxdc-icon" data-part="root" data-size={size} aria-hidden="true"
+      className="hub-has-scope hub-scope-webxdc-icon hub-has-part hub-part-root"
+    >
+      <Blocks focusable={false} />
+    </span>
+  );
+}
+
+/** The name the chrome shows: the manifest's, else the file's. */
+export function webxdcDisplayName(instance: Pick<WebxdcInstance, "manifestName" | "bundleFileName">): string {
+  return instance.manifestName.trim() || instance.bundleFileName;
+}
+
+export function WebxdcCard({
+  instance,
+  chat,
+  selfName,
+  senderName,
+  bundle,
+}: {
+  instance: WebxdcInstance;
+  chat: WebxdcChat;
+  selfName: string;
+  senderName: string;
+  bundle: DmAttachmentSnapshot;
+}) {
+  const { messages, localeTag } = useI18n();
+  const text = messages.webxdc;
+  const available = useWebxdcStore((state) => state.available);
+  const running = useWebxdcStore((state) => state.runner?.instance.instance === instance.instance);
+  const name = webxdcDisplayName(instance);
+  const unavailable = available === false;
+  const size = formatBytes(instance.bundleBytes, localeTag, messages.common.units);
+  return (
+    <div data-scope="webxdc-card" data-part="root" data-state={unavailable ? "unavailable" : running ? "running" : "idle"}
+      className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-root"
+    >
+      <WebxdcAppIcon />
+      <div data-scope="webxdc-card" data-part="body" className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-body">
+        <span data-scope="webxdc-card" data-part="name" data-type="label"
+          className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-name"
+        >
+          {name}
+        </span>
+        <span data-scope="webxdc-card" data-part="summary" data-type="body"
+          className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-summary"
+        >
+          {instance.summary ?? text.term}
+        </span>
+        <span data-scope="webxdc-card" data-part="meta" data-type="caption"
+          className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-meta"
+        >
+          {unavailable ? text.unavailableLine : text.cardMeta(senderName, size)}
+        </span>
+      </div>
+      <div data-scope="webxdc-card" data-part="action" className="hub-has-scope hub-scope-webxdc-card hub-has-part hub-part-action">
+        {unavailable ? (
+          <HubInfoTip label={text.unavailableTipLabel}>{text.unavailableTip}</HubInfoTip>
+        ) : running ? (
+          <HubButton variant="secondary" size="sm" onClick={() => void closeWebxdcRunner()}>
+            {text.cardClose}
+          </HubButton>
+        ) : (
+          <HubButton variant="primary" size="sm" disabled={available === null}
+            onClick={() => requestWebxdcOpen({ instance, chat, selfName, bundle })}
+          >
+            {text.cardOpen}
+          </HubButton>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,57 @@
+// The mini app host for one account (note 33, S4): the runner pane, App info and Add app, and the
+// exits the UI sees. Locking the app or the app's chat removes the running view at once (not a
+// hide: Start is needed again after unlock); an account swap clears everything of the last
+// account (the host has closed its view before the swap). Mounted once in the account's shell.
+
+import { useEffect } from "react";
+
+import { useI18n } from "../../i18n/I18nProvider";
+import { chatLockHiddenFor, chatLockStore } from "../chatLock/chatLockStore";
+import { appLockCovers, appLockStore } from "../lock/appLockStore";
+import { WebxdcAddDialog } from "./WebxdcAddDialog";
+import { WebxdcInfoDialog } from "./WebxdcInfoDialog";
+import { WebxdcRunnerPane } from "./WebxdcRunnerPane";
+import { closeWebxdcRunner } from "./webxdcRunner";
+import { activateWebxdcAccount, useWebxdcStore, webxdcStore } from "./webxdcStore";
+
+/** Whether the running app's own chat is locked away now. */
+function runnerChatLocked(): boolean {
+  const runner = webxdcStore.getState().runner;
+  return runner !== null && chatLockHiddenFor(chatLockStore.getState(), `dm:${runner.chat.peerAccountId}`);
+}
+
+export function WebxdcHost({ accountId, profileName }: { accountId: string; profileName: string | null }) {
+  const { messages } = useI18n();
+  const selfName = profileName !== null && profileName.trim().length > 0 ? profileName : messages.messages.authorYou;
+  const runner = useWebxdcStore((state) => state.runner);
+
+  useEffect(() => {
+    activateWebxdcAccount(accountId);
+    return () => activateWebxdcAccount(null);
+  }, [accountId]);
+
+  useEffect(() => {
+    const closeIfLocked = () => {
+      if (appLockCovers(appLockStore.getState()) || runnerChatLocked()) void closeWebxdcRunner();
+    };
+    const stopApp = appLockStore.subscribe(closeIfLocked);
+    const stopChat = chatLockStore.subscribe(closeIfLocked);
+    const stopRunner = webxdcStore.subscribe(closeIfLocked);
+    return () => {
+      stopApp();
+      stopChat();
+      stopRunner();
+    };
+  }, []);
+
+  const senderName = runner === null ? "" : runner.instance.createdBy === accountId ? selfName : runner.chat.name;
+  return (
+    <>
+      {runner !== null && (
+        <WebxdcRunnerPane key={runner.instance.instance} runner={runner} accountId={accountId} senderName={senderName} />
+      )}
+      <WebxdcInfoDialog accountId={accountId} selfName={selfName} />
+      <WebxdcAddDialog />
+    </>
+  );
+}

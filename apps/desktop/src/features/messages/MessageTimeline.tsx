@@ -101,6 +101,8 @@ import {
   type DirectTimelineGroup,
 } from "./calls/callTimeline";
 import { DeliveryIndicator, useDeliveryActions, type DeliveryActions } from "./DeliveryIndicator";
+import { WebxdcCard } from "../webxdc/WebxdcCard";
+import { instanceForMessage, useWebxdcConversation, useWebxdcStore } from "../webxdc/webxdcStore";
 import {
   dayDividerFormat,
   dayDividerLabel,
@@ -236,6 +238,7 @@ export function MessageTimeline({
   onHighlightEnd,
 }: MessageTimelineProps) {
   const { localeTag, messages } = useI18n();
+  useWebxdcConversation(peer.accountId, history);
   const personProfile = usePersonProfileHost();
   const openAuthor = useCallback(
     (peerAccountId: string, anchor?: HTMLElement | null) => {
@@ -645,6 +648,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
     anchor: HTMLElement | null;
   } | null>(null);
   const deliveryId = message.deliveryId;
+  // A mini app message (note 33, S4): the host's instance for this DM, if it holds one.
+  const app = useWebxdcStore((state) => instanceForMessage(state, message.peerAccountId, deliveryId));
   const delivery = useSyncExternalStore(
     deliveryStore.subscribe,
     () => deliveryStore.get(deliveryId),
@@ -1022,7 +1027,18 @@ const DirectMessageRow = memo(function DirectMessageRow({
     message.text.trim().length > 0 || actionable || replyable || changeable || reactable;
 
   // The files a message carries (test round 1, T29h) under its text and the cards that come with it.
-  const files = message.attachments;
+  // A mini app's bundle shows as its card, never as a file.
+  const bundle = app === undefined ? undefined : message.attachments.find((file) => file.contentId === app.bundleContentId);
+  const files = bundle === undefined ? message.attachments : message.attachments.filter((file) => file !== bundle);
+  const appCard = app === undefined || bundle === undefined ? null : (
+    <WebxdcCard
+      instance={app}
+      chat={{ kind: "dm", peerAccountId: message.peerAccountId, name: peerName }}
+      selfName={selfName}
+      senderName={own ? selfName : peerName}
+      bundle={bundle}
+    />
+  );
   const content: MessageRowContent = {
     kind: "available",
     text: editing ? null : body.text,
@@ -1039,8 +1055,9 @@ const DirectMessageRow = memo(function DirectMessageRow({
       body.embeds
     ),
     attachments:
-      files.length === 0 ? undefined : (
+      files.length === 0 && appCard === null ? undefined : (
         <>
+          {appCard}
           {files.map((file) => (
             <DmAttachmentView
               key={file.contentId}

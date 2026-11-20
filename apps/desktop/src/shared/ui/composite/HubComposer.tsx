@@ -44,6 +44,7 @@ import {
 
 import { FEATURES } from "../../theme/featureSupport";
 import { HubIconButton } from "../primitive/HubButton";
+import { HubMenu } from "../primitive/HubMenu";
 import { HubTextArea } from "../primitive/HubTextArea";
 import { announceMessage } from "../primitive/liveAnnouncer";
 import { estimateMayClip, wrappedLineCount } from "./composerAutosize";
@@ -101,8 +102,17 @@ export interface HubComposerLabels {
   retry: string;
   /** The attach button's name (needed with `onAttach`). */
   attach?: string;
+  /** The Files entry of the attach menu, when `attachExtras` turns the button into one. */
+  attachFiles?: string;
   /** The counter's text, formatted for the locale ("3,712 / 4,000"); default: the runtime locale's numbers. */
   counter?(value: number, max: number): string;
+}
+
+export interface ComposerAttachExtra {
+  id: string;
+  label: string;
+  icon: ReactNode;
+  onSelect(): void;
 }
 
 export interface HubComposerProps {
@@ -118,6 +128,11 @@ export interface HubComposerProps {
   /** Picked file chips; null or absent when nothing is picked (a picked file counts as content). */
   attachments?: ReactNode;
   onAttach?(): void;
+  /**
+   * More things the attach button adds besides files (a mini app): the button then opens a menu
+   * of Files and these, on the desktop as on a phone.
+   */
+  attachExtras?: readonly ComposerAttachExtra[];
   onPickedFiles?(files: File[]): Promise<void>;
   attachBusy?: boolean;
   /** The attach button is off for this reason (a newcomer's first day, #56); its name says so. */
@@ -175,6 +190,7 @@ export function HubComposer({
   context,
   attachments,
   onAttach,
+  attachExtras,
   onPickedFiles,
   attachBusy = false,
   attachBlockedReason = null,
@@ -551,7 +567,15 @@ export function HubComposer({
           <span data-scope="composer" data-part="leading" className="hub-has-scope hub-scope-composer hub-has-part hub-part-leading">
             {isMobileRuntime() ? <MobileAttachmentButton onAttach={onAttach} disabled={readOnly || sending || attachBusy || attachBlockedReason !== null} busy={attachBusy}
               label={attachBlockedReason ?? labels.attach ?? ""}
-              onFiles={onPickedFiles} /> : <HubIconButton
+              onFiles={onPickedFiles} extras={attachExtras} /> : attachExtras !== undefined && attachExtras.length > 0
+              && !readOnly && !sending && !attachBusy && attachBlockedReason === null ? <HubMenu
+              label={labels.attach ?? ""}
+              trigger={{ kind: "icon", icon: attachIcon ?? <Paperclip focusable={false} /> }}
+              items={[
+                { id: "attach-files", label: labels.attachFiles ?? labels.attach ?? "", icon: <Paperclip aria-hidden="true" />, onSelect: onAttach },
+                ...attachExtras.map((extra) => ({ id: extra.id, label: extra.label, icon: extra.icon, onSelect: extra.onSelect })),
+              ]}
+            /> : <HubIconButton
               label={attachBlockedReason ?? labels.attach ?? ""}
               icon={attachIcon ?? <Paperclip focusable={false} />}
               aria-disabled={readOnly || sending || attachBusy || attachBlockedReason !== null || undefined}

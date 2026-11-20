@@ -1,0 +1,251 @@
+// Mini apps (note 33, S4): the instance list a conversation shows as cards, the native runner the
+// pane drives, and the signed catalog "Add app" reads. Mirrors `src-tauri/src/webxdc/mod.rs` and
+// `src-tauri/src/webxdc_catalog/mod.rs`. Every id here is an opaque host handle: the renderer never
+// names a URL, a path or another account's chat; the host resolves the instance from its own store.
+
+import { invoke } from "@tauri-apps/api/core";
+
+import { BridgeValidationError } from "./commandErrors";
+import { array, assertBoolean, assertSafeCount, assertScopedId, exactKeys, record } from "./scopedValidation";
+
+const HEX_ID = /^[0-9a-f]{32}(?:[0-9a-f]{32})?$/u;
+const SHA256 = /^[0-9a-f]{64}$/u;
+
+/** One mini app instance this device holds (`WebxdcInstanceDto`). */
+export interface WebxdcInstance {
+  instance: string;
+  peerAccountId: string;
+  createdBy: string;
+  context: "dm" | "group" | "room";
+  manifestName: string;
+  iconHash: string | null;
+  deliveryId: string;
+  bundleContentId: string;
+  bundleFileName: string;
+  bundleBytes: number;
+  storedUpdates: number;
+  storedBytes: number;
+  lastSerial: number;
+  lastSeenSerial: number;
+  /** The newest update's summary line, plain text; null when it set none. */
+  summary: string | null;
+}
+
+/** What the pane reads of the host's one runner (`WebxdcStatus`, the fields the UI uses). */
+export interface WebxdcStatus {
+  available: boolean;
+  open: boolean;
+  visible: boolean;
+  instance: string | null;
+  manifestName: string | null;
+  storageBytes: number;
+  storageError: boolean;
+}
+
+export interface WebxdcRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const INSTANCE_KEYS = [
+  "instance", "peerAccountId", "createdBy", "context", "manifestName", "iconHash", "deliveryId",
+  "bundleContentId", "bundleFileName", "bundleBytes", "storedUpdates", "storedBytes", "lastSerial",
+  "lastSeenSerial", "summary",
+] as const;
+
+function assertHexId(value: unknown, field: string): asserts value is string {
+  if (typeof value !== "string" || !HEX_ID.test(value)) throw new BridgeValidationError(`${field} is invalid`);
+}
+
+function assertText(value: unknown, field: string): asserts value is string {
+  if (typeof value !== "string") throw new BridgeValidationError(`${field} is invalid`);
+}
+
+export function parseWebxdcInstance(value: unknown): WebxdcInstance {
+  const dto = record(value, "Mini app instance");
+  exactKeys(dto, INSTANCE_KEYS, "Mini app instance");
+  assertHexId(dto.instance, "Mini app instance id");
+  assertScopedId(dto.peerAccountId, "Mini app peer");
+  assertScopedId(dto.createdBy, "Mini app creator");
+  if (dto.context !== "dm" && dto.context !== "group" && dto.context !== "room") {
+    throw new BridgeValidationError("Mini app context is invalid");
+  }
+  assertText(dto.manifestName, "Mini app name");
+  if (dto.iconHash !== null) assertText(dto.iconHash, "Mini app icon hash");
+  assertHexId(dto.deliveryId, "Mini app message");
+  assertHexId(dto.bundleContentId, "Mini app bundle");
+  assertText(dto.bundleFileName, "Mini app file name");
+  for (const field of ["bundleBytes", "storedUpdates", "storedBytes", "lastSerial", "lastSeenSerial"] as const) {
+    assertSafeCount(dto[field], `Mini app ${field}`);
+  }
+  if (dto.summary !== null) assertText(dto.summary, "Mini app summary");
+  return dto as unknown as WebxdcInstance;
+}
+
+export function parseWebxdcStatus(value: unknown): WebxdcStatus {
+  const dto = record(value, "Mini app status");
+  assertBoolean(dto.available, "Mini app available");
+  assertBoolean(dto.open, "Mini app open");
+  assertBoolean(dto.visible, "Mini app visible");
+  if (dto.instance !== null) assertHexId(dto.instance, "Mini app status instance");
+  if (dto.manifestName !== null) assertText(dto.manifestName, "Mini app status name");
+  assertSafeCount(dto.storageBytes, "Mini app storage bytes");
+  assertBoolean(dto.storageError, "Mini app storage error");
+  return {
+    available: dto.available,
+    open: dto.open,
+    visible: dto.visible,
+    instance: dto.instance as string | null,
+    manifestName: dto.manifestName as string | null,
+    storageBytes: dto.storageBytes,
+    storageError: dto.storageError,
+  };
+}
+
+/** Whether this platform can run mini apps at all (the ship rule's answer). */
+export async function webxdcPlatformStatus(): Promise<WebxdcStatus> {
+  return parseWebxdcStatus(await invoke<unknown>("webxdc_platform_status"));
+}
+
+/** The instances of one conversation, oldest first. */
+export async function webxdcInstances(peerAccountId: string): Promise<WebxdcInstance[]> {
+  assertScopedId(peerAccountId, "peerAccountId");
+  return array(await invoke<unknown>("webxdc_instances", { peerAccountId }), "Mini app instances").map(parseWebxdcInstance);
+}
+
+/** Send one verified `.xdc` into a DM as a new instance. */
+export async function webxdcSendInstance(peerAccountId: string, fileName: string, bundle: Uint8Array): Promise<string> {
+  assertScopedId(peerAccountId, "peerAccountId");
+  const response = record(
+    await invoke<unknown>("webxdc_send_instance", { request: { peerAccountId, fileName, bundle: Array.from(bundle) } }),
+    "Mini app send",
+  );
+  assertHexId(response.instance, "Mini app sent instance");
+  return response.instance;
+}
+
+/** Open the instance's native view over `rect` (CSS pixels of the main window). */
+export async function webxdcOpen(instance: string, rect: WebxdcRect, selfName: string): Promise<WebxdcStatus> {
+  assertHexId(instance, "instance");
+  return parseWebxdcStatus(await invoke<unknown>("webxdc_open", { request: { ...rect, instance, selfName } }));
+}
+
+export async function webxdcClose(): Promise<WebxdcStatus> {
+  return parseWebxdcStatus(await invoke<unknown>("webxdc_close"));
+}
+
+export async function webxdcSetVisible(visible: boolean): Promise<WebxdcStatus> {
+  return parseWebxdcStatus(await invoke<unknown>("webxdc_set_visible", { visible }));
+}
+
+/** Move the native view to follow the pane's content box. */
+export async function webxdcSetBounds(rect: WebxdcRect): Promise<WebxdcStatus> {
+  return parseWebxdcStatus(await invoke<unknown>("webxdc_set_bounds", { request: rect }));
+}
+
+/** Delete the instance on this device: its updates, its storage and its runner. */
+export async function webxdcRemoveInstance(instance: string): Promise<void> {
+  assertHexId(instance, "instance");
+  await invoke<unknown>("webxdc_remove_instance", { instance });
+}
+
+// ---------------------------------------------------------------------------
+// The signed catalog (docs/design/webxdc-catalog.md).
+
+export interface WebxdcCatalogApp {
+  id: string;
+  name: { en: string; tr: string };
+  description: { en: string; tr: string };
+  version: string;
+  sha256: string;
+  size: number;
+  licence: string;
+  source: string;
+  minApi: number;
+  supported: boolean;
+}
+
+export interface WebxdcCatalog {
+  apps: WebxdcCatalogApp[];
+  catalogSha256: string;
+  keyFingerprint: string;
+}
+
+export interface WebxdcCatalogBundle {
+  id: string;
+  name: { en: string; tr: string };
+  version: string;
+  sha256: string;
+  size: number;
+  bytes: Uint8Array;
+}
+
+function localized(value: unknown, field: string): { en: string; tr: string } {
+  const dto = record(value, field);
+  assertText(dto.en, `${field} en`);
+  assertText(dto.tr, `${field} tr`);
+  return { en: dto.en, tr: dto.tr };
+}
+
+function parseCatalogApp(value: unknown): WebxdcCatalogApp {
+  const dto = record(value, "Catalog app");
+  assertText(dto.id, "Catalog app id");
+  assertText(dto.version, "Catalog app version");
+  if (typeof dto.sha256 !== "string" || !SHA256.test(dto.sha256)) throw new BridgeValidationError("Catalog app sha256 is invalid");
+  assertSafeCount(dto.size, "Catalog app size");
+  assertText(dto.licence, "Catalog app licence");
+  assertText(dto.source, "Catalog app source");
+  assertSafeCount(dto.minApi, "Catalog app minApi");
+  assertBoolean(dto.supported, "Catalog app supported");
+  // The entry's icon URL is deliberately dropped: the renderer never loads a remote icon.
+  return {
+    id: dto.id,
+    name: localized(dto.name, "Catalog app name"),
+    description: localized(dto.description, "Catalog app description"),
+    version: dto.version,
+    sha256: dto.sha256,
+    size: dto.size,
+    licence: dto.licence,
+    source: dto.source,
+    minApi: dto.minApi,
+    supported: dto.supported,
+  };
+}
+
+/**
+ * Fetch and verify the catalog. Without `acknowledgeIp` an account that never confirmed the GitHub
+ * notice is refused `webxdc_catalog_privacy_required` before any request leaves the device.
+ */
+export async function webxdcCatalogFetch(acknowledgeIp: boolean): Promise<WebxdcCatalog> {
+  const dto = record(await invoke<unknown>("webxdc_catalog_fetch", { request: { acknowledgeIp } }), "Catalog");
+  if (typeof dto.catalogSha256 !== "string" || !SHA256.test(dto.catalogSha256)) throw new BridgeValidationError("Catalog sha256 is invalid");
+  assertText(dto.keyFingerprint, "Catalog key fingerprint");
+  return {
+    apps: array(dto.apps, "Catalog apps").map(parseCatalogApp),
+    catalogSha256: dto.catalogSha256,
+    keyFingerprint: dto.keyFingerprint,
+  };
+}
+
+/** Download one app of the verified catalog; the host checks its signed size and SHA-256. */
+export async function webxdcCatalogDownload(appId: string): Promise<WebxdcCatalogBundle> {
+  const dto = record(await invoke<unknown>("webxdc_catalog_download", { request: { appId } }), "Catalog bundle");
+  assertText(dto.id, "Catalog bundle id");
+  assertText(dto.version, "Catalog bundle version");
+  if (typeof dto.sha256 !== "string" || !SHA256.test(dto.sha256)) throw new BridgeValidationError("Catalog bundle sha256 is invalid");
+  assertSafeCount(dto.size, "Catalog bundle size");
+  const bytes = array(dto.bytes, "Catalog bundle bytes");
+  if (bytes.length !== dto.size || !bytes.every((byte) => typeof byte === "number" && Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
+    throw new BridgeValidationError("Catalog bundle bytes are invalid");
+  }
+  return {
+    id: dto.id,
+    name: localized(dto.name, "Catalog bundle name"),
+    version: dto.version,
+    sha256: dto.sha256,
+    size: dto.size,
+    bytes: Uint8Array.from(bytes as number[]),
+  };
+}

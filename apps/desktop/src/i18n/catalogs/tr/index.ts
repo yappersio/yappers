@@ -55,6 +55,7 @@ import { uiMessages } from "./ui";
 import { viewerMessages } from "./viewer";
 import { voiceMessages } from "./voice";
 import { wordFilterMessages } from "./wordFilter";
+import { webxdcMessages } from "./webxdc";
 import type { MessageCatalog } from "../../types";
 
 export const trCatalog: MessageCatalog = {
@@ -109,6 +110,7 @@ export const trCatalog: MessageCatalog = {
   spaceAdmin: spaceAdminMessages,
   spaceManage: spaceManageMessages,
   wordFilter: wordFilterMessages,
+  webxdc: webxdcMessages,
   reporting: reportingMessages,
   experienceSky: experienceSkyMessages,
   experienceNight: experienceNightMessages,

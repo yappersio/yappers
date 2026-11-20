@@ -151,6 +151,11 @@ export interface LayerStack {
   /** Open modals, closing ones included (the experience switch waits for their exits). */
   modalDepth(): number;
   size(): number;
+  /**
+   * Every open entry's kind and surface, bottom first, exits included: what a native child view
+   * under the DOM (a mini app) must stay hidden for, since no layer can draw over it.
+   */
+  layers(): ReadonlyArray<{ kind: LayerKind; element(): Element | null }>;
   /** Closes every floating layer (menus, popovers, tooltips, hover cards, selects, comboboxes), top first. */
   closeFloating(reason: LayerDismissReason): void;
   /**
@@ -363,6 +368,7 @@ export function createLayerStack(host: LayerStackHost): LayerStack {
     top: () => liveEntries().at(-1)?.handle ?? null,
     modalDepth,
     size: () => entries.length,
+    layers: () => entries.map((entry) => ({ kind: entry.options.kind, element: entry.options.element })),
     closeFloating(reason) {
       for (const entry of liveEntries().reverse()) {
         if (FLOATING_KINDS.has(entry.options.kind) && entry.handle.isOpen()) {

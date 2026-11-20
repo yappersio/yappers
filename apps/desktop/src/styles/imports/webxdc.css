@@ -1,0 +1,6 @@
+/*
+ * Mini apps import manifest (note 33, S4): the app card in a conversation, the runner pane with its
+ * fixed host chrome, Add app with the catalog, and App info.
+ */
+@import url("../features/webxdc.css") layer(hub.features);
+@import url("../skins/webxdc.css") layer(hub.skins);
