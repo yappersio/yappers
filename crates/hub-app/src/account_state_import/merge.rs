@@ -64,7 +64,11 @@ impl Returning {
         // older than it cannot bring the friend back.
         let newest_local_removal = |peer: AccountId| -> Option<u64> {
             let mut newest = None;
-            for head in view.snapshot.id_body.relationship_heads.as_slice() {
+            let heads = view
+                .peer(peer)
+                .map(|row| row.relationship_heads.as_slice())
+                .unwrap_or_default();
+            for head in heads {
                 if head.event_account != owner || head.peer_account != peer {
                     continue;
                 }

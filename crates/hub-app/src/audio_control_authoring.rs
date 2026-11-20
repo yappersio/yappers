@@ -315,7 +315,7 @@ mod tests {
         let fixture = AcceptedFixture::new();
         let app = &fixture.app;
         let account = fixture.local.account_id();
-        app.current_account_view(account).unwrap();
+        app.current_view(account).unwrap();
         let footprint = account_log_footprint(app, account);
         let rows = app.store().packet_activity().count(account).unwrap();
         let rebuilds = app.account_view_refreshes_for_test();
@@ -368,7 +368,7 @@ mod tests {
         assert!(
             app.store()
                 .account_views()
-                .load_current_checkpoint(account)
+                .current_view(account)
                 .unwrap()
                 .is_some(),
             "a session control left the account view stale"

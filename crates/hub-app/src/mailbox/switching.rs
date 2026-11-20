@@ -1500,21 +1500,11 @@ fn pending_sent_request_for(
     account: hub_core::ids::AccountId,
     peer: hub_core::ids::AccountId,
 ) -> Result<bool, super::tickets::TicketIssueError> {
-    let checkpoint = app
-        .store()
-        .account_views()
-        .load_current_checkpoint(account)
-        .map_err(|_| super::tickets::TicketIssueError::Repository(MailboxError::StateChanged))?
-        .ok_or(super::tickets::TicketIssueError::Repository(
-            MailboxError::PendingAuthority,
-        ))?;
-    Ok(checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .find(|contact| contact.peer_account == peer)
+    let view = app.current_view(account).map_err(|_| {
+        super::tickets::TicketIssueError::Repository(MailboxError::PendingAuthority)
+    })?;
+    Ok(view
+        .contact(peer)
         .is_some_and(|contact| pending_sent_request(contact, account)))
 }
 
@@ -1529,22 +1519,10 @@ fn renew_pending_request(
     now: u64,
 ) -> Result<(), super::tickets::TicketIssueError> {
     use hub_core::{friend::FriendDisplayName, mailbox::request::RequestPlain};
-    let checkpoint = app
-        .store()
-        .account_views()
-        .load_current_checkpoint(account)
-        .map_err(|_| super::tickets::TicketIssueError::Repository(MailboxError::StateChanged))?
-        .ok_or(super::tickets::TicketIssueError::Repository(
-            MailboxError::PendingAuthority,
-        ))?;
-    let Some(contact) = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .find(|contact| contact.peer_account == peer)
-    else {
+    let view = app.current_view(account).map_err(|_| {
+        super::tickets::TicketIssueError::Repository(MailboxError::PendingAuthority)
+    })?;
+    let Some(contact) = view.contact(peer) else {
         return Ok(());
     };
     if !pending_sent_request(contact, account) {
