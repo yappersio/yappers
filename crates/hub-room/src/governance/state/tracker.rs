@@ -1225,8 +1225,7 @@ impl Book {
                 chat,
                 channel_type: creation.channel_type,
                 // Review M2: only a text channel holds the pack.
-                expressions: creation.ext.expressions.is_some()
-                    && creation.channel_type == RoomChannelType::TEXT,
+                expressions: crate::scoped_space::marks_expressions_channel(creation),
                 archived,
             }),
         );

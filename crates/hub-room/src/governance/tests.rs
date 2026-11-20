@@ -2891,6 +2891,23 @@ impl<'a> Story<'a> {
         author: usize,
         icon: Option<RoomIconId>,
     ) -> (RoomChannelId, RoomOperationId) {
+        self.create_channel_marked(author, icon, false)
+    }
+
+    /// Review M2: a text channel `author` creates marked as the Space's
+    /// expressions channel, and the creation's id.
+    fn create_expressions_channel(&mut self, author: usize) -> (RoomChannelId, RoomOperationId) {
+        self.create_channel_marked(author, None, true)
+    }
+
+    /// A text channel shown with `icon`, marked as the expressions channel
+    /// when `expressions` is set.
+    fn create_channel_marked(
+        &mut self,
+        author: usize,
+        icon: Option<RoomIconId>,
+        expressions: bool,
+    ) -> (RoomChannelId, RoomOperationId) {
         self.tick();
         let channel = RoomChannelIdBody {
             version: WireVersion::new(),
@@ -2905,7 +2922,10 @@ impl<'a> Story<'a> {
             channel,
             name: RoomChannelName::new("general".to_string()).unwrap(),
             icon,
-            ext: Default::default(),
+            ext: hub_core::room_scoped_control::RoomChannelCreatedExt {
+                expressions: expressions.then_some(()),
+                ..Default::default()
+            },
         };
         let control = RoomScopedControlAction::channel_created(&action).unwrap();
         let draft = Draft {
@@ -12245,6 +12265,11 @@ mod self_leave_tests;
 
 #[path = "wire_tests.rs"]
 mod wire_tests;
+
+/// Review M2: who may mark the Space's expressions channel, and that the
+/// Space holds one.
+#[path = "expressions_channel_tests.rs"]
+mod expressions_channel_tests;
 
 /// Growth fixtures for the rules lane (the 24-governance-growth-audit,
 /// G0/R1/R2): ignored measurements of one write at H, 2H and 4H.

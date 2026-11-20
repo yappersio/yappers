@@ -3857,12 +3857,38 @@ fn authorize_channel_created(
     if state.channels.contains_key(&channel_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::ChannelAlreadyExists);
     }
-    require_permission(
+    let created = require_permission(
         state,
         operation,
         RoomPermissions::MANAGE_CHANNELS,
         ScopedRejectReason::ChannelCreatePermissionDenied,
-    )
+    );
+    let marks_expressions = match decode_room_scoped_control_action(operation) {
+        Ok(DecodedRoomScopedControlAction::ChannelCreated(action)) => {
+            super::marks_expressions_channel(&action)
+        }
+        _ => false,
+    };
+    if !marks_expressions || created != ScopedAuthorization::Admit {
+        return created;
+    }
+    // Review M2: the expressions channel also takes manage_expressions, and
+    // the Space holds one. Channel creations name no causal parent, so this
+    // fold admits them in operation-id order: the lowest marked id wins, as
+    // the evaluator's rule does.
+    let expressions = require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_EXPRESSIONS,
+        ScopedRejectReason::ExpressionsChannelCreatePermissionDenied,
+    );
+    if expressions != ScopedAuthorization::Admit {
+        return expressions;
+    }
+    if state.channels.values().any(|channel| channel.expressions) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::ExpressionsChannelExists);
+    }
+    ScopedAuthorization::Admit
 }
 
 // Approval is read only in the issuance causal past; concurrent and future
@@ -8732,6 +8758,8 @@ fn apply_admitted_governance(
         }
         DecodedRoomScopedControlAction::ChannelCreated(action) => {
             if let Some(channel_id) = body.scope.channel_id {
+                // Review M2: only a text channel holds the pack.
+                let expressions = super::marks_expressions_channel(&action);
                 state.channels.insert(
                     channel_id,
                     ScopedSpaceChannel {
@@ -8741,10 +8769,7 @@ fn apply_admitted_governance(
                         icon: action.icon,
                         chat: None,
                         channel_type: action.channel_type,
-                        // Review M2: only a text channel holds the pack.
-                        expressions: action.ext.expressions.is_some()
-                            && action.channel_type
-                                == hub_core::room_scoped_control::RoomChannelType::TEXT,
+                        expressions,
                         archived: None,
                     },
                 );

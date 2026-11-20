@@ -36,10 +36,17 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
-        RoomChannelType, RoomIconId, RoomRoleColor, RoomScopedChainCutoffs, RoomScopedSpaceAvatar,
+        RoomChannelCreatedAction, RoomChannelType, RoomIconId, RoomRoleColor,
+        RoomScopedChainCutoffs, RoomScopedSpaceAvatar,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Whether a channel creation marks the Space's hidden expressions channel
+/// (review M2): only a text channel holds the sticker pack.
+pub(crate) fn marks_expressions_channel(created: &RoomChannelCreatedAction) -> bool {
+    created.ext.expressions.is_some() && created.channel_type == RoomChannelType::TEXT
+}
 
 mod fingerprint;
 #[cfg(any(test, feature = "fold-oracle"))]
@@ -434,6 +441,14 @@ pub enum ScopedRejectReason {
     ChannelAlreadyExists,
     #[error("issuer lacks manage_channels permission")]
     ChannelCreatePermissionDenied,
+    /// Review M2: marking a channel as the Space's hidden expressions
+    /// channel takes `manage_expressions` beside `manage_channels`.
+    #[error("issuer lacks manage_expressions permission for the expressions channel")]
+    ExpressionsChannelCreatePermissionDenied,
+    /// Review M2: the Space holds one expressions channel, the marked
+    /// creation with the lowest operation id; every other one has no effect.
+    #[error("the Space already has an expressions channel")]
+    ExpressionsChannelExists,
     #[error("issuer lacks invite permission")]
     InvitePermissionDenied,
     #[error("target invite acceptance or cancellation context is invalid")]
@@ -721,6 +736,7 @@ impl ScopedRejectReason {
         matches!(
             self,
             Self::ChannelCreatePermissionDenied
+                | Self::ExpressionsChannelCreatePermissionDenied
                 | Self::InvitePermissionDenied
                 | Self::ChannelAccessGrantPermissionDenied
                 | Self::ChannelKeyEpochPermissionDenied
