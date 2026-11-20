@@ -20,8 +20,8 @@
 //!   pin may start a new one.
 use crate::codec::canonical_body;
 use crate::{
-    codec::{CanonicalShapeError, OpaqueExtensions},
-    ids::CiphertextBlobHash,
+    codec::{CanonicalShapeError, extensions},
+    ids::{CiphertextBlobHash, RoomOperationId},
     limits::{
         CHANNEL_APP_BUNDLE_MAX_BYTES, ROOM_CHANNEL_APP_SET_ACTION_BYTES, ROOM_CHANNEL_NAME_BYTES,
     },
@@ -93,6 +93,19 @@ impl RoomChannelAppLedgerFlags {
     }
 }
 
+extensions! {
+    /// A [`RoomChannelAppSetAction`]'s extension region.
+    pub struct RoomChannelAppSetExt {
+        /// Webxdc S6r2: the create operation of the channel message whose
+        /// `.xdc` attachment is the pinned bundle; members fetch exactly that
+        /// file and check it against `bundle`. Even, so ignorable: a reader
+        /// that skips it cannot locate the bundle and runs nothing, which
+        /// fails closed, and the pin's verdict and checkpoint row do not
+        /// depend on it.
+        2 => bundle_message: RoomOperationId,
+    }
+}
+
 /// `CHANNEL_APP_SET`, in one channel's own authority scope: the app room's
 /// current bundle, its display name and icon, and the state epoch app updates
 /// are admitted under. `bundle` is the hash of the compressed `.xdc` bytes;
@@ -108,7 +121,7 @@ pub struct RoomChannelAppSetAction {
     pub ledger: RoomChannelAppLedgerFlags,
     pub name: RoomChannelName,
     pub icon_hash: Option<CiphertextBlobHash>,
-    pub ext: OpaqueExtensions,
+    pub ext: RoomChannelAppSetExt,
 }
 
 impl RoomChannelAppSetAction {
@@ -122,6 +135,10 @@ impl RoomChannelAppSetAction {
             || self
                 .icon_hash
                 .is_some_and(|icon| icon.as_bytes() == &[0; 32])
+            || self
+                .ext
+                .bundle_message
+                .is_some_and(|message| message.as_bytes() == &[0; 32])
         {
             return Err(RoomScopedControlShapeError::ZeroIdentifier);
         }

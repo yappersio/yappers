@@ -30,7 +30,7 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
-    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType},
     room_scoped_operation::{
         RoomScopedOperationUnsigned, SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
@@ -1038,6 +1038,111 @@ async fn a_newcomer_pulls_its_channel_in_windows_over_the_join_session() {
             "reconnected arbitrary tip preserves all lower fork evidence"
         );
     }
+}
+
+/// Webxdc S6r2 (note 33's lazy lanes): a newcomer joining over a real session
+/// pulls a text channel's lanes but none of an app room's -- several
+/// anti-entropy rounds later it still holds nothing of the owner's lane there
+/// -- and the first open of the room pulls them over the same sessions.
+#[tokio::test(start_paused = true)]
+async fn an_app_rooms_lanes_are_pulled_on_first_open_not_at_join() {
+    let owner = TestAccount::create("s6r2-lazy-owner").await;
+    let newcomer = TestAccount::create("s6r2-lazy-newcomer").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let app_room = rooms
+        .create_channel_of_type(
+            &owner.device,
+            room_id,
+            "game",
+            RoomChannelType::APP,
+            None,
+            &[(
+                RoomChannelAccessGrantee::Everyone,
+                RoomChannelAccessMode::READ_WRITE,
+            )],
+            1_010,
+        )
+        .expect("create the app room");
+    let text = rooms
+        .create_channel(&owner.device, room_id, "general", 1_020)
+        .expect("create the text channel");
+    for (index, channel_id) in [app_room, text].into_iter().enumerate() {
+        rooms
+            .ensure_writer_lane(&owner.device, room_id, channel_id, 1_030 + index as u64)
+            .expect("open the owner's lane");
+    }
+    for index in 0..10_u64 {
+        rooms
+            .send_text(
+                &owner.device,
+                room_id,
+                app_room,
+                &format!("move {index}"),
+                1_100 + index,
+            )
+            .expect("the owner writes in the app room");
+    }
+    rooms
+        .send_text(&owner.device, room_id, text, "hello", 1_200)
+        .expect("the owner writes in the text channel");
+    let ticket = rooms
+        .invite(&owner.device, room_id, newcomer.account_id(), 1_900)
+        .expect("invite the newcomer");
+
+    let network = MemoryNetwork::new();
+    let (newcomer_session, owner_session) =
+        join_over_session(&network, &newcomer, &owner, room_id, &ticket, 2_000).await;
+    let sessions = [&newcomer_session, &owner_session];
+    assert!(
+        until(
+            || has_message_text(&newcomer, room_id, text, "hello"),
+            &sessions
+        )
+        .await,
+        "the newcomer never pulled the text channel"
+    );
+    tokio::time::sleep(sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL * 3).await;
+    let owner_lane = lane_scope(&newcomer, room_id, app_room, owner.account_id());
+    let pulled = authoring::fetch_scope_operations(newcomer.app.store(), owner_lane)
+        .expect("read the app room lane");
+    assert!(
+        pulled.is_empty(),
+        "a join pulled {} operations of the app room's lane: {:?}",
+        pulled.len(),
+        pulled
+            .iter()
+            .map(|op| op.unsigned.id_body.operation_kind)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !authoring::fetch_scope_operations(
+            newcomer.app.store(),
+            authoring::channel_scope(room_id, app_room)
+        )
+        .expect("read the app room's authority scope")
+        .is_empty(),
+        "the app room's authority part arrives at join"
+    );
+
+    newcomer
+        .app
+        .scoped_rooms()
+        .app_room_instance(&newcomer.device, room_id, app_room, 3_000)
+        .expect("open the app room");
+    assert!(
+        until(
+            || has_message_text(&newcomer, room_id, app_room, "move 9"),
+            &sessions
+        )
+        .await,
+        "the first open never pulled the app room's lanes"
+    );
+    let _ = newcomer_session.stop().await;
+    let _ = owner_session.stop().await;
 }
 
 /// Every writer lane of `channels` that `holder` holds, with its tip there.

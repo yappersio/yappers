@@ -125,7 +125,7 @@ pub struct ScopedAttachmentSelectionRef {
 #[serde(rename_all = "camelCase")]
 pub struct ScopedSendAttachmentsResponse {
     message_id: String,
-    operation_id: String,
+    pub(crate) operation_id: String,
 }
 
 /// `waiting` is true when no holder could serve the file and it now waits for

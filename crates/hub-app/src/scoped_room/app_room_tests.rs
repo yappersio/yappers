@@ -15,15 +15,22 @@ fn bundle_bytes(version: u8) -> Vec<u8> {
     bytes
 }
 
-/// `author` publishes `bytes` as a `.xdc` attachment message in the room and
-/// keeps its blob store, so the author can read the bundle back.
+/// A bundle `author` published: the blob store it was staged from (so the
+/// author can read it back) and the message that carries it.
+struct Published {
+    _dir: tempfile::TempDir,
+    blobs: hub_net::FilesystemBlobStore,
+    message: RoomOperationId,
+}
+
+/// `author` publishes `bytes` as a `.xdc` attachment message in the room.
 async fn publish_bundle(
     author: &TestAccount,
     room_id: RoomId,
     channel_id: RoomChannelId,
     bytes: &[u8],
     now_ms: u64,
-) -> (tempfile::TempDir, hub_net::FilesystemBlobStore) {
+) -> Published {
     let dir = tempfile::tempdir().expect("create blob directory");
     let blobs = hub_net::FilesystemBlobStore::load(dir.path().join("blobs"))
         .await
@@ -48,17 +55,28 @@ async fn publish_bundle(
         )
         .await
         .expect("stage the bundle");
-    author
+    let message = author
         .app
         .scoped_rooms()
         .commit_staged_attachments(&author.device, &mut staged, "", &[], None, now_ms + 1)
-        .expect("publish the bundle");
-    (dir, blobs)
+        .expect("publish the bundle")
+        .operation_id;
+    Published {
+        _dir: dir,
+        blobs,
+        message,
+    }
 }
 
-fn pin_request(bytes: &[u8], reset_state: bool, ledger: bool) -> ChannelAppPinRequest {
+fn pin_request(
+    bytes: &[u8],
+    published: &Published,
+    reset_state: bool,
+    ledger: bool,
+) -> ChannelAppPinRequest {
     ChannelAppPinRequest {
         bundle_hash: app_bundle_hash(bytes),
+        bundle_message: published.message,
         size: bytes.len() as u64,
         name: "Game".to_owned(),
         icon_hash: None,
@@ -153,14 +171,14 @@ async fn a_pin_needs_install_app_and_an_app_room() {
     let bob = TestAccount::create("s6-auth-bob").await;
     let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
     let bytes = bundle_bytes(1);
-    let _blobs = publish_bundle(&bob, room_id, channel_id, &bytes, 2_000).await;
+    let published = publish_bundle(&bob, room_id, channel_id, &bytes, 2_000).await;
     assert!(!bob.app.scoped_rooms().can_install_app(room_id).unwrap());
     assert!(matches!(
         pin(
             &bob,
             room_id,
             channel_id,
-            &pin_request(&bytes, false, false),
+            &pin_request(&bytes, &published, false, false),
             2_100
         ),
         Err(ScopedRoomError::Rejected(
@@ -172,7 +190,7 @@ async fn a_pin_needs_install_app_and_an_app_room() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, false, false),
+        &pin_request(&bytes, &published, false, false),
         2_200,
     )
     .expect("the owner pins");
@@ -192,7 +210,7 @@ async fn a_pin_needs_install_app_and_an_app_room() {
             &owner,
             text_room,
             text_channel,
-            &pin_request(&bytes, false, false),
+            &pin_request(&bytes, &published, false, false),
             6_000
         ),
         Err(ScopedRoomError::Rejected(
@@ -211,7 +229,7 @@ async fn members_run_the_pinned_app_and_share_its_state() {
     let bob = TestAccount::create("s6-share-bob").await;
     let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
     let bytes = bundle_bytes(1);
-    let (_dir, blobs) = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    let published = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
     assert!(
         owner
             .app
@@ -225,7 +243,7 @@ async fn members_run_the_pinned_app_and_share_its_state() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, false, false),
+        &pin_request(&bytes, &published, false, false),
         2_100,
     )
     .unwrap();
@@ -234,7 +252,7 @@ async fn members_run_the_pinned_app_and_share_its_state() {
         owner
             .app
             .scoped_rooms()
-            .channel_app_bundle(&owner.device, &blobs, &owner_app)
+            .channel_app_bundle(&owner.device, &published.blobs, &owner_app)
             .await
             .expect("the pinned bundle"),
         bytes
@@ -263,9 +281,9 @@ async fn a_bundle_that_does_not_match_its_pin_never_runs() {
     let owner = TestAccount::create("s6-hash-owner").await;
     let (room_id, channel_id) = room_with_members_in(&owner, &[], 1_000, RoomChannelType::APP);
     let bytes = bundle_bytes(1);
-    let (_dir, blobs) = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
-    // Same length, other bytes: the room finds the attachment, the hash refuses it.
-    let mut forged = pin_request(&bytes, false, false);
+    let published = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    // The pin names the published message but the hash of other bytes: the hash refuses it.
+    let mut forged = pin_request(&bytes, &published, false, false);
     forged.bundle_hash = app_bundle_hash(&bundle_bytes(2));
     pin(&owner, room_id, channel_id, &forged, 2_100).unwrap();
     let record = room_app(&owner, room_id, channel_id);
@@ -273,7 +291,7 @@ async fn a_bundle_that_does_not_match_its_pin_never_runs() {
         owner
             .app
             .scoped_rooms()
-            .channel_app_bundle(&owner.device, &blobs, &record)
+            .channel_app_bundle(&owner.device, &published.blobs, &record)
             .await,
         Err(ScopedRoomError::AppBundleMismatch)
     ));
@@ -288,12 +306,12 @@ async fn an_upgrade_keeps_state_and_a_new_epoch_resets_it() {
     let bob = TestAccount::create("s6-epoch-bob").await;
     let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
     let first = bundle_bytes(1);
-    let _v1 = publish_bundle(&owner, room_id, channel_id, &first, 2_000).await;
+    let v1_bundle = publish_bundle(&owner, room_id, channel_id, &first, 2_000).await;
     pin(
         &owner,
         room_id,
         channel_id,
-        &pin_request(&first, false, false),
+        &pin_request(&first, &v1_bundle, false, false),
         2_100,
     )
     .unwrap();
@@ -302,12 +320,12 @@ async fn an_upgrade_keeps_state_and_a_new_epoch_resets_it() {
 
     let mut second = bundle_bytes(2);
     second.extend_from_slice(b" grown");
-    let (_dir, blobs) = publish_bundle(&owner, room_id, channel_id, &second, 3_000).await;
+    let v2_bundle = publish_bundle(&owner, room_id, channel_id, &second, 3_000).await;
     pin(
         &owner,
         room_id,
         channel_id,
-        &pin_request(&second, false, false),
+        &pin_request(&second, &v2_bundle, false, false),
         3_100,
     )
     .unwrap();
@@ -329,7 +347,7 @@ async fn an_upgrade_keeps_state_and_a_new_epoch_resets_it() {
         owner
             .app
             .scoped_rooms()
-            .channel_app_bundle(&owner.device, &blobs, &upgraded)
+            .channel_app_bundle(&owner.device, &v2_bundle.blobs, &upgraded)
             .await
             .unwrap(),
         second
@@ -339,7 +357,7 @@ async fn an_upgrade_keeps_state_and_a_new_epoch_resets_it() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&second, true, false),
+        &pin_request(&second, &v2_bundle, true, false),
         4_000,
     )
     .unwrap();
@@ -381,12 +399,12 @@ async fn a_late_member_gets_the_bundle_and_the_state() {
     let (room_id, channel_id) =
         room_with_members_in(&owner, &[&carol], 1_000, RoomChannelType::APP);
     let bytes = bundle_bytes(1);
-    let _blobs = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    let published = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
     pin(
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, false, false),
+        &pin_request(&bytes, &published, false, false),
         2_100,
     )
     .unwrap();
@@ -411,12 +429,12 @@ async fn a_kicked_members_later_writes_stop() {
     let bob = TestAccount::create("s6-kick-bob").await;
     let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
     let bytes = bundle_bytes(1);
-    let _blobs = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    let published = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
     pin(
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, false, false),
+        &pin_request(&bytes, &published, false, false),
         2_100,
     )
     .unwrap();
@@ -446,12 +464,12 @@ async fn ledger_order_and_sender_cannot_be_forged() {
     let bob = TestAccount::create("s6-ledger-bob").await;
     let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
     let bytes = bundle_bytes(1);
-    let _blobs = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    let published = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
     pin(
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, false, true),
+        &pin_request(&bytes, &published, false, true),
         2_100,
     )
     .unwrap();
@@ -460,7 +478,7 @@ async fn ledger_order_and_sender_cannot_be_forged() {
             &owner,
             room_id,
             channel_id,
-            &pin_request(&bytes, true, true),
+            &pin_request(&bytes, &published, true, true),
             2_150
         ),
         Err(ScopedRoomError::Rejected(

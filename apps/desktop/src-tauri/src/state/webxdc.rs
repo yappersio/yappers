@@ -577,14 +577,8 @@ impl DesktopState {
     ) -> Result<String, DesktopStateError> {
         let room_id = super::scoped_spaces::parse_scoped_room_id(change.room_id)?;
         let channel_id = super::scoped_spaces::parse_scoped_channel_id(change.channel_id)?;
-        let request = hub_app::ChannelAppPinRequest {
-            bundle_hash: hub_app::app_bundle_hash(&change.bundle),
-            size: change.bundle.len() as u64,
-            name: change.name,
-            icon_hash: change.icon_hash,
-            reset_state: change.reset_state,
-            ledger: change.ledger,
-        };
+        let bundle_hash = hub_app::app_bundle_hash(&change.bundle);
+        let size = change.bundle.len() as u64;
         // Refused before the file is published: no `install_app`, or a reset in ledger mode.
         let scoped = self.app.scoped_rooms();
         if !scoped
@@ -609,14 +603,27 @@ impl DesktopState {
                 ),
             ));
         }
-        self.scoped_send_app(
-            change.room_id,
-            change.channel_id,
-            change.file_name,
-            change.bundle,
-            None,
-        )
-        .await?;
+        let published = self
+            .scoped_send_app(
+                change.room_id,
+                change.channel_id,
+                change.file_name,
+                change.bundle,
+                None,
+            )
+            .await?;
+        // The pin names the message it published by reference.
+        let request = hub_app::ChannelAppPinRequest {
+            bundle_hash,
+            bundle_message: super::scoped_spaces::parse_scoped_operation_id(
+                &published.operation_id,
+            )?,
+            size,
+            name: change.name,
+            icon_hash: change.icon_hash,
+            reset_state: change.reset_state,
+            ledger: change.ledger,
+        };
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;

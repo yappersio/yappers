@@ -5040,6 +5040,14 @@ fn handle_heads(
     if unknown.is_empty() {
         return Ok(());
     }
+    // Webxdc S6r2: the lanes of an app room this device has not opened are asked for
+    // only once it opens it.
+    if let Some(channel_id) = scope.channel_id
+        && scope.kind != RoomScopeKind::CHANNEL_AUTHORITY
+        && super::app_room::app_room_lanes_deferred(app, scope.room_id, channel_id)?
+    {
+        return Ok(());
+    }
     unknown.sort_unstable();
     unknown.dedup();
     if unprompted {
@@ -5315,6 +5323,29 @@ fn advance_pulls(
         } else {
             part
         };
+        // Webxdc S6r2: an app room's `ALL` is served as its authority part alone -- its pin
+        // and access -- ([`serve_topic_pull`]); one this device has not opened asks for no
+        // more, never its lanes or their objects, and one it opened asks for its lanes once
+        // that part ends.
+        let mut then_lanes = false;
+        let part = if part == RoomScopedTopicPullPart::AUTHORITY || topic == space_topic {
+            part
+        } else {
+            match super::app_room::topic_lanes(app, room_id, topic)? {
+                super::app_room::TopicLanes::Pull | super::app_room::TopicLanes::Unknown => part,
+                super::app_room::TopicLanes::OpenedAppRoom => {
+                    then_lanes = part == RoomScopedTopicPullPart::ALL;
+                    part
+                }
+                super::app_room::TopicLanes::Defer => {
+                    if part == RoomScopedTopicPullPart::OBJECTS {
+                        peer.wanted_pulls.remove(&topic);
+                        continue;
+                    }
+                    RoomScopedTopicPullPart::AUTHORITY
+                }
+            }
+        };
         let wanted = peer.wanted_pulls.remove(&topic);
         if part != RoomScopedTopicPullPart::OBJECTS {
             match repair.claim_pull(topic) {
@@ -5352,6 +5383,7 @@ fn advance_pulls(
                         drops: app.scoped_room_runtime.pending_drops(room_id),
                         opening_round: peer.opening.round_for_topic(topic),
                         stored: 0,
+                        then_lanes,
                     },
                 );
             }
@@ -5691,8 +5723,15 @@ fn handle_topic_pull_end(
         return;
     }
     let (part, drops, opening_round) = (pull.part, pull.drops, pull.opening_round);
+    let then_lanes = pull.then_lanes;
     peer.pulls.remove(&topic);
     repair.release_pull(&topic);
+    if then_lanes
+        && super::app_room::topic_lanes(app, room_id, topic)
+            .is_ok_and(|lanes| lanes == super::app_room::TopicLanes::OpenedAppRoom)
+    {
+        peer.want_pull(topic, RoomScopedTopicPullPart::LANES);
+    }
     if part == RoomScopedTopicPullPart::OBJECTS {
         peer.want_pull(topic, RoomScopedTopicPullPart::OBJECTS);
         if peer.opening.advertises(topic) {
@@ -5912,6 +5951,18 @@ fn serve_topic_pull(
     #[cfg(any(test, feature = "swarm-hooks"))]
     let _timer = super::metrics::Timer::start(super::metrics::Phase::PullServe);
     let topic = pull.topic;
+    // Webxdc S6r2: an app room's lanes come only to a pull that asks for them by name
+    // (`LANES`), so a member that never opens the room never receives them.
+    let pull = if pull.part == RoomScopedTopicPullPart::ALL
+        && super::app_room::is_app_room_topic(app, room_id, topic)?
+    {
+        RoomScopedTopicPull {
+            part: RoomScopedTopicPullPart::AUTHORITY,
+            ..pull
+        }
+    } else {
+        pull
+    };
     if pull.continuation {
         match peer.served.get(&topic) {
             None => return send_pull_end(queue, topic, 0, false),
@@ -8063,6 +8114,7 @@ mod pull_progress_tests {
                 progressed: tokio::time::Instant::now(),
                 drops: 0,
                 stored: 0,
+                then_lanes: false,
             },
         );
         let report = admission::ScopedAdmissionReport {
@@ -8647,6 +8699,9 @@ struct OutgoingPull {
     /// this device newly stored since a window last ended: what a window's
     /// progress is judged by, never the `sent` its end declares.
     stored: usize,
+    /// Webxdc S6r2: an `ALL` pull of an opened app room, served as its
+    /// authority part alone, whose lanes are pulled once it ends.
+    then_lanes: bool,
 }
 
 /// ADR 0055 plan slice S46g: one lane or governance chain a served pull goes

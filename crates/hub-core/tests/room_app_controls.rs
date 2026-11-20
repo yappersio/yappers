@@ -1,6 +1,6 @@
 use hub_core::{
     codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
-    ids::CiphertextBlobHash,
+    ids::{CiphertextBlobHash, RoomOperationId},
     limits::{
         CHANNEL_APP_BUNDLE_MAX_BYTES, ROOM_CHANNEL_APP_SET_ACTION_BYTES, ROOM_CHANNEL_NAME_BYTES,
     },
@@ -112,7 +112,10 @@ fn a_maximal_pin_keeps_its_full_extension_region() {
             out.push(byte | 0x80);
         }
     }
-    fn ext_region(field: u16, value_len: usize) -> hub_core::codec::OpaqueExtensions {
+    fn ext_region(
+        field: u16,
+        value_len: usize,
+    ) -> hub_core::room_app_controls::RoomChannelAppSetExt {
         let mut content = Vec::new();
         push_varint(usize::from(field), &mut content);
         push_varint(value_len, &mut content);
@@ -127,7 +130,9 @@ fn a_maximal_pin_keeps_its_full_extension_region() {
     pin.state_epoch = u32::MAX;
     pin.name = RoomChannelName::new("n".repeat(ROOM_CHANNEL_NAME_BYTES)).unwrap();
     pin.icon_hash = Some(CiphertextBlobHash::from_bytes([2; 32]));
-    pin.ext = ext_region(2, 8);
+    // Field 4 is unknown to this build (2 is the bundle message, S6r2).
+    pin.ext = ext_region(4, 8);
+    pin.ext.bundle_message = Some(RoomOperationId::from_bytes([3; 32]));
     let encoded = encode_canonical_body(&pin).unwrap();
     assert!(
         encoded.len() > ROOM_CHANNEL_APP_SET_ACTION_BYTES,
@@ -157,4 +162,36 @@ fn channel_app_set_rejects_empty_oversized_and_malformed_pins() {
     let mut overbound = encoded.clone();
     overbound[0] = 2;
     assert!(decode_canonical_body::<RoomChannelAppSetAction>(&overbound).is_err());
+}
+
+/// Webxdc S6r2: the pin names its bundle message in even ext field 2: the
+/// exact region bytes, a round trip, a zero id refused, and an odd (critical)
+/// field this build does not know making the whole pin unknown.
+#[test]
+fn the_pin_names_its_bundle_message_in_an_even_ext_field() {
+    let mut pin = app(1_000);
+    pin.ext.bundle_message = Some(RoomOperationId::from_bytes([3; 32]));
+    let encoded = encode_canonical_body(&pin).unwrap();
+    let plain = encode_canonical_body(&app(1_000)).unwrap();
+    let mut region = vec![34, 2, 32];
+    region.extend([3; 32]);
+    // An empty region is written as nothing; the field's region follows the core.
+    assert_eq!(encoded[..plain.len()], plain[..]);
+    assert_eq!(encoded[plain.len()..], region[..]);
+    assert_eq!(
+        decode_canonical_body::<RoomChannelAppSetAction>(&encoded).unwrap(),
+        pin
+    );
+
+    let mut zero = app(1_000);
+    zero.ext.bundle_message = Some(RoomOperationId::from_bytes([0; 32]));
+    assert!(encode_canonical_body(&zero).is_err());
+
+    let mut critical = encoded.clone();
+    let at = plain.len() + 1;
+    critical[at] = 3;
+    assert!(matches!(
+        decode_canonical_body::<RoomChannelAppSetAction>(&critical),
+        Err(CanonicalWireError::Unknown(_))
+    ));
 }

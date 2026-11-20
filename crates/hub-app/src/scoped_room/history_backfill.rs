@@ -1263,6 +1263,10 @@ impl Book {
         room_id: RoomId,
         topic: RoomScopeId,
     ) -> Result<LaneSource, ScopedSyncError> {
+        // Webxdc S6r2: an app room not opened yet is no history target; its lanes wait.
+        if super::app_room::app_room_topic_deferred(app, room_id, topic)? {
+            return Ok(LaneSource::Ordinary);
+        }
         let store = app.store();
         let window = store
             .room_scoped_history_window(room_id)

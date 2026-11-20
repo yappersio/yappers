@@ -12,11 +12,13 @@
 //! # Bundle
 //!
 //! The pinner first publishes the `.xdc` as an ordinary attachment message in
-//! the room, then signs the pin naming `app_bundle_hash` of its bytes and their
-//! length. A member resolves the room's instance by finding the pinner's newest
-//! `.xdc` attachment in the room's timeline (only when the pin changed),
-//! fetches it through the attachment path on first open, and checks its hash
-//! and length before anything runs ([`ScopedRoomError::AppBundleMismatch`]).
+//! the room, then signs the pin naming `app_bundle_hash` of its bytes, their
+//! length, and that message by reference (the pin's even ext field
+//! `bundle_message`). A member resolves the room's instance from exactly that
+//! message's `.xdc` attachment, fetches it through the attachment path on first
+//! open, and checks its hash before anything runs
+//! ([`ScopedRoomError::AppBundleMismatch`]). A pin without the reference runs
+//! nothing.
 //!
 //! # State
 //!
@@ -26,6 +28,19 @@
 //! instance id and the address salt are derived the same way, so every member
 //! holds the same instance. Updates are materialized by the S5 queue
 //! (`app_lane`), only when the room is opened.
+//!
+//! # Lazy lanes
+//!
+//! Joining a Space costs nothing for its app rooms: a serving device answers
+//! an app room's `ALL` pull with its authority part alone (its pin and
+//! access), so its writer lanes come only to a pull that names them. Until
+//! this device opens the room ([`ScopedRoomUseCases::app_room_instance`]) it
+//! asks for no lanes, objects or lane heads of it
+//! ([`app_room_lanes_deferred`]); once opened, an `ALL` pull of the room is
+//! followed by a `LANES` pull. The first open in this process marks the
+//! room, and the next exchange with a peer pulls its lanes; live sync goes on
+//! after. The mark is the process's: after a restart a room is pulled again
+//! once it is opened again (what it holds stays; a live push still lands).
 //!
 //! # Moderation
 //!
@@ -47,7 +62,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, WebxdcStorageKey};
-use hub_room::{ScopedChannelHistory, ScopedRejectReason};
+use hub_room::ScopedRejectReason;
 use hub_store::{WebxdcBundleRef, WebxdcInstance, WebxdcPlace};
 use std::{collections::BTreeMap, sync::PoisonError};
 
@@ -57,9 +72,6 @@ use super::{
     governance, index,
 };
 use crate::StateInvalidationScope;
-
-/// How many timeline rows one bundle search reads per page.
-const BUNDLE_SEARCH_PAGE: usize = 32;
 
 /// An app room's current pin, as the room shows it: the app, its version
 /// (bundle hash), the state epoch and who pinned it when.
@@ -74,6 +86,9 @@ pub struct ChannelAppPin {
     pub icon_hash: Option<[u8; 32]>,
     pub pinned_by: AccountId,
     pub pinned_at_ms: u64,
+    /// The create of the message whose `.xdc` is the bundle; `None` for a pin
+    /// that names none (it runs nothing).
+    pub bundle_message: Option<RoomOperationId>,
 }
 
 /// What [`ScopedRoomUseCases::set_channel_app`] pins.
@@ -81,6 +96,8 @@ pub struct ChannelAppPin {
 pub struct ChannelAppPinRequest {
     /// [`app_bundle_hash`] of the `.xdc` bytes already published in the room.
     pub bundle_hash: [u8; 32],
+    /// The create of that published message.
+    pub bundle_message: RoomOperationId,
     pub size: u64,
     pub name: String,
     pub icon_hash: Option<[u8; 32]>,
@@ -170,6 +187,7 @@ impl ScopedRoomUseCases {
             icon_hash: app.icon_hash.map(|icon| *icon.as_bytes()),
             pinned_by: operation.unsigned.id_body.author_account_id,
             pinned_at_ms: operation.unsigned.id_body.created_at_ms,
+            bundle_message: app.ext.bundle_message,
         }))
     }
 
@@ -262,7 +280,10 @@ impl ScopedRoomUseCases {
             },
             name,
             icon_hash: request.icon_hash.map(CiphertextBlobHash::from_bytes),
-            ext: Default::default(),
+            ext: hub_core::room_app_controls::RoomChannelAppSetExt {
+                bundle_message: Some(request.bundle_message),
+                ..Default::default()
+            },
         };
         action
             .validate_shape()
@@ -309,6 +330,10 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<Option<WebxdcInstance>, ScopedRoomError> {
         let account = self.local_account_authority(room_id)?.account_id();
+        // Opening the room is what makes sync pull its lanes (see "Lazy lanes").
+        self.app
+            .scoped_room_runtime
+            .open_app_room_lanes(room_id, channel_id);
         let webxdc = self.app.store().webxdc_state();
         let Some(pin) = self.channel_app_pin(room_id, channel_id)? else {
             self.drop_app_room_epochs(account, room_id, channel_id, None)?;
@@ -322,7 +347,7 @@ impl ScopedRoomUseCases {
             return Ok(Some(held));
         }
         let Some((bundle_create, bundle)) =
-            self.find_app_room_bundle(device, room_id, channel_id, &pin)?
+            self.pinned_bundle(device, room_id, channel_id, &pin)?
         else {
             return Ok(None);
         };
@@ -410,10 +435,11 @@ impl ScopedRoomUseCases {
         Ok(())
     }
 
-    /// The newest message in the app room by the pin's author carrying a
-    /// `.xdc` attachment: its create and the attachment. Its bytes are
-    /// checked against the pin's hash when the bundle is read.
-    fn find_app_room_bundle(
+    /// The message the pin names and its `.xdc` attachment: `None` while the
+    /// message is not here (or not shown), when the pin names none, or when it
+    /// carries no `.xdc`. Its bytes are checked against the pin's hash when the
+    /// bundle is read.
+    fn pinned_bundle(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
@@ -426,44 +452,105 @@ impl ScopedRoomUseCases {
         )>,
         ScopedRoomError,
     > {
-        let mut before = None;
-        loop {
-            let (positions, next) = self.timeline_scan(
-                room_id,
-                channel_id,
-                ScopedChannelHistory::AllRetained,
-                before,
-                BUNDLE_SEARCH_PAGE,
-            )?;
-            for (_, create_operation_id) in positions.into_iter().rev() {
-                let Some(message) =
-                    self.resolve_message(room_id, channel_id, create_operation_id)?
-                else {
-                    continue;
-                };
-                if message.deleted
-                    || message.create.unsigned.id_body.author_account_id != pin.pinned_by
-                {
-                    continue;
-                }
-                let MessageBodyRead::Opened(body) =
-                    self.open_message_body(device, room_id, channel_id, &message.create)?
-                else {
-                    continue;
-                };
-                if let Some(bundle) = body.payload.attachments.as_slice().iter().find(|file| {
-                    file.file_name
-                        .as_str()
-                        .to_ascii_lowercase()
-                        .ends_with(".xdc")
-                }) {
-                    return Ok(Some((create_operation_id, bundle.clone())));
-                }
-            }
-            match next {
-                Some(position) => before = Some(position),
-                None => return Ok(None),
-            }
+        let Some(create_operation_id) = pin.bundle_message else {
+            return Ok(None);
+        };
+        let Some(message) = self.resolve_message(room_id, channel_id, create_operation_id)? else {
+            return Ok(None);
+        };
+        if message.deleted {
+            return Ok(None);
+        }
+        let MessageBodyRead::Opened(body) =
+            self.open_message_body(device, room_id, channel_id, &message.create)?
+        else {
+            return Ok(None);
+        };
+        Ok(body
+            .payload
+            .attachments
+            .as_slice()
+            .iter()
+            .find(|file| {
+                file.file_name
+                    .as_str()
+                    .to_ascii_lowercase()
+                    .ends_with(".xdc")
+            })
+            .map(|bundle| (create_operation_id, bundle.clone())))
+    }
+}
+
+/// Webxdc S6r2: whether sync leaves `channel_id`'s writer lanes alone for now:
+/// it is an app room this process has not opened (see the module's "Lazy
+/// lanes").
+pub(super) fn app_room_lanes_deferred(
+    app: &std::sync::Arc<crate::HubApp>,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<bool, ScopedRoomError> {
+    let state = governance::state(app, room_id)?;
+    Ok(state.channel_type(channel_id) == Some(RoomChannelType::APP)
+        && !app
+            .scoped_room_runtime
+            .app_room_lanes_opened(room_id, channel_id))
+}
+
+/// What sync does with the writer lanes of a channel topic (webxdc S6r2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TopicLanes {
+    /// A channel that is no app room: its lanes are pulled as ever.
+    Pull,
+    /// An app room this process opened: its lanes are pulled by name (`LANES`).
+    OpenedAppRoom,
+    /// An app room this process has not opened ([`app_room_lanes_deferred`]).
+    Defer,
+    /// No channel this device knows yet: its kind is learned from its authority part.
+    Unknown,
+}
+
+/// [`TopicLanes`] for the sync topic `topic` of `room_id`, by the Space's state.
+pub(super) fn topic_lanes(
+    app: &std::sync::Arc<crate::HubApp>,
+    room_id: RoomId,
+    topic: hub_core::ids::RoomScopeId,
+) -> Result<TopicLanes, ScopedRoomError> {
+    let state = governance::state(app, room_id)?;
+    for (channel_id, _) in state.channels() {
+        if index::channel_topic(room_id, channel_id)? == topic {
+            return Ok(
+                if state.channel_type(channel_id) != Some(RoomChannelType::APP) {
+                    TopicLanes::Pull
+                } else if app_room_lanes_deferred(app, room_id, channel_id)? {
+                    TopicLanes::Defer
+                } else {
+                    TopicLanes::OpenedAppRoom
+                },
+            );
         }
     }
+    Ok(TopicLanes::Unknown)
+}
+
+/// Whether the sync topic `topic` is an app room whose lanes wait
+/// ([`TopicLanes::Defer`]).
+pub(super) fn app_room_topic_deferred(
+    app: &std::sync::Arc<crate::HubApp>,
+    room_id: RoomId,
+    topic: hub_core::ids::RoomScopeId,
+) -> Result<bool, ScopedRoomError> {
+    Ok(topic_lanes(app, room_id, topic)? == TopicLanes::Defer)
+}
+
+/// Whether the sync topic `topic` of `room_id` is an app room's, opened here
+/// or not: a serving device answers its `ALL` with the authority part alone.
+pub(super) fn is_app_room_topic(
+    app: &std::sync::Arc<crate::HubApp>,
+    room_id: RoomId,
+    topic: hub_core::ids::RoomScopeId,
+) -> Result<bool, ScopedRoomError> {
+    Ok(matches!(
+        topic_lanes(app, room_id, topic)?,
+        TopicLanes::Defer | TopicLanes::OpenedAppRoom
+    ))
 }
