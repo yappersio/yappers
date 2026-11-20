@@ -191,13 +191,11 @@ impl Fixture {
         #[cfg(not(windows))]
         let (device, root) = {
             let password = hub_crypto::VaultPassword::new("route fixture password");
-            let initialized = app
-                .create_account(crate::InitialVaultProtector::Password(&password))
-                .unwrap();
-            let root = AccountMnemonic::import(initialized.account().backup_words().unwrap())
-                .unwrap()
-                .derive_root_signing_key()
-                .unwrap();
+            // A password account does not reveal its words when created, so seed it with fresh
+            // words the fixture keeps, its vault left open so the network starts.
+            let mnemonic = AccountMnemonic::generate(&mut hub_crypto::OsEntropy).unwrap();
+            app.create_seeded_password_account_fixture(&mnemonic.expose_words(), &password);
+            let root = mnemonic.derive_root_signing_key().unwrap();
             (
                 app.unlock_local_device_password(&password, 0)
                     .unwrap()
