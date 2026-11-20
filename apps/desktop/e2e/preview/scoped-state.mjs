@@ -25,11 +25,13 @@ export const ALL_PERMISSIONS = [
   "ban",
   "delete_others_messages",
   "edit_info",
+  "install_app",
   "invite",
   "join_voice",
   "kick",
   "manage_channels",
   "manage_roles",
+  "manage_sounds",
   "manage_space",
   "mirror_space",
   "moderate_messages",
@@ -38,6 +40,7 @@ export const ALL_PERMISSIONS = [
   "speak",
   "stream",
   "unban",
+  "use_soundboard",
   "view_channel",
 ];
 
