@@ -574,6 +574,40 @@ pub(crate) fn webxdc_e2e_probe_proxy() -> Result<u64, CommandError> {
         .map_err(|_| CommandError::from_code("webxdc_not_open"))
 }
 
+/// The process's native application windows, for the platform smoke's popup
+/// check: on WebKitGTK a popup can only appear as a new `gtk::ApplicationWindow`
+/// that wry's `create` handler builds. `None` on the platforms whose engine
+/// always reaches the runner's new-window handler, which records the refusal.
+#[cfg(all(desktop, feature = "runtime-e2e"))]
+#[tauri::command]
+pub(crate) async fn webxdc_e2e_native_windows(
+    app: AppHandle,
+) -> Result<Option<usize>, CommandError> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let count = gtk::Window::list_toplevels()
+                .iter()
+                .filter(|window| window.is::<gtk::ApplicationWindow>())
+                .count();
+            let _ = sender.send(count);
+        })
+        .map_err(|_| CommandError::from_code("webxdc_open_failed"))?;
+        receiver
+            .await
+            .map(Some)
+            .map_err(|_| CommandError::from_code("webxdc_open_failed"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        Ok(None)
+    }
+}
+
 /// The hostile fixture's live probe state, for the platform smoke that has no
 /// debugger attached to the native child view. Returns a JSON string, or the
 /// string `null` before the page has installed its probe object.

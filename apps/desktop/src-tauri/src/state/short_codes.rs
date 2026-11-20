@@ -701,6 +701,42 @@ fn room_of_link(link_text: &str) -> Result<RoomId, DesktopStateError> {
         .room_id())
 }
 
+impl std::fmt::Debug for FriendShortCodeResponse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A code is a bearer secret.
+        formatter
+            .debug_struct("FriendShortCodeResponse")
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for PermanentFriendCodeResponse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A code is a bearer secret.
+        formatter
+            .debug_struct("PermanentFriendCodeResponse")
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for CurrentFriendShortCodeResponse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A code is a bearer secret.
+        formatter
+            .debug_struct("CurrentFriendShortCodeResponse")
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for SpaceShortCodeDto {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A code is a bearer secret.
+        formatter
+            .debug_struct("SpaceShortCodeDto")
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod member_and_preview_tests {
     use super::*;
@@ -1030,41 +1066,5 @@ mod tests {
 
         step("owner shutdown", owner.shutdown_network()).await;
         step("joiner shutdown", joiner.shutdown_network()).await;
-    }
-}
-
-impl std::fmt::Debug for FriendShortCodeResponse {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // A code is a bearer secret.
-        formatter
-            .debug_struct("FriendShortCodeResponse")
-            .finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Debug for PermanentFriendCodeResponse {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // A code is a bearer secret.
-        formatter
-            .debug_struct("PermanentFriendCodeResponse")
-            .finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Debug for CurrentFriendShortCodeResponse {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // A code is a bearer secret.
-        formatter
-            .debug_struct("CurrentFriendShortCodeResponse")
-            .finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Debug for SpaceShortCodeDto {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // A code is a bearer secret.
-        formatter
-            .debug_struct("SpaceShortCodeDto")
-            .finish_non_exhaustive()
     }
 }

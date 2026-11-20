@@ -104,7 +104,7 @@ pub struct AccountProtocolServer {
     /// shutdown for the same reason as `dm_call_network`.
     voice_link_transport: Option<u64>,
     /// The profile this server was started with, for the handler-set test.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     profile: AccountProtocolProfile,
     dm_typing: crate::dm_typing::DmTypingRuntime,
 }
@@ -603,7 +603,7 @@ impl AccountProtocolServer {
                 restore_search,
                 dm_call_network,
                 voice_link_transport,
-                #[cfg(test)]
+                #[cfg(all(test, windows))]
                 profile,
                 dm_typing,
             },
@@ -617,7 +617,7 @@ impl AccountProtocolServer {
     }
 
     /// The profile this server selected; the handler-set test asserts it.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) const fn profile(&self) -> AccountProtocolProfile {
         self.profile
     }
@@ -838,7 +838,7 @@ type ProtocolBindHook = Box<dyn FnOnce(&HubApp) -> bool + Send + 'static>;
 static PROTOCOL_BIND_HOOKS: std::sync::OnceLock<Mutex<BTreeMap<AccountId, ProtocolBindHook>>> =
     std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn set_protocol_bind_hook(account_id: AccountId, hook: ProtocolBindHook) {
     PROTOCOL_BIND_HOOKS
         .get_or_init(|| Mutex::new(BTreeMap::new()))
@@ -847,7 +847,7 @@ pub(crate) fn set_protocol_bind_hook(account_id: AccountId, hook: ProtocolBindHo
         .insert(account_id, hook);
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn clear_protocol_bind_hook(account_id: AccountId) {
     if let Some(hooks) = PROTOCOL_BIND_HOOKS.get() {
         hooks
@@ -915,15 +915,22 @@ fn run_protocol_bind_hook(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use std::{
         sync::Arc,
         time::{Duration, SystemTime},
     };
 
-    use hub_net::{EndpointMode, HubProtocol, IrohScopedDialer, ScopedDialer};
+    use hub_net::HubProtocol;
+    #[cfg(windows)]
+    use hub_net::{EndpointMode, IrohScopedDialer, ScopedDialer};
+    #[cfg(windows)]
     use tokio::time::timeout;
 
-    use super::{AccountProtocolProfile, AccountProtocolServer};
+    use super::AccountProtocolProfile;
+    #[cfg(windows)]
+    use super::AccountProtocolServer;
+    #[cfg(windows)]
     use crate::{
         HubApp, InitialVaultProtector,
         scoped_room::{

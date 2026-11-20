@@ -193,9 +193,11 @@ impl PairingApproverServer {
                     approval.authorize_with_root(root, prepared_authorization)?;
                 #[cfg(test)]
                 match take_authorization_failure_for_test(test_session_id) {
+                    #[cfg(windows)]
                     Some(ApproverAuthorizationFailure::Activation) => {
                         return Err(PairingApproverError::AccountNotInitialized);
                     }
+                    #[cfg(windows)]
                     Some(ApproverAuthorizationFailure::Panic) => {
                         panic!("pairing approval blocking task panic after authorization");
                     }
@@ -497,11 +499,13 @@ impl From<PairingClientError> for PairingApproverError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ApproverAuthorizationFailure {
     Authorize,
+    #[cfg(windows)]
     Activation,
+    #[cfg(windows)]
     Panic,
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn fail_approver_authorization_for_test(
     session_id: hub_core::ids::PairingSessionId,
     failure: ApproverAuthorizationFailure,

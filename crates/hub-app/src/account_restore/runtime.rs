@@ -67,7 +67,7 @@ pub struct AccountRestoreRuntime {
     status: watch::Receiver<AccountRestoreStatus>,
     owner_generation: u64,
     root_reconcile: bool,
-    #[cfg(any(test, feature = "scale-lab"))]
+    #[cfg(any(all(test, windows), feature = "scale-lab"))]
     transport: Option<Arc<Mutex<Option<IrohEndpoint>>>>,
 }
 
@@ -119,7 +119,9 @@ impl AccountRestoreRuntime {
         task: JoinHandle<()>,
         status: watch::Receiver<AccountRestoreStatus>,
         owner_generation: u64,
-        #[cfg(any(test, feature = "scale-lab"))] transport: Arc<Mutex<Option<IrohEndpoint>>>,
+        #[cfg(any(all(test, windows), feature = "scale-lab"))] transport: Arc<
+            Mutex<Option<IrohEndpoint>>,
+        >,
     ) -> Self {
         Self {
             cancel,
@@ -128,7 +130,7 @@ impl AccountRestoreRuntime {
             owner_generation,
             root_reconcile: true,
             app: None,
-            #[cfg(any(test, feature = "scale-lab"))]
+            #[cfg(any(all(test, windows), feature = "scale-lab"))]
             transport: Some(transport),
         }
     }
@@ -221,7 +223,7 @@ impl AccountRestoreRuntime {
             owner_generation,
             root_reconcile: false,
             app: Some(handoff_app),
-            #[cfg(any(test, feature = "scale-lab"))]
+            #[cfg(any(all(test, windows), feature = "scale-lab"))]
             transport: Some(transport),
         })
     }
@@ -269,7 +271,7 @@ impl AccountRestoreRuntime {
             .clone()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn active_endpoint_addr(&self) -> Option<hub_net::IrohEndpointAddr> {
         self.transport
             .as_ref()?

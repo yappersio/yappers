@@ -682,14 +682,14 @@ fn pairing_generation_state(
 }
 
 /// Test-only failpoint: the next bootstrap for `session_id` fails before it dials the joiner.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn fail_bootstrap_for_test(session_id: hub_core::ids::PairingSessionId) {
     fail_bootstrap_after_for_test(session_id, || {});
 }
 
 /// Test-only failpoint: the bootstrap for `session_id` waits until the test releases it, then
 /// fails. The wait is async, so the joiner's own recovery can run first.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn hold_bootstrap_for_test(
     session_id: hub_core::ids::PairingSessionId,
 ) -> tokio::sync::oneshot::Sender<()> {
@@ -731,7 +731,7 @@ fn held_bootstraps() -> &'static std::sync::Mutex<Vec<HeldBootstrap>> {
 
 /// Test-only failpoint: the authorization/activation blocking task panics after the
 /// authorization commit, before the bootstrap is prepared.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn fail_activation_after_authorization_for_test(
     session_id: hub_core::ids::PairingSessionId,
 ) {
@@ -760,7 +760,7 @@ fn failed_activations()
 
 /// Test-only failpoint with a step that runs first, for state that must change between
 /// authorization and the failed bootstrap (an app-password root being closed).
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn fail_bootstrap_after_for_test(
     session_id: hub_core::ids::PairingSessionId,
     before: impl FnOnce() + Send + 'static,

@@ -524,9 +524,9 @@ impl DesktopScreenShare {
             .get(&track)
             .is_some_and(|slot| slot.generation() == generation)
         {
-            let finished = publish.remove(&track);
+            // Dropped at the return, after the lock.
+            let _finished = publish.remove(&track);
             drop(publish);
-            drop(finished);
             return true;
         }
         false

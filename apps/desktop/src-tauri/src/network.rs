@@ -1538,7 +1538,7 @@ pub(crate) fn set_before_full_network_start_hook(
         .insert((account_id, session), Ok(hook));
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn set_full_network_start_error(
     account_id: AccountId,
     session: u64,
