@@ -9,6 +9,7 @@
 )]
 use super::*;
 use hub_core::ids::RelationshipEventId;
+use hub_store::PeerAccountViewEvidence;
 mod order;
 
 struct ReducedDirections {
@@ -18,14 +19,15 @@ struct ReducedDirections {
 }
 
 /// Returns authorized requested nodes newest-first per author, in deterministic author order.
-/// This reads one bounded account evidence snapshot and grants no transport capability.
-pub(crate) fn requested_parents(
+/// This reads the account half once and `peer`'s evidence with point reads, and grants no
+/// transport capability.
+pub(crate) fn requested_parents<'a>(
     store: &Store,
     local: AccountId,
     peer: AccountId,
-    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    view: impl Into<PublishedPairView<'a>>,
 ) -> Result<Vec<Vec<RelationshipEventId>>, AccountViewPublicationError> {
-    let evidence = PairRequestEvidence::load(store, local, checkpoint)?;
+    let evidence = PairRequestEvidence::load(store, local, view)?;
     let Some(reduced) = evidence.reduce_directions(store, local, peer)? else {
         return Ok(Vec::new());
     };
@@ -34,29 +36,119 @@ pub(crate) fn requested_parents(
 }
 
 /// The public events `local` and `peer`'s relationship reduction accepted for the pair at
-/// `checkpoint`, in event-id order. Empty when the pair has no relationship document or its
-/// public history does not reduce: the view denies such a pair as a whole.
-pub(crate) fn accepted_pair_events(
+/// `view`, in event-id order. Empty when the pair has no relationship document or its public
+/// history does not reduce: the view denies such a pair as a whole.
+pub(crate) fn accepted_pair_events<'a>(
     store: &Store,
     local: AccountId,
     peer: AccountId,
-    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    view: impl Into<PublishedPairView<'a>>,
 ) -> Result<Vec<hub_viewbase::AcceptedPairRelationshipEvent>, AccountViewPublicationError> {
-    PairRequestEvidence::load(store, local, checkpoint)?.accepted_pair_events(store, local, peer)
+    PairRequestEvidence::load(store, local, view)?.accepted_pair_events(store, local, peer)
 }
 
-/// One evidence snapshot for every peer of a pass: the account view is loaded, validated and
-/// reduced once, and each peer's pair reduction reads only that snapshot (REL-3).
-pub(crate) struct PairRequestEvidence {
-    evidence: UntrustedAccountViewEvidence,
+/// The published view a pair's evidence must match: a materialized checkpoint, or the current
+/// per-peer view a friend action already holds. Either answers for one peer with a point
+/// lookup, so checking one pair never walks every relationship.
+#[derive(Clone, Copy)]
+pub(crate) enum PublishedPairView<'a> {
+    /// A whole materialized checkpoint; its frontier lists are sorted, so a lookup is a search.
+    Checkpoint(&'a hub_core::account_view::AccountViewCheckpoint),
+    /// The current view's header and peer rows.
+    Current(&'a hub_store::CurrentAccountView),
+}
+
+impl<'a> From<&'a hub_core::account_view::AccountViewCheckpoint> for PublishedPairView<'a> {
+    fn from(checkpoint: &'a hub_core::account_view::AccountViewCheckpoint) -> Self {
+        Self::Checkpoint(checkpoint)
+    }
+}
+
+impl<'a> From<&'a hub_store::CurrentAccountView> for PublishedPairView<'a> {
+    fn from(view: &'a hub_store::CurrentAccountView) -> Self {
+        Self::Current(view)
+    }
+}
+
+impl PublishedPairView<'_> {
+    fn account_id(&self) -> AccountId {
+        match self {
+            Self::Checkpoint(checkpoint) => checkpoint.account_id,
+            Self::Current(view) => view.account_id(),
+        }
+    }
+
+    fn governance_heads(&self) -> &[hub_core::ids::GovernanceOpId] {
+        match self {
+            Self::Checkpoint(checkpoint) => checkpoint.frontier.governance_heads.as_slice(),
+            Self::Current(view) => view.header().governance_heads.as_slice(),
+        }
+    }
+
+    /// The relationship document frontier the view published for `peer`'s `document_id`.
+    fn document(
+        &self,
+        peer: AccountId,
+        document_id: hub_core::ids::DocumentId,
+    ) -> Option<AccountDocumentFrontier> {
+        match self {
+            Self::Checkpoint(checkpoint) => {
+                let documents = checkpoint.frontier.documents.as_slice();
+                documents
+                    .binary_search_by_key(&document_id, |document| document.document_id)
+                    .ok()
+                    .and_then(|index| documents.get(index))
+                    .cloned()
+            }
+            Self::Current(view) => view
+                .peer(peer)
+                .and_then(|row| row.document.clone())
+                .filter(|document| document.document_id == document_id),
+        }
+    }
+
+    /// The governance frontier the view published for `peer`; a row without one stands for the
+    /// empty frontier, as a materialized checkpoint states it.
+    fn peer_governance(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+    ) -> Result<Option<PeerGovernanceFrontier>, AccountViewPublicationError> {
+        match self {
+            Self::Checkpoint(checkpoint) => {
+                let frontiers = checkpoint.frontier.peer_governance.as_slice();
+                Ok(frontiers
+                    .binary_search_by_key(&peer, |frontier| frontier.peer_account)
+                    .ok()
+                    .and_then(|index| frontiers.get(index))
+                    .cloned())
+            }
+            Self::Current(view) => view
+                .peer(peer)
+                .map(|row| {
+                    row.peer_governance
+                        .clone()
+                        .map_or_else(|| empty_peer_frontier(local, peer), Ok)
+                })
+                .transpose(),
+        }
+    }
+}
+
+/// The account half of a pair reduction, validated once against the published view. Each
+/// peer's evidence is then read with point reads and checked against that peer's published
+/// frontier alone (REL-3), so a pass over several peers loads the account half once and no
+/// pair costs a walk over every relationship.
+pub(crate) struct PairRequestEvidence<'a> {
+    view: PublishedPairView<'a>,
+    account: UntrustedAccountViewEvidence,
     governance: CompleteGovernance,
     manifests: ManifestCatalog,
-    peers: BTreeMap<AccountId, std::sync::Arc<PeerContext>>,
 }
 
 #[cfg(test)]
 thread_local! {
-    /// Account-view evidence loads this thread ran for pair reductions, for the REL-3 cost test.
+    /// Account-half evidence loads this thread ran for pair reductions, for the REL-3 cost test.
     static EVIDENCE_LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -77,32 +169,32 @@ fn note_evidence_load() {
     EVIDENCE_LOADS.set(EVIDENCE_LOADS.get() + 1);
 }
 
-impl PairRequestEvidence {
+impl<'a> PairRequestEvidence<'a> {
+    /// Loads and validates the account half -- governance, sources and manifests, never a
+    /// relationship. Refused when its governance is not the view's.
     pub(crate) fn load(
         store: &Store,
         local: AccountId,
-        checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+        view: impl Into<PublishedPairView<'a>>,
     ) -> Result<Self, AccountViewPublicationError> {
         note_evidence_load();
-        let evidence = store.account_views().load_checkpoint_candidate(local)?;
-        let frontier =
-            build_evidence_frontier(&evidence, checkpoint.frontier.source_heads.clone())?;
-        if checkpoint.account_id != local || frontier != checkpoint.frontier {
+        let view = view.into();
+        let account = store.account_views().load_account_evidence_in_read(local)?;
+        if view.account_id() != local || account.governance_frontier() != view.governance_heads() {
             return Err(AccountViewPublicationError::EvidenceMismatch);
         }
-        let governance = validate_complete_governance(local, evidence.governance())?;
+        let governance = validate_complete_governance(local, account.governance())?;
         let manifests = build_manifest_catalog(
             local,
             &governance,
-            evidence.governance(),
-            evidence.manifests(),
+            account.governance(),
+            account.manifests(),
         )?;
-        let peers = build_peer_contexts(store, local, evidence.peer_governance())?;
         Ok(Self {
-            evidence,
+            view,
+            account,
             governance,
             manifests,
-            peers,
         })
     }
 
@@ -127,28 +219,77 @@ impl PairRequestEvidence {
         }
     }
 
+    /// `peer`'s evidence, read with point reads and refused unless its relationship document
+    /// and governance frontier are exactly the ones the view published for the peer. `None`
+    /// when the pair holds no relationship document.
+    fn peer_evidence(
+        &self,
+        store: &Store,
+        local: AccountId,
+        peer: AccountId,
+    ) -> Result<Option<PeerAccountViewEvidence>, AccountViewPublicationError> {
+        let Some(evidence) = store
+            .account_views()
+            .load_pair_request_evidence(local, peer)?
+        else {
+            // No reservation: the view must hold nothing for the pair either.
+            return if self.view.peer_governance(local, peer)?.is_some() {
+                Err(AccountViewPublicationError::EvidenceMismatch)
+            } else {
+                Ok(None)
+            };
+        };
+        let reservation = &evidence.reservation;
+        if reservation.descriptor.owner_account != local
+            || reservation.descriptor.peer_account != peer
+            || reservation.materialized != evidence.document.is_some()
+        {
+            return Err(AccountViewPublicationError::EvidenceMismatch);
+        }
+        let document = evidence
+            .document
+            .as_ref()
+            .map(|document| {
+                Ok::<_, hub_core::bounded::LimitError>(AccountDocumentFrontier {
+                    document_id: document.document_id,
+                    descriptor: document.descriptor.clone(),
+                    revision: document.revision,
+                    heads: BoundedVec::new(document.heads.clone())?,
+                })
+            })
+            .transpose()?;
+        let governance = evidence
+            .peer_governance
+            .frontier
+            .clone()
+            .map_or_else(|| empty_peer_frontier(local, peer), Ok)?;
+        if document != self.view.document(peer, reservation.document_id)
+            || Some(governance) != self.view.peer_governance(local, peer)?
+        {
+            return Err(AccountViewPublicationError::EvidenceMismatch);
+        }
+        Ok(evidence.document.is_some().then_some(evidence))
+    }
+
     fn reduce_directions(
         &self,
         store: &Store,
         local: AccountId,
         peer: AccountId,
     ) -> Result<Option<ReducedDirections>, AccountViewPublicationError> {
-        let evidence = &self.evidence;
-        let document = evidence.documents().iter().find(|document| {
-            document
-                .descriptor
-                .relationship
-                .as_ref()
-                .is_some_and(|pair| pair.owner_account == local && pair.peer_account == peer)
-        });
-        let Some(document) = document else {
+        let Some(evidence) = self.peer_evidence(store, local, peer)? else {
             return Ok(None);
         };
-        let descriptor = document
-            .descriptor
-            .relationship
+        let descriptor = &evidence.reservation.descriptor;
+        let document = evidence
+            .document
             .as_ref()
             .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+        let peers = build_peer_contexts_without_retaining(
+            store,
+            local,
+            std::slice::from_ref(&evidence.peer_governance),
+        )?;
         let records = relationship_records(document)?;
         let mut grouped = group_relationship_records(descriptor, &records)?;
         let mut times = BTreeMap::new();
@@ -170,15 +311,11 @@ impl PairRequestEvidence {
                 .cloned()
                 .collect::<Vec<_>>()
                 .into(),
-            evidence.governance(),
-            evidence
-                .peer_governance()
-                .iter()
-                .find(|peer| peer.peer_account == descriptor.peer_account)
-                .map_or(&[][..], |peer| peer.operations.as_slice()),
+            self.account.governance(),
+            evidence.peer_governance.operations.as_slice(),
             &self.governance,
             &self.manifests,
-            &self.peers,
+            &peers,
             descriptor,
         )?;
         let lanes = reduce_relationship_lanes(
@@ -186,7 +323,7 @@ impl PairRequestEvidence {
             peer,
             &self.governance,
             &self.manifests,
-            &self.peers,
+            &peers,
             grouped,
             MissingPeerAuthority::Buffer,
         )?;

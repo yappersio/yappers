@@ -26,6 +26,18 @@ pub fn take_account_checkpoint_decodes_for_test() -> usize {
     CHECKPOINT_DECODES.with(|count| count.replace(0))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// Whole-account evidence loads -- every relationship document, reservation and peer
+    /// governance -- this thread ran, for the per-action cost measurements.
+    static FULL_EVIDENCE_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// How many whole-account evidence loads this thread ran since the last call.
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_full_evidence_loads_for_test() -> usize {
+    FULL_EVIDENCE_LOADS.with(|count| count.replace(0))
+}
+
 use hub_core::{
     account_view::{
         AccountViewCheckpoint, AccountViewHeader, AccountViewPeerRow, AccountViewState,
@@ -261,6 +273,9 @@ pub struct AccountViewRefreshWrite {
     pub unrelated_blocks: BTreeMap<AccountId, OperationId>,
     pub unrelated_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
     pub reserved_peers: std::collections::BTreeSet<AccountId>,
+    /// SW-23: `true` only for the refresh a relationship publication runs under its own gate;
+    /// every other refresh loses while any publication of the account is in flight.
+    pub within_own_publication: bool,
 }
 
 /// The rows a committed refresh published, for the in-memory fold.
@@ -1390,6 +1405,43 @@ impl<'store> AccountViewRepository<'store> {
         load_peer_evidence_from_read(&read, account_id, peer_account)
     }
 
+    /// SW-23: whether a relationship publication of `account_id` is in flight -- staged, its gate
+    /// held, its own view not yet published. Every gate a reservation holds has its marker row,
+    /// keyed by the account first, so this is one bounded range read, never a walk over the
+    /// account's relationships. An ordinary view refresh refuses while it answers `true`, as the
+    /// whole-view rebuild does.
+    pub fn publication_in_flight(&self, account_id: AccountId) -> Result<bool, StoreError> {
+        let read = self.store.database().begin_read()?;
+        Ok(publication_marker_present(
+            &read.open_table(schema::RELATIONSHIP_PUBLICATION)?,
+            account_id,
+        )?)
+    }
+
+    /// One pair's request evidence for a block or a re-sync: [`Self::load_peer_evidence_in_read`]
+    /// through the pair-keyed reservation row, but `None` when the account holds no reservation
+    /// for `peer_account` -- a stranger has no relationship evidence at all. Point reads only, so
+    /// the cost does not depend on how many relationships the account holds.
+    pub fn load_pair_request_evidence(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<Option<PeerAccountViewEvidence>, AccountViewEvidenceStoreError> {
+        if account_id == peer_account {
+            return Ok(None);
+        }
+        let read = self.store.database().begin_read()?;
+        let (_, document_id) = pair_document_id(account_id, peer_account)?;
+        if read
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+            .get(keys::reservation_key(account_id, document_id).as_slice())?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        load_peer_evidence_from_read(&read, account_id, peer_account)
+    }
+
     /// P-2: the state, header, dirty marks and rows a refresh starts from. The rows come from
     /// the in-memory fold when its stamp still describes them, so a warm refresh never scans.
     pub fn refresh_state(
@@ -1432,6 +1484,17 @@ impl<'store> AccountViewRepository<'store> {
         write_rows: &AccountViewRefreshWrite,
     ) -> Result<Option<AccountViewRefreshOutcome>, AccountViewCheckpointStoreError> {
         let write = crate::durable_write(&self.store.database())?;
+        // SW-23: a relationship publication staged after the refresh read its evidence holds
+        // its gate until it publishes its own view; the refresh loses and its next attempt
+        // refuses up front ([`Self::publication_in_flight`]).
+        if !write_rows.within_own_publication
+            && publication_marker_present(
+                &write.open_table(schema::RELATIONSHIP_PUBLICATION)?,
+                account_id,
+            )?
+        {
+            return Ok(None);
+        }
         let mut state = rows::read_state_in_write(&write, account_id)?
             .unwrap_or_else(|| AccountViewState::empty(account_id));
         let header_rebuilt = write_rows.header.is_some();
@@ -1986,16 +2049,26 @@ fn load_evidence_in_read(
     )
 }
 
-/// P-2: one peer's evidence with point reads only. `None` when the account holds no
-/// reservation for the peer.
-fn load_peer_evidence_from_read(
-    read: &redb::ReadTransaction,
+/// Whether `table` (the relationship publication markers) holds any marker of `account_id`.
+fn publication_marker_present(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    account_id: AccountId,
+) -> Result<bool, redb::StorageError> {
+    let start = keys::publication_key(account_id, PacketId::from_bytes([0; 32]));
+    let end = keys::publication_key(account_id, PacketId::from_bytes([0xff; 32]));
+    Ok(table
+        .range(start.as_slice()..=end.as_slice())?
+        .next()
+        .transpose()?
+        .is_some())
+}
+
+/// The generation-one relationship document of the pair and its id: the key every per-peer
+/// evidence read starts from.
+fn pair_document_id(
     account_id: AccountId,
     peer_account: AccountId,
-) -> Result<Option<PeerAccountViewEvidence>, AccountViewEvidenceStoreError> {
-    if account_id == peer_account {
-        return Ok(None);
-    }
+) -> Result<(RelationshipDocumentIdBody, DocumentId), AccountViewEvidenceStoreError> {
     let descriptor = RelationshipDocumentIdBody {
         version: hub_core::wire::WireVersion::new(),
         owner_account: account_id,
@@ -2004,6 +2077,20 @@ fn load_peer_evidence_from_read(
     };
     let document_id = hub_core::document::derive_relationship_document_id(&descriptor)
         .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+    Ok((descriptor, document_id))
+}
+
+/// P-2: one peer's evidence with point reads only. A reservation that is missing or does not
+/// name the pair is refused.
+fn load_peer_evidence_from_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+    peer_account: AccountId,
+) -> Result<Option<PeerAccountViewEvidence>, AccountViewEvidenceStoreError> {
+    if account_id == peer_account {
+        return Ok(None);
+    }
+    let (descriptor, document_id) = pair_document_id(account_id, peer_account)?;
     let reservation = read
         .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
         .get(keys::reservation_key(account_id, document_id).as_slice())?
@@ -2083,6 +2170,10 @@ fn load_evidence_in_read_inner(
         })
         .collect();
     let manifests = manifest::trusted_snapshot_in_read(read, account_id)?;
+    #[cfg(any(test, feature = "test-support"))]
+    if scope == EvidenceScope::Full {
+        FULL_EVIDENCE_LOADS.with(|count| count.set(count.get() + 1));
+    }
     let loaded_documents = match scope {
         EvidenceScope::Full => documents::account_view_documents_in_read(read, account_id)?,
         EvidenceScope::Account => documents::account_documents_in_read(read, account_id)?,

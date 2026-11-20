@@ -300,7 +300,10 @@ fn finish_committed(
     account_id: hub_core::ids::AccountId,
     operation_id: OperationId,
 ) -> Result<(ProfileView, Option<ProfileBannerKey>), ProfileAuthoringError> {
-    let rebuilt = match rebuild_after_commit(app, account_id) {
+    // The account core after the write, prepared and not published: a write that publishes no
+    // view never meets a device declaration landing in a rebuild's compare-and-swap, so it
+    // cannot fail on one. The next read publishes the view and retries past such a declaration.
+    let rebuilt = match app.prepare_account_authoring(account_id) {
         Ok(rebuilt) => rebuilt,
         Err(source) => {
             return Err(ProfileAuthoringError::CommittedProjectionPending {
@@ -322,23 +325,6 @@ fn finish_committed(
         .clone()
         .ok_or(ProfileAuthoringError::OperationRejected)?;
     Ok((view, profile.banner.clone()))
-}
-
-fn rebuild_after_commit(
-    app: &HubApp,
-    account_id: hub_core::ids::AccountId,
-) -> Result<crate::account_view_publication::AccountAuthoring, RebuildAccountViewError> {
-    let mut last_error = None;
-    for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-        match app
-            .current_view(account_id)
-            .and_then(|_| app.prepare_account_authoring(account_id))
-        {
-            Ok(rebuilt) => return Ok(rebuilt),
-            Err(error) => last_error = Some(error),
-        }
-    }
-    Err(last_error.expect("bounded retry count is nonzero"))
 }
 
 fn profile_matches(
