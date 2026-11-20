@@ -40,12 +40,15 @@ pub(super) async fn polls(exec: &Exec) -> Result<(), String> {
         return Err("poll_create answered no message".into());
     }
     let read = json!({"spaceId":space,"channelId":channel,"nonce":nonce});
+    // The author votes at once; the member and the observer device vote once the poll has
+    // reached them over the network (a vote before its definition arrives is refused).
     for (device, choices) in [(&a.devices[0], 1), (&member, 2), (&observer, 4)] {
-        call(
+        poll(
             exec,
             device,
             "poll_vote",
             json!({"spaceId":space,"channelId":channel,"nonce":nonce,"choices":choices}),
+            |_| true,
         )
         .await?;
     }
