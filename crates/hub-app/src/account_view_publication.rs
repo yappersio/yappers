@@ -652,7 +652,6 @@ impl HubApp {
     }
 }
 
-pub(crate) use peer_reduction::AccountAuthoring;
 mod peer_reduction;
 #[cfg(test)]
 pub(crate) use peer_reduction::{
