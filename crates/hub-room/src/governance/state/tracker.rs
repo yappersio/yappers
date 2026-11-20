@@ -11,19 +11,20 @@
 //!   kept as the contributions it made, so it is taken back exactly when the
 //!   record changes or leaves;
 //! - one part per category and per channel: its current settings;
+//! - one part per effective incarnation of an account: what every loss takes
+//!   of it, and what the content judge reads of it (round 11);
 //! - one part per account: its incarnations, membership, permissions, roles,
-//!   bans, open invites, route, what every loss takes of it, and what the
-//!   content judge reads of it.
+//!   bans, open invites and route, and its incarnations' rows gathered.
 //!
 //! The evaluator tells the tracker which records changed -- inserted,
 //! present, judged again, ranked again or removed -- and the buckets they
 //! write ([`StateTracker::touch`]); every part that read one is computed
 //! again on the next [`StateTracker::apply`], records first, then
-//! categories and channels, then accounts, which also read what the record
-//! parts gave (founders, denials, invites, roles, access grants). Nothing
-//! is computed for a record or account a change did not reach, so a join or
-//! a role change costs the parts of its own subjects whatever the Space's
-//! size. A revocation of an access grant to everyone or to a role reaches
+//! categories and channels, then incarnations, then accounts, which also
+//! read what the record parts gave (founders, denials, invites, roles,
+//! access grants). Nothing is computed for a record, incarnation or account
+//! a change did not reach, so a join or a role change costs the parts of
+//! its own subjects whatever the Space's size. A revocation of an access grant to everyone or to a role reaches
 //! every member's part, since it takes from every one of them.
 
 use std::{
@@ -47,10 +48,12 @@ use hub_core::{
     room_scoped_governance::{ChannelField, SpaceField, SubjectKey},
 };
 
+use hub_core::governance_checkpoint::{CheckpointList, CheckpointSet};
+
 use super::{
     GovernanceDenial, GovernanceJoinLink, GovernanceOwnershipOffer, GovernanceState,
-    GovernanceWordFilterPart, GovernanceWordFilterVersion, LiveGrant, LossRecords, Member,
-    conflict_key, current, effective_of,
+    GovernanceWordFilterPart, GovernanceWordFilterVersion, KeptRowsCommitment, LiveGrant,
+    LossRecords, Member, SpaceRowKey, conflict_key, current, effective_of,
 };
 use crate::{
     GrantLoss, GrantLosses, ModerationPrune, ModerationPurge, ModerationRecord, ModerationSetting,
@@ -79,6 +82,10 @@ enum Part {
     /// One role's shared losses: which reductions and deletions reach a
     /// channel, and whether a removal of it does (rules lane R2, D2).
     RoleLosses(RoomOperationId),
+    /// One effective incarnation of an account (round 11): what every loss
+    /// takes of it and what the content judge reads of it, before its
+    /// account's part, which gathers them.
+    Incarnation(AccountId, RoomOperationId),
     Account(AccountId),
     /// Every word-filter record's place among its part's (R5-D-02): last,
     /// once the records it ranks are in, and only when one of them came,
@@ -93,6 +100,45 @@ enum Dep {
     Graph(Watch),
     /// Whether a role stands, and whether an access grant names it.
     Role(RoomOperationId),
+}
+
+/// The Space's current-state rows the tracker keeps one key at a time
+/// (round 11): each key's rows, and the set they all make.
+struct SpaceRows {
+    set: CheckpointSet,
+    by_key: BTreeMap<SpaceRowKey, Vec<Vec<u8>>>,
+}
+
+impl SpaceRows {
+    /// Puts `rows` in place of the rows `key` gave before.
+    fn replace(&mut self, key: SpaceRowKey, rows: Vec<Vec<u8>>) {
+        let old = if rows.is_empty() {
+            self.by_key.remove(&key)
+        } else {
+            self.by_key.insert(key, rows.clone())
+        };
+        let old = old.unwrap_or_default();
+        if old == rows {
+            return;
+        }
+        for row in &old {
+            self.set.remove(row);
+        }
+        for row in &rows {
+            self.set.add(row);
+        }
+    }
+}
+
+/// One incarnation's share of its account's part (round 11): what every
+/// loss takes of it, the denials taking it and its grants as the content
+/// judge reads them. Computed again only when something it read changed, so
+/// an account's part costs the incarnations a change reached.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct IncarnationRow {
+    takes: Vec<Take>,
+    takers: Vec<RoomOperationId>,
+    grants: Vec<GrantLosses>,
 }
 
 /// What one loss takes of one account: the loss, the account, the
@@ -177,8 +223,22 @@ struct Book {
     /// `permission_work` slot plus the Space part, since the tracker was built.
     #[cfg(test)]
     part_nanos: [(u64, u64); 6],
+    /// Test-only: the record parts' nanoseconds and computations by kind.
+    #[cfg(test)]
+    record_nanos: BTreeMap<&'static str, (u64, u64)>,
+    /// Test-only: how many incarnation rows were computed (round 11).
+    #[cfg(test)]
+    incarnation_rows_computed: u64,
     /// The parts to compute again.
     dirty: BTreeSet<Part>,
+    /// The Space's current-state rows by key, and their set (round 11):
+    /// `None` until the first apply builds them whole.
+    space_rows: Option<SpaceRows>,
+    /// The row keys the parts computed since the last apply may have
+    /// changed, and whether every member's row may have: the Everyone mask
+    /// changed.
+    row_keys: BTreeSet<SpaceRowKey>,
+    all_members: bool,
     /// Each thing a part read, to the parts that read it.
     readers: BTreeMap<Dep, BTreeSet<Part>>,
     /// What each part read last.
@@ -211,8 +271,8 @@ struct Book {
     /// Every effective moderation record, by id (P-MODERATION-SCALE).
     moderation: BTreeMap<RoomOperationId, ModerationRecord>,
     moderation_changed: bool,
-    /// What each account's part found every loss takes of it.
-    account_takes: BTreeMap<AccountId, Vec<Take>>,
+    /// Each effective incarnation's row, by account (round 11).
+    incarnation_rows: BTreeMap<(AccountId, RoomOperationId), IncarnationRow>,
     /// What the chain of ownership takes, and every owner along it.
     chain_takes: Vec<Take>,
     chain_owners: BTreeSet<AccountId>,
@@ -283,6 +343,18 @@ impl StateTracker {
         self.book.part_nanos
     }
 
+    /// Test-only: the record parts' nanoseconds and computations by kind.
+    #[cfg(test)]
+    pub(crate) fn record_nanos(&self) -> BTreeMap<&'static str, (u64, u64)> {
+        self.book.record_nanos.clone()
+    }
+
+    /// Test-only: how many incarnation rows were computed (round 11).
+    #[cfg(test)]
+    pub(crate) fn incarnation_rows_computed(&self) -> u64 {
+        self.book.incarnation_rows_computed
+    }
+
     pub(in crate::governance) fn into_state(self) -> GovernanceState {
         Arc::unwrap_or_clone(self.state)
     }
@@ -311,6 +383,83 @@ fn keep<K: Ord, V>(map: &mut BTreeMap<K, V>, key: K, value: V, add: bool) {
         map.insert(key, value);
     } else {
         map.remove(&key);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: an account's part keeps its incarnations' rows and
+    /// computes again only those something they read changed (round 11).
+    /// Off, it computes every row each time and a denial's row reads its
+    /// subject whole, as before round 11, so the measurement takes its
+    /// before numbers from the same build.
+    static INCARNATION_PARTS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Test-only: the Space's rows are kept one key at a time (round 11).
+    /// Off, a Space checkpoint's digest commits every row afresh.
+    static KEPT_SPACE_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Test-only guard that restores a tracker flag on drop.
+#[cfg(test)]
+pub(crate) struct TrackerFlagGuard(&'static std::thread::LocalKey<std::cell::Cell<bool>>, bool);
+
+#[cfg(test)]
+impl Drop for TrackerFlagGuard {
+    fn drop(&mut self) {
+        self.0.with(|flag| flag.set(self.1));
+    }
+}
+
+/// Test-only: every account's part computes all its incarnations' rows
+/// while the guard lives.
+#[cfg(test)]
+pub(crate) fn without_incarnation_parts() -> TrackerFlagGuard {
+    TrackerFlagGuard(
+        &INCARNATION_PARTS,
+        INCARNATION_PARTS.with(|flag| flag.replace(false)),
+    )
+}
+
+/// Test-only: Space digests commit every row afresh while the guard lives.
+#[cfg(test)]
+pub(crate) fn without_kept_space_rows() -> TrackerFlagGuard {
+    TrackerFlagGuard(
+        &KEPT_SPACE_ROWS,
+        KEPT_SPACE_ROWS.with(|flag| flag.replace(false)),
+    )
+}
+
+/// Replaces the takes `old` gave with `new`, applying only the difference
+/// of the two as multisets (round 11): a take in both is left in place, so
+/// an account whose one new incarnation adds one take updates one loss, not
+/// every loss of every earlier incarnation. Each take is a count, so the
+/// result is the one taking all of `old` back and giving all of `new` gives.
+fn retake(state: &mut GovernanceState, old: &[Take], new: &[Take]) {
+    let mut old: Vec<&Take> = old.iter().collect();
+    let mut new: Vec<&Take> = new.iter().collect();
+    old.sort_unstable();
+    new.sort_unstable();
+    let (mut left, mut right) = (0, 0);
+    while left < old.len() || right < new.len() {
+        match (old.get(left), new.get(right)) {
+            (Some(gone), Some(came)) if gone == came => {
+                left += 1;
+                right += 1;
+            }
+            (Some(gone), Some(came)) if gone < came => {
+                take(state, gone, false);
+                left += 1;
+            }
+            (Some(gone), None) => {
+                take(state, gone, false);
+                left += 1;
+            }
+            (_, Some(came)) => {
+                take(state, came, true);
+                right += 1;
+            }
+            (None, None) => break,
+        }
     }
 }
 
@@ -393,7 +542,7 @@ impl Book {
                 Part::Record(_) => 0,
                 Part::Everyone => 1,
                 Part::Channel(_) | Part::Category(_) => 2,
-                Part::RoleLosses(_) | Part::Account(_) => 3,
+                Part::RoleLosses(_) | Part::Incarnation(..) | Part::Account(_) => 3,
                 Part::WordFilter => 4,
             };
             #[cfg(test)]
@@ -403,11 +552,57 @@ impl Book {
             let ctx = Ctx::new(graph, cuts, now_ms);
             let mut deps = Vec::new();
             match part {
+                Part::Account(account) => self.row_keys.extend([
+                    SpaceRowKey::Member(account),
+                    SpaceRowKey::Incarnations(account),
+                    SpaceRowKey::Bans(account),
+                    SpaceRowKey::OpenInvites(account),
+                ]),
+                Part::Category(category) => self.row_keys.extend([
+                    SpaceRowKey::Category(category),
+                    SpaceRowKey::CategoryOverrides(category),
+                ]),
+                Part::Record(_)
+                | Part::Everyone
+                | Part::Channel(_)
+                | Part::RoleLosses(_)
+                | Part::Incarnation(..)
+                | Part::WordFilter => {}
+            }
+            match part {
                 Part::Record(operation_id) => self.record(state, &ctx, operation_id),
                 Part::Everyone => self.everyone(state, &ctx),
                 Part::Category(category_id) => self.category(state, &ctx, category_id),
                 Part::Channel(channel_id) => self.channel(state, &ctx, channel_id),
-                Part::RoleLosses(role_id) => self.role_losses(state, &ctx, role_id),
+                Part::RoleLosses(role_id) => {
+                    #[cfg(test)]
+                    let started = std::time::Instant::now();
+                    self.role_losses(state, &ctx, role_id);
+                    #[cfg(test)]
+                    {
+                        let tally = self.record_nanos.entry("role losses").or_default();
+                        tally.0 += started.elapsed().as_nanos() as u64;
+                        tally.1 += 1;
+                    }
+                }
+                Part::Incarnation(account_id, incarnation_id) => {
+                    #[cfg(test)]
+                    let started = std::time::Instant::now();
+                    // Only a row its account made is kept current here.
+                    if self
+                        .incarnation_rows
+                        .contains_key(&(account_id, incarnation_id))
+                        && self.incarnation(state, &ctx, account_id, incarnation_id, &mut deps)
+                    {
+                        self.dirty.insert(Part::Account(account_id));
+                    }
+                    #[cfg(test)]
+                    {
+                        let tally = self.record_nanos.entry("incarnations").or_default();
+                        tally.0 += started.elapsed().as_nanos() as u64;
+                        tally.1 += 1;
+                    }
+                }
                 Part::Account(account_id) => self.account(state, &ctx, account_id, &mut deps),
                 Part::WordFilter => {
                     if resolve_word_filter(&ctx, &mut self.word_filter) {
@@ -421,8 +616,17 @@ impl Book {
             self.replace_reads(part, deps);
             #[cfg(test)]
             {
-                self.part_nanos[slot].0 += started.elapsed().as_nanos() as u64;
+                let nanos = started.elapsed().as_nanos() as u64;
+                self.part_nanos[slot].0 += nanos;
                 self.part_nanos[slot].1 += 1;
+                if let Part::Record(operation_id) = part
+                    && let Some(node) = graph.get(operation_id)
+                {
+                    let kind = super::super::action_kind(&graph.nodes[node].action);
+                    let tally = self.record_nanos.entry(kind).or_default();
+                    tally.0 += nanos;
+                    tally.1 += 1;
+                }
             }
         }
         if self.word_filter_changed {
@@ -433,8 +637,69 @@ impl Book {
             self.moderation_changed = false;
             state.moderation = Arc::new(SpaceModeration::from_records(self.moderation.values()));
         }
+        self.commit_space_rows(state);
         #[cfg(test)]
         self.cross_check_all_takes(state, graph, cuts, now_ms);
+    }
+
+    /// Brings the Space's row set up to `state` (round 11): only the rows of
+    /// the keys the parts computed in this apply may have changed are taken
+    /// out and put back, so a commit costs the changed keys, not the state.
+    /// The settings row is weighed every time; the first apply builds the
+    /// set whole. The count and root are stored in the state for its digest.
+    fn commit_space_rows(&mut self, state: &mut GovernanceState) {
+        let row_keys = std::mem::take(&mut self.row_keys);
+        let all_members = std::mem::take(&mut self.all_members);
+        #[cfg(test)]
+        if !KEPT_SPACE_ROWS.with(std::cell::Cell::get) {
+            self.space_rows = None;
+            state.space_rows = KeptRowsCommitment(None);
+            return;
+        }
+        let rows = match &mut self.space_rows {
+            Some(rows) => {
+                let mut keys: BTreeSet<SpaceRowKey> = row_keys;
+                keys.insert(SpaceRowKey::Settings);
+                // A member that left had its own account part, which named
+                // its row; every other member's row reads the mask.
+                if all_members {
+                    keys.extend(
+                        state
+                            .members
+                            .keys()
+                            .map(|account| SpaceRowKey::Member(*account)),
+                    );
+                }
+                for key in keys {
+                    rows.replace(key, state.space_rows_of(key));
+                }
+                rows
+            }
+            None => {
+                let mut rows = SpaceRows {
+                    set: CheckpointSet::new(CheckpointList::State),
+                    by_key: BTreeMap::new(),
+                };
+                let keys: Vec<SpaceRowKey> = state.space_row_keys().collect();
+                for key in keys {
+                    rows.replace(key, state.space_rows_of(key));
+                }
+                self.space_rows.insert(rows)
+            }
+        };
+        state.space_rows = KeptRowsCommitment(Some((rows.set.len(), rows.set.root())));
+        #[cfg(test)]
+        if super::super::checkpoint::cross_check_space_rows() {
+            let whole = hub_core::governance_checkpoint::checkpoint_set_root(
+                CheckpointList::State,
+                state.space_checkpoint_entries().iter().map(Vec::as_slice),
+            );
+            assert_eq!(
+                state.space_rows.0,
+                Some(whole),
+                "the kept Space rows differ from the whole state's"
+            );
+        }
     }
 
     // ---- The Space ----------------------------------------------------
@@ -593,12 +858,7 @@ impl Book {
             })
             .collect();
         if takes != self.chain_takes {
-            for old in std::mem::take(&mut self.chain_takes) {
-                take(state, &old, false);
-            }
-            for new in &takes {
-                take(state, new, true);
-            }
+            retake(state, &self.chain_takes, &takes);
             self.chain_takes = takes;
         }
         let owners: BTreeSet<AccountId> = chain
@@ -656,6 +916,8 @@ impl Book {
                 ),
             );
         }
+        // Every member's row reads the mask (`permission_of`).
+        self.all_members |= state.view.default_mask != default_mask;
         let view = Arc::make_mut(&mut state.view);
         view.default_mask = default_mask;
         view.everyone_had = everyone_had;
@@ -857,6 +1119,7 @@ impl Book {
                 );
             }
             Contribution::DeviceFix(account, device, generation, tops) => {
+                self.row_keys.insert(SpaceRowKey::DeviceFixes(*account));
                 state.device_fixes.update(
                     *account,
                     |fixes| keep(fixes, (*device, *generation, id), tops.clone(), add),
@@ -865,6 +1128,7 @@ impl Book {
             }
             Contribution::Denial(denial) => {
                 let subject = denial.subject_account_id;
+                self.row_keys.insert(SpaceRowKey::Denial(id));
                 set(&mut state.denials, id, denial.clone(), add);
                 state.account_denials.update(
                     subject,
@@ -898,6 +1162,7 @@ impl Book {
                 );
             }
             Contribution::Role(role) => {
+                self.row_keys.insert(SpaceRowKey::Role(id));
                 set(&mut state.roles, id, role.clone(), add);
                 self.mark(Dep::Role(id));
                 self.dirty.insert(Part::RoleLosses(role.role_id));
@@ -913,11 +1178,18 @@ impl Book {
                 self.moderation_changed = true;
             }
             Contribution::JoinedAt(at) => set(&mut state.joined_at, id, *at, add),
-            Contribution::JoinLink(link) => set(&mut state.join_links, id, link.clone(), add),
+            Contribution::JoinLink(link) => {
+                self.row_keys.insert(SpaceRowKey::JoinLink(id));
+                set(&mut state.join_links, id, link.clone(), add);
+            }
             Contribution::JoinLinkRevoked(link) => {
+                self.row_keys.insert(SpaceRowKey::JoinLink(*link));
                 count(&mut state.join_link_revocations, *link, add);
             }
-            Contribution::JoinLinkUse(link) => count(&mut state.join_link_uses, *link, add),
+            Contribution::JoinLinkUse(link) => {
+                self.row_keys.insert(SpaceRowKey::JoinLink(*link));
+                count(&mut state.join_link_uses, *link, add);
+            }
             Contribution::Approval(channel, revision) => state.approvals.update(
                 *channel,
                 |approved| {
@@ -1298,24 +1570,47 @@ impl Book {
         };
         let open = open_invites(ctx, state, account, self.invites_to.get(&account));
 
-        let mut takes: Vec<Take> = Vec::new();
+        // Round 11: each incarnation's row is its own part, computed here
+        // only when new; a row's takes are applied as it changes.
         for incarnation in &incarnations {
-            self.incarnation_takes(ctx, state, account, *incarnation, deps, &mut takes);
+            let incarnation_id = graph.nodes[*incarnation].id();
+            #[cfg(test)]
+            let every = !INCARNATION_PARTS.with(std::cell::Cell::get);
+            #[cfg(not(test))]
+            let every = false;
+            if every
+                || !self
+                    .incarnation_rows
+                    .contains_key(&(account, incarnation_id))
+            {
+                let own = ctx.sibling();
+                let mut own_deps = Vec::new();
+                self.incarnation(state, &own, account, incarnation_id, &mut own_deps);
+                own_deps.extend(own.into_reads().into_iter().map(Dep::Graph));
+                own_deps.sort_unstable();
+                own_deps.dedup();
+                self.replace_reads(Part::Incarnation(account, incarnation_id), own_deps);
+            }
         }
+        self.drop_incarnation_rows(state, account, &incarnation_ids);
 
         let view_known =
             self.chain_owners.contains(&account) || self.accepted.contains_key(&account);
+        // An account the view reads is one the state knows: a chain owner or
+        // an accepted account has a record founding an incarnation.
+        #[cfg(test)]
+        assert!(
+            known || !view_known || ctx.sibling().incarnations(account).is_empty(),
+            "{account:?} is read by the view but unknown"
+        );
         let (view_incarnations, view_grants) = if view_known {
             let mut taken = BTreeMap::new();
             let mut grants = Vec::new();
-            for incarnation in ctx.incarnations(account) {
-                let takers = ctx
-                    .lane_takers(account, incarnation)
-                    .into_iter()
-                    .map(|denial| graph.nodes[denial].id())
-                    .collect();
-                taken.insert(graph.nodes[incarnation].id(), takers);
-                grants_of(ctx, account, incarnation, &mut grants);
+            for incarnation in &incarnations {
+                let incarnation_id = graph.nodes[*incarnation].id();
+                let row = &self.incarnation_rows[&(account, incarnation_id)];
+                taken.insert(incarnation_id, row.takers.clone());
+                grants.extend(row.grants.iter().cloned());
             }
             (Some(taken), (!grants.is_empty()).then_some(grants))
         } else {
@@ -1338,18 +1633,6 @@ impl Book {
         state
             .open_invites
             .set(account, (!open.is_empty()).then_some(open));
-        let old = self.account_takes.remove(&account).unwrap_or_default();
-        if old != takes {
-            for old_take in &old {
-                take(state, old_take, false);
-            }
-            for new_take in &takes {
-                take(state, new_take, true);
-            }
-        }
-        if !takes.is_empty() {
-            self.account_takes.insert(account, takes);
-        }
         if state.view.incarnations.get(&account) != view_incarnations.as_ref()
             || state.view.grants.get(&account) != view_grants.as_ref()
         {
@@ -1359,8 +1642,9 @@ impl Book {
         }
         #[cfg(test)]
         if super::super::rules::rule_memo_cross_check() {
+            // A context of its own, so the part's reads stay its own.
             let mut oracle = self.takes_oracle(
-                ctx,
+                &ctx.sibling(),
                 state,
                 account,
                 &incarnations,
@@ -1389,14 +1673,104 @@ impl Book {
         }
     }
 
-    /// What every loss takes of one incarnation of `account` (today's
-    /// `ScopedLossIndex`): the denials taking it, the losses of its role
-    /// assignments and Admin appointments, and its account's device losses.
-    /// A role loss that takes no bit any channel judges, from a role no
-    /// access grant names, takes nothing in a channel and is left out
-    /// (P-SPACE-AUTHZ slice AZ1, [`Ctx::loss_reaches_channels`]): no channel
-    /// waits on a record of it.
-    fn incarnation_takes(
+    /// One incarnation's part (round 11): its row computed again, the
+    /// difference of its takes applied to the state. Only a row its
+    /// account's part made is kept current; a record founding no effective
+    /// incarnation any more drops its row. Returns whether the row changed,
+    /// which its account gathers.
+    fn incarnation(
+        &mut self,
+        state: &mut GovernanceState,
+        ctx: &Ctx<'_>,
+        account: AccountId,
+        incarnation_id: RoomOperationId,
+        deps: &mut Vec<Dep>,
+    ) -> bool {
+        let graph = ctx.graph();
+        let key = (account, incarnation_id);
+        #[cfg(test)]
+        {
+            self.incarnation_rows_computed += 1;
+        }
+        let row = ctx
+            .lookup(incarnation_id)
+            .filter(|node| graph.nodes[*node].verdict.is_effective())
+            .map(|node| self.incarnation_row(ctx, state, account, node, deps));
+        let old = self.incarnation_rows.remove(&key);
+        let changed = old != row;
+        retake(
+            state,
+            old.as_ref().map_or(&[], |old| old.takes.as_slice()),
+            row.as_ref().map_or(&[], |row| row.takes.as_slice()),
+        );
+        if let Some(row) = row {
+            self.incarnation_rows.insert(key, row);
+        }
+        changed
+    }
+
+    /// Drops the row of every incarnation of `account` not in `current`,
+    /// taking back what it took (round 11).
+    fn drop_incarnation_rows(
+        &mut self,
+        state: &mut GovernanceState,
+        account: AccountId,
+        current: &BTreeSet<RoomOperationId>,
+    ) {
+        let first = RoomOperationId::from_bytes([0; 32]);
+        let last = RoomOperationId::from_bytes([0xff; 32]);
+        let gone: Vec<RoomOperationId> = self
+            .incarnation_rows
+            .range((account, first)..=(account, last))
+            .map(|((_, incarnation), _)| *incarnation)
+            .filter(|incarnation| !current.contains(incarnation))
+            .collect();
+        for incarnation in gone {
+            if let Some(row) = self.incarnation_rows.remove(&(account, incarnation)) {
+                retake(state, &row.takes, &[]);
+            }
+            self.replace_reads(Part::Incarnation(account, incarnation), Vec::new());
+        }
+    }
+
+    /// One incarnation's row: the denials taking it as the content judge
+    /// reads them, what every loss takes of it, and its grants with what
+    /// takes from them.
+    fn incarnation_row(
+        &self,
+        ctx: &Ctx<'_>,
+        state: &GovernanceState,
+        account: AccountId,
+        incarnation: NodeId,
+        deps: &mut Vec<Dep>,
+    ) -> IncarnationRow {
+        let graph = ctx.graph();
+        let incarnation_id = graph.nodes[incarnation].id();
+        let takers: Vec<RoomOperationId> = ctx
+            .lane_takers(account, incarnation)
+            .into_iter()
+            .map(|denial| graph.nodes[denial].id())
+            .collect();
+        let mut takes: Vec<Take> = takers
+            .iter()
+            .map(|denial| (*denial, account, incarnation_id, None))
+            .collect();
+        self.grant_takes(ctx, state, account, incarnation, deps, &mut takes);
+        let mut grants = Vec::new();
+        grants_of(ctx, account, incarnation, &mut grants);
+        IncarnationRow {
+            takes,
+            takers,
+            grants,
+        }
+    }
+
+    /// What the losses of one incarnation's role assignments and Admin
+    /// appointments take of it (today's `ScopedLossIndex`). A role loss that
+    /// takes no bit any channel judges, from a role no access grant names,
+    /// takes nothing in a channel and is left out (P-SPACE-AUTHZ slice AZ1,
+    /// [`Ctx::loss_reaches_channels`]): no channel waits on a record of it.
+    fn grant_takes(
         &self,
         ctx: &Ctx<'_>,
         state: &GovernanceState,
@@ -1407,9 +1781,6 @@ impl Book {
     ) {
         let graph = ctx.graph();
         let incarnation_id = graph.nodes[incarnation].id();
-        for denial in ctx.lane_takers(account, incarnation) {
-            takes.push((graph.nodes[denial].id(), account, incarnation_id, None));
-        }
         let assigned = ctx.bucket(Watch::AssignOf(incarnation_id)).iter();
         let appointed = ctx.subject(SubjectId::Admin(incarnation_id)).iter();
         for grant in assigned.chain(appointed).copied() {
@@ -1573,7 +1944,7 @@ impl Book {
             .chain(state.members.keys().copied())
             .chain(state.incarnations.keys().copied())
             .chain(state.view.grants.keys().copied())
-            .chain(self.account_takes.keys().copied())
+            .chain(self.incarnation_rows.keys().map(|(account, _)| *account))
             .collect();
         if accounts.len() > 32 {
             return;
@@ -1797,10 +2168,13 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
             ));
         }
         (Action::Denial(denial), _) if effective => {
+            #[cfg(test)]
+            if !INCARNATION_PARTS.with(std::cell::Cell::get) {
+                let _ = ctx.subject(SubjectId::Member(denial.subject_account_id));
+            }
             let mut ended: BTreeSet<RoomOperationId> = ctx
-                .incarnations(denial.subject_account_id)
+                .denial_ended_incarnations(node)
                 .into_iter()
-                .filter(|incarnation| ctx.ends_effective(node, *incarnation))
                 .map(|incarnation| graph.nodes[incarnation].id())
                 .collect();
             ended.extend(denial.grant_operation_id);

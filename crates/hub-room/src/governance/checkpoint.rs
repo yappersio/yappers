@@ -1471,10 +1471,11 @@ fn digest_from_state(
     let _ = graph;
     #[cfg(test)]
     let rows_started = std::time::Instant::now();
-    let state_entries = match scope.channel_id {
-        Some(channel_id) => state.channel_checkpoint_entries(channel_id),
-        None => state.space_checkpoint_entries(),
-    };
+    // A Space's rows are committed as its state's tracker kept them, one
+    // key at a time (round 11); a channel's are committed whole.
+    let channel_entries = scope
+        .channel_id
+        .map(|channel_id| state.channel_checkpoint_entries(channel_id));
     #[cfg(test)]
     graph.digest_row_encode_nanos.fetch_add(
         rows_started.elapsed().as_nanos() as u64,
@@ -1492,7 +1493,10 @@ fn digest_from_state(
 
     #[cfg(test)]
     let state_commit_started = std::time::Instant::now();
-    let (state_rows, state_root) = commit(CheckpointList::State, state_entries);
+    let (state_rows, state_root) = match channel_entries {
+        Some(entries) => commit(CheckpointList::State, entries),
+        None => state.space_rows_commitment(),
+    };
     #[cfg(test)]
     graph.digest_state_commit_nanos.fetch_add(
         state_commit_started.elapsed().as_nanos() as u64,
@@ -1588,6 +1592,37 @@ pub(super) fn cross_check_live_digests() -> bool {
 #[cfg(test)]
 fn live_digest_fast_path() -> bool {
     LIVE_DIGEST_FAST_PATH.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: every kept Space row set is compared with the whole
+    /// state's rows committed afresh (round 11). On by default; the growth
+    /// measurements turn it off.
+    static CROSS_CHECK_SPACE_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Test-only: whether the kept Space rows are compared with the whole set.
+#[cfg(test)]
+pub(super) fn cross_check_space_rows() -> bool {
+    CROSS_CHECK_SPACE_ROWS.with(std::cell::Cell::get)
+}
+
+/// Test-only guard that restores the Space-row cross-check on drop.
+#[cfg(test)]
+pub(crate) struct SpaceRowsCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for SpaceRowsCrossCheckGuard {
+    fn drop(&mut self) {
+        CROSS_CHECK_SPACE_ROWS.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the Space-row cross-check off while the guard lives.
+#[cfg(test)]
+pub(crate) fn without_space_rows_cross_check() -> SpaceRowsCrossCheckGuard {
+    CROSS_CHECK_SPACE_ROWS.with(|flag| SpaceRowsCrossCheckGuard(flag.replace(false)))
 }
 
 /// Test-only guard that restores the extended-digest cross-check on drop.
@@ -2556,7 +2591,7 @@ impl GovernanceEvaluator {
         let measured = nested.measurements();
         Some(format!(
             "judgments {}, skips {}, judgment {:.1} ms, settle {:.1} ms, cut refresh {:.1} ms, \
-             propagate {:.1} ms, state {:.1} ms, trim {:.1} ms, store {:.1} ms, mark {:.1} ms;              parts {:?}; kinds {:?}",
+             propagate {:.1} ms, state {:.1} ms, trim {:.1} ms, store {:.1} ms, mark {:.1} ms;              parts {:?}; record parts {:?}; kinds {:?}",
             nested.judgments(),
             nested.unseen_skips(),
             measured.judgment_nanos as f64 / 1e6,
@@ -2570,6 +2605,11 @@ impl GovernanceEvaluator {
             nested.tracker.as_ref().map(|tracker| tracker
                 .part_nanos()
                 .map(|(nanos, count)| (nanos / 1_000_000, count))),
+            nested.tracker.as_ref().map(|tracker| tracker
+                .record_nanos()
+                .into_iter()
+                .map(|(kind, (nanos, count))| (kind, nanos / 1_000_000, count))
+                .collect::<Vec<_>>()),
             nested.judgment_kinds()
         ))
     }

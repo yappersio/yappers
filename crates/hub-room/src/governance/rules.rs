@@ -73,6 +73,28 @@ thread_local! {
     /// Test-only: a join reads its denials through the index by chain. Off,
     /// it weighs every denial of the account, as before round 10.
     static JOIN_DENIAL_INDEX: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Test-only: a rejoin asks the indexes whether it had seen a live
+    /// incarnation. Off, it walks every seen denial and incarnation, as
+    /// before round 11.
+    static LIVE_INCARNATION_INDEX: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Test-only guard that restores the live-incarnation index on drop.
+#[cfg(test)]
+pub(crate) struct LiveIncarnationIndexGuard(bool);
+
+#[cfg(test)]
+impl Drop for LiveIncarnationIndexGuard {
+    fn drop(&mut self) {
+        LIVE_INCARNATION_INDEX.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: a rejoin walks every seen denial and incarnation while the
+/// guard lives.
+#[cfg(test)]
+pub(crate) fn without_live_incarnation_index() -> LiveIncarnationIndexGuard {
+    LIVE_INCARNATION_INDEX.with(|flag| LiveIncarnationIndexGuard(flag.replace(false)))
 }
 
 /// Test-only guard that restores the join denial index on drop.
@@ -603,6 +625,71 @@ fn frontier_holds(graph: &Graph, loss: NodeId, node: NodeId) -> bool {
         .is_some_and(|frontier| graph.contains(frontier, node))
 }
 
+/// Whether another effective denial of `account` holds `denial` in its
+/// frontier: then a change to `denial`'s effect may change that denial's
+/// decisions too (round 10).
+pub(super) fn held_by_another_denial(graph: &Graph, account: AccountId, denial: NodeId) -> bool {
+    effective_denials(graph, account)
+        .any(|other| other != denial && frontier_holds(graph, other, denial))
+}
+
+/// Whose ending denials a denial's verdict change may have changed
+/// ([`RuleMemo::denial_effect_changed`], round 11).
+#[derive(Debug)]
+pub(super) enum EndersChange {
+    /// No one's: the record is no denial, or its effect is as it was.
+    Unchanged,
+    /// These incarnations' only.
+    Incarnations(Vec<NodeId>),
+    /// Any incarnation of this account's.
+    Account(AccountId),
+}
+
+/// Every stored record founding an incarnation of `account`, with effect or
+/// without (round 11): its present Space acceptances, and the genesis for
+/// the founder.
+pub(super) fn incarnation_records_of(graph: &Graph, account: AccountId) -> Vec<NodeId> {
+    let mut records: Vec<NodeId> = graph.acceptances_by_depth(account, ..).collect();
+    records.extend(
+        graph
+            .incarnation_records
+            .range((account, 0)..=(account, usize::MAX))
+            .flat_map(|(_, nodes)| nodes.iter().copied())
+            .filter(|node| {
+                graph.nodes[*node].is_present()
+                    && matches!(&graph.nodes[*node].action, Action::SpaceCreated(_))
+            }),
+    );
+    records
+}
+
+/// Every stored denial of `account` an acceptance `acceptance` of it may not
+/// have seen on the member subject (round 11): on a chain no fork touches,
+/// those above its clock's entry; on a forked chain, or with no clock, all.
+/// A superset of the denials it had not seen ([`subject::dominates`]).
+pub(super) fn denials_maybe_unseen_by(
+    graph: &Graph,
+    account: AccountId,
+    acceptance: NodeId,
+) -> Vec<NodeId> {
+    let clock = subject::derived_clock(graph, acceptance, SubjectId::Member(account));
+    let linear = !graph.chains[graph.nodes[acceptance].chain].forked;
+    let mut unseen = Vec::new();
+    for (chain, denials) in graph.denials_by_chain(account) {
+        let held = match clock {
+            Some(clock) if linear && !graph.chains[chain].forked => {
+                clock.get(&graph.chains[chain].chain_ref)
+            }
+            _ => None,
+        };
+        let from = held.map_or(0, |held| {
+            denials.partition_point(|denial| graph.nodes[*denial].seq() <= held)
+        });
+        unseen.extend(denials[from..].iter().copied());
+    }
+    unseen
+}
+
 /// `account`'s effective denials, in bucket order.
 fn effective_denials(graph: &Graph, account: AccountId) -> impl Iterator<Item = NodeId> + '_ {
     graph
@@ -741,10 +828,20 @@ impl RuleMemo {
     /// the rule [`Ctx::walk_enders`] applies: no other denial's decision read
     /// it, since a denial decides from the enders in its own frontier.
     /// Otherwise the entries are dropped.
-    pub(super) fn denial_effect_changed(&self, graph: &Graph, denial: NodeId, was_effective: bool) {
+    ///
+    /// Returns whose enders the change may have changed (round 11): the
+    /// incarnations it was added to, and every incarnation of the account
+    /// whose enders are not kept; every incarnation of the account when the
+    /// entries were dropped or none were kept.
+    pub(super) fn denial_effect_changed(
+        &self,
+        graph: &Graph,
+        denial: NodeId,
+        was_effective: bool,
+    ) -> EndersChange {
         let record = &graph.nodes[denial];
         let Action::Denial(action) = &record.action else {
-            return;
+            return EndersChange::Unchanged;
         };
         let account = action.subject_account_id;
         let effective = record.verdict.is_effective();
@@ -755,23 +852,29 @@ impl RuleMemo {
         inner
             .enders_checked
             .retain(|(checked, _)| *checked != account);
-        if effective == was_effective || !inner.enders.contains_key(&account) {
-            return;
+        if effective == was_effective {
+            return EndersChange::Unchanged;
         }
-        let held_by_another = effective_denials(graph, account)
-            .any(|other| other != denial && frontier_holds(graph, other, denial));
-        if !effective || held_by_another {
+        if !effective || held_by_another_denial(graph, account, denial) {
             inner.enders.remove(&account);
-            return;
+            return EndersChange::Account(account);
         }
         let Some(kept) = inner.enders.get_mut(&account) else {
-            return;
+            return EndersChange::Account(account);
         };
+        let mut changed = Vec::new();
         for (incarnation, enders) in kept.iter_mut() {
             if ends_given(graph, denial, *incarnation, enders) {
                 enders.add(graph, denial);
+                changed.push(*incarnation);
             }
         }
+        changed.extend(
+            incarnation_records_of(graph, account)
+                .into_iter()
+                .filter(|incarnation| !kept.contains_key(incarnation)),
+        );
+        EndersChange::Incarnations(changed)
     }
 
     /// Whether the ownership chain entry was dropped since the last call.
@@ -2795,9 +2898,80 @@ impl<'a> Ctx<'a> {
     /// [`Ctx::ends`]), in record order. Kept in the rules memo per
     /// incarnation and brought up to date as the account's denials gain or
     /// lose effect (round 10), so a reader costs no walk of the account's
-    /// denials; it still reads the member subject, as before.
+    /// denials. It is read through one notification,
+    /// [`Watch::IncarnationEnds`], which the evaluator touches whenever the
+    /// answer may change (round 11, [`RuleMemo::denial_effect_changed`]), so
+    /// a join or a leave ending another incarnation wakes no reader of this
+    /// one. The walk without the memo reads the member subject whole.
     pub(super) fn ended_by(&self, account: AccountId, incarnation: NodeId) -> Vec<NodeId> {
-        self.read(Watch::Subject(SubjectId::Member(account)));
+        self.read(Watch::IncarnationEnds(self.record(incarnation).id()));
+        self.enders_of(account, incarnation)
+    }
+
+    /// A context reading the same graph, cuts and time, with reads of its
+    /// own (round 11): what a state part computing another part inline
+    /// logs that part's reads through.
+    pub(super) fn sibling(&self) -> Ctx<'a> {
+        Ctx::new(self.graph, self.cuts, self.now_ms)
+    }
+
+    /// The incarnations of its subject the effective denial `denial` ends
+    /// (see [`Ctx::ends`]), for the state's denial row (round 11). Read
+    /// through one notification, [`Watch::DenialEnds`], which the evaluator
+    /// touches whenever the answer may change: another denial of the subject
+    /// changing effect while it is not a new frontier-free one, an
+    /// incarnation of the subject changing effect that may not have seen
+    /// this denial, or a removal. So a new incarnation or leave of the
+    /// subject that had seen every earlier denial computes no earlier
+    /// denial's row again.
+    pub(super) fn denial_ended_incarnations(&self, denial: NodeId) -> Vec<NodeId> {
+        let Action::Denial(action) = &self.record(denial).action else {
+            return Vec::new();
+        };
+        let account = action.subject_account_id;
+        self.read(Watch::DenialEnds(self.record(denial).id()));
+        #[cfg(test)]
+        if !ENDERS_MEMO.with(std::cell::Cell::get) {
+            return self
+                .incarnations(account)
+                .into_iter()
+                .filter(|incarnation| self.ends(denial, *incarnation))
+                .collect();
+        }
+        let graph = self.graph;
+        let mut incarnations: Vec<NodeId> = graph
+            .acceptances_by_depth(account, ..)
+            .filter(|incarnation| graph.nodes[*incarnation].verdict.is_effective())
+            .collect();
+        if let Some(genesis) = self.genesis()
+            && matches!(&graph.nodes[genesis].action,
+                Action::SpaceCreated(created) if created.genesis.creator_account_id == account)
+        {
+            incarnations.push(genesis);
+        }
+        let ended: Vec<NodeId> = incarnations
+            .into_iter()
+            .filter(|incarnation| self.enders_of(account, *incarnation).contains(&denial))
+            .collect();
+        #[cfg(test)]
+        if rule_memo_cross_check() {
+            let fresh = Ctx::new(self.graph, self.cuts, self.now_ms);
+            let oracle: BTreeSet<NodeId> = fresh
+                .incarnations(account)
+                .into_iter()
+                .filter(|incarnation| fresh.ends(denial, *incarnation))
+                .collect();
+            assert_eq!(
+                ended.iter().copied().collect::<BTreeSet<_>>(),
+                oracle,
+                "the incarnations denial {denial} ends"
+            );
+        }
+        ended
+    }
+
+    /// [`Ctx::ended_by`] without its read: kept in the rules memo (round 10).
+    fn enders_of(&self, account: AccountId, incarnation: NodeId) -> Vec<NodeId> {
         #[cfg(test)]
         if !ENDERS_MEMO.with(std::cell::Cell::get) {
             return self
@@ -2819,7 +2993,9 @@ impl<'a> Ctx<'a> {
         };
         // The oracle compares every value it returns with the recursive rule,
         // once per value: kept enders change only through a put or a denial
-        // gaining effect, which mark them unchecked again.
+        // gaining effect, which mark them unchecked again. It reads through
+        // a context of its own, so the reader's reads stay as they are
+        // without it (round 11).
         #[cfg(test)]
         if rule_memo_cross_check()
             && self
@@ -2827,10 +3003,11 @@ impl<'a> Ctx<'a> {
                 .memo
                 .enders_unchecked(self.graph, account, incarnation)
         {
-            let mut oracle: Vec<NodeId> = self
+            let fresh = self.sibling();
+            let mut oracle: Vec<NodeId> = fresh
                 .denials_of(account)
                 .into_iter()
-                .filter(|denial| self.ends(*denial, incarnation))
+                .filter(|denial| fresh.ends(*denial, incarnation))
                 .collect();
             oracle.sort_unstable();
             assert_eq!(enders, oracle, "kept enders of {incarnation}");
@@ -5273,9 +5450,11 @@ impl<'a> Ctx<'a> {
             Unseen::DenialsOutsideFrontier,
         );
         let weighed = self.denials_a_join_weighs(account, invite);
+        // The oracle reads the denials off the graph, not through this
+        // context: a whole read here would void the unseen-only read above.
         #[cfg(test)]
         if rule_memo_cross_check() {
-            for denial in self.denials_of(account) {
+            for denial in effective_denials(self.graph, account) {
                 assert!(
                     weighed.contains(&denial)
                         || (!self.is_ban(denial) && self.dominates(invite, subject, denial)),
@@ -5339,10 +5518,45 @@ impl<'a> Ctx<'a> {
         let subject = SubjectId::Member(account);
         // Round 9: every denial, incarnation and own self-denial below is
         // first asked whether `node` had seen it on the member subject, so a
-        // record that had seen `node` there never weighs here.
+        // record that had seen `node` there never weighs here. A denial's
+        // verdict is read off the graph: a change to it touches the member
+        // subject (and the foreign-denial index), which wakes `node`.
         self.read_unseen(Watch::ForeignDenial(account), node, Unseen::SeenOn(subject));
-        let denials: Vec<(NodeId, Option<RoomOperationId>)> = self
-            .graph
+        self.read_unseen(Watch::Subject(subject), node, Unseen::SeenOn(subject));
+        let genesis = self.genesis();
+        #[cfg(test)]
+        if !LIVE_INCARNATION_INDEX.with(std::cell::Cell::get) {
+            return self.live_incarnation_scan(node, account, genesis);
+        }
+        let Some(indexed) = self.live_incarnation_by_index(node, account, genesis) else {
+            return self.live_incarnation_scan(node, account, genesis);
+        };
+        #[cfg(test)]
+        if rule_memo_cross_check() {
+            assert_eq!(
+                indexed,
+                self.live_incarnation_scan(node, account, genesis),
+                "the indexed live-incarnation test differs at {node}"
+            );
+        }
+        indexed
+    }
+
+    /// [`Ctx::live_incarnation_in_past`] by the walk over every seen denial
+    /// and every incarnation: the fallback on a forked chain or a stub
+    /// graph, and the oracle. An incarnation one of the seen denials names is
+    /// taken whatever the others are, so it is asked of the set of named
+    /// incarnations first (round 10). The answer is a boolean over the whole
+    /// set, so it reads no order.
+    fn live_incarnation_scan(
+        &self,
+        node: NodeId,
+        account: AccountId,
+        genesis: Option<NodeId>,
+    ) -> bool {
+        let graph = self.graph;
+        let subject = SubjectId::Member(account);
+        let denials: Vec<(NodeId, Option<RoomOperationId>)> = graph
             .foreign_denials(account)
             .iter()
             .copied()
@@ -5355,20 +5569,13 @@ impl<'a> Ctx<'a> {
                 _ => None,
             })
             .filter(|(denial, _)| {
-                self.dominates(node, subject, *denial) && self.verdict(*denial).is_admitted()
+                self.dominates(node, subject, *denial) && self.record(*denial).verdict.is_admitted()
             })
             .collect();
-        // An incarnation one of these denials names is taken whatever the
-        // others are, so it is asked of the set of named incarnations first
-        // and only an incarnation none names is weighed against every denial
-        // (round 10): a rejoin after many leaves weighs each earlier
-        // incarnation once, not against every leave. The answer is a
-        // boolean over the whole set, so it reads no order.
         let named: BTreeSet<RoomOperationId> =
             denials.iter().filter_map(|(_, named)| *named).collect();
         // Every record descends from the genesis, the founder's first
         // incarnation, which writes no member subject.
-        let genesis = self.genesis();
         self.incarnations_seen_by(node, account)
             .into_iter()
             .any(|incarnation| {
@@ -5379,6 +5586,115 @@ impl<'a> Ctx<'a> {
                         .iter()
                         .all(|(denial, _)| self.dominates(incarnation, subject, *denial))
             })
+    }
+
+    /// [`Ctx::live_incarnation_in_past`] read off the indexes (round 11):
+    /// `None` on a stub graph, on a forked chain of `node` or of a record
+    /// founding or denying one of the account's incarnations, or when
+    /// `node` has no member clock.
+    ///
+    /// Each entry of a clock is a record of the holder's causal past, so on
+    /// chains no fork touches "had seen" (`dominates`) is "the clock holds
+    /// the sequence", and a record holding another's dot is never held back
+    /// by it. Then:
+    /// - the seen admitted denials of the account are, per chain, those at
+    ///   or below `node`'s clock entry; with no stub they are exactly the
+    ///   foreign ones and `node`'s own past self-denials the scan reads;
+    /// - an incarnation that had seen all of them lies deeper than the
+    ///   deepest, and one `node` had seen lies shallower than `node`: only
+    ///   the acceptances between those depths are asked, by depth;
+    /// - it had seen all of them when its clock holds each chain's top;
+    /// - one of them names it when a denial naming it is one of them.
+    ///
+    /// The genesis has no member clock, so it lives only while no denial
+    /// was seen.
+    fn live_incarnation_by_index(
+        &self,
+        node: NodeId,
+        account: AccountId,
+        genesis: Option<NodeId>,
+    ) -> Option<bool> {
+        let graph = self.graph;
+        if !graph.stubs.is_empty() || graph.chains[graph.nodes[node].chain].forked {
+            return None;
+        }
+        // A record the clock holds lies in the holder's past only on a chain
+        // no fork touches: every chain founding or denying one of the
+        // account's incarnations must be linear, the candidates' among them.
+        if graph
+            .incarnation_records
+            .range((account, 0)..=(account, usize::MAX))
+            .any(|((_, chain), _)| graph.chains[*chain].forked)
+        {
+            return None;
+        }
+        let subject = SubjectId::Member(account);
+        let clock = subject::derived_clock(graph, node, subject)?;
+        let admitted = |denial: NodeId| {
+            let record = &graph.nodes[denial];
+            record.is_present() && record.verdict.is_admitted()
+        };
+        let seen_denial = |denial: NodeId| {
+            let record = &graph.nodes[denial];
+            matches!(&record.action,
+                Action::Denial(action) if action.subject_account_id == account)
+                && !graph.chains[record.chain].forked
+                && clock
+                    .get(&graph.chains[record.chain].chain_ref)
+                    .is_some_and(|held| record.seq() <= held)
+                && admitted(denial)
+        };
+        // Each chain's deepest seen admitted denial: (chain, sequence, depth).
+        let mut tops: Vec<(ChainRef, u64, u32)> = Vec::new();
+        for (chain, denials) in graph.denials_by_chain(account) {
+            if graph.chains[chain].forked {
+                return None;
+            }
+            let chain_ref = graph.chains[chain].chain_ref;
+            let Some(held) = clock.get(&chain_ref) else {
+                continue;
+            };
+            let upto = denials.partition_point(|denial| graph.nodes[*denial].seq() <= held);
+            if let Some(top) = denials[..upto].iter().rev().copied().find(|d| admitted(*d)) {
+                let record = &graph.nodes[top];
+                tops.push((chain_ref, record.seq(), record.depth));
+            }
+        }
+        let founder_genesis = genesis.filter(|genesis| {
+            *genesis != node
+                && matches!(&graph.nodes[*genesis].action,
+                    Action::SpaceCreated(created) if created.genesis.creator_account_id == account)
+        });
+        let depth = graph.nodes[node].depth;
+        let floor = tops.iter().map(|(_, _, depth)| *depth).max();
+        if floor.is_none() && founder_genesis.is_some() {
+            return Some(true);
+        }
+        let live = graph
+            .acceptances_by_depth(
+                account,
+                (
+                    floor.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded),
+                    std::ops::Bound::Excluded(depth),
+                ),
+            )
+            .filter(|incarnation| {
+                *incarnation != node && graph.nodes[*incarnation].verdict.is_effective()
+            })
+            .any(|incarnation| {
+                let record = &graph.nodes[incarnation];
+                self.dominates(node, subject, incarnation)
+                    && !graph
+                        .denials_naming(record.id())
+                        .iter()
+                        .any(|denial| seen_denial(*denial))
+                    && tops.iter().all(|(chain, seq, _)| {
+                        subject::derived_clock(graph, incarnation, subject)
+                            .and_then(|own| own.get(chain))
+                            .is_some_and(|held| held >= *seq)
+                    })
+            });
+        Some(live)
     }
 
     /// Whether a handover to `account` under `node`, its join, keeps

@@ -19,6 +19,10 @@ fn judged(
     if !stubs.is_empty() {
         evaluator.seed_stubs(stubs.clone());
     }
+    // The kept state is built first, so every batch brings it up to date
+    // one change at a time (round 11: the denial rows and the Space row
+    // set), and it must equal a full build at the end.
+    let _ = evaluator.current_state();
     let batches: Vec<Vec<GovernanceInput>> = if one_at_a_time {
         inputs.iter().map(|input| vec![input.clone()]).collect()
     } else {
@@ -28,6 +32,9 @@ fn judged(
         let report = evaluator.insert(batch);
         assert!(report.refused.is_empty(), "refused {:?}", report.refused);
     }
+    let kept = evaluator.current_state();
+    let full = evaluator.state();
+    assert_eq!(kept.first_difference(&full), None, "the kept state differs");
     evaluator
 }
 

@@ -79,13 +79,27 @@ pub(super) enum Watch {
     /// notification only, with no bucket; the evaluator wakes its readers
     /// when the kept chain is dropped.
     OwnershipChain,
+    /// The incarnations one effective denial ends, as the state's denial row
+    /// reads them (round 11): a notification only, with no bucket; the
+    /// evaluator touches it whenever that answer may change.
+    DenialEnds(RoomOperationId),
+    /// The effective denials ending one incarnation, as `Ctx::ended_by`
+    /// reads them (round 11): a notification only, with no bucket; the
+    /// evaluator touches it whenever the rules memo says they may change.
+    IncarnationEnds(RoomOperationId),
 }
 
 impl Watch {
     /// Whether the graph keeps a bucket of the records touching this watch;
     /// a notification-only watch has none.
     fn has_bucket(&self) -> bool {
-        !matches!(self, Watch::LinkClass(_) | Watch::OwnershipChain)
+        !matches!(
+            self,
+            Watch::LinkClass(_)
+                | Watch::OwnershipChain
+                | Watch::DenialEnds(_)
+                | Watch::IncarnationEnds(_)
+        )
     }
 }
 
@@ -923,6 +937,12 @@ pub(super) struct Graph {
     denials_by_chain: BTreeMap<(AccountId, usize), Vec<NodeId>>,
     /// Each subject to its stored bans (round 10).
     bans_of: BTreeMap<AccountId, Vec<NodeId>>,
+    /// Each incarnation id to the stored denials naming it (round 11).
+    denials_naming: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each account to its present Space acceptances, by depth (round 11):
+    /// what a rejoin reads for the incarnations deeper than every denial it
+    /// had seen.
+    acceptances_by_depth: BTreeMap<AccountId, BTreeSet<(u32, NodeId)>>,
     /// Each account to its own denials: what a record's self-denial list is
     /// filtered from by its author, instead of carrying every author's list
     /// (A3).
@@ -1113,6 +1133,37 @@ impl Graph {
             .map(|((_, chain), nodes)| (*chain, nodes.as_slice()))
     }
 
+    /// Every stored denial naming `incarnation` (round 11).
+    pub(super) fn denials_naming(&self, incarnation: RoomOperationId) -> &[NodeId] {
+        self.denials_naming
+            .get(&incarnation)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// `account`'s present Space acceptances with a depth in `depths`, by
+    /// depth (round 11).
+    pub(super) fn acceptances_by_depth(
+        &self,
+        account: AccountId,
+        depths: impl std::ops::RangeBounds<u32>,
+    ) -> impl Iterator<Item = NodeId> + '_ {
+        use std::ops::Bound;
+        let start = match depths.start_bound() {
+            Bound::Included(depth) => Bound::Included((*depth, 0)),
+            Bound::Excluded(depth) => Bound::Excluded((*depth, usize::MAX)),
+            Bound::Unbounded => Bound::Unbounded,
+        };
+        let end = match depths.end_bound() {
+            Bound::Included(depth) => Bound::Included((*depth, usize::MAX)),
+            Bound::Excluded(depth) => Bound::Excluded((*depth, 0)),
+            Bound::Unbounded => Bound::Unbounded,
+        };
+        self.acceptances_by_depth
+            .get(&account)
+            .into_iter()
+            .flat_map(move |nodes| nodes.range((start, end)).map(|(_, node)| *node))
+    }
+
     /// Every stored ban of `account` (round 10).
     pub(super) fn bans_of(&self, account: AccountId) -> &[NodeId] {
         self.bans_of.get(&account).map_or(&[], Vec::as_slice)
@@ -1230,6 +1281,9 @@ impl Graph {
                 .or_default();
             let at = on_chain.partition_point(|other| self.nodes[*other].seq() <= seq);
             on_chain.insert(at, node);
+            if let Some(grant) = denial.grant_operation_id {
+                self.denials_naming.entry(grant).or_default().push(node);
+            }
             if denial.kind == hub_core::room_scoped_control::RoomScopedDenialKind::ACCOUNT_BANNED {
                 self.bans_of
                     .entry(denial.subject_account_id)
@@ -1538,6 +1592,23 @@ impl Graph {
                     self.bans_of.remove(&denial.subject_account_id);
                 }
             }
+            if let Some(grant) = denial.grant_operation_id
+                && let Some(nodes) = self.denials_naming.get_mut(&grant)
+            {
+                nodes.retain(|other| *other != node);
+                if nodes.is_empty() {
+                    self.denials_naming.remove(&grant);
+                }
+            }
+        }
+        if let DecodedRoomScopedControlAction::TargetInviteAccepted(action) =
+            &self.nodes[node].action
+            && let Some(nodes) = self.acceptances_by_depth.get_mut(&action.target_account_id)
+        {
+            nodes.remove(&(self.nodes[node].depth, node));
+            if nodes.is_empty() {
+                self.acceptances_by_depth.remove(&action.target_account_id);
+            }
         }
         if let Some(subject) = foreign_denial
             && let Some(nodes) = self.foreign_denials.get_mut(&subject)
@@ -1789,6 +1860,7 @@ impl Graph {
             .collect();
         self.member_chains = MemberChains::default();
         self.incarnation_records.clear();
+        self.acceptances_by_depth.clear();
         for chain in &mut self.chains {
             chain.roots.clear();
         }
@@ -1819,6 +1891,7 @@ impl Graph {
             .chain(self.foreign_denials.values_mut())
             .chain(self.denials_by_chain.values_mut())
             .chain(self.bans_of.values_mut())
+            .chain(self.denials_naming.values_mut())
             .chain(self.self_denials_by_author.values_mut())
             .chain(self.buckets.values_mut())
         {
@@ -2566,6 +2639,16 @@ impl Graph {
                 .entry((account, chain))
                 .or_default()
                 .push(node);
+        }
+        if channel.is_none()
+            && let DecodedRoomScopedControlAction::TargetInviteAccepted(action) =
+                &self.nodes[node].action
+        {
+            let depth = self.nodes[node].depth;
+            self.acceptances_by_depth
+                .entry(action.target_account_id)
+                .or_default()
+                .insert((depth, node));
         }
         if let Some(account) = founder {
             self.member_chains.record_founder(account, chain);
@@ -3930,6 +4013,7 @@ impl Graph {
             + index_bytes(&self.foreign_denials)
             + index_bytes(&self.denials_by_chain)
             + index_bytes(&self.bans_of)
+            + index_bytes(&self.denials_naming)
             + index_bytes(&self.self_denials_by_author)
             + index_bytes(&self.buckets);
         for stub in self.stubs.values() {

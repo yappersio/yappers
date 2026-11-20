@@ -276,8 +276,8 @@ mod graph;
 #[cfg(test)]
 pub(crate) use checkpoint::{
     without_coverage_cross_check, without_digest_cross_check, without_frontier_cross_check,
-    without_live_digest_cross_check, without_live_digest_fast_path, without_stub_cross_check,
-    without_stub_delta_cross_check,
+    without_live_digest_cross_check, without_live_digest_fast_path, without_space_rows_cross_check,
+    without_stub_cross_check, without_stub_delta_cross_check,
 };
 
 /// Test-only: whether an acceptance binds to an invite through the decoded
@@ -314,9 +314,11 @@ pub(crate) use graph::{
 };
 #[cfg(test)]
 pub(crate) use rules::{
-    without_enders_memo, without_join_denial_index, without_ownership_chain_memo,
-    without_unseen_reads, without_unseen_skip_cross_check,
+    without_enders_memo, without_join_denial_index, without_live_incarnation_index,
+    without_ownership_chain_memo, without_unseen_reads, without_unseen_skip_cross_check,
 };
+#[cfg(test)]
+pub(crate) use state::{without_incarnation_parts, without_kept_space_rows};
 mod input;
 mod member_chains;
 mod rules;
@@ -654,7 +656,7 @@ pub struct GovernanceEvaluator {
 #[cfg(test)]
 /// The action kind a judgment is tallied under in the A3 measurement: the
 /// variant name, without the payload's `Debug` formatting.
-fn action_kind(
+pub(super) fn action_kind(
     action: &hub_core::room_scoped_control::DecodedRoomScopedControlAction,
 ) -> &'static str {
     use hub_core::room_scoped_control::DecodedRoomScopedControlAction as Action;
@@ -778,6 +780,14 @@ impl GovernanceEvaluator {
         self.graph
             .judgments
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    /// How many incarnation rows the kept state computed (round 11).
+    pub(crate) fn incarnation_rows_computed(&self) -> u64 {
+        self.tracker
+            .as_ref()
+            .map_or(0, StateTracker::incarnation_rows_computed)
     }
 
     #[cfg(test)]
@@ -1299,6 +1309,38 @@ impl GovernanceEvaluator {
             }
             touch(&mut self.tracker, &self.graph, *node);
         }
+        // A removed denial or incarnation may change what any denial of its
+        // subject ends, and which denials end any incarnation of it (round
+        // 11): both are read through notifications no record's watch reaches.
+        {
+            use hub_core::room_scoped_control::DecodedRoomScopedControlAction as Action;
+            let accounts: BTreeSet<AccountId> = removed
+                .iter()
+                .filter_map(|node| match &self.graph.nodes[*node].action {
+                    Action::Denial(denial) => Some(denial.subject_account_id),
+                    Action::TargetInviteAccepted(acceptance) => Some(acceptance.target_account_id),
+                    _ => None,
+                })
+                .collect();
+            for account in accounts {
+                for incarnation in rules::incarnation_records_of(&self.graph, account) {
+                    let watch = Watch::IncarnationEnds(self.graph.nodes[incarnation].id());
+                    for reader in self.readers.get(&watch).into_iter().flatten() {
+                        if !removed.contains(reader) {
+                            self.mark(&mut dirty, *reader);
+                        }
+                    }
+                    if let Some(tracker) = &mut self.tracker {
+                        tracker.touch(watch);
+                    }
+                }
+                if let Some(tracker) = &mut self.tracker {
+                    for denial in every_denial_of(&self.graph, account) {
+                        tracker.touch(Watch::DenialEnds(self.graph.nodes[denial].id()));
+                    }
+                }
+            }
+        }
         for node in &removed {
             let record = &self.graph.nodes[*node];
             report.removed.push(GovernanceInput {
@@ -1664,6 +1706,74 @@ impl GovernanceEvaluator {
         }
     }
 
+    /// Tells the state tracker which denials' ended incarnations may have
+    /// changed with `node`'s effect (round 11, see
+    /// `Ctx::denial_ended_incarnations`): every denial of the subject when a
+    /// denial lost effect, or gained it while another holds it in its
+    /// frontier, or an incarnation lost effect; the denials a new effective
+    /// incarnation may not have seen. A new denial no other holds changes
+    /// no other denial's answer, and its own row follows its own change.
+    fn touch_denial_ends(&mut self, node: NodeId, was_effective: bool) {
+        use hub_core::room_scoped_control::DecodedRoomScopedControlAction as Action;
+        let Some(tracker) = &mut self.tracker else {
+            return;
+        };
+        let graph = &self.graph;
+        let record = &graph.nodes[node];
+        let effective = record.verdict.is_effective();
+        if effective == was_effective {
+            return;
+        }
+        let touched: Vec<NodeId> = match &record.action {
+            Action::Denial(denial) => {
+                let account = denial.subject_account_id;
+                if effective && !rules::held_by_another_denial(graph, account, node) {
+                    return;
+                }
+                every_denial_of(graph, account)
+            }
+            Action::TargetInviteAccepted(acceptance) if record.channel().is_none() => {
+                let account = acceptance.target_account_id;
+                if effective {
+                    rules::denials_maybe_unseen_by(graph, account, node)
+                } else {
+                    every_denial_of(graph, account)
+                }
+            }
+            _ => return,
+        };
+        for denial in touched {
+            tracker.touch(Watch::DenialEnds(graph.nodes[denial].id()));
+        }
+    }
+
+    /// Queues every reader of the denials ending each incarnation `change`
+    /// names, and tells the state tracker (round 11): they read them
+    /// through [`Watch::IncarnationEnds`] alone, so no record's own watch
+    /// reaches them.
+    fn touch_incarnation_ends(
+        &mut self,
+        change: rules::EndersChange,
+        dirty: &mut BTreeSet<(u32, NodeId)>,
+    ) {
+        let incarnations = match change {
+            rules::EndersChange::Unchanged => return,
+            rules::EndersChange::Incarnations(incarnations) => incarnations,
+            rules::EndersChange::Account(account) => {
+                rules::incarnation_records_of(&self.graph, account)
+            }
+        };
+        for incarnation in incarnations {
+            let watch = Watch::IncarnationEnds(self.graph.nodes[incarnation].id());
+            for reader in self.readers.get(&watch).into_iter().flatten() {
+                dirty.insert((self.graph.nodes[*reader].depth, *reader));
+            }
+            if let Some(tracker) = &mut self.tracker {
+                tracker.touch(watch);
+            }
+        }
+    }
+
     /// Queues every reader of the kept ownership chain once the rules memo
     /// dropped it (round 9): they read it through [`Watch::OwnershipChain`]
     /// alone, so no record's own watch reaches them.
@@ -1842,9 +1952,12 @@ impl GovernanceEvaluator {
                 }
                 let was_effective = self.graph.nodes[node].verdict.is_effective();
                 self.graph.nodes[node].verdict = verdict;
-                self.cuts
+                let enders = self
+                    .cuts
                     .memo
                     .denial_effect_changed(&self.graph, node, was_effective);
+                self.touch_incarnation_ends(enders, &mut dirty);
+                self.touch_denial_ends(node, was_effective);
                 changed.insert(self.graph.nodes[node].id());
                 touch(&mut self.tracker, &self.graph, node);
                 cut_seeds.insert(node);
@@ -1956,6 +2069,14 @@ impl GovernanceEvaluator {
         self.reads[node] = reads.watches;
         self.unseen[node] = reads.unseen;
     }
+}
+
+/// Every stored denial of `account`.
+fn every_denial_of(graph: &Graph, account: AccountId) -> Vec<NodeId> {
+    graph
+        .denials_by_chain(account)
+        .flat_map(|(_, denials)| denials.iter().copied())
+        .collect()
 }
 
 /// Tells `tracker`, once a state is kept, that `node` changed: the record

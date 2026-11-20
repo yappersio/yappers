@@ -940,11 +940,13 @@ fn ownership_chain_readers_stay_near_linear() {
         let inputs = chain_readers(&cast, handovers);
         let checked = (handovers == 61).then(|| verdicts(&evaluate(&inputs)));
         // As of round 8 (every reader walks the chain), round 9 (the kept
-        // chain) and round 10 (the kept enders and the join denial index).
-        for round in [8, 9, 10] {
+        // chain), round 10 (the kept enders and the join denial index) and
+        // round 11 (the live-incarnation index).
+        for round in [8, 9, 10, 11] {
             let _walk = (round < 9).then(crate::governance::without_ownership_chain_memo);
             let _enders = (round < 10).then(crate::governance::without_enders_memo);
             let _scan = (round < 10).then(crate::governance::without_join_denial_index);
+            let _live = (round < 11).then(crate::governance::without_live_incarnation_index);
             let _no_oracles = without_oracles();
             let started = std::time::Instant::now();
             let evaluator = evaluate(&inputs);
@@ -966,7 +968,7 @@ fn ownership_chain_readers_stay_near_linear() {
                 acceptance_nanos as f64 / 1e6,
                 evaluator.measurements().settle_nanos as f64 / 1e6,
             );
-            if round == 10 {
+            if round == 11 {
                 timings.push(elapsed);
                 walks.push(evaluator.ownership_chain_walks());
                 accepted.push(acceptance_nanos);
@@ -982,7 +984,7 @@ fn ownership_chain_readers_stay_near_linear() {
         "ownership chain readers grew superlinearly: {timings:?}"
     );
     assert!(
-        accepted[1] <= accepted[0] * 3,
+        accepted[1] <= accepted[0] * 5 / 2,
         "acceptance judgments grew superlinearly: {accepted:?}"
     );
 }
