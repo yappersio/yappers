@@ -396,6 +396,10 @@ impl<'a> RowReader<'a> {
 /// The reasons a stored row or a profile verdict can carry, by code: what
 /// the content judge, an epoch and a fork give. Any other reason, which none
 /// of them gives, encodes as code 0 and reads back as `InvalidPayload`.
+///
+/// Stored rows keep these codes: after the 0.0.2 tag this table and the
+/// overlay codes ([`overlay_code`]) are only ever appended to, never
+/// reordered or shortened (`code_table_tests` pins them).
 const REASONS: [ScopedRejectReason; 20] = [
     ScopedRejectReason::IneffectiveReference,
     ScopedRejectReason::AfterDenialCutoff,
@@ -11055,5 +11059,58 @@ mod anchor_overlay_tests {
             Some((vec![1], vec![1]))
         );
         assert!(rows.last(Table::LaneAnchors, &[5], &[4]).unwrap().is_none());
+    }
+}
+
+/// After-tag rule: the persisted reason and overlay codes never change; a
+/// new reason or overlay takes the next free code.
+#[cfg(test)]
+mod code_table_tests {
+    use super::*;
+
+    #[test]
+    fn stored_reason_codes_never_change() {
+        let pinned = [
+            (ScopedRejectReason::IneffectiveReference, 1),
+            (ScopedRejectReason::AfterDenialCutoff, 2),
+            (ScopedRejectReason::PermissionRevoked, 3),
+            (ScopedRejectReason::ChannelAccessRevoked, 4),
+            (ScopedRejectReason::ChannelAccessDenied, 5),
+            (ScopedRejectReason::SendMessagePermissionDenied, 6),
+            (ScopedRejectReason::ChannelReadOnly, 7),
+            (ScopedRejectReason::ReactionPermissionDenied, 8),
+            (ScopedRejectReason::MessageDeletePermissionDenied, 9),
+            (ScopedRejectReason::VoiceChannelContent, 10),
+            (ScopedRejectReason::ChannelKeyEpochMismatch, 11),
+            (ScopedRejectReason::Equivocation, 12),
+            (ScopedRejectReason::AnchorBehindEpoch, 13),
+            (ScopedRejectReason::AttachPermissionDenied, 14),
+            (ScopedRejectReason::GroupStructureFixed, 15),
+            (ScopedRejectReason::GroupRolesFixed, 16),
+            (ScopedRejectReason::GroupSettingsInvalid, 17),
+            (ScopedRejectReason::GroupInviteRequired, 18),
+            (ScopedRejectReason::GroupApprovalRequired, 19),
+            (ScopedRejectReason::Unanchored, 20),
+        ];
+        assert!(REASONS.len() >= pinned.len(), "a stored reason was removed");
+        for (reason, code) in pinned {
+            assert_eq!(reason_code(reason), code, "{reason:?} changed its code");
+            assert_eq!(reason_of(code), reason, "code {code} reads another reason");
+        }
+        assert_eq!(reason_code(ScopedRejectReason::InvalidPayload), 0);
+        assert_eq!(reason_of(0), ScopedRejectReason::InvalidPayload);
+    }
+
+    #[test]
+    fn stored_overlay_codes_never_change() {
+        let pinned = [
+            (None, 0),
+            (Some(LaneOverlay::StatementMissing), 1),
+            (Some(LaneOverlay::TipMissing), 3),
+        ];
+        for (overlay, code) in pinned {
+            assert_eq!(overlay_code(overlay), code, "{overlay:?} changed its code");
+            assert_eq!(overlay_of(code).unwrap(), overlay, "code {code}");
+        }
     }
 }
