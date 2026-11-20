@@ -272,9 +272,16 @@ pub(crate) fn clear_all_delivered(app: &AppHandle) {
 #[cfg(target_os = "macos")]
 #[allow(deprecated)]
 fn clear_macos_delivered_notifications() {
+    use objc2::{ClassType, msg_send, rc::Retained};
     use objc2_foundation::NSUserNotificationCenter;
 
-    NSUserNotificationCenter::defaultUserNotificationCenter().removeAllDeliveredNotifications();
+    // The centre is nil for a process without a bundle identifier (an unbundled dev or
+    // e2e binary); the generated binding assumes non-null and would panic.
+    let center: Option<Retained<NSUserNotificationCenter>> =
+        unsafe { msg_send![NSUserNotificationCenter::class(), defaultUserNotificationCenter] };
+    if let Some(center) = center {
+        center.removeAllDeliveredNotifications();
+    }
 }
 
 /// `text` cut at [`MAX_TEXT_CHARS`] characters.
