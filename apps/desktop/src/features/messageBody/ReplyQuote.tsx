@@ -125,7 +125,10 @@ export function ReplyQuoteView({ facts, color, onJump, busy }: ReplyQuoteViewPro
     );
   }
   const excerpt =
-    facts.excerpt !== "" ? facts.excerpt : facts.hasAttachments ? text.attachment : text.noText;
+    facts.expression === "gif" ? messages.expressions.gif.replyExcerpt
+      : facts.expression === "sticker" ? messages.expressions.sticker.replyExcerpt
+      : facts.excerpt !== "" ? facts.excerpt
+      : facts.hasAttachments ? text.attachment : text.noText;
   const content = (
     <>
       <span data-scope="reply-quote" data-part="connector" aria-hidden="true" className="hub-has-scope hub-scope-reply-quote hub-has-part hub-part-connector" />

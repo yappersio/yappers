@@ -7,6 +7,8 @@
 import { toast } from "../../shared/ui/overlay/toast";
 import type { MessageCatalog } from "../../i18n/types";
 import { callMessages } from "../../i18n/callMessages";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { cameraChoiceStore } from "../calls/videoDevices";
 
 import type { ScreenShareCapabilities } from "./capabilityProbe";
 import { screenShareCapabilities } from "./capabilityProbe";
@@ -22,8 +24,19 @@ export type { ShareController } from "./shareController";
 /** The screen publisher: the page's routed instance, native on macOS. */
 export const screenPublisher: ShareController = createScreenPublisher();
 
-/** The camera publisher: a second instance of the same factory, bound to its track. */
-export const cameraPublisher: ShareController = createCameraPublisher();
+/**
+ * The camera publisher: a second instance of the same factory, bound to its track. A desktop
+ * opens the camera chosen in Settings, and says so when the default one stands in for it.
+ */
+export const cameraPublisher: ShareController = createCameraPublisher({
+  preferredCamera: () => (isMobileRuntime() ? null : cameraChoiceStore.get()),
+  cameraFallback: () =>
+    void toast.show({
+      tone: "warning",
+      title: callMessages().screenShare.cameraFallback,
+      dedupeKey: "camera-device:fallback",
+    }),
+});
 
 /** Whether the camera publisher is starting, live or stopping. */
 export function cameraOn(): boolean {

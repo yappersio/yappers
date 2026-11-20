@@ -9,6 +9,11 @@ export function assertPlatformRunStatus(run, label, platform) {
   assert.equal(run.opened?.open, true, `${label}: the runner did not open`);
   assert.equal(run.opened?.available, true, label);
   assert.equal(
+    run.opened?.selfTest,
+    true,
+    `${label}: the engine self-test must have run and passed before the app opened`,
+  );
+  assert.equal(
     run.opened?.inPrivate,
     true,
     `${label}: the app view must use a non-persistent store`,
@@ -40,6 +45,32 @@ export function assertPlatformRunStatus(run, label, platform) {
     run.closed?.dataDirRemoved,
     true,
     `${label}: the view data directory must be gone`,
+  );
+}
+
+/// Assert that the app's `window.open` produced no window. The runner's
+/// new-window handler records and denies every request it sees; WebKitGTK's
+/// popup blocker refuses a call without a user gesture before that handler
+/// runs, so there `window.open` returning null (or throwing) with an unchanged
+/// native window count is the proof instead.
+export function assertWindowOpenRefused(run, results, label) {
+  const windows = run.nativeWindows;
+  const counted = Number.isInteger(windows?.before);
+  if (counted) {
+    assert.equal(
+      windows.after,
+      windows.before,
+      `${label}: a native window appeared while the app ran: ${JSON.stringify(windows)}`,
+    );
+  }
+  const handlerRefused = run.status?.refusedNewWindows?.some((url) =>
+    url.includes("/window-open"),
+  );
+  const engineRefused = counted && results.window_open?.outcome === "blocked";
+  assert.ok(
+    handlerRefused || engineRefused,
+    `${label}: window.open was not refused: handler ${JSON.stringify(run.status?.refusedNewWindows)}, ` +
+      `page ${JSON.stringify(results.window_open)}, windows ${JSON.stringify(windows)}`,
   );
 }
 

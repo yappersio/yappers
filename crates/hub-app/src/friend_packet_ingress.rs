@@ -327,6 +327,12 @@ impl FriendPacketIngress {
                 .decode_profile_card_carrier(&verified_packet)?;
             self.cache_profile_card(envelope.to_account, &card, now_ms)?;
         }
+        #[cfg(test)]
+        crate::friend_test_hooks::reached(
+            crate::friend_test_hooks::Keyed::BeforeStoreReceive,
+            crate::friend_test_hooks::app(&self.app),
+            &self.app,
+        );
         // A message its sender wrote while the receiving account blocked it is never shown, not
         // even after the unblock (swarm finding, 2026-10-11): receipted and dropped, so neither
         // the sender's outbox nor a mailbox offers it again. The time is the sender's signed one.
@@ -435,14 +441,35 @@ impl FriendPacketIngress {
                     return Ok(receive!(receive_dropped_with_prepared_authority));
                 }
                 Ok(match content {
+                    // Review H3: a DM of a known kind whose body carries a critical part this
+                    // build does not know is receipted and parked, as on the mailbox path.
+                    SupportedFriendPacketContent::DirectMessage
+                    | SupportedFriendPacketContent::DirectMessageAttachments
+                    | SupportedFriendPacketContent::DirectMessageGif
+                    | SupportedFriendPacketContent::DirectMessageEdit
+                    | SupportedFriendPacketContent::DirectMessageDelete
+                    | SupportedFriendPacketContent::DirectMessageReaction
+                    | SupportedFriendPacketContent::DirectMessagePin
+                        if hub_store::direct_message_body_has_unknown(
+                            envelope.content_type.as_str(),
+                            verified_packet.plaintext(),
+                        )
+                        .unwrap_or(false) =>
+                    {
+                        receive!(receive_unknown_content_with_prepared_authority, now_ms)
+                    }
                     // P-MULTI-DEVICE-DM, D4: an edit or delete changes the archived DM it names,
                     // or waits for it.
                     SupportedFriendPacketContent::DirectMessage
                     | SupportedFriendPacketContent::DirectMessageAttachments
+                    | SupportedFriendPacketContent::DirectMessageGif
                     | SupportedFriendPacketContent::DirectMessageEdit
                     | SupportedFriendPacketContent::DirectMessageDelete
                     | SupportedFriendPacketContent::DirectMessageReaction
-                    | SupportedFriendPacketContent::DirectMessagePin => receive!(
+                    | SupportedFriendPacketContent::DirectMessagePin
+                    | SupportedFriendPacketContent::DirectMessagePoll
+                    | SupportedFriendPacketContent::DirectMessagePollVote
+                    | SupportedFriendPacketContent::DirectMessagePollEnd => receive!(
                         receive_direct_message_with_prepared_authority,
                         &self.recipient,
                         now_ms,
@@ -650,10 +677,16 @@ impl FriendPacketIngress {
                 _ => false,
             };
             let conversation = (shows_row
-                || content == SupportedFriendPacketContent::DirectMessagePin)
-                .then_some(StateInvalidationScope::Conversation {
-                    peer_account_id: envelope.from_account,
-                });
+                || matches!(
+                    content,
+                    SupportedFriendPacketContent::DirectMessagePin
+                        | SupportedFriendPacketContent::DirectMessagePoll
+                        | SupportedFriendPacketContent::DirectMessagePollVote
+                        | SupportedFriendPacketContent::DirectMessagePollEnd
+                ))
+            .then_some(StateInvalidationScope::Conversation {
+                peer_account_id: envelope.from_account,
+            });
             let pins = (content == SupportedFriendPacketContent::DirectMessagePin)
                 .then_some(StateInvalidationScope::DmHistory);
             let _ = self.app.publish_state_invalidation(
@@ -895,6 +928,9 @@ fn peer_authored_dm_item(content: SupportedFriendPacketContent) -> bool {
             | SupportedFriendPacketContent::DirectMessageReaction
             | SupportedFriendPacketContent::DirectMessagePin
             | SupportedFriendPacketContent::DirectMessageDelete
+            | SupportedFriendPacketContent::DirectMessagePoll
+            | SupportedFriendPacketContent::DirectMessagePollVote
+            | SupportedFriendPacketContent::DirectMessagePollEnd
     )
 }
 
@@ -1174,6 +1210,10 @@ const fn friend_ingress_diagnostic_failure(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "friend_packet_ingress/revoke_race_tests.rs"]
+mod revoke_race_tests;
 
 #[cfg(test)]
 mod diagnostic_tests {

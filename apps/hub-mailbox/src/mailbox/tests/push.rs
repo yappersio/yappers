@@ -105,6 +105,7 @@ async fn a_wake_grant_wakes_its_slot_into_the_existing_wake_row_path() {
     let grant_id = allocation_binding::grant_id(f.recovery.allocation(), &tag).unwrap();
     let wake_grant = WakeGrant {
         id: grant_id,
+        slot: f.slots[0],
         waker_endpoint,
         revision: 1,
         wakes_per_hour: 30,

@@ -77,7 +77,7 @@ use hub_core::{
     limits::{ALLOWED_CLOCK_SKEW_MS, ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES},
     room_permissions::RoomPermissions,
     room_scoped_control::{
-        RoomChannelType, RoomMessageApprovedAction, RoomScopedControlAction, RoomWordFilterAction,
+        RoomMessageApprovedAction, RoomScopedControlAction, RoomWordFilterAction,
         RoomWordFilterEntriesSetAction, RoomWordFilterEntry, RoomWordFilterMatch,
         RoomWordFilterPreset, RoomWordFilterSetAction,
     },
@@ -96,7 +96,7 @@ use self::{
 };
 use super::{
     ScopedMessageContent, ScopedMessageView, ScopedProjectionError, ScopedRoomError,
-    ScopedRoomUseCases, authoring, channel_settings, governance, index,
+    ScopedRoomUseCases, authoring, carries_messages, channel_settings, governance, index,
     projection::{self, MessageBodyRead},
     text_refs::{ScopedTextReference, ShownRef, compose},
 };
@@ -746,7 +746,7 @@ impl ScopedRoomUseCases {
             .saturating_sub(ALLOWED_CLOCK_SKEW_MS);
         let mut held = Vec::new();
         for (channel_id, channel) in state.channels() {
-            if channel.channel_type != RoomChannelType::TEXT || channel.archived.is_some() {
+            if !carries_messages(channel.channel_type) || channel.archived.is_some() {
                 continue;
             }
             let Some(history) = state.channel_history(local_account_id, channel_id) else {
@@ -872,17 +872,61 @@ impl ScopedRoomUseCases {
         state: Option<&Arc<GovernanceState>>,
     ) -> Result<ShownContent, ScopedRoomError> {
         match content {
-            ScopedMessageContent::Available { text, attachments } => {
+            ScopedMessageContent::Available {
+                text,
+                attachments,
+                gif,
+                gif_invalid,
+                sticker,
+            } => {
                 let state = match state {
                     Some(state) => Arc::clone(state),
                     None => governance::state(&self.app, room_id)?,
                 };
+                // A GIF's text is the protocol fallback `GIF`, never the
+                // author's words; its title is (review M9): the filter masks
+                // or holds the title as it would the text.
+                if let Some(mut gif) = gif {
+                    let title = gif.gif.title.as_str().to_owned();
+                    let filtered =
+                        self.filter_revision(&state, channel_id, revision, Some(title), &[])?;
+                    if let Some(masked) = filtered.text {
+                        gif.gif.title = hub_core::giphy::GiphyTitle::sanitized(&masked);
+                    }
+                    return Ok(ShownContent {
+                        content: ScopedMessageContent::Available {
+                            text: None,
+                            attachments,
+                            gif: Some(gif),
+                            gif_invalid,
+                            sticker,
+                        },
+                        references: Vec::new(),
+                        review: filtered.review,
+                    });
+                }
+                if gif_invalid {
+                    return Ok(ShownContent {
+                        content: ScopedMessageContent::Available {
+                            text: None,
+                            attachments,
+                            gif,
+                            gif_invalid,
+                            sticker,
+                        },
+                        references: Vec::new(),
+                        review: None,
+                    });
+                }
                 let refs = self.local_shown_refs(&state, room_id, text.as_deref(), ext)?;
                 let filtered = self.filter_revision(&state, channel_id, revision, text, &refs)?;
                 Ok(ShownContent {
                     content: ScopedMessageContent::Available {
                         text: filtered.text,
                         attachments,
+                        gif,
+                        gif_invalid,
+                        sticker,
                     },
                     references: filtered.references,
                     review: filtered.review,

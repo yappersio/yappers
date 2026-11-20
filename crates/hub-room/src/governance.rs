@@ -676,6 +676,7 @@ pub(super) fn action_kind(
         Action::TargetInviteCancelled(_) => "TargetInviteCancelled",
         Action::SpaceCreated(_) => "SpaceCreated",
         Action::ChannelCreated(_) => "ChannelCreated",
+        Action::ChannelAppSet(_) => "ChannelAppSet",
         Action::ChannelKeyEpoch(_) => "ChannelKeyEpoch",
         Action::CategoryCreated(_) => "CategoryCreated",
         Action::CategoryUpdated(_) => "CategoryUpdated",

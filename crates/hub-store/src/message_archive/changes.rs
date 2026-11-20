@@ -75,6 +75,12 @@ const MAX_EDIT_BYTES: usize = 2
 const PENDING_EDIT_KIND: u8 = 1;
 const PENDING_DELETE_KIND: u8 = 2;
 const PENDING_REACTION_KIND: u8 = 3;
+/// A poll vote that arrived before its definition.
+pub(super) const PENDING_POLL_VOTE_KIND: u8 = 4;
+/// A poll end that arrived before its definition.
+pub(super) const PENDING_POLL_END_KIND: u8 = 5;
+/// A poll definition that arrived before its fallback message.
+pub(super) const PENDING_POLL_DEFINITION_KIND: u8 = 6;
 const PENDING_TARGET_TAG: u8 = 1;
 const PENDING_ORDER_TAG: u8 = 2;
 const PENDING_TARGET_KEY_BYTES: usize = 1 + ACCOUNT_BYTES + DELIVERY_BYTES * 2;
@@ -154,6 +160,7 @@ pub(crate) struct Tombstone {
 /// One change waiting for its DM.
 enum PendingChange {
     Reaction(super::reactions::PendingReaction),
+    Poll(PendingPoll),
     Edit(PreparedEdit),
     Delete(DeleteChange),
 }
@@ -162,6 +169,7 @@ impl PendingChange {
     fn author_account_id(&self) -> AccountId {
         match self {
             Self::Reaction(row) => row.reactor,
+            Self::Poll(row) => row.author_account_id(),
             Self::Edit(edit) => edit.author_account_id,
             Self::Delete(delete) => delete.author_account_id,
         }
@@ -170,6 +178,7 @@ impl PendingChange {
     fn peer_account_id(&self) -> AccountId {
         match self {
             Self::Reaction(row) => row.peer,
+            Self::Poll(row) => row.peer_account_id(),
             Self::Edit(edit) => edit.edit.peer_account_id,
             Self::Delete(delete) => delete.peer_account_id,
         }
@@ -178,6 +187,7 @@ impl PendingChange {
     fn admitted_at_ms(&self) -> u64 {
         match self {
             Self::Reaction(row) => row.admitted_at_ms,
+            Self::Poll(row) => row.admitted_at_ms(),
             Self::Edit(edit) => edit.edit.admitted_at_ms,
             Self::Delete(delete) => delete.admitted_at_ms,
         }
@@ -186,12 +196,335 @@ impl PendingChange {
     fn source(&self) -> DeliveryId {
         match self {
             Self::Reaction(row) => row.delivery,
+            Self::Poll(row) => row.delivery(),
             Self::Edit(edit) => edit.edit.edit_delivery_id,
             Self::Delete(delete) => delete.delete_delivery_id,
         }
     }
 }
 
+/// A poll row waiting for its fallback message or definition.
+#[derive(Clone)]
+pub(super) enum PendingPoll {
+    Definition(PendingPollDefinition),
+    Vote(PendingPollVote),
+    End(PendingPollEnd),
+}
+
+impl PendingPoll {
+    pub(super) const fn author_account_id(&self) -> AccountId {
+        match self {
+            Self::Definition(row) => row.actor,
+            Self::Vote(row) => row.vote.voter,
+            Self::End(row) => row.end.actor,
+        }
+    }
+
+    pub(super) const fn peer_account_id(&self) -> AccountId {
+        match self {
+            Self::Definition(row) => row.peer,
+            Self::Vote(row) => row.vote.peer_account_id,
+            Self::End(row) => row.end.peer_account_id,
+        }
+    }
+
+    pub(super) const fn target(&self) -> DeliveryId {
+        match self {
+            Self::Definition(row) => row.target,
+            Self::Vote(row) => row.vote.target,
+            Self::End(row) => row.end.target,
+        }
+    }
+
+    pub(super) const fn admitted_at_ms(&self) -> u64 {
+        match self {
+            Self::Definition(row) => row.definition.admitted_at_ms,
+            Self::Vote(row) => row.vote.admitted_at_ms,
+            Self::End(row) => row.end.admitted_at_ms,
+        }
+    }
+
+    pub(super) const fn delivery(&self) -> DeliveryId {
+        match self {
+            Self::Definition(row) => row.definition.delivery,
+            Self::Vote(row) => row.vote.delivery,
+            Self::End(row) => row.end.delivery,
+        }
+    }
+
+    pub(super) const fn signed_at_ms(&self) -> u64 {
+        match self {
+            Self::Definition(row) => row.definition.created_at_ms,
+            Self::Vote(row) => row.vote.voted_at_ms,
+            Self::End(row) => row.end.ended_at_ms,
+        }
+    }
+
+    pub(super) fn encoded(&self) -> Result<Vec<u8>, MessageArchiveStoreError> {
+        match self {
+            Self::Definition(row) => row.definition.encode(),
+            Self::Vote(row) => row.vote.encode(),
+            Self::End(row) => row.end.encode(),
+        }
+    }
+
+    const fn kind(&self) -> u8 {
+        match self {
+            Self::Definition(_) => PENDING_POLL_DEFINITION_KIND,
+            Self::Vote(_) => PENDING_POLL_VOTE_KIND,
+            Self::End(_) => PENDING_POLL_END_KIND,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct PendingPollDefinition {
+    pub(super) peer: AccountId,
+    pub(super) target: DeliveryId,
+    pub(super) actor: AccountId,
+    pub(super) definition: super::polls::ArchivedPollDefinition,
+}
+
+impl PendingPollDefinition {
+    pub(super) fn from_prepared(
+        prepared: &super::polls::PreparedPollDefinition,
+    ) -> Result<Self, MessageArchiveStoreError> {
+        let definition = prepared.definition().clone();
+        Ok(Self {
+            peer: definition.peer_account_id,
+            target: definition.target,
+            actor: definition.actor,
+            definition,
+        })
+    }
+
+    fn decode(
+        account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+        actor: AccountId,
+        encoded: &[u8],
+    ) -> Result<Self, MessageArchiveStoreError> {
+        let definition =
+            super::polls::ArchivedPollDefinition::decode(account, peer, target, encoded)?;
+        if definition.actor != actor || definition.peer_account_id != peer {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        Ok(Self {
+            peer,
+            target,
+            actor,
+            definition,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct PendingPollVote {
+    pub(super) vote: super::polls::ArchivedPollVote,
+}
+
+impl PendingPollVote {
+    pub(super) fn from_prepared(
+        prepared: &super::polls::PreparedPollVote,
+    ) -> Result<Self, MessageArchiveStoreError> {
+        Ok(Self {
+            vote: prepared.vote().clone(),
+        })
+    }
+
+    fn decode(
+        account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+        voter: AccountId,
+        encoded: &[u8],
+    ) -> Result<Self, MessageArchiveStoreError> {
+        let vote = super::polls::ArchivedPollVote::decode(account, peer, target, voter, encoded)?;
+        if vote.voter != voter {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        Ok(Self { vote })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct PendingPollEnd {
+    pub(super) end: super::polls::ArchivedPollEnd,
+}
+
+impl PendingPollEnd {
+    pub(super) fn from_prepared(
+        prepared: &super::polls::PreparedPollEnd,
+    ) -> Result<Self, MessageArchiveStoreError> {
+        Ok(Self {
+            end: prepared.end().clone(),
+        })
+    }
+
+    fn decode(
+        account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+        actor: AccountId,
+        encoded: &[u8],
+    ) -> Result<Self, MessageArchiveStoreError> {
+        let end = super::polls::ArchivedPollEnd::decode(account, peer, target, encoded)?;
+        if end.actor != actor {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        Ok(Self { end })
+    }
+}
+
+/// One pending poll row with both key spaces.
+#[derive(Clone)]
+pub(super) struct PendingPollSnapshot {
+    pub(super) target_key: Vec<u8>,
+    pub(super) target_value: Vec<u8>,
+    pub(super) order_key: Vec<u8>,
+    pub(super) poll: PendingPoll,
+}
+
+pub(super) fn insert_pending_poll_definition_in_write(
+    write: &redb::WriteTransaction,
+    row: PendingPollDefinition,
+) -> Result<(), MessageArchiveStoreError> {
+    let (account, target) = (row.definition.account_id, row.target);
+    insert_pending_in_write(
+        write,
+        account,
+        target,
+        &PendingChange::Poll(PendingPoll::Definition(row)),
+    )
+}
+
+pub(super) fn insert_pending_poll_vote_in_write(
+    write: &redb::WriteTransaction,
+    row: PendingPollVote,
+) -> Result<(), MessageArchiveStoreError> {
+    let (account, target) = (row.vote.account_id, row.vote.target);
+    insert_pending_in_write(
+        write,
+        account,
+        target,
+        &PendingChange::Poll(PendingPoll::Vote(row)),
+    )
+}
+
+pub(super) fn insert_pending_poll_end_in_write(
+    write: &redb::WriteTransaction,
+    row: PendingPollEnd,
+) -> Result<(), MessageArchiveStoreError> {
+    let (account, target) = (row.end.account_id, row.end.target);
+    insert_pending_in_write(
+        write,
+        account,
+        target,
+        &PendingChange::Poll(PendingPoll::End(row)),
+    )
+}
+
+/// This target's pending poll rows, by the target's own key.
+pub(super) fn pending_polls_for_target(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+) -> Result<Vec<PendingPollSnapshot>, MessageArchiveStoreError> {
+    let table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
+    let found = conversation_rows_for_target(&table, account, peer, target)?;
+    Ok(found
+        .rows
+        .into_iter()
+        .filter_map(|row| match row.pending {
+            PendingChange::Poll(poll) => Some(PendingPollSnapshot {
+                target_key: row.target_key,
+                target_value: row.target_value,
+                order_key: row.order_key,
+                poll,
+            }),
+            _ => None,
+        })
+        .collect())
+}
+
+/// This target's pending poll rows from a read transaction.
+pub(super) fn pending_polls_for_target_in_read(
+    read: &redb::ReadTransaction,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+) -> Result<Vec<PendingPollSnapshot>, MessageArchiveStoreError> {
+    let table = read.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
+    let found = conversation_rows_for_target(&table, account, peer, target)?;
+    Ok(found
+        .rows
+        .into_iter()
+        .filter_map(|row| match row.pending {
+            PendingChange::Poll(poll) => Some(PendingPollSnapshot {
+                target_key: row.target_key,
+                target_value: row.target_value,
+                order_key: row.order_key,
+                poll,
+            }),
+            _ => None,
+        })
+        .collect())
+}
+
+pub(super) fn consume_pending_poll_snapshot(
+    write: &redb::WriteTransaction,
+    row: &PendingPollSnapshot,
+) -> Result<(), MessageArchiveStoreError> {
+    consume_pending_poll_snapshots(write, std::slice::from_ref(row))
+}
+
+pub(super) fn pending_poll_snapshot_present(
+    write: &redb::WriteTransaction,
+    row: &PendingPollSnapshot,
+) -> Result<bool, MessageArchiveStoreError> {
+    let table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
+    Ok(table
+        .get(row.target_key.as_slice())?
+        .is_some_and(|value| value.value() == row.target_value.as_slice())
+        && table
+            .get(row.order_key.as_slice())?
+            .is_some_and(|value| value.value() == row.poll.target().as_bytes()))
+}
+
+pub(super) fn consume_pending_poll_snapshots(
+    write: &redb::WriteTransaction,
+    rows: &[PendingPollSnapshot],
+) -> Result<(), MessageArchiveStoreError> {
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
+    for row in rows {
+        if table
+            .get(row.target_key.as_slice())?
+            .is_none_or(|value| value.value() != row.target_value.as_slice())
+            || table
+                .get(row.order_key.as_slice())?
+                .is_none_or(|value| value.value() != row.poll.target().as_bytes())
+        {
+            return Err(MessageArchiveStoreError::PreparedStateChanged);
+        }
+    }
+    for row in rows {
+        table.remove(row.target_key.as_slice())?;
+        table.remove(row.order_key.as_slice())?;
+    }
+    Ok(())
+}
+
+/// Whether a pending row claims a poll key space.
+pub(super) fn pending_poll_encoding(value: &[u8]) -> bool {
+    matches!(
+        value.get(2),
+        Some(&PENDING_POLL_VOTE_KIND)
+            | Some(&PENDING_POLL_END_KIND)
+            | Some(&PENDING_POLL_DEFINITION_KIND)
+    )
+}
 /// What the changes that waited for a DM do as it is admitted.
 pub(super) struct SettledChanges {
     /// A delete of its author removed it: the DM is not archived.
@@ -475,7 +808,7 @@ pub(super) fn settle_pending_in_write(
             continue;
         }
         match pending {
-            PendingChange::Reaction(_) => {}
+            PendingChange::Reaction(_) | PendingChange::Poll(_) => {}
             PendingChange::Delete(change) => {
                 if delete.is_none() {
                     delete = Some(change);
@@ -742,14 +1075,14 @@ struct TargetPendingRow {
 #[derive(Default)]
 struct TargetPendingRows {
     rows: Vec<TargetPendingRow>,
-    /// Originals for the quarantine, each with whether it is reaction ciphertext that does not
-    /// decode.
-    malformed: Vec<(Vec<u8>, Vec<u8>, bool)>,
+    /// Originals for the quarantine, each with whether it is reaction or poll ciphertext
+    /// that does not decode.
+    malformed: Vec<(Vec<u8>, Vec<u8>, bool, bool)>,
 }
 
 impl TargetPendingRows {
-    fn reject(&mut self, key: Vec<u8>, value: Vec<u8>, reaction: bool) {
-        self.malformed.push((key, value, reaction));
+    fn reject(&mut self, key: Vec<u8>, value: Vec<u8>, reaction: bool, poll: bool) {
+        self.malformed.push((key, value, reaction, poll));
     }
 }
 
@@ -782,7 +1115,7 @@ fn conversation_rows_for_target(
         }
         let (key, value) = (key.value().to_vec(), value.value().to_vec());
         if !pending_row_is_paired(table, &key, &value)? {
-            found.reject(key, value, false);
+            found.reject(key, value, false, false);
             continue;
         }
         let order = pending_order_key(account, peer, pending.admitted_at_ms(), pending.source());
@@ -813,7 +1146,7 @@ fn conversation_rows_by_order(
             continue;
         }
         if order.len() != PENDING_ORDER_KEY_BYTES || marker.len() != DELIVERY_BYTES {
-            found.reject(order, marker, false);
+            found.reject(order, marker, false, false);
             continue;
         }
         let target = DeliveryId::from_bytes(
@@ -832,7 +1165,7 @@ fn conversation_rows_by_order(
             .get(key.as_slice())?
             .map(|value| value.value().to_vec());
         let Some(value) = value else {
-            found.reject(order, marker, false);
+            found.reject(order, marker, false, false);
             continue;
         };
         let checked = (value.len() <= pending_recovery_value_bound()
@@ -853,13 +1186,16 @@ fn conversation_rows_by_order(
                 });
             }
             // The target row pairs with another order row: this one is the stray.
-            Some(_) => found.reject(order, marker, false),
+            Some(_) => found.reject(order, marker, false, false),
             None => {
                 let reaction = pending_reaction_encoding(&value)
                     && (value.len() > pending_recovery_value_bound()
                         || decode_pending(account, target, &value).is_err());
-                found.reject(key, value, reaction);
-                found.reject(order, marker, false);
+                let poll = pending_poll_encoding(&value)
+                    && (value.len() > pending_recovery_value_bound()
+                        || decode_pending(account, target, &value).is_err());
+                found.reject(key, value, reaction, poll);
+                found.reject(order, marker, false, false);
             }
         }
     }
@@ -878,8 +1214,8 @@ fn take_pending_in_conversation_in_write(
 ) -> Result<Vec<PendingChange>, MessageArchiveStoreError> {
     let mut table = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
     let found = conversation_rows_for_target(&table, account, peer, target)?;
-    for (key, value, reaction) in &found.malformed {
-        if retain_reactions && *reaction {
+    for (key, value, reaction, poll) in &found.malformed {
+        if retain_reactions && (*reaction || *poll) {
             continue;
         }
         super::repair::quarantine_pending(write, key, value)?;
@@ -887,7 +1223,12 @@ fn take_pending_in_conversation_in_write(
     }
     let mut taken = Vec::with_capacity(found.rows.len());
     for row in found.rows {
-        if retain_reactions && matches!(row.pending, PendingChange::Reaction(_)) {
+        if retain_reactions
+            && matches!(
+                row.pending,
+                PendingChange::Reaction(_) | PendingChange::Poll(_)
+            )
+        {
             continue;
         }
         table.remove(row.target_key.as_slice())?;
@@ -904,7 +1245,8 @@ pub(super) fn pending_target_prefix(account: AccountId, target: DeliveryId) -> V
         .to_vec()
 }
 pub(super) fn pending_recovery_value_bound() -> usize {
-    MAX_EDIT_BYTES + 3 + ACCOUNT_BYTES + CHECKSUM_BYTES
+    (MAX_EDIT_BYTES + 3 + ACCOUNT_BYTES + CHECKSUM_BYTES)
+        .max(3 + ACCOUNT_BYTES * 2 + CHECKSUM_BYTES + super::polls::MAX_PENDING_POLL_BYTES)
 }
 
 /// Metadata only. Malformed/unpaired originals stay in place for quarantine;
@@ -1080,6 +1422,12 @@ fn encode_pending(pending: &PendingChange) -> Result<Vec<u8>, MessageArchiveStor
             encoded.extend_from_slice(&change.deleted_at_ms.to_be_bytes());
             encoded.extend_from_slice(&change.admitted_at_ms.to_be_bytes());
         }
+        PendingChange::Poll(poll) => {
+            encoded.push(poll.kind());
+            encoded.extend_from_slice(poll.author_account_id().as_bytes());
+            encoded.extend_from_slice(poll.peer_account_id().as_bytes());
+            encoded.extend_from_slice(&poll.encoded()?);
+        }
     }
     let checksum = checksum(PENDING_CHECKSUM_CONTEXT, &encoded);
     encoded.extend_from_slice(checksum.as_bytes());
@@ -1095,6 +1443,12 @@ fn decode_pending(
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     if pending_reaction_encoding(encoded) && encoded.len() > MAX_PENDING_REACTION_BYTES {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    if pending_poll_encoding(encoded)
+        && encoded.len()
+            > 3 + ACCOUNT_BYTES * 2 + CHECKSUM_BYTES + super::polls::MAX_PENDING_POLL_BYTES
+    {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     let body_len = encoded.len() - CHECKSUM_BYTES;
@@ -1141,6 +1495,37 @@ fn decode_pending(
                 return Err(MessageArchiveStoreError::InvalidRecord);
             }
             PendingChange::Delete(change)
+        }
+        PENDING_POLL_DEFINITION_KIND | PENDING_POLL_VOTE_KIND | PENDING_POLL_END_KIND => {
+            let peer = AccountId::from_bytes(reader.array()?);
+            let rest = reader.remaining();
+            let encoded = reader.take(rest)?;
+            let poll = match kind {
+                PENDING_POLL_DEFINITION_KIND => {
+                    PendingPoll::Definition(PendingPollDefinition::decode(
+                        account_id,
+                        peer,
+                        target,
+                        author_account_id,
+                        encoded,
+                    )?)
+                }
+                PENDING_POLL_VOTE_KIND => PendingPoll::Vote(PendingPollVote::decode(
+                    account_id,
+                    peer,
+                    target,
+                    author_account_id,
+                    encoded,
+                )?),
+                _ => PendingPoll::End(PendingPollEnd::decode(
+                    account_id,
+                    peer,
+                    target,
+                    author_account_id,
+                    encoded,
+                )?),
+            };
+            PendingChange::Poll(poll)
         }
         _ => return Err(MessageArchiveStoreError::InvalidRecord),
     };
@@ -1308,7 +1693,7 @@ pub(super) fn pending_reactions_for_target(
     target: DeliveryId,
 ) -> Result<Vec<PendingReactionSnapshot>, MessageArchiveStoreError> {
     let found = conversation_rows_for_target(table, account, peer, target)?;
-    if found.malformed.iter().any(|(_, _, reaction)| *reaction) {
+    if found.malformed.iter().any(|(_, _, reaction, _)| *reaction) {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     Ok(found

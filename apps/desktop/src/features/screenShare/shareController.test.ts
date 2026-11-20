@@ -221,6 +221,8 @@ function harness(options: {
   dual?: boolean;
   workerTrackProcessor?: boolean;
   deferSettings?: boolean;
+  preferredCamera?: string | null;
+  cameraFallback?: () => void;
 } = {}) {
   const pick = picker();
   const order: string[] = [];
@@ -255,6 +257,8 @@ function harness(options: {
       ? cameraCapture({
           getUserMedia: (constraints) => getUserMedia(constraints),
           errorCode: (error) => (error as { code?: string }).code ?? "backend_unavailable",
+          preferredCamera: () => options.preferredCamera ?? null,
+          cameraFallback: options.cameraFallback,
         })
       : screenCapture({
           arm: async () => void order.push("arm"),
@@ -263,6 +267,7 @@ function harness(options: {
             order.push("pick");
             return pick.getDisplayMedia(constraints);
           },
+          getUserMedia: (constraints) => getUserMedia(constraints),
         }),
     {
     arm: vi.fn(async () => void order.push("arm")),
@@ -538,6 +543,7 @@ describe("a picker or a start that does not end in a share", () => {
       arm: async () => Promise.reject({ code: "app_locked" }),
       disarm: vi.fn(async () => undefined),
       getDisplayMedia: h.pick.getDisplayMedia as never,
+      getUserMedia: h.pick.getDisplayMedia as never,
     }), {
       arm: async () => Promise.reject({ code: "app_locked" }),
       disarm: vi.fn(async () => undefined),
@@ -1654,5 +1660,163 @@ describe("the camera", () => {
     });
     const refused = await none.controller.start({ capabilities: none.caps });
     expect(refused).toEqual({ ok: false, reason: "unsupported" });
+  });
+});
+
+describe("a video device as the screen track", () => {
+  /** A device that reports what it can do, as `getCapabilities` does. */
+  class DeviceTrack extends FakeTrack {
+    getCapabilities(): MediaTrackCapabilities {
+      return {
+        width: { min: 640, max: 1_920 },
+        height: { min: 360, max: 1_080 },
+        frameRate: { min: 1, max: 60 },
+      };
+    }
+  }
+
+  /** A Mac or a desktop that captures no display: only the page encoder's device presets. */
+  function deviceCaps(): ScreenShareCapabilities {
+    const caps = capabilities();
+    return { ...caps, canCapture: false, devicePresets: caps.presets };
+  }
+
+  async function deviceLive(quality: ShareQuality = Q1440_60, workerTrackProcessor = true) {
+    const h = harness({ caps: deviceCaps(), workerTrackProcessor });
+    const track = new DeviceTrack({ width: 1_920, height: 1_080 });
+    const started = h.controller.start({
+      surface: "device",
+      deviceId: "obs-virtual-camera",
+      quality,
+      capabilities: h.caps,
+    });
+    await tick();
+    h.pick.answers.at(-1)?.resolve(new FakeStream(track));
+    return { h, track, result: await started };
+  }
+
+  it("opens the chosen device at the share's quality, within what the device can do", async () => {
+    const { h, track, result } = await deviceLive();
+    expect(result).toEqual({ ok: true });
+    // No system picker: the device opens, then the share starts.
+    expect(h.order).toEqual(["camera", "start"]);
+    expect(h.pick.asked[0]).toEqual({
+      video: {
+        deviceId: { exact: "obs-virtual-camera" },
+        width: { ideal: 2_560 },
+        height: { ideal: 1_440 },
+        frameRate: { ideal: 60 },
+      },
+      audio: false,
+    });
+    expect(track.constraints[0]).toEqual({
+      width: { ideal: 1_920, max: 1_920 },
+      height: { ideal: 1_080, max: 1_080 },
+      frameRate: { ideal: 60, max: 60 },
+    });
+    expect(track.contentHint).toBe("motion");
+  });
+
+  it("is published through the screen's pipeline at the screen's bitrate table", async () => {
+    const { h, track } = await deviceLive({ ...Q1080, bestFor: "text" });
+    expect(h.controller.getState()).toMatchObject({
+      phase: "live",
+      surface: "device",
+      bestFor: "text",
+      encoding: { width: 1_920, height: 1_080, fps: 30, bitrateBps: 1_500_000 },
+    });
+    expect(h.backendStart.mock.calls[0]?.[0].stream).toMatchObject({ width: 1_920, height: 1_080 });
+    // A getUserMedia track is read the camera's way: in the worker where it can.
+    const [start] = h.encoder().named("start") as Array<{ cameraTrack?: unknown }>;
+    expect(start?.cameraTrack).toBe(track);
+  });
+
+  it("releases the device when the share stops", async () => {
+    const { h, track } = await deviceLive();
+    await h.controller.stop();
+    expect(track.stopped).toBe(true);
+    expect(h.handle.stop).toHaveBeenCalledOnce();
+    expect(h.controller.getState().phase).toBe("idle");
+  });
+
+  it("ends the share when the device goes away", async () => {
+    const { h, track } = await deviceLive();
+    track.end();
+    await tick();
+    expect(h.controller.getState()).toMatchObject({
+      phase: "idle",
+      ended: { reason: "source_closed" },
+    });
+  });
+
+  it("says a refused camera is refused, and starts nothing", async () => {
+    const h = harness({ caps: deviceCaps() });
+    const started = h.controller.start({
+      surface: "device",
+      deviceId: "obs-virtual-camera",
+      quality: Q1080,
+      capabilities: h.caps,
+    });
+    await tick();
+    h.pick.answers.at(-1)?.reject(new DOMException("denied", "NotAllowedError"));
+    expect(await started).toEqual({ ok: false, reason: "capture_denied" });
+    expect(h.backendStart).not.toHaveBeenCalled();
+    expect(h.controller.getState().phase).toBe("idle");
+  });
+
+  it("is unsupported where no preset takes a device, and opens nothing", async () => {
+    const h = harness({ caps: { ...capabilities(), devicePresets: [] } });
+    const result = await h.controller.start({
+      surface: "device",
+      deviceId: "obs-virtual-camera",
+      quality: Q1080,
+      capabilities: h.caps,
+    });
+    expect(result).toEqual({ ok: false, reason: "unsupported" });
+    expect(h.pick.asked).toEqual([]);
+  });
+});
+
+describe("the camera chosen in Settings", () => {
+  function cameraCaps(): ScreenShareCapabilities {
+    const caps = capabilities();
+    const main = { id: 0, width: 1_280, height: 720, fps: 30, targetBps: 2_500_000, floorBps: 1_250_000 };
+    const preset = caps.presets.find((each) => each.resolution === "p720" && each.frameRate === 30);
+    return {
+      ...caps,
+      cameraPreset: preset === undefined ? null : { ...preset, encoder: H264 },
+      cameraMain: { encoding: main, encoder: H264 },
+    };
+  }
+
+  it("opens that camera instead of the front one", async () => {
+    const h = harness({ caps: cameraCaps(), track: "camera", preferredCamera: "cam-obs" });
+    const started = h.controller.start({ capabilities: h.caps });
+    await tick();
+    h.pick.answers.at(-1)?.resolve(new FakeStream(new FakeTrack({ width: 1_280, height: 720 })));
+    expect(await started).toEqual({ ok: true });
+    const video = h.pick.asked[0]?.video as MediaTrackConstraints;
+    expect(video.deviceId).toEqual({ exact: "cam-obs" });
+    expect(video.facingMode).toBeUndefined();
+  });
+
+  it("opens the default camera and says so when the chosen one is gone", async () => {
+    const fallback = vi.fn();
+    const h = harness({
+      caps: cameraCaps(),
+      track: "camera",
+      preferredCamera: "unplugged",
+      cameraFallback: fallback,
+    });
+    const started = h.controller.start({ capabilities: h.caps });
+    await tick();
+    h.pick.answers.at(-1)?.reject(new DOMException("gone", "NotFoundError"));
+    await tick();
+    h.pick.answers.at(-1)?.resolve(new FakeStream(new FakeTrack({ width: 1_280, height: 720 })));
+    expect(await started).toEqual({ ok: true });
+    expect(fallback).toHaveBeenCalledOnce();
+    const second = h.pick.asked[1]?.video as MediaTrackConstraints;
+    expect(second.deviceId).toBeUndefined();
+    expect(second.facingMode).toEqual({ ideal: "user" });
   });
 });

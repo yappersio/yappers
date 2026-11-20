@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
-import { commandErrorCode } from "../../bridge/backend";
+import { commandErrorCode, sendDirectGif, sendDirectSticker } from "../../bridge/backend";
 import { loadSelectionAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
 
@@ -21,9 +21,12 @@ import {
   type PastedSource,
 } from "../composer/composerFiles";
 import { DropOverlay } from "../composer/DropOverlay";
-import { EmojiPicker } from "../composer/EmojiPicker";
+import { ExpressionPicker, type PickedGif } from "../expressions/ExpressionPicker";
+import type { PickedSticker } from "../expressions/StickerTab";
 import type { MentionCandidate } from "../composer/mentionModel";
 import { insertText } from "../composer/pasteModel";
+import { commandErrorMessage } from "../../i18n/commandErrors";
+import { toast } from "../../shared/ui/overlay/toast";
 import { composerReplies } from "../composer/replyStore";
 import { currentSelection, useDraftEditor } from "../composer/useDraftEditor";
 import { useComposerPaste } from "../composer/useComposerPaste";
@@ -39,6 +42,8 @@ import { dmTray, dmTrayKey, useDmTray } from "./dmTrayStore";
 import { DmTypingLine } from "./DmTypingLine";
 import { dmComposerLimit, encodeMessageDraft } from "./messagesModel";
 import { useDmTypingSender } from "./useDmTypingSender";
+import { PollCreateDialog, type NewPoll } from "../messageBody/PollCreateDialog";
+import { sendDirectPoll } from "../../bridge/backend";
 
 import { dmDrafts, keepDmDraft, clearDmDraft } from "./dmDrafts";
 
@@ -97,6 +102,14 @@ export function MessageComposer({
   const key = directSendKey(accountId, peerAccountId);
   const target = useMemo(() => ({ accountId, peerAccountId }), [accountId, peerAccountId]);
   const tray = useDmTray(target);
+  const [pollOpen, setPollOpen] = useState(false);
+  const [pollBusy, setPollBusy] = useState(false);
+  const showPollFailure = (code: string | null) =>
+    toast.show({
+      tone: "danger",
+      title: messages.scopedSpaces.pollCreateFailed,
+      description: messages.scopedSpaces.errorMessage(code),
+    });
   const [draft, setDraftValue] = useState(() => dmDrafts.get(key)?.value ?? "");
   const [draftKey, setDraftKey] = useState(key);
   // A note of this composer's own (the files the send would refuse), until the files change.
@@ -194,6 +207,32 @@ export function MessageComposer({
     zone: () => root.current?.closest<HTMLElement>("[data-chat-surface]") ?? root.current,
     onDrop: (paths) => void addDroppedFiles(paths, adder).then(report),
   });
+
+  function sendGif(gif: PickedGif) {
+    const replyTo = strip.reply?.targetId ?? null;
+    strip.clear();
+    void sendDirectGif(peerAccountId, gif, replyTo).catch((error) => {
+      toast.show({
+        tone: "danger",
+        title: commandErrorMessage(locale, commandErrorCode(error)),
+        owner: "expressions",
+      });
+    });
+  }
+
+  // Review M4: a personal sticker picked in a DM is sent as its own DM.
+  function sendSticker(sticker: PickedSticker) {
+    if (sticker.kind !== "personal") return;
+    const replyTo = strip.reply?.targetId ?? null;
+    strip.clear();
+    void sendDirectSticker(peerAccountId, sticker.stickerId, sticker.title, replyTo).catch((error) => {
+      toast.show({
+        tone: "danger",
+        title: commandErrorMessage(locale, commandErrorCode(error)),
+        owner: "expressions",
+      });
+    });
+  }
 
   function insertEmoji(emoji: string) {
     const { start, end } = currentSelection(input.current, latestDraft.current);
@@ -328,6 +367,8 @@ export function MessageComposer({
           )
         }
         onAttach={() => void dmTray.pick(target)}
+        onCreatePoll={() => setPollOpen(true)}
+        createPollLabel={messages.scopedSpaces.pollCreate}
         onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
         attachBusy={tray.work?.kind === "picking" || tray.work?.kind === "adding"}
         maxLength={limit}
@@ -337,7 +378,9 @@ export function MessageComposer({
         placeholder={isMobileRuntime() ? text.mobileComposerPlaceholder : text.composerPlaceholder(peerName)}
         label={text.composerLabel(peerName)}
         inputRef={input}
-        trailing={<EmojiPicker onPick={insertEmoji} />}
+        trailing={
+          <ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker} />
+        }
         onPaste={onPaste}
         onInputKeyDown={mention.onKeyDown}
         onInputSelect={mention.onSelect}
@@ -358,6 +401,32 @@ export function MessageComposer({
           attach: files.attachFiles,
           counter: (count, max) =>
             text.byteCount(numbers.format(count), numbers.format(max)),
+        }}
+      />
+      <PollCreateDialog
+        open={pollOpen}
+        busy={pollBusy}
+        onClose={() => { if (!pollBusy) setPollOpen(false); }}
+        onCreate={async (poll: NewPoll) => {
+          setPollBusy(true);
+          try {
+            const sent = await sendDirectPoll(
+              peerAccountId,
+              poll.question,
+              poll.options,
+              poll.multiple,
+              poll.showVoters,
+              poll.endsAtMs,
+            );
+            setPollOpen(false);
+            // The message went out and its options are kept to send again
+            // (on retry or the next start); say so once.
+            if (sent.setupFailed) showPollFailure("poll_setup_failed");
+          } catch (error) {
+            showPollFailure(commandErrorCode(error));
+          } finally {
+            setPollBusy(false);
+          }
         }}
       />
       {mention.list}

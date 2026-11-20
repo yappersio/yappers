@@ -263,6 +263,11 @@ impl MailboxRepository<'_> {
         if roster.epoch != current.row().epoch {
             return Err(MailboxError::PendingAuthority);
         }
+        if request.member_device != device.device_id() {
+            return Err(MailboxError::Integrity("wake grant member device"));
+        }
+        let slot = hub_crypto::mailbox::slot_id(device.signing_key().public_key(), request.store)
+            .map_err(|_| MailboxError::Integrity("wake grant slot"))?;
         let secret = MailboxSecret::from_bytes(current.row().mrs.into());
         let tag = *secret.space_wake_grant_tag(
             request.store,
@@ -288,18 +293,21 @@ impl MailboxRepository<'_> {
                 || old.id != id
                 || old.ext.allocation_tag != Some(tag)
                 || old_grant.as_ref().is_none_or(|grant| {
-                    grant.id != id || grant.waker_endpoint != *request.waker.as_bytes()
+                    grant.id != id
+                        || grant.slot != slot
+                        || grant.waker_endpoint != *request.waker.as_bytes()
                 }))
         {
             return Err(MailboxError::Integrity("current own wake grant derivation"));
         }
         let unchanged = match (request.active, old_grant.as_ref()) {
             (true, Some(grant)) => {
-                grant.state == GrantState::ACTIVE
+                grant.slot == slot
+                    && grant.state == GrantState::ACTIVE
                     && grant.wakes_per_hour == request.wakes_per_hour
                     && grant.not_after_ms > request.renew_before_ms
             }
-            (false, Some(grant)) => grant.state == GrantState::REVOKED,
+            (false, Some(grant)) => grant.slot == slot && grant.state == GrantState::REVOKED,
             (_, None) => {
                 if request.active {
                     false
@@ -331,6 +339,7 @@ impl MailboxRepository<'_> {
         };
         let grant = WakeGrant {
             id,
+            slot,
             waker_endpoint: request.waker.into_bytes(),
             revision,
             wakes_per_hour: request.wakes_per_hour,

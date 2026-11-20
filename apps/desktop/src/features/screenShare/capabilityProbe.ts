@@ -17,6 +17,11 @@
 //     one-to-one call), and its low shape at 320x180 with `prefer-software` (MD-10). H.264 only:
 //     a software VP8 encoder runs a phone hot. `cameraPreset` stays the "this device can send a
 //     camera" answer.
+//   - A video device (a camera, or a virtual one such as OBS Virtual Camera) streamed as the
+//     screen track: where the host allows a camera on a desktop and the webview has the camera's
+//     tools, `devicePresets` are the same presets with the page's own encoder. In the webview
+//     they are the screen's answer; on macOS, whose screen is native, the page's encoders are
+//     probed for them, since the device is captured and encoded by the page.
 //   - The codecs this device decodes -- H.264 at levels 4.0, 4.2 and 5.1, and VP8 -- are what a
 //     watch tells the sharer, which refuses a viewer that decodes the codec it sends. The highest
 //     H.264 level travels in `h264Level` (40, 42 or 51; 0 without H.264).
@@ -40,6 +45,7 @@ import {
   type Size,
 } from "./screenSharePresets";
 import { hasVideoFrameSource } from "./cameraFrames";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 /** A preset, and the encoder this device would use for it. */
 export interface PresetCapability extends ScreenSharePreset {
@@ -73,6 +79,11 @@ export interface ScreenShareCapabilities {
   cameraMainSmall?: CameraEncodingPlan | null;
   /** The camera's 320x180 low encoding in software, `null` where it cannot run. */
   cameraLow?: CameraEncodingPlan | null;
+  /**
+   * The presets a video device is streamed at as the screen track, with the page's encoder;
+   * empty (or absent) where this device streams no video device.
+   */
+  devicePresets?: PresetCapability[];
 }
 
 /** A camera's low main shape: a phone outside a one-to-one call caps at 360p30. */
@@ -286,7 +297,8 @@ async function probeCamera(
 
 /**
  * What this device can share and watch. `capture` is the host's word on how it captures
- * (`ScreenShareSettings.capture`); `cameraEncodings` is the host's fixed camera table.
+ * (`ScreenShareSettings.capture`); `cameraEncodings` is the host's fixed camera table;
+ * `videoDevices` says a desktop may stream a video device as its screen track.
  */
 export async function probeScreenShareCapabilities(
   presets: readonly ScreenSharePreset[],
@@ -294,6 +306,7 @@ export async function probeScreenShareCapabilities(
   environment: ProbeEnvironment,
   camera = false,
   cameraEncodings: readonly CameraEncoding[] = [],
+  videoDevices = false,
 ): Promise<ScreenShareCapabilities> {
   const native = capture === "native";
   const webview = capture === "webview" && environment.hasCapture;
@@ -307,6 +320,17 @@ export async function probeScreenShareCapabilities(
     probeDecoders(environment),
   ]);
   const offered = presets.map((preset, index) => ({ ...preset, encoder: encoders[index] ?? null }));
+  const devices = camera && videoDevices && environment.hasCamera;
+  const devicePresets = !devices
+    ? []
+    : webview
+      ? offered
+      : await Promise.all(
+        presets.map(async (preset) => ({
+          ...preset,
+          encoder: await chooseEncoder(preset, environment),
+        })),
+      );
   const cameraPlan =
     camera && environment.hasCamera
       ? await probeCamera(presets, cameraEncodings, environment)
@@ -321,16 +345,29 @@ export async function probeScreenShareCapabilities(
     cameraMain: cameraPlan.main,
     cameraMainSmall: cameraPlan.mainSmall,
     cameraLow: cameraPlan.low,
+    devicePresets,
   };
 }
 
-/** The preset of `resolution` at `frameRate`, if the host lists it. */
+/** What the screen track streams: a screen or window, or a video device. */
+export type ShareSource = "screen" | "device";
+
+/** The presets of `source`: the screen's, or a video device's (the page's own encoders). */
+export function presetsFor(
+  capabilities: ScreenShareCapabilities,
+  source: ShareSource,
+): PresetCapability[] {
+  return source === "device" ? (capabilities.devicePresets ?? []) : capabilities.presets;
+}
+
+/** The preset of `resolution` at `frameRate`, if the host lists it for `source`. */
 export function presetOf(
   capabilities: ScreenShareCapabilities,
   resolution: ScreenSharePreset["resolution"],
   frameRate: ScreenSharePreset["frameRate"],
+  source: ShareSource = "screen",
 ): PresetCapability | undefined {
-  return capabilities.presets.find(
+  return presetsFor(capabilities, source).find(
     (preset) => preset.resolution === resolution && preset.frameRate === frameRate,
   );
 }
@@ -360,6 +397,7 @@ export function createCapabilityLoader(dependencies: {
             dependencies.environment(),
             settings.camera,
             settings.cameraEncodings,
+            !isMobileRuntime(),
           ),
         )
         .then((capabilities) => {

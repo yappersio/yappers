@@ -1363,6 +1363,8 @@ pub struct ScopedSyncHandle {
     /// Whether a join exchange just ran over this session, on either side: see
     /// [`Self::mark_joined`].
     joined: bool,
+    /// Multi-account Seeder: the shared session permit this session holds while it lives.
+    seeder_permit: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 /// Local close accounting only; this does not grant transport authority.
@@ -1391,6 +1393,11 @@ fn exchange_status(opening: &Opening) -> OpeningStatus {
 }
 
 impl ScopedSyncHandle {
+    /// Multi-account Seeder: keeps `permit` until this session is dropped.
+    pub(super) fn hold_seeder_permit(&mut self, permit: Option<tokio::sync::OwnedSemaphorePermit>) {
+        self.seeder_permit = permit;
+    }
+
     /// Marks this session as the one a join exchange just ran over -- the joiner's, or the
     /// issuer's that admitted it -- which the joiner's history still has to cross: a double
     /// dial does not end it for a while (`super::session_runtime`'s `install_session`).
@@ -1660,6 +1667,7 @@ pub fn spawn_scoped_sync(
         peer_device,
         serving,
         joined: false,
+        seeder_permit: None,
     }
 }
 
@@ -1775,6 +1783,7 @@ pub(super) fn spawn_from_established_stream(
         peer_device,
         serving,
         joined: false,
+        seeder_permit: None,
     }
 }
 
@@ -1799,7 +1808,8 @@ pub(super) fn spawn_from_established_stream(
 /// [`super::establish_and_join_scoped_session`] ever runs -- so this
 /// function itself needs no visibility classification of its own: an
 /// `Invitee` join or a join-link `Requester` exchange, neither ever refused
-/// by this cap, simply never reaches this call at all. Best-effort, exactly
+/// by this cap, reaches this call only on a serving-only app (multi-account
+/// Seeder), which never acts as a join issuer. Best-effort, exactly
 /// like every other close this module ever writes: a failure to get the
 /// close frame onto the wire is reported to the caller (for logging only)
 /// but never changes the outcome -- the session was already refused the
@@ -2221,6 +2231,7 @@ async fn run_scoped_sync_loop_body(
     profiles.start(queue);
     // #51: the reaction states of the newest messages, by summary.
     super::reaction_sync::session_started(app, room_id, peer_account_id, queue, None);
+    super::poll_sync::session_started(app, room_id, peer_account_id, queue, None);
     // P-PRESENCE-SCALE D2 and D4: the channel this device views, and the
     // mention notices waiting for this peer.
     viewing.tell(queue);
@@ -2333,6 +2344,7 @@ async fn run_scoped_sync_loop_body(
             .reaction_continuations
             .values()
             .map(|(due, _)| *due)
+            .chain(peer.poll_continuations.values().map(|(due, _)| *due))
             .min();
         let history_due = peer.history_session.as_ref().and_then(|session| {
             app.scoped_room_runtime.history_backfill().next_due(
@@ -2471,6 +2483,42 @@ async fn run_scoped_sync_loop_body(
                         if !queued {
                             peer.reaction_continuations
                                 .insert(topic, (now + Duration::from_secs(1), next));
+                        }
+                    }
+                }
+                let ready: Vec<_> = peer
+                    .poll_continuations
+                    .iter()
+                    .filter_map(|(topic, (due, _))| (*due <= now).then_some(*topic))
+                    .collect();
+                for topic in ready {
+                    let (_, cursor) = peer
+                        .poll_continuations
+                        .remove(&topic)
+                        .expect("due poll continuation");
+                    if gossip.peer_may_read(&topic) {
+                        let targets =
+                            hub_core::room_scoped_session::RoomScopedPollTargets::new(vec![
+                                hub_core::room_scoped_session::RoomScopedPollSummary {
+                                    target: cursor.target,
+                                    definition_digest: None,
+                                    votes: (0, [0; 16]),
+                                    ended_at_ms: None,
+                                },
+                            ])
+                            .expect("one target fits");
+                        let queued = queue.enqueue_live(RoomScopedFrame {
+                            version: WireVersion::new(),
+                            kind: RoomScopedFrameKind::PollStatesWant {
+                                topic,
+                                targets,
+                                cursor: Some(cursor),
+                                ext: Default::default(),
+                            },
+                        })?;
+                        if !queued {
+                            peer.poll_continuations
+                                .insert(topic, (now + Duration::from_secs(1), cursor));
                         }
                     }
                 }
@@ -2690,6 +2738,13 @@ async fn run_scoped_sync_loop_body(
                 voice.topics_gained(&gained, queue)?;
                 presence.topics_gained(&gained, queue);
                 profiles.topics_gained(&gained, queue);
+                super::poll_sync::session_started(
+                    app,
+                    room_id,
+                    peer_account_id,
+                    queue,
+                    Some(&gained),
+                );
                 super::reaction_sync::session_started(
                     app,
                     room_id,
@@ -2904,6 +2959,11 @@ async fn handle_inbound_frame(
             device_id,
             device_generation,
         } => {
+            // Multi-account Seeder: a serving-only app neither stops counting the seals nor
+            // seals again; another `manage_channels` device answers.
+            if app.serving_only() {
+                return Ok(LoopControl::Continue);
+            }
             if let Some(channel_id) = super::key_wanted::disown(
                 app,
                 room_id,
@@ -2964,6 +3024,49 @@ async fn handle_inbound_frame(
                     topic,
                     &targets,
                     &mut peer.reaction_answers,
+                    cursor,
+                );
+            }
+            Ok(LoopControl::Continue)
+        }
+        // Polls: see `super::poll_sync`. A record's signature and its
+        // author's or voter's standing decide, never the peer that relays
+        // it; a peer that may not read the channel is ignored.
+        RoomScopedFrameKind::PollStates { topic, poll } => {
+            if gossip.peer_may_read(&topic)
+                && let Some(channel_id) = super::poll_sync::channel_of(app, room_id, topic)
+                && let Ok(Some(accepted)) = app
+                    .scoped_rooms()
+                    .receive_poll_states(device, room_id, channel_id, poll.clone())
+            {
+                super::poll_sync::forward(
+                    app,
+                    room_id,
+                    vec![super::poll_sync::from_wire(accepted)],
+                    Some(voice.session),
+                );
+            }
+            if gossip.peer_may_read(&topic) && let Some(next) = poll.next {
+                let due = tokio::time::Instant::now();
+                peer.poll_continuations.insert(topic, (due, next));
+            }
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::PollStatesWant {
+            topic,
+            targets,
+            cursor,
+            ..
+        } => {
+            if gossip.peer_may_read(&topic) {
+                super::poll_sync::serve(
+                    app,
+                    room_id,
+                    peer_account_id,
+                    queue,
+                    topic,
+                    targets.as_slice(),
+                    &mut peer.poll_answers,
                     cursor,
                 );
             }
@@ -8438,6 +8541,16 @@ struct PeerKnowledge {
     history_budget: HistoryBudget,
     /// #51: the reaction states this session may still be answered.
     reaction_answers: super::reaction_sync::AnswerBudget,
+    /// Polls: the vote pages this session may still be answered.
+    poll_answers: super::poll_sync::AnswerBudget,
+    /// Polls: the cursors of this session's poll catch-up.
+    poll_continuations: BTreeMap<
+        RoomScopeId,
+        (
+            tokio::time::Instant,
+            hub_core::room_scoped_session::RoomScopedPollCursor,
+        ),
+    >,
     reaction_continuations: BTreeMap<
         RoomScopeId,
         (
@@ -9960,9 +10073,6 @@ fn answer_history_pull(
 /// objects and the frame: the page's operations in run order, the floors
 /// naming each run's first (seeded) operation, its `next`, and `within` when
 /// its last run stopped inside a segment.
-/// One order-2 step: the chain, the position, whether it starts a run and
-/// the run's cap (the next recorded anchor above its seed).
-type HistoryStep = (index::HistoryChain, u64, RoomOperationId, bool, u64);
 /// A segment read after `within`: its operations, whether it completed, and
 /// the last position served when it did not.
 type HistorySegmentAfter = (
@@ -10516,10 +10626,29 @@ pub(super) fn serve_history_walk_for_test(
     Ok((parts.operations.len(), parts.next))
 }
 
+/// Test-only: [`serve_history_tails`] with a chosen work budget, returning
+/// how many operations the page carries and its continuation.
+#[cfg(test)]
+pub(super) fn serve_history_tails_for_test(
+    store: &Store,
+    room_id: RoomId,
+    channel: RoomChannelId,
+    pull: &hub_core::room_scoped_session::RoomScopedHistoryPull,
+    since: u64,
+    limit: usize,
+    work: usize,
+) -> Result<(usize, Option<(u64, RoomOperationId)>), ScopedSyncError> {
+    let mut work = work;
+    let parts = serve_history_tails(store, room_id, channel, pull, since, limit, &mut work)?;
+    Ok((parts.operations.len(), parts.next))
+}
+
 /// Serves order 2 (P-RANGED-HISTORY, 2026-11-16): per chain in the fixed
 /// walk order, the one segment that starts at or before `since` and runs to
 /// the next recorded anchor above its seed (or its tip). `before` stays a
-/// chain position `(seq, operation)`.
+/// chain position `(seq, operation)`. The work bound ends the page at the
+/// last position it served -- or at the last skipped chain's tip when it
+/// served nothing -- never an `Unsupported` that disables ranged history.
 fn serve_history_tails(
     store: &Store,
     room_id: RoomId,
@@ -10535,52 +10664,102 @@ fn serve_history_tails(
         && place.channel_id == channel
         && place.seq == seq
     {
-        let chain = index::HistoryChainRef::of(&place);
-        if let Some((seed_seq, _)) = index::history_seed_below(store, &chain, since, work)? {
-            let cap = index::history_next_anchor_after(store, &chain, seed_seq, work)?
-                .unwrap_or(u64::MAX);
-            if seq >= seed_seq && seq < cap {
-                current = Some((index::HistoryChain::of(&place), seq, operation_id, cap));
+        let chain = index::HistoryChain::of(&place);
+        match index::history_seed_below(store, &chain.reference(), since, work) {
+            Ok(Some((seed_seq, _))) => {
+                match index::history_next_anchor_after(store, &chain.reference(), seed_seq, work) {
+                    Ok(cap) => {
+                        let cap = cap.unwrap_or(u64::MAX);
+                        current = Some(if seq >= seed_seq && seq < cap {
+                            (chain, seq, operation_id, cap)
+                        } else {
+                            // The cursor is at or above this chain's run: the
+                            // page continues after the chain.
+                            (chain, seq, operation_id, 0)
+                        });
+                    }
+                    Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                        return Ok(HistoryPageParts {
+                            operations: Vec::new(),
+                            seeds: Vec::new(),
+                            next: pull.before,
+                            within: None,
+                        });
+                    }
+                    Err(error) => return Err(error.into()),
+                }
             }
+            // The chain has no seed below the window: skip it next time too.
+            Ok(None) => current = Some((chain, seq, operation_id, 0)),
+            Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                return Ok(HistoryPageParts {
+                    operations: Vec::new(),
+                    seeds: Vec::new(),
+                    next: pull.before,
+                    within: None,
+                });
+            }
+            Err(error) => return Err(error.into()),
         }
     }
     let mut operations = Vec::new();
     let mut seeds = Vec::new();
     let mut complete = false;
+    let mut next = None;
     while operations.len() < limit {
-        let step = history_page_step(store, room_id, channel, since, current, work)?;
-        let Some((chain, seq, operation_id, seed, cap)) = step else {
-            complete = true;
-            break;
+        let step = match history_page_step(store, room_id, channel, since, current, work) {
+            Ok(step) => step,
+            Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                next = next.or(pull.before);
+                break;
+            }
+            Err(error) => return Err(error.into()),
         };
-        if seed && seeds.len() == ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS {
-            break;
+        match step {
+            HistoryPageStep::Serve(chain, seq, operation_id, seed, cap) => {
+                if seed && seeds.len() == ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS {
+                    break;
+                }
+                let operation = history_operation(store, &chain.reference(), seq, operation_id)?;
+                if seed {
+                    seeds.push(history_floor(&operation)?);
+                }
+                operations.push(operation);
+                current = Some((chain, seq, operation_id, cap));
+                next = Some((seq, operation_id));
+            }
+            HistoryPageStep::Paused(skip) => {
+                next = next.or_else(|| skip.map(|(_, (seq, operation_id))| (seq, operation_id)));
+                break;
+            }
+            HistoryPageStep::Done => {
+                complete = true;
+                break;
+            }
         }
-        let operation = history_operation(store, &chain.reference(), seq, operation_id)?;
-        if seed {
-            seeds.push(history_floor(&operation)?);
-        }
-        operations.push(operation);
-        current = Some((chain, seq, operation_id, cap));
     }
-    let next = if complete {
-        None
-    } else {
-        current.map(|(_, seq, operation_id, _)| (seq, operation_id))
-    };
     Ok(HistoryPageParts {
         operations,
         seeds,
-        next,
+        next: if complete { None } else { next },
         within: None,
     })
+}
+
+/// One order-2 step: serve a position, or stop where the work bound ended
+/// the page with the last chain known to have no seed below the window.
+enum HistoryPageStep {
+    Serve(index::HistoryChain, u64, RoomOperationId, bool, u64),
+    Paused(Option<(index::HistoryChain, (u64, RoomOperationId))>),
+    Done,
 }
 
 /// The position an order-2 page serves after `current`, the last one served:
 /// the next position on `current`'s chain while it stays below the run's cap
 /// (the next recorded anchor above its seed), else the seed of the next
-/// chain that has an anchor at or before `since`, marked `true`, else `None`
-/// once the channel's last chain is done.
+/// chain that has an anchor at or before `since`, marked `true`, else `Done`
+/// once the channel's last chain is done. A `Paused` step names the last
+/// chain the scan skipped because it has no seed below the window.
 fn history_page_step(
     store: &Store,
     room_id: RoomId,
@@ -10588,26 +10767,55 @@ fn history_page_step(
     since: u64,
     current: Option<(index::HistoryChain, u64, RoomOperationId, u64)>,
     work: &mut usize,
-) -> Result<Option<HistoryStep>, ScopedRoomError> {
+) -> Result<HistoryPageStep, ScopedRoomError> {
     if let Some((chain, seq, operation_id, cap)) = current
-        && let Some((next_seq, next_op)) =
-            index::history_successor(store, &chain.reference(), seq, operation_id, work)?
-        && next_seq < cap
+        && cap != 0
     {
-        return Ok(Some((chain, next_seq, next_op, false, cap)));
+        match index::history_successor(store, &chain.reference(), seq, operation_id, work) {
+            Ok(Some((next_seq, next_op))) if next_seq < cap => {
+                return Ok(HistoryPageStep::Serve(chain, next_seq, next_op, false, cap));
+            }
+            Ok(_) => {}
+            Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                return Ok(HistoryPageStep::Paused(None));
+            }
+            Err(error) => return Err(error),
+        }
     }
     let mut after = current.map(|(chain, ..)| chain);
-    while let Some(chain) = index::history_next_chain(store, room_id, channel, after, work)? {
-        if let Some((seq, operation_id)) =
-            index::history_seed_below(store, &chain.reference(), since, work)?
-        {
-            let cap = index::history_next_anchor_after(store, &chain.reference(), seq, work)?
-                .unwrap_or(u64::MAX);
-            return Ok(Some((chain, seq, operation_id, true, cap)));
+    let mut skip = None;
+    loop {
+        let (chain, tip) =
+            match index::history_next_chain_with_tip(store, room_id, channel, after, work) {
+                Ok(Some(found)) => found,
+                Ok(None) => return Ok(HistoryPageStep::Done),
+                Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                    return Ok(HistoryPageStep::Paused(skip));
+                }
+                Err(error) => return Err(error),
+            };
+        match index::history_seed_below(store, &chain.reference(), since, work) {
+            Ok(Some((seq, operation_id))) => {
+                let cap =
+                    match index::history_next_anchor_after(store, &chain.reference(), seq, work) {
+                        Ok(cap) => cap.unwrap_or(u64::MAX),
+                        Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                            return Ok(HistoryPageStep::Paused(skip));
+                        }
+                        Err(error) => return Err(error),
+                    };
+                return Ok(HistoryPageStep::Serve(chain, seq, operation_id, true, cap));
+            }
+            Ok(None) => {
+                skip = Some((chain, tip));
+                after = Some(chain);
+            }
+            Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                return Ok(HistoryPageStep::Paused(skip));
+            }
+            Err(error) => return Err(error),
         }
-        after = Some(chain);
     }
-    Ok(None)
 }
 
 /// The page `pull` answers with for `peer_account`, its charged cost and the

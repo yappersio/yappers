@@ -222,12 +222,9 @@ impl SpaceWaker {
         let Some(index) = room_index(&self.app, &mut self.rooms, room_id, now_ms) else {
             return;
         };
-        let online = app
-            .scoped_rooms()
-            .space_wake_online_accounts(room_id, now_ms);
         let targets = app
             .scoped_rooms()
-            .space_wake_targets(room_id, channel_id, &facts, index, &online, now_ms);
+            .space_wake_targets(room_id, channel_id, &facts, index, now_ms);
         if targets.is_empty() {
             return;
         }
@@ -429,6 +426,11 @@ fn room_index<'a>(
     room_id: RoomId,
     now_ms: u64,
 ) -> Option<&'a RoomRegistrationIndex> {
+    // A role or member change since the index was built invalidates it even
+    // between two passes: a role assigned after it must receive its mention.
+    for room in app.sibling_wake.take_space_wake_registration_rooms() {
+        rooms.remove(&room);
+    }
     if let std::collections::btree_map::Entry::Vacant(entry) = rooms.entry(room_id) {
         let rows = app.store().space_wake_registrations(room_id).ok()?;
         let mut live = Vec::with_capacity(rows.len());

@@ -194,13 +194,15 @@ pub use dm_history_status::DmHistorySyncStatusResponse;
 pub(crate) use dm_history_status::spawn_status_forwarder;
 pub use message::{
     ClearConversationHistoryResponse, ConversationAroundResponse, ConversationPageResponse,
-    ConversationPlaceholderSnapshot, DirectPinnedMessagesResponse, MarkConversationReadResponse,
+    ConversationPlaceholderSnapshot, DirectPinnedMessagesResponse, DirectPollResponse, GifInput,
+    MarkConversationReadResponse,
 };
 mod packet;
+#[cfg(all(test, windows))]
+use friendship::FriendDeliveryPathSnapshot;
 #[cfg(test)]
 use friendship::{
-    FriendDeliveryPathSnapshot, MAX_DISPLAY_NAME_INPUT_BYTES, MAX_FRIEND_INVITE_INPUT_BYTES,
-    normalize_friend_invite_input,
+    MAX_DISPLAY_NAME_INPUT_BYTES, MAX_FRIEND_INVITE_INPUT_BYTES, normalize_friend_invite_input,
 };
 pub use packet::{
     ActivityCursorSnapshot, ActivityPageResponse, DeliveryActionResponse, MessageDeliverySnapshot,
@@ -250,7 +252,7 @@ pub use attachment_selections::{
 mod composer_attachments;
 pub(crate) use composer_attachments::PASTED_PIECE_MAX_BYTES;
 pub use composer_attachments::{
-    AttachmentSelectionBase, PASTED_HEADER, PasteProgress, pasted_header,
+    AttachmentSelectionBase, PASTED_HEADER, PasteProgress, PastedTarget, pasted_header,
 };
 mod connected_peers;
 mod device;
@@ -334,6 +336,7 @@ use scoped_fetch_cancellation::ScopedFetchCancellations;
 mod scoped_channel_access;
 mod scoped_channel_permissions;
 mod scoped_dashboard;
+mod scoped_expressions;
 mod scoped_moderation;
 pub use reporting::{ReportFactsResponse, ReportInput, ReportReceiptResponse, ReportsResponse};
 mod scoped_moderation_log;
@@ -358,7 +361,7 @@ mod screen_share;
 pub(crate) mod settings_file;
 mod webxdc_catalog;
 use webxdc_catalog::DesktopWebxdcCatalog;
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) mod webxdc;
 use push_settings::DesktopPushSettings;
 pub use push_settings::{PushSettingsResponse, PushWakeResponse};
@@ -373,6 +376,10 @@ pub use scoped_channel_access::{
 pub use scoped_channel_permissions::{
     ScopedCategoryPermissionsResponse, ScopedChannelPermissionsResponse,
     ScopedPermissionTargetInput,
+};
+pub use scoped_expressions::{
+    ExpressionsStickerDto, ScopedExpressionsListResponse, ScopedGiphyRatingResponse,
+    StickerSendInput,
 };
 pub use scoped_moderation::{
     ScopedPrunePreviewResponse, ScopedPurgePreviewResponse, ScopedSendPacingResponse,
@@ -395,8 +402,9 @@ pub use scoped_spaces::{
     ScopedCreateSpaceResponse, ScopedDeleteMessageResponse, ScopedInviteLinkResponse,
     ScopedMarkChannelReadResponse, ScopedMarkSpaceReadResponse, ScopedMessagePageResponse,
     ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
-    ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse,
-    ScopedSpaceListResponse, ScopedSyncingSpaceLeaveResponse, ScopedTextReferenceInput,
+    ScopedPinnedMessagesResponse, ScopedPollVotersResponse, ScopedRedeemInviteLinkResponse,
+    ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSyncingSpaceLeaveResponse,
+    ScopedTextReferenceInput,
 };
 use scoped_voice::DesktopVoice;
 pub use scoped_voice::{
@@ -701,7 +709,7 @@ impl DesktopShutdownOutcome {
         self.clean
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     #[must_use]
     pub const fn revision(self) -> Option<u64> {
         self.revision
@@ -988,6 +996,8 @@ pub enum DesktopStateError {
     MessageHistory,
     /// Test round 1, T20: a DM reply named a DM of another conversation.
     DirectMessageReplyOutsideConversation,
+    /// A GIF reference failed the GIPHY media grammar.
+    GifInvalid,
     /// P-MULTI-DEVICE-DM, D4: an edit or delete named no own DM of the
     /// conversation that this device holds.
     DirectMessageChangeUnavailable,
@@ -995,6 +1005,20 @@ pub enum DesktopStateError {
     DirectMessageEditEmpty,
     DirectMessageReactionUnavailable,
     DirectMessageReactionAtCapacity,
+    /// Polls: a marked poll message's fixed fallback text is not editable.
+    PollMessageNotEditable,
+    /// Polls: the target has no definition this device holds.
+    PollNotFound,
+    /// Polls: the vote or end arrived after the effective end.
+    PollClosed,
+    /// Polls: the author already ended this poll.
+    PollAlreadyEnded,
+    /// Polls: only the poll message's author may end it.
+    PollNotAuthor,
+    /// Polls: the choice set does not fit the poll.
+    PollInvalidChoices,
+    /// Polls: the fallback message went out but its definition did not.
+    PollSetupFailed,
     /// #142: the DM to pin is not held in this conversation.
     DmPinTargetMissing,
     ContentResourcePolicy,
@@ -2227,6 +2251,38 @@ impl DesktopState {
         revision: u64,
     ) -> Result<AppSnapshot, DesktopStateError> {
         hub_app::run_store_work(|| self.build_snapshot(account, revision))
+    }
+
+    /// Multi-account Seeder: opens this inactive slot's blob store the way the open account's
+    /// content start does (damage recovery and pin reconciliation included) and answers it.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) async fn open_seeder_blobs(&self) -> Result<FilesystemBlobStore, String> {
+        self.initialize_content_storage()
+            .await
+            .map_err(|error| error.to_string())?;
+        self.content_blobs
+            .lock()
+            .await
+            .clone()
+            .ok_or_else(|| "the content store did not open".to_owned())
+    }
+
+    /// Multi-account Seeder: shuts this inactive slot's blob store down, so a full open of the
+    /// slot finds it free. Nothing when none was opened.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) async fn close_seeder_blobs(&self) {
+        let blobs = self.content_blobs.lock().await.take();
+        if let Some(blobs) = blobs
+            && let Err(error) = blobs.shutdown().await
+        {
+            tracing::warn!(%error, "inactive runtime: the blob store did not shut down cleanly");
+        }
+    }
+
+    /// Since when this slot hides its status from its Spaces, while sharing is off.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn presence_hidden_since_ms(&self) -> Option<u64> {
+        self.presence_settings.hidden_since_ms()
     }
 
     pub(crate) async fn initialize_content_storage(
@@ -4037,7 +4093,7 @@ impl DesktopState {
     /// `network_owner_transition`, as before. `None` once the account is no
     /// longer this state's own or the state shuts down; otherwise the
     /// revision the refreshed condition is told with.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub async fn refresh_network_after_invalidation(
         &self,
         invalidated_account_id: AccountId,
@@ -4783,7 +4839,7 @@ mod friend_control_tests;
 #[cfg(test)]
 #[path = "state/joiner_pairing_lock_tests.rs"]
 mod joiner_pairing_lock_tests;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[path = "state/light_tests.rs"]
 mod light_tests;
 #[cfg(test)]
@@ -5083,5 +5139,13 @@ mod route_refresh_binding_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "runtime-e2e")]
+impl DesktopState {
+    /// The durable store, for the release gate's read-only fingerprint diagnostics.
+    pub(crate) fn runtime_e2e_store(&self) -> &hub_store::Store {
+        self.app.store()
+    }
+}
+
+#[cfg(all(test, windows))]
 mod mailbox_test_support;

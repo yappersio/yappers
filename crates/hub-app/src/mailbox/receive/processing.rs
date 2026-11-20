@@ -316,7 +316,10 @@ pub(crate) fn classify_packet(packet: &PacketEnvelope) -> MailboxResult<ReceiveC
         | Content::DirectMessageEdit
         | Content::DirectMessageDelete
         | Content::DirectMessageReaction
-        | Content::DirectMessagePin => Ok(ReceiveContent::DirectMessage),
+        | Content::DirectMessagePin
+        | Content::DirectMessagePoll
+        | Content::DirectMessagePollVote
+        | Content::DirectMessagePollEnd => Ok(ReceiveContent::DirectMessage),
         Content::Unknown => Ok(ReceiveContent::UnknownContent),
         _ => Ok(ReceiveContent::OtherKnown),
     }

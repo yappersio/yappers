@@ -95,6 +95,10 @@ impl ScopedRoomUseCases {
         now_ms: u64,
         rooms: Option<&BTreeSet<RoomId>>,
     ) {
+        // Multi-account Seeder: a leave waits for the account to be open again.
+        if self.app.serving_only() {
+            return;
+        }
         let pending = match self.app.store().pending_leaves() {
             Ok(pending) => pending,
             Err(error) => {

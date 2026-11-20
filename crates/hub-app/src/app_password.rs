@@ -282,9 +282,8 @@ impl HubApp {
                     return;
                 }
                 let Ok(root) = self
-                    .store()
-                    .vault()
-                    .unlock_root_password(key, password, now_ms)
+                    .unlock_root_password_blocking(key, password, now_ms)
+                    .await
                 else {
                     return;
                 };
@@ -362,8 +361,8 @@ impl HubApp {
                 Some(root) => root,
                 None if root_sealed.protector_kind() == VaultProtectorKind::PasswordArgon2id => {
                     let current = current.ok_or(AppPasswordError::CurrentRequired)?;
-                    vault_store
-                        .unlock_root_password(root_key, &current, now_ms)
+                    self.unlock_root_password_blocking(root_key, &current, now_ms)
+                        .await
                         .map_err(|error| self.password_unlock_error(root_key, error, now_ms))?
                 }
                 None => vault_store
@@ -483,8 +482,8 @@ impl HubApp {
             Some(root_sealed) => Some(match self.app_password_open_root(account_id)? {
                 Some(root) => root,
                 None if root_sealed.protector_kind() == VaultProtectorKind::PasswordArgon2id => {
-                    vault_store
-                        .unlock_root_password(root_key, &current, now_ms)
+                    self.unlock_root_password_blocking(root_key, &current, now_ms)
+                        .await
                         .map_err(|error| self.password_unlock_error(root_key, error, now_ms))?
                 }
                 None => vault_store
@@ -614,6 +613,21 @@ impl HubApp {
             .is_some_and(|open| open.root.root().account_id() == account_id)
     }
 
+    /// Test-only: the open root reads as opened `by` earlier, as if its password had been
+    /// typed then.
+    #[cfg(test)]
+    pub(crate) fn backdate_open_root_for_test(&self, by: std::time::Duration) {
+        if let Some(open) = self
+            .app_password
+            .open_root
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            open.root.backdate_unlock_for_test(by);
+        }
+    }
+
     pub(crate) fn app_password_open_root(
         &self,
         account_id: AccountId,
@@ -629,8 +643,10 @@ impl HubApp {
         if open.root.root().account_id() != account_id {
             return Err(AppPasswordError::AccountNotInitialized);
         }
+        // H-A: the action's session limit counts from this handout, not from the password
+        // entry that opened the root, which may lie minutes before (a pairing comparison).
         open.root
-            .duplicate()
+            .duplicate_for_action()
             .map(Some)
             .map_err(AppPasswordError::Vault)
     }
@@ -1327,6 +1343,26 @@ fn unlock_sealed_device(
     store.vault().unlock_device_password(key, password, now_ms)
 }
 
+impl HubApp {
+    /// Opens the password-sealed root `key` on the blocking pool, as the device check does:
+    /// the Argon2 key derivation never stalls a runtime worker. A panic in it unwinds here,
+    /// as it would inline.
+    pub(crate) async fn unlock_root_password_blocking(
+        &self,
+        key: VaultKey,
+        password: &VaultPassword,
+        now_ms: u64,
+    ) -> Result<RootVaultSession, VaultAccessError> {
+        let store = Arc::clone(&self.store);
+        let password = password.clone();
+        tokio::task::spawn_blocking(move || {
+            store.vault().unlock_root_password(key, &password, now_ms)
+        })
+        .await
+        .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
+    }
+}
+
 pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, AppPasswordError> {
@@ -1371,6 +1407,7 @@ thread_local! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SwapFault {
     BeforeLanding,
+    #[cfg(windows)]
     AfterLanding,
 }
 
@@ -1381,7 +1418,7 @@ thread_local! {
 }
 
 /// Makes the next `replace_exact` of `kind` for `account_id` fail at `fault`.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn fail_next_vault_replace(
     account_id: AccountId,
     kind: VaultRecordKind,

@@ -15,6 +15,7 @@ use hub_core::{
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     codec::{decode_canonical_body, encode_canonical_body},
     fractional_index::OrderKey,
+    giphy::{GiphyGif, GiphyGifId, GiphyMediaUrl, GiphyTitle},
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, ManifestId, RoomCategoryId, RoomChannelId, RoomId,
         RoomOperationId,
@@ -593,6 +594,107 @@ fn owner_creates_space_and_channel_and_sends_text() {
         owner.device(),
     );
     assert_eq!(plaintext, Some("hello space".to_string()));
+}
+
+#[test]
+fn a_space_gif_is_a_fallback_text_message_with_a_validated_reference() {
+    let owner = TestAccount::create("gifs-space-owner");
+    let rooms = owner.app.scoped_rooms();
+    let room = rooms
+        .create_space(owner.device(), "GIF Space", 1_000)
+        .unwrap()
+        .room_id;
+    let channel = rooms
+        .create_channel(owner.device(), room, "general", 1_010)
+        .unwrap();
+    rooms
+        .ensure_writer_lane(owner.device(), room, channel, 1_020)
+        .unwrap();
+    let gif = GiphyGif {
+        id: GiphyGifId::parse("abc123").unwrap(),
+        title: GiphyTitle::sanitized("A waving crab"),
+        animated_url: GiphyMediaUrl::parse("https://media.giphy.com/media/abc123/giphy.gif")
+            .unwrap(),
+        still_url: GiphyMediaUrl::parse("https://media.giphy.com/media/abc123/giphy_s.gif")
+            .unwrap(),
+        width: 480,
+        height: 270,
+    };
+    let sent = rooms
+        .send_gif(owner.device(), room, channel, gif.clone(), None, 1_030)
+        .unwrap();
+    let page = rooms
+        .messages(
+            owner.device(),
+            room,
+            channel,
+            crate::scoped_room::ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    let view = page
+        .messages
+        .iter()
+        .find(|message| message.create_operation_id == sent.operation_id)
+        .expect("the GIF message is listed");
+    let crate::scoped_room::ScopedMessageContent::Available {
+        text,
+        attachments,
+        gif: marker,
+        gif_invalid,
+        sticker,
+    } = &view.content
+    else {
+        panic!("the GIF message carries content: {:?}", view.content);
+    };
+    // The wire carries the fallback line `GIF`; a reader with the marker
+    // hides it and shows the card instead.
+    assert_eq!(text.as_deref(), None);
+    assert!(attachments.is_empty());
+    assert!(!gif_invalid);
+    assert!(sticker.is_none());
+    assert_eq!(marker.as_ref().unwrap().gif.id.as_str(), "abc123");
+
+    let mut invalid = gif;
+    invalid.width = 0;
+    assert!(matches!(
+        rooms.send_gif(owner.device(), room, channel, invalid, None, 1_040),
+        Err(ScopedRoomError::InvalidGif)
+    ));
+}
+
+#[test]
+fn the_expressions_channel_is_created_once_and_hidden_from_the_channel_list() {
+    let owner = TestAccount::create("gifs-expressions-owner");
+    let rooms = owner.app.scoped_rooms();
+    let room = rooms
+        .create_space(owner.device(), "Expressions Space", 1_000)
+        .unwrap()
+        .room_id;
+    let general = rooms
+        .create_channel(owner.device(), room, "general", 1_010)
+        .unwrap();
+    let expressions = rooms
+        .create_expressions_channel(owner.device(), room, 1_020)
+        .unwrap();
+    assert_eq!(
+        rooms
+            .create_expressions_channel(owner.device(), room, 1_030)
+            .unwrap(),
+        expressions,
+        "a Space has one expressions channel"
+    );
+    assert_eq!(rooms.expressions_channel(room).unwrap(), Some(expressions));
+    let listed: Vec<_> = rooms
+        .channels(room)
+        .unwrap()
+        .into_iter()
+        .map(|channel| channel.channel_id)
+        .collect();
+    assert_eq!(listed, vec![general]);
+    assert!(!listed.contains(&expressions));
 }
 
 #[test]
@@ -3789,6 +3891,9 @@ fn pending_message_keeps_object_until_admitted() {
         super::ScopedMessageContent::Available {
             text: Some("hello pending".to_string()),
             attachments: Vec::new(),
+            gif: None,
+            gif_invalid: false,
+            sticker: None,
         }
     );
 }

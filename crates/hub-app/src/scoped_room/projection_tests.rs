@@ -593,6 +593,9 @@ fn recipient_reads_text_of_both_authors() {
             ScopedMessageContent::Available {
                 text: Some("hi from owner".to_string()),
                 attachments: Vec::new(),
+                gif: None,
+                gif_invalid: false,
+                sticker: None,
             }
         );
         let member_message = page
@@ -605,6 +608,9 @@ fn recipient_reads_text_of_both_authors() {
             ScopedMessageContent::Available {
                 text: Some("hi from member".to_string()),
                 attachments: Vec::new(),
+                gif: None,
+                gif_invalid: false,
+                sticker: None,
             }
         );
     }
@@ -1850,6 +1856,9 @@ fn author_edits_own_message_and_second_edit_supersedes_first() {
         ScopedMessageContent::Available {
             text: Some("v1".to_string()),
             attachments: Vec::new(),
+            gif: None,
+            gif_invalid: false,
+            sticker: None,
         }
     );
     assert!(!page.messages[0].edited);
@@ -1893,6 +1902,9 @@ fn author_edits_own_message_and_second_edit_supersedes_first() {
         ScopedMessageContent::Available {
             text: Some("v2".to_string()),
             attachments: Vec::new(),
+            gif: None,
+            gif_invalid: false,
+            sticker: None,
         }
     );
     assert!(page.messages[0].edited);
@@ -1928,6 +1940,9 @@ fn author_edits_own_message_and_second_edit_supersedes_first() {
         ScopedMessageContent::Available {
             text: Some("v3".to_string()),
             attachments: Vec::new(),
+            gif: None,
+            gif_invalid: false,
+            sticker: None,
         },
         "the second edit must supersede the first"
     );
@@ -2021,6 +2036,9 @@ fn author_deletes_own_message_and_projection_shows_deleted() {
         ScopedMessageContent::Available {
             text: Some("gone soon".to_string()),
             attachments: Vec::new(),
+            gif: None,
+            gif_invalid: false,
+            sticker: None,
         }
     );
 

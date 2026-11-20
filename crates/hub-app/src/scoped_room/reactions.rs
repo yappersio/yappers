@@ -43,7 +43,8 @@ use hub_room::{GovernanceState, ScopedRejectReason};
 
 use super::{
     ScopedMessageView, ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases, authoring,
-    channel_settings, governance, index, reaction_states, reaction_sync, require_text_channel,
+    channel_settings, governance, index, poll_states, poll_sync, reaction_states, reaction_sync,
+    require_text_channel,
 };
 use crate::StateInvalidationScope;
 
@@ -389,6 +390,7 @@ impl ScopedRoomUseCases {
             }
         }
         self.settle_reaction_targets(room_id, topic, &shown)?;
+        let mut poll_targets = Vec::new();
         for view in views.iter_mut() {
             view.role_mention = !view.newcomer
                 && !view.blocked_author
@@ -398,6 +400,7 @@ impl ScopedRoomUseCases {
                     if role_names.iter().any(|name| crate::sibling_wake::mentions_name(text,name.as_str())));
             let target = view.create_operation_id;
             if !shown.contains(&target) {
+                view.poll = None;
                 continue;
             }
             view.pinned = pinned.contains(&target);
@@ -408,8 +411,21 @@ impl ScopedRoomUseCases {
                 local_account_id,
                 MAX_SCOPED_REACTION_CHIPS,
             )?;
+            if view.poll.is_some() {
+                view.poll = poll_states::view(
+                    store,
+                    topic,
+                    target,
+                    local_account_id,
+                    view.author_account_id,
+                    state,
+                    channel_id,
+                )?;
+                poll_targets.push(target);
+            }
         }
         reaction_sync::want(&self.app, room_id, channel_id, &shown);
+        poll_sync::want(&self.app, room_id, channel_id, &poll_targets);
         self.mark_replies(device, room_id, channel_id, state, views)
     }
 

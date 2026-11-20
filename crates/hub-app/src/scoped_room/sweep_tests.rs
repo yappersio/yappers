@@ -263,6 +263,9 @@ fn available(text: &str) -> ScopedMessageContent {
     ScopedMessageContent::Available {
         text: Some(text.to_owned()),
         attachments: Vec::new(),
+        gif: None,
+        gif_invalid: false,
+        sticker: None,
     }
 }
 
@@ -614,6 +617,15 @@ async fn advance_until_watcher(mut condition: impl FnMut() -> bool) {
         for _ in 0..200 {
             tokio::task::yield_now().await;
         }
+    }
+    // The pass runs on a blocking thread the paused clock does not wait for: a fast machine
+    // can spend the yields above before it ends, so give it real time without advancing.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if condition() {
+            return;
+        }
+        tokio::task::yield_now().await;
     }
     panic!("the watcher never paid the owed rotation");
 }
@@ -1739,6 +1751,113 @@ async fn a_manager_device_that_admits_anothers_loss_owes_a_rotation() {
     })
     .await;
 
+    cancel.cancel();
+    sweeps.shutdown().await;
+}
+
+/// Multi-account Seeder (review HIGH-2): a manager device whose app only serves still records
+/// the room's owed rotation for a loss it admits (a local row, never a signed record), and
+/// authors nothing; its next full open pays the row, so the channel key rotates.
+#[tokio::test(start_paused = true)]
+async fn a_serving_only_manager_records_the_owed_rotation_its_full_open_pays() {
+    let owner = TestAccount::create("seeder-owed-owner");
+    let manager = TestAccount::create("seeder-owed-manager");
+    let carol = TestAccount::create("seeder-owed-carol");
+    let dave = TestAccount::create("seeder-owed-dave");
+    let now_ms = current_time_ms().expect("the local clock is readable");
+    let room_id = space_with_members(&owner, &[&manager, &carol, &dave], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room_id, manager.account_id(), 1_100)
+        .expect("appoint the manager");
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_200)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, dave.account_id(), now_ms - 1_000)
+        .expect("the first kick rotates in its batch");
+    import_space(&owner, &manager, room_id);
+    import_channel(&owner, &manager, room_id, channel);
+    import_lane(&owner, &manager, room_id, channel);
+    let before = current_epoch(&manager, room_id, channel);
+    let own_operations = || {
+        [
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel),
+        ]
+        .into_iter()
+        .map(|scope| {
+            authoring::fetch_scope_operations(manager.app.store(), scope)
+                .expect("read the scope")
+                .iter()
+                .filter(|operation| {
+                    operation.unsigned.id_body.author_account_id == manager.account_id()
+                })
+                .count()
+        })
+        .sum::<usize>()
+    };
+    let own_before = own_operations();
+
+    manager.app.set_serving_only();
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&manager.app, &manager.shared_device(), [room_id]);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
+        .expect("the second kick leaves an owed rotation");
+    import_space(&owner, &manager, room_id);
+    import_channel(&owner, &manager, room_id, channel);
+    import_lane(&owner, &manager, room_id, channel);
+    advance_until_watcher(|| {
+        manager
+            .app
+            .store()
+            .room_scoped_owed_rotation_earliest(room_id)
+            .expect("read the owed rotation")
+            .is_some()
+    })
+    .await;
+    // Well past the row's due time: a serving-only device still pays nothing.
+    tokio::time::advance(Duration::from_secs(300)).await;
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(current_epoch(&manager, room_id, channel), before);
+    assert_eq!(
+        own_operations(),
+        own_before,
+        "a serving-only manager authors nothing"
+    );
+    cancel.cancel();
+    sweeps.shutdown().await;
+
+    // The next full open of the same store pays the row.
+    manager.app.clear_serving_only_for_test();
+    let cancel = CancellationToken::new();
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
+    sweeps.watch(&manager.app, &manager.shared_device(), [room_id]);
+    advance_until_watcher(|| {
+        current_epoch(&manager, room_id, channel) != before
+            && manager
+                .app
+                .store()
+                .room_scoped_owed_rotation_earliest(room_id)
+                .expect("read the owed rotation")
+                .is_none()
+    })
+    .await;
     cancel.cancel();
     sweeps.shutdown().await;
 }

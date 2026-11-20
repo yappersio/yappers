@@ -62,7 +62,7 @@ use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 /// Every assignable permission ([`RoomPermissions`]) by its stable name, in
 /// ascending name order: the order every permission list crosses the bridge
 /// in, both ways (see this module's own doc).
-const SCOPED_PERMISSION_NAMES: [(&str, RoomPermissions); 21] = [
+const SCOPED_PERMISSION_NAMES: [(&str, RoomPermissions); 23] = [
     ("add_reactions", RoomPermissions::ADD_REACTIONS),
     ("attach_files", RoomPermissions::ATTACH_FILES),
     ("ban", RoomPermissions::BAN),
@@ -71,10 +71,12 @@ const SCOPED_PERMISSION_NAMES: [(&str, RoomPermissions); 21] = [
         RoomPermissions::DELETE_OTHERS_MESSAGES,
     ),
     ("edit_info", RoomPermissions::EDIT_INFO),
+    ("install_app", RoomPermissions::INSTALL_APP),
     ("invite", RoomPermissions::INVITE),
     ("join_voice", RoomPermissions::JOIN_VOICE),
     ("kick", RoomPermissions::KICK),
     ("manage_channels", RoomPermissions::MANAGE_CHANNELS),
+    ("manage_expressions", RoomPermissions::MANAGE_EXPRESSIONS),
     ("manage_roles", RoomPermissions::MANAGE_ROLES),
     ("manage_sounds", RoomPermissions::MANAGE_SOUNDS),
     ("manage_space", RoomPermissions::MANAGE_SPACE),
@@ -527,16 +529,18 @@ mod tests {
     use crate::state::ScopedErrorKind;
 
     /// Every permission name, in the order the bridge carries them.
-    const ALL_PERMISSIONS: [&str; 21] = [
+    const ALL_PERMISSIONS: [&str; 23] = [
         "add_reactions",
         "attach_files",
         "ban",
         "delete_others_messages",
         "edit_info",
+        "install_app",
         "invite",
         "join_voice",
         "kick",
         "manage_channels",
+        "manage_expressions",
         "manage_roles",
         "manage_sounds",
         "manage_space",

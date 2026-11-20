@@ -410,8 +410,12 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Yasakları kaldır";
       case "invite":
         return "Kişi davet et";
+      case "install_app":
+        return "Uygulama yükle";
       case "manage_channels":
         return "Kanalları yönet";
+      case "manage_expressions":
+        return "İfadeleri yönet";
       case "manage_roles":
         return "Rolleri yönet";
       case "manage_sounds":
@@ -702,6 +706,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   noChannelsTitle: "Henüz kanal yok",
   channelMissingTitle: "Bu kanal burada değil",
   channelMissingDescription: "Silindi ya da artık erişimin yok.",
+  channelAppUpdateTitle: "Bu uygulama odası daha yeni bir Yappers istiyor",
+  channelAppUpdateDescription: "Uygulama odası bir mini uygulamadır. Açmak için Yappers'ı güncelle.",
   spaceDepartedTitle: "Artık üye değilsin",
   invitePeople: "Kişi davet et",
   markAllRead: "Tümünü okundu işaretle",
@@ -736,6 +742,40 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   deleteMessageDetail: (channelName: string) =>
     `#${channelName} kanalındaki herkes için silinir.`,
   deleteFailed: "Mesaj silinemedi",
+
+  // Polls.
+  pollCreate: "Anket oluştur",
+  pollQuestion: "Soru",
+  pollOption: "Seçenek",
+  pollAddOption: "Seçenek ekle",
+  pollRemoveOption: "Seçeneği kaldır",
+  pollSingleChoice: "Tek seçim",
+  pollMultipleChoice: "Birden çok seçim",
+  pollShowVoters: "Kimin oy verdiğini göster",
+  pollShowVotersNote: "Kapalıyken yalnızca sayılar görünür. Oylar yine imzalıdır; inceleyen üyeler kimin oy verdiğini görebilir.",
+  pollCountsOnly: "Yalnızca sayılar",
+  pollNoEnd: "Bitiş yok",
+  pollOneHour: "1 saat",
+  pollOneDay: "1 gün",
+  pollThreeDays: "3 gün",
+  pollOneWeek: "1 hafta",
+  pollVotes: (count: number) => `${count} oy`,
+  pollVoters: "Oy verenler",
+  pollEnded: "Bitti",
+  pollEnd: "Anketi bitir",
+  pollEndTitle: "Bu anketi bitir?",
+  pollEndDetail: "Bundan sonra kimse oy veremez. Sonuçlar görünür kalır.",
+  pollFailed: "Anket güncellenemedi",
+  pollCreateFailed: "Anket oluşturulamadı",
+  pollVotersLoading: "Oy verenler yükleniyor…",
+  pollVotersEmpty: "Bu seçeneği henüz kimse seçmedi.",
+  pollLoadMore: "Daha fazla yükle",
+  pollVotersFailed: "Oy verenler yüklenemedi.",
+  pollOptionAria: (option: string, count: number, percent: number) => `${option}, ${count} oy, yüzde ${percent}`,
+  pollEndsIn: (label: string) => `${label} sonra biter`,
+  pollCreateAction: "Oluştur",
+  pollCounter: (used: number, max: number) => `${used}/${max}`,
+
   // Reactions and pins (S42d).
   reactionsLabel: "Tepkiler",
   addReaction: "Tepki ekle",

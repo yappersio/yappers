@@ -2,6 +2,7 @@ use super::super::join_link_tests::{
     TestAccount, has_message_text, loopback_endpoint_hint,
     owner_creates_space_with_history_and_join_link, settle, spawn_runtime, test_now_ms, wait_for,
 };
+use super::super::session_runtime::SessionEnd;
 use super::super::{ScopedJoinLinkRedemption, ScopedRoomSessionRuntime};
 use super::*;
 use crate::ScopedJoinLink;
@@ -575,6 +576,16 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         .count();
     if cooled_down {
         assert!(refusals >= 1, "{ends:?}");
+        let busy_ends = runs
+            .iter()
+            .filter(|(end, _)| matches!(end, SessionEnd::Busy(_)))
+            .count();
+        assert!(
+            runs.iter()
+                .all(|(_, streak)| usize::try_from(*streak).unwrap_or(usize::MAX) <= busy_ends),
+            "a long BUSY run never counts more ends than the BUSY ends it saw: \
+             {runs:?}, {ends:?}"
+        );
         assert!(runs.iter().any(|(_, streak)| *streak >= 1), "{runs:?}");
     } else {
         assert!(runs.iter().all(|(_, streak)| *streak == 0), "{runs:?}");

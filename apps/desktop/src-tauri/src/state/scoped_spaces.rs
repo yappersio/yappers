@@ -99,9 +99,39 @@ pub(crate) enum ScopedErrorKind {
     /// A reply named a message this device holds in another channel, or
     /// holds as no message at all (test round 1, T20).
     ReplyTargetOutsideChannel,
+    /// The picture cannot be a sticker (not PNG/JPEG/still WebP, or no
+    /// bounded decode).
+    StickerInvalid,
+    /// The sticker's canonical bytes are over 512 KiB.
+    StickerTooLarge,
+    /// An animated image cannot be a sticker in 0.0.2.
+    StickerAnimated,
+    /// The Space's sticker pack already lists its 120 items.
+    ExpressionsFull,
+    /// The local account lacks `manage_expressions` in this Space.
+    ExpressionsPermission,
+    /// The Space has no expressions channel yet and this device may not
+    /// create one.
+    ExpressionsNotEnabled,
+    /// A Space pack item could not be read or verified on this device.
+    ExpressionsUnavailable,
     /// The Space's word filter blocks the text about to be sent (test round
     /// 1, T34): `scoped_check_outgoing_text` names the entries.
     WordFilterBlocked,
+    /// Polls: the target has no definition this device holds.
+    PollNotFound,
+    /// Polls: the vote or end arrived after the effective end.
+    PollClosed,
+    /// Polls: the author already ended this poll.
+    PollAlreadyEnded,
+    /// Polls: only the poll message's author may end it.
+    PollNotAuthor,
+    /// Polls: the choice set does not fit the poll.
+    PollInvalidChoices,
+    /// Polls: the voters request names an option the poll does not have.
+    PollOptionOutOfRange,
+    /// Polls: a marked poll message is not editable.
+    PollMessageNotEditable,
     PrunePinsExceeded,
     /// A role or member change would need more records than one batch
     /// commits (P-SPACE-AUTHZ decision D5); it becomes possible with a later
@@ -178,8 +208,22 @@ impl ScopedErrorKind {
             Self::AttachmentFetchCancelled => "attachment_fetch_cancelled",
             Self::PeerNeedsUpdate => "peer_needs_update",
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
+            Self::StickerInvalid => "sticker_invalid",
+            Self::StickerTooLarge => "sticker_too_large",
+            Self::StickerAnimated => "sticker_animated",
+            Self::ExpressionsFull => "expressions_full",
+            Self::ExpressionsPermission => "expressions_permission",
+            Self::ExpressionsNotEnabled => "expressions_not_enabled",
+            Self::ExpressionsUnavailable => "expressions_unavailable",
             Self::PrunePinsExceeded => "scoped_prune_pins_exceeded",
             Self::WordFilterBlocked => "scoped_word_filter_blocked",
+            Self::PollNotFound => "poll_not_found",
+            Self::PollClosed => "poll_closed",
+            Self::PollAlreadyEnded => "poll_already_ended",
+            Self::PollNotAuthor => "poll_not_author",
+            Self::PollInvalidChoices => "poll_invalid_choices",
+            Self::PollOptionOutOfRange => "poll_option_out_of_range",
+            Self::PollMessageNotEditable => "poll_message_not_editable",
             Self::ChangeTooLarge => "scoped_change_too_large",
             Self::VoiceCallFull => "scoped_voice_call_full",
             Self::VoiceCallFullCapacity => "scoped_voice_call_full_capacity",
@@ -339,6 +383,15 @@ pub struct ScopedMessageSentResponse {
     operation_id: String,
 }
 
+impl ScopedMessageSentResponse {
+    pub(super) fn new(sent: hub_app::ScopedMessageSent) -> Self {
+        Self {
+            message_id: encode_id(sent.message_id.as_bytes()),
+            operation_id: encode_id(sent.operation_id.as_bytes()),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedDeleteMessageResponse {
@@ -385,6 +438,14 @@ pub struct ScopedRedeemInviteLinkResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ScopedMessageReactorsResponse {
     account_ids: Vec<String>,
+}
+
+/// Polls: one page of the accounts whose choices include an option.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedPollVotersResponse {
+    pub(super) account_ids: Vec<String>,
+    pub(super) next: Option<String>,
 }
 
 /// A page of a channel's pinned messages, newest pin first (ADR 0055 plan
@@ -435,13 +496,16 @@ struct ScopedSpaceAvatarSummaryDto {
 }
 
 /// What a channel carries, by its stable wire name (plan milestone M12, ADR
-/// 0055 owner decision 43): messages, or live voice. Its creation names it
-/// for good.
+/// 0055 owner decision 43): messages, live voice, or -- plan slice S1 -- an
+/// app room. Its creation names it for good. This build renders an app room
+/// as the "needs a newer Yappers" card (`ScopedChannelType::App`), and
+/// refuses to create one through the channel command.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopedChannelType {
     Text,
     Voice,
+    App,
 }
 
 /// Only a channel the local account reads is listed; `mode` is how it may
@@ -609,6 +673,9 @@ pub(super) struct ScopedMessageDto {
     content: ScopedMessageContentDto,
     delivery: Option<ScopedMessageDeliveryDto>,
     reactions: Vec<ScopedReactionDto>,
+    /// Polls: the card for a marked message whose definition this device holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    poll: Option<ScopedPollDto>,
     pinned: bool,
     blocked_author: bool,
     reply_to: Option<ScopedMessageReplyDto>,
@@ -622,6 +689,54 @@ pub(super) struct ScopedMessageDto {
     /// text; omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     references: Vec<ScopedTextReferenceDto>,
+}
+
+/// Polls: one option of a poll card.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedPollOptionDto {
+    text: String,
+    count: u32,
+    chosen: bool,
+}
+
+/// Polls: a message's card, with this reader's own choice and standing.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedPollDto {
+    question: String,
+    options: Vec<ScopedPollOptionDto>,
+    multiple: bool,
+    show_voters: bool,
+    ends_at_ms: Option<u64>,
+    ended_at_ms: Option<u64>,
+    total_votes: u32,
+    my_choices: u16,
+    can_vote: bool,
+    can_end: bool,
+}
+
+fn scoped_poll_dto(view: hub_app::ScopedPollView) -> ScopedPollDto {
+    ScopedPollDto {
+        question: view.question,
+        options: view
+            .options
+            .into_iter()
+            .map(|option| ScopedPollOptionDto {
+                text: option.text,
+                count: option.count,
+                chosen: option.chosen,
+            })
+            .collect(),
+        multiple: view.multiple,
+        show_voters: view.show_voters,
+        ends_at_ms: view.ends_at_ms,
+        ended_at_ms: view.ended_at_ms,
+        total_votes: view.total_votes,
+        my_choices: view.my_choices,
+        can_vote: view.can_vote,
+        can_end: view.can_end,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -673,6 +788,8 @@ struct ScopedMessageReplyDto {
     excerpt: Option<String>,
     has_attachments: bool,
     mentions_reader: bool,
+    /// `gif` or `sticker` when the answered message is an expression.
+    expression: Option<ScopedExpressionDto>,
 }
 
 #[derive(Debug, Serialize)]
@@ -681,6 +798,13 @@ enum ScopedReplyStateDto {
     Available,
     Deleted,
     Missing,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ScopedExpressionDto {
+    Gif,
+    Sticker,
 }
 
 /// One emoji's reaction chip on a message (ADR 0055 plan slice S42d).
@@ -702,6 +826,9 @@ enum ScopedMessageContentDto {
     Available {
         text: Option<String>,
         attachments: Vec<ScopedMessageAttachmentDto>,
+        gif: Option<Box<ScopedGifDto>>,
+        gif_invalid: bool,
+        sticker: Option<Box<ScopedStickerDto>>,
     },
     KeyPending,
     ContentPending,
@@ -709,6 +836,27 @@ enum ScopedMessageContentDto {
     Malformed,
     /// #173: the group is locked and the Locked chats session is closed.
     Locked,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedGifDto {
+    id: String,
+    title: String,
+    animated_url: String,
+    still_url: String,
+    width: u16,
+    height: u16,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedStickerDto {
+    title: String,
+    width: u16,
+    height: u16,
+    sticker_id: String,
+    pack_item: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -790,16 +938,18 @@ fn scoped_space_summary_dto(summary: ScopedSpaceSummary) -> ScopedSpaceSummaryDt
     }
 }
 
-/// `RoomChannelType` decodes only through its own two named consts
-/// (`hub_core::room_scoped_control`'s `closed_kind!` macro), as
-/// `scoped_channel_mode_dto` states for the access mode.
-fn scoped_channel_type(channel_type: RoomChannelType) -> ScopedChannelType {
+/// `RoomChannelType` is an open kind: this build knows `TEXT`, `VOICE` and
+/// (plan slice S1) `APP`, and a later build may add more. A code this build
+/// does not know cannot reach a folded channel (its creation validates the
+/// type), but the mapping still never panics on remote data; anything but
+/// text or voice renders as the app-room update card.
+pub(super) fn scoped_channel_type(channel_type: RoomChannelType) -> ScopedChannelType {
     if channel_type == RoomChannelType::TEXT {
         ScopedChannelType::Text
     } else if channel_type == RoomChannelType::VOICE {
         ScopedChannelType::Voice
     } else {
-        unreachable!("closed channel type")
+        ScopedChannelType::App
     }
 }
 
@@ -938,6 +1088,7 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
             .into_iter()
             .map(scoped_reaction_dto)
             .collect(),
+        poll: view.poll.map(scoped_poll_dto),
         pinned: view.pinned,
         blocked_author: view.blocked_author,
         reply_to: view.reply_to.map(scoped_message_reply_dto),
@@ -978,6 +1129,7 @@ fn scoped_message_locked_dto(view: ScopedMessageView, plain_mention: bool) -> Sc
         content: ScopedMessageContentDto::Locked,
         delivery: view.delivery.map(scoped_message_delivery_dto),
         reactions: Vec::new(),
+        poll: None,
         pinned: false,
         blocked_author: view.blocked_author,
         reply_to: None,
@@ -1015,6 +1167,7 @@ fn scoped_message_reply_dto(reply: ScopedMessageReply) -> ScopedMessageReplyDto 
             excerpt: Some(excerpt),
             has_attachments,
             mentions_reader,
+            expression: reply.expression.map(scoped_expression_dto),
         },
         ScopedReplyState::Deleted {
             author_account_id,
@@ -1028,6 +1181,7 @@ fn scoped_message_reply_dto(reply: ScopedMessageReply) -> ScopedMessageReplyDto 
             excerpt: None,
             has_attachments: false,
             mentions_reader,
+            expression: None,
         },
         ScopedReplyState::Missing => ScopedMessageReplyDto {
             target_operation_id,
@@ -1037,7 +1191,17 @@ fn scoped_message_reply_dto(reply: ScopedMessageReply) -> ScopedMessageReplyDto 
             excerpt: None,
             has_attachments: false,
             mentions_reader: false,
+            expression: None,
         },
+    }
+}
+
+const fn scoped_expression_dto(
+    expression: hub_app::ScopedMessageExpression,
+) -> ScopedExpressionDto {
+    match expression {
+        hub_app::ScopedMessageExpression::Gif => ScopedExpressionDto::Gif,
+        hub_app::ScopedMessageExpression::Sticker => ScopedExpressionDto::Sticker,
     }
 }
 
@@ -1051,15 +1215,41 @@ fn scoped_reaction_dto(reaction: ScopedReactionSummary) -> ScopedReactionDto {
 
 fn scoped_message_content_dto(content: ScopedMessageContent) -> ScopedMessageContentDto {
     match content {
-        ScopedMessageContent::Available { text, attachments } => {
-            ScopedMessageContentDto::Available {
-                text,
-                attachments: attachments
-                    .into_iter()
-                    .map(scoped_message_attachment_dto)
-                    .collect(),
-            }
-        }
+        ScopedMessageContent::Available {
+            text,
+            attachments,
+            gif,
+            gif_invalid,
+            sticker,
+        } => ScopedMessageContentDto::Available {
+            text,
+            attachments: attachments
+                .into_iter()
+                .map(scoped_message_attachment_dto)
+                .collect(),
+            gif: gif.map(|gif| {
+                Box::new(ScopedGifDto {
+                    id: gif.gif.id.as_str().to_owned(),
+                    title: gif.gif.title.as_str().to_owned(),
+                    animated_url: gif.gif.animated_url.as_str().to_owned(),
+                    still_url: gif.gif.still_url.as_str().to_owned(),
+                    width: gif.gif.width,
+                    height: gif.gif.height,
+                })
+            }),
+            gif_invalid,
+            sticker: sticker.map(|sticker| {
+                Box::new(ScopedStickerDto {
+                    title: sticker.title.as_str().to_owned(),
+                    width: sticker.width,
+                    height: sticker.height,
+                    sticker_id: encode_id(&sticker.sticker_id),
+                    pack_item: sticker
+                        .pack_item
+                        .map(|pack_item| encode_id(pack_item.as_bytes())),
+                })
+            }),
+        },
         ScopedMessageContent::KeyPending => ScopedMessageContentDto::KeyPending,
         ScopedMessageContent::ContentPending => ScopedMessageContentDto::ContentPending,
         ScopedMessageContent::Deleted => ScopedMessageContentDto::Deleted,
@@ -1250,6 +1440,9 @@ impl DesktopState {
 // -- Error mapping --
 
 pub(super) fn map_scoped_room_error(error: ScopedRoomError) -> DesktopStateError {
+    if matches!(error, ScopedRoomError::InvalidGif) {
+        return DesktopStateError::GifInvalid;
+    }
     let kind = scoped_room_error_kind(&error);
     if matches!(
         kind,
@@ -1278,7 +1471,10 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
             ScopedErrorKind::ActionChanged
         }
         E::HostileChainCapacity { .. } => ScopedErrorKind::StorageUnavailable,
-        E::AccountNotInitialized | E::AccountAuthorityUnavailable => ScopedErrorKind::Internal,
+        // A serving-only app is an inactive account's, which no command reaches.
+        E::AccountNotInitialized | E::AccountAuthorityUnavailable | E::ServingOnly => {
+            ScopedErrorKind::Internal
+        }
         E::SpaceNotFound { .. }
         | E::InviteNotFound { .. }
         | E::NotBanned { .. }
@@ -1326,6 +1522,13 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::Rejected(hub_app::ScopedRejectReason::InvalidOwnershipOfferContext) => {
             ScopedErrorKind::OwnershipOfferSelf
         }
+        E::PollNotFound { .. } => ScopedErrorKind::PollNotFound,
+        E::PollClosed { .. } => ScopedErrorKind::PollClosed,
+        E::PollAlreadyEnded { .. } => ScopedErrorKind::PollAlreadyEnded,
+        E::PollNotAuthor { .. } => ScopedErrorKind::PollNotAuthor,
+        E::PollChoices { .. } | E::Poll(_) => ScopedErrorKind::PollInvalidChoices,
+        E::PollOptionOutOfRange { .. } => ScopedErrorKind::PollOptionOutOfRange,
+        E::PollMessageNotEditable { .. } => ScopedErrorKind::PollMessageNotEditable,
         E::Pending { .. } => ScopedErrorKind::Busy,
         E::Rejected(_)
         | E::InvalidVoiceChatTarget
@@ -1358,6 +1561,13 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
         E::AttachmentSourceChanged => ScopedErrorKind::AttachmentSourceChanged,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
+        E::InvalidGif => ScopedErrorKind::InvalidInput,
+        E::InvalidSticker => ScopedErrorKind::StickerInvalid,
+        E::StickerTooLarge => ScopedErrorKind::StickerTooLarge,
+        E::ExpressionsFull { .. } => ScopedErrorKind::ExpressionsFull,
+        E::ExpressionsPermission { .. } => ScopedErrorKind::ExpressionsPermission,
+        E::ExpressionsNotEnabled { .. } => ScopedErrorKind::ExpressionsNotEnabled,
+        E::ExpressionsUnavailable => ScopedErrorKind::ExpressionsUnavailable,
         E::PrunePinsExceeded { .. } => ScopedErrorKind::PrunePinsExceeded,
         E::WordFilterBlocked { .. } => ScopedErrorKind::WordFilterBlocked,
         E::SendPaced { .. } => ScopedErrorKind::SendPaced,
@@ -1785,6 +1995,7 @@ impl DesktopState {
         let (kind, writes) = match channel_type {
             ScopedChannelType::Text => (RoomChannelType::TEXT, true),
             ScopedChannelType::Voice => (RoomChannelType::VOICE, false),
+            ScopedChannelType::App => (RoomChannelType::APP, true),
         };
         let channel_id =
             scoped.create_channel_of_type(signing, room_id, name, kind, icon, access, now)?;
@@ -2109,6 +2320,44 @@ impl DesktopState {
         if !mentions_told {
             self.notify_scoped_mentions(room_id, channel_id, sent.operation_id, &mentions);
         }
+        Ok(ScopedMessageSentResponse {
+            message_id: encode_id(sent.message_id.as_bytes()),
+            operation_id: encode_id(sent.operation_id.as_bytes()),
+        })
+    }
+
+    /// Sends one GIPHY GIF reference as its own Space message, answering the
+    /// create operation `reply_to` when given. The reference is validated
+    /// before anything is signed; a failure is `gif_invalid`.
+    pub async fn scoped_send_gif(
+        &self,
+        space_id: String,
+        channel_id: String,
+        gif: super::GifInput,
+        reply_to: Option<String>,
+    ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let reply_to = reply_to
+            .as_deref()
+            .map(parse_scoped_operation_id)
+            .transpose()?;
+        let gif = gif.into_gif()?;
+        let now = now_ms()?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        let result = hub_app::run_store_work(|| {
+            let scoped = self.app.scoped_rooms();
+            let signing = device.signing_device();
+            scoped.ensure_writer_lane(signing, room_id, channel_id, now)?;
+            scoped.send_gif(signing, room_id, channel_id, gif, reply_to, now)
+        });
+        let sent = result.map_err(map_scoped_room_error)?;
+        let _ = self
+            .app
+            .scoped_rooms()
+            .set_typing(room_id, channel_id, false);
         Ok(ScopedMessageSentResponse {
             message_id: encode_id(sent.message_id.as_bytes()),
             operation_id: encode_id(sent.operation_id.as_bytes()),
@@ -2450,6 +2699,138 @@ impl DesktopState {
         })
     }
 
+    /// Creates a poll in `channel_id`: the fallback message with the even
+    /// marker, then its signed definition. Every bound is checked before
+    /// anything is signed.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn scoped_create_poll(
+        &self,
+        space_id: String,
+        channel_id: String,
+        question: String,
+        options: Vec<String>,
+        multiple: bool,
+        show_voters: bool,
+        ends_at_ms: Option<u64>,
+    ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let now = now_ms()?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().create_poll(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                &question,
+                &options,
+                multiple,
+                show_voters,
+                ends_at_ms,
+                now,
+            )
+        });
+        let sent = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedMessageSentResponse {
+            message_id: encode_id(sent.message_id.as_bytes()),
+            operation_id: encode_id(sent.operation_id.as_bytes()),
+        })
+    }
+
+    /// Sets this account's whole current choice set on a poll message, or
+    /// withdraws it with zero.
+    pub async fn scoped_set_poll_vote(
+        &self,
+        space_id: String,
+        channel_id: String,
+        message_id: String,
+        choices: u16,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let message_id = parse_scoped_message_id(&message_id)?;
+        let now = now_ms()?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().set_poll_vote(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                message_id,
+                choices,
+                now,
+            )
+        });
+        Ok(ScopedOperationResponse::new(
+            result.map_err(map_scoped_room_error)?,
+        ))
+    }
+
+    /// Ends the poll message `message_id` names early, as its author.
+    pub async fn scoped_end_poll(
+        &self,
+        space_id: String,
+        channel_id: String,
+        message_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let message_id = parse_scoped_message_id(&message_id)?;
+        let now = now_ms()?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        let result = hub_app::run_store_work(|| {
+            self.app.scoped_rooms().end_poll(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                message_id,
+                now,
+            )
+        });
+        Ok(ScopedOperationResponse::new(
+            result.map_err(map_scoped_room_error)?,
+        ))
+    }
+
+    /// One page of a poll option's voters.
+    pub async fn scoped_poll_voters(
+        &self,
+        space_id: String,
+        channel_id: String,
+        message_id: String,
+        option: u16,
+        cursor: Option<String>,
+        limit: usize,
+    ) -> Result<ScopedPollVotersResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let message_id = parse_scoped_message_id(&message_id)?;
+        let cursor = cursor.as_deref().map(super::parse_account_id).transpose()?;
+        let result = self.app.scoped_rooms().poll_voters(
+            room_id,
+            channel_id,
+            message_id,
+            usize::from(option),
+            cursor,
+            limit,
+        );
+        let page = result.map_err(map_scoped_projection_error)?;
+        Ok(ScopedPollVotersResponse {
+            account_ids: page
+                .voters
+                .iter()
+                .map(|account_id| encode_id(account_id.as_bytes()))
+                .collect(),
+            next: page.next.map(|account_id| encode_id(account_id.as_bytes())),
+        })
+    }
+
     /// Pins the message `message_id` names (ADR 0055 plan slice S42d).
     pub async fn scoped_pin_message(
         &self,
@@ -2591,6 +2972,38 @@ mod tests {
     }
 
     use super::*;
+
+    /// Plan slice S1: an app room is a real channel the core admits, so a
+    /// Space that contains one must serialize without panicking (the old
+    /// mapping had no arm for it) and say what it is. The dashboard maps the
+    /// type through the same function.
+    #[test]
+    fn an_app_room_serializes_as_an_app_channel() {
+        let summary = |channel_type| ScopedChannelSummary {
+            channel_id: RoomChannelId::from_bytes([7; 32]),
+            name: hub_core::room_channel::RoomChannelName::new("app".to_owned()).unwrap(),
+            topic: None,
+            icon: None,
+            pinned_count: 0,
+            is_private: false,
+            mode: RoomChannelAccessMode::READ_WRITE,
+            channel_type,
+            voice_standing: None,
+            chat_channel_id: None,
+            unread_count: 0,
+            category_id: None,
+            order_key: hub_core::fractional_index::OrderKey::first(),
+            removed_member_may_read: false,
+        };
+        for (channel_type, expected) in [
+            (RoomChannelType::TEXT, "text"),
+            (RoomChannelType::VOICE, "voice"),
+            (RoomChannelType::APP, "app"),
+        ] {
+            let dto = scoped_channel_summary_dto(summary(channel_type));
+            assert_eq!(serde_json::to_value(dto).unwrap()["channelType"], expected);
+        }
+    }
 
     /// Mirrors the established `state/*` test-harness convention (see e.g.
     /// `state/device_unlock_lock_tests.rs`'s own `ready_state`): a fresh
@@ -3499,10 +3912,14 @@ mod tests {
                 content: ScopedMessageContent::Available {
                     text: Some("hi".to_owned()),
                     attachments: Vec::new(),
+                    gif: None,
+                    gif_invalid: false,
+                    sticker: None,
                 },
                 edited: false,
                 delivery,
                 reactions: Vec::new(),
+                poll: None,
                 pinned: false,
                 blocked_author: false,
                 reply_to: None,
@@ -3546,6 +3963,7 @@ mod tests {
             edited: false,
             delivery: None,
             reactions: Vec::new(),
+            poll: None,
             pinned: false,
             blocked_author,
             reply_to: None,
@@ -3608,10 +4026,14 @@ mod tests {
             content: ScopedMessageContent::Available {
                 text: Some("MARKER message".to_owned()),
                 attachments: Vec::new(),
+                gif: None,
+                gif_invalid: false,
+                sticker: None,
             },
             edited: true,
             delivery: None,
             reactions: Vec::new(),
+            poll: None,
             pinned: true,
             blocked_author: false,
             reply_to: Some(ScopedMessageReply {
@@ -3623,6 +4045,7 @@ mod tests {
                     has_attachments: true,
                     mentions_reader: true,
                 },
+                expression: None,
             }),
             review: None,
             newcomer: false,
@@ -3659,10 +4082,14 @@ mod tests {
             content: ScopedMessageContent::Available {
                 text: Some("more *** now".to_owned()),
                 attachments: Vec::new(),
+                gif: None,
+                gif_invalid: false,
+                sticker: None,
             },
             edited: false,
             delivery: None,
             reactions: Vec::new(),
+            poll: None,
             pinned: false,
             blocked_author: false,
             reply_to: None,
@@ -3706,15 +4133,20 @@ mod tests {
             content: ScopedMessageContent::Available {
                 text: Some("coming".to_owned()),
                 attachments: Vec::new(),
+                gif: None,
+                gif_invalid: false,
+                sticker: None,
             },
             edited: false,
             delivery: None,
             reactions: Vec::new(),
+            poll: None,
             pinned: false,
             blocked_author: false,
             reply_to: Some(ScopedMessageReply {
                 target_operation_id: RoomOperationId::from_bytes([5; 32]),
                 state,
+                expression: None,
             }),
             review: None,
             newcomer: false,
@@ -3742,6 +4174,7 @@ mod tests {
                 "excerpt": "lunch?",
                 "hasAttachments": true,
                 "mentionsReader": true,
+                "expression": null,
             })
         );
 

@@ -14,7 +14,7 @@ import { base64UrlFromHex, hexCursor, hexId, parseHexCursor } from "./ids.mjs";
 import { previewBoundedImage, previewFileBytes, previewSafety, previewThumbnail } from "./preview-files.mjs";
 import { previewFetchMs, trackPreviewDownload } from "./download-progress.mjs";
 import { refuse, scope } from "./scoped-context.mjs";
-import { CIPHERTEXT_OVERHEAD_BYTES, channelModeFor } from "./scoped-state.mjs";
+import { CIPHERTEXT_OVERHEAD_BYTES, channelModeFor, expressionOf } from "./scoped-state.mjs";
 
 /** Past this size a preview Space fetch takes its time (test 0.0.1 #10-#12). */
 const LARGE_FILE_BYTES = 8 * 1_048_576;
@@ -170,6 +170,7 @@ export function messageHandlers(context) {
         excerpt: null,
         hasAttachments: false,
         mentionsReader: false,
+        expression: null,
       };
     }
     const deleted = target.content.kind !== "available";
@@ -181,6 +182,8 @@ export function messageHandlers(context) {
       excerpt: deleted ? null : [...(target.content.text ?? "").split("\n")[0]].slice(0, 120).join(""),
       hasAttachments: !deleted && target.content.attachments.length > 0,
       mentionsReader: false,
+      // A quoted GIF or sticker shows as its kind, never as its text.
+      expression: deleted ? null : expressionOf(target.content),
     };
   }
 
@@ -192,7 +195,7 @@ export function messageHandlers(context) {
       authorDeviceId: context.localDeviceId(),
       createdAtMs: Date.now(),
       edited: false,
-      content: { kind: "available", text, attachments },
+      content: { kind: "available", text, attachments, gif: null, gifInvalid: false, sticker: null },
       delivery: "sent",
       reactions: [],
       pinned: false,
@@ -435,7 +438,7 @@ export function messageHandlers(context) {
           authorDeviceId: hexId(`preview:device:${author.accountId}`),
           createdAtMs: Date.now(),
           edited: false,
-          content: { kind: "available", text: args.text, attachments: [] },
+          content: { kind: "available", text: args.text, attachments: [], gif: null, gifInvalid: false, sticker: null },
           delivery: null,
           reactions: [],
           pinned: false,
@@ -448,6 +451,106 @@ export function messageHandlers(context) {
       channel.unreadCount = Math.min(channel.unreadCount + 1, MAX_UNREAD_COUNT);
       context.invalidate(scope.channel(space.spaceId, channel.channelId));
       return null;
+    },
+    // Polls: the card's votes, its author's early end and one option's voters. A vote
+    // moves the counts by the difference, exactly as the backend's tally does.
+    scoped_set_poll_vote(args) {
+      const { space, channel } = readableTextChannel(args);
+      context.requirePermission(space, "add_reactions");
+      const message = findMessageById(channel, args.messageId);
+      const poll = message.poll;
+      if (poll === null || poll === undefined) refuse("poll_not_found");
+      if (!poll.canVote) refuse("poll_closed");
+      if (!Number.isInteger(args.choices) || args.choices < 0 || args.choices > 0b11_1111_1111) {
+        refuse("poll_invalid_choices");
+      }
+      if (!poll.multiple && args.choices.toString(2).replaceAll("0", "").length > 1) {
+        refuse("poll_invalid_choices");
+      }
+      const old = poll.myChoices;
+      poll.options.forEach((option, index) => {
+        const before = (old & (1 << index)) !== 0;
+        const after = (args.choices & (1 << index)) !== 0;
+        if (before !== after) option.count = Math.max(0, option.count + (after ? 1 : -1));
+        option.chosen = after;
+      });
+      poll.myChoices = args.choices;
+      const crossed = (old === 0) !== (args.choices === 0);
+      if (crossed) poll.totalVotes = Math.max(0, poll.totalVotes + (args.choices === 0 ? -1 : 1));
+      context.invalidate(scope.channel(space.spaceId, channel.channelId));
+      return { operationId: context.nextId("poll-vote") };
+    },
+    scoped_end_poll(args) {
+      const { space, channel } = readableTextChannel(args);
+      const message = findMessageById(channel, args.messageId);
+      const poll = message.poll;
+      if (poll === null || poll === undefined) refuse("poll_not_found");
+      if (!poll.canEnd) refuse("poll_not_author");
+      poll.endedAtMs = Date.now();
+      poll.canVote = false;
+      poll.canEnd = false;
+      context.invalidate(scope.channel(space.spaceId, channel.channelId));
+      return { operationId: context.nextId("poll-end") };
+    },
+    scoped_poll_voters(args) {
+      const { space, channel } = readableTextChannel(args);
+      const message = findMessageById(channel, args.messageId);
+      const poll = message.poll;
+      if (poll === null || poll === undefined) refuse("poll_not_found");
+      if (!poll.showVoters) return { accountIds: [], next: null };
+      const option = poll.options[args.option];
+      if (option === undefined) refuse("poll_option_out_of_range");
+      const pool = space.members.map((member) => member.accountId);
+      return {
+        accountIds: pool.slice(0, Math.min(option.count, 50)),
+        next: null,
+      };
+    },
+    scoped_create_poll(args) {
+      const { space, channel } = readableTextChannel(args);
+      context.requirePermission(space, "send_message");
+      const options = Array.isArray(args.options) ? args.options : [];
+      if (options.length < 2 || options.length > 10) refuse("poll_invalid_choices");
+      const created = Date.now();
+      const poll = {
+        question: args.question,
+        options: options.map((text) => ({ text, count: 0, chosen: false })),
+        multiple: args.multiple === true,
+        showVoters: args.showVoters !== false,
+        endsAtMs: args.endsAtMs ?? null,
+        endedAtMs: null,
+        totalVotes: 0,
+        myChoices: 0,
+        canVote: true,
+        canEnd: true,
+      };
+      const message = {
+        messageId: hexId(`message:preview-poll:${created}`),
+        createOperationId: hexId(`operation:preview-poll:${created}`),
+        authorAccountId: context.localAccountId(),
+        authorDeviceId: context.localDeviceId?.() ?? context.localAccountId(),
+        createdAtMs: created,
+        edited: false,
+        content: {
+          kind: "available",
+          text: `Poll: ${args.question} (update to vote)`,
+          attachments: [],
+          gif: null,
+          gifInvalid: false,
+          sticker: null,
+        },
+        delivery: "delivered",
+        reactions: [],
+        poll,
+        pinned: false,
+        blockedAuthor: false,
+        newcomer: false, roleMention: false,
+        replyTo: null,
+        review: null,
+      };
+      channel.messages.push(message);
+      context.invalidate(scope.channel(space.spaceId, channel.channelId));
+      return { messageId: message.messageId, operationId: message.createOperationId };
     },
     scoped_set_reaction(args) {
       const { space, channel } = readableTextChannel(args);

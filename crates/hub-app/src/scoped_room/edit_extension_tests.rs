@@ -16,9 +16,9 @@ use hub_core::{
 
 use super::{edited_body, projection::shown_revision};
 
-/// A region holding one ignorable field (8) this build does not know.
+/// A region holding one ignorable field (10) this build does not know.
 fn region(marker: u8) -> ChannelMessagePayloadExt {
-    postcard::from_bytes(&[3, 8, 1, marker]).unwrap()
+    postcard::from_bytes(&[3, 10, 1, marker]).unwrap()
 }
 
 fn payload(text: &str, ext: ChannelMessagePayloadExt) -> ChannelMessagePayload {

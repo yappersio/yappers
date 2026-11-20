@@ -141,7 +141,13 @@ impl CallSignalReader {
                         if remaining > CALL_SIGNAL_BODY_BYTES {
                             return Err(CallSignalError::BodyTooLarge);
                         }
-                        self.state = ReadState::Body { remaining };
+                        // A zero-length extension body carries nothing to skip: read the next
+                        // signal instead of treating an empty read as the peer's close.
+                        self.state = if remaining == 0 {
+                            ReadState::Code
+                        } else {
+                            ReadState::Body { remaining }
+                        };
                     } else {
                         let shift = shift + 7;
                         if shift >= 35 {
@@ -356,6 +362,18 @@ mod tests {
             "the reader must park mid-body"
         );
         control.resume(vec![0xbb, 0xcc, CallSignal::Connect.code()]);
+        assert_eq!(
+            reader.read_from(&mut control).await.unwrap(),
+            CallSignal::Connect
+        );
+    }
+
+    /// A known future signal with an empty body is a skipped extension, not the end of the
+    /// ring: the next signal is read normally.
+    #[tokio::test]
+    async fn a_zero_length_extension_body_is_skipped() {
+        let mut control = Scripted::new([Some(vec![0x80, 0, CallSignal::Connect.code()])]);
+        let mut reader = CallSignalReader::default();
         assert_eq!(
             reader.read_from(&mut control).await.unwrap(),
             CallSignal::Connect

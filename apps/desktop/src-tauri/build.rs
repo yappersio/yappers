@@ -83,6 +83,16 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=AVFAudio");
         println!("cargo:rustc-link-lib=framework=AudioToolbox");
         println!("cargo:rustc-link-lib=framework=Foundation");
+        // The app target's Swift defines these (`@_cdecl`) and Xcode links the staticlib
+        // against it; the cdylib Cargo also builds never meets the Swift objects.
+        for symbol in [
+            "hub_ios_background_task_begin",
+            "hub_ios_background_task_end",
+            "hub_ios_clear_notifications",
+            "hub_ios_set_transfer_assertion",
+        ] {
+            println!("cargo:rustc-link-arg-cdylib=-Wl,-U,_{symbol}");
+        }
     }
     // T13 SS8: the native screen capture uses ScreenCaptureKit (macOS 12.3,
     // its picker 14), and a share's sound Core Audio's process taps (14.2),
@@ -115,9 +125,9 @@ fn main() {
 }
 
 fn guard_runtime_e2e() {
-    use build_guard::{RUNTIME_E2E, RUNTIME_SIGNING_ENV, SWARM_HOOKS};
+    use build_guard::{RUNTIME_E2E, RUNTIME_SIGNING_ENV, SWARM_HOOKS, UPDATER_GATE_FIXTURE};
 
-    let features = [&RUNTIME_E2E, &SWARM_HOOKS];
+    let features = [&RUNTIME_E2E, &SWARM_HOOKS, &UPDATER_GATE_FIXTURE];
     for feature in features {
         println!("cargo:rerun-if-env-changed={}", feature.cargo_feature);
         println!("cargo:rerun-if-env-changed={}", feature.marker);
@@ -263,17 +273,38 @@ fn git_worktree_state(repo_root: &Path) -> &'static str {
     if !repo_root.join(".git").exists() {
         return "exported";
     }
-    let output = Command::new("git")
+    // `git status` can call a stat-only touch of a CRLF file dirty until the
+    // index is refreshed. Compare content instead: the build must be clean, not
+    // byte-for-byte timestamp identical.
+    let _ = Command::new("git")
         .args(["-C"])
         .arg(repo_root)
-        .args(["status", "--porcelain=v1", "--untracked-files=all"])
+        .args(["update-index", "--refresh"])
+        .output();
+    let clean = |args: &[&str]| {
+        Command::new("git")
+            .args(["-C"])
+            .arg(repo_root)
+            .args(args)
+            .output()
+            .expect("desktop build requires git worktree status")
+            .status
+            .success()
+    };
+    let untracked = Command::new("git")
+        .args(["-C"])
+        .arg(repo_root)
+        .args(["ls-files", "--others", "--exclude-standard"])
         .output()
         .expect("desktop build requires git worktree status");
     assert!(
-        output.status.success(),
-        "desktop build git worktree status query failed"
+        untracked.status.success(),
+        "desktop build git untracked query failed"
     );
-    if output.stdout.is_empty() {
+    if clean(&["diff", "--quiet"])
+        && clean(&["diff", "--cached", "--quiet"])
+        && untracked.stdout.is_empty()
+    {
         "clean"
     } else {
         "dirty"

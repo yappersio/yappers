@@ -377,43 +377,50 @@ impl MessageArchiveRepository<'_> {
         let timeline = read.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?;
         let records = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
         let edits = read.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
+        // "Clear chat" hides everything through its boundary at once; the reclaim job removes
+        // the sealed records later, and a share never serves them meanwhile.
+        let cleared = super::local_clear::boundary(
+            &read.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
+            account_id,
+            peer_account_id,
+        )?;
         let start = timeline_key(account_id, peer_account_id, since_ms, 0);
-        let mut keys = Vec::new();
-        let exhausted;
-        if let Some(before) = before {
+        let until = timeline_key(account_id, peer_account_id, until_ms, u64::MAX);
+        let cursor = before.map(|before| {
+            timeline_key(
+                account_id,
+                peer_account_id,
+                before.created_at_ms,
+                before.archive_seq,
+            )
+        });
+        let end = match (&cursor, before) {
+            (Some(cursor), Some(before)) if before.created_at_ms <= until_ms => {
+                Bound::Excluded(cursor.as_slice())
+            }
             // A cursor may sit past the grant's approval time (a switched-device resume sends
             // `seq = u64::MAX`): the range still ends at `until_ms`.
-            let end = if before.created_at_ms > until_ms {
-                timeline_key(account_id, peer_account_id, until_ms, u64::MAX)
-            } else {
-                timeline_key(
-                    account_id,
-                    peer_account_id,
-                    before.created_at_ms,
-                    before.archive_seq,
-                )
-            };
-            let mut rows = timeline.range(start.as_slice()..end.as_slice())?.rev();
-            for row in rows.by_ref().take(max_messages) {
-                let (key, delivery) = row?;
-                keys.push((key.value().to_vec(), delivery.value().to_vec()));
-            }
-            exhausted = rows.next().is_none();
-        } else {
-            let end = timeline_key(account_id, peer_account_id, until_ms, u64::MAX);
-            let mut rows = timeline.range(start.as_slice()..=end.as_slice())?.rev();
-            for row in rows.by_ref().take(max_messages) {
-                let (key, delivery) = row?;
-                keys.push((key.value().to_vec(), delivery.value().to_vec()));
-            }
-            exhausted = rows.next().is_none();
-        }
-        let mut messages = Vec::new();
-        for (key, delivery) in keys {
-            let (_, _, _, archive_seq) = decode_timeline_key(&key)?;
-            if archive_seq == 0 {
+            (Some(_), _) => Bound::Excluded(until.as_slice()),
+            (None, _) => Bound::Included(until.as_slice()),
+        };
+        let mut keys = Vec::new();
+        let mut rows = timeline
+            .range::<&[u8]>((Bound::Included(start.as_slice()), end))?
+            .rev();
+        for row in rows.by_ref() {
+            let (key, delivery) = row?;
+            let (_, _, _, archive_seq) = decode_timeline_key(key.value())?;
+            if archive_seq == 0 || archive_seq <= cleared.through_seq {
                 continue;
             }
+            keys.push((archive_seq, delivery.value().to_vec()));
+            if keys.len() == max_messages {
+                break;
+            }
+        }
+        let exhausted = rows.next().is_none();
+        let mut messages = Vec::new();
+        for (archive_seq, delivery) in keys {
             let record = records
                 .get(record_key(account_id, archive_seq).as_slice())?
                 .ok_or(MessageArchiveStoreError::Corrupt(
@@ -458,6 +465,20 @@ impl MessageArchiveRepository<'_> {
                     reaction,
                 });
             }
+            if let Some(definition) =
+                self.poll_definition(account_id, peer_account_id, message.delivery_id())?
+            {
+                entries.push(MessageArchiveHistoryEntry::Poll {
+                    history_seq,
+                    definition,
+                });
+            }
+            for vote in self.poll_votes(account_id, peer_account_id, message.delivery_id())? {
+                entries.push(MessageArchiveHistoryEntry::PollVote { history_seq, vote });
+            }
+            if let Some(end) = self.poll_end(account_id, peer_account_id, message.delivery_id())? {
+                entries.push(MessageArchiveHistoryEntry::PollEnd { history_seq, end });
+            }
         }
         Ok(MessageArchiveTimelinePage { entries, exhausted })
     }
@@ -477,12 +498,20 @@ impl MessageArchiveRepository<'_> {
         }
         let read = self.store.database().begin_read()?;
         let timeline = read.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?;
+        let cleared = super::local_clear::boundary(
+            &read.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
+            account_id,
+            peer_account_id,
+        )?;
         let start = timeline_key(account_id, peer_account_id, since_ms, 0);
         let end = timeline_key(account_id, peer_account_id, until_ms, u64::MAX);
         let mut count = 0_u32;
         for row in timeline.range(start.as_slice()..=end.as_slice())? {
-            row?;
-            count = count.saturating_add(1);
+            let (key, _) = row?;
+            let (_, _, _, archive_seq) = decode_timeline_key(key.value())?;
+            if archive_seq > cleared.through_seq {
+                count = count.saturating_add(1);
+            }
         }
         Ok(count)
     }

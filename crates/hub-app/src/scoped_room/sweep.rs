@@ -531,6 +531,7 @@ pub(super) fn sweep_trigger(
 ) -> Option<(SweepTarget, u64, [u8; 32])> {
     let mut swept: Option<SweptChannels> = None;
     let mut losses = BTreeSet::new();
+    let mut every_loss = false;
     let mut floor_ms = 0;
     let mut trigger: Option<RoomOperationId> = None;
     for live in &admission.operations {
@@ -541,12 +542,12 @@ pub(super) fn sweep_trigger(
         let Ok(action) = decode_room_scoped_control_action(&live.operation) else {
             continue;
         };
-        let (channels, loss) = match (action, body.scope.channel_id) {
+        let (channels, loss, all) = match (action, body.scope.channel_id) {
             (
                 DecodedRoomScopedControlAction::RoleAssigned(_)
                 | DecodedRoomScopedControlAction::AdminAppointed(_),
                 None,
-            ) => (SweptChannels::Every, false),
+            ) => (SweptChannels::Every, false, false),
             (
                 DecodedRoomScopedControlAction::Denial(_)
                 | DecodedRoomScopedControlAction::RoleUnassigned(_)
@@ -555,15 +556,40 @@ pub(super) fn sweep_trigger(
                 | DecodedRoomScopedControlAction::AdminRemoved(_)
                 | DecodedRoomScopedControlAction::OwnershipAccepted(_),
                 None,
-            ) => (SweptChannels::Every, true),
-            (DecodedRoomScopedControlAction::ChannelAccessGranted(_), Some(channel_id)) => {
-                (SweptChannels::Only(BTreeSet::from([channel_id])), false)
+            ) => (SweptChannels::Every, true, false),
+            (DecodedRoomScopedControlAction::ChannelAccessGranted(_), Some(channel_id)) => (
+                SweptChannels::Only(BTreeSet::from([channel_id])),
+                false,
+                false,
+            ),
+            (DecodedRoomScopedControlAction::ChannelAccessRevoked(_), Some(channel_id)) => (
+                SweptChannels::Only(BTreeSet::from([channel_id])),
+                true,
+                false,
+            ),
+            // ADR 0061: a channel override reduction is a loss in its own
+            // channel; a category reduction reaches every channel following it.
+            (DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_), Some(channel_id)) => {
+                (
+                    SweptChannels::Only(BTreeSet::from([channel_id])),
+                    true,
+                    false,
+                )
             }
-            (DecodedRoomScopedControlAction::ChannelAccessRevoked(_), Some(channel_id)) => {
-                (SweptChannels::Only(BTreeSet::from([channel_id])), true)
+            (DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_), None) => {
+                (SweptChannels::Every, true, false)
             }
+            // A sync applies the category's (or its own) layer, whose loss ids
+            // this batch does not name: let the sweep record every unrecorded
+            // loss in the channel.
+            (DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_), Some(channel_id)) => (
+                SweptChannels::Only(BTreeSet::from([channel_id])),
+                true,
+                true,
+            ),
             _ => continue,
         };
+        every_loss |= all;
         // A batch authored here carried its own keys and records; only its
         // losses still owe a rotation, which the ranked sweep makes.
         if live.path == ScopedAdmissionPath::Broadcast && !loss {
@@ -582,7 +608,7 @@ pub(super) fn sweep_trigger(
     }
     let target = SweepTarget {
         channels: swept?,
-        losses: Some(losses),
+        losses: if every_loss { None } else { Some(losses) },
         accounts: Some(BTreeSet::new()),
         seal_others: true,
     };
@@ -825,14 +851,23 @@ impl ScopedSweeps {
     ) {
         // Watchers `unwatch` ended are reaped here.
         while self.watchers.try_join_next().is_some() {}
+        // Multi-account Seeder: every sweep step authors (records, rotations, seals, checkpoints,
+        // attestations, past fixes, invite expiries), so a serving-only app runs none. It only
+        // records what a loss it admits owes (local rows, no signed record), so the next full
+        // open pays it ([`record_owed_room`]).
+        let serving_only = app.serving_only();
         for room_id in room_ids {
             if let btree_map::Entry::Vacant(entry) = self.watched.entry(room_id) {
-                entry.insert(self.watchers.spawn(watch_room(
-                    Arc::clone(app),
-                    Arc::clone(device),
-                    room_id,
-                    self.cancel.clone(),
-                )));
+                let app = Arc::clone(app);
+                let device = Arc::clone(device);
+                let cancel = self.cancel.clone();
+                entry.insert(if serving_only {
+                    self.watchers
+                        .spawn(record_owed_room(app, device, room_id, cancel))
+                } else {
+                    self.watchers
+                        .spawn(watch_room(app, device, room_id, cancel))
+                });
             }
         }
     }
@@ -853,6 +888,62 @@ impl ScopedSweeps {
     /// fired.
     pub(super) async fn shutdown(mut self) {
         self.watchers.shutdown().await;
+    }
+}
+
+/// A serving-only app's watcher of one room (multi-account Seeder, review HIGH-2): on the same
+/// arms as [`watch_room`] it records the room's durable owed rotation for a reader loss this
+/// manager device admits, and a non-manager's first sight of each exposed channel. Both are
+/// local rows; it signs nothing, sweeps nothing and pays nothing, so the slot's next full open
+/// (whose watcher pays owed rows at once) rotates the key the removed member held.
+async fn record_owed_room(
+    app: Arc<HubApp>,
+    device: Arc<DeviceKeyBundle>,
+    room_id: RoomId,
+    cancel: CancellationToken,
+) {
+    let mut admissions = app.scoped_room_runtime.subscribe_live(room_id);
+    let mut authority_changes = app.scoped_room_runtime.authority_changes().subscribe();
+    let mut authority_changes_closed = false;
+    let own = app.scoped_rooms().local_account_id().ok();
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            changed = authority_changes.recv(), if !authority_changes_closed => match changed {
+                Ok(account_id) if Some(account_id) == own || room_member(&app, room_id, account_id) => {
+                    owe_room_rotation(&app, &device, room_id);
+                }
+                Ok(_) => {}
+                Err(RecvError::Lagged(_)) => {
+                    owe_room_rotation(&app, &device, room_id);
+                }
+                Err(RecvError::Closed) => authority_changes_closed = true,
+            },
+            received = admissions.recv() => match received {
+                Ok(admission) => {
+                    let inbound = admission
+                        .operations
+                        .iter()
+                        .any(|live| live.path != ScopedAdmissionPath::Broadcast);
+                    let loss = sweep_trigger(&admission).and_then(|(target, _, _)| {
+                        target
+                            .losses
+                            .as_ref()
+                            .is_some_and(|losses| !losses.is_empty())
+                            .then_some(target)
+                    });
+                    if inbound && let Some(target) = loss {
+                        owe_room_rotation(&app, &device, room_id);
+                        note_exposures(&app, room_id, &target).await;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    owe_room_rotation(&app, &device, room_id);
+                }
+                Err(RecvError::Closed) => return,
+            },
+        }
     }
 }
 
@@ -1322,6 +1413,10 @@ fn attest_checkpoints(
 /// ([`ScopedRoomUseCases::complete_device_past_fixes`]); else the next equal
 /// digest from a peer of another account does. A failure is logged.
 pub(super) fn fix_device_pasts(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: RoomId) {
+    // Multi-account Seeder: a fix is authored; it waits for the account to be open again.
+    if app.serving_only() {
+        return;
+    }
     let Some(now_ms) = current_time_ms() else {
         return;
     };

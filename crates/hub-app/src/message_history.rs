@@ -7,16 +7,25 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage,
-        DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
-        DirectMessageDelete, DirectMessageEdit, DirectMessageReaction, DirectMessageText,
+        DIRECT_MESSAGE_GIF_CONTENT_TYPE, DIRECT_MESSAGE_PIN_CONTENT_TYPE,
+        DIRECT_MESSAGE_POLL_CONTENT_TYPE, DIRECT_MESSAGE_POLL_END_CONTENT_TYPE,
+        DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage,
+        DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsExt,
+        DirectMessageAttachmentsText, DirectMessageDelete, DirectMessageEdit, DirectMessageExt,
+        DirectMessageGif, DirectMessagePoll, DirectMessagePollEnd, DirectMessagePollVote,
+        DirectMessageReaction, DirectMessageText, POLL_CHOICE_BITS, POLL_OPTIONS, PollChoices,
+        PollExt, PollMarker, PollOptions, PollQuestion, poll_fallback_text, validate_poll_options,
+        validate_poll_question,
     },
     dm_history::{
         DecodedDmHistoryEntry, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt, DmHistoryEntry,
-        DmHistoryMessage, DmHistoryPin, DmHistoryReaction, DmHistoryRead,
+        DmHistoryMessage, DmHistoryPin, DmHistoryPoll, DmHistoryPollEnd, DmHistoryPollVote,
+        DmHistoryReaction, DmHistoryRead,
     },
+    giphy::GiphyGif,
     ids::{AccountId, ContentId, DeliveryId, DeviceId, PacketId},
     packet::PacketEnvelope,
+    sticker::{STICKER_MAX_BYTES, StickerMarker},
     wire::{ActivityDirection, ContentType, ContentTypeError, WireVersion},
 };
 use hub_crypto::{
@@ -44,10 +53,14 @@ pub(crate) fn is_direct_message_packet(envelope: &PacketEnvelope) -> bool {
             envelope.content_type.as_str(),
             DIRECT_MESSAGE_CONTENT_TYPE
                 | DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
+                | DIRECT_MESSAGE_GIF_CONTENT_TYPE
                 | DIRECT_MESSAGE_EDIT_CONTENT_TYPE
                 | DIRECT_MESSAGE_DELETE_CONTENT_TYPE
                 | DIRECT_MESSAGE_REACTION_CONTENT_TYPE
                 | DIRECT_MESSAGE_PIN_CONTENT_TYPE
+                | DIRECT_MESSAGE_POLL_CONTENT_TYPE
+                | DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE
+                | DIRECT_MESSAGE_POLL_END_CONTENT_TYPE
         )
 }
 
@@ -97,7 +110,19 @@ pub struct ConversationMessage {
     /// The files the DM carries (test round 1, T29h), in the order its
     /// sender picked them; empty for a DM that carries none.
     pub attachments: Vec<ConversationAttachment>,
+    /// The GIPHY reference a GIF DM carries, `None` for every other DM and
+    /// for a GIF whose reference does not validate.
+    pub gif: Option<ConversationGif>,
+    /// A GIF reference that does not validate: the row shows "GIF
+    /// unavailable" and never an image or a URL.
+    pub gif_invalid: bool,
+    /// The sticker a DM's one file is (review M4), `None` for every other DM
+    /// and for a marker whose file cannot be a sticker.
+    pub sticker: Option<ConversationSticker>,
     pub reactions: Vec<ConversationReaction>,
+    /// A poll this DM carries, `None` for a message that is not one or whose
+    /// definition this device does not hold; the fallback text always shows.
+    pub poll: Option<ConversationPoll>,
     /// #142: whether the shared pin register says this DM is pinned.
     pub pinned: bool,
     /// #142: when the newest pin action on this DM was stamped, 0 when it is not pinned.
@@ -125,6 +150,30 @@ pub struct ConversationReaction {
     pub reactors: Vec<AccountId>,
 }
 
+/// A DM poll's decoded read model: the definition, the maintained tally and
+/// the reader's own latest vote, in one point-read shape for the card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationPoll {
+    pub question: String,
+    pub options: Vec<String>,
+    pub multiple: bool,
+    pub show_voters: bool,
+    /// The author's scheduled end, `None` for a poll with no scheduled end.
+    pub ends_at_ms: Option<u64>,
+    /// The author's early end, `None` while it is live.
+    pub ended_at_ms: Option<u64>,
+    /// One count per option, in the definition's order.
+    pub counts: Vec<u32>,
+    /// Voters with at least one choice, not total selections.
+    pub total_votes: u32,
+    /// This account's whole current choice set; bit `i` means option `i`.
+    pub my_choices: PollChoices,
+    /// Whether this account may still vote or change its vote.
+    pub can_vote: bool,
+    /// Whether this account wrote the poll message and may still end it.
+    pub can_end: bool,
+}
+
 /// One file a DM carries (test round 1, T29h): what its sender claims about
 /// it -- name, media type, size -- and whether this device holds its
 /// ciphertext, the sender's own copy or one this device downloaded. The key
@@ -136,6 +185,72 @@ pub struct ConversationAttachment {
     pub media_type: String,
     pub plaintext_bytes: u64,
     pub available: bool,
+}
+
+/// One validated GIPHY reference a DM GIF carries: plain display strings, no
+/// key and no bytes. The title is third-party text and is never linkified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationGif {
+    pub id: String,
+    pub title: String,
+    pub animated_url: String,
+    pub still_url: String,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl From<GiphyGif> for ConversationGif {
+    fn from(gif: GiphyGif) -> Self {
+        Self {
+            id: gif.id.as_str().to_owned(),
+            title: gif.title.as_str().to_owned(),
+            animated_url: gif.animated_url.as_str().to_owned(),
+            still_url: gif.still_url.as_str().to_owned(),
+            width: gif.width,
+            height: gif.height,
+        }
+    }
+}
+
+/// A DM sticker's marker as a conversation shows it (review M4): the title,
+/// the dimensions and the id its bytes must hash to before they show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationSticker {
+    pub title: String,
+    pub width: u16,
+    pub height: u16,
+    pub sticker_id: [u8; 32],
+}
+
+impl From<StickerMarker> for ConversationSticker {
+    fn from(marker: StickerMarker) -> Self {
+        Self {
+            title: marker.title.as_str().to_owned(),
+            width: marker.width,
+            height: marker.height,
+            sticker_id: marker.sticker_id,
+        }
+    }
+}
+
+/// Whether `marker` may stand for `attachments` (review M4): a valid marker
+/// on exactly one WebP within the sticker bound. The bytes themselves are
+/// checked against the id where they are read.
+pub(crate) fn sticker_fits(
+    marker: &StickerMarker,
+    attachments: &[DirectMessageAttachment],
+) -> bool {
+    marker.validate().is_ok()
+        && matches!(attachments, [file]
+            if file.media_type.as_str() == "image/webp" && file.plaintext_bytes <= STICKER_MAX_BYTES)
+}
+
+/// What an expression reply quotes instead of a third-party title: the UI
+/// localizes `GIF` and `Sticker`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConversationExpression {
+    Gif,
+    Sticker,
 }
 
 /// One file or link shared in a DM conversation (test round 1, T23), with
@@ -169,16 +284,37 @@ pub struct DirectMessageSharedContentPage {
 pub(crate) struct OpenedDirectMessage {
     pub(crate) text: String,
     pub(crate) attachments: Vec<DirectMessageAttachment>,
+    /// The message carries a poll marker: its definition travels as its own
+    /// packet and may not have arrived yet.
+    pub(crate) poll: bool,
+    pub(crate) gif: Option<ConversationGif>,
+    pub(crate) gif_invalid: bool,
+    /// The DM's sticker marker, kept only when [`sticker_fits`] its file.
+    pub(crate) sticker: Option<StickerMarker>,
 }
 
 impl OpenedDirectMessage {
     /// What a reply to this DM quotes: its text, or for a DM that carries
-    /// files and says nothing, its first file's name.
+    /// files and says nothing, its first file's name. A GIF quotes nothing
+    /// here; [`Self::reply_expression`] names it.
     fn excerpt_source(&self) -> &str {
+        if self.gif.is_some() || self.gif_invalid || self.sticker.is_some() {
+            return "";
+        }
         match self.attachments.first() {
             Some(attachment) if self.text.trim().is_empty() => attachment.file_name.as_str(),
             _ => &self.text,
         }
+    }
+
+    /// The expression a reply to this DM quotes, when it is one.
+    fn reply_expression(&self) -> Option<ConversationExpression> {
+        if self.gif.is_some() || self.gif_invalid {
+            return Some(ConversationExpression::Gif);
+        }
+        self.sticker
+            .is_some()
+            .then_some(ConversationExpression::Sticker)
     }
 }
 
@@ -191,6 +327,9 @@ pub struct ConversationReply {
     /// carries.
     pub delivery_id: DeliveryId,
     pub state: ConversationReplyState,
+    /// `Some` when the answered DM is an expression: the reply strip shows
+    /// the localized word instead of a third-party title.
+    pub expression: Option<ConversationExpression>,
 }
 
 /// Whether a reply's target is at hand (test round 1, T20): archived here,
@@ -251,6 +390,13 @@ pub struct ConversationPlaceholder {
 pub struct DirectMessageDraft {
     pub content_type: ContentType,
     pub payload: Vec<u8>,
+}
+
+/// A poll's fallback message and the definition it owes, which the
+/// message's own commit keeps until the definition is held.
+pub struct PollMessageDraft {
+    pub message: DirectMessageDraft,
+    pub owed: DirectMessagePoll,
 }
 
 pub struct MessageHistoryUseCases<'app> {
@@ -419,6 +565,34 @@ impl<'app> MessageHistoryUseCases<'app> {
         })
     }
 
+    /// Frames one outgoing DM to `peer` that carries `gif`, answering the DM
+    /// delivered as `reply_to` as [`Self::direct_message`] does. The GIF's
+    /// id, title and both URLs are validated here, before anything is
+    /// encrypted; a failure is [`MessageHistoryError::InvalidGif`].
+    pub fn direct_message_gif(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        gif: GiphyGif,
+        reply_to: Option<DeliveryId>,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        gif.validate()
+            .map_err(|_| MessageHistoryError::InvalidGif)?;
+        if let Some(reply_to) = reply_to {
+            self.require_reply_target_in_conversation(local_account, peer, reply_to)?;
+        }
+        let message = DirectMessageGif {
+            version: WireVersion::new(),
+            reply_to,
+            gif,
+            ext: Default::default(),
+        };
+        Ok(DirectMessageDraft {
+            content_type: ContentType::new(DIRECT_MESSAGE_GIF_CONTENT_TYPE.to_owned())?,
+            payload: encode_canonical_body(&message)?,
+        })
+    }
+
     /// Frames one outgoing DM to `peer` that carries `attachments` (test
     /// round 1, T29h) -- files `crate::stage_direct_message_attachments`
     /// staged -- with `text` as its caption, possibly empty, answering the DM
@@ -444,6 +618,43 @@ impl<'app> MessageHistoryUseCases<'app> {
             text: DirectMessageAttachmentsText::new(text.to_owned())?,
             attachments: BoundedVec::new(attachments)?,
             ext: Default::default(),
+        };
+        Ok(DirectMessageDraft {
+            content_type: ContentType::new(DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE.to_owned())?,
+            payload: encode_canonical_body(&body)?,
+        })
+    }
+
+    /// Frames one outgoing DM to `peer` that is one sticker (review M4):
+    /// `attachment`, the sticker's one WebP that
+    /// `crate::stage_direct_message_sticker` staged or reused, carrying
+    /// `marker` in the DM's even extension field 2, with no caption,
+    /// answering the DM delivered as `reply_to` as [`Self::direct_message`]
+    /// does. A marker that does not fit its file is
+    /// [`MessageHistoryError::InvalidSticker`].
+    pub fn direct_message_sticker(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        attachment: DirectMessageAttachment,
+        marker: StickerMarker,
+        reply_to: Option<DeliveryId>,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        if !sticker_fits(&marker, std::slice::from_ref(&attachment)) {
+            return Err(MessageHistoryError::InvalidSticker);
+        }
+        if let Some(reply_to) = reply_to {
+            self.require_reply_target_in_conversation(local_account, peer, reply_to)?;
+        }
+        let body = DirectMessageAttachments {
+            version: WireVersion::new(),
+            reply_to,
+            text: DirectMessageAttachmentsText::new(String::new())?,
+            attachments: BoundedVec::new(vec![attachment])?,
+            ext: DirectMessageAttachmentsExt {
+                sticker: Some(marker),
+                ..Default::default()
+            },
         };
         Ok(DirectMessageDraft {
             content_type: ContentType::new(DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE.to_owned())?,
@@ -506,6 +717,215 @@ impl<'app> MessageHistoryUseCases<'app> {
         })
     }
 
+    /// Frames the fallback message of a new poll: a normal DM whose text is
+    /// exactly `Poll: <question> (update to vote)` and whose even extension
+    /// field 8 marks it for this build, with the definition it owes. Every
+    /// bound is checked here, before anything is sent; the definition's
+    /// target is set when the message's delivery is allocated.
+    #[allow(clippy::too_many_arguments)]
+    pub fn poll_message_draft(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        question: &str,
+        options: Vec<String>,
+        multiple: bool,
+        show_voters: bool,
+        ends_at_ms: Option<u64>,
+    ) -> Result<PollMessageDraft, MessageHistoryError> {
+        let _ = (local_account, peer);
+        let question = PollQuestion::new(question.to_owned())?;
+        validate_poll_question(&question)?;
+        let mut options_bounded = Vec::with_capacity(options.len());
+        for option in options {
+            options_bounded.push(hub_core::bounded::BoundedString::new(option)?);
+        }
+        let options: PollOptions = BoundedVec::new(options_bounded)?;
+        validate_poll_options(&options)?;
+        let message = DirectMessage {
+            version: WireVersion::new(),
+            reply_to: None,
+            text: DirectMessageText::new(poll_fallback_text(question.as_str()))?,
+            ext: DirectMessageExt {
+                poll: Some(PollMarker {
+                    version: WireVersion::new(),
+                }),
+                ..Default::default()
+            },
+        };
+        Ok(PollMessageDraft {
+            message: DirectMessageDraft {
+                content_type: ContentType::new(DIRECT_MESSAGE_CONTENT_TYPE.to_owned())?,
+                payload: encode_canonical_body(&message)?,
+            },
+            owed: DirectMessagePoll {
+                version: WireVersion::new(),
+                target: DeliveryId::from_bytes([0; 16]),
+                question,
+                options,
+                multiple,
+                show_voters,
+                ends_at_ms,
+                ext: PollExt::default(),
+            },
+        })
+    }
+
+    /// Frames the definition the own poll message `target` still owes: only
+    /// a message this device sent with an owed definition has one, and a
+    /// message that holds a definition owes nothing.
+    pub fn poll_definition_draft(
+        &self,
+        device: &DeviceKeyBundle,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        let archive = self.app.store().message_archive();
+        if archive
+            .poll_definition(local_account, peer, target)?
+            .is_some()
+        {
+            return Err(MessageHistoryError::PollAlreadyDefined);
+        }
+        let body = archive
+            .owed_poll_definition(device, local_account, peer, target)?
+            .ok_or(MessageHistoryError::PollTargetUnavailable)?;
+        Ok(DirectMessageDraft {
+            content_type: ContentType::new(DIRECT_MESSAGE_POLL_CONTENT_TYPE.to_owned())?,
+            payload: encode_canonical_body(&body)?,
+        })
+    }
+
+    /// The (peer, poll message) pairs whose definition this device still
+    /// owes, for a start that finishes them.
+    pub fn owed_poll_targets(
+        &self,
+        device: &DeviceKeyBundle,
+        local_account: AccountId,
+    ) -> Result<Vec<(AccountId, DeliveryId)>, MessageHistoryError> {
+        Ok(self
+            .app
+            .store()
+            .message_archive()
+            .owed_poll_definitions(device, local_account)?
+            .into_iter()
+            .map(|owed| (owed.peer_account_id, owed.poll.target))
+            .collect())
+    }
+
+    /// Frames this account's whole current choice set for the poll message
+    /// `target`, checked against the held definition and the effective end.
+    pub fn poll_vote_draft(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+        choices: PollChoices,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        let archive = self.app.store().message_archive();
+        let definition = archive
+            .poll_definition(local_account, peer, target)?
+            .ok_or(MessageHistoryError::PollTargetUnavailable)?;
+        if choices & !POLL_CHOICE_BITS != 0 {
+            return Err(MessageHistoryError::PollInvalidChoices);
+        }
+        let option_count = definition.options().as_slice().len();
+        if (0..POLL_OPTIONS).any(|option| option >= option_count && choices & (1 << option) != 0) {
+            return Err(MessageHistoryError::PollInvalidChoices);
+        }
+        if !definition.multiple() && choices.count_ones() > 1 {
+            return Err(MessageHistoryError::PollInvalidChoices);
+        }
+        let now = message_history_now_ms()?;
+        let tally = archive.poll_tally(local_account, peer, target)?;
+        let author_end = tally
+            .as_ref()
+            .map(|tally| tally.ended_at_ms())
+            .filter(|ended| *ended != 0);
+        if poll_is_closed(definition.ends_at_ms(), author_end, now) {
+            return Err(MessageHistoryError::PollClosed);
+        }
+        let body = DirectMessagePollVote {
+            version: WireVersion::new(),
+            target,
+            choices,
+            ext: Default::default(),
+        };
+        Ok(DirectMessageDraft {
+            content_type: ContentType::new(DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE.to_owned())?,
+            payload: encode_canonical_body(&body)?,
+        })
+    }
+
+    /// Frames the author's early end of the poll message `target`.
+    pub fn poll_end_draft(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        let message = self
+            .app
+            .store()
+            .message_archive()
+            .message(local_account, target)?
+            .filter(|message| message.peer_account_id() == peer)
+            .ok_or(MessageHistoryError::PollTargetUnavailable)?;
+        if message.direction() != LocalMessageDirection::Outgoing {
+            return Err(MessageHistoryError::PollNotAuthor);
+        }
+        let archive = self.app.store().message_archive();
+        let definition = archive
+            .poll_definition(local_account, peer, target)?
+            .ok_or(MessageHistoryError::PollTargetUnavailable)?;
+        if archive.poll_end(local_account, peer, target)?.is_some() {
+            return Err(MessageHistoryError::PollAlreadyEnded);
+        }
+        let now = message_history_now_ms()?;
+        if poll_is_closed(definition.ends_at_ms(), None, now) {
+            return Err(MessageHistoryError::PollClosed);
+        }
+        let body = DirectMessagePollEnd {
+            version: WireVersion::new(),
+            target,
+            ext: Default::default(),
+        };
+        Ok(DirectMessageDraft {
+            content_type: ContentType::new(DIRECT_MESSAGE_POLL_END_CONTENT_TYPE.to_owned())?,
+            payload: encode_canonical_body(&body)?,
+        })
+    }
+
+    /// Polls: the accounts whose latest choices on the DM poll `target`
+    /// include `option`, at most `limit`, empty when the poll hides voters.
+    pub fn poll_voters(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+        option: usize,
+        limit: usize,
+    ) -> Result<Vec<AccountId>, MessageHistoryError> {
+        let archive = self.app.store().message_archive();
+        let definition = archive
+            .poll_definition(local_account, peer, target)?
+            .ok_or(MessageHistoryError::PollTargetUnavailable)?;
+        if !definition.show_voters() {
+            return Ok(Vec::new());
+        }
+        if option >= definition.options().as_slice().len() {
+            return Err(MessageHistoryError::PollInvalidChoices);
+        }
+        Ok(archive
+            .poll_votes(local_account, peer, target)?
+            .into_iter()
+            .filter(|vote| vote.choices() & (1 << option) != 0)
+            .map(|vote| vote.voter())
+            .take(limit.clamp(1, 50))
+            .collect())
+    }
+
     fn opened_reactions(
         &self,
         device: &DeviceKeyBundle,
@@ -543,6 +963,68 @@ impl<'app> MessageHistoryUseCases<'app> {
             .collect())
     }
 
+    /// The poll read model of one marked message: the definition, the tally and
+    /// this account's own vote, three point reads and no voter scan.
+    fn opened_poll(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        target: DeliveryId,
+        direction: LocalMessageDirection,
+    ) -> Result<Option<ConversationPoll>, MessageHistoryError> {
+        let archive = self.app.store().message_archive();
+        let Some(definition) = archive.poll_definition(local_account, peer, target)? else {
+            return Ok(None);
+        };
+        let tally = archive.poll_tally(local_account, peer, target)?;
+        let my_choices = archive
+            .poll_vote(local_account, peer, target, local_account)?
+            .map_or(0, |vote| vote.choices());
+        let option_count = definition.options().as_slice().len();
+        let mut counts = Vec::with_capacity(option_count);
+        for option in 0..option_count {
+            counts.push(
+                tally
+                    .as_ref()
+                    .and_then(|tally| tally.count(option))
+                    .unwrap_or(0),
+            );
+        }
+        let ended_at_ms = tally
+            .as_ref()
+            .map(|tally| tally.ended_at_ms())
+            .filter(|ended| *ended != 0);
+        let now = hub_core::time::unix_now_ms().unwrap_or(0);
+        let scheduled_open = definition
+            .ends_at_ms()
+            .is_none_or(|end| now <= end.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS));
+        let live = ended_at_ms.is_none() && scheduled_open;
+        let blocked = self
+            .app
+            .store()
+            .account_block(local_account, peer)
+            .map_err(hub_store::MessageArchiveStoreError::from)?
+            .is_some();
+        Ok(Some(ConversationPoll {
+            question: definition.question().to_owned(),
+            options: definition
+                .options()
+                .as_slice()
+                .iter()
+                .map(|option| option.as_str().to_owned())
+                .collect(),
+            multiple: definition.multiple(),
+            show_voters: definition.show_voters(),
+            ends_at_ms: definition.ends_at_ms(),
+            ended_at_ms,
+            counts,
+            total_votes: tally.as_ref().map_or(0, |tally| tally.total_votes()),
+            my_choices,
+            can_vote: live && !blocked,
+            can_end: live && direction == LocalMessageDirection::Outgoing,
+        }))
+    }
+
     /// Frames an edit (P-MULTI-DEVICE-DM, D4) of the DM delivered as `target`:
     /// one of the local account's own DMs in the conversation with `peer`,
     /// which this device archives, else
@@ -552,12 +1034,16 @@ impl<'app> MessageHistoryUseCases<'app> {
     /// ([`MessageHistoryError::Limit`]).
     pub fn edit_draft(
         &self,
+        device: &DeviceKeyBundle,
         local_account: AccountId,
         peer: AccountId,
         target: DeliveryId,
         text: &str,
     ) -> Result<DirectMessageDraft, MessageHistoryError> {
-        self.own_message(local_account, peer, target)?;
+        let message = self.own_message(local_account, peer, target)?;
+        if open_archived(device, &message)?.poll {
+            return Err(MessageHistoryError::PollMessageNotEditable);
+        }
         if text.trim().is_empty() {
             return Err(MessageHistoryError::EmptyEdit);
         }
@@ -717,6 +1203,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         let content_type = match message.body() {
             ArchivedMessageBody::Text => DIRECT_MESSAGE_CONTENT_TYPE,
             ArchivedMessageBody::Attachments => DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+            ArchivedMessageBody::Gif => DIRECT_MESSAGE_GIF_CONTENT_TYPE,
         };
         let body = open_local_message_body(device, &binding, message.sealed())?;
         let entry = DmHistoryMessage {
@@ -768,6 +1255,54 @@ impl<'app> MessageHistoryUseCases<'app> {
                     }),
                 )?)
             }
+            MessageArchiveHistoryEntry::Poll {
+                history_seq,
+                definition,
+            } => {
+                let body = definition.open(device)?;
+                Ok(DmHistoryEntry::encode(
+                    *history_seq,
+                    definition.peer_account_id(),
+                    &DecodedDmHistoryEntry::Poll(DmHistoryPoll {
+                        target: definition.target(),
+                        definition_delivery_id: definition.delivery_id(),
+                        author: definition.author(),
+                        question: body.question,
+                        options: body.options,
+                        multiple: body.multiple,
+                        show_voters: body.show_voters,
+                        ends_at_ms: body.ends_at_ms,
+                        created_at_ms: definition.created_at_ms(),
+                        ext: Default::default(),
+                    }),
+                )?)
+            }
+            MessageArchiveHistoryEntry::PollVote { history_seq, vote } => {
+                let body = vote.open(device)?;
+                Ok(DmHistoryEntry::encode(
+                    *history_seq,
+                    vote.peer_account_id(),
+                    &DecodedDmHistoryEntry::PollVote(DmHistoryPollVote {
+                        target: vote.target(),
+                        vote_delivery_id: vote.delivery_id(),
+                        voter: vote.voter(),
+                        choices: body.choices,
+                        voted_at_ms: vote.voted_at_ms(),
+                        ext: body.ext,
+                    }),
+                )?)
+            }
+            MessageArchiveHistoryEntry::PollEnd { history_seq, end } => Ok(DmHistoryEntry::encode(
+                *history_seq,
+                end.peer_account_id(),
+                &DecodedDmHistoryEntry::PollEnd(DmHistoryPollEnd {
+                    target: end.target(),
+                    end_delivery_id: end.delivery_id(),
+                    author: end.author(),
+                    ended_at_ms: end.ended_at_ms(),
+                    ext: Default::default(),
+                }),
+            )?),
             MessageArchiveHistoryEntry::Message {
                 history_seq,
                 message,
@@ -1036,13 +1571,24 @@ impl<'app> MessageHistoryUseCases<'app> {
         if wrong_device && opened.iter().all(|(_, body, _)| body.is_none()) {
             return Err(MessageArchiveStoreError::WrongDevice.into());
         }
-        let mut targets: BTreeMap<DeliveryId, (LocalMessageDirection, String)> = opened
+        let mut targets: BTreeMap<
+            DeliveryId,
+            (
+                LocalMessageDirection,
+                String,
+                Option<ConversationExpression>,
+            ),
+        > = opened
             .iter()
             .filter_map(|(message, body, _)| {
                 body.as_ref().map(|body| {
                     (
                         message.delivery_id(),
-                        (message.direction(), body.excerpt_source().to_owned()),
+                        (
+                            message.direction(),
+                            body.excerpt_source().to_owned(),
+                            body.reply_expression(),
+                        ),
                     )
                 })
             })
@@ -1053,7 +1599,13 @@ impl<'app> MessageHistoryUseCases<'app> {
             let body = body.unwrap_or(OpenedDirectMessage {
                 text: String::new(),
                 attachments: Vec::new(),
+                poll: false,
+                gif: None,
+                gif_invalid: false,
+                sticker: None,
             });
+            let poll_marker = body.poll;
+            let direction = message.direction();
             let reply_to = match message.reply_to() {
                 Some(target) => Some(self.resolve_reply(
                     device,
@@ -1085,6 +1637,9 @@ impl<'app> MessageHistoryUseCases<'app> {
                     .iter()
                     .map(|attachment| conversation_attachment(self.app, attachment))
                     .collect(),
+                gif: body.gif,
+                gif_invalid: body.gif_invalid,
+                sticker: body.sticker.map(ConversationSticker::from),
                 text: body.text,
                 unreadable,
                 edited_at_ms,
@@ -1095,6 +1650,11 @@ impl<'app> MessageHistoryUseCases<'app> {
                     peer,
                     message.delivery_id(),
                 )?,
+                poll: if poll_marker {
+                    self.opened_poll(local_account, peer, message.delivery_id(), direction)?
+                } else {
+                    None
+                },
                 pinned,
                 pinned_at_ms: pin
                     .filter(|pin| pin.pinned)
@@ -1120,7 +1680,14 @@ impl<'app> MessageHistoryUseCases<'app> {
         peer: AccountId,
         reply: &ArchivedMessage,
         target: DeliveryId,
-        known: &mut BTreeMap<DeliveryId, (LocalMessageDirection, String)>,
+        known: &mut BTreeMap<
+            DeliveryId,
+            (
+                LocalMessageDirection,
+                String,
+                Option<ConversationExpression>,
+            ),
+        >,
     ) -> Result<ConversationReply, MessageHistoryError> {
         if let std::collections::btree_map::Entry::Vacant(entry) = known.entry(target) {
             let archived = self
@@ -1133,6 +1700,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 return Ok(ConversationReply {
                     delivery_id: target,
                     state: ConversationReplyState::Missing,
+                    expression: None,
                 });
             };
             let edit = self
@@ -1144,11 +1712,16 @@ impl<'app> MessageHistoryUseCases<'app> {
                 return Ok(ConversationReply {
                     delivery_id: target,
                     state: ConversationReplyState::Missing,
+                    expression: None,
                 });
             };
-            entry.insert((archived.direction(), body.excerpt_source().to_owned()));
+            entry.insert((
+                archived.direction(),
+                body.excerpt_source().to_owned(),
+                body.reply_expression(),
+            ));
         }
-        let (direction, text) = &known[&target];
+        let (direction, text, expression) = &known[&target];
         let author_account_id = match direction {
             LocalMessageDirection::Outgoing => local_account,
             LocalMessageDirection::Incoming => peer,
@@ -1161,6 +1734,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 mentions_reader: *direction == LocalMessageDirection::Outgoing
                     && reply.direction() == LocalMessageDirection::Incoming,
             },
+            expression: *expression,
         })
     }
 }
@@ -1190,13 +1764,21 @@ fn decode_pin_cursor(value: &str) -> Result<DmPinCursor, MessageHistoryError> {
     let changed_at_ms = changed
         .parse::<u64>()
         .map_err(|_| MessageHistoryError::InvalidCursor)?;
-    if changed_at_ms == 0 || delivery.len() != 32 {
+    if changed_at_ms == 0
+        || delivery.len() != 32
+        || !delivery.as_bytes().iter().all(u8::is_ascii_hexdigit)
+    {
         return Err(MessageHistoryError::InvalidCursor);
     }
     let mut bytes = [0_u8; 16];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&delivery[index * 2..index * 2 + 2], 16)
-            .map_err(|_| MessageHistoryError::InvalidCursor)?;
+    for (index, byte) in delivery.as_bytes().chunks_exact(2).enumerate() {
+        *bytes
+            .get_mut(index)
+            .ok_or(MessageHistoryError::InvalidCursor)? = u8::from_str_radix(
+            std::str::from_utf8(byte).map_err(|_| MessageHistoryError::InvalidCursor)?,
+            16,
+        )
+        .map_err(|_| MessageHistoryError::InvalidCursor)?;
     }
     let pin_delivery_id = DeliveryId::from_bytes(bytes);
     if pin_delivery_id.as_bytes() == &[0; 16] {
@@ -1239,17 +1821,43 @@ pub(crate) fn open_archived(
     let binding = message.binding(device)?;
     let body = open_local_message_body(device, &binding, message.sealed())?;
     Ok(match message.body() {
-        ArchivedMessageBody::Text => OpenedDirectMessage {
-            text: decode_canonical_body::<DirectMessage>(&body)?
-                .text
-                .into_inner(),
-            attachments: Vec::new(),
-        },
+        ArchivedMessageBody::Text => {
+            let body = decode_canonical_body::<DirectMessage>(&body)?;
+            OpenedDirectMessage {
+                poll: body.ext.poll.is_some(),
+                text: body.text.into_inner(),
+                attachments: Vec::new(),
+                gif: None,
+                gif_invalid: false,
+                sticker: None,
+            }
+        }
         ArchivedMessageBody::Attachments => {
             let body = decode_canonical_body::<DirectMessageAttachments>(&body)?;
+            let attachments = body.attachments.into_inner();
+            let sticker = body
+                .ext
+                .sticker
+                .filter(|marker| sticker_fits(marker, &attachments));
             OpenedDirectMessage {
+                poll: false,
                 text: body.text.into_inner(),
-                attachments: body.attachments.into_inner(),
+                attachments,
+                gif: None,
+                gif_invalid: false,
+                sticker,
+            }
+        }
+        ArchivedMessageBody::Gif => {
+            let body = decode_canonical_body::<DirectMessageGif>(&body)?;
+            let valid = body.gif.validate().is_ok();
+            OpenedDirectMessage {
+                poll: false,
+                text: String::new(),
+                attachments: Vec::new(),
+                gif: valid.then(|| body.gif.into()),
+                gif_invalid: !valid,
+                sticker: None,
             }
         }
     })
@@ -1295,6 +1903,17 @@ fn message_history_now_ms() -> Result<u64, MessageHistoryError> {
     hub_core::time::unix_now_ms().map_err(|_| MessageHistoryError::Clock)
 }
 
+/// Whether `now` is past the poll's effective end plus the accepted clock
+/// skew: the scheduled end or the author's early end, whichever is earlier.
+fn poll_is_closed(scheduled: Option<u64>, author_end: Option<u64>, now: u64) -> bool {
+    let effective_end = match (scheduled, author_end) {
+        (Some(scheduled), Some(author_end)) => Some(scheduled.min(author_end)),
+        (scheduled, author_end) => scheduled.or(author_end),
+    };
+    effective_end
+        .is_some_and(|end| now > end.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MessageHistoryError {
     #[error("reaction target is unavailable in this conversation")]
@@ -1334,6 +1953,38 @@ pub enum MessageHistoryError {
     /// P-MULTI-DEVICE-DM, D3: a page cursor this module did not hand out.
     #[error("conversation page cursor is invalid")]
     InvalidCursor,
+    /// Polls: the target is not a poll message of this conversation that this
+    /// device holds, or its definition has not arrived.
+    #[error("poll target is unavailable in this conversation")]
+    PollTargetUnavailable,
+    /// Polls: the target message already carries a final definition.
+    #[error("this poll already has a definition")]
+    PollAlreadyDefined,
+    /// Polls: a marked poll message is not editable; its fallback text is fixed.
+    #[error("a poll message is not editable")]
+    PollMessageNotEditable,
+    /// Polls: only the poll message's author may define or end it.
+    #[error("only the poll's author may change it")]
+    PollNotAuthor,
+    /// Polls: the vote or end arrived after the effective end.
+    #[error("this poll has ended")]
+    PollClosed,
+    /// Polls: the author already ended this poll.
+    #[error("this poll was already ended")]
+    PollAlreadyEnded,
+    /// Polls: the choices name no option of this poll or break its mode.
+    #[error("poll choices are invalid for this poll")]
+    PollInvalidChoices,
+    /// Polls: the question, options or ends violate their wire bounds.
+    #[error(transparent)]
+    PollShape(#[from] hub_core::direct_message::DirectMessagePollError),
+    /// A GIF reference fails the GIPHY media grammar.
+    #[error("the GIF reference is not a valid GIPHY media reference")]
+    InvalidGif,
+    /// A sticker marker does not fit its file: no single WebP within the
+    /// sticker bound, or an invalid marker.
+    #[error("the sticker does not fit its file")]
+    InvalidSticker,
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]
@@ -1349,5 +2000,21 @@ impl From<MessageArchiveStoreError> for MessageHistoryError {
             MessageArchiveStoreError::ReactionAtCapacity => Self::ReactionAtCapacity,
             error => Self::Store(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// M26: the cursor comes from IPC input; a 32-byte non-ASCII string is invalid, never a
+    /// slicing panic on a character boundary.
+    #[test]
+    fn a_non_ascii_pin_cursor_is_invalid_not_a_panic() {
+        let cursor = format!("1:{}aa", "€".repeat(10));
+        assert!(matches!(
+            decode_pin_cursor(&cursor),
+            Err(MessageHistoryError::InvalidCursor)
+        ));
     }
 }

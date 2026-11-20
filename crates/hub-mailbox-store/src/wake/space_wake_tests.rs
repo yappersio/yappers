@@ -38,8 +38,32 @@ fn install_with_tag(
     not_after_ms: u64,
     tag: [u8; 32],
 ) {
+    install_for_slot(
+        f,
+        id,
+        revision,
+        state,
+        wakes_per_hour,
+        not_after_ms,
+        tag,
+        f.slots[0],
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_for_slot(
+    f: &Fixture,
+    id: GrantId,
+    revision: u32,
+    state: GrantState,
+    wakes_per_hour: u16,
+    not_after_ms: u64,
+    tag: [u8; 32],
+    slot: SlotId,
+) {
     let grant = WakeGrant {
         id,
+        slot,
         waker_endpoint: WAKER,
         revision,
         wakes_per_hour,
@@ -273,9 +297,20 @@ fn a_dormant_slot_wakes_nothing_but_still_spends_its_grant_attempt() {
     register_slot(&f, 0, 71);
     register_slot(&f, 1, 72);
     let id = wake_id(&f);
-    install(&f, id, 1, GrantState::ACTIVE, 2, f.clock.wall_ms + 60_000);
     let mut slots = [f.slots[0], f.slots[1]];
     slots.sort();
+    // The grant follows the member slot that stays awake; the dormant slot is
+    // another device's and must not be woken by this grant anyway.
+    install_for_slot(
+        &f,
+        id,
+        1,
+        GrantState::ACTIVE,
+        2,
+        f.clock.wall_ms + 60_000,
+        TAG,
+        slots[1],
+    );
     let key = schema::slot_key(f.allocation, slots[0]);
     let _ = f
         .store
@@ -385,6 +420,26 @@ fn a_grant_at_its_own_limit_never_spends_the_allocation_budget() {
     assert_eq!(take(&f).len(), 1);
 }
 
+/// Wake finding 1: a WAKE grant belongs to the member device that installed
+/// it, so its waker can never wake another active slot of the account.
+#[test]
+fn a_wake_grant_never_wakes_another_member_slot() {
+    let mut f = Fixture::new(2);
+    register_slot(&f, 0, 71);
+    register_slot(&f, 1, 72);
+    let id = wake_id(&f);
+    install(&f, id, 1, GrantState::ACTIVE, 30, f.clock.wall_ms + 60_000);
+    let reply = f
+        .store
+        .space_wake(f.clock, &context(WAKER, 81), &request(&f, &[f.slots[1]]))
+        .unwrap()
+        .into_outcome();
+    assert_eq!(reply.state, PushState::ACCEPTED);
+    f.clock.wall_ms += 3_000;
+    f.clock.monotonic_ms += 3_000;
+    assert!(take(&f).is_empty(), "the phone's grant woke the laptop");
+}
+
 /// M8: one grant whose allocation is missing skips its entry and leaves the
 /// rest of the frame working.
 #[test]
@@ -403,6 +458,7 @@ fn an_allocation_that_is_not_ready_skips_only_its_entry() {
     let missing = GrantId::from_bytes([10; 16]);
     let grant = WakeGrant {
         id: missing,
+        slot: f.slots[0],
         waker_endpoint: WAKER,
         revision: 1,
         wakes_per_hour: 30,

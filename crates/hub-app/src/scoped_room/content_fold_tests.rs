@@ -16,8 +16,10 @@ use std::sync::Arc;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    channel_object::derive_channel_object_commitment_digest,
-    channel_publication::{ChannelPublicationError, decode_scoped_channel_publication},
+    channel_object::{ChannelObjectKind, derive_channel_object_commitment_digest},
+    channel_publication::{
+        ChannelObjectPublication, ChannelPublicationError, decode_scoped_channel_publication,
+    },
     codec::CanonicalWireError,
     governance::{DeviceAuthorizedPayload, GovernanceRefs},
     ids::{AccountId, IrohEndpointId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
@@ -499,6 +501,9 @@ fn text(body: &str) -> ScopedMessageContent {
     ScopedMessageContent::Available {
         text: Some(body.to_owned()),
         attachments: Vec::new(),
+        gif: None,
+        gif_invalid: false,
+        sticker: None,
     }
 }
 
@@ -731,13 +736,14 @@ fn a_send_folds_none_of_its_channels_content() {
     );
 }
 
-/// P-FORWARD-COMPAT: a writer-lane `MESSAGE` whose channel publication kind
-/// this build does not know is stored without effect, and neither the same
-/// author's later known message nor history paging across it stalls. The
-/// forged body takes an admitted message's publication and changes only its
-/// kind byte, as a newer build's body would arrive; the member imports it
-/// into its own store, so its next send has to chain after it.
-fn an_unknown_publication_kind_does_not_stall_the_lane_or_paging(
+/// P-FORWARD-COMPAT (note 17, section 2.4): a writer-lane `MESSAGE` whose
+/// channel publication kind or object kind this build does not know is
+/// stored without effect, and neither the same author's later known message
+/// nor history paging across it stalls. Each forged body takes an admitted
+/// message's publication and changes one kind, as a newer build's body would
+/// arrive; the member imports them into its own store, so its next send has
+/// to chain after them.
+fn an_unknown_publication_or_object_kind_does_not_stall_the_lane_or_paging(
     owner: &TestAccount,
     member: &TestAccount,
     room_id: RoomId,
@@ -759,6 +765,25 @@ fn an_unknown_publication_kind_does_not_stall_the_lane_or_paging(
         .to_vec();
     // The publication's version byte, then its kind: a number no build defines.
     unknown_body[1] = 99;
+    // The same message with only its object kind changed: object kind 5 is
+    // the next lane addition this build does not know yet.
+    let mut unknown_object_body = before_operation
+        .unsigned
+        .id_body
+        .operation_body
+        .as_slice()
+        .to_vec();
+    let mut publication: ChannelObjectPublication =
+        hub_core::codec::decode_canonical_body(&unknown_object_body)
+            .expect("decode the publication");
+    publication.commitment.identity.kind =
+        ChannelObjectKind::from_code(5).expect("object kind 5 is a live future code");
+    unknown_object_body =
+        postcard::to_allocvec(&publication).expect("encode the forged publication");
+    // A canonical body leaves its empty extension region's zero byte off.
+    if unknown_object_body.last() == Some(&0) {
+        unknown_object_body.pop();
+    }
     let seq = tip.unsigned.id_body.author_seq;
     let unknown = forged_lane_operation(
         member,
@@ -773,25 +798,42 @@ fn an_unknown_publication_kind_does_not_stall_the_lane_or_paging(
         1_150 + seq,
     );
     let unknown_id = unknown.unsigned.operation_id;
+    let unknown_object = forged_lane_operation(
+        member,
+        (
+            room_id,
+            channel_id,
+            membership(member, room_id, member.account_id()),
+        ),
+        (seq + 2, Some(unknown_id)),
+        RoomOperationKind::MESSAGE,
+        unknown_object_body,
+        1_151 + seq,
+    );
+    let unknown_object_id = unknown_object.unsigned.operation_id;
     let report = member
         .app
         .scoped_rooms()
-        .import_operations(room_id, vec![unknown], Vec::new())
+        .import_operations(room_id, vec![unknown, unknown_object], Vec::new())
         .expect("the author imports its newer lane");
-    assert_eq!(report.admitted, vec![unknown_id], "{report:?}");
+    assert_eq!(
+        report.admitted,
+        vec![unknown_id, unknown_object_id],
+        "{report:?}"
+    );
     assert!(report.pending.is_empty(), "{report:?}");
 
     let after = send(member, room_id, channel_id, "after", 1_210);
     let after_operation = authored(member, room_id, channel_id, after.create_operation_id);
     assert_eq!(
         after_operation.unsigned.id_body.author_seq,
-        seq + 2,
-        "the later known message follows the unknown one"
+        seq + 3,
+        "the later known message follows the unknown kinds"
     );
     assert_eq!(
         after_operation.unsigned.id_body.previous_operation_id,
-        Some(unknown_id),
-        "the later known message chains after the unknown one"
+        Some(unknown_object_id),
+        "the later known message chains after the unknown kinds"
     );
     assert_eq!(
         view_of(member, after).content,
@@ -810,12 +852,14 @@ fn an_unknown_publication_kind_does_not_stall_the_lane_or_paging(
         text("after"),
         "the reader's later message folds past the unknown one"
     );
-    assert!(
-        index::stored_standing(owner.app.store(), unknown_id)
-            .expect("read the unknown row")
-            .is_some(),
-        "the unknown publication is stored without effect"
-    );
+    for unknown_id in [unknown_id, unknown_object_id] {
+        assert!(
+            index::stored_standing(owner.app.store(), unknown_id)
+                .expect("read the unknown row")
+                .is_some(),
+            "the unknown kind is stored without effect"
+        );
+    }
 
     // Older direction: the unknown row is no message, so the page after the
     // newest message goes straight to the one before the unknown one.
@@ -915,26 +959,27 @@ fn an_unknown_publication_kind_does_not_stall_the_lane_or_paging(
     );
 }
 
-/// A Space channel: an unknown publication kind in a writer lane leaves the
-/// same author's later known messages and both paging directions working.
+/// A Space channel: an unknown publication or object kind in a writer lane
+/// leaves the same author's later known messages and both paging directions
+/// working.
 #[test]
-fn an_unknown_publication_kind_does_not_stall_a_space_lane_or_paging() {
+fn an_unknown_publication_or_object_kind_does_not_stall_a_space_lane_or_paging() {
     let owner = TestAccount::create("freeze-unknown-space-owner");
     let member = TestAccount::create("freeze-unknown-space-member");
     let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
-    an_unknown_publication_kind_does_not_stall_the_lane_or_paging(
+    an_unknown_publication_or_object_kind_does_not_stall_the_lane_or_paging(
         &owner, &member, room_id, channel_id,
     );
 }
 
 /// A group uses the same scoped-room writer lane and content index, so the
-/// same unknown publication kind must not stall it either.
+/// same unknown publication or object kind must not stall it either.
 #[test]
-fn an_unknown_publication_kind_does_not_stall_a_group_lane_or_paging() {
+fn an_unknown_publication_or_object_kind_does_not_stall_a_group_lane_or_paging() {
     let owner = TestAccount::create("freeze-unknown-group-owner");
     let member = TestAccount::create("freeze-unknown-group-member");
     let (room_id, channel_id) = group_with_member(&owner, &member, 1_000);
-    an_unknown_publication_kind_does_not_stall_the_lane_or_paging(
+    an_unknown_publication_or_object_kind_does_not_stall_the_lane_or_paging(
         &owner, &member, room_id, channel_id,
     );
 }

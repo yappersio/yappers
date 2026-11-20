@@ -191,13 +191,11 @@ impl Fixture {
         #[cfg(not(windows))]
         let (device, root) = {
             let password = hub_crypto::VaultPassword::new("route fixture password");
-            let initialized = app
-                .create_account(crate::InitialVaultProtector::Password(&password))
-                .unwrap();
-            let root = AccountMnemonic::import(initialized.account().backup_words().unwrap())
-                .unwrap()
-                .derive_root_signing_key()
-                .unwrap();
+            // A password account does not reveal its words when created, so seed it with fresh
+            // words the fixture keeps, its vault left open so the network starts.
+            let mnemonic = AccountMnemonic::generate(&mut hub_crypto::OsEntropy).unwrap();
+            app.create_seeded_password_account_fixture(&mnemonic.expose_words(), &password);
+            let root = mnemonic.derive_root_signing_key().unwrap();
             (
                 app.unlock_local_device_password(&password, 0)
                     .unwrap()
@@ -1234,8 +1232,8 @@ fn delayed_old_publication_cannot_replace_a_newer_route_projection_and_store_cha
         .friend_private_decisions()
         .block(&fixture.device, peer, now_ms().unwrap())
         .unwrap();
-    let (new, new_receipt) = fixture.app.network_route_changes.published(local).unwrap();
-    assert!(new_receipt.generation() > old_receipt.generation());
+    // The block's own write leaves the remembered projection stale; it materializes no whole
+    // view, so the next reader publishes the newer one, as route planning does.
     assert!(
         !fixture
             .app
@@ -1244,6 +1242,8 @@ fn delayed_old_publication_cannot_replace_a_newer_route_projection_and_store_cha
             .receipt_is_current(&old_receipt)
             .unwrap()
     );
+    let (new, new_receipt) = fixture.app.action_projection(local).unwrap();
+    assert!(new_receipt.generation() > old_receipt.generation());
     assert!(
         fixture
             .app

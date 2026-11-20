@@ -121,6 +121,7 @@ function render({ readOnly = false, editing = null }: { readOnly?: boolean; edit
         channelName="news"
         readOnly={readOnly}
         canAttach
+        canPoll={false}
         members={null}
         contacts={[]}
         localName={null}
@@ -267,9 +268,9 @@ describe("ScopedComposer replies and emoji", () => {
 
   it("offers the emoji picker beside the input, not while editing or in a read-only channel", () => {
     const html = render();
-    expect(byRole(html, "button", "Emoji")).not.toBeNull();
+    expect(byRole(html, "button", "Emoji, GIFs and stickers")).not.toBeNull();
     expect(part(html, "bar").attrs["data-trailing"]).toBe("");
-    expect(byRole(render({ readOnly: true }), "button", "Emoji")).toBeNull();
+    expect(byRole(render({ readOnly: true }), "button", "Emoji, GIFs and stickers")).toBeNull();
   });
 
   it("announces no suggestion list before an @ is typed", () => {

@@ -56,6 +56,7 @@ fn wake_update(id: u32, revision: u32, state: GrantState) -> CanonicalBytes<Gran
     bytes[..4].copy_from_slice(&id.to_be_bytes());
     let grant = WakeGrant {
         id: GrantId::from_bytes(bytes),
+        slot: hub_core::mailbox::ids::SlotId::from_bytes([5; 16]),
         waker_endpoint: [4; 32],
         revision,
         wakes_per_hour: 30,

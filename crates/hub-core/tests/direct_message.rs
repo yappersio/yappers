@@ -168,14 +168,18 @@ fn attachment(marker: u8) -> DirectMessageAttachment {
 
 /// A region of exactly `encoded_len` bytes, its length prefix included,
 /// holding one field `field` this build does not know.
-fn region(encoded_len: usize, field: u8) -> hub_core::codec::OpaqueExtensions {
+fn region_bytes(encoded_len: usize, field: u8) -> Vec<u8> {
     let entries = encoded_len - 2;
     let value = entries - 1 - 2;
     assert!((128..1 << 14).contains(&entries) && (128..1 << 14).contains(&value));
     let mut raw = vec![(entries as u8) | 0x80, (entries >> 7) as u8, field];
     raw.extend_from_slice(&[(value as u8) | 0x80, (value >> 7) as u8]);
     raw.resize(raw.len() + value, 0x5a);
-    postcard::from_bytes(&raw).unwrap()
+    raw
+}
+
+fn region(encoded_len: usize, field: u8) -> hub_core::codec::OpaqueExtensions {
+    postcard::from_bytes(&region_bytes(encoded_len, field)).unwrap()
 }
 
 fn attachments(
@@ -260,17 +264,19 @@ fn attachment_regions_keep_ignorable_fields_and_refuse_critical_or_oversized_one
         value
     );
 
-    let mut over = attachment(1);
-    over.ext = region(DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES + 1, 100);
-    assert!(encode_canonical_body(&attachments(None, "", vec![over])).is_err());
+    let mut over = attachments(None, "", vec![attachment(1)]);
+    over.ext = postcard::from_bytes(&region_bytes(
+        hub_core::limits::FRAME_EXTENSION_BYTES + 1,
+        100,
+    ))
+    .unwrap();
+    assert!(encode_canonical_body(&over).is_err());
 
-    let mut critical = attachment(1);
+    let mut critical = attachments(None, "", vec![attachment(1)]);
     critical.ext = postcard::from_bytes(&[3, 3, 1, 0xa5]).unwrap();
-    let raw = postcard::to_allocvec(&attachments(None, "", vec![critical])).unwrap();
-    // The body's own empty region is its last byte, which canonical bytes omit.
-    let raw = &raw[..raw.len() - 1];
+    let raw = postcard::to_allocvec(&critical).unwrap();
     assert!(matches!(
-        decode_canonical_body::<DirectMessageAttachments>(raw),
+        decode_canonical_body::<DirectMessageAttachments>(&raw),
         Err(hub_core::codec::CanonicalWireError::Unknown(_))
     ));
 }
@@ -552,6 +558,320 @@ fn edit_and_delete_reject_unknown_version_and_trailing_or_truncated_bytes() {
         for end in 0..raw.len() {
             assert!(!decodes(&raw[..end]));
         }
+    }
+}
+
+fn poll_question(text: &str) -> PollQuestion {
+    PollQuestion::new(text.to_owned()).unwrap()
+}
+
+fn poll_option(text: &str) -> PollOption {
+    PollOption::new(text.to_owned()).unwrap()
+}
+
+fn poll(options: Vec<&str>) -> DirectMessagePoll {
+    DirectMessagePoll {
+        version: WireVersion::new(),
+        target: DeliveryId::from_bytes([5; 16]),
+        question: poll_question("Lunch?"),
+        options: PollOptions::new(options.into_iter().map(poll_option).collect()).unwrap(),
+        multiple: false,
+        show_voters: true,
+        ends_at_ms: None,
+        ext: Default::default(),
+    }
+}
+
+/// Polls: the marker's field 8 is even, so a decoder that does not know polls
+/// reads the fallback text and keeps the marker as an ignorable field.
+#[test]
+fn a_poll_marker_keeps_the_fallback_readable_to_an_older_decoder() {
+    let text = poll_fallback_text("Lunch?");
+    let value = DirectMessage {
+        version: WireVersion::new(),
+        reply_to: None,
+        text: DirectMessageText::new(text.clone()).unwrap(),
+        ext: DirectMessageExt {
+            poll: Some(PollMarker {
+                version: WireVersion::new(),
+            }),
+            ..Default::default()
+        },
+    };
+    let encoded = encode_canonical_body(&value).unwrap();
+    let mut expected = vec![1, 0, u8::try_from(text.len()).unwrap()];
+    expected.extend(text.as_bytes());
+    expected.extend([3, 8, 1, 1]);
+    assert_eq!(encoded, expected);
+    assert_eq!(
+        decode_canonical_body::<DirectMessage>(&encoded).unwrap(),
+        value
+    );
+
+    // The shape an older build reads: field 8 is an unknown even field.
+    #[derive(serde::Deserialize)]
+    struct OldDirectMessage {
+        version: WireVersion,
+        reply_to: Option<DeliveryId>,
+        text: String,
+        ext: hub_core::codec::OpaqueExtensions,
+    }
+    let old: OldDirectMessage = postcard::from_bytes(&encoded).unwrap();
+    assert_eq!(old.version.code(), WireVersion::new().code());
+    assert_eq!(old.reply_to, None);
+    assert_eq!(old.text, text);
+    assert_eq!(
+        old.ext
+            .unknown
+            .iter()
+            .map(|(field, _)| field)
+            .collect::<Vec<_>>(),
+        vec![8]
+    );
+
+    let mut critical = encoded;
+    let field = critical.len() - 3;
+    critical[field] = 9;
+    assert!(matches!(
+        decode_canonical_body::<DirectMessage>(&critical),
+        Err(hub_core::codec::CanonicalWireError::Unknown(
+            hub_core::codec::UnknownPart::CriticalField(9)
+        ))
+    ));
+}
+
+/// Polls: a definition round-trips, its core and full ceilings are exact, and
+/// the question, option count and option bounds are enforced.
+#[test]
+fn a_poll_definition_hits_its_exact_bound_and_refuses_out_of_bounds_shapes() {
+    assert_eq!(
+        DIRECT_MESSAGE_POLL_CONTENT_TYPE,
+        "application/vnd.hub.direct-message-poll.v1"
+    );
+    let value = poll(vec!["Pizza", "Sushi"]);
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        decode_canonical_body::<DirectMessagePoll>(&encoded).unwrap(),
+        value
+    );
+
+    let maximum = DirectMessagePoll {
+        question: poll_question(&"🦀".repeat(300)),
+        options: PollOptions::new(
+            (1..=10_u32)
+                .map(|index| {
+                    poll_option(
+                        &char::from_u32(0x1f400 + index)
+                            .unwrap()
+                            .to_string()
+                            .repeat(80),
+                    )
+                })
+                .collect(),
+        )
+        .unwrap(),
+        ends_at_ms: Some(u64::MAX),
+        ..poll(Vec::new())
+    };
+    let encoded = encode_canonical_body(&maximum).unwrap();
+    assert_eq!(encoded.len(), DIRECT_MESSAGE_POLL_CORE_BYTES);
+    let mut with_region = maximum.clone();
+    with_region.ext = postcard::from_bytes(
+        &postcard::to_allocvec(&region(
+            DIRECT_MESSAGE_POLL_BYTES - DIRECT_MESSAGE_POLL_CORE_BYTES,
+            100,
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let encoded = encode_canonical_body(&with_region).unwrap();
+    assert_eq!(encoded.len(), DIRECT_MESSAGE_POLL_BYTES);
+    assert_eq!(
+        decode_canonical_body::<DirectMessagePoll>(&encoded).unwrap(),
+        with_region
+    );
+
+    assert!(
+        encode_canonical_body(&DirectMessagePoll {
+            question: poll_question(&"q".repeat(301)),
+            ..poll(vec!["a", "b"])
+        })
+        .is_err()
+    );
+    assert!(
+        encode_canonical_body(&DirectMessagePoll {
+            options: PollOptions::new(vec![poll_option(&"o".repeat(81)); 2]).unwrap(),
+            ..poll(Vec::new())
+        })
+        .is_err()
+    );
+    assert!(PollOptions::new((0..11).map(|_| poll_option("option")).collect()).is_err());
+    assert!(
+        encode_canonical_body(&poll(vec![
+            "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"
+        ]))
+        .is_ok()
+    );
+    assert!(encode_canonical_body(&poll(vec!["same", "same"])).is_err());
+    assert!(encode_canonical_body(&poll(vec!["only"])).is_err());
+    assert!(encode_canonical_body(&poll(vec!["", "two"])).is_err());
+    assert!(
+        encode_canonical_body(&DirectMessagePoll {
+            target: DeliveryId::from_bytes([0; 16]),
+            ..poll(vec!["a", "b"])
+        })
+        .is_err()
+    );
+    assert!(
+        encode_canonical_body(&DirectMessagePoll {
+            ends_at_ms: Some(0),
+            ..poll(vec!["a", "b"])
+        })
+        .is_err()
+    );
+    assert!(PollQuestion::new("q".repeat(1_201)).is_err());
+    assert!(PollOption::new("o".repeat(321)).is_err());
+    assert_eq!(
+        poll_question_from_fallback(&poll_fallback_text("Lunch?")),
+        Some("Lunch?")
+    );
+    assert_eq!(poll_question_from_fallback("Poll: x"), None);
+}
+
+/// Polls: a vote is a 19-byte core, empty means withdrawal, and a bit past
+/// the ten options is refused.
+#[test]
+fn a_poll_vote_names_its_target_and_only_the_ten_option_bits() {
+    assert_eq!(
+        DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE,
+        "application/vnd.hub.direct-message-poll-vote.v1"
+    );
+    let vote = |choices| DirectMessagePollVote {
+        version: WireVersion::new(),
+        target: DeliveryId::from_bytes([5; 16]),
+        choices,
+        ext: Default::default(),
+    };
+    for choices in [0, 1, 1 << 9] {
+        let value = vote(choices);
+        let encoded = encode_canonical_body(&value).unwrap();
+        assert!(encoded.len() <= DIRECT_MESSAGE_POLL_VOTE_CORE_BYTES);
+        assert_eq!(
+            decode_canonical_body::<DirectMessagePollVote>(&encoded).unwrap(),
+            value
+        );
+    }
+    assert_eq!(
+        encode_canonical_body(&vote((1 << 10) - 1)).unwrap().len(),
+        DIRECT_MESSAGE_POLL_VOTE_CORE_BYTES
+    );
+    assert_eq!(
+        vote(1 << 10).validate_shape(),
+        Err(DirectMessagePollVoteError::InvalidChoices)
+    );
+    assert!(encode_canonical_body(&vote(1 << 10)).is_err());
+    assert!(
+        encode_canonical_body(&DirectMessagePollVote {
+            target: DeliveryId::from_bytes([0; 16]),
+            ..vote(1)
+        })
+        .is_err()
+    );
+}
+
+/// Polls: an end names the poll message it closes in a 17-byte core.
+#[test]
+fn a_poll_end_names_its_target() {
+    assert_eq!(
+        DIRECT_MESSAGE_POLL_END_CONTENT_TYPE,
+        "application/vnd.hub.direct-message-poll-end.v1"
+    );
+    let value = DirectMessagePollEnd {
+        version: WireVersion::new(),
+        target: DeliveryId::from_bytes([5; 16]),
+        ext: Default::default(),
+    };
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(encoded.len(), DIRECT_MESSAGE_POLL_END_CORE_BYTES);
+    assert_eq!(
+        decode_canonical_body::<DirectMessagePollEnd>(&encoded).unwrap(),
+        value
+    );
+    assert!(
+        encode_canonical_body(&DirectMessagePollEnd {
+            target: DeliveryId::from_bytes([0; 16]),
+            ..value
+        })
+        .is_err()
+    );
+}
+
+fn gif() -> hub_core::giphy::GiphyGif {
+    hub_core::giphy::GiphyGif {
+        id: hub_core::giphy::GiphyGifId::parse("abc123").unwrap(),
+        title: hub_core::giphy::GiphyTitle::sanitized("A waving crab"),
+        animated_url: hub_core::giphy::GiphyMediaUrl::parse(
+            "https://media.giphy.com/media/abc123/giphy.gif",
+        )
+        .unwrap(),
+        still_url: hub_core::giphy::GiphyMediaUrl::parse(
+            "https://media.giphy.com/media/abc123/giphy_s.gif",
+        )
+        .unwrap(),
+        width: 480,
+        height: 270,
+    }
+}
+
+fn gif_message(target: Option<u8>) -> DirectMessageGif {
+    DirectMessageGif {
+        version: WireVersion::new(),
+        reply_to: target.map(|target| DeliveryId::from_bytes([target; 16])),
+        gif: gif(),
+        ext: Default::default(),
+    }
+}
+
+/// A DM GIF keeps the dotted content type, matches its golden bytes, and the
+/// largest body stays inside the DM body bound.
+#[test]
+fn gif_matches_golden_bytes_and_round_trips() {
+    assert_eq!(
+        DIRECT_MESSAGE_GIF_CONTENT_TYPE,
+        "application/vnd.hub.direct-message.gif.v1"
+    );
+    for (name, value) in [
+        ("gif.plain", gif_message(None)),
+        ("gif.reply", gif_message(Some(5))),
+    ] {
+        let encoded = encode_canonical_body(&value).unwrap();
+        assert_eq!(encoded, vector(name), "{name}");
+        assert_eq!(
+            decode_canonical_body::<DirectMessageGif>(&encoded).unwrap(),
+            value
+        );
+    }
+    let maximum = gif_message(Some(9));
+    assert!(encode_canonical_body(&maximum).unwrap().len() <= DIRECT_MESSAGE_GIF_BYTES);
+}
+
+#[test]
+fn gif_rejects_a_zero_reply_target() {
+    assert_eq!(
+        gif_message(Some(0)).validate_shape(),
+        Err(DirectMessageError::InvalidTarget)
+    );
+    assert!(encode_canonical_body(&gif_message(Some(0))).is_err());
+}
+
+#[test]
+#[ignore = "manual golden fixture regeneration"]
+fn print_direct_message_gif_vectors() {
+    for (name, value) in [
+        ("gif.plain", gif_message(None)),
+        ("gif.reply", gif_message(Some(5))),
+    ] {
+        println!("{name}={}", hex(&encode_canonical_body(&value).unwrap()));
     }
 }
 

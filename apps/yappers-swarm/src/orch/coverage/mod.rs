@@ -25,12 +25,14 @@ mod messages;
 mod offline_signup;
 mod ownership;
 mod pairing;
+mod polls;
 mod pressure;
 mod push;
 mod recover;
 mod relationships;
 mod relay;
 mod restore;
+mod seeder;
 mod spaces;
 
 pub(super) async fn call(
@@ -38,6 +40,17 @@ pub(super) async fn call(
     device: &str,
     cmd: &str,
     args: Value,
+) -> Result<Value, String> {
+    call_within(exec, device, cmd, args, Duration::from_secs(60)).await
+}
+
+/// [`call`] with its own answer bound, for a command that takes longer than a minute.
+pub(super) async fn call_within(
+    exec: &Exec,
+    device: &str,
+    cmd: &str,
+    args: Value,
+    timeout: Duration,
 ) -> Result<Value, String> {
     let account = exec
         .plan
@@ -53,7 +66,7 @@ pub(super) async fn call(
         device: Some(device),
         cmd,
         args,
-        timeout: Duration::from_secs(60),
+        timeout,
         retry: Retry::Optional,
     })
     .await
@@ -144,7 +157,7 @@ async fn poll(
         + Duration::from_secs(
             if matches!(
                 exec.plan.coverage.as_slice(),
-                [22 | 31 | 32 | 34 | 35 | 36 | 37 | 38]
+                [22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41]
             ) {
                 180
             } else {
@@ -396,6 +409,8 @@ coverage_ranks! {
     37 => pairing::reverse_pairing(exec).await,
     38 => dm_history::dm_history_rerequest(exec).await,
     39 => join_usable::run(exec).await,
+    40 => polls::polls(exec).await,
+    41 => seeder::run(exec).await,
 }
 
 #[cfg(test)]

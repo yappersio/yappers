@@ -36,15 +36,24 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
-        RoomChannelType, RoomIconId, RoomRoleColor, RoomScopedChainCutoffs, RoomScopedSpaceAvatar,
+        RoomChannelCreatedAction, RoomChannelType, RoomIconId, RoomRoleColor,
+        RoomScopedChainCutoffs, RoomScopedSpaceAvatar,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Whether a channel creation marks the Space's hidden expressions channel
+/// (review M2): only a text channel holds the sticker pack.
+pub(crate) fn marks_expressions_channel(created: &RoomChannelCreatedAction) -> bool {
+    created.ext.expressions.is_some() && created.channel_type == RoomChannelType::TEXT
+}
 
 mod fingerprint;
 #[cfg(any(test, feature = "fold-oracle"))]
 mod fold;
 pub(crate) mod judge;
+#[cfg(test)]
+mod judge_tests;
 mod profile;
 
 pub use fingerprint::content_fingerprint;
@@ -111,6 +120,10 @@ pub struct ScopedSpaceChannel {
     /// [`GovernanceState::voice_chat`]'s answer.
     pub chat: Option<RoomChannelId>,
     pub channel_type: RoomChannelType,
+    /// The channel is the hidden expressions channel that holds the Space
+    /// sticker pack: new clients keep it out of the channel list, unread
+    /// counts, search and notifications. Its messages still sync and read.
+    pub expressions: bool,
     pub archived: Option<RoomOperationId>,
 }
 
@@ -428,6 +441,10 @@ pub enum ScopedRejectReason {
     ChannelAlreadyExists,
     #[error("issuer lacks manage_channels permission")]
     ChannelCreatePermissionDenied,
+    /// Review M2: marking a channel as the Space's hidden expressions
+    /// channel takes `manage_expressions` beside `manage_channels`.
+    #[error("issuer lacks manage_expressions permission for the expressions channel")]
+    ExpressionsChannelCreatePermissionDenied,
     #[error("issuer lacks invite permission")]
     InvitePermissionDenied,
     #[error("target invite acceptance or cancellation context is invalid")]
@@ -580,6 +597,8 @@ pub enum ScopedRejectReason {
     PinAlreadyLive,
     #[error("issuer lacks add_reactions permission")]
     ReactionPermissionDenied,
+    #[error("issuer lacks manage_expressions permission in the expressions channel")]
+    ExpressionsPermissionDenied,
     #[error("author lacks attach_files permission")]
     AttachPermissionDenied,
     #[error("reaction does not name a message create of its own channel")]
@@ -639,6 +658,16 @@ pub enum ScopedRejectReason {
     PrunePermissionDenied,
     #[error("issuer lacks manage_channels permission for slow mode")]
     SlowModePermissionDenied,
+    #[error("issuer lacks install_app permission for an app-room pin")]
+    InstallAppPermissionDenied,
+    /// Plan slice S1: only a channel created as an app room carries a
+    /// `CHANNEL_APP_SET`; a text or voice channel's type never changes.
+    #[error("the channel is not an app room")]
+    NotAnAppChannel,
+    /// Plan slice S1 (owner addition 2026-11-17): an app room in ledger mode
+    /// keeps its state epoch; the mode is turned off by a pin that keeps it.
+    #[error("the app room is in ledger mode, which refuses a new state epoch")]
+    LedgerModeEpochDenied,
     #[error("issuer lacks manage_space permission for the new-member wait")]
     NewMemberWaitPermissionDenied,
     /// 6e E1: a link invite or revocation names no join link of this room
@@ -703,6 +732,7 @@ impl ScopedRejectReason {
         matches!(
             self,
             Self::ChannelCreatePermissionDenied
+                | Self::ExpressionsChannelCreatePermissionDenied
                 | Self::InvitePermissionDenied
                 | Self::ChannelAccessGrantPermissionDenied
                 | Self::ChannelKeyEpochPermissionDenied
@@ -738,6 +768,7 @@ impl ScopedRejectReason {
                 | Self::PurgePermissionDenied
                 | Self::PrunePermissionDenied
                 | Self::SlowModePermissionDenied
+                | Self::InstallAppPermissionDenied
                 | Self::NewMemberWaitPermissionDenied
         )
     }

@@ -274,7 +274,7 @@ export function wordFilterHandlers(context, messages) {
         authorDeviceId: context.localDeviceId(),
         createdAtMs: args.createdAtMs ?? Date.now(),
         edited: false,
-        content: { kind: "available", text: args.text, attachments: [] },
+        content: { kind: "available", text: args.text, attachments: [], gif: null, gifInvalid: false, sticker: null },
         delivery: author.accountId === context.localAccountId() ? "sent" : null,
         reactions: [],
         pinned: false,

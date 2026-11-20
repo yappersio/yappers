@@ -41,5 +41,6 @@ It installs `npm --prefix apps/desktop run build:runtime-e2e -- --nsis` output,
 or `HUB_DEEP_LINK_INSTALLER`; add `--build` to run that build first.
 Both Windows install/staging wrappers require `-InstallerPath` from the same
 build; installed payloads must match that isolated runtime binary before CDP can
-start. The Windows updater proof is described in `scripts/prove-windows-updater.mjs`.
+start. The Windows updater release gate is described in
+`docs/operations/release-gate.md`.
 Traces and captures stay under ignored `target/desktop-notifications-runtime-smoke/`.

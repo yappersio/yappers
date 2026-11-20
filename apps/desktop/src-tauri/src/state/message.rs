@@ -1,11 +1,13 @@
 use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
-    ConversationAroundPage, ConversationHistoryPage, ConversationMessage, ConversationPlaceholder,
-    ConversationReply, ConversationReplyState, MessageHistoryError,
+    ConversationAroundPage, ConversationExpression, ConversationGif, ConversationHistoryPage,
+    ConversationMessage, ConversationPlaceholder, ConversationReply, ConversationReplyState,
+    ConversationSticker, MessageHistoryError,
 };
+use hub_core::giphy::{GiphyGif, GiphyGifId, GiphyMediaUrl, GiphyTitle};
 use hub_crypto::{LocalMessageDirection, OsEntropy};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::dm_attachments::{DmAttachmentSnapshot, DmAttachmentTransfers};
 use super::{
@@ -49,6 +51,15 @@ impl ConversationPlaceholderSnapshot {
     }
 }
 
+/// Polls: what sending one DM poll did.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectPollResponse {
+    message: PacketDeliveryResponse,
+    definition_delivery_id: Option<String>,
+    setup_failed: bool,
+}
+
 /// The page of a conversation that holds one DM (test round 1, T20), for
 /// jumping to a replied-to DM that is not loaded yet: newest first,
 /// `next_before_seq` paging older messages as a page's does, and `has_newer`
@@ -74,7 +85,16 @@ impl ConversationPageResponse {
     pub(crate) fn newest_unread_incoming(&self) -> Option<(u64, &str)> {
         self.unread_incoming()
             .max_by_key(|message| message.admitted_at_ms)
-            .map(|message| (message.admitted_at_ms, message.text.as_str()))
+            .map(|message| {
+                // A GIF or an invalid GIF has no text; a notice never carries
+                // the third-party GIPHY title.
+                let text = if message.gif.is_some() || message.gif_invalid {
+                    "GIF"
+                } else {
+                    message.text.as_str()
+                };
+                (message.admitted_at_ms, text)
+            })
     }
 
     /// How many unread incoming DMs of the page reached this device from `from_ms` on: the
@@ -152,7 +172,18 @@ struct ConversationMessageSnapshot {
     unreadable: bool,
     reply_to: Option<ConversationReplySnapshot>,
     attachments: Vec<DmAttachmentSnapshot>,
+    /// The GIPHY reference when this DM is a GIF, null otherwise.
+    gif: Option<ConversationGifSnapshot>,
+    /// A GIF reference that does not validate: "GIF unavailable", no image.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    gif_invalid: bool,
+    /// Review M4: the sticker this DM's one file is; sent only for one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sticker: Option<ConversationStickerSnapshot>,
     reactions: Vec<ConversationReactionSnapshot>,
+    /// Polls: the card for a marked DM whose definition this device holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    poll: Option<ConversationPollSnapshot>,
     /// #142: whether the shared register pins this DM; sent only when true.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pinned: bool,
@@ -184,6 +215,58 @@ struct ConversationReactionSnapshot {
     reacted_by_me: bool,
 }
 
+/// Polls: one option of a DM poll card.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationPollOptionSnapshot {
+    text: String,
+    count: u32,
+    chosen: bool,
+}
+
+/// Polls: a DM's card, with this reader's own choice and standing.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationPollSnapshot {
+    question: String,
+    options: Vec<ConversationPollOptionSnapshot>,
+    multiple: bool,
+    show_voters: bool,
+    ends_at_ms: Option<u64>,
+    ended_at_ms: Option<u64>,
+    total_votes: u32,
+    my_choices: u16,
+    can_vote: bool,
+    can_end: bool,
+}
+
+impl ConversationPollSnapshot {
+    fn of(poll: hub_app::ConversationPoll) -> Self {
+        let options = poll
+            .options
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| ConversationPollOptionSnapshot {
+                text,
+                count: poll.counts.get(index).copied().unwrap_or_default(),
+                chosen: poll.my_choices & (1 << index) != 0,
+            })
+            .collect();
+        Self {
+            question: poll.question,
+            options,
+            multiple: poll.multiple,
+            show_voters: poll.show_voters,
+            ends_at_ms: poll.ends_at_ms,
+            ended_at_ms: poll.ended_at_ms,
+            total_votes: poll.total_votes,
+            my_choices: poll.my_choices,
+            can_vote: poll.can_vote,
+            can_end: poll.can_end,
+        }
+    }
+}
+
 /// The DM a reply answers (test round 1, T20), resolved from this device's
 /// archive on every read: `delivery_id` is its id, the one its own message
 /// snapshot carries, and `state` is `available` or `missing` ("Original
@@ -201,6 +284,90 @@ struct ConversationReplySnapshot {
     author_account_id: Option<String>,
     excerpt: Option<String>,
     mentions_reader: bool,
+    /// `gif` or `sticker`: the UI localizes the quoted line.
+    expression: Option<ConversationExpressionSnapshot>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ConversationExpressionSnapshot {
+    Gif,
+    Sticker,
+}
+
+/// One validated GIPHY reference, as the webview shows it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationGifSnapshot {
+    id: String,
+    title: String,
+    animated_url: String,
+    still_url: String,
+    width: u16,
+    height: u16,
+}
+
+impl From<ConversationGif> for ConversationGifSnapshot {
+    fn from(gif: ConversationGif) -> Self {
+        Self {
+            id: gif.id,
+            title: gif.title,
+            animated_url: gif.animated_url,
+            still_url: gif.still_url,
+            width: gif.width,
+            height: gif.height,
+        }
+    }
+}
+
+/// One DM sticker's marker, as the webview shows it (review M4).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationStickerSnapshot {
+    title: String,
+    width: u16,
+    height: u16,
+    sticker_id: String,
+}
+
+impl From<ConversationSticker> for ConversationStickerSnapshot {
+    fn from(sticker: ConversationSticker) -> Self {
+        Self {
+            title: sticker.title,
+            width: sticker.width,
+            height: sticker.height,
+            sticker_id: encode_id(&sticker.sticker_id),
+        }
+    }
+}
+
+/// One GIF a composer picked, as the webview read it from GIPHY: the id, a
+/// plain title and the two `fixed_height` rendition URLs. Every field is
+/// validated before a DM is framed.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GifInput {
+    id: String,
+    title: String,
+    animated_url: String,
+    still_url: String,
+    width: u16,
+    height: u16,
+}
+
+impl GifInput {
+    pub(crate) fn into_gif(self) -> Result<GiphyGif, DesktopStateError> {
+        Ok(GiphyGif {
+            id: GiphyGifId::parse(&self.id).map_err(|_| DesktopStateError::GifInvalid)?,
+            title: GiphyTitle::sanitized(&self.title),
+            animated_url: GiphyMediaUrl::parse(&self.animated_url)
+                .map_err(|_| DesktopStateError::GifInvalid)?,
+            still_url: GiphyMediaUrl::parse(&self.still_url)
+                .map_err(|_| DesktopStateError::GifInvalid)?,
+            width: self.width,
+            height: self.height,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -439,6 +606,39 @@ impl DesktopState {
             .await
     }
 
+    /// Sends one GIPHY GIF reference to `peer_account_id`, answering the DM
+    /// delivered as `reply_to` when given. A reference that fails the GIPHY
+    /// media grammar is `gif_invalid` and sends nothing.
+    pub async fn send_direct_gif(
+        &self,
+        peer_account_id: String,
+        gif: GifInput,
+        reply_to: Option<String>,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let reply_to = reply_to.as_deref().map(parse_delivery_id).transpose()?;
+        let gif = gif.into_gif()?;
+        let draft = {
+            let _operation = self.operations.write().await;
+            let StartupAccount::Ready(identity) = self.ready_account()? else {
+                unreachable!("ready_account returned a non-ready account")
+            };
+            self.app
+                .message_history()
+                .direct_message_gif(identity.account_id(), peer_account, gif, reply_to)
+                .map_err(|error| match error {
+                    MessageHistoryError::ReplyTargetOutsideConversation => {
+                        DesktopStateError::DirectMessageReplyOutsideConversation
+                    }
+                    MessageHistoryError::InvalidGif => DesktopStateError::GifInvalid,
+                    MessageHistoryError::Limit(_) => DesktopStateError::PacketPayloadTooLarge,
+                    _ => DesktopStateError::MessageHistory,
+                })?
+        };
+        self.send_packet_for_request(peer_account, draft, None)
+            .await
+    }
+
     /// Build a local authenticated draft, then use the encrypted send/outbox path.
     pub async fn react_to_direct_message(
         &self,
@@ -466,6 +666,263 @@ impl DesktopState {
                     target,
                     &emoji,
                     present,
+                )
+            });
+            device.lock();
+            draft.map_err(map_change_error)?
+        };
+        self.send_packet_for_request(peer, draft, None).await
+    }
+
+    /// Polls: sends a poll's fallback message, which keeps the definition it
+    /// owes in the same commit, then the definition; or, when
+    /// `target_delivery_id` names a fallback this device sent, only the owed
+    /// definition again. A definition that does not go out after the message
+    /// did answers `setup_failed` with the message: the owed definition stays
+    /// and goes out on a retry or on the next start
+    /// ([`Self::resume_owed_poll_definitions`]).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_direct_poll(
+        &self,
+        peer_account_id: String,
+        question: String,
+        options: Vec<String>,
+        multiple: bool,
+        show_voters: bool,
+        ends_at_ms: Option<u64>,
+        target_delivery_id: Option<String>,
+    ) -> Result<DirectPollResponse, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let target = target_delivery_id
+            .as_deref()
+            .map(parse_delivery_id)
+            .transpose()?;
+        let (message, delivery) = match target {
+            Some(target) => (self.sent_poll_message(peer, target)?, target),
+            None => {
+                let ready = self.ready_account()?;
+                let StartupAccount::Ready(identity) = ready else {
+                    unreachable!("ready_account returned a non-ready account")
+                };
+                let draft = hub_app::run_store_work(|| {
+                    self.app.message_history().poll_message_draft(
+                        identity.account_id(),
+                        peer,
+                        &question,
+                        options,
+                        multiple,
+                        show_voters,
+                        ends_at_ms,
+                    )
+                })
+                .map_err(map_change_error)?;
+                let sent = self
+                    .send_packet_owing_poll(peer, draft.message, None, Some(&draft.owed))
+                    .await?;
+                let delivery = parse_delivery_id(&sent.delivery_id)?;
+                (sent, delivery)
+            }
+        };
+        match self.send_owed_poll_definition(peer, delivery).await {
+            Ok(definition) => Ok(DirectPollResponse {
+                message,
+                definition_delivery_id: Some(definition.delivery_id),
+                setup_failed: false,
+            }),
+            Err(error) => {
+                tracing::warn!(?error, "dm poll: the owed definition did not go out");
+                Ok(DirectPollResponse {
+                    message,
+                    definition_delivery_id: None,
+                    setup_failed: true,
+                })
+            }
+        }
+    }
+
+    /// The delivery of the poll message `target` this device sent to `peer`.
+    fn sent_poll_message(
+        &self,
+        peer: hub_core::ids::AccountId,
+        target: hub_core::ids::DeliveryId,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        let account = identity.account_id();
+        let message =
+            hub_app::run_store_work(|| self.app.store().message_archive().message(account, target))
+                .map_err(|_| DesktopStateError::MessageHistory)?
+                .filter(|message| {
+                    message.peer_account_id() == peer
+                        && message.direction() == hub_crypto::LocalMessageDirection::Outgoing
+                })
+                .ok_or(DesktopStateError::MessageHistory)?;
+        Ok(hub_app::run_store_work(|| {
+            self.packet_delivery_response(
+                account,
+                hub_app::FriendPacketDelivery {
+                    peer_account: peer,
+                    delivery_id: target,
+                    packet_id: message.packet_id(),
+                    path: hub_app::FriendDeliveryPath::Deferred,
+                    delivery_state_degraded: false,
+                },
+            )
+        }))
+    }
+
+    /// Sends the definition the own poll message `target` owes `peer`.
+    async fn send_owed_poll_definition(
+        &self,
+        peer: hub_core::ids::AccountId,
+        target: hub_core::ids::DeliveryId,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let draft = {
+            let _operation = self.operations.write().await;
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::MessageHistory);
+            }
+            let account = device.identity().account_id();
+            let draft = hub_app::run_store_work(|| {
+                self.app.message_history().poll_definition_draft(
+                    device.signing_device(),
+                    account,
+                    peer,
+                    target,
+                )
+            });
+            device.lock();
+            draft.map_err(map_change_error)?
+        };
+        self.send_packet_for_request(peer, draft, None).await
+    }
+
+    /// Polls: sends every definition this device's own poll messages still
+    /// owe, as a start does after a quit or crash between the two packets.
+    /// A definition that fails stays owed for the next start or a retry.
+    pub async fn resume_owed_poll_definitions(&self) {
+        let owed = match self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await
+        {
+            Ok((device, _binding)) => {
+                let account = device.identity().account_id();
+                let owed = hub_app::run_store_work(|| {
+                    self.app
+                        .message_history()
+                        .owed_poll_targets(device.signing_device(), account)
+                });
+                device.lock();
+                owed
+            }
+            Err(error) => {
+                tracing::debug!(?error, "dm poll: no device to resume owed definitions");
+                return;
+            }
+        };
+        let owed = match owed {
+            Ok(owed) => owed,
+            Err(error) => {
+                tracing::warn!(?error, "dm poll: reading the owed definitions failed");
+                return;
+            }
+        };
+        for (peer, target) in owed {
+            if let Err(error) = self.send_owed_poll_definition(peer, target).await {
+                tracing::warn!(?error, "dm poll: an owed definition stays owed");
+            }
+        }
+    }
+
+    /// Polls: the accounts whose latest choices on a DM poll include
+    /// `option`, at most 50; empty when the poll hides voters.
+    pub async fn direct_poll_voters(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        option: u16,
+        limit: usize,
+    ) -> Result<crate::state::ScopedPollVotersResponse, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let target = parse_delivery_id(&delivery_id)?;
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        let account = identity.account_id();
+        let voters = self
+            .app
+            .message_history()
+            .poll_voters(account, peer, target, usize::from(option), limit)
+            .map_err(map_change_error)?;
+        Ok(crate::state::ScopedPollVotersResponse {
+            account_ids: voters
+                .iter()
+                .map(|account_id| crate::state::encode_id(account_id.as_bytes()))
+                .collect(),
+            next: None,
+        })
+    }
+
+    /// Polls: sets this account's whole current choice set on a DM poll, or
+    /// withdraws it with zero.
+    pub async fn set_direct_poll_vote(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        choices: u16,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let target = parse_delivery_id(&delivery_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let draft = {
+            let _operation = self.operations.write().await;
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::MessageHistory);
+            }
+            let draft = hub_app::run_store_work(|| {
+                self.app.message_history().poll_vote_draft(
+                    device.identity().account_id(),
+                    peer,
+                    target,
+                    choices,
+                )
+            });
+            device.lock();
+            draft.map_err(map_change_error)?
+        };
+        self.send_packet_for_request(peer, draft, None).await
+    }
+
+    /// Polls: ends the author's DM poll early.
+    pub async fn end_direct_poll(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer = parse_account_id(&peer_account_id)?;
+        let target = parse_delivery_id(&delivery_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let draft = {
+            let _operation = self.operations.write().await;
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::MessageHistory);
+            }
+            let draft = hub_app::run_store_work(|| {
+                self.app.message_history().poll_end_draft(
+                    device.identity().account_id(),
+                    peer,
+                    target,
                 )
             });
             device.lock();
@@ -587,15 +1044,26 @@ impl DesktopState {
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let target = parse_delivery_id(&delivery_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
         let draft = {
             let _operation = self.operations.write().await;
-            let StartupAccount::Ready(identity) = self.ready_account()? else {
-                unreachable!("ready_account returned a non-ready account")
-            };
-            self.app
-                .message_history()
-                .edit_draft(identity.account_id(), peer_account, target, &text)
-                .map_err(map_change_error)?
+            if !self.device_binding_is_current(&binding, &device) {
+                device.lock();
+                return Err(DesktopStateError::MessageHistory);
+            }
+            let draft = hub_app::run_store_work(|| {
+                self.app.message_history().edit_draft(
+                    device.signing_device(),
+                    device.identity().account_id(),
+                    peer_account,
+                    target,
+                    &text,
+                )
+            });
+            device.lock();
+            draft.map_err(map_change_error)?
         };
         self.send_packet_for_request(peer_account, draft, None)
             .await
@@ -829,6 +1297,14 @@ fn map_change_error(error: MessageHistoryError) -> DesktopStateError {
         MessageHistoryError::ReactionAtCapacity => {
             DesktopStateError::DirectMessageReactionAtCapacity
         }
+        MessageHistoryError::PollTargetUnavailable => DesktopStateError::PollNotFound,
+        MessageHistoryError::PollAlreadyDefined => DesktopStateError::PollSetupFailed,
+        MessageHistoryError::PollMessageNotEditable => DesktopStateError::PollMessageNotEditable,
+        MessageHistoryError::PollNotAuthor => DesktopStateError::PollNotAuthor,
+        MessageHistoryError::PollClosed => DesktopStateError::PollClosed,
+        MessageHistoryError::PollAlreadyEnded => DesktopStateError::PollAlreadyEnded,
+        MessageHistoryError::PollInvalidChoices => DesktopStateError::PollInvalidChoices,
+        MessageHistoryError::PollShape(_) => DesktopStateError::PollInvalidChoices,
         MessageHistoryError::Limit(_) => DesktopStateError::PacketPayloadTooLarge,
         _ => DesktopStateError::MessageHistory,
     }
@@ -868,12 +1344,16 @@ impl ConversationMessageSnapshot {
                 mentions_me,
                 unreadable: message.unreadable,
                 reactions: Vec::new(),
+                poll: None,
                 reply_to: None,
                 pinned: false,
                 pinned_at_ms: None,
                 pinned_by_me: None,
                 friend_copy: message.friend_copy,
                 attachments: Vec::new(),
+                gif: None,
+                gif_invalid: false,
+                sticker: None,
             };
         }
         Self {
@@ -898,6 +1378,7 @@ impl ConversationMessageSnapshot {
                     reacted_by_me: reaction.reactors.contains(&local_account),
                 })
                 .collect(),
+            poll: message.poll.map(ConversationPollSnapshot::of),
             reply_to: message.reply_to.map(ConversationReplySnapshot::from),
             pinned: message.pinned,
             pinned_at_ms: message.pinned.then_some(message.pinned_at_ms),
@@ -908,6 +1389,9 @@ impl ConversationMessageSnapshot {
                 .into_iter()
                 .map(|attachment| DmAttachmentSnapshot::new(attachment, transfers))
                 .collect(),
+            gif: message.gif.map(ConversationGifSnapshot::from),
+            gif_invalid: message.gif_invalid,
+            sticker: message.sticker.map(ConversationStickerSnapshot::from),
         }
     }
 }
@@ -915,6 +1399,7 @@ impl ConversationMessageSnapshot {
 impl From<ConversationReply> for ConversationReplySnapshot {
     fn from(reply: ConversationReply) -> Self {
         let delivery_id = encode_id(reply.delivery_id.as_bytes());
+        let expression = reply.expression.map(ConversationExpressionSnapshot::from);
         match reply.state {
             ConversationReplyState::Available {
                 author_account_id,
@@ -926,6 +1411,7 @@ impl From<ConversationReply> for ConversationReplySnapshot {
                 author_account_id: Some(encode_id(author_account_id.as_bytes())),
                 excerpt: Some(excerpt),
                 mentions_reader,
+                expression,
             },
             ConversationReplyState::Missing => Self {
                 delivery_id,
@@ -933,7 +1419,17 @@ impl From<ConversationReply> for ConversationReplySnapshot {
                 author_account_id: None,
                 excerpt: None,
                 mentions_reader: false,
+                expression,
             },
+        }
+    }
+}
+
+impl From<ConversationExpression> for ConversationExpressionSnapshot {
+    fn from(expression: ConversationExpression) -> Self {
+        match expression {
+            ConversationExpression::Gif => Self::Gif,
+            ConversationExpression::Sticker => Self::Sticker,
         }
     }
 }
@@ -981,7 +1477,11 @@ mod tests {
             unreadable: false,
             reply_to,
             attachments: Vec::new(),
+            gif: None,
+            gif_invalid: false,
+            sticker: None,
             reactions: Vec::new(),
+            poll: None,
             pinned: false,
             pinned_at_ms: 0,
             pinned_by_me: false,
@@ -1155,6 +1655,7 @@ mod tests {
                 excerpt: "lunch?".to_owned(),
                 mentions_reader: true,
             },
+            expression: None,
         }));
         assert_eq!(
             available["replyTo"],
@@ -1164,17 +1665,58 @@ mod tests {
                 "authorAccountId": encode_id(&[6; 32]),
                 "excerpt": "lunch?",
                 "mentionsReader": true,
+                "expression": null,
             })
         );
 
         let missing = snapshot(Some(ConversationReply {
             delivery_id: DeliveryId::from_bytes([5; 16]),
             state: ConversationReplyState::Missing,
+            expression: None,
         }));
         assert_eq!(missing["replyTo"]["state"], "missing");
         assert!(missing["replyTo"]["authorAccountId"].is_null());
         assert!(missing["replyTo"]["excerpt"].is_null());
         assert_eq!(missing["replyTo"]["mentionsReader"], false);
+        assert!(missing["replyTo"]["expression"].is_null());
+    }
+
+    /// A GIF DM crosses the snapshot with its validated reference and a
+    /// reply to it names the localized expression instead of a title.
+    #[test]
+    fn a_gif_message_snapshot_carries_its_reference_and_localized_expression() {
+        let mut gif = message(Some(ConversationReply {
+            delivery_id: DeliveryId::from_bytes([5; 16]),
+            state: ConversationReplyState::Available {
+                author_account_id: AccountId::from_bytes([6; 32]),
+                excerpt: String::new(),
+                mentions_reader: false,
+            },
+            expression: Some(ConversationExpression::Gif),
+        }));
+        gif.text = String::new();
+        gif.gif = Some(ConversationGif {
+            id: "abc123".to_owned(),
+            title: "A waving crab".to_owned(),
+            animated_url: "https://media.giphy.com/media/abc123/giphy.gif".to_owned(),
+            still_url: "https://media.giphy.com/media/abc123/giphy_s.gif".to_owned(),
+            width: 480,
+            height: 270,
+        });
+        let snapshot = serde_json::to_value(ConversationMessageSnapshot::new(
+            gif,
+            &DmAttachmentTransfers::default(),
+            AccountId::from_bytes([8; 32]),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(snapshot["text"], "");
+        assert_eq!(snapshot["gif"]["id"], "abc123");
+        assert_eq!(
+            snapshot["gif"]["animatedUrl"],
+            "https://media.giphy.com/media/abc123/giphy.gif"
+        );
+        assert_eq!(snapshot["replyTo"]["expression"], "gif");
     }
 
     /// Test round 1, T29h: a DM's files cross the snapshot with their state,
@@ -1190,6 +1732,7 @@ mod tests {
                 excerpt: "MARKER reply".to_owned(),
                 mentions_reader: true,
             },
+            expression: None,
         }));
         message.text = "MARKER message".to_owned();
         message.attachments = vec![ConversationAttachment {

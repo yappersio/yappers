@@ -21,6 +21,9 @@ function account(overrides: Partial<AccountSlotEntry>): AccountSlotEntry {
     pushWaiting: false,
     autoOpen: false,
     unreadCount: 0,
+    whileInactive: "light",
+    inactiveEligible: true,
+    passwordSealed: false,
     ...overrides,
   };
 }

@@ -190,6 +190,31 @@ async fn the_duress_password_answers_duress_and_opens_nothing() {
     assert!(!app.app_password_status().unwrap().keys_sealed());
 }
 
+/// H1: the duress password never opens the cached root a correct unlock
+/// holds; it stays a wrong password there.
+#[tokio::test]
+async fn a_cached_root_never_takes_the_duress_password() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "app password");
+    store(
+        directory.path(),
+        StoredDeadhand {
+            duress: Some(verifier("duress password")),
+            ..StoredDeadhand::default()
+        },
+    );
+    app.unlock_app_password(password("app password"), T0)
+        .await
+        .unwrap();
+    assert!(matches!(
+        app.unlock_local_root_with_password(password("duress password"), T0 + 1)
+            .await,
+        Err(crate::LocalRootUnlockError::AppPassword(
+            AppPasswordError::Wrong { .. }
+        ))
+    ));
+}
+
 #[tokio::test]
 async fn a_duress_entry_takes_as_long_as_a_real_or_a_wrong_one() {
     let directory = tempfile::tempdir().unwrap();

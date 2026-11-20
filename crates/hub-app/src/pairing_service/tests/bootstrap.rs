@@ -163,6 +163,9 @@ async fn bootstrap_crash_retry() {
     );
     let mut bootstrap_installs = service.subscribe_bootstrap_installs();
     service.create_local(fixture.qr_payload()).unwrap();
+    // The approver side confirms the comparison out of band
+    // (`pairing_comparison::confirmed_for_test`); this joiner takes it as confirmed too.
+    service.auto_match_comparisons_for_test();
 
     let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
         .bind()
@@ -375,6 +378,9 @@ async fn a_late_bootstrap_for_an_authorization_already_installed_is_confirmed() 
         Arc::clone(&store),
     );
     service.create_local(fixture.qr_payload()).unwrap();
+    // The approver side confirms the comparison out of band
+    // (`pairing_comparison::confirmed_for_test`); this joiner takes it as confirmed too.
+    service.auto_match_comparisons_for_test();
     let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
         .bind()
         .await

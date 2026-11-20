@@ -107,6 +107,7 @@ mod own_devices;
 mod runtime_actor;
 pub mod sibling_wake;
 mod space_waker;
+mod sticker_image;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
 mod dm_pin_reconciliation;
 mod friend_code_resolution;
@@ -184,6 +185,8 @@ mod scoped_invite_link;
 mod scoped_join_link;
 mod scoped_link_display_hint;
 mod scoped_room;
+mod seeder_budget;
+mod seeder_runtime;
 pub use scoped_room::reporting::{
     REPORT_PAGE_SIZE, ReportCursor, ReportError, ScopedReport, ScopedReportsPage,
     is_report_moderator,
@@ -233,6 +236,10 @@ pub use clean_image::{
     clean_image, clean_image_cache, clean_image_cache_key, image_dimensions, is_gif,
 };
 pub use photo_metadata::{PhotoStrip, is_photo, strip_photo_metadata, undecodable_photo};
+pub use sticker_image::{
+    ImportedSticker, STICKER_SOURCE_MAX_BYTES, StickerImportError, import_sticker,
+    validate_sticker_bytes,
+};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -376,11 +383,12 @@ pub use device_management::{
 pub use dm_attachments::{
     DirectMessageAttachmentError, DirectMessageAttachmentExportOutcome,
     DirectMessageAttachmentFetchError, DirectMessageAttachmentFetchOutcome,
-    DirectMessageAttachmentInspection, DirectMessageOutgoingAttachment, direct_message_attachment,
-    export_direct_message_attachment, export_direct_message_attachment_with_protection,
-    inspect_direct_message_attachment_prefix, preflight_direct_message_attachment_fetch,
-    preview_direct_message_attachment, release_direct_message_attachments,
-    stage_direct_message_attachments,
+    DirectMessageAttachmentInspection, DirectMessageOutgoingAttachment, StagedDirectMessageSticker,
+    direct_message_attachment, direct_message_sticker_bytes, export_direct_message_attachment,
+    export_direct_message_attachment_with_protection, inspect_direct_message_attachment_prefix,
+    preflight_direct_message_attachment_fetch, preview_direct_message_attachment,
+    release_direct_message_attachments, stage_direct_message_attachments,
+    stage_direct_message_sticker,
 };
 pub use dm_call::{
     DM_CALL_RING_TIMEOUT, DmCallAddresses, DmCallDirection, DmCallEndReason, DmCallError, DmCallId,
@@ -402,7 +410,8 @@ pub use friend_packet_authoring::{
 pub use friend_packet_ingress::{FriendPacketIngress, FriendPacketIngressError};
 pub use friend_packet_outbound::{
     FriendPacketDelivery, FriendPacketOutboundError, enqueue_friend_packet_completing_send,
-    enqueue_friend_packet_for_retry, retry_friend_deliveries, send_friend_packet,
+    enqueue_friend_packet_for_retry, enqueue_friend_packet_owing_poll, retry_friend_deliveries,
+    send_friend_packet,
 };
 pub use friend_private_decision::{
     FriendBlockOutcome, FriendPrivateDecisionAuthoring, FriendPrivateDecisionError,
@@ -452,10 +461,11 @@ pub use manifest_refresh_runtime::{
     ManifestRefreshRetryRuntimeError, ManifestRefreshRetrySnapshot, ManifestRefreshRetryTrigger,
 };
 pub use message_history::{
-    ConversationAroundPage, ConversationAttachment, ConversationHistoryPage, ConversationMessage,
-    ConversationPlaceholder, ConversationReaction, ConversationReply, ConversationReplyState,
+    ConversationAroundPage, ConversationAttachment, ConversationExpression, ConversationGif,
+    ConversationHistoryPage, ConversationMessage, ConversationPlaceholder, ConversationPoll,
+    ConversationReaction, ConversationReply, ConversationReplyState, ConversationSticker,
     DirectMessageDraft, DirectMessageSharedContentPage, DirectMessageSharedEntry,
-    DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases,
+    DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases, PollMessageDraft,
 };
 pub use own_devices::{INACTIVE_AFTER_MS, OwnDeviceReview, UNUSED_AFTER_MS};
 pub use pairing_admission::{PairingApproverAdmissionError, VerifiedPairingApproverProof};
@@ -556,39 +566,41 @@ pub use scoped_room::{
     EstablishedScopedSession, JoinWorkError, MAX_SCOPED_CHANNEL_UNREAD_COUNT,
     MAX_SCOPED_MESSAGE_PAGE_MESSAGES, MAX_SCOPED_MESSAGE_REACTORS,
     MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS, MAX_SCOPED_PINNED_PAGE_MESSAGES,
-    MAX_SCOPED_REACTION_CHIPS, SCOPED_ATTACHMENT_MAX_FILE_BYTES, SCOPED_JOIN_FRAME_READ_TIMEOUT,
-    SCOPED_JOIN_FRAME_WRITE_TIMEOUT, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
-    SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT, SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,
-    SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
-    SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentExportOutcome,
-    ScopedAttachmentInspection, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
-    ScopedAttachmentPinRepair, ScopedAttachmentState, ScopedAttachmentWait, ScopedCategorySummary,
-    ScopedChannelNeighbors, ScopedChannelSummary, ScopedConnectedPeerIdentities,
-    ScopedConnectedPeerIdentity, ScopedDashboardChannel, ScopedDashboardParticipant,
-    ScopedEndpointHint, ScopedEndpointHintError, ScopedGroupApprovalRequest, ScopedGroupCall,
-    ScopedGroupCreated, ScopedGroupInfo, ScopedGroupPreviewMember, ScopedInviteRedemptionError,
-    ScopedInviteTicket, ScopedJoinError, ScopedJoinGuardStatus, ScopedJoinLinkCreateError,
-    ScopedJoinLinkOptions, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
-    ScopedJoinLinkSummary, ScopedJoinRequestError, ScopedJoinRequestRecorded,
-    ScopedJoinRequestSummary, ScopedLeaveOutcome, ScopedMemberPhoto, ScopedMemberPresence,
-    ScopedMessageAfterCursor, ScopedMessageAroundPage, ScopedMessageAttachmentReference,
-    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage,
+    MAX_SCOPED_POLL_VOTERS, MAX_SCOPED_REACTION_CHIPS, SCOPED_ATTACHMENT_MAX_FILE_BYTES,
+    SCOPED_JOIN_FRAME_READ_TIMEOUT, SCOPED_JOIN_FRAME_WRITE_TIMEOUT,
+    SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT,
+    SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT, SCOPED_SYNC_ANTI_ENTROPY_INTERVAL,
+    SCOPED_SYNC_BUSY_RETRY_AFTER_MS, SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS,
+    ScopedAttachmentExportOutcome, ScopedAttachmentInspection, ScopedAttachmentPermitGrant,
+    ScopedAttachmentPermitRequestError, ScopedAttachmentPinRepair, ScopedAttachmentState,
+    ScopedAttachmentWait, ScopedCategorySummary, ScopedChannelNeighbors, ScopedChannelSummary,
+    ScopedConnectedPeerIdentities, ScopedConnectedPeerIdentity, ScopedDashboardChannel,
+    ScopedDashboardParticipant, ScopedEndpointHint, ScopedEndpointHintError,
+    ScopedGroupApprovalRequest, ScopedGroupCall, ScopedGroupCreated, ScopedGroupInfo,
+    ScopedGroupPreviewMember, ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError,
+    ScopedJoinGuardStatus, ScopedJoinLinkCreateError, ScopedJoinLinkOptions,
+    ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedJoinLinkSummary,
+    ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,
+    ScopedLeaveOutcome, ScopedMemberPhoto, ScopedMemberPresence, ScopedMessageAfterCursor,
+    ScopedMessageAroundPage, ScopedMessageAttachmentReference, ScopedMessageContent,
+    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessageExpression, ScopedMessagePage,
     ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageSearchCursor,
     ScopedMessageSearchError, ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView,
     ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
     ScopedNewcomerRestriction, ScopedOutgoingAttachment, ScopedOwnershipOfferSummary,
-    ScopedPeerLink, ScopedPendingJoin, ScopedPinnedPage, ScopedProjectionError, ScopedPrunePreview,
-    ScopedPurgePreview, ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError,
-    ScopedReplyState, ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError,
-    ScopedRoomUseCases, ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError,
-    ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan,
-    ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage,
-    ScopedSpaceMemberSearchPage, ScopedSpaceModeration, ScopedSpaceSummary,
-    ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle, ScopedSyncingSpace,
-    ScopedSyncingState, ScopedTextReference, ScopedTextReferenceTarget, ScopedTypingChange,
-    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError,
-    ScopedVoiceParticipant, establish_and_join_scoped_session, scoped_attachment_caption,
-    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
+    ScopedPeerLink, ScopedPendingJoin, ScopedPinnedPage, ScopedPollOption, ScopedPollView,
+    ScopedPollVotersPage, ScopedProjectionError, ScopedPrunePreview, ScopedPurgePreview,
+    ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState,
+    ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases,
+    ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
+    ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan, ScopedSpaceCreated,
+    ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage,
+    ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedStickerPackItem,
+    ScopedSyncError, ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTextReference,
+    ScopedTextReferenceTarget, ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
+    ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
+    establish_and_join_scoped_session, scoped_attachment_caption, scoped_session_accept,
+    scoped_session_initiate, spawn_scoped_sync,
 };
 pub use scoped_room::{
     MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,
@@ -616,6 +628,11 @@ pub use scoped_session_priorities::{
     ScopedSessionPrioritySpaceMute, ScopedSessionPriorityUpdate,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
+pub use seeder_budget::{
+    SEEDER_DOWNLOAD_BYTES_PER_SECOND, SEEDER_SESSIONS, SEEDER_START_QUIET,
+    SEEDER_UPLOAD_BYTES_PER_SECOND, SeederBudget, SeederPause, SharedRate,
+};
+pub use seeder_runtime::{SeederRuntime, SeederRuntimeConfig, SeederRuntimeError};
 pub use shared_content::{
     MAX_SHARED_CONTENT_PAGE, MAX_SHARED_CONTENT_SCAN, ScopedSharedContentPage, ScopedSharedEntry,
     ScopedSharedItem, SharedContentError, SharedContentKind, scoped_channel_shared_content,
@@ -897,6 +914,9 @@ pub struct HubApp {
     store_audits: store_audits::DeferredStoreAudits,
     /// #37: this device's clock against our servers', for message stamps.
     message_clock: message_clock::MessageClock,
+    /// Multi-account Seeder: set once, before any runtime starts, for an inactive account's
+    /// app. It then authors no signed record ([`Self::serving_only`]).
+    serving_only: std::sync::atomic::AtomicBool,
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
     #[cfg(test)]
     account_view_refresh_count: std::sync::atomic::AtomicU64,
@@ -1101,6 +1121,7 @@ impl HubApp {
             unlock_root_held: std::sync::atomic::AtomicBool::new(false),
             store_audits: store_audits::DeferredStoreAudits::default(),
             message_clock: message_clock::MessageClock::default(),
+            serving_only: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             account_view_refresh_count: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
@@ -1242,6 +1263,15 @@ impl HubApp {
             self.scoped_room_runtime.blocks().invalidate();
             // A sibling's interests may have changed; the wake runtime refolds only then.
             self.sibling_wake.changed.notify_one();
+        }
+        // A room's role holders or member list changed: its cached waker index
+        // still names the old roles, so drop it and rebuild from the store.
+        for room_id in scopes.iter().filter_map(|scope| match scope {
+            StateInvalidationScope::SpaceRoles { room_id }
+            | StateInvalidationScope::SpaceMember { room_id, .. } => Some(*room_id),
+            _ => None,
+        }) {
+            self.sibling_wake.space_wake_registration_rebuild(room_id);
         }
         if generic_routes {
             self.network_route_changes.unknown(account_id);
@@ -2074,6 +2104,29 @@ impl HubApp {
             .manifests()
             .promote_candidate(&manifest)
             .map_err(PersistValidatedManifestError::Store)
+    }
+
+    /// Multi-account Seeder: makes this app serving-only for the rest of its life. The host calls
+    /// it right after opening an inactive account's store, before any runtime starts; there is
+    /// no way back, a full open opens a new app.
+    pub fn set_serving_only(&self) {
+        self.serving_only
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Test-only: the same store opened in full again (a slot's next full open).
+    #[cfg(test)]
+    pub fn clear_serving_only_for_test(&self) {
+        self.serving_only
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether this app serves only: it answers, relays and stores what peers send, and authors
+    /// no signed record of its own (no Space or channel operation, key seal, rotation,
+    /// checkpoint or account-log record).
+    #[must_use]
+    pub fn serving_only(&self) -> bool {
+        self.serving_only.load(std::sync::atomic::Ordering::Acquire)
     }
 
     #[must_use]

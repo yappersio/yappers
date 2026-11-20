@@ -328,7 +328,14 @@ describe("preview scoped backend messages", () => {
     const sent = await scopedSendMessage(TOKYO, TOKYO_GENERAL, "Leaving now!");
     const [newest] = (await scopedChannelMessages(TOKYO, TOKYO_GENERAL, null, 5)).messages;
     expect(newest?.messageId).toBe(sent.messageId);
-    expect(newest?.content).toEqual({ kind: "available", text: "Leaving now!", attachments: [] });
+    expect(newest?.content).toEqual({
+      kind: "available",
+      text: "Leaving now!",
+      attachments: [],
+      gif: null,
+      gifInvalid: false,
+      sticker: null,
+    });
     expect(newest?.delivery).toBe("sent");
     expect(emitted).toContainEqual({
       event: "app-state-changed",
@@ -421,7 +428,14 @@ describe("preview scoped backend messages", () => {
     await scopedEditMessage(TOKYO, TOKYO_GENERAL, sent.operationId, "typo");
     let [newest] = (await scopedChannelMessages(TOKYO, TOKYO_GENERAL, null, 1)).messages;
     expect(newest?.edited).toBe(true);
-    expect(newest?.content).toEqual({ kind: "available", text: "typo", attachments: [] });
+    expect(newest?.content).toEqual({
+      kind: "available",
+      text: "typo",
+      attachments: [],
+      gif: null,
+      gifInvalid: false,
+      sticker: null,
+    });
     await scopedDeleteMessage(TOKYO, TOKYO_GENERAL, sent.operationId);
     [newest] = (await scopedChannelMessages(TOKYO, TOKYO_GENERAL, null, 1)).messages;
     expect(newest?.content).toEqual({ kind: "deleted" });

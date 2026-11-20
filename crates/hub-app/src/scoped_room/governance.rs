@@ -1400,6 +1400,7 @@ pub(super) fn sign_title_record(
 
 /// [`sign`] for a fix of `removed`'s past (ADR 0062 N2): its causal parents leave out every
 /// record `removed` signed at or after its removal.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sign_device_past_fix(
     app: &HubApp,
     device: &DeviceKeyBundle,
@@ -1407,6 +1408,7 @@ pub(super) fn sign_device_past_fix(
     author: &AcceptedRoomAccountAuthority,
     control: &RoomScopedControlAction,
     removed: authoring::RemovedDevice,
+    batch: &[SignedRoomScopedOperation],
     now_ms: u64,
 ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
     sign_with_pending(
@@ -1416,7 +1418,7 @@ pub(super) fn sign_device_past_fix(
         scope,
         author,
         control,
-        &[],
+        batch,
         now_ms,
         false,
         Some(removed),
@@ -1439,6 +1441,10 @@ fn sign_with_pending(
     allow_pending: bool,
     excluding: Option<authoring::RemovedDevice>,
 ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
+    // Multi-account Seeder: a serving-only app signs no governance record.
+    if app.serving_only() {
+        return Err(ScopedRoomError::ServingOnly);
+    }
     let room_id = scope.room_id;
     let account_id = author.account_id();
     // P-SPACE-AUTHZ section 1: a channel-scope record names the Space

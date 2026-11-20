@@ -23,6 +23,7 @@ use super::{ScopedRoomError, authoring, blocks};
 /// ([`super::ScopedRoomSessionRuntime::spawn_with_fanout`] with
 /// `outbound_target_per_room: 0`) and, sitting outside `scoped_room`, cannot
 /// name this `session_runtime`-internal type any other way.
+#[cfg(windows)]
 pub(crate) use super::session_runtime::ScopedSessionFanout;
 
 /// `room_id`'s complete space-governance-scope operations, exactly what a

@@ -21,8 +21,10 @@ pub(super) use configuration::DesktopMailboxSettings;
 pub use configuration::MailboxSetting;
 use configuration::TRUSTED_FILE;
 pub(crate) use configuration::installed_catalog;
+#[cfg(all(test, windows))]
+use configuration::read_setting;
 #[cfg(test)]
-use configuration::{BUNDLED_CATALOG, SETTINGS_FILE, bundled_catalog, read_setting};
+use configuration::{BUNDLED_CATALOG, SETTINGS_FILE, bundled_catalog};
 
 impl DesktopState {
     /// Reports configuration, independently of durable signup and active account placement.

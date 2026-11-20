@@ -150,6 +150,7 @@ use hub_core::{
     channel_object::{derive_channel_object_commitment_digest, derive_room_scoped_message_id},
     channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
     fractional_index::OrderKey,
+    giphy::ChannelMessageGif,
     ids::{
         AccountId, CiphertextBlobHash, ContentId, DeviceId, RoomCategoryId, RoomChannelId, RoomId,
         RoomMessageId, RoomOperationId,
@@ -727,6 +728,15 @@ pub enum ScopedMessageContent {
     Available {
         text: Option<String>,
         attachments: Vec<ScopedMessageAttachmentReference>,
+        /// The GIPHY reference of a GIF message, `None` when the marker is
+        /// absent, invalid, or mixed with a sticker or attachments.
+        gif: Option<Box<ChannelMessageGif>>,
+        /// A GIF marker whose reference does not validate: the row shows
+        /// "GIF unavailable", no image and no URL.
+        gif_invalid: bool,
+        /// A valid sticker marker on a message with exactly one attachment;
+        /// otherwise the message renders as the ordinary attachment.
+        sticker: Option<Box<hub_core::sticker::StickerMarker>>,
     },
     /// The channel object is durable locally, but this device has no
     /// detached key grant for it yet (or the author's current device
@@ -948,6 +958,10 @@ pub struct ScopedMessageView {
     /// counts, and a deleted or held-back message has none (see
     /// `super::reactions`).
     pub reactions: Vec<ScopedReactionSummary>,
+    /// Polls: the card this reader sees for a marked message whose
+    /// definition this device holds, `None` for a message that is not a
+    /// poll or whose definition has not arrived. See `super::poll_states`.
+    pub poll: Option<super::ScopedPollView>,
     /// Whether a live pin names the message (ADR 0055 plan slice S42c, owner
     /// decision 76); never for a deleted or held-back message.
     pub pinned: bool,
@@ -978,6 +992,23 @@ pub struct ScopedMessageView {
     pub references: Vec<ScopedTextReference>,
 }
 
+/// One live item of a Space's sticker pack (test round 1, GIFs, design
+/// slice D8): a message in the hidden expressions channel that carries one
+/// valid sticker marker and exactly one attachment. `create_operation_id` is
+/// the pack item's own id; the attachment is fetched through the ordinary
+/// scoped attachment path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedStickerPackItem {
+    pub message_id: RoomMessageId,
+    pub create_operation_id: RoomOperationId,
+    pub title: String,
+    pub width: u16,
+    pub height: u16,
+    pub sticker_id: [u8; 32],
+    pub origin_operation_id: RoomOperationId,
+    pub created_at_ms: u64,
+}
+
 /// One message's typed Space-wake targets (#170), resolved before the due
 /// pass chooses registrations.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1001,6 +1032,16 @@ pub(crate) struct SpaceWakeMessageFacts {
 pub struct ScopedMessageReply {
     pub target_operation_id: RoomOperationId,
     pub state: ScopedReplyState,
+    /// `Some` when the answered message is an expression: the reply strip
+    /// shows the localized word instead of a third-party title.
+    pub expression: Option<ScopedMessageExpression>,
+}
+
+/// What an expression reply quotes instead of text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedMessageExpression {
+    Gif,
+    Sticker,
 }
 
 /// How a reply's target stands on this device (test round 1, T20).
@@ -1443,6 +1484,95 @@ impl ScopedRoomUseCases {
         Ok(entries.into_iter().map(|(_, summary)| summary).collect())
     }
 
+    /// The id of `room_id`'s hidden expressions channel, when one exists and
+    /// the local account reads it. The sticker pack lives there; the channel
+    /// never appears in [`Self::channels`]. Review M2: only a live text
+    /// channel that grants Everyone access counts, so every member resolves
+    /// the same channel, and of several the smallest id wins.
+    pub fn expressions_channel(
+        &self,
+        room_id: RoomId,
+    ) -> Result<Option<RoomChannelId>, ScopedProjectionError> {
+        let local = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        // Review M2: of the marked channels that can hold the pack, the
+        // lowest channel id, so every reader of the same state picks one.
+        Ok(state
+            .channels()
+            .filter(|(channel_id, channel)| {
+                channel.expressions
+                    && channel.archived.is_none()
+                    && channel.channel_type == RoomChannelType::TEXT
+                    && state
+                        .live_access_grants(*channel_id)
+                        .values()
+                        .any(|(grantee, _)| *grantee == RoomChannelAccessGrantee::Everyone)
+                    && state.channel_access(local, *channel_id).is_some()
+            })
+            .map(|(channel_id, _)| channel_id)
+            .min())
+    }
+
+    /// The live items of `room_id`'s Space sticker pack, newest first
+    /// (test round 1, GIFs, design slice D8): messages in the hidden
+    /// expressions channel that carry a valid sticker marker and exactly one
+    /// attachment, capped at [`hub_core::limits::SPACE_EXPRESSIONS_MAX_ITEMS`].
+    pub fn expression_pack(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+    ) -> Result<Vec<ScopedStickerPackItem>, ScopedProjectionError> {
+        let Some(channel_id) = self.expressions_channel(room_id)? else {
+            return Ok(Vec::new());
+        };
+        let max = hub_core::limits::SPACE_EXPRESSIONS_MAX_ITEMS;
+        let mut items = Vec::new();
+        let mut before = None;
+        loop {
+            let page = self.messages(
+                device,
+                room_id,
+                channel_id,
+                ScopedMessagePageRequest { before, limit: 100 },
+            )?;
+            for message in page.messages {
+                let ScopedMessageContent::Available {
+                    sticker: Some(marker),
+                    attachments,
+                    ..
+                } = &message.content
+                else {
+                    continue;
+                };
+                if marker.validate().is_err() || attachments.len() != 1 {
+                    continue;
+                }
+                let attachment = &attachments[0];
+                if attachment.state == ScopedAttachmentState::Invalid {
+                    continue;
+                }
+                items.push(ScopedStickerPackItem {
+                    message_id: message.message_id,
+                    create_operation_id: message.create_operation_id,
+                    title: marker.title.as_str().to_owned(),
+                    width: marker.width,
+                    height: marker.height,
+                    sticker_id: marker.sticker_id,
+                    origin_operation_id: attachment.origin_operation_id,
+                    created_at_ms: message.created_at_ms,
+                });
+                if items.len() >= max {
+                    return Ok(items);
+                }
+            }
+            let Some(next) = page.next_cursor else {
+                break;
+            };
+            before = Some(next);
+        }
+        Ok(items)
+    }
+
     pub(super) fn project_channel_summary(
         &self,
         room_id: RoomId,
@@ -1456,6 +1586,12 @@ impl ScopedRoomUseCases {
         else {
             return Ok(None);
         };
+        // The hidden expressions channel holds the Space sticker pack and is
+        // never part of the ordinary channel list, its unread counts, search
+        // or notifications. Its messages still sync and read by id.
+        if channel.expressions {
+            return Ok(None);
+        }
         let Some(mode) = state.channel_access(local, channel_id) else {
             return Ok(None);
         };
@@ -2486,6 +2622,9 @@ impl ScopedRoomUseCases {
             ScopedMessageContent::Available {
                 text,
                 attachments: Vec::new(),
+                gif: None,
+                gif_invalid: false,
+                sticker: None,
             },
             &body.payload.ext,
         )?;
@@ -2663,6 +2802,7 @@ impl ScopedRoomUseCases {
                 edited: false,
                 delivery,
                 reactions: Vec::new(),
+                poll: None,
                 pinned: false,
                 blocked_author,
                 reply_to: None,
@@ -2684,6 +2824,7 @@ impl ScopedRoomUseCases {
                 edited: false,
                 delivery,
                 reactions: Vec::new(),
+                poll: None,
                 pinned: false,
                 blocked_author,
                 reply_to: None,
@@ -2718,6 +2859,7 @@ impl ScopedRoomUseCases {
         };
         let content = shown.content;
         let review = shown.review;
+        let poll = ext.poll.is_some().then(super::ScopedPollView::unresolved);
 
         Ok(ScopedMessageView {
             message_id,
@@ -2730,6 +2872,7 @@ impl ScopedRoomUseCases {
             edited,
             delivery,
             reactions: Vec::new(),
+            poll,
             pinned: false,
             blocked_author,
             // Test round 1, T20: `mark_message_views` resolves the target
@@ -2737,6 +2880,7 @@ impl ScopedRoomUseCases {
             reply_to: reply_target.map(|target_operation_id| ScopedMessageReply {
                 target_operation_id,
                 state: ScopedReplyState::Missing,
+                expression: None,
             }),
             review,
             newcomer: message.newcomer,
@@ -2793,16 +2937,59 @@ impl ScopedRoomUseCases {
         };
         let reply_target = body.reply_to.map(|reply| reply.target_operation_id);
         let payload: ChannelMessagePayload = body.payload;
-        let mut attachments = Vec::with_capacity(payload.attachments.as_slice().len());
+        let empty_attachments = payload.attachments.is_empty();
+        let attachment_count = payload.attachments.len();
+        // A marker never makes a message malformed: an invalid GIF or sticker
+        // is dropped here and the rest of the message renders normally. GIF
+        // and sticker markers together, or a GIF with attachments, are never
+        // authored and are ignored when a hostile sender writes them.
+        let gif_marker = payload
+            .ext
+            .gif
+            .clone()
+            .filter(|_| payload.ext.sticker.is_none() && empty_attachments);
+        let gif_valid = gif_marker
+            .as_ref()
+            .is_some_and(|marker| marker.gif.validate().is_ok());
+        let gif_invalid = gif_marker.is_some() && !gif_valid;
+        let gif = if gif_valid {
+            gif_marker.map(Box::new)
+        } else {
+            None
+        };
+        // Review M1: a marker counts only on one WebP within the sticker
+        // bound (the plaintext count includes the identity prefix); the
+        // bytes themselves are checked against the id where they are read.
+        let sticker = payload
+            .ext
+            .sticker
+            .clone()
+            .filter(|marker| {
+                marker.validate().is_ok()
+                    && attachment_count == 1
+                    && payload.attachments.as_slice().first().is_some_and(|file| {
+                        file.media_type.as_str() == "image/webp"
+                            && file.plaintext_bytes
+                                <= hub_core::sticker::STICKER_MAX_BYTES
+                                    + hub_core::limits::CHANNEL_OBJECT_IDENTITY_BYTES as u64
+                    })
+            })
+            .map(Box::new);
+        let text = payload.text.map(|text| text.into_inner());
+        let ext = payload.ext;
+        let mut attachments = Vec::with_capacity(attachment_count);
         for reference in payload.attachments.into_inner() {
             attachments
                 .push(self.resolve_scoped_message_attachment(room_id, channel_id, reference)?);
         }
         let content = ScopedMessageContent::Available {
-            text: payload.text.map(|text| text.into_inner()),
+            text,
             attachments,
+            gif,
+            gif_invalid,
+            sticker,
         };
-        Ok((content, reply_target, payload.ext))
+        Ok((content, reply_target, ext))
     }
 
     /// The body a message shows: its current revision `current`'s text over

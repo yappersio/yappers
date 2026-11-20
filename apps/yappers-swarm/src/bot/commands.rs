@@ -356,6 +356,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .await?,
         )?),
         "send_space" => send_space(bot, &a).await,
+        "poll_create" => poll_create(bot, &a).await,
+        "poll_vote" => poll_vote(bot, &a).await,
+        "poll_end" => poll_end(bot, &a).await,
+        "poll_read" => poll_read(bot, &a).await,
         "send_space_files" => send_space_files(bot, &a).await,
         "edit_space" => edit_space(bot, &a).await,
         "delete_space" => delete_space(bot, &a).await,
@@ -732,7 +736,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                         Some(result) => result,
                         None => match super::mirror::dispatch(bot, other, &args).await {
                             Some(result) => result,
-                            None => Err(CmdError::new("unknown_command", cmd)),
+                            None => match super::seeder::dispatch(bot, other, &args).await {
+                                Some(result) => result,
+                                None => Err(CmdError::new("unknown_command", cmd)),
+                            },
                         },
                     },
                 },
@@ -1424,6 +1431,86 @@ async fn react_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
             )
             .await?,
     )
+}
+
+async fn poll_create(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let space = a.str("spaceId")?;
+    let channel = a.str("channelId")?;
+    let question = a.str("question")?;
+    let options = a.strings("options");
+    let ends_at = a.0.get("endsAtMs").and_then(Value::as_u64);
+    to_json(
+        &bot.state
+            .scoped_create_poll(
+                space,
+                channel,
+                question,
+                options,
+                a.bool_or("multiple", false),
+                a.bool_or("showVoters", true),
+                ends_at,
+            )
+            .await?,
+    )
+}
+
+async fn poll_vote(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let space = a.str("spaceId")?;
+    let channel = a.str("channelId")?;
+    let message = view::find_space_message(bot, &space, &channel, &a.str("nonce")?).await?;
+    let message_id = str_field(&message, "messageId")
+        .unwrap_or_default()
+        .to_owned();
+    let choices = a.u64_or("choices", 0);
+    to_json(
+        &bot.state
+            .scoped_set_poll_vote(
+                space,
+                channel,
+                message_id,
+                u16::try_from(choices).map_err(|_| CmdError::bad_args("choices out of range"))?,
+            )
+            .await?,
+    )
+}
+
+async fn poll_end(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let space = a.str("spaceId")?;
+    let channel = a.str("channelId")?;
+    let message = view::find_space_message(bot, &space, &channel, &a.str("nonce")?).await?;
+    let message_id = str_field(&message, "messageId")
+        .unwrap_or_default()
+        .to_owned();
+    to_json(
+        &bot.state
+            .scoped_end_poll(space, channel, message_id)
+            .await?,
+    )
+}
+
+async fn poll_read(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let space = a.str("spaceId")?;
+    let channel = a.str("channelId")?;
+    let message = view::find_space_message(bot, &space, &channel, &a.str("nonce")?).await?;
+    let message_id = str_field(&message, "messageId").unwrap_or_default();
+    let page = bot
+        .state
+        .scoped_channel_messages(space.clone(), channel.clone(), None, 50)
+        .await?;
+    let page = serde_json::to_value(page)
+        .map_err(|error| CmdError::new("poll_read", error.to_string()))?;
+    let found = page["messages"]
+        .as_array()
+        .and_then(|messages| {
+            messages
+                .iter()
+                .find(|candidate| candidate["messageId"] == message_id)
+        })
+        .ok_or_else(|| CmdError::new("poll_read", "poll message not in the page"))?;
+    Ok(json!({
+        "messageId": message_id,
+        "poll": found.get("poll").cloned().unwrap_or(Value::Null),
+    }))
 }
 
 async fn pin_space(bot: &Bot, a: &Args<'_>) -> CmdResult {

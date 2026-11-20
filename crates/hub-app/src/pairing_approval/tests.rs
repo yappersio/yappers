@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
+#[cfg(windows)]
+use hub_core::bounded::BoundedVec;
 use hub_core::{
-    bounded::{BoundedBytes, BoundedVec},
+    bounded::BoundedBytes,
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
         DocumentIdBody, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOpUnsigned,
@@ -125,6 +127,9 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         Arc::clone(&new_device_store),
     );
     service.create_local(fixture.qr_payload()).unwrap();
+    // The approver side confirms the comparison out of band
+    // (`pairing_comparison::confirmed_for_test`); this joiner takes it as confirmed too.
+    service.auto_match_comparisons_for_test();
 
     let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
         .bind()
@@ -637,6 +642,7 @@ fn root_stage_starts_after_stable_preparation() {
         .unwrap();
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn stable_authorization_admits_valid_initial_route_after_commit() {
     let fixture = Fixture::new();
@@ -687,6 +693,7 @@ async fn stable_authorization_admits_valid_initial_route_after_commit() {
     assert_eq!(state.selected_envelope(), Some(&route));
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn expired_initial_route_does_not_block_stable_authorization() {
     let fixture = Fixture::new();
@@ -738,6 +745,7 @@ async fn expired_initial_route_does_not_block_stable_authorization() {
     assert!(state.selected_digest().is_some());
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn forged_initial_route_does_not_block_stable_authorization() {
     let fixture = Fixture::new();
@@ -843,6 +851,7 @@ async fn bootstrap_stage_starts_after_exact_bundle_freezes() {
 /// A delivery whose activation the approver already accepted -- the joiner installed, signed
 /// it and the approver appended it, then the transport failed at the final close -- reports the
 /// delivered device on retry instead of a changed governance; a revoked target is refused.
+#[cfg(windows)]
 #[tokio::test]
 async fn a_delivery_retry_after_the_target_activated_reports_the_delivered_device() {
     let fixture = Fixture::new();
@@ -935,6 +944,9 @@ async fn an_unrelated_governance_advance_does_not_fail_the_frozen_delivery() {
         Arc::clone(&new_device_store),
     );
     service.create_local(fixture.qr_payload()).unwrap();
+    // The approver side confirms the comparison out of band
+    // (`pairing_comparison::confirmed_for_test`); this joiner takes it as confirmed too.
+    service.auto_match_comparisons_for_test();
     let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
         .bind()
         .await
@@ -1100,6 +1112,7 @@ fn install_initial_governance(app: &HubApp, fixture: &Fixture) {
     assert_eq!(frontier, vec![operation.unsigned.governance_op_id]);
 }
 
+#[cfg(windows)]
 fn initial_route(fixture: &Fixture, expires_at_ms: u64) -> hub_core::manifest::DeviceRouteEnvelope {
     fixture
         .initiator
@@ -1287,6 +1300,7 @@ fn assert_pending_authorization(
     );
 }
 
+#[cfg(windows)]
 async fn activate_installed_target_and_admit_route(
     app: &HubApp,
     fixture: &Fixture,

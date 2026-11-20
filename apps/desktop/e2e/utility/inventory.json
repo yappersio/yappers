@@ -1161,6 +1161,21 @@
       "sourceMarkers": ["overflow-y:auto;"]
     },
     {
+      "id": "sheet.expression.picker",
+      "semanticKind": "sheet",
+      "descriptorKind": null,
+      "sourceComponent": "src/features/expressions/ExpressionPicker.tsx",
+      "styleOwners": ["src/features/expressions/expressions.css"],
+      "classification": "conforming",
+      "targetPrimitive": "HubPopover",
+      "compactBehavior": "same-session-sheet",
+      "scrollOwner": "expression grid",
+      "phase002Invariant": "preserve-modal-session-focus",
+      "nonGoals": ["GIF, sticker and emoji picker behavior"],
+      "coverage": [["modal","src/features/expressions/ExpressionPicker.tsx","aria-modal=\"true\"",1],["create-portal","src/features/expressions/ExpressionPicker.tsx","createPortal(",1],["scroll","src/features/expressions/expressions.css","overflow-y:auto;",3]],
+      "sourceMarkers": ["export function ExpressionPicker","export function ExpressionPickerBody"]
+    },
+    {
       "id": "sheet.mobile.mobileemojisheet",
       "semanticKind": "sheet",
       "descriptorKind": null,

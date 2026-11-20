@@ -794,6 +794,13 @@ impl Book {
                     _ => None,
                 }
             });
+        state.giphy_rating =
+            current(ctx, space_field(SpaceField::GiphyRating), |_| true).and_then(|node| {
+                match &graph.nodes[node].action {
+                    Action::SpaceUpdated(update) => update.ext.giphy_rating,
+                    _ => None,
+                }
+            });
         state.avatar = None;
         if let Some(node) = current(ctx, space_field(SpaceField::Avatar), |_| true)
             && let Action::SpaceAvatarSet(set) = &graph.nodes[node].action
@@ -1441,6 +1448,7 @@ impl Book {
         }) else {
             state.channels.set(channel, None);
             state.placements.set(channel, None);
+            state.channel_apps.set(channel, None);
             return;
         };
         let field = |field| {
@@ -1500,6 +1508,14 @@ impl Book {
                 _ => None,
             },
         );
+        let app = current(ctx, field(ChannelField::App), |action| {
+            matches!(action, Action::ChannelAppSet(_))
+        })
+        .and_then(|node| match &graph.nodes[node].action {
+            Action::ChannelAppSet(app) => Some((graph.nodes[node].id(), app.clone())),
+            _ => None,
+        });
+        state.channel_apps.set(channel, app);
         let archived = effective_of(ctx, SubjectId::ChannelArchived(channel))
             .into_iter()
             .map(|archive| graph.nodes[archive].id())
@@ -1513,6 +1529,8 @@ impl Book {
                 icon,
                 chat,
                 channel_type: creation.channel_type,
+                // Review M2: only a text channel holds the pack.
+                expressions: crate::scoped_space::marks_expressions_channel(creation),
                 archived,
             }),
         );

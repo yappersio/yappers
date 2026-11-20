@@ -133,6 +133,7 @@ export const spaceAdminMessages = {
     joining: "Joining",
     requests: "Join requests",
     history: "History",
+    expressions: "Expressions",
     roles: "Roles",
     moderation: "Moderation",
     members: "Members",

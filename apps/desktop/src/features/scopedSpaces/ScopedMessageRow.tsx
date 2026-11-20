@@ -1,5 +1,5 @@
 import { useNavigate } from "react-router";
-import { LayoutGrid } from "lucide-react";
+import { LayoutGrid , Square } from "lucide-react";
 import { groupDataSnapshot } from "../groups/groupData";
 import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorkspaceSource";
 import { publishWorkspaceJump } from "../workspaces/sources/workspaceJumps";
@@ -18,6 +18,7 @@ import { HubDeliveryTick } from "../../shared/ui/composite/HubDeliveryTick";
 import { HubMessageRow, type MessageRowContent } from "../../shared/ui/composite/HubMessageRow";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { commandErrorCode } from "../../bridge/scopedValidation";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
 import { sendTick, type SendStatus } from "../../state/sendQueue";
@@ -26,7 +27,10 @@ import { HubToolbar, type HubToolbarItem } from "../../shared/ui/primitive/HubTo
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { SpaceReplyQuote } from "../messageBody/ReplyQuote";
+import { GifCard } from "../expressions/GifCard";
+import { StickerMessageView } from "./StickerMessageView";
 import { useMessageBody, type MessageBodyParts } from "../messageBody/useMessageBody";
+import { withPollCard } from "../messageBody/pollBody";
 
 import { askDiscardSend } from "../composer/discardSend";
 import { isReplyKey, scopedReplyOf } from "../composer/replyModel";
@@ -34,6 +38,8 @@ import { composerReplies, useCanReply } from "../composer/replyStore";
 
 import { ScopedMessageAttachmentView } from "./ScopedMessageAttachmentView";
 import { ScopedReactionBar } from "./ScopedReactionBar";
+import { PollCard, spacePollVoters } from "../messageBody/PollCard";
+import { scopedEndPoll, scopedSetPollVote } from "../../bridge/scopedMessagesBridge";
 import { ScopedReactionPicker } from "./ScopedReactionPicker";
 import { ScopedReviewNote } from "./ScopedReviewNote";
 import { scopedSendKey, scopedSendQueue, useScopedPendingStatus } from "./scopedSendQueue";
@@ -195,6 +201,53 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     },
     [channelId, messageId, spaceId, text],
   );
+
+  const vote = useCallback(
+    async (choices: number): Promise<boolean> => {
+      try {
+        await scopedSetPollVote(spaceId, channelId, messageId, choices);
+        return true;
+      } catch (error) {
+        toast.show({
+          tone: "danger",
+          title: text.pollFailed,
+          description: text.errorMessage(commandErrorCode(error)),
+        });
+        return false;
+      }
+    },
+    [channelId, messageId, spaceId, text, toast],
+  );
+
+  const requestEndPoll = useCallback(async () => {
+    const answer = await confirm({
+      title: text.pollEndTitle,
+      description: text.pollEndDetail,
+      confirmLabel: text.pollEnd,
+      tone: "danger",
+      target: {
+        key: `scoped-poll:${message.messageId}`,
+        isCurrent: () => {
+          const entry = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
+          const current =
+            entry?.kind === "messages"
+              ? entry.messages.find((candidate) => candidate.messageId === message.messageId)
+              : undefined;
+          return current?.poll != null && current.poll.canEnd;
+        },
+      },
+    });
+    if (answer.status !== "confirmed") return;
+    try {
+      await scopedEndPoll(spaceId, channelId, messageId);
+    } catch (error) {
+      toast.show({
+        tone: "danger",
+        title: text.pollFailed,
+        description: text.errorMessage(commandErrorCode(error)),
+      });
+    }
+  }, [channelId, confirm, message.messageId, messageId, spaceId, text, toast]);
 
   const setPinned = useCallback(
     async function attempt(pinned: boolean): Promise<void> {
@@ -376,6 +429,14 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
       onSelect: () => onEdit(message),
     });
   }
+  if (live && message.poll?.canEnd === true) {
+    menuItems.push({
+      id: "end-poll",
+      label: text.pollEnd,
+      icon: <Square aria-hidden="true" />,
+      onSelect: () => void requestEndPoll(),
+    });
+  }
   if (copyable) {
     menuItems.push({ id: "copy", label: text.copyText, icon: <Copy aria-hidden="true" />, onSelect: copyText });
   }
@@ -437,6 +498,18 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   }
 
   const tick = scopedDeliveryTick(message);
+  const bodyWithPoll: MessageBodyParts = message.poll == null || !live
+    ? body
+    : withPollCard(
+        body,
+        <PollCard
+          poll={message.poll}
+          naming={naming}
+          voters={spacePollVoters(spaceId, channelId, message.messageId)}
+          onVote={vote}
+          disabled={!live}
+        />,
+      );
   const content = rowContent(
     message,
     text,
@@ -455,8 +528,22 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
         senderName={scopedAuthor(message.authorAccountId, naming).name}
       />
     ),
-    body,
+    bodyWithPoll,
     keyPendingTip && message.content.kind === "keyPending" ? keyPendingInfoTip(text) : undefined,
+    (attachment, fallback) => {
+      const sticker = message.content.kind === "available" ? message.content.sticker : null;
+      if (sticker === undefined || sticker === null) return null;
+      return (
+        <StickerMessageView
+          spaceId={spaceId}
+          channelId={channelId}
+          createOperationId={message.createOperationId}
+          attachment={attachment}
+          sticker={sticker}
+          fallback={fallback}
+        />
+      );
+    },
   );
 
   function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
@@ -643,18 +730,37 @@ export function rowContent(
   body: MessageBodyParts,
   /** The run's one (?), for a locked message that opens it (#168). */
   tip?: ReactNode,
+  /** Draws a sticker; `fallback` is its ordinary attachment card, for a sticker that fails. */
+  renderSticker?: (attachment: ScopedAvailableAttachment, fallback: ReactNode) => ReactNode,
 ): MessageRowContent {
   const content = message.content;
   switch (content.kind) {
-    case "available":
+    case "available": {
+      const gif = (content.gif !== undefined && content.gif !== null)
+        || content.gifInvalid === true;
+      const sticker = !gif && content.sticker !== undefined && content.sticker !== null
+        && content.attachments.length === 1
+        && content.attachments[0].state === "available"
+        ? renderSticker?.(content.attachments[0], renderAttachment(content.attachments[0]))
+        : undefined;
+      const expression = gif || sticker !== undefined;
       return {
         kind: "available",
-        text: body.text,
-        body: body.body,
-        embeds: body.embeds,
-        attachments: content.attachments.length === 0 ? undefined : <>{content.attachments.map(renderAttachment)}</>,
+        text: expression ? null : body.text,
+        body: expression ? undefined : body.body,
+        embeds: gif ? (
+          <GifCard
+            gif={content.gif}
+            invalid={content.gifInvalid === true}
+            messageId={message.messageId}
+          />
+        ) : sticker !== undefined ? sticker : body.embeds,
+        attachments: expression || content.attachments.length === 0
+          ? undefined
+          : <>{content.attachments.map(renderAttachment)}</>,
         emptyLabel: text.emptyMessageContent,
       };
+    }
     case "keyPending":
       return { kind: "keyPending", label: text.keyPendingMessage, tip };
     case "contentPending":

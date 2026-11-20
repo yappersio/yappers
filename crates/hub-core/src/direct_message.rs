@@ -29,6 +29,15 @@
 //! and that the target is not the edit's own delivery -- is checked where the
 //! target is known, never here.
 //!
+//! Polls are two records: a normal text DM whose exact fallback line is
+//! `Poll: <question> (update to vote)` and whose [`DirectMessageExt`] field 8
+//! carries a [`PollMarker`], plus a [`DirectMessagePoll`] definition of its
+//! own content type naming that message. Votes and the author's early end are
+//! [`DirectMessagePollVote`] and [`DirectMessagePollEnd`]. The marker is an
+//! even, ignorable field, so an older client accepts the message and shows
+//! its fallback; the three other content types are hyphenated like a
+//! reaction's, so an older client parks them without a timeline row.
+//!
 //! Every content body ends with its extension region (P-FORWARD-COMPAT): a
 //! newer sender's ignorable fields are kept and ignored, and a critical one
 //! makes the body unknown. Each body's bound is its core worst case plus
@@ -38,14 +47,18 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
-    bounded::{BoundedString, BoundedVec},
+    bounded::{BoundedString, BoundedVec, check_characters},
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion, OpaqueExtensions,
-        encode_canonical_body, private,
+        encode_canonical_body, extensions, private,
     },
     content::{CONTENT_MAX_CIPHERTEXT_BYTES, CONTENT_MAX_PLAINTEXT_BYTES, ContentFileName},
+    giphy::{GIPHY_GIF_BYTES, GiphyGif},
     ids::{CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
-    limits::{FRAME_EXTENSION_BYTES, ROOM_ATTACHMENT_REFS},
+    limits::{
+        FRAME_EXTENSION_BYTES, MAX_EXTENSION_ENTRIES, ROOM_ATTACHMENT_REFS, SMALL_EXTENSION_BYTES,
+    },
+    sticker::StickerMarker,
     wire::{ContentType, WireVersion},
 };
 
@@ -80,7 +93,7 @@ pub struct DirectMessage {
     pub version: WireVersion,
     pub reply_to: Option<DeliveryId>,
     pub text: DirectMessageText,
-    pub ext: OpaqueExtensions,
+    pub ext: DirectMessageExt,
 }
 
 impl DirectMessage {
@@ -103,7 +116,7 @@ impl DirectMessage {
             version: WireVersion::new(),
             reply_to,
             text,
-            ext: OpaqueExtensions::default(),
+            ext: DirectMessageExt::default(),
         })
     }
 
@@ -117,6 +130,9 @@ impl DirectMessage {
         if self.text.is_empty() {
             return Err(DirectMessageError::EmptyText);
         }
+        self.ext
+            .validate_shape()
+            .map_err(|_| DirectMessageError::InvalidPollMarker)?;
         Ok(())
     }
 }
@@ -141,6 +157,415 @@ pub enum DirectMessageError {
     InvalidTarget,
     #[error("direct message text is empty")]
     EmptyText,
+    #[error("direct message poll marker is invalid")]
+    InvalidPollMarker,
+}
+
+/// The extension field number of a DM poll marker. Even, so an older client
+/// keeps the marker as an ignorable field and shows the fallback text.
+pub const DIRECT_MESSAGE_POLL_MARKER_FIELD: u16 = 8;
+
+/// A poll marker: the one-byte version of the poll protocol the fallback
+/// message was authored for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollMarker {
+    pub version: WireVersion,
+}
+
+impl PollMarker {
+    pub fn validate_shape(&self) -> Result<(), PollMarkerError> {
+        if self.version.code() != WireVersion::new().code() {
+            return Err(PollMarkerError::VersionMismatch);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PollMarkerError {
+    #[error("poll marker version does not match the current wire version")]
+    VersionMismatch,
+}
+
+extensions! {
+    /// A DM's extension region. Every field a later build adds takes an even,
+    /// ignorable number.
+    pub struct DirectMessageExt {
+        /// The message is the fallback of a poll; the definition travels as
+        /// its own content type (see [`DIRECT_MESSAGE_POLL_CONTENT_TYPE`]).
+        /// Field 8, the even one named by [`DIRECT_MESSAGE_POLL_MARKER_FIELD`].
+        8 => poll: PollMarker,
+    }
+}
+
+impl DirectMessageExt {
+    pub fn validate_shape(&self) -> Result<(), PollMarkerError> {
+        if let Some(marker) = &self.poll {
+            marker.validate_shape()?;
+        }
+        Ok(())
+    }
+}
+
+/// The most characters a poll question may hold.
+pub const POLL_QUESTION_CHARS: usize = 300;
+
+/// A poll question's byte bound: 300 four-byte characters fit, so the
+/// character limit is the only one a user meets.
+pub const POLL_QUESTION_BYTES: usize = 1_200;
+
+/// The most characters one poll option may hold.
+pub const POLL_OPTION_CHARS: usize = 80;
+
+/// A poll option's byte bound: 80 four-byte characters fit, so the
+/// character limit is the only one a user meets.
+pub const POLL_OPTION_BYTES: usize = 320;
+
+/// The most options one poll offers.
+pub const POLL_OPTIONS: usize = 10;
+
+/// The fewest options a poll offers.
+pub const POLL_MIN_OPTIONS: usize = 2;
+
+/// A poll question.
+pub type PollQuestion = BoundedString<POLL_QUESTION_BYTES>;
+
+/// One poll option.
+pub type PollOption = BoundedString<POLL_OPTION_BYTES>;
+
+/// A poll's options, in display order.
+pub type PollOptions = BoundedVec<PollOption, POLL_OPTIONS>;
+
+/// The choices a vote selects: bit `i` means option `i`.
+pub type PollChoices = u16;
+
+/// Only the low [`POLL_OPTIONS`] bits name an option; every other bit is
+/// outside every poll.
+pub const POLL_CHOICE_BITS: PollChoices = (1 << POLL_OPTIONS) - 1;
+
+/// The exact fallback line a poll message's text carries. It is fixed English:
+/// the line is wire content an older client may show without any locale
+/// catalog of the sender's.
+#[must_use]
+pub fn poll_fallback_text(question: &str) -> String {
+    format!("Poll: {question} (update to vote)")
+}
+
+/// The question named by a poll's fallback line, when `text` is exactly one.
+#[must_use]
+pub fn poll_question_from_fallback(text: &str) -> Option<&str> {
+    text.strip_prefix("Poll: ")?
+        .strip_suffix(" (update to vote)")
+}
+
+extensions! {
+    /// A poll definition's extension region. Every field a later build adds
+    /// takes an even, ignorable number.
+    pub struct PollExt {}
+}
+
+/// The friend-packet content type of a DM poll definition. Hyphenated after
+/// `direct-message` deliberately: an older client parks it without a DM
+/// placeholder, as it parks a reaction.
+pub const DIRECT_MESSAGE_POLL_CONTENT_TYPE: &str = "application/vnd.hub.direct-message-poll.v1";
+
+/// One encoded [`DirectMessagePoll`]'s exact worst case without its extension
+/// region: `1 + 16 + (2 + 1,200) + 1 + 10 * (2 + 320) + 1 + 1 + (1 + 10) =
+/// 4,453`.
+pub const DIRECT_MESSAGE_POLL_CORE_BYTES: usize = 1
+    + DeliveryId::BYTE_LEN
+    + (2 + POLL_QUESTION_BYTES)
+    + 1
+    + POLL_OPTIONS * (2 + POLL_OPTION_BYTES)
+    + 1
+    + 1
+    + (1 + 10);
+
+/// [`DirectMessagePoll`]'s ceiling: its core worst case plus its whole
+/// extension region.
+pub const DIRECT_MESSAGE_POLL_BYTES: usize = DIRECT_MESSAGE_POLL_CORE_BYTES + SMALL_EXTENSION_BYTES;
+
+const _: () = assert!(
+    DIRECT_MESSAGE_POLL_CORE_BYTES == 4_453 && DIRECT_MESSAGE_POLL_BYTES == 4_709,
+    "a poll definition's stated wire bounds"
+);
+
+/// A DM poll definition: the question and options behind a marked fallback
+/// message. It is not a message and never appears in a timeline on its own;
+/// `target` names the fallback message it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectMessagePoll {
+    pub version: WireVersion,
+    pub target: DeliveryId,
+    pub question: PollQuestion,
+    pub options: PollOptions,
+    pub multiple: bool,
+    pub show_voters: bool,
+    /// An absolute millisecond time on the author's clock, or no scheduled end.
+    pub ends_at_ms: Option<u64>,
+    pub ext: PollExt,
+}
+
+impl DirectMessagePoll {
+    pub fn validate_shape(&self) -> Result<(), DirectMessagePollError> {
+        if self.version.code() != WireVersion::new().code() {
+            return Err(DirectMessagePollError::VersionMismatch);
+        }
+        if self.target.as_bytes() == &[0; DeliveryId::BYTE_LEN] {
+            return Err(DirectMessagePollError::InvalidTarget);
+        }
+        validate_poll_question(&self.question)?;
+        validate_poll_options(&self.options)?;
+        if self.ends_at_ms == Some(0) {
+            return Err(DirectMessagePollError::InvalidEnd);
+        }
+        if self
+            .options
+            .as_slice()
+            .windows(2)
+            .any(|pair| pair[0] == pair[1])
+        {
+            return Err(DirectMessagePollError::DuplicateOption);
+        }
+        if self.ext.encoded_len() > SMALL_EXTENSION_BYTES
+            || self.ext.entries() > MAX_EXTENSION_ENTRIES
+        {
+            return Err(DirectMessagePollError::ExtensionTooLarge);
+        }
+        Ok(())
+    }
+}
+
+/// Checks a poll question's character and byte bounds and non-emptiness.
+pub fn validate_poll_question(question: &PollQuestion) -> Result<(), DirectMessagePollError> {
+    if question.is_empty() {
+        return Err(DirectMessagePollError::InvalidQuestion);
+    }
+    check_characters(question.as_str(), POLL_QUESTION_CHARS)
+        .map_err(|_| DirectMessagePollError::InvalidQuestion)
+}
+
+/// Checks a poll's option count, each option's bound and non-emptiness, and
+/// that no two options are byte-identical.
+pub fn validate_poll_options(options: &PollOptions) -> Result<(), DirectMessagePollError> {
+    let options = options.as_slice();
+    if !(POLL_MIN_OPTIONS..=POLL_OPTIONS).contains(&options.len()) {
+        return Err(DirectMessagePollError::InvalidOption);
+    }
+    for option in options {
+        if option.is_empty() || check_characters(option.as_str(), POLL_OPTION_CHARS).is_err() {
+            return Err(DirectMessagePollError::InvalidOption);
+        }
+    }
+    for (index, option) in options.iter().enumerate() {
+        if options[..index].iter().any(|earlier| earlier == option) {
+            return Err(DirectMessagePollError::DuplicateOption);
+        }
+    }
+    Ok(())
+}
+
+impl private::Sealed for DirectMessagePoll {}
+impl CanonicalBody for DirectMessagePoll {
+    const BODY_NAME: &'static str = "direct-message-poll-v1";
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_POLL_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid direct message poll"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DirectMessagePollError {
+    #[error("poll definition version does not match the current wire version")]
+    VersionMismatch,
+    #[error("poll definition names no delivery")]
+    InvalidTarget,
+    #[error("poll question is empty or over its character bound")]
+    InvalidQuestion,
+    #[error("poll options are fewer than two, more than ten, empty or over their character bound")]
+    InvalidOption,
+    #[error("poll names one option twice")]
+    DuplicateOption,
+    #[error("poll scheduled end must be nonzero")]
+    InvalidEnd,
+    #[error("poll definition extension region is over its caps")]
+    ExtensionTooLarge,
+}
+
+/// The friend-packet content type of a DM poll vote. Hyphenated like the
+/// definition's, so an older client parks it silently.
+pub const DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE: &str =
+    "application/vnd.hub.direct-message-poll-vote.v1";
+
+/// One encoded [`DirectMessagePollVote`]'s exact size without its extension
+/// region: `1 + 16 + 2 = 19`.
+pub const DIRECT_MESSAGE_POLL_VOTE_CORE_BYTES: usize = 1 + DeliveryId::BYTE_LEN + 2;
+
+/// [`DirectMessagePollVote`]'s ceiling.
+pub const DIRECT_MESSAGE_POLL_VOTE_BYTES: usize =
+    DIRECT_MESSAGE_POLL_VOTE_CORE_BYTES + FRAME_EXTENSION_BYTES;
+
+/// A DM poll vote: the voter's whole current choice set for the poll message
+/// `target`. An empty set withdraws the vote and stays, so a stale peer cannot
+/// bring an older vote back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectMessagePollVote {
+    pub version: WireVersion,
+    pub target: DeliveryId,
+    pub choices: PollChoices,
+    pub ext: OpaqueExtensions,
+}
+
+impl DirectMessagePollVote {
+    pub fn validate_shape(&self) -> Result<(), DirectMessagePollVoteError> {
+        if self.version.code() != WireVersion::new().code() {
+            return Err(DirectMessagePollVoteError::VersionMismatch);
+        }
+        if self.target.as_bytes() == &[0; DeliveryId::BYTE_LEN] {
+            return Err(DirectMessagePollVoteError::InvalidTarget);
+        }
+        if self.choices & !POLL_CHOICE_BITS != 0 {
+            return Err(DirectMessagePollVoteError::InvalidChoices);
+        }
+        Ok(())
+    }
+}
+
+impl private::Sealed for DirectMessagePollVote {}
+impl CanonicalBody for DirectMessagePollVote {
+    const BODY_NAME: &'static str = "direct-message-poll-vote-v1";
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_POLL_VOTE_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid direct message poll vote"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DirectMessagePollVoteError {
+    #[error("poll vote version does not match the current wire version")]
+    VersionMismatch,
+    #[error("poll vote names no delivery")]
+    InvalidTarget,
+    #[error("poll vote sets a choice bit past the largest poll")]
+    InvalidChoices,
+}
+
+/// The friend-packet content type of a DM poll end. Hyphenated like the
+/// definition's, so an older client parks it silently.
+pub const DIRECT_MESSAGE_POLL_END_CONTENT_TYPE: &str =
+    "application/vnd.hub.direct-message-poll-end.v1";
+
+/// One encoded [`DirectMessagePollEnd`]'s exact size without its extension
+/// region: `1 + 16 = 17`.
+pub const DIRECT_MESSAGE_POLL_END_CORE_BYTES: usize = 1 + DeliveryId::BYTE_LEN;
+
+/// [`DirectMessagePollEnd`]'s ceiling.
+pub const DIRECT_MESSAGE_POLL_END_BYTES: usize =
+    DIRECT_MESSAGE_POLL_END_CORE_BYTES + FRAME_EXTENSION_BYTES;
+
+/// A DM poll end: the author closed the poll message `target` early. The
+/// packet's signed creation time is `ended_at_ms`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectMessagePollEnd {
+    pub version: WireVersion,
+    pub target: DeliveryId,
+    pub ext: OpaqueExtensions,
+}
+
+impl DirectMessagePollEnd {
+    pub fn validate_shape(&self) -> Result<(), DirectMessagePollEndError> {
+        if self.version.code() != WireVersion::new().code() {
+            return Err(DirectMessagePollEndError::VersionMismatch);
+        }
+        if self.target.as_bytes() == &[0; DeliveryId::BYTE_LEN] {
+            return Err(DirectMessagePollEndError::InvalidTarget);
+        }
+        Ok(())
+    }
+}
+
+impl private::Sealed for DirectMessagePollEnd {}
+impl CanonicalBody for DirectMessagePollEnd {
+    const BODY_NAME: &'static str = "direct-message-poll-end-v1";
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_POLL_END_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid direct message poll end"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DirectMessagePollEndError {
+    #[error("poll end version does not match the current wire version")]
+    VersionMismatch,
+    #[error("poll end names no delivery")]
+    InvalidTarget,
+}
+
+/// The friend-packet content type of a DM carrying one GIPHY GIF reference.
+/// Dotted deliberately: an older reader recognizes the
+/// `application/vnd.hub.direct-message.` prefix and shows its visible
+/// "needs a newer version" row.
+pub const DIRECT_MESSAGE_GIF_CONTENT_TYPE: &str = "application/vnd.hub.direct-message.gif.v1";
+
+/// One encoded [`DirectMessageGif`]'s exact worst case without its extension
+/// region: `version` (1) + the reply `Option` tag and delivery id (17) + one
+/// [`GIPHY_GIF_BYTES`] GIF (1,299) = 1,317.
+pub const DIRECT_MESSAGE_GIF_BYTES: usize = 1 + 1 + DeliveryId::BYTE_LEN + GIPHY_GIF_BYTES;
+
+/// A DM carrying one GIPHY GIF reference: the delivery it answers when it is
+/// a reply, and the GIF. Its text is empty by construction; the UI shows the
+/// localized "GIF".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectMessageGif {
+    pub version: WireVersion,
+    pub reply_to: Option<DeliveryId>,
+    pub gif: GiphyGif,
+    pub ext: OpaqueExtensions,
+}
+
+impl DirectMessageGif {
+    /// A zero reply target names no delivery. The GIF's URL grammar is
+    /// checked by [`GiphyGif::validate`] where a GIF is authored and read, so
+    /// one bad reference renders as "GIF unavailable" instead of making the
+    /// DM undecodable.
+    pub fn validate_shape(&self) -> Result<(), DirectMessageError> {
+        if self
+            .reply_to
+            .is_some_and(|reply_to| reply_to.as_bytes() == &[0; DeliveryId::BYTE_LEN])
+        {
+            return Err(DirectMessageError::InvalidTarget);
+        }
+        Ok(())
+    }
+}
+
+impl private::Sealed for DirectMessageGif {}
+impl CanonicalBody for DirectMessageGif {
+    const BODY_NAME: &'static str = "direct-message-gif-v1";
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_GIF_BYTES + FRAME_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid direct message gif"))
+    }
 }
 
 /// The friend-packet content type of a DM that carries files (test round 1,
@@ -175,6 +600,16 @@ const DIRECT_MESSAGE_ATTACHMENT_BYTES: usize = 530 + DIRECT_MESSAGE_ATTACHMENT_E
 /// prefix included.
 pub const DIRECT_MESSAGE_ATTACHMENT_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
 
+extensions! {
+    /// A DM's own extension region. Its only field marks a message whose one
+    /// attachment is a sticker. Even: an older client shows the ordinary
+    /// `.webp` attachment, and this build does the same when the marker does
+    /// not validate or the bytes do not match it.
+    pub struct DirectMessageAttachmentsExt {
+        2 => sticker: StickerMarker,
+    }
+}
+
 /// One encoded [`DirectMessageAttachments`]'s exact worst case: `version`
 /// (1), `reply_to` (1 + 16), the text (3-byte varint at 16384, and 16384)
 /// and the files (1-byte count, and 8 * 786): 1 + 17 + 16387 + 6289 = 22694.
@@ -195,7 +630,8 @@ pub const DIRECT_MESSAGE_BODY_BYTES: usize =
     DIRECT_MESSAGE_ATTACHMENTS_BYTES + FRAME_EXTENSION_BYTES;
 const _: () = assert!(
     DIRECT_MESSAGE_BYTES <= DIRECT_MESSAGE_ATTACHMENTS_BYTES
-        && DIRECT_MESSAGE_EDIT_BYTES <= DIRECT_MESSAGE_ATTACHMENTS_BYTES,
+        && DIRECT_MESSAGE_EDIT_BYTES <= DIRECT_MESSAGE_ATTACHMENTS_BYTES
+        && DIRECT_MESSAGE_GIF_BYTES <= DIRECT_MESSAGE_ATTACHMENTS_BYTES,
     "a DM with files is the largest DM body"
 );
 
@@ -275,7 +711,7 @@ pub struct DirectMessageAttachments {
     pub reply_to: Option<DeliveryId>,
     pub text: DirectMessageAttachmentsText,
     pub attachments: BoundedVec<DirectMessageAttachment, DIRECT_MESSAGE_ATTACHMENTS>,
-    pub ext: OpaqueExtensions,
+    pub ext: DirectMessageAttachmentsExt,
 }
 
 impl DirectMessageAttachments {

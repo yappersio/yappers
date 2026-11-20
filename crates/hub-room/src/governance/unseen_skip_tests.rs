@@ -66,7 +66,7 @@ fn skipping_readers_that_ignore_a_change_keeps_every_verdict() {
     for (family, family_seeds, denials, roles, devices, transfers) in families() {
         for seed in 1..=family_seeds {
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, true);
             let state = reduce_scoped_space(room, &history).unwrap();
             let inputs = derive(&history, &state).inputs;
             let reference = {

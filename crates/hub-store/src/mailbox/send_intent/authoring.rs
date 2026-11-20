@@ -25,6 +25,8 @@ pub struct AuthoredPacket<'a> {
     pub completes: Option<crate::PendingSendRequest>,
     /// Whether the existing own-history carrier intent is also owed.
     pub carry_to_siblings: bool,
+    /// Polls: the definition this poll message owes, kept in the same commit.
+    pub owed_poll: Option<&'a hub_core::direct_message::DirectMessagePoll>,
     /// Independent pre-generated mailbox seed and current receipt preference.
     pub mailbox: PacketSendOptions,
 }

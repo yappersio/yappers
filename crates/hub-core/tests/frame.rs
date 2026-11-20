@@ -64,9 +64,10 @@ fn the_generation_one_constants_are_pinned() {
     // `hub_net::live_audio::ring::tests::the_call_signal_codes_are_pinned`;
     // hub-core cannot depend on hub-net.
     //
-    // ADR 0064: the generation-1 tag ships format level 1. Every parked-content
-    // decoder this build has is part of level 1; a later decoder raises it.
-    assert_eq!(FORMAT_LEVEL, 1);
+    // ADR 0064: the generation-1 tag shipped format level 1. Level 2 adds the
+    // DM poll and DM GIF parked-content decoders, so the rows parked at level 1
+    // run again once at startup.
+    assert_eq!(FORMAT_LEVEL, 2);
     //
     // A checkpoint action's `rules` (`GOVERNANCE_RULES_VERSION`) is the one
     // version field that may differ: a checkpoint of another rules version is

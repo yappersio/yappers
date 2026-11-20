@@ -372,6 +372,14 @@
 //! `delete_others_messages` and access to the channel
 //! ([`ScopedSpaceState::live_pins`]).
 //!
+//! An app room's pin (plan slice S1) is a `CHANNEL_APP_SET` in its own
+//! channel's authority scope: one latest-state record per channel. It needs
+//! `install_app` (which `manage_space` implies) and access to the channel,
+//! and its ledger mode keeps every past app update through moderation -- the
+//! lane slices S5/S6's runtime, not this reducer -- and refuses a pin that
+//! changes `state_epoch` while it is on. A pin that keeps the epoch turns
+//! the mode off ([`ScopedSpaceState::channel_app`]).
+//!
 //! # Reactions
 //!
 //! Since #51 a reaction is no lane content: it travels as a signed
@@ -469,12 +477,12 @@ use hub_core::{
         RoomAdminAppointedAction, RoomAdminRemovedAction, RoomCategoryArchivedAction,
         RoomCategoryCreatedAction, RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction,
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAccessRevokedAction,
-        RoomChannelPlacementSetAction, RoomIconId, RoomMemberPurgedAction, RoomMessagePinnedAction,
-        RoomMessageUnpinnedAction, RoomObservedUnbanAction, RoomOwnershipAcceptedAction,
-        RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction, RoomRevocationCutoffAction,
-        RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction,
-        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoffs,
-        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy,
+        RoomChannelAppSetAction, RoomChannelPlacementSetAction, RoomIconId, RoomMemberPurgedAction,
+        RoomMessagePinnedAction, RoomMessageUnpinnedAction, RoomObservedUnbanAction,
+        RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction,
+        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
+        RoomScopedChainCutoffs, RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy,
         RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
         decode_room_scoped_control_action, validate_admin_removal_context,
         validate_category_created_context, validate_channel_access_revocation_context,
@@ -486,7 +494,9 @@ use hub_core::{
         validate_scoped_denial_context, validate_space_created_context,
         validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
     },
-    room_scoped_governance::decode_governance_record,
+    room_scoped_governance::{
+        ChannelField, SubjectKey, decode_governance_record, decode_governance_record_body,
+    },
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_scoped_writer::{
         RoomScopedWriterActionKind, decode_room_scoped_writer_anchored,
@@ -1136,6 +1146,10 @@ pub struct ScopedSpaceState {
     /// while the genesis name stands (see [`ScopedSpaceState::name`]).
     space_name: Option<RoomName>,
     space_description: Option<hub_core::room_scoped_control::RoomDescription>,
+    /// The Space-wide GIPHY rating the fold applied last (test round 1,
+    /// GIFs, design slice D2): an unknown code reads as `pg-13`, the
+    /// default. It travels in the even `SPACE_UPDATED` extension field 2.
+    giphy_rating: Option<hub_core::giphy::GiphyRating>,
     group_links: BTreeMap<
         RoomOperationId,
         (
@@ -1150,6 +1164,15 @@ pub struct ScopedSpaceState {
     /// Each channel's pins with effect, live or ended, keyed by the pin's own
     /// operation id (ADR 0055 plan slice S41b).
     pins: BTreeMap<RoomChannelId, BTreeMap<RoomOperationId, ScopedPin>>,
+    /// Each channel's current app pins (plan slice S1): the effective
+    /// `CHANNEL_APP_SET`s no other current one had seen, keyed by their
+    /// conflict key (see [`app_pin_conflict_key`]); the greatest is the
+    /// channel's app ([`ScopedSpaceState::channel_app`]).
+    channel_app_heads: AppPinHeads,
+    /// Every effective pin whose header states no app write, by channel and
+    /// operation id, with its signed time: the ledger rule's fallback for
+    /// records that state no header (the reduction oracle's fixtures).
+    channel_app_fallback: AppPinFallback,
     /// Every message create with an admitted tombstone (ADR 0055 plan slice
     /// S21), keyed by the create's own operation id. Deletion is terminal --
     /// nothing in this reducer ever removes an entry once added -- and wins
@@ -1276,10 +1299,13 @@ impl ScopedSpaceState {
             join_histories: BTreeMap::new(),
             space_name: None,
             space_description: None,
+            giphy_rating: None,
             group_links: BTreeMap::new(),
             group_link_revocations: BTreeMap::new(),
             archived: None,
             pins: BTreeMap::new(),
+            channel_app_heads: BTreeMap::new(),
+            channel_app_fallback: BTreeMap::new(),
             deleted_messages: BTreeSet::new(),
             message_edits: BTreeMap::new(),
             attachment_origins: BTreeMap::new(),
@@ -1475,6 +1501,16 @@ impl ScopedSpaceState {
     }
     pub fn description(&self) -> Option<&str> {
         self.space_description.as_ref().map(|text| text.as_str())
+    }
+
+    /// The Space's GIPHY content rating (test round 1, GIFs, design slice
+    /// D2), `pg-13` when no update set one or the applied code is one this
+    /// build does not know.
+    #[must_use]
+    pub fn giphy_rating(&self) -> hub_core::giphy::GiphyRating {
+        self.giphy_rating
+            .unwrap_or(hub_core::giphy::GiphyRating::PG_13)
+            .effective()
     }
     pub fn default_member_permissions(&self) -> Option<RoomPermissions> {
         self.genesis
@@ -2113,6 +2149,20 @@ impl ScopedSpaceState {
             .map(|channel| channel.channel_type)
     }
 
+    /// The channel's current app pin (plan slice S1): the admitted
+    /// `CHANNEL_APP_SET` with effect the conflict order makes current, and
+    /// its record.
+    #[must_use]
+    pub fn channel_app(
+        &self,
+        channel_id: RoomChannelId,
+    ) -> Option<(RoomOperationId, &RoomChannelAppSetAction)> {
+        self.channel_app_heads
+            .get(&channel_id)
+            .and_then(|heads| heads.last_key_value())
+            .map(|(_, (operation_id, app))| (*operation_id, app))
+    }
+
     /// Whether the channel is deleted (ADR 0055 plan slice S41b): a
     /// `CHANNEL_ARCHIVED` of it is admitted, which nothing undoes. False for
     /// an unknown channel.
@@ -2133,15 +2183,18 @@ impl ScopedSpaceState {
     /// for a deleted channel or Space (ADR 0055 plan slice S41b), for an
     /// account that does not read the channel (a non-member, a removed or
     /// banned account, a member a private channel leaves out) and for one
-    /// without `join_voice`.
+    /// without `join_voice`. An app room's live session reuses this rule
+    /// (plan slice S1): `VOICE || APP`.
     #[must_use]
     pub fn voice_standing(
         &self,
         account_id: AccountId,
         channel_id: RoomChannelId,
     ) -> Option<ScopedVoiceStanding> {
-        if self.channel_type(channel_id)? != RoomChannelType::VOICE
-            || self.is_archived()
+        if !matches!(
+            self.channel_type(channel_id)?,
+            RoomChannelType::VOICE | RoomChannelType::APP
+        ) || self.is_archived()
             || self.is_channel_archived(channel_id)
         {
             return None;
@@ -3630,6 +3683,9 @@ fn authorize_governance(
             operation,
             ScopedRejectReason::SlowModePermissionDenied,
         ),
+        DecodedRoomScopedControlAction::ChannelAppSet(action) => {
+            authorize_channel_app_set(state, operation, &action)
+        }
         DecodedRoomScopedControlAction::NewMemberWaitSet(_) => require_permission(
             state,
             operation,
@@ -3801,11 +3857,28 @@ fn authorize_channel_created(
     if state.channels.contains_key(&channel_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::ChannelAlreadyExists);
     }
-    require_permission(
+    let created = require_permission(
         state,
         operation,
         RoomPermissions::MANAGE_CHANNELS,
         ScopedRejectReason::ChannelCreatePermissionDenied,
+    );
+    let marks_expressions = match decode_room_scoped_control_action(operation) {
+        Ok(DecodedRoomScopedControlAction::ChannelCreated(action)) => {
+            super::marks_expressions_channel(&action)
+        }
+        _ => false,
+    };
+    if !marks_expressions || created != ScopedAuthorization::Admit {
+        return created;
+    }
+    // Review M2: the expressions channel also takes manage_expressions, as
+    // the evaluator's rule does.
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_EXPRESSIONS,
+        ScopedRejectReason::ExpressionsChannelCreatePermissionDenied,
     )
 }
 
@@ -4895,6 +4968,340 @@ fn authorize_channel_setting(
     require_channel_permission(state, operation, RoomPermissions::MANAGE_CHANNELS, denied)
 }
 
+/// Pins an app room's mini app (plan slice S1) under the rule
+/// [`authorize_channel_setting`] gives a channel's settings, with
+/// `install_app` for `manage_channels`: the channel must exist, and the
+/// author needs the permission and access to it at its own position. A pin
+/// in ledger mode may not change `state_epoch` (owner addition 2026-11-17).
+fn authorize_channel_app_set(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomChannelAppSetAction,
+) -> ScopedAuthorization {
+    let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    if state.channel_type(channel_id) != Some(RoomChannelType::APP) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::NotAnAppChannel);
+    }
+    let standing = governance_standing(state, operation);
+    let verdict = both(
+        standing.verdict_install_app(ScopedRejectReason::InstallAppPermissionDenied),
+        standing
+            .access
+            .verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied),
+    );
+    if verdict != ScopedAuthorization::Admit {
+        return verdict;
+    }
+    if current_app_pin_in_causal_past(state, operation, channel_id).is_some_and(|(_, current)| {
+        current.ledger.is_ledger() && action.state_epoch != current.state_epoch
+    }) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::LedgerModeEpochDenied);
+    }
+    verdict
+}
+
+/// A pin author's named precedence in the conflict order (ADR 0055 design
+/// section 3.1.4), the subject model's [`governance::cuts::named_precedence`]
+/// as the fold reads it: the owner highest, then an Admin, a role holder and
+/// a plain member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum AppPinPrecedence {
+    Member,
+    RoleHolder,
+    Admin,
+    Owner,
+}
+
+/// A pin's place in the conflict order (see [`app_pin_conflict_key`]).
+type AppPinKey = (AppPinPrecedence, u64, RoomOperationId);
+
+/// Each channel's current pins, by their conflict key: the operation id and
+/// action of each.
+type AppPinHeads =
+    BTreeMap<RoomChannelId, BTreeMap<AppPinKey, (RoomOperationId, RoomChannelAppSetAction)>>;
+
+/// Each channel's effective pins whose header states no app field, by
+/// operation id, with their signed time (see [`ScopedSpaceState`]).
+type AppPinFallback =
+    BTreeMap<RoomChannelId, BTreeMap<RoomOperationId, (u64, RoomChannelAppSetAction)>>;
+
+/// The precedence `operation`'s named authority proves (ADR 0055 design
+/// section 3.1.4, check 2). A wire record states that authority in its
+/// header, which is replayed exactly; a record whose header names none (the
+/// reduction oracle's fixtures, and the fold histories of the design tests)
+/// has it derived from the fold's own state, as authoring derives it.
+fn app_pin_precedence(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> AppPinPrecedence {
+    named_authority_precedence(state, operation)
+        .unwrap_or_else(|| standing_precedence(state, operation))
+}
+
+/// The precedence `operation`'s governance header names, `None` when it
+/// names no authority at all (see [`app_pin_precedence`]).
+fn named_authority_precedence(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Option<AppPinPrecedence> {
+    let record =
+        decode_governance_record_body(operation.unsigned.id_body.operation_body.as_slice()).ok()?;
+    let authority = record.header.authority.as_slice();
+    if authority.is_empty() {
+        return None;
+    }
+    let author = operation.unsigned.id_body.author_account_id;
+    let first = authority[0];
+    let Some(first_record) = state.admitted.get(&first) else {
+        return Some(AppPinPrecedence::Member);
+    };
+    let owns = operation_ownership(state, first_record).filter(|(owner, _)| *owner == author);
+    if owns.is_some() && state.is_effective(first) {
+        return Some(AppPinPrecedence::Owner);
+    }
+    let incarnation = owns.map_or(first, |(_, membership)| membership);
+    let mut precedence = AppPinPrecedence::Member;
+    for named in &authority[1..] {
+        let Some(named_record) = state.admitted.get(named) else {
+            continue;
+        };
+        let claimed = match decode_room_scoped_control_action(named_record) {
+            Ok(DecodedRoomScopedControlAction::AdminAppointed(appointment))
+                if appointment.subject_account_id == author
+                    && appointment.subject_membership_operation_id == incarnation
+                    && state.is_effective(*named) =>
+            {
+                AppPinPrecedence::Admin
+            }
+            Ok(DecodedRoomScopedControlAction::RoleAssigned(_)) => AppPinPrecedence::RoleHolder,
+            _ => AppPinPrecedence::Member,
+        };
+        precedence = precedence.max(claimed);
+    }
+    Some(precedence)
+}
+
+/// Whom an ownership record makes owner, and under which membership
+/// incarnation: the genesis its founder, or an acceptance its author (see the
+/// subject model's `ownership_of`). `None` for any other record.
+fn operation_ownership(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Option<(AccountId, RoomOperationId)> {
+    match decode_room_scoped_control_action(operation).ok()? {
+        DecodedRoomScopedControlAction::SpaceCreated(created) => Some((
+            created.genesis.creator_account_id,
+            operation.unsigned.operation_id,
+        )),
+        DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => {
+            let offer = state.admitted.get(&acceptance.offer_operation_id)?;
+            let DecodedRoomScopedControlAction::OwnershipOffered(offer) =
+                decode_room_scoped_control_action(offer).ok()?
+            else {
+                return None;
+            };
+            let author = operation.unsigned.id_body.author_account_id;
+            (offer.new_owner_account_id == author)
+                .then_some((author, offer.new_owner_membership_operation_id))
+        }
+        _ => None,
+    }
+}
+
+/// The precedence the fold's own state proves for `operation`'s author at its
+/// position: ownership first, then an Admin appointment, then any role
+/// assignment of its current incarnation (see [`app_pin_precedence`]).
+fn standing_precedence(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> AppPinPrecedence {
+    if state.owned_link(operation).is_ok() {
+        return AppPinPrecedence::Owner;
+    }
+    if author_is_admin(state, operation) {
+        return AppPinPrecedence::Admin;
+    }
+    let author = operation.unsigned.id_body.author_account_id;
+    let Some(incarnation) = state.membership(author) else {
+        return AppPinPrecedence::Member;
+    };
+    let role_holder = state
+        .loss_index()
+        .accounts
+        .get(&author)
+        .is_some_and(|losses| {
+            losses.grants.values().any(|grant| {
+                grant.role_id.is_some() && grant.membership_operation_id == incarnation
+            })
+        });
+    if role_holder {
+        AppPinPrecedence::RoleHolder
+    } else {
+        AppPinPrecedence::Member
+    }
+}
+
+/// A pin's place in the conflict order (ADR 0055 design section 3.1.4): its
+/// class (0 for every `CHANNEL_APP_SET`), named precedence, time, then id.
+fn app_pin_conflict_key(
+    state: &ScopedSpaceState,
+    pin: RoomOperationId,
+    created_at_ms: u64,
+) -> AppPinKey {
+    let precedence = state
+        .admitted
+        .get(&pin)
+        .map_or(AppPinPrecedence::Member, |operation| {
+            app_pin_precedence(state, operation)
+        });
+    (precedence, created_at_ms, pin)
+}
+
+/// The subject a pin writes: its channel's app field.
+fn app_subject(channel_id: RoomChannelId) -> SubjectKey {
+    SubjectKey::ChannelField {
+        channel_id,
+        field: ChannelField::App,
+    }
+}
+
+/// The pin ids `operation`'s header names as the app field's heads, `None`
+/// when its header writes no app field (the reduction oracle's fixtures carry
+/// empty headers). An honest wire record names the pins it saw here.
+fn stated_app_pin_supersedes(
+    operation: &SignedRoomScopedOperation,
+    channel_id: RoomChannelId,
+) -> Option<Vec<RoomOperationId>> {
+    let record =
+        decode_governance_record_body(operation.unsigned.id_body.operation_body.as_slice()).ok()?;
+    let subject = app_subject(channel_id);
+    record
+        .header
+        .writes
+        .as_slice()
+        .iter()
+        .find(|write| write.subject == subject)
+        .map(|write| write.supersedes.as_slice().to_vec())
+}
+
+/// Of `candidates` (effective pins of one channel, each with its signed time),
+/// the current one: those no other candidate had seen, the greatest by the
+/// conflict order (see [`app_pin_conflict_key`]).
+fn current_app_pin_among(
+    state: &ScopedSpaceState,
+    candidates: &[(RoomOperationId, u64, RoomChannelAppSetAction)],
+) -> Option<(RoomOperationId, RoomChannelAppSetAction)> {
+    let seen_by: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>> = candidates
+        .iter()
+        .filter_map(|(pin, _, _)| {
+            state
+                .admitted
+                .get(pin)
+                .map(|record| (*pin, causal_past(state, record)))
+        })
+        .collect();
+    candidates
+        .iter()
+        .filter(|(pin, _, _)| {
+            !candidates.iter().any(|(other, _, _)| {
+                other != pin && seen_by.get(other).is_some_and(|seen| seen.contains(pin))
+            })
+        })
+        .max_by_key(|(pin, created_at_ms, _)| app_pin_conflict_key(state, *pin, *created_at_ms))
+        .map(|(pin, _, app)| (*pin, app.clone()))
+}
+
+/// The app pin `operation` had seen that is its channel's current one: the
+/// greatest by [`app_pin_conflict_key`] among the pins its header names (of
+/// those with effect), or -- for a record whose header names no app field --
+/// among the effective pins in its causal past. The first reads the state the
+/// subject model reads, in its named order; the second is the oracle's
+/// headerless fallback.
+fn current_app_pin_in_causal_past(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    channel_id: RoomChannelId,
+) -> Option<(RoomOperationId, RoomChannelAppSetAction)> {
+    if let Some(superseded) = stated_app_pin_supersedes(operation, channel_id) {
+        let candidates: Vec<(RoomOperationId, u64, RoomChannelAppSetAction)> = superseded
+            .into_iter()
+            .filter(|pin| state.is_effective(*pin))
+            .filter_map(|pin| {
+                let record = state.admitted.get(&pin)?;
+                let body = &record.unsigned.id_body;
+                if body.scope.channel_id != Some(channel_id) {
+                    return None;
+                }
+                let DecodedRoomScopedControlAction::ChannelAppSet(app) =
+                    decode_room_scoped_control_action(record).ok()?
+                else {
+                    return None;
+                };
+                Some((pin, body.created_at_ms, app))
+            })
+            .collect();
+        return current_app_pin_among(state, &candidates);
+    }
+    let past = causal_past(state, operation);
+    let candidates: Vec<(RoomOperationId, u64, RoomChannelAppSetAction)> = state
+        .channel_app_fallback
+        .get(&channel_id)
+        .into_iter()
+        .flat_map(|pins| pins.iter())
+        .filter(|(pin, _)| past.contains(*pin))
+        .map(|(pin, (created_at_ms, app))| (*pin, *created_at_ms, app.clone()))
+        .collect();
+    current_app_pin_among(state, &candidates)
+}
+
+/// Applies an admitted pin: removes the pins it names as the app field's
+/// heads and adds it, so the channel's heads are the pins no other current
+/// one had seen, and the greatest by [`app_pin_conflict_key`] is its app.
+fn apply_app_pin(
+    state: &mut ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    channel_id: RoomChannelId,
+    app: &RoomChannelAppSetAction,
+) {
+    let operation_id = operation.unsigned.operation_id;
+    let created_at_ms = operation.unsigned.id_body.created_at_ms;
+    let stated = stated_app_pin_supersedes(operation, channel_id);
+    let removed: BTreeSet<RoomOperationId> = match &stated {
+        Some(superseded) => superseded.iter().copied().collect(),
+        None => {
+            let targets: BTreeSet<RoomOperationId> = state
+                .channel_app_heads
+                .get(&channel_id)
+                .into_iter()
+                .flat_map(|heads| heads.values().map(|(pin, _)| *pin))
+                .collect();
+            reached_in_causal_past(state, operation, &targets)
+        }
+    };
+    if stated.is_none() {
+        state
+            .channel_app_fallback
+            .entry(channel_id)
+            .or_default()
+            .insert(operation_id, (created_at_ms, app.clone()));
+    }
+    // The operation joins `state.admitted` only after this apply, so its
+    // precedence is read from the record itself.
+    let key = (
+        app_pin_precedence(state, operation),
+        created_at_ms,
+        operation_id,
+    );
+    let heads = state.channel_app_heads.entry(channel_id).or_default();
+    heads.retain(|_, (pin, _)| !removed.contains(pin));
+    heads.insert(key, (operation_id, app.clone()));
+}
+
 /// Approves a message the word filter holds (test round 1, T34) under the
 /// rule [`authorize_channel_setting`] gives a channel's settings, with
 /// `moderate_messages` for `manage_channels`: the channel must exist, and the
@@ -4996,6 +5403,17 @@ fn authorize_space_updated(
             .is_some_and(|name| name.as_str().is_empty())
     {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    }
+    // Test round 1, GIFs, design decision 7.2: the GIF rating is Space
+    // management, never `edit_info`; a rating-only update is the reason
+    // `validate_shape` accepts an update with no name or description.
+    if action.ext.giphy_rating.is_some() {
+        return require_permission(
+            state,
+            operation,
+            RoomPermissions::MANAGE_SPACE,
+            ScopedRejectReason::SpaceUpdatePermissionDenied,
+        );
     }
     require_info(
         state,
@@ -6152,6 +6570,11 @@ impl GovernanceView for ScopedSpaceState {
 
     fn channel_kind(&self, channel_id: RoomChannelId) -> Option<RoomChannelType> {
         self.channel_type(channel_id)
+    }
+
+    fn channel_expressions(&self, channel_id: RoomChannelId) -> bool {
+        self.channel(channel_id)
+            .is_some_and(|channel| channel.expressions)
     }
 
     fn account_incarnations(&self, account_id: AccountId) -> impl Iterator<Item = RoomOperationId> {
@@ -7623,6 +8046,23 @@ fn publication_standing(
     validate_direct_dependencies(state, operation)?;
     let standing = lane_standing(state, operation, channel_id, membership)?;
     channel_key_epoch_standing(state, channel_id, publication.epoch_id)?;
+    if state
+        .channel(channel_id)
+        .is_some_and(|channel| channel.expressions)
+    {
+        return match standing.verdict(
+            RoomPermissions::MANAGE_EXPRESSIONS,
+            ScopedRejectReason::ExpressionsPermissionDenied,
+        ) {
+            ScopedAuthorization::Admit => Ok(()),
+            ScopedAuthorization::Pending { .. } => Err(ScopedAuthorization::Pending {
+                missing: Vec::new(),
+            }),
+            ScopedAuthorization::NoEffect(_) | ScopedAuthorization::Reject(_) => Err(
+                ScopedAuthorization::NoEffect(ScopedRejectReason::ExpressionsPermissionDenied),
+            ),
+        };
+    }
     let sends = standing.verdict(
         RoomPermissions::SEND_MESSAGE,
         ScopedRejectReason::SendMessagePermissionDenied,
@@ -8090,6 +8530,31 @@ fn authorize_moderation(
     if original.unsigned.id_body.author_account_id == body.author_account_id {
         return ScopedAuthorization::Admit;
     }
+    if body
+        .scope
+        .channel_id
+        .and_then(|channel_id| state.channel(channel_id))
+        .is_some_and(|channel| channel.expressions)
+        && standing.verdict(
+            RoomPermissions::DELETE_OTHERS_MESSAGES,
+            ScopedRejectReason::MessageDeletePermissionDenied,
+        ) != ScopedAuthorization::Admit
+    {
+        // Review M3: there `manage_expressions` also removes a pack item;
+        // `delete_others_messages` keeps its ordinary reach.
+        return match standing.verdict(
+            RoomPermissions::MANAGE_EXPRESSIONS,
+            ScopedRejectReason::ExpressionsPermissionDenied,
+        ) {
+            ScopedAuthorization::Admit => ScopedAuthorization::Admit,
+            ScopedAuthorization::Pending { .. } => ScopedAuthorization::Pending {
+                missing: Vec::new(),
+            },
+            ScopedAuthorization::NoEffect(_) | ScopedAuthorization::Reject(_) => {
+                ScopedAuthorization::NoEffect(ScopedRejectReason::ExpressionsPermissionDenied)
+            }
+        };
+    }
     standing.verdict(
         RoomPermissions::DELETE_OTHERS_MESSAGES,
         ScopedRejectReason::MessageDeletePermissionDenied,
@@ -8315,6 +8780,8 @@ fn apply_admitted_governance(
         }
         DecodedRoomScopedControlAction::ChannelCreated(action) => {
             if let Some(channel_id) = body.scope.channel_id {
+                // Review M2: only a text channel holds the pack.
+                let expressions = super::marks_expressions_channel(&action);
                 state.channels.insert(
                     channel_id,
                     ScopedSpaceChannel {
@@ -8324,6 +8791,7 @@ fn apply_admitted_governance(
                         icon: action.icon,
                         chat: None,
                         channel_type: action.channel_type,
+                        expressions,
                         archived: None,
                     },
                 );
@@ -8782,6 +9250,9 @@ fn apply_admitted_governance(
             if let Some(description) = action.description {
                 state.space_description = Some(description);
             }
+            if let Some(rating) = action.ext.giphy_rating {
+                state.giphy_rating = Some(rating);
+            }
         }
         DecodedRoomScopedControlAction::SpaceArchived(_) => {
             state.archived = state.archived.or(Some(operation_id));
@@ -8807,6 +9278,15 @@ fn apply_admitted_governance(
                 .and_then(|pins| pins.get_mut(&action.pin_operation_id));
             if let Some(pin) = pin {
                 pin.unpins.insert(operation_id);
+            }
+        }
+        // Plan slice S1: the pin the conflict order makes current -- named
+        // precedence, then time, then id -- not whichever folded last. The
+        // record's own header names the heads it saw, so only the current
+        // ones are kept, never the whole history.
+        DecodedRoomScopedControlAction::ChannelAppSet(action) => {
+            if let Some(channel_id) = body.scope.channel_id {
+                apply_app_pin(state, operation, channel_id, &action);
             }
         }
         // Test round 1, T34: the word filter and its approvals change no

@@ -52,9 +52,18 @@ export const accountsMessages = {
     toast: "Hesap kaldırıldı",
   },
   section: "Hesaplar",
-  keepConnected: {
-    label: "Diğerleri bağlı kalsın",
-    description: "Kullanmadığın hesaplara da mesaj ve arama gelir.",
+  whileInactive: {
+    label: "Kullanılmadığında",
+    off: "Kapalı",
+    offHint: "Yalnızca anlık bildirimler gelir.",
+    light: "Bildirimler",
+    lightHint: "Mesaj ve aramalar gelir, sana haber verir.",
+    seeder: "Bildirimler ve paylaşım",
+    seederHint:
+      "Ayrıca Space'lerini ve dosyalarını başkalarına açık tutar. Biraz internet kullanır, pilde veya kotalı ağda durur. Durumunu paylaşıyorsan çevrimiçi görünür.",
+    lockedHint: "Uygulama şifresi olan hesaplara yalnızca anlık bildirim gelir.",
+    unavailableHint: "Şimdilik yalnızca anlık bildirimler gelir.",
+    linkHint: "Space'lerindeki kişiler bu hesapların aynı cihazda olduğunu görebilir.",
   },
   startup: {
     other: "Başka hesaba geç",

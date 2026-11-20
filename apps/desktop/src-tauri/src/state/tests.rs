@@ -332,6 +332,7 @@ fn platform_vault_failures_keep_stable_redacted_classes() {
     ));
 }
 
+#[cfg(windows)]
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 

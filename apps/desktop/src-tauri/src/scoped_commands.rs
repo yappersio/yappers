@@ -7,17 +7,19 @@
 use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::ScopedSpacesDashboardResponse;
-use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
+use crate::state::{
+    DesktopStateError, PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
+};
 use crate::state::{
     ScopedCancelInviteResponse, ScopedChannelAccessChoice, ScopedChannelType,
     ScopedCreateChannelResponse, ScopedCreateSpaceResponse, ScopedDeleteMessageResponse,
     ScopedInviteLinkResponse, ScopedMarkChannelReadResponse, ScopedMarkSpaceReadResponse,
     ScopedMessagePageResponse, ScopedMessageReactorsResponse, ScopedMessageSentResponse,
     ScopedMessagesAroundResponse, ScopedOperationResponse, ScopedOperationsResponse,
-    ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse, ScopedSharedSpacesResponse,
-    ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSpaceMemberSearchResponse,
-    ScopedSpaceMembersByIdResponse, ScopedSpaceMembersPageResponse,
-    ScopedSyncingSpaceLeaveResponse, ScopedTargetedInvitesResponse,
+    ScopedPinnedMessagesResponse, ScopedPollVotersResponse, ScopedRedeemInviteLinkResponse,
+    ScopedSharedSpacesResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
+    ScopedSpaceMemberSearchResponse, ScopedSpaceMembersByIdResponse,
+    ScopedSpaceMembersPageResponse, ScopedSyncingSpaceLeaveResponse, ScopedTargetedInvitesResponse,
 };
 
 #[tauri::command]
@@ -108,6 +110,11 @@ pub async fn scoped_create_channel(
                 .scoped_create_voice_channel(space_id, name, access, icon)
                 .await
         }
+        // Plan slice S1 grants the wire format only: this build shows an
+        // app room as needing a newer Yappers and creates none.
+        ScopedChannelType::App => Err(DesktopStateError::Scoped(
+            crate::state::ScopedErrorKind::UpdateRequired,
+        )),
     }
     .map_err(Into::into)
 }
@@ -181,6 +188,23 @@ pub async fn scoped_send_message(
             references,
             request_id,
         )
+        .await
+        .map_err(Into::into)
+}
+
+/// Sends one GIPHY GIF reference as its own message in `channel_id`,
+/// answering the create operation `reply_to` when given. The reference is
+/// validated before anything is signed; a failure is `gif_invalid`.
+#[tauri::command]
+pub async fn scoped_send_gif(
+    space_id: String,
+    channel_id: String,
+    gif: crate::state::GifInput,
+    reply_to: Option<String>,
+    state: Active,
+) -> Result<ScopedMessageSentResponse, CommandError> {
+    state
+        .scoped_send_gif(space_id, channel_id, gif, reply_to)
         .await
         .map_err(Into::into)
 }
@@ -469,6 +493,79 @@ pub async fn scoped_set_reaction(
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_set_reaction(space_id, channel_id, message_id, emoji, present)
+        .await
+        .map_err(Into::into)
+}
+
+/// Polls: creates a poll in a Space or group text channel.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn scoped_create_poll(
+    space_id: String,
+    channel_id: String,
+    question: String,
+    options: Vec<String>,
+    multiple: bool,
+    show_voters: bool,
+    ends_at_ms: Option<u64>,
+    state: Active,
+) -> Result<ScopedMessageSentResponse, CommandError> {
+    state
+        .scoped_create_poll(
+            space_id,
+            channel_id,
+            question,
+            options,
+            multiple,
+            show_voters,
+            ends_at_ms,
+        )
+        .await
+        .map_err(Into::into)
+}
+
+/// Polls: sets this account's whole current choice set on a poll message.
+#[tauri::command]
+pub async fn scoped_set_poll_vote(
+    space_id: String,
+    channel_id: String,
+    message_id: String,
+    choices: u16,
+    state: Active,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_poll_vote(space_id, channel_id, message_id, choices)
+        .await
+        .map_err(Into::into)
+}
+
+/// Polls: one page of a poll option's voters.
+#[tauri::command]
+pub async fn scoped_poll_voters(
+    space_id: String,
+    channel_id: String,
+    message_id: String,
+    option: u16,
+    cursor: Option<String>,
+    limit: usize,
+    state: Active,
+) -> Result<ScopedPollVotersResponse, CommandError> {
+    state
+        .scoped_poll_voters(space_id, channel_id, message_id, option, cursor, limit)
+        .await
+        .map_err(Into::into)
+}
+
+/// Polls: ends the author's poll early.
+#[tauri::command]
+pub async fn scoped_end_poll(
+    space_id: String,
+    channel_id: String,
+    message_id: String,
+    state: Active,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_end_poll(space_id, channel_id, message_id)
         .await
         .map_err(Into::into)
 }

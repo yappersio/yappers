@@ -88,6 +88,7 @@ pub(super) struct TestDevice {
 
 impl TestDevice {
     /// Wraps an app that already holds its identity, as a restored device does.
+    #[cfg(windows)]
     pub(super) fn from_app(
         app: Arc<HubApp>,
         device: Arc<DeviceKeyBundle>,
@@ -421,7 +422,7 @@ fn archive_message(friend: &TestDevice, requester: AccountId, marker: u8) {
 }
 
 /// One edit and two present reactions on `marker`'s message, as the friend's device holds them.
-fn archive_edit_and_reactions(
+pub(super) fn archive_edit_and_reactions(
     friend: &TestDevice,
     requester: AccountId,
     marker: u8,

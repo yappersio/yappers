@@ -10,7 +10,9 @@ pub(super) use cache::DashboardCache;
 use hub_crypto::DeviceKeyBundle;
 use hub_room::ScopedChannelHistory;
 
-use super::{ScopedChannelSummary, ScopedProjectionError, ScopedRoomUseCases, governance};
+use super::{
+    ScopedChannelSummary, ScopedProjectionError, ScopedRoomUseCases, carries_messages, governance,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedDashboardParticipant {
@@ -145,7 +147,12 @@ impl ScopedRoomUseCases {
         let mut mention_count = 0u32;
         let mut mentions_partial = false;
         let mut last_activity_ms = None;
-        for (channel, _) in state.channels() {
+        for (channel, channel_record) in state.channels() {
+            // The hidden expressions channel contributes no list row, unread
+            // count, mention or activity.
+            if channel_record.expressions {
+                continue;
+            }
             let Some(history) = state.channel_history(local, channel) else {
                 continue;
             };
@@ -181,9 +188,13 @@ impl ScopedRoomUseCases {
                     .unwrap_or_else(PoisonError::into_inner)
                     .channel_builds += 1;
             }
-            let text = summary.channel_type == hub_core::room_scoped_control::RoomChannelType::TEXT;
+            // Plan slice S1: an app room carries messages like a text channel
+            // and a live session like a voice one, so it gets both readings.
+            let messages = carries_messages(summary.channel_type);
+            let voice =
+                summary.channel_type != hub_core::room_scoped_control::RoomChannelType::TEXT;
             // The existing mention query and its counting semantics are unchanged.
-            let (channel_mentions, channel_partial) = if text {
+            let (channel_mentions, channel_partial) = if messages {
                 let (mentions, partial) =
                     self.unread_mentions(room, summary.channel_id, local, history)?;
                 (
@@ -193,13 +204,13 @@ impl ScopedRoomUseCases {
             } else {
                 (0, false)
             };
-            let activity = if text {
+            let activity = if messages {
                 self.dashboard_activity(device, room, &summary, history)?
             } else {
                 None
             };
             let mut participants: BTreeMap<AccountId, ScopedDashboardParticipant> = BTreeMap::new();
-            if !text {
+            if voice {
                 for person in self.voice_participants(room, summary.channel_id)? {
                     if !state.is_member(person.account_id) {
                         continue;

@@ -75,6 +75,11 @@ impl Releases {
     fn keep(&self, rooms: impl IntoIterator<Item = RoomId>) {
         self.pending().rooms.extend(rooms);
     }
+
+    #[cfg(test)]
+    pub(crate) fn pending_rooms_for_test(&self) -> BTreeSet<RoomId> {
+        self.pending().rooms.clone()
+    }
 }
 
 /// `room_id` wrote release rows: the worker reads them on its next page.
@@ -102,6 +107,9 @@ pub(crate) async fn release_deleted_attachments(
         return Ok(0);
     }
     let Ok(_content) = app.begin_content_operation() else {
+        // A content operation in flight holds the rooms for its next pass;
+        // dropping them here would leave the file until the six-hour sweep.
+        releases.keep(rooms);
         return Ok(0);
     };
     let _operation = app.acquire_physical_blob_operation().await;

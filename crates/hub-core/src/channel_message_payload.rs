@@ -61,6 +61,8 @@ use crate::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, ContentFileName,
         content_chunk_count,
     },
+    direct_message::PollMarker,
+    giphy::ChannelMessageGif,
     ids::{AccountId, CiphertextBlobHash, ContentId, RoomChannelId, RoomOperationId},
     limits::{
         CHANNEL_MESSAGE_EXTENSION_BYTES, CHANNEL_OBJECT_PLAINTEXT_BYTES, DISPLAY_NAME_BYTES,
@@ -223,9 +225,9 @@ pub type RoleRefs = BoundedVec<RoleRef, CHANNEL_MESSAGE_ROLE_REFS>;
 
 extensions! {
     /// P-FORWARD-COMPAT: the fields a message payload gained after its core.
-    /// Every one is ignorable: a reader that does not know it shows the text
-    /// as typed. With every list full the region is about 1.4 KiB of its
-    /// 4,096 bytes.
+    /// Every one is ignorable: a reader that does not know it shows the
+    /// fallback text or the normal attachment. With every field full the
+    /// region is about 3 KiB of its 4,096 bytes.
     pub struct ChannelMessagePayloadExt {
         /// `#channel` references, ascending by `start`.
         2 => channel_refs: ChannelRefs,
@@ -233,6 +235,15 @@ extensions! {
         4 => member_refs: MemberRefs,
         /// `@role` references, ascending by `start`.
         6 => role_refs: RoleRefs,
+        /// The message is the fallback of a poll; the definition travels as
+        /// its own signed state. Even, so an older client shows the text.
+        8 => poll: PollMarker,
+        /// The GIPHY reference of a GIF message, whose text is the fallback
+        /// line `GIF`. Even: an older client shows the fallback text.
+        10 => gif: ChannelMessageGif,
+        /// The sticker identity of a message that carries exactly one
+        /// `.webp` attachment. Even: an older client shows the attachment.
+        12 => sticker: crate::sticker::StickerMarker,
     }
 }
 
@@ -551,6 +562,14 @@ impl ChannelMessagePayload {
         for reference in self.attachments.as_slice() {
             reference.validate_shape()?;
         }
+        if self
+            .ext
+            .poll
+            .as_ref()
+            .is_some_and(|marker| marker.validate_shape().is_err())
+        {
+            return Err(ChannelMessagePayloadError::InvalidPollMarker);
+        }
         Ok(())
     }
 }
@@ -668,4 +687,6 @@ pub enum ChannelMessagePayloadError {
     InvalidAttachmentSize,
     #[error("channel message reply reference names no operation")]
     InvalidReplyReference,
+    #[error("channel message poll marker is invalid")]
+    InvalidPollMarker,
 }

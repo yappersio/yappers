@@ -34,7 +34,9 @@ use hub_core::{
     bounded::BoundedVec,
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     codec::{decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, ChainRef, ManifestId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{
+        AccountId, ChainRef, CiphertextBlobHash, ManifestId, RoomChannelId, RoomId, RoomOperationId,
+    },
     room::RoomName,
     room_category::derive_room_category_id,
     room_channel::RoomChannelName,
@@ -46,16 +48,17 @@ use hub_core::{
         ChannelKeyBundleCommitment, ChannelKeyEpochAnnouncementAction, ChannelKeyEpochExtensions,
         ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction as Action,
         RoomAdminAppointedAction, RoomAdminRemovedAction, RoomChannelAccessGrantedAction,
-        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelArchivedAction,
-        RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelSlowModeSetAction,
-        RoomChannelType, RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId,
-        RoomMemberPurgedAction, RoomNewMemberWaitSetAction, RoomOwnershipAcceptedAction,
-        RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction, RoomRevocationCutoffAction,
-        RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction,
-        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
-        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
-        RoomScopedGenesisIdBody, RoomSpaceArchivedAction, RoomSpaceCreatedAction,
-        RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAppLedgerFlags,
+        RoomChannelAppSetAction, RoomChannelArchivedAction, RoomChannelCreatedAction,
+        RoomChannelCreatedKind, RoomChannelSlowModeSetAction, RoomChannelType,
+        RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId, RoomMemberPurgedAction,
+        RoomNewMemberWaitSetAction, RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction,
+        RoomOwnershipOfferedAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
+        RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedControlAction,
+        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
+        RoomSpaceArchivedAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
         RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
         default_room_target_invite_expiry, derive_room_scoped_room_id, derive_space_key_line_id,
     },
@@ -1391,7 +1394,7 @@ fn subject_model_order_independence() {
             // The failing seed shows in the captured output of a panic.
             println!("{family} seed {seed}");
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, true);
             let state = reduce_scoped_space(room, &history).unwrap();
             let derivation = derive(&history, &state);
             let records = Records::of(&history);
@@ -1484,7 +1487,7 @@ fn removing_a_record_leaves_the_evaluator_that_never_saw_it() {
             // The failing seed shows in the captured output of a panic.
             println!("{family} seed {seed}");
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, false);
             let state = reduce_scoped_space(room, &history).unwrap();
             let derivation = derive(&history, &state);
             let records = Records::of(&history);
@@ -1574,7 +1577,7 @@ fn incremental_state_equals_a_full_build() {
             // The failing seed shows in the captured output of a panic.
             println!("{family} seed {seed}");
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, false);
             let state = reduce_scoped_space(room, &history).unwrap();
             let derivation = derive(&history, &state);
             let mut rng = SplitMix64(seed * 1_000 + 13);
@@ -1626,7 +1629,7 @@ fn incremental_state_equals_a_full_build() {
 #[test]
 fn removed_slots_are_dropped_once_they_outnumber_half_the_records() {
     let cast = cast();
-    let (room, history) = random_mixed_history(&cast, 3, true, true, false, false);
+    let (room, history) = random_mixed_history(&cast, 3, true, true, false, false, false);
     let state = reduce_scoped_space(room, &history).unwrap();
     let derivation = derive(&history, &state);
     let never = evaluate(&derivation.inputs);
@@ -1690,7 +1693,7 @@ fn subject_model_matches_fold() {
             // The failing seed shows in the captured output of a panic.
             println!("{family} seed {seed}");
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, true);
             let (all, ineffective) = compare_with_fold(
                 &format!("{family} seed {seed}"),
                 room,
@@ -1943,7 +1946,7 @@ fn profile_equals_per_op_judgment_over_the_subject_model() {
     for seed in 1..=DEVICE_SEEDS {
         // The failing seed shows in the captured output of a panic.
         println!("devices seed {seed}");
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         let derivation = derive(&history, &state);
         let snapshot = evaluate(&derivation.inputs).snapshot();
@@ -1968,7 +1971,7 @@ fn derived_frontier_is_deterministic() {
     for (family, seed, transfers) in runs {
         // The failing seed shows in the captured output of a panic.
         println!("{family} seed {seed}");
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         let derivation = derive(&history, &state);
         let records = Records::of(&history);
@@ -2049,7 +2052,7 @@ fn newest_losses_are_the_maximal_losses_of_the_causal_past() {
         .chain((1..=OWNERSHIP_SEEDS).map(|seed| ("owners", seed, true)));
     for (family, seed, transfers) in runs {
         println!("{family} seed {seed}");
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         let derivation = derive(&history, &state);
         let records = Records::of(&history);
@@ -2106,7 +2109,7 @@ fn newest_losses_are_the_maximal_losses_of_the_causal_past() {
 #[test]
 fn a_loss_dominated_through_a_dropped_one_is_not_newest() {
     let cast = cast();
-    let (room, history) = random_mixed_history(&cast, 31, true, true, false, false);
+    let (room, history) = random_mixed_history(&cast, 31, true, true, false, false, false);
     let state = reduce_scoped_space(room, &history).unwrap();
     let derivation = derive(&history, &state);
     let full = evaluate(&derivation.inputs);
@@ -2157,7 +2160,7 @@ fn a_loss_dominated_through_a_dropped_one_is_not_newest() {
 #[test]
 fn a_pruned_loss_frontier_keeps_the_same_newest_losses() {
     let cast = cast();
-    let (room, history) = random_mixed_history(&cast, 15, true, false, false, false);
+    let (room, history) = random_mixed_history(&cast, 15, true, false, false, false, false);
     let state = reduce_scoped_space(room, &history).unwrap();
     let derivation = derive(&history, &state);
     let full = evaluate(&derivation.inputs);
@@ -2613,6 +2616,7 @@ impl<'a> Story<'a> {
             roles: true,
             devices: true,
             transfers: true,
+            apps: false,
             chains: BTreeMap::new(),
             operations: Vec::new(),
             state: ScopedSpaceState::empty(room),
@@ -2890,11 +2894,41 @@ impl<'a> Story<'a> {
         self.channel_record(author, channel, &control, parents)
     }
 
+    /// Plan slice S1: `author`'s pin of `app` in `channel`.
+    fn set_channel_app(
+        &mut self,
+        author: usize,
+        channel: RoomChannelId,
+        app: RoomChannelAppSetAction,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let control = RoomScopedControlAction::channel_app_set(&app).unwrap();
+        self.channel_record(author, channel, &control, parents)
+    }
+
     /// [`Self::create_channel`] shown with `icon` (test round 1, T10).
     fn create_channel_with_icon(
         &mut self,
         author: usize,
         icon: Option<RoomIconId>,
+    ) -> (RoomChannelId, RoomOperationId) {
+        self.create_channel_marked(author, icon, false)
+    }
+
+    /// Review M2: a text channel `author` creates marked as the Space's
+    /// expressions channel, and the creation's id.
+    fn create_expressions_channel(&mut self, author: usize) -> (RoomChannelId, RoomOperationId) {
+        self.create_channel_marked(author, None, true)
+    }
+
+    /// A text channel shown with `icon`, marked as the expressions channel
+    /// when `expressions` is set.
+    fn create_channel_marked(
+        &mut self,
+        author: usize,
+        icon: Option<RoomIconId>,
+        expressions: bool,
     ) -> (RoomChannelId, RoomOperationId) {
         self.tick();
         let channel = RoomChannelIdBody {
@@ -2910,7 +2944,10 @@ impl<'a> Story<'a> {
             channel,
             name: RoomChannelName::new("general".to_string()).unwrap(),
             icon,
-            ext: Default::default(),
+            ext: hub_core::room_scoped_control::RoomChannelCreatedExt {
+                expressions: expressions.then_some(()),
+                ..Default::default()
+            },
         };
         let control = RoomScopedControlAction::channel_created(&action).unwrap();
         let draft = Draft {
@@ -4386,7 +4423,7 @@ fn reduced_and_whole_loss_frontiers_give_the_same_verdicts() {
         .map(|seed| (seed, false))
         .chain((1..=12).map(|seed| (seed, true)))
     {
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         let inputs = derive(&history, &state).inputs;
         let reduced = outcome(&evaluate(&inputs));
@@ -5067,7 +5104,7 @@ fn an_admin_cannot_void_a_settled_transfer_by_a_backdated_denial() {
 #[test]
 fn owners_seed_10_settles_alike_in_every_order() {
     let cast = cast();
-    let (room, history) = random_mixed_history(&cast, 10, true, true, true, true);
+    let (room, history) = random_mixed_history(&cast, 10, true, true, true, true, false);
     let state = reduce_scoped_space(room, &history).unwrap();
     let derivation = derive(&history, &state);
     let records = Records::of(&history);
@@ -6953,7 +6990,7 @@ fn seeded_frontiers_and_digests_equal_derived_ones() {
         for seed in 1..=seeds.min(4) {
             println!("{family} seed {seed}");
             let (room, history) =
-                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, false);
             let state = reduce_scoped_space(room, &history).unwrap();
             let derivation = derive(&history, &state);
             let records = Records::of(&history);
@@ -9458,6 +9495,13 @@ fn the_scale_fixtures_keep_their_verdicts() {
     let concurrent = concurrent_checkpoints_fixture(80);
     let mut concurrent_inputs = concurrent.before;
     concurrent_inputs.push(GovernanceInput::from_operation(Arc::new(concurrent.above)).unwrap());
+    // Plan slice S1, the soundboard and the sticker pack: the two checkpoint
+    // fixtures' id-keyed pins moved because their ids bind the state root,
+    // whose owner MEMBER row now commits INSTALL_APP, the soundboard bits and
+    // MANAGE_EXPRESSIONS, and the governance clocks branch's fixture changes
+    // moved the concurrent one again on merge. The label-keyed
+    // pins did not move, and the 20-member control, which has no checkpoint,
+    // did not move either, so no verdict of a non-checkpoint record changed.
     for (name, inputs, expected, expected_labels) in [
         (
             "20-member many writers",
@@ -9468,13 +9512,13 @@ fn the_scale_fixtures_keep_their_verdicts() {
         (
             "12 checkpoints",
             &chain,
-            "ef86acdf58baf38a05f46594c2fa77c9698893be6ad87b245140c1b59a9fd1b7",
+            "44a9cdbe7a388e1d9cf5746a59da04f6e5fe34e806f8442a5287036169bf23e7",
             "fd7ec1c1442cd4b1f5f1e4d498e615f884cf3219402b779b28d1168bd0d142e4",
         ),
         (
             "80 concurrent checkpoints",
             &concurrent_inputs,
-            "0d3f8ab17fb9cd3ba79ed20a4f9dd3af126aa16a58790532ecee3d08e5ab4cf8",
+            "6524dbc458c372409b7cfc81a65ee0b4ab950e551d6819c2955cde9f513bb1c8",
             "791d7366a1a9b72c8312c9799fc3cb9005849b988fdf86d8095b4771668512ab",
         ),
     ] {
@@ -12280,6 +12324,11 @@ mod self_leave_tests;
 #[path = "wire_tests.rs"]
 mod wire_tests;
 
+/// Review M2: who may mark the Space's expressions channel, and that the
+/// Space holds one.
+#[path = "expressions_channel_tests.rs"]
+mod expressions_channel_tests;
+
 /// Growth fixtures for the rules lane (the 24-governance-growth-audit,
 /// G0/R1/R2): ignored measurements of one write at H, 2H and 4H.
 #[path = "growth_tests.rs"]
@@ -13653,4 +13702,267 @@ fn a_joiner_from_a_checkpoint_reads_the_chat() {
         .expect("the checkpoint names the chat");
     assert_eq!(row[1..33], *voice.as_bytes());
     assert_eq!(row[33..65], *text.as_bytes());
+}
+
+// ---- Plan slice S1: app rooms -------------------------------------------
+
+/// An app-room pin naming the bundle hash `bundle`, state epoch `epoch` and
+/// compressed `size`.
+fn app_pin(bundle: u8, epoch: u32, size: u64) -> RoomChannelAppSetAction {
+    RoomChannelAppSetAction {
+        version: WireVersion::new(),
+        bundle: CiphertextBlobHash::from_bytes([bundle; 32]),
+        size,
+        state_epoch: epoch,
+        ledger: RoomChannelAppLedgerFlags::OFF,
+        name: RoomChannelName::new("Game".to_owned()).unwrap(),
+        icon_hash: None,
+        ext: Default::default(),
+    }
+}
+
+/// [`app_pin`] in ledger mode.
+fn ledger_app_pin(bundle: u8, epoch: u32, size: u64) -> RoomChannelAppSetAction {
+    let mut pin = app_pin(bundle, epoch, size);
+    pin.ledger = RoomChannelAppLedgerFlags::LEDGER;
+    pin
+}
+
+/// A role granting `install_app` is within the owner's reach (the note's
+/// verify item), a member without the bit is refused, and the bit lets it pin
+/// an app room.
+#[test]
+fn an_app_pin_needs_install_app_and_the_owners_reach_includes_it() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 230, RoomPermissions::NONE);
+    let (member_incarnation, _) = join_both(&mut story);
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Member {
+            account_id: MEMBER,
+            membership_operation_id: member_incarnation,
+        },
+        vec![creation],
+    );
+    let refused = story.set_channel_app(2, channel, app_pin(1, 1, 1_000), vec![grant]);
+    let role = story.define_role(0, RoomPermissions::INSTALL_APP, vec![]);
+    let assign = story.assign(0, role, MEMBER, member_incarnation, vec![role]);
+    let owner = story.set_channel_app(0, channel, app_pin(2, 2, 2_000), vec![creation]);
+    let mut evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, refused),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::InstallAppPermissionDenied
+        ))
+    );
+    for (name, effective) in [("role", role), ("assign", assign), ("owner", owner)] {
+        assert_eq!(
+            verdict(&evaluator, effective),
+            GovernanceVerdict::Effective,
+            "{name}"
+        );
+    }
+    let state = evaluator.current_state();
+    assert!(
+        state
+            .permission_of(MEMBER)
+            .is_some_and(|mask| mask.contains(RoomPermissions::INSTALL_APP)),
+        "the role's install_app bit reaches its holder"
+    );
+    assert_eq!(
+        state.channel_app(channel).map(|(id, _)| id),
+        Some(owner),
+        "the latest effective pin is current"
+    );
+}
+
+/// The pin is one latest-state row in the channel's checkpoint: the row
+/// carries its hash, size, epoch, name and icon flag, and adding it changes
+/// the state root without adding any per-record growth elsewhere.
+#[test]
+fn the_app_pin_is_one_latest_state_row_in_the_channel_checkpoint() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 231, member_bits());
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let before = evaluate(&story.inputs())
+        .checkpoint_digest_at(super::channel_scope(story.room(), channel), &[creation])
+        .expect("a checkpoint digest over the channel's creation");
+    let first = story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![creation]);
+    let mut pinned = ledger_app_pin(2, 7, 2_000);
+    pinned.icon_hash = Some(CiphertextBlobHash::from_bytes([9; 32]));
+    let second = story.set_channel_app(0, channel, pinned.clone(), vec![first]);
+    let mut evaluator = evaluate(&story.inputs());
+    let after = evaluator
+        .checkpoint_digest_at(
+            super::channel_scope(story.room(), channel),
+            &[creation, first, second],
+        )
+        .expect("a checkpoint digest over the channel's pin");
+    assert_eq!(after.state_rows, before.state_rows + 1);
+    assert_ne!(after.state_root, before.state_root);
+    let state = evaluator.current_state();
+    let rows = state.canonical_checkpoint_state_entries(Some(channel));
+    let app_rows: Vec<_> = rows.iter().filter(|row| row.first() == Some(&44)).collect();
+    assert_eq!(app_rows.len(), 1);
+    let mut expected = vec![44];
+    expected.extend_from_slice(channel.as_bytes());
+    expected.extend_from_slice(second.as_bytes());
+    expected.extend_from_slice(pinned.bundle.as_bytes());
+    expected.extend_from_slice(&pinned.size.to_be_bytes());
+    expected.extend_from_slice(&pinned.state_epoch.to_be_bytes());
+    expected.push(pinned.ledger.bits());
+    let name = pinned.name.as_str().as_bytes();
+    expected.extend_from_slice(&(name.len() as u32).to_be_bytes());
+    expected.extend_from_slice(name);
+    expected.push(1);
+    expected.extend_from_slice(pinned.icon_hash.unwrap().as_bytes());
+    assert_eq!(app_rows[0].as_slice(), expected.as_slice());
+    assert_eq!(state.channel_app(channel).map(|(id, _)| id), Some(second));
+}
+
+/// Plan slice S1 owner addition: a pin may turn ledger mode on, and a later
+/// pin on the same epoch is an ordinary upgrade inside it.
+#[test]
+fn a_ledger_pin_is_accepted() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 232, member_bits());
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let ledger = story.set_channel_app(0, channel, ledger_app_pin(1, 5, 1_000), vec![creation]);
+    let upgrade = story.set_channel_app(0, channel, ledger_app_pin(2, 5, 2_000), vec![ledger]);
+    let mut evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, ledger), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, upgrade), GovernanceVerdict::Effective);
+    let state = evaluator.current_state();
+    let (current, pin) = state
+        .channel_app(channel)
+        .expect("the ledger pin is current");
+    assert_eq!(current, upgrade);
+    assert!(pin.ledger.is_ledger());
+}
+
+/// Plan slice S1 owner addition: while ledger mode is on, a pin that changes
+/// `state_epoch` is refused; the mode is turned off by a pin that keeps it.
+#[test]
+fn a_ledger_pin_refuses_a_new_state_epoch() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 233, member_bits());
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let ledger = story.set_channel_app(0, channel, ledger_app_pin(1, 5, 1_000), vec![creation]);
+    let changed = story.set_channel_app(0, channel, ledger_app_pin(2, 6, 2_000), vec![ledger]);
+    let mut evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, ledger), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, changed),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::LedgerModeEpochDenied
+        ))
+    );
+    let state = evaluator.current_state();
+    assert_eq!(state.channel_app(channel).map(|(id, _)| id), Some(ledger));
+    assert!(
+        state
+            .channel_app(channel)
+            .is_some_and(|(_, pin)| pin.ledger.is_ledger())
+    );
+}
+
+/// Plan slice S1: a pin belongs to an app room (channel type 3) and nowhere
+/// else. A text or voice channel refuses it, so gen1 and a later build that
+/// adds the app-only check cannot judge the same pin differently.
+#[test]
+fn an_app_pin_is_refused_outside_an_app_room() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 235, member_bits());
+    let pins: Vec<RoomOperationId> = [RoomChannelType::TEXT, RoomChannelType::VOICE]
+        .into_iter()
+        .map(|channel_type| {
+            let (channel, creation) = story.create_channel_of_type(0, channel_type, "plain");
+            story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![creation])
+        })
+        .collect();
+    let evaluator = evaluate(&story.inputs());
+    for pin in pins {
+        assert_eq!(
+            verdict(&evaluator, pin),
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::NotAnAppChannel
+            ))
+        );
+    }
+}
+
+/// Plan slice S1: a group's channel structure is fixed by its genesis, so a
+/// pin in a group's text channel has no effect there.
+#[test]
+fn a_group_refuses_an_app_pin() {
+    let cast = cast();
+    let mut story = Story::new_group(&cast, 236);
+    let channel = derive_room_channel_id(&RoomChannelIdBody {
+        version: WireVersion::new(),
+        room_id: story.room(),
+        nonce: [201; 32],
+    })
+    .unwrap();
+    let pin = story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, pin),
+        GovernanceVerdict::NoEffect(ScopedRejectReason::GroupStructureFixed)
+    );
+}
+
+/// Plan slice S1: pin upgrades are a latest-state subject, so the tracker's
+/// rebuild of H sequential pins costs roughly linearly, not H² dominance
+/// checks. Doubling the pins must not quadruple the work.
+#[test]
+fn app_pin_upgrades_cost_linear_causal_tests() {
+    fn rebuild_tests(pins: u8) -> u64 {
+        let cast = cast();
+        let mut story = Story::new(&cast, 240 + u64::from(pins), member_bits());
+        let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+        let mut previous = creation;
+        for index in 0..pins {
+            previous = story.set_channel_app(
+                0,
+                channel,
+                app_pin(index + 1, 1, 1_000 + u64::from(index)),
+                vec![previous],
+            );
+        }
+        let mut evaluator = evaluate(&story.inputs());
+        let before = evaluator.causal_tests();
+        let _ = evaluator.current_state();
+        evaluator.causal_tests() - before
+    }
+    let small = rebuild_tests(100);
+    let large = rebuild_tests(200);
+    assert!(
+        large <= 3 * small.max(1),
+        "{small} causal tests for 100 pins, {large} for 200"
+    );
+}
+
+/// Plan slice S1 owner addition: ledger mode is turned off only by a pin that
+/// keeps the epoch; once off, a later pin may start a new epoch.
+#[test]
+fn turning_ledger_mode_off_keeps_the_epoch() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 234, member_bits());
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let ledger = story.set_channel_app(0, channel, ledger_app_pin(1, 5, 1_000), vec![creation]);
+    let off = story.set_channel_app(0, channel, app_pin(2, 5, 2_000), vec![ledger]);
+    let reset = story.set_channel_app(0, channel, app_pin(3, 6, 3_000), vec![off]);
+    let mut evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, ledger), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, off), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, reset), GovernanceVerdict::Effective);
+    let state = evaluator.current_state();
+    let (current, pin) = state
+        .channel_app(channel)
+        .expect("the reset pin is current");
+    assert_eq!(current, reset);
+    assert!(!pin.ledger.is_ledger());
+    assert_eq!(pin.state_epoch, 6);
 }

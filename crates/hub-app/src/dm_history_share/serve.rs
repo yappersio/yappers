@@ -27,9 +27,11 @@ use tokio::time::timeout;
 use crate::{HubApp, responder_work::ResponderProtocol};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// The idle timeout: a session with no frame for this long ends. An approved transfer itself has
-/// no whole-session cap.
+/// The idle timeout: a session with no frame for this long ends. A connection also serves at
+/// most [`MAX_PAGES_PER_CONNECTION`] pages, as the sibling DM-history session does; the granted
+/// range beyond that waits for the requester's next connection.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_PAGES_PER_CONNECTION: usize = 64;
 
 pub(super) type SessionKey = (AccountId, AccountId, [u8; 16]);
 
@@ -276,7 +278,6 @@ async fn run(
     let grant = &hello.grant;
     begin_serving(app, identity.account_id(), grant, now)?;
     let mut sent_done = false;
-    #[cfg(test)]
     let mut pages_sent = 0_usize;
     // Every exit the loop takes is decided here; the caller performs it after the one place
     // below that marks a finished grant served, so no exit after a done page stays `Serving`.
@@ -357,9 +358,15 @@ async fn run(
         if done {
             sent_done = true;
         }
+        pages_sent = pages_sent.saturating_add(1);
+        if !done && pages_sent >= MAX_PAGES_PER_CONNECTION {
+            break Exit::Close {
+                grant_id: grant.unsigned.grant_id,
+                code: DmHistoryShareCloseCode::RETRY_LATER,
+            };
+        }
         #[cfg(test)]
         {
-            pages_sent = pages_sent.saturating_add(1);
             if !done && max_pages.is_some_and(|max| pages_sent >= max) {
                 // Test-only: drop the link mid-transfer, as a lost connection does, after the
                 // page just written reached the requester.

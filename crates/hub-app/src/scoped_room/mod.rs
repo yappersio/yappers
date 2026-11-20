@@ -274,8 +274,16 @@ pub use channel_permissions::{
     ScopedPermissionSource,
 };
 mod pins;
+mod poll_states;
+mod poll_sync;
+mod polls;
+#[cfg(test)]
+mod polls_tests;
 mod projection;
 pub use dashboard::{ScopedDashboardChannel, ScopedDashboardParticipant, ScopedSpaceDashboard};
+#[cfg(feature = "scale-lab")]
+pub use poll_states::{lab_poll_view_reads, lab_poll_view_reads_reset};
+pub use polls::{MAX_SCOPED_POLL_VOTERS, ScopedPollOption, ScopedPollView, ScopedPollVotersPage};
 #[cfg(test)]
 mod projection_tests;
 // ADR 0055 plan slice S46g: topic pulls, `WantOps` per lane chain and the
@@ -301,7 +309,8 @@ mod read_marker;
 // ADR 0055 plan slice S14: the only test module under `scoped_room` that
 // runs real Iroh endpoints (`EndpointMode::LocalOnly`) instead of
 // `hub_net::scoped_link::MemoryNetwork` -- see that file's own module doc.
-#[cfg(test)]
+// Every test in it is Windows-only, so the module is too.
+#[cfg(all(test, windows))]
 mod real_iroh_tests;
 // ADR 0055 plan slice PB-B: puts relayed admissions on disk off the
 // admission path, beside each scoped session runtime.
@@ -363,6 +372,9 @@ mod space_presence;
 pub use space_presence::ScopedContactPresence;
 #[cfg(test)]
 mod space_presence_tests;
+mod sticker_authoring;
+#[cfg(test)]
+mod sticker_tests;
 // ADR 0055 plan slice S34d, owner decisions 29, 32 and 33: the sweep that
 // completes, in a channel, the keys, records and rotations a batch admitted
 // from elsewhere could not carry there.
@@ -457,12 +469,13 @@ pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,
     ScopedAttachmentWait, ScopedCategorySummary, ScopedChannelSummary, ScopedMemberPresence,
     ScopedMessageAfterCursor, ScopedMessageAroundPage, ScopedMessageAttachmentReference,
-    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage,
-    ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageView, ScopedOwnershipOfferSummary,
-    ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary, ScopedReplyState,
-    ScopedRoleSummary, ScopedSpaceAvatarSummary, ScopedSpaceMember, ScopedSpaceMemberPage,
-    ScopedSpaceMemberSearchPage, ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState,
-    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceParticipant,
+    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessageExpression,
+    ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageView,
+    ScopedOwnershipOfferSummary, ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary,
+    ScopedReplyState, ScopedRoleSummary, ScopedSpaceAvatarSummary, ScopedSpaceMember,
+    ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage, ScopedSpaceSummary, ScopedStickerPackItem,
+    ScopedSyncingSpace, ScopedSyncingState, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
+    ScopedVoiceLinkStatus, ScopedVoiceParticipant,
 };
 pub use purge::{ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow};
 pub use reactions::{MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_REACTION_CHIPS};
@@ -553,6 +566,8 @@ use hub_core::{
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     channel_tombstone::ChannelMessageTombstone,
     codec::encode_canonical_body,
+    direct_message::PollMarker,
+    giphy::{ChannelMessageGif, GiphyGif},
     governance::GovernanceEnvelope,
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, IrohEndpointId, ManifestId, RoomCategoryId,
@@ -719,6 +734,10 @@ pub struct ScopedChannelNeighbors {
 pub enum ScopedRoomError {
     #[error(transparent)]
     PinStore(#[from] hub_store::ContentPinStoreError),
+    /// Multi-account Seeder: this app serves only and authors nothing
+    /// ([`crate::HubApp::serving_only`]).
+    #[error("this account is not in use here and authors nothing")]
+    ServingOnly,
     #[error("Space limit reached ({limit}); leave a Space to join another")]
     SpaceLimitReached { limit: usize },
     #[error("local action admission changed; retry")]
@@ -1079,6 +1098,69 @@ pub enum ScopedRoomError {
         channel_id: RoomChannelId,
         message_id: RoomMessageId,
     },
+    /// Polls: a definition or tally this device does not hold of the message.
+    #[error("room {room_id:?} channel {channel_id:?} message {message_id:?} has no poll")]
+    PollNotFound {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    },
+    /// Polls: the vote or end names a poll whose scheduled or early end has
+    /// passed.
+    #[error("room {room_id:?} channel {channel_id:?} message {message_id:?} poll is closed")]
+    PollClosed {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    },
+    /// Polls: the author already ended this poll (or its scheduled end has
+    /// passed), so it cannot be ended again.
+    #[error("room {room_id:?} channel {channel_id:?} message {message_id:?} poll already ended")]
+    PollAlreadyEnded {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    },
+    /// Polls: only the message's author may end its poll early.
+    #[error(
+        "room {room_id:?} channel {channel_id:?} message {message_id:?} poll is not this account's"
+    )]
+    PollNotAuthor {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    },
+    /// Polls: the choice set names an option the poll does not have, or sets
+    /// more than one bit on a single-choice poll.
+    #[error(
+        "room {room_id:?} channel {channel_id:?} message {message_id:?} poll choices are invalid"
+    )]
+    PollChoices {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    },
+    /// Polls: a voters request names an option past the poll's options.
+    #[error(
+        "room {room_id:?} channel {channel_id:?} message {message_id:?} poll has no option {option}"
+    )]
+    PollOptionOutOfRange {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+        option: usize,
+    },
+    /// Polls: a marked fallback message is not editable; its definition is
+    /// immutable and its text is wire content.
+    #[error("room {room_id:?} channel {channel_id:?} operation {operation_id:?} is a poll message")]
+    PollMessageNotEditable {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        operation_id: RoomOperationId,
+    },
+    /// Polls: a poll body failed its own shape check.
+    #[error(transparent)]
+    Poll(#[from] hub_core::direct_message::DirectMessagePollError),
     /// ADR 0055 plan slice S41c, owner decision 71: `channel_id` is deleted
     /// here, so nothing is written to it or read of its content any more
     /// (`channel_settings::require_live_channel`).
@@ -1189,6 +1271,32 @@ pub enum ScopedRoomError {
     /// the one this send names.
     #[error("the send request committed already as another message")]
     SendRequestMismatch,
+    /// A GIF reference failed the GIPHY media grammar, so nothing was signed.
+    #[error("the GIF reference is not a valid GIPHY media reference")]
+    InvalidGif,
+    /// A sticker marker or its attachment does not satisfy the sticker rules.
+    #[error("the sticker does not satisfy the sticker rules")]
+    InvalidSticker,
+    /// A sticker's canonical bytes are over the 512 KiB bound.
+    #[error("the sticker is over its size bound")]
+    StickerTooLarge,
+    /// The local account holds no `MANAGE_EXPRESSIONS` in the Space whose
+    /// hidden expressions channel it tried to write.
+    #[error("room {room_id:?} account {account_id:?} lacks manage_expressions")]
+    ExpressionsPermission {
+        room_id: RoomId,
+        account_id: AccountId,
+    },
+    /// The Space has no expressions channel yet and this device may not
+    /// create one.
+    #[error("room {room_id:?} has not enabled stickers")]
+    ExpressionsNotEnabled { room_id: RoomId },
+    /// The Space's sticker pack already lists the maximum number of items.
+    #[error("the Space sticker pack is full ({max} items)")]
+    ExpressionsFull { max: usize },
+    /// A Space pack item could not be read or verified on this device.
+    #[error("the Space sticker pack item is unavailable")]
+    ExpressionsUnavailable,
     #[error(transparent)]
     Durable(#[from] hub_store::RoomScopedDurableStoreError),
     /// ADR 0055 plan slice S7a: a fault from the local, per-device
@@ -1650,6 +1758,63 @@ impl ScopedRoomUseCases {
         access: &[(RoomChannelAccessGrantee, RoomChannelAccessMode)],
         now_ms: u64,
     ) -> Result<RoomChannelId, ScopedRoomError> {
+        self.create_channel_inner(
+            device,
+            room_id,
+            name,
+            channel_type,
+            icon,
+            access,
+            now_ms,
+            false,
+        )
+    }
+
+    /// Creates the Space's hidden expressions channel, once: a normal open
+    /// text channel marked by the even `CHANNEL_CREATED` extension field 2,
+    /// so an older client sees an ordinary channel while a new one keeps it
+    /// out of lists, unread counts, search and notifications. Needs
+    /// `MANAGE_CHANNELS`, like any channel creation; returns the id of the
+    /// Space's one expressions channel when one exists already.
+    pub fn create_expressions_channel(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        now_ms: u64,
+    ) -> Result<RoomChannelId, ScopedRoomError> {
+        if let Some(channel_id) = self
+            .expressions_channel(room_id)
+            .map_err(|_| ScopedRoomError::ExpressionsUnavailable)?
+        {
+            return Ok(channel_id);
+        }
+        self.create_channel_inner(
+            device,
+            room_id,
+            "Expressions",
+            RoomChannelType::TEXT,
+            None,
+            &[(
+                RoomChannelAccessGrantee::Everyone,
+                RoomChannelAccessMode::READ_WRITE,
+            )],
+            now_ms,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_channel_inner(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        name: &str,
+        channel_type: RoomChannelType,
+        icon: Option<&str>,
+        access: &[(RoomChannelAccessGrantee, RoomChannelAccessMode)],
+        now_ms: u64,
+        expressions: bool,
+    ) -> Result<RoomChannelId, ScopedRoomError> {
         let icon = icon
             .map(|icon| RoomIconId::new(icon.to_owned()))
             .transpose()?;
@@ -1707,6 +1872,10 @@ impl ScopedRoomUseCases {
         };
         let channel_id = derive_room_channel_id(&channel_body)?;
 
+        let ext = hub_core::room_scoped_control::RoomChannelCreatedExt {
+            expressions: expressions.then_some(()),
+            ..Default::default()
+        };
         let action = RoomChannelCreatedAction {
             version: WireVersion::new(),
             kind: RoomChannelCreatedKind::GENESIS,
@@ -1714,7 +1883,7 @@ impl ScopedRoomUseCases {
             channel: channel_body,
             name: RoomChannelName::new(name.to_string())?,
             icon,
-            ext: Default::default(),
+            ext,
         };
         let control = RoomScopedControlAction::channel_created(&action)?;
         // The channel's founding operation, the first record of its scope,
@@ -2260,6 +2429,10 @@ impl ScopedRoomUseCases {
     /// backoff, so a page does not retry a debt every pass. Bounded: at most
     /// [`OWED_JOIN_SEALS_PAGE`] due rows per call.
     pub(super) fn pay_owed_join_seals(&self, device: &DeviceKeyBundle, now_ms: u64) {
+        // Multi-account Seeder: the seals stay owed until the account is open again.
+        if self.app.serving_only() {
+            return;
+        }
         let store = self.app.store();
         let owed = match store.room_scoped_owed_join_seals(now_ms, OWED_JOIN_SEALS_PAGE) {
             Ok(owed) => owed,
@@ -2846,15 +3019,25 @@ impl ScopedRoomUseCases {
             }
         }
 
-        let mut authorities = BTreeMap::new();
-        authorities.insert((room_id, account_id), local_authority);
         // ADR 0055 plan slice S18/S20: a placement changes this Space's own
         // grouped/ordered channel list (`Space`, same as `create_category`)
         // and this one channel's own category/order fields on
         // `ScopedChannelSummary` -- the latter is exactly
         // `Self::grant_channel_access`'s own "a channel-specific attribute
         // changed" reasoning for also publishing `SpaceChannel`.
-        self.commit_operations(room_id, batch, Vec::new(), &authorities, scopes)?;
+        if synced {
+            // A sync can hand the channel's permissions to the category, a
+            // loss: the batch records it and rotates when its author manages
+            // channels and the line is old enough.
+            let rotate = state
+                .permission_of(account_id)
+                .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+            self.author_loss_batch(device, local_authority, batch, rotate, scopes, now_ms)?;
+        } else {
+            let mut authorities = BTreeMap::new();
+            authorities.insert((room_id, account_id), local_authority);
+            self.commit_operations(room_id, batch, Vec::new(), &authorities, scopes)?;
+        }
 
         Ok((operation_id, synced))
     }
@@ -3663,7 +3846,58 @@ impl ScopedRoomUseCases {
         text: &str,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
-        self.author_text(device, room_id, channel_id, text, &[], None, None, now_ms)
+        self.author_text(
+            device,
+            room_id,
+            channel_id,
+            text,
+            &[],
+            None,
+            None,
+            now_ms,
+            None,
+        )
+    }
+
+    /// Sends one GIPHY GIF reference (test round 1, GIFs, design slice D4)
+    /// as a normal channel message: the protocol fallback text `GIF`, no
+    /// attachments, and the even extension field 10 carrying the reference
+    /// through an older client as the word `GIF`. Every send check
+    /// [`Self::send_text`] runs still applies -- read access, `send_message`,
+    /// probation, slow mode, a text channel, a live Space and epoch
+    /// rotation -- except the word filter on the text: `GIF` is protocol
+    /// text, not the author's words, so a Space that filters that word never
+    /// holds every GIF for review. The title is the author's words (review
+    /// M9): a blocked title is refused here and masked or held by readers.
+    /// The title is not indexed or searched.
+    pub fn send_gif(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        gif: GiphyGif,
+        reply_to: Option<RoomOperationId>,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        gif.validate().map_err(|_| ScopedRoomError::InvalidGif)?;
+        let state = governance::state(&self.app, room_id)?;
+        self.refuse_blocked_text(&state, gif.title.as_str())?;
+        let ext = ChannelMessagePayloadExt {
+            gif: Some(ChannelMessageGif {
+                version: WireVersion::new(),
+                gif,
+            }),
+            ..Default::default()
+        };
+        let payload = ChannelMessagePayload {
+            version: WireVersion::new(),
+            text: Some(ChannelMessageText::new("GIF".to_owned())?),
+            attachments: BoundedVec::new(Vec::new())?,
+            ext,
+        };
+        self.author_message(
+            device, room_id, channel_id, "GIF", payload, reply_to, None, now_ms, false, None,
+        )
     }
 
     /// #220: [`Self::send_text`] with the text's references, byte ranges of
@@ -3677,7 +3911,9 @@ impl ScopedRoomUseCases {
         refs: &[TextRef],
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
-        self.author_text(device, room_id, channel_id, text, refs, None, None, now_ms)
+        self.author_text(
+            device, room_id, channel_id, text, refs, None, None, now_ms, None,
+        )
     }
 
     /// [`Self::send_text`] for a message answering the message
@@ -3705,6 +3941,7 @@ impl ScopedRoomUseCases {
             reply_to,
             None,
             now_ms,
+            None,
         )
     }
 
@@ -3729,6 +3966,7 @@ impl ScopedRoomUseCases {
             Some(target_operation_id),
             None,
             now_ms,
+            None,
         )
     }
 
@@ -3790,6 +4028,7 @@ impl ScopedRoomUseCases {
             reply_to,
             Some(request),
             now_ms,
+            None,
         ) {
             Err(ScopedRoomError::Admission(hub_store::RoomScopedAdmissionError::PendingSend(
                 hub_store::PendingSendError::AlreadySent(receipt),
@@ -3822,6 +4061,43 @@ impl ScopedRoomUseCases {
         reply_to: Option<RoomOperationId>,
         completes: Option<hub_store::PendingSendRequest>,
         now_ms: u64,
+        poll: Option<&polls::PollDraft>,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        let local_account = self.local_account_authority(room_id)?.account_id();
+        let context_state = governance::state(&self.app, room_id)?;
+        // #220: before anything is judged or signed, the references this
+        // account may make, and no private channel's name in the text.
+        let (text, refs) =
+            text_refs::author_text_refs(&context_state, local_account, channel_id, text, refs);
+        let mut payload = channel_message_payload(&text, &refs)?;
+        if poll.is_some() {
+            payload.ext.poll = Some(PollMarker {
+                version: WireVersion::new(),
+            });
+        }
+        self.author_message(
+            device, room_id, channel_id, &text, payload, reply_to, completes, now_ms, true, poll,
+        )
+    }
+
+    /// Authors one `MESSAGE_CREATED` carrying `payload` whose plain display
+    /// text is `text`, shared by [`Self::author_text`] and
+    /// [`Self::send_gif`]. `enforce_word_filter` is false only for a GIF,
+    /// whose `GIF` text is protocol fallback, not the author's words. A poll
+    /// draft commits its definition with the message.
+    #[allow(clippy::too_many_arguments)]
+    fn author_message(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        text: &str,
+        payload: ChannelMessagePayload,
+        reply_to: Option<RoomOperationId>,
+        completes: Option<hub_store::PendingSendRequest>,
+        now_ms: u64,
+        enforce_word_filter: bool,
+        poll: Option<&polls::PollDraft>,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -3835,14 +4111,23 @@ impl ScopedRoomUseCases {
 
         let context_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
-        // #220: before anything is judged or signed, the references this
-        // account may make, and no private channel's name in the text.
-        let (text, refs) = text_refs::author_text_refs(&context_state, account_id, text, refs);
-        let text = text.as_str();
         let reply_to = reply_to
             .map(|target| self.require_reply_target(room_id, channel_id, target))
             .transpose()?;
         require_text_channel(&context_state, channel_id)?;
+        let expressions_channel = context_state
+            .channel(channel_id)
+            .is_some_and(|channel| channel.expressions);
+        if expressions_channel
+            && !context_state.permission_of(account_id).is_some_and(|mask| {
+                mask.contains(hub_core::room_permissions::RoomPermissions::MANAGE_EXPRESSIONS)
+            })
+        {
+            return Err(ScopedRoomError::ExpressionsPermission {
+                room_id,
+                account_id,
+            });
+        }
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
@@ -3855,8 +4140,10 @@ impl ScopedRoomUseCases {
         self.refuse_paced_send(&context_state, channel_id, account_id, membership, now_ms)?;
         // Test round 1, T34: an honest sender refuses what the word filter
         // blocks, before anything is signed; 6e E3: and what newcomer
-        // probation forbids.
-        self.refuse_blocked_text(&context_state, text)?;
+        // probation forbids. A GIF's fallback text is never filtered.
+        if enforce_word_filter {
+            self.refuse_blocked_text(&context_state, text)?;
+        }
         self.anchor_lane(
             device,
             &local_authority,
@@ -3920,10 +4207,7 @@ impl ScopedRoomUseCases {
             object_nonce,
             message: Some(message_id_body),
         };
-        let body = ChannelMessageBody {
-            payload: channel_message_payload(text, &refs)?,
-            reply_to,
-        };
+        let body = ChannelMessageBody { payload, reply_to };
         let payload_bytes = body.encode()?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
@@ -3966,6 +4250,27 @@ impl ScopedRoomUseCases {
         // ADR 0055 plan slice S46d: judged by its lane position in the
         // content index, never by a fold of the channel's content.
         index::require_content(&self.app, room_id, &signed)?;
+        // A poll's definition commits with its message.
+        let own_poll = poll
+            .map(|draft| {
+                let poll_membership = context_state.membership(account_id).ok_or(
+                    ScopedRoomError::NotSpaceMember {
+                        room_id,
+                        account_id,
+                    },
+                )?;
+                self.own_definition(
+                    device,
+                    room_id,
+                    channel_id,
+                    account_id,
+                    poll_membership,
+                    operation_id,
+                    &epoch_key,
+                    draft,
+                )
+            })
+            .transpose()?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -4000,6 +4305,7 @@ impl ScopedRoomUseCases {
                 )
             }),
             None,
+            own_poll,
         )?;
 
         Ok(ScopedMessageSent {
@@ -4088,7 +4394,8 @@ impl ScopedRoomUseCases {
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         // #220: the edit's own references replace the message's, made as a
         // new message's are.
-        let (text, refs) = text_refs::author_text_refs(&context_state, account_id, text, refs);
+        let (text, refs) =
+            text_refs::author_text_refs(&context_state, account_id, channel_id, text, refs);
         let text = text.as_str();
         // Test round 1, T34: an edit is refused as a new message would be, before anything
         // is signed.
@@ -4172,6 +4479,16 @@ impl ScopedRoomUseCases {
             message: Some(message_id_body),
         };
         let shown = self.shown_message_body(device, room_id, channel_id, create_operation_id)?;
+        if shown
+            .as_ref()
+            .is_some_and(|body| body.payload.ext.poll.is_some())
+        {
+            return Err(ScopedRoomError::PollMessageNotEditable {
+                room_id,
+                channel_id,
+                operation_id: create_operation_id,
+            });
+        }
         let body = edited_body(channel_message_payload(text, &refs)?, shown);
         let payload_bytes = body.encode()?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
@@ -4418,49 +4735,60 @@ impl ScopedRoomUseCases {
             });
         }
         if message.author_account_id != account_id {
-            // Where the tombstone would lie: this device's next position in
-            // its lane, standing as the fold would judge it.
-            let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
-            let (author_seq, _) = authoring::next_author_step(
-                self.app.store(),
-                writer,
-                account_id,
-                device.device_id(),
-                device.generation(),
-            )?;
-            let lane = LaneChainId {
-                channel_id,
-                account_id,
-                membership,
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-            };
-            // The lane was anchored at this device's governance just now
-            // (`Self::ensure_writer_lane`), so the position's anchor holds
-            // every loss of the lane this device holds; the content index
-            // has the last word (`index::require_content`).
-            let anchors = hub_room::ChainAnchors {
-                anchored_from: Some(author_seq),
-                holds_from: hub_room::lane_losses(&*state, &lane)
-                    .into_iter()
-                    .map(|loss| (loss, author_seq))
-                    .collect(),
-            };
-            let standing = hub_room::lane_standing_at(
-                &*state,
-                &anchors,
-                &lane.at(author_seq),
-                StatementReading::Kept,
-            );
-            match standing.verdict(ContentNeed::ModDelete) {
-                ScopedAuthorization::Admit => {}
-                ScopedAuthorization::Pending { missing } => {
-                    return Err(ScopedRoomError::Pending {
-                        missing: missing.len(),
-                    });
-                }
-                ScopedAuthorization::NoEffect(reason) | ScopedAuthorization::Reject(reason) => {
-                    return Err(ScopedRoomError::Rejected(*reason));
+            // Test round 1, GIFs, design decision 7.2: inside the hidden
+            // expressions channel a `MANAGE_EXPRESSIONS` holder removes any
+            // pack item, without the ordinary `delete_others_messages` bit.
+            let expressions_manager = state
+                .channel(channel_id)
+                .is_some_and(|channel| channel.expressions)
+                && state.permission_of(account_id).is_some_and(|mask| {
+                    mask.contains(hub_core::room_permissions::RoomPermissions::MANAGE_EXPRESSIONS)
+                });
+            if !expressions_manager {
+                // Where the tombstone would lie: this device's next position in
+                // its lane, standing as the fold would judge it.
+                let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
+                let (author_seq, _) = authoring::next_author_step(
+                    self.app.store(),
+                    writer,
+                    account_id,
+                    device.device_id(),
+                    device.generation(),
+                )?;
+                let lane = LaneChainId {
+                    channel_id,
+                    account_id,
+                    membership,
+                    device_id: device.device_id(),
+                    device_generation: device.generation(),
+                };
+                // The lane was anchored at this device's governance just now
+                // (`Self::ensure_writer_lane`), so the position's anchor holds
+                // every loss of the lane this device holds; the content index
+                // has the last word (`index::require_content`).
+                let anchors = hub_room::ChainAnchors {
+                    anchored_from: Some(author_seq),
+                    holds_from: hub_room::lane_losses(&*state, &lane)
+                        .into_iter()
+                        .map(|loss| (loss, author_seq))
+                        .collect(),
+                };
+                let standing = hub_room::lane_standing_at(
+                    &*state,
+                    &anchors,
+                    &lane.at(author_seq),
+                    StatementReading::Kept,
+                );
+                match standing.verdict(ContentNeed::ModDelete) {
+                    ScopedAuthorization::Admit => {}
+                    ScopedAuthorization::Pending { missing } => {
+                        return Err(ScopedRoomError::Pending {
+                            missing: missing.len(),
+                        });
+                    }
+                    ScopedAuthorization::NoEffect(reason) | ScopedAuthorization::Reject(reason) => {
+                        return Err(ScopedRoomError::Rejected(*reason));
+                    }
                 }
             }
         }
@@ -5278,6 +5606,7 @@ impl ScopedRoomUseCases {
             None,
             None,
             Some(owed_rotation),
+            None,
         )
     }
 
@@ -5299,6 +5628,7 @@ impl ScopedRoomUseCases {
             attachment_custody_at_ms,
             None,
             None,
+            None,
         )
     }
 
@@ -5316,6 +5646,7 @@ impl ScopedRoomUseCases {
         attachment_custody_at_ms: Option<u64>,
         completes: Option<(hub_store::PendingSendRequest, hub_store::SendReceipt)>,
         owed_rotation: Option<OwedRotation>,
+        own_poll: Option<poll_states::OwnDefinition>,
     ) -> Result<(), ScopedRoomError> {
         let Some(author_account_id) = operations
             .first()
@@ -5323,6 +5654,11 @@ impl ScopedRoomUseCases {
         else {
             return Ok(());
         };
+        // Multi-account Seeder: the one commit path of locally signed operations refuses them
+        // on a serving-only app, whatever background job signed them.
+        if self.app.serving_only() {
+            return Err(ScopedRoomError::ServingOnly);
+        }
         // Malformed derived jobs are isolated by drain and replaced with scope repair.
         // Storage/authority failures still stop this primary commit.
         index::drain(&self.app, room_id)?;
@@ -5394,6 +5730,9 @@ impl ScopedRoomUseCases {
                     ));
                 }
             }
+        }
+        if let Some(own) = own_poll {
+            poll_states::put_definition(index_batch.rows(), own.topic, own.target, &own.stored)?;
         }
         let index::IndexFinish {
             rows: mut index_rows,
@@ -5765,6 +6104,13 @@ fn require_text_channel(
         ));
     }
     Ok(())
+}
+
+/// Plan slice S1: whether a channel of `channel_type` carries messages -- a
+/// text channel or an app room, whose writer lanes carry them too. A voice
+/// channel carries only live voice.
+pub(crate) fn carries_messages(channel_type: RoomChannelType) -> bool {
+    channel_type == RoomChannelType::TEXT || channel_type == RoomChannelType::APP
 }
 
 /// A `CHANNEL_ACCESS_GRANTED` giving `grantee` `mode` access and `history`

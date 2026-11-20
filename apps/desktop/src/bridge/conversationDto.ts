@@ -1,6 +1,7 @@
 import type { ConversationPageResponse, ConversationAroundResponse, ConversationMessageSnapshot,
   ConversationReplySnapshot, DirectPinnedMessagesResponse } from "./backend";
 import { parseDmAttachment } from "./dmAttachmentDto";
+import { parseScopedPoll } from "./scopedMessageDto";
 import { assertNativeCounter } from "./sessionBinding";
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, assertClosedValue, assertNonEmptyString, assertOptionalString,
@@ -10,9 +11,11 @@ const PAGE_KEYS = ["revision", "locked", "messages", "nextBeforeSeq", "readThrou
   "readThroughCreatedAtMs"];
 const MESSAGE_KEYS = ["direction", "peerAccountId", "deliveryId", "packetId", "createdAtMs",
   "admittedAtMs", "archiveSeq", "pageCursor", "text", "editedAtMs", "unreadable", "replyTo",
-  "attachments", "reactions"];
-/** Keys the host sends only when they apply (#142 pins, mention marker, #182 friend copy). */
-const OPTIONAL_MESSAGE_KEYS = ["mentionsMe", "pinned", "pinnedAtMs", "pinnedByMe", "friendCopy"];
+  "attachments", "reactions", "gif"];
+/** Keys the host sends only when they apply (#142 pins, mention marker, #182 friend copy, a poll,
+ * a GIF reference that does not validate, a sticker). */
+const OPTIONAL_MESSAGE_KEYS = ["mentionsMe", "pinned", "pinnedAtMs", "pinnedByMe", "friendCopy",
+  "poll", "gifInvalid", "sticker"];
 
 export function parseConversationPage(value: unknown): ConversationPageResponse {
   const page = record(value, "Conversation page");
@@ -84,19 +87,53 @@ function parseMessage(value: unknown): ConversationMessageSnapshot {
   if (message.pinnedAtMs !== undefined) assertSafeCount(message.pinnedAtMs, "Pin time");
   if (message.pinnedByMe !== undefined) assertBoolean(message.pinnedByMe, "Pin author");
   if (message.friendCopy !== undefined) assertBoolean(message.friendCopy, "Friend copy mark");
+  const poll = message.poll === undefined || message.poll === null ? null : parseScopedPoll(message.poll);
+  if (message.gifInvalid !== undefined) assertBoolean(message.gifInvalid, "GIF invalid mark");
+  const gif = message.gif === null ? null : parseGif(message.gif);
+  const sticker = message.sticker === undefined || message.sticker === null
+    ? null : parseSticker(message.sticker);
   return {
     ...message,
     replyTo,
     attachments,
+    gif,
+    sticker,
     pinned: message.pinned === true,
     friendCopy: message.friendCopy === true,
+    ...(message.poll === undefined ? {} : { poll }),
   } as unknown as ConversationMessageSnapshot;
+}
+
+function parseGif(value: unknown): NonNullable<ConversationMessageSnapshot["gif"]> {
+  const gif = record(value, "Message GIF");
+  exactKeys(gif, ["id", "title", "animatedUrl", "stillUrl", "width", "height"], "Message GIF");
+  assertNonEmptyString(gif.id, "GIF id");
+  if (typeof gif.title !== "string" || typeof gif.animatedUrl !== "string"
+    || typeof gif.stillUrl !== "string") {
+    throw new BridgeValidationError("Message GIF is invalid");
+  }
+  assertSafeCount(gif.width, "GIF width");
+  assertSafeCount(gif.height, "GIF height");
+  return gif as unknown as NonNullable<ConversationMessageSnapshot["gif"]>;
+}
+
+function parseSticker(value: unknown): NonNullable<ConversationMessageSnapshot["sticker"]> {
+  const sticker = record(value, "Message sticker");
+  exactKeys(sticker, ["title", "width", "height", "stickerId"], "Message sticker");
+  if (typeof sticker.title !== "string") throw new BridgeValidationError("Message sticker is invalid");
+  assertSafeCount(sticker.width, "Sticker width");
+  assertSafeCount(sticker.height, "Sticker height");
+  assertScopedId(sticker.stickerId, "Sticker id");
+  return sticker as unknown as NonNullable<ConversationMessageSnapshot["sticker"]>;
 }
 
 function parseReply(value: unknown): ConversationReplySnapshot {
   const reply = record(value, "Message reply");
-  exactKeys(reply, ["deliveryId", "state", "authorAccountId", "excerpt", "mentionsReader"],
-    "Message reply");
+  exactKeys(reply, ["deliveryId", "state", "authorAccountId", "excerpt", "mentionsReader",
+    "expression"], "Message reply");
+  if (reply.expression !== null) {
+    assertClosedValue(reply.expression, ["gif", "sticker"], "Reply expression");
+  }
   assertShortId(reply.deliveryId, "Reply delivery");
   assertClosedValue(reply.state, ["available", "missing"], "Reply state");
   assertBoolean(reply.mentionsReader, "Reply mention");

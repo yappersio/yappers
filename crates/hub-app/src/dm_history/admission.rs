@@ -65,7 +65,7 @@ pub(crate) async fn apply_friend_entry(
     let archive = app.store().message_archive();
     let now = hub_core::time::unix_now_ms().map_err(|_| DmHistoryError::Identity)?;
     let mut entropy = OsEntropy;
-    match decoded {
+    let changed: Result<bool, DmHistoryError> = match decoded {
         DecodedDmHistoryEntry::Message(message) => {
             if message.created_at_ms < unsigned.since_ms
                 || message.created_at_ms > unsigned.until_ms
@@ -100,11 +100,25 @@ pub(crate) async fn apply_friend_entry(
                 hub_store::MessageArchiveInsertOutcome::Inserted { .. }
             ))
         }
-        DecodedDmHistoryEntry::Edit(edit) => {
-            // Only the friend's own message, or a friend copy already here, may be edited.
+        DecodedDmHistoryEntry::Edit(mut edit) => {
+            // The friend's device names the edit's direction as it sees it: its own edit is SENT
+            // there and RECEIVED here, as a message's is.
+            let author = match edit.ext.direction {
+                Some(ActivityDirection::SENT) => Some(LocalMessageDirection::Incoming),
+                Some(ActivityDirection::RECEIVED) => Some(LocalMessageDirection::Outgoing),
+                None => None,
+                Some(_) => return Ok(false),
+            };
+            edit.ext.direction = author.map(|author| match author {
+                LocalMessageDirection::Incoming => ActivityDirection::RECEIVED,
+                LocalMessageDirection::Outgoing => ActivityDirection::SENT,
+            });
+            // Only the friend's own message, or a friend copy already here, may be edited, and
+            // only by its author.
             let target = archive.message(identity.account_id(), edit.target)?;
             let applies = target.is_some_and(|target| {
-                target.is_friend_copy() || target.direction() == LocalMessageDirection::Incoming
+                (target.is_friend_copy() || target.direction() == LocalMessageDirection::Incoming)
+                    && author.is_none_or(|author| target.direction() == author)
             });
             if !applies {
                 return Ok(false);
@@ -144,9 +158,81 @@ pub(crate) async fn apply_friend_entry(
                 )
                 .map_err(Into::into)
         }
+        DecodedDmHistoryEntry::Poll(poll) => {
+            if poll.author != identity.account_id() && poll.author != unsigned.owner_account_id {
+                return Ok(false);
+            }
+            if archive
+                .message(identity.account_id(), poll.target)?
+                .is_none()
+            {
+                return Ok(false);
+            }
+            archive
+                .admit_copied_poll_definition(
+                    device,
+                    identity.account_id(),
+                    unsigned.owner_account_id,
+                    &poll,
+                    now,
+                    &mut entropy,
+                )
+                .map_err(Into::into)
+        }
+        DecodedDmHistoryEntry::PollVote(vote) => {
+            if vote.voter != identity.account_id() && vote.voter != unsigned.owner_account_id {
+                return Ok(false);
+            }
+            if archive
+                .message(identity.account_id(), vote.target)?
+                .is_none()
+            {
+                return Ok(false);
+            }
+            archive
+                .admit_copied_poll_vote(
+                    device,
+                    identity.account_id(),
+                    unsigned.owner_account_id,
+                    &vote,
+                    now,
+                    &mut entropy,
+                )
+                .map_err(Into::into)
+        }
+        DecodedDmHistoryEntry::PollEnd(end) => {
+            if end.author != identity.account_id() && end.author != unsigned.owner_account_id {
+                return Ok(false);
+            }
+            if archive
+                .message(identity.account_id(), end.target)?
+                .is_none()
+            {
+                return Ok(false);
+            }
+            archive
+                .admit_copied_poll_end(
+                    device,
+                    identity.account_id(),
+                    unsigned.owner_account_id,
+                    &end,
+                    now,
+                    &mut entropy,
+                )
+                .map_err(Into::into)
+        }
         // A share page never carries deletes, reads, pins or share decisions.
         _ => Ok(false),
-    }
+    };
+    // One entry this build's archive refuses is no reason to fail the whole page: skip it and
+    // let the cursor move on, as the sibling DM-history session parks it.
+    changed.or_else(|error| {
+        if error.refuses_entry() {
+            Ok(false)
+        } else {
+            Err(error)
+        }
+    })
 }
 
 pub(super) async fn apply_entry(
@@ -222,6 +308,45 @@ pub(super) async fn apply_entry(
             now,
             &mut entropy,
         )?,
+        DecodedDmHistoryEntry::Poll(poll) => {
+            if poll.author != identity.account_id() && poll.author != entry.peer {
+                return Err(DmHistoryError::InvalidPage("poll by an outsider"));
+            }
+            archive.admit_copied_poll_definition(
+                device,
+                identity.account_id(),
+                entry.peer,
+                &poll,
+                now,
+                &mut entropy,
+            )?
+        }
+        DecodedDmHistoryEntry::PollVote(vote) => {
+            if vote.voter != identity.account_id() && vote.voter != entry.peer {
+                return Err(DmHistoryError::InvalidPage("poll vote by an outsider"));
+            }
+            archive.admit_copied_poll_vote(
+                device,
+                identity.account_id(),
+                entry.peer,
+                &vote,
+                now,
+                &mut entropy,
+            )?
+        }
+        DecodedDmHistoryEntry::PollEnd(end) => {
+            if end.author != identity.account_id() && end.author != entry.peer {
+                return Err(DmHistoryError::InvalidPage("poll end by an outsider"));
+            }
+            archive.admit_copied_poll_end(
+                device,
+                identity.account_id(),
+                entry.peer,
+                &end,
+                now,
+                &mut entropy,
+            )?
+        }
         DecodedDmHistoryEntry::Delete(delete) => {
             let lock = app
                 .delivery_lock(delete.target)

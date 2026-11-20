@@ -613,6 +613,8 @@ pub(crate) struct ScopedRoomRuntime {
     session_priorities: crate::scoped_session_priorities::ScopedSessionPriorityStore,
     runtime_events: ScopedRuntimeEvents,
     cached_mirrors: Arc<super::cached_mirror_runtime::CachedMirrorBook>,
+    /// Multi-account Seeder: the budget every seeder shares, set as this app's seeder starts.
+    seeder_budget: OnceLock<Arc<crate::SeederBudget>>,
     #[cfg(test)]
     local_member_cap: std::sync::atomic::AtomicUsize,
     authorities: Mutex<BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>>,
@@ -755,6 +757,8 @@ pub(crate) struct ScopedRoomRuntime {
     keys_wanted: Mutex<BTreeSet<(ChannelKeyEpochId, DeviceId, u32)>>,
     /// #51: see [`Self::reaction_outbox`].
     reaction_outbox: super::reaction_sync::ReactionOutbox,
+    /// Polls: see [`Self::poll_outbox`].
+    poll_outbox: super::poll_sync::PollOutbox,
     /// ADR 0055 plan slice S37f: see [`Self::removal_notices`].
     removal_notices: super::join::ScopedRemovalNotices,
     /// ADR 0055 plan slice S37d: per room, the operations an admission
@@ -2419,6 +2423,22 @@ impl ScopedRoomRuntime {
     }
 
     /// P-PRESENCE-SCALE D2: this app's viewing book (`super::viewing`).
+    /// Multi-account Seeder: this app's Space sessions take their permits from `budget`.
+    pub(crate) fn use_seeder_budget(&self, budget: Arc<crate::SeederBudget>) {
+        let _ = self.seeder_budget.set(budget);
+    }
+
+    /// One live session's permit from the seeder budget: `Ok(None)` for an app that is no
+    /// seeder, `Err(())` when every seeder permit is taken.
+    pub(super) fn seeder_session_permit(
+        &self,
+    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, ()> {
+        match self.seeder_budget.get() {
+            None => Ok(None),
+            Some(budget) => budget.session_permit().map(Some).ok_or(()),
+        }
+    }
+
     pub(super) const fn viewing(&self) -> &super::viewing::ScopedViewing {
         &self.viewing
     }
@@ -2577,6 +2597,12 @@ impl ScopedRoomRuntime {
     /// (`super::reaction_sync`).
     pub(super) fn reaction_outbox(&self) -> &super::reaction_sync::ReactionOutbox {
         &self.reaction_outbox
+    }
+
+    /// Polls: the debounce, forward budget and wants of poll states
+    /// (`super::poll_sync`).
+    pub(super) fn poll_outbox(&self) -> &super::poll_sync::PollOutbox {
+        &self.poll_outbox
     }
 
     /// Review finding 2: whether this device has not yet asked for a key of

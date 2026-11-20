@@ -231,6 +231,11 @@ pub(super) fn spawn(
     client: ScopedRoomSessionClient,
     cancel: CancellationToken,
 ) -> JoinHandle<()> {
+    // Multi-account Seeder: an approval would join, which authors; the rows wait for the
+    // account to be open again.
+    if app.serving_only() {
+        return tokio::spawn(async {});
+    }
     tokio::spawn(run(
         app,
         move |join| {

@@ -1797,6 +1797,7 @@ pub(crate) fn replaceable(action: &Action) -> bool {
             | Action::CategoryUpdated(_)
             | Action::ChannelUpdated(_)
             | Action::ChannelPlacementSet(_)
+            | Action::ChannelAppSet(_)
             | Action::WordFilterSet(_)
             | Action::WordFilterEntriesSet(_)
     )

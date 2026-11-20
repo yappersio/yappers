@@ -1,12 +1,15 @@
 //! APNs over HTTP/2 with a provider token: an alert push for a message, a
 //! PushKit VoIP push for a call (the app reports every one to CallKit). A
-//! registration's route tag rides along as `t` and in the alert collapse id.
+//! per-wake route tag rides along as `t`; the alert collapse id is constant,
+//! so Apple cannot link a device's accounts by their wakes.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
 use data_encoding::HEXLOWER;
-use hub_core::push::{PushRegistrationPlain, PushWakeClass, PushWakeResult};
+use hub_core::push::{
+    PUSH_WAKE_NONCE_BYTES, PushRegistrationPlain, PushWakeClass, PushWakeResult, push_wake_tag_hex,
+};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -57,6 +60,7 @@ pub fn build_request(
     registration: &PushRegistrationPlain,
     class: PushWakeClass,
     now: SystemTime,
+    nonce: &[u8; PUSH_WAKE_NONCE_BYTES],
 ) -> ApnsRequest {
     let base = config
         .base_url
@@ -70,16 +74,16 @@ pub fn build_request(
     // The same choice of token the device's rate counts.
     let target = push_target(registration, class);
     let token = HEXLOWER.encode(target.token);
-    let route = registration
+    let route_tag = registration
         .ext
-        .route
+        .route_key
         .as_ref()
-        .map(|route| HEXLOWER.encode(route));
+        .map(|key| push_wake_tag_hex(key, nonce));
     match target.class {
         PushWakeClass::CALL => {
             let mut body = serde_json::json!({ "w": 2 });
-            if let Some(route) = route {
-                body["t"] = route.into();
+            if let Some(route_tag) = route_tag {
+                body["t"] = route_tag.into();
             }
             ApnsRequest {
                 url: format!("{base}/3/device/{token}"),
@@ -93,9 +97,6 @@ pub fn build_request(
             }
         }
         _ => {
-            let collapse_id = route
-                .as_ref()
-                .map_or_else(|| "wake".to_owned(), |route| format!("wake-{route}"));
             let mut body = serde_json::json!({
                 "aps": {
                     "alert": { "loc-key": "WAKE_MESSAGE" },
@@ -106,8 +107,8 @@ pub fn build_request(
                 },
                 "w": 1,
             });
-            if let Some(route) = route {
-                body["t"] = route.into();
+            if let Some(route_tag) = route_tag {
+                body["t"] = route_tag.into();
             }
             ApnsRequest {
                 url: format!("{base}/3/device/{token}"),
@@ -116,7 +117,7 @@ pub fn build_request(
                     ("apns-topic", config.bundle_id.clone()),
                     ("apns-priority", "10".to_owned()),
                     ("apns-expiration", (now_secs + 3_600).to_string()),
-                    ("apns-collapse-id", collapse_id),
+                    ("apns-collapse-id", "wake".to_owned()),
                 ],
                 body,
             }
@@ -180,7 +181,13 @@ impl Apns {
         registration: &PushRegistrationPlain,
         class: PushWakeClass,
     ) -> PushWakeResult {
-        let request = build_request(&self.config, registration, class, SystemTime::now());
+        let request = build_request(
+            &self.config,
+            registration,
+            class,
+            SystemTime::now(),
+            &crate::providers::wake_nonce(),
+        );
         // A refused provider token is renewed once.
         let mut refused: Option<String> = None;
         for renew in [false, true] {
@@ -256,11 +263,13 @@ mod tests {
     #[test]
     fn a_message_is_an_alert_and_a_call_a_voip_push() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let nonce = [0x11; PUSH_WAKE_NONCE_BYTES];
         let message = build_request(
             &config(),
             &registration(PushEnvironment::PRODUCTION),
             PushWakeClass::MESSAGE,
             now,
+            &nonce,
         );
         assert_eq!(
             message.url,
@@ -291,6 +300,7 @@ mod tests {
             &registration(PushEnvironment::SANDBOX),
             PushWakeClass::CALL,
             now,
+            &nonce,
         );
         assert_eq!(
             call.url,
@@ -310,34 +320,63 @@ mod tests {
         assert_eq!(call.body, serde_json::json!({ "w": 2 }));
     }
 
-    /// B2: a tagged registration echoes its route in the body and the alert
-    /// collapse id; a call's VoIP body carries it too.
+    /// A per-wake tag names one registration without repeating itself at the
+    /// provider, and the alert collapse id stays constant across registrations.
     #[test]
-    fn a_route_tag_is_echoed_in_the_body_and_the_alert_collapse_id() {
+    fn a_per_wake_tag_changes_every_time_and_the_collapse_id_is_constant() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let mut tagged = registration(PushEnvironment::PRODUCTION);
-        tagged.ext.route = Some([0xab; 8]);
-        let message = build_request(&config(), &tagged, PushWakeClass::MESSAGE, now);
-        assert_eq!(message.body["t"], "abababababababab");
-        assert_eq!(
-            message.body["aps"]["alert"]["loc-key"],
-            serde_json::Value::from("WAKE_MESSAGE")
-        );
-        assert!(
-            message
-                .headers
-                .contains(&("apns-collapse-id", "wake-abababababababab".to_owned()))
-        );
+        let route_key = [0xab; hub_core::push::PUSH_ROUTE_KEY_BYTES];
+        tagged.ext.route_key = Some(route_key);
 
-        let call = build_request(&config(), &tagged, PushWakeClass::CALL, now);
+        let first_nonce = [0x11; PUSH_WAKE_NONCE_BYTES];
+        let second_nonce = [0x22; PUSH_WAKE_NONCE_BYTES];
+        let first = build_request(
+            &config(),
+            &tagged,
+            PushWakeClass::MESSAGE,
+            now,
+            &first_nonce,
+        );
+        let second = build_request(
+            &config(),
+            &tagged,
+            PushWakeClass::MESSAGE,
+            now,
+            &second_nonce,
+        );
         assert_eq!(
-            call.body,
-            serde_json::json!({ "w": 2, "t": "abababababababab" })
+            first.body["t"],
+            hub_core::push::push_wake_tag_hex(&route_key, &first_nonce)
+        );
+        let first_tag = hub_core::push::parse_push_wake_tag(first.body["t"].as_str().unwrap())
+            .unwrap()
+            .1;
+        let second_tag = hub_core::push::parse_push_wake_tag(second.body["t"].as_str().unwrap())
+            .unwrap()
+            .1;
+        assert_ne!(first_tag, second_tag, "a stable tag would link the wakes");
+        for request in [&first, &second] {
+            assert!(
+                request
+                    .headers
+                    .contains(&("apns-collapse-id", "wake".to_owned()))
+            );
+            assert!(!request.headers.iter().any(|(name, value)| {
+                *name == "apns-collapse-id" && value.starts_with("wake-")
+            }));
+        }
+
+        let call = build_request(&config(), &tagged, PushWakeClass::CALL, now, &first_nonce);
+        assert_eq!(
+            call.body["t"],
+            hub_core::push::push_wake_tag_hex(&route_key, &first_nonce)
         );
         assert!(
             !call
                 .headers
-                .contains(&("apns-collapse-id", "wake-abababababababab".to_owned()))
+                .iter()
+                .any(|(name, _)| *name == "apns-collapse-id")
         );
     }
 

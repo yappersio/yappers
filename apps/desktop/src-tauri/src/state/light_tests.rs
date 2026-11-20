@@ -9,7 +9,7 @@ async fn mailbox_light_runtime_stores_an_incoming_dm_and_updates_the_badge() {
     use hub_net::EndpointMode;
 
     use crate::account_host::AccountHost;
-    use crate::light_runtime::{LightNoticeSink, LightRuntime};
+    use crate::light_runtime::{InactiveRuntime, LightNoticeSink};
 
     const ACCOUNT_A: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const ACCOUNT_B: &str =
@@ -160,13 +160,14 @@ async fn mailbox_light_runtime_stores_an_incoming_dm_and_updates_the_badge() {
             notices: Mutex::new(Vec::new()),
             activity: Mutex::new(Vec::new()),
         });
-        let light = LightRuntime::start_with_sink(
+        let light = InactiveRuntime::start_with_sink(
             slot.clone(),
             directory_b.path(),
             None,
             Some(EndpointMode::LocalOnly),
             hub_core::time::unix_now_ms_saturating(),
             sink.clone(),
+            None,
         )
         .await
         .unwrap();
@@ -321,7 +322,7 @@ async fn light_runtime_cost_stays_flat_for_one_and_five_accounts() {
 
     use hub_net::EndpointMode;
 
-    use crate::light_runtime::{LightNoticeSink, LightRuntime};
+    use crate::light_runtime::{InactiveRuntime, LightNoticeSink};
 
     struct NoopSink;
     impl LightNoticeSink for NoopSink {
@@ -372,13 +373,14 @@ async fn light_runtime_cost_stays_flat_for_one_and_five_accounts() {
 
     let (baseline_rss, baseline_threads) = measure();
     let slot = crate::account_slots::SlotId::parse("0001020304050607").unwrap();
-    let one = LightRuntime::start_with_sink(
+    let one = InactiveRuntime::start_with_sink(
         slot.clone(),
         directories[0].path(),
         None,
         Some(EndpointMode::LocalOnly),
         hub_core::time::unix_now_ms_saturating(),
         Arc::new(NoopSink),
+        None,
     )
     .await
     .unwrap();
@@ -394,13 +396,14 @@ async fn light_runtime_cost_stays_flat_for_one_and_five_accounts() {
     let mut five = Vec::new();
     for (index, directory) in directories.iter().enumerate() {
         five.push(
-            LightRuntime::start_with_sink(
+            InactiveRuntime::start_with_sink(
                 crate::account_slots::SlotId::parse(&format!("{index:016x}")).unwrap(),
                 directory.path(),
                 None,
                 Some(EndpointMode::LocalOnly),
                 hub_core::time::unix_now_ms_saturating(),
                 Arc::new(NoopSink),
+                None,
             )
             .await
             .unwrap(),
@@ -408,7 +411,7 @@ async fn light_runtime_cost_stays_flat_for_one_and_five_accounts() {
     }
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let (five_rss, five_threads) = measure();
-    let tasks: usize = five.iter().map(LightRuntime::task_count).sum();
+    let tasks: usize = five.iter().map(InactiveRuntime::task_count).sum();
     assert_eq!(tasks, 10, "the host tasks stay two per light runtime");
     assert!(
         five_rss > 0.0 && five_threads > 0,
@@ -436,4 +439,73 @@ async fn light_runtime_cost_stays_flat_for_one_and_five_accounts() {
     for light in five {
         light.stop().await;
     }
+}
+
+/// Multi-account Seeder: a seeder opens its slot serving-only on the shared pool, and once it
+/// stopped, the slot's store and blob store open in full (no lock left behind).
+#[cfg(windows)]
+#[tokio::test]
+async fn a_seeder_serves_only_and_its_slot_opens_in_full_after_its_stop() {
+    use std::sync::Arc;
+
+    use hub_net::EndpointMode;
+
+    use crate::light_runtime::{InactiveRuntime, LightNoticeSink, SeederStart};
+
+    struct NoopSink;
+    impl LightNoticeSink for NoopSink {
+        fn title(&self, _slot: &crate::account_slots::SlotId) -> String {
+            "Yappers".to_owned()
+        }
+        fn content_hidden(&self) -> bool {
+            true
+        }
+        fn show(&self, _title: &str, _body: &str) {}
+        fn activity(&self, _slot: &crate::account_slots::SlotId, _count: u32) {}
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state.create_account().await.unwrap();
+    drop(state);
+
+    let (_signals, receiver) =
+        tokio::sync::watch::channel(hub_app::ContentResourceSignals::unknown());
+    let seeder = InactiveRuntime::start_with_sink(
+        crate::account_slots::SlotId::parse("0001020304050607").unwrap(),
+        directory.path(),
+        None,
+        Some(EndpointMode::LocalOnly),
+        hub_core::time::unix_now_ms_saturating(),
+        Arc::new(NoopSink),
+        Some(SeederStart {
+            budget: Arc::new(hub_app::SeederBudget::new(receiver.clone())),
+            signals: receiver,
+        }),
+    )
+    .await
+    .expect("the seeder starts");
+    assert!(seeder.seeds());
+    assert_eq!(
+        seeder.task_count(),
+        3,
+        "a seeder also keeps its mirror consent current"
+    );
+    assert!(seeder.state().app().serving_only());
+    let app = Arc::downgrade(seeder.state().app());
+    // Let its sessions, mirror and content tasks run on the pool before the stop.
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    seeder.stop().await;
+    assert_eq!(
+        app.strong_count(),
+        0,
+        "the stop returns only once nothing holds the slot's app and store"
+    );
+
+    let state = DesktopState::open(Some(directory.path())).expect("the slot opens in full");
+    state
+        .initialize_content_storage()
+        .await
+        .expect("the blob store is free again");
+    assert!(!state.app().serving_only());
 }

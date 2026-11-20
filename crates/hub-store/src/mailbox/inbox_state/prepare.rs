@@ -1,7 +1,5 @@
 //! Crypto and local encryption run before the durable writer transaction.
 
-mod content;
-
 use super::super::{MailboxError, MailboxRepository, MailboxResult};
 use super::{PreparedReceive, ReceiveContent, ReceiveInput, types::Effect};
 use hub_core::mailbox::{
@@ -276,8 +274,10 @@ impl MailboxRepository<'_> {
             (None, None)
         };
         let content = if input.content == ReceiveContent::DirectMessage
-            && content::has_unknown_body(opened.envelope(), opened.plaintext())?
-        {
+            && crate::message_archive::direct_message_body_has_unknown(
+                opened.envelope().content_type.as_str(),
+                opened.plaintext(),
+            )? {
             ReceiveContent::UnknownContent
         } else {
             input.content

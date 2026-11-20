@@ -143,7 +143,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     ScopedRoomError, ScopedRoomUseCases,
     index::{self, IndexBatch, Rows},
-    member_profiles, projection, reaction_states,
+    member_profiles, poll_states, projection, reaction_states,
 };
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation, StateInvalidationScope};
 pub(super) use reaction_states::requeue_states;
@@ -182,7 +182,7 @@ const RELEASED: u8 = 2;
 /// releases once nothing shown references it (`super::attachment_release`):
 /// keyed by the message's topic in the epoch's place and the origin in the
 /// operation's. States 3 to 10 belong to the reaction states and the channel
-/// activity.
+/// activity, 12 to 16 to the poll jobs ([`queue_states`]).
 const RELEASE: u8 = 11;
 /// #51: the value of a waiting row whose message's reaction states wait for
 /// the epoch's key with it.
@@ -381,6 +381,7 @@ pub(super) fn forget_message(
     created_at_ms: u64,
 ) -> Result<(), ScopedRoomError> {
     reaction_states::forget_target(rows, topic, target, false)?;
+    poll_states::hide_target(rows, topic, target);
     forget_references(rows, topic, target, created_at_ms)
 }
 
@@ -690,7 +691,54 @@ impl Worker<'_> {
                 self.items += 1;
             }
         }
-        self.run_reaction_states(budget)
+        if !self.run_reaction_states(budget)? {
+            return Ok(false);
+        }
+        self.run_poll_rows(budget)
+    }
+
+    /// Polls: the cleanup and recount jobs, until `budget` items are taken;
+    /// returns whether nothing is left.
+    fn run_poll_rows(&mut self, budget: usize) -> Result<bool, ScopedRoomError> {
+        for state in [
+            poll_states::VOTER_DROP,
+            poll_states::TARGET_DROP,
+            poll_states::TARGET_RECOUNT,
+            poll_states::VOTER_RECOUNT,
+            poll_states::CHANNEL_RECOUNT,
+        ] {
+            let (start, end) = queue_range(self.room_id, state, None);
+            loop {
+                if self.items >= budget {
+                    return Ok(false);
+                }
+                let rows = self.batch.rows().range(
+                    Table::DecryptQueue,
+                    &start,
+                    &end,
+                    budget - self.items,
+                )?;
+                if rows.is_empty() {
+                    break;
+                }
+                for (key, value) in rows {
+                    let governance = self.governance()?;
+                    let work = poll_states::run_cleanup(
+                        self.batch.rows(),
+                        &governance,
+                        &key,
+                        &value,
+                        budget - self.items,
+                    )?;
+                    self.items += work.rows;
+                    self.channels.extend(work.channels);
+                    if self.items >= budget {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// #51: the reaction states queued, then the recounts, until `budget`
@@ -1827,6 +1875,48 @@ mod mention_tests {
         }
         assert!(mentions_name("hello @Deniz Kaya!", "Deniz   Kaya"));
         assert!(!mentions_name("@a", "a"));
+    }
+}
+
+/// Every state byte a decrypt queue row of a room may carry, with its owner. The derived
+/// worker reads each state's rows as that owner's jobs, so two owners sharing a byte would
+/// run each other's rows: a poll job once took the attachment release rows as voter drops.
+#[cfg(test)]
+fn queue_states() -> [(u8, &'static str); 17] {
+    [
+        (QUEUED, "derive queued"),
+        (AWAITING_KEY, "derive awaiting key"),
+        (RELEASED, "epoch released"),
+        (reaction_states::STATE_QUEUED, "reaction state queued"),
+        (reaction_states::CHANNEL_RECOUNT, "reaction channel recount"),
+        (reaction_states::REACTOR_RECOUNT, "reaction reactor recount"),
+        (reaction_states::TARGET_FORGET, "reaction target forget"),
+        (reaction_states::TARGET_DROP, "reaction target drop"),
+        (reaction_states::REACTOR_DROP, "reaction reactor drop"),
+        (reaction_states::TARGET_RESTORE, "reaction target restore"),
+        (index::ACTIVITY_QUEUED, "activity queued"),
+        (RELEASE, "attachment release"),
+        (poll_states::VOTER_DROP, "poll voter drop"),
+        (poll_states::TARGET_DROP, "poll target drop"),
+        (poll_states::TARGET_RECOUNT, "poll target recount"),
+        (poll_states::VOTER_RECOUNT, "poll voter recount"),
+        (poll_states::CHANNEL_RECOUNT, "poll channel recount"),
+    ]
+}
+
+#[cfg(test)]
+mod queue_state_tests {
+    use std::collections::BTreeMap;
+
+    /// No two owners of decrypt queue rows share a state byte.
+    #[test]
+    fn every_decrypt_queue_state_has_one_owner() {
+        let mut owners = BTreeMap::new();
+        for (state, owner) in super::queue_states() {
+            if let Some(other) = owners.insert(state, owner) {
+                panic!("decrypt queue state {state} belongs to both {other} and {owner}");
+            }
+        }
     }
 }
 

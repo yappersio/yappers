@@ -84,7 +84,7 @@ fn recovery_first_ask(session_id: PairingSessionId) -> Duration {
 }
 
 /// Test-only: the next recovery ask for this attempt starts after `delay` instead of 10 s.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn shorten_recovery_first_ask_for_test(session_id: PairingSessionId, delay: Duration) {
     short_recovery_first_asks()
         .lock()
@@ -395,9 +395,8 @@ impl PendingDevicePairing {
             })
             .transpose()?;
         let prepared = async {
-            let address = pairing_address(&endpoint, mode, pairing_relay_wait(mode), last_resort)
-                .await
-                .map_err(|()| DevicePairingError::NetworkNotReady)?;
+            let address =
+                pairing_address(&endpoint, mode, pairing_relay_wait(mode), last_resort).await?;
             let (payload, pairing_code) = match &invitation {
                 Some(invitation) => (
                     pairing_invitation_payload(
@@ -483,7 +482,7 @@ impl PendingDevicePairing {
 
     /// Test-only: the served comparison service, for a fixture that keeps the words open
     /// without running the attempt's own timers.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn comparison_service_for_test(
         &self,
     ) -> PairingConfirmationService<OsEntropy, SystemPairingClock> {
@@ -497,7 +496,7 @@ impl PendingDevicePairing {
     }
 
     /// Test-only: the person on this device answers explicitly, not through the fixture gate.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn manual_comparison_for_test(&self) {
         self.comparison_service.manual_comparison_for_test();
     }
@@ -531,8 +530,16 @@ impl PendingDevicePairing {
         self.complete_until(pending(), |_| {}).await
     }
 
-    /// Test-only joiner that answers the words as soon as its screen has them.
+    /// Test-only: an approver that confirms the comparison out of band
+    /// (`pairing_comparison::confirmed_for_test`) runs no comparison exchange, so this joiner
+    /// takes the comparison as confirmed too. Set before the approver connects.
     #[cfg(test)]
+    pub(crate) fn auto_match_comparisons_for_test(&self) {
+        self.comparison_service.auto_match_comparisons_for_test();
+    }
+
+    /// Test-only joiner that answers the words as soon as its screen has them.
+    #[cfg(all(test, windows))]
     pub(crate) async fn complete_with_match_for_test(
         self,
     ) -> Result<DevicePairingReport, DevicePairingError> {
@@ -1426,7 +1433,7 @@ mod start_route_tests {
             &iroh::RelayMap::empty(),
         )
         .await;
-        assert!(address.is_err());
+        assert!(matches!(address, Err(DevicePairingError::NetworkNotReady)));
         endpoint.close().await;
     }
 
@@ -1452,7 +1459,7 @@ mod start_route_tests {
             &last_resort,
         )
         .await;
-        assert!(address.is_err());
+        assert!(matches!(address, Err(DevicePairingError::NetworkNotReady)));
         for url in last_resort.urls::<Vec<_>>() {
             assert!(endpoint.remove_relay(&url).await.is_none(), "{url}");
         }

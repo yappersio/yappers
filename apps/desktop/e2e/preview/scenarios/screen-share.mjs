@@ -16,6 +16,8 @@ const click = (nameKey) => ({ kind: "click", role: "button", nameKey });
 const OPEN_GO_LIVE = [click("screenShare.shareScreen")];
 /** The Window card, whose one-line tip names the covered-or-minimized slowdown. */
 const PICK_WINDOW = { kind: "click", role: "radio", nameKey: "screenShare.window" };
+/** The Video device card: a camera or a virtual one streamed as the screen. */
+const PICK_VIDEO_DEVICE = { kind: "click", role: "radio", nameKey: "screenShare.videoDevice" };
 /** Go live once the modal has read the host; a moment for the fake picker, encoder and viewers. */
 const GO_LIVE = [
   ...OPEN_GO_LIVE,
@@ -72,6 +74,31 @@ export const SCREEN_SHARE_SCENARIOS = [
     steps: OPEN_GO_LIVE,
   },
   { id: "screen-share-unsupported", world: "screen-share-unsupported", route: TOKYO_LOUNGE_ROUTE },
+  // A video device as the source (OBS Virtual Camera, 2026-11-20): the third card and its list.
+  {
+    id: "video-source-go-live",
+    world: "screen-share-voice",
+    route: TOKYO_LOUNGE_ROUTE,
+    steps: [
+      ...OPEN_GO_LIVE,
+      { kind: "wait", ms: 900 },
+      PICK_VIDEO_DEVICE,
+      { kind: "wait", ms: 300 },
+      { kind: "click", role: "combobox", nameKey: "screenShare.deviceLabel" },
+      { kind: "wait", ms: 300 },
+    ],
+  },
+  // The camera a call sends, under the audio devices in Settings > Voice, its list open.
+  {
+    id: "video-source-settings",
+    world: "screen-share-voice",
+    route: "/settings/voice",
+    steps: [
+      { kind: "wait", ms: 900 },
+      { kind: "click", role: "combobox", nameKey: "voice.cameraDevice" },
+      { kind: "wait", ms: 300 },
+    ],
+  },
   { id: "screen-share-dm", world: "screen-share-dm", route: AIKO_ROUTE },
   { id: "screen-share-dm-watching", world: "screen-share-dm", route: AIKO_ROUTE, steps: WATCH },
   // Locking by hand while live asks first (issue #133): the lock ends the stream, the call goes on.

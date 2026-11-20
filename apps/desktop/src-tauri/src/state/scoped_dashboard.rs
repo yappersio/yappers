@@ -1,12 +1,13 @@
 //! T18's local aggregate DTO. Unlock only to open retained encrypted unread text; never
 //! creates/publishes anything or waits for the network mutex.
 use hub_app::{ScopedDashboardChannel, ScopedDashboardParticipant, ScopedSpaceDashboard};
-use hub_core::{limits::MAX_JS_SAFE_INTEGER, room_scoped_control::RoomChannelType};
+use hub_core::limits::MAX_JS_SAFE_INTEGER;
 use serde::Serialize;
 
 use super::scoped_channel_access::{ScopedChannelModeDto, scoped_channel_mode_dto};
 use super::scoped_spaces::{
-    ScopedErrorKind, map_scoped_projection_error, parse_scoped_room_id, scoped_stale_binding,
+    ScopedErrorKind, map_scoped_projection_error, parse_scoped_room_id, scoped_channel_type,
+    scoped_stale_binding,
 };
 use super::{
     DesktopState, DesktopStateError, ScopedChannelType, StartupAccount, encode_id, now_ms,
@@ -72,11 +73,7 @@ fn channel_dto(row: ScopedDashboardChannel, now: u64) -> ChannelDto {
         icon: channel.icon.map(|icon| icon.as_str().to_owned()),
         is_private: channel.is_private,
         mode: scoped_channel_mode_dto(channel.mode),
-        channel_type: if channel.channel_type == RoomChannelType::TEXT {
-            ScopedChannelType::Text
-        } else {
-            ScopedChannelType::Voice
-        },
+        channel_type: scoped_channel_type(channel.channel_type),
         unread_count: channel.unread_count,
         mention_count: row.mention_count,
         mentions_partial: row.mentions_partial,

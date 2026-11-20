@@ -11,7 +11,7 @@ use crate::state::{
     ConversationPageResponse, ConversationPlaceholderSnapshot, CurrentDeviceRevocationResponse,
     DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
     DirectPinnedMessagesResponse, DiscardSpaceAttachmentSelectionResponse, FriendControlResponse,
-    JoinerPairingAction, JoinerPairingAttemptError, MarkConversationReadResponse,
+    GifInput, JoinerPairingAction, JoinerPairingAttemptError, MarkConversationReadResponse,
     MessageDeliverySnapshot, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
     RecentActivityResponse, StartedJoinerPairing,
 };
@@ -243,6 +243,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DirectMessageReplyOutsideConversation => {
                 "direct_message_reply_outside_conversation"
             }
+            DesktopStateError::GifInvalid => "gif_invalid",
             DesktopStateError::DirectMessageChangeUnavailable => {
                 "direct_message_change_unavailable"
             }
@@ -253,6 +254,13 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DirectMessageReactionAtCapacity => {
                 "direct_message_reaction_at_capacity"
             }
+            DesktopStateError::PollMessageNotEditable => "poll_message_not_editable",
+            DesktopStateError::PollNotFound => "poll_not_found",
+            DesktopStateError::PollClosed => "poll_closed",
+            DesktopStateError::PollAlreadyEnded => "poll_already_ended",
+            DesktopStateError::PollNotAuthor => "poll_not_author",
+            DesktopStateError::PollInvalidChoices => "poll_invalid_choices",
+            DesktopStateError::PollSetupFailed => "poll_setup_failed",
             DesktopStateError::DmPinTargetMissing => "dm_pin_target_missing",
             DesktopStateError::ContentResourcePolicy => "content_resource_policy_failed",
             DesktopStateError::ContentResourcePolicyStale => "content_resource_policy_stale",
@@ -1377,13 +1385,18 @@ pub async fn show_pairing_code(
     let invitation_state = std::sync::Arc::clone(state.state());
     let (stop, stopped) = tokio::sync::oneshot::channel();
     state.runtime().spawn("pairing-invitation", async move {
-        let result = tokio::select! {
-            result = invitation_state.drive_pairing_invitation(handle, session_id, |update| {
+        // Boxed as `dyn Send`: on Linux the spawn's `Send` proof otherwise walks
+        // through the network start into iroh's netlink types and overflows.
+        let drive: Pin<Box<dyn Future<Output = _> + Send + '_>> = Box::pin(
+            invitation_state.drive_pairing_invitation(handle, session_id, |update| {
                 emit_revision(&task_app, &invitation_state, update.revision());
                 if matches!(update, crate::state::PairingInvitationUpdate::Claimed(_)) {
                     restore_pairing_code_capture(&task_app, &invitation_state);
                 }
-            }) => Some(result),
+            }),
+        );
+        let result = tokio::select! {
+            result = drive => Some(result),
             _ = stopped => None,
         };
         if root_opened {
@@ -1734,6 +1747,132 @@ pub async fn send_direct_message(
     emit_dm_result(&app, &state, result)
 }
 
+/// Polls: sends a DM poll's fallback message and its definition, or only
+/// the definition again when `target_delivery_id` names a sent fallback.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn send_direct_poll(
+    peer_account_id: String,
+    question: String,
+    options: Vec<String>,
+    multiple: bool,
+    show_voters: bool,
+    ends_at_ms: Option<u64>,
+    target_delivery_id: Option<String>,
+    app: AppHandle,
+    state: Active,
+) -> Result<crate::state::DirectPollResponse, CommandError> {
+    match state
+        .send_direct_poll(
+            peer_account_id,
+            question,
+            options,
+            multiple,
+            show_voters,
+            ends_at_ms,
+            target_delivery_id,
+        )
+        .await
+    {
+        Ok(response) => {
+            emit_revision(&app, &state, state.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_failed(&app, &state);
+            Err(error.into())
+        }
+    }
+}
+
+/// Polls: one page of a DM poll option's voters.
+#[tauri::command]
+pub async fn direct_poll_voters(
+    peer_account_id: String,
+    delivery_id: String,
+    option: u16,
+    limit: usize,
+    state: Active,
+) -> Result<crate::state::ScopedPollVotersResponse, CommandError> {
+    state
+        .direct_poll_voters(peer_account_id, delivery_id, option, limit)
+        .await
+        .map_err(Into::into)
+}
+
+/// Polls: sets this account's whole current choice set on a DM poll.
+#[tauri::command]
+pub async fn set_direct_poll_vote(
+    peer_account_id: String,
+    delivery_id: String,
+    choices: u16,
+    app: AppHandle,
+    state: Active,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state
+        .set_direct_poll_vote(peer_account_id, delivery_id, choices)
+        .await;
+    emit_dm_result(&app, &state, result)
+}
+
+/// Polls: ends the author's DM poll early.
+#[tauri::command]
+pub async fn end_direct_poll(
+    peer_account_id: String,
+    delivery_id: String,
+    app: AppHandle,
+    state: Active,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state.end_direct_poll(peer_account_id, delivery_id).await;
+    emit_dm_result(&app, &state, result)
+}
+
+/// Sends one GIPHY GIF reference as a DM, answering the DM delivered as
+/// `reply_to` when given; emits the new revision as `send_direct_message`
+/// does. `gif` is validated by the host before anything is signed.
+#[tauri::command]
+pub async fn dm_send_gif(
+    peer_account_id: String,
+    gif: GifInput,
+    reply_to: Option<String>,
+    app: AppHandle,
+    state: Active,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state.send_direct_gif(peer_account_id, gif, reply_to).await;
+    emit_dm_result(&app, &state, result)
+}
+
+/// Sends one personal sticker as a DM (review M4), answering the DM
+/// delivered as `reply_to` when given; emits the new revision as
+/// `send_direct_message` does.
+#[tauri::command]
+pub async fn dm_send_sticker(
+    peer_account_id: String,
+    sticker_id: String,
+    title: String,
+    reply_to: Option<String>,
+    app: AppHandle,
+    state: Active,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state
+        .dm_send_sticker(peer_account_id, sticker_id, title, reply_to)
+        .await;
+    emit_dm_result(&app, &state, result)
+}
+
+/// One DM sticker's canonical WebP, checked against its id (review M4).
+#[tauri::command]
+pub async fn dm_sticker_bytes(
+    peer_account_id: String,
+    delivery_id: String,
+    state: Active,
+) -> Result<Vec<u8>, CommandError> {
+    state
+        .dm_sticker_bytes(peer_account_id, delivery_id)
+        .await
+        .map_err(Into::into)
+}
+
 /// P-MULTI-DEVICE-DM, D4: edits one of the local account's own DMs to say
 /// `text`; emits the new revision as `send_packet` does.
 #[tauri::command]
@@ -2022,7 +2161,11 @@ pub async fn remove_devices(
             let background = app.clone();
             let removal_state = std::sync::Arc::clone(state.state());
             state.runtime().spawn("device-removal", async move {
-                let revision = removal_state.finish_device_removal(follow_up).await;
+                // Boxed as `dyn Send` for the same Linux `Send` proof depth as
+                // the pairing invitation task.
+                let finish: Pin<Box<dyn Future<Output = u64> + Send + '_>> =
+                    Box::pin(removal_state.finish_device_removal(follow_up));
+                let revision = finish.await;
                 emit_revision(&background, &removal_state, revision);
             });
             Ok(response)

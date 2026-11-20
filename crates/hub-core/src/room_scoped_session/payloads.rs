@@ -445,6 +445,62 @@ pub struct RoomScopedReactionContinuation {
     pub cursor: RoomScopedReactionCursor,
 }
 
+/// Polls: the most vote states one `PollStates` frame carries.
+pub const ROOM_SCOPED_SESSION_POLL_STATES: usize = 64;
+/// Polls: the most targets one `PollStatesWant` frame names.
+pub const ROOM_SCOPED_SESSION_POLL_TARGETS: usize = 32;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_POLL_STATES < 1 << 7
+        && ROOM_SCOPED_SESSION_POLL_TARGETS < 1 << 7
+        && 1 + 2
+            + 32
+            + 1
+            + ROOM_SCOPED_POLL_DEFINITION_BYTES
+            + 1
+            + ROOM_SCOPED_SESSION_POLL_STATES * ROOM_SCOPED_POLL_VOTE_BYTES
+            + 1
+            + ROOM_SCOPED_POLL_END_BYTES
+            + 1
+            + 64
+            + 64
+            <= ROOM_SCOPED_SESSION_FRAME_BYTES,
+    "a full poll states frame must fit the scoped session frame budget"
+);
+/// Polls: the vote states one [`RoomScopedFrameKind::PollStates`] carries.
+pub type RoomScopedPollVotes = BoundedVec<RoomScopedPollVoteState, ROOM_SCOPED_SESSION_POLL_STATES>;
+/// Polls: one poll a `PollStates` frame carries. A nested struct keeps the
+/// frame's four-slot tag encoding while its fields serialize in the design's
+/// order with no added bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedPollStatePage {
+    pub target: RoomOperationId,
+    pub definition: Option<RoomScopedPollDefinitionState>,
+    pub votes: RoomScopedPollVotes,
+    pub end: Option<RoomScopedPollEndState>,
+    pub next: Option<RoomScopedPollCursor>,
+}
+/// Polls: one message a [`RoomScopedFrameKind::PollStatesWant`] names, with a
+/// summary of the poll state its sender holds: the definition's digest, the
+/// vote count and digest, and the author's end time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedPollSummary {
+    pub target: RoomOperationId,
+    pub definition_digest: Option<[u8; 16]>,
+    pub votes: (u32, [u8; 16]),
+    pub ended_at_ms: Option<u64>,
+}
+/// Polls: the messages one [`RoomScopedFrameKind::PollStatesWant`] names.
+pub type RoomScopedPollTargets =
+    BoundedVec<RoomScopedPollSummary, ROOM_SCOPED_SESSION_POLL_TARGETS>;
+
+/// Inclusive next vote key in a poll catch-up page: votes are strictly
+/// ascending by (target, voter).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RoomScopedPollCursor {
+    pub target: RoomOperationId,
+    pub voter: AccountId,
+}
+
 /// P-PRESENCE-SCALE D1: one eagerly pushed presence state and the delivery
 /// round its sender pushes it at, one entry of a
 /// [`RoomScopedFrameKind::PresencePush`].

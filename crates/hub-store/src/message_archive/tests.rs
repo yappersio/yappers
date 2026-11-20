@@ -2,6 +2,8 @@ mod account_scan_tests;
 mod copied_atomic;
 mod local_clear_tests;
 mod pin_tests;
+mod polls_audit_tests;
+mod polls_tests;
 mod reaction_audit_tests;
 mod reaction_known_target_tests;
 mod text_limit_tests;
@@ -13,10 +15,12 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     content::ContentFileName,
     direct_message::{
-        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage,
-        DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
-        DirectMessageContentKey, DirectMessageText,
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
+        DIRECT_MESSAGE_GIF_CONTENT_TYPE, DirectMessage, DirectMessageAttachment,
+        DirectMessageAttachments, DirectMessageAttachmentsText, DirectMessageContentKey,
+        DirectMessageGif, DirectMessageText,
     },
+    giphy::{GiphyGif, GiphyGifId, GiphyMediaUrl, GiphyTitle},
     ids::{
         AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId, EncryptionKeyId,
         ManifestId, PacketId,
@@ -704,6 +708,89 @@ fn message_archive_seals_an_attachments_body_beside_its_reply_target() {
     ));
 }
 
+/// A DM GIF archives its whole canonical body under its own record flag and
+/// survives a restart audit; the same delivery again is a duplicate.
+#[test]
+fn message_archive_seals_a_gif_body_beside_its_reply_target() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(40);
+    let account = test_account(40);
+    let peer = test_account(41);
+    let first = gif_envelope(&device, account, peer, LocalMessageDirection::Incoming, 40);
+    let body = gif_body(None);
+    assert_eq!(
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &first,
+            &body,
+            9_000
+        )
+        .unwrap(),
+        MessageArchiveInsertOutcome::Inserted { archive_seq: 1 }
+    );
+    let reply = gif_envelope(&device, account, peer, LocalMessageDirection::Outgoing, 41);
+    let answer = gif_body(Some(first.delivery_id));
+    insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Outgoing,
+        &reply,
+        &answer,
+        9_001,
+    )
+    .unwrap();
+
+    let versions = {
+        let read = store.database().begin_read().unwrap();
+        let records = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS).unwrap();
+        [1, 2].map(|archive_seq| {
+            let record = records
+                .get(record_key(account, archive_seq).as_slice())
+                .unwrap()
+                .unwrap();
+            frame_and_flags(record.value())
+        })
+    };
+    assert_eq!(versions, [[0, 1, 4], [0, 1, 5]]);
+
+    drop(store);
+    let store = Store::open(Some(directory.path())).unwrap();
+    let page = store
+        .message_archive()
+        .page(account, peer, None, 10)
+        .unwrap();
+    for (message, expected, reply_to) in [
+        (&page.messages[0], &answer, Some(first.delivery_id)),
+        (&page.messages[1], &body, None),
+    ] {
+        assert_eq!(message.body(), ArchivedMessageBody::Gif);
+        assert_eq!(message.reply_to(), reply_to);
+        let binding = message.binding(&device).unwrap();
+        assert_eq!(
+            &open_local_message_body(&device, &binding, message.sealed()).unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &first,
+            &body,
+            9_002
+        )
+        .unwrap(),
+        MessageArchiveInsertOutcome::AlreadyPresent { archive_seq: 1 }
+    );
+}
+
 #[test]
 fn message_archive_refuses_malformed_attachments_bodies() {
     let directory = tempfile::tempdir().unwrap();
@@ -776,7 +863,7 @@ fn message_archive_record_refuses_unknown_flags_and_other_versions() {
     assert_eq!(frame_and_flags(&row), [0, 1, 0]);
     assert!(super::codec::decode_record(account, 1, &row).is_ok());
     let mut flagged = row.clone();
-    flagged[6] = 4;
+    flagged[6] = 8;
     assert!(super::codec::decode_record(account, 1, &flagged).is_err());
     let mut newer = row.clone();
     newer[1] = 3;
@@ -796,6 +883,38 @@ fn attachments_envelope(
         ContentType::new(DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE.to_owned()).unwrap();
     refresh_packet_id(&mut files);
     files
+}
+
+fn gif_envelope(
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    peer_account_id: AccountId,
+    direction: LocalMessageDirection,
+    marker: u8,
+) -> PacketEnvelope {
+    let mut gif = envelope(device, account_id, peer_account_id, direction, marker);
+    gif.content_type = ContentType::new(DIRECT_MESSAGE_GIF_CONTENT_TYPE.to_owned()).unwrap();
+    refresh_packet_id(&mut gif);
+    gif
+}
+
+fn gif_body(reply_to: Option<DeliveryId>) -> Vec<u8> {
+    unchecked_plaintext(&DirectMessageGif {
+        version: WireVersion::new(),
+        reply_to,
+        gif: GiphyGif {
+            id: GiphyGifId::parse("abc123").unwrap(),
+            title: GiphyTitle::sanitized("A waving crab"),
+            animated_url: GiphyMediaUrl::parse("https://media.giphy.com/media/abc123/giphy.gif")
+                .unwrap(),
+            still_url: GiphyMediaUrl::parse("https://media.giphy.com/media/abc123/giphy_s.gif")
+                .unwrap(),
+            width: 480,
+            height: 270,
+        },
+        ext: Default::default(),
+    })
+    .unwrap()
 }
 
 fn attachments_body(reply_to: Option<DeliveryId>, text: &str, marker: u8) -> Vec<u8> {
@@ -1097,6 +1216,55 @@ pub(crate) fn salvage_messages_fixture(
 #[cfg(test)]
 pub(crate) fn salvage_device(seed: u8) -> DeviceKeyBundle {
     test_device(seed)
+}
+
+/// #182: a share serves nothing "clear chat" removed, while the reclaim job still holds the
+/// sealed records, and the grant's estimate counts none of them.
+#[test]
+fn a_share_page_and_its_estimate_skip_a_locally_cleared_conversation() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(63);
+    let account = test_account(63);
+    let peer = test_account(64);
+    // More than one reclaim batch, so records remain after the clear returns.
+    for marker in 1..=80 {
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &envelope(
+                &device,
+                account,
+                peer,
+                LocalMessageDirection::Outgoing,
+                marker,
+            ),
+            &text_body("cleared share message"),
+            20_000,
+        )
+        .unwrap();
+    }
+    let archive = store.message_archive();
+    assert_eq!(
+        archive
+            .count_messages_between(account, peer, 0, u64::MAX)
+            .unwrap(),
+        80
+    );
+    archive.clear_conversation(account, peer).unwrap();
+    let page = archive
+        .timeline_history_entries(account, peer, 0, u64::MAX, None, 64)
+        .unwrap();
+    assert!(page.entries.is_empty(), "{} entries", page.entries.len());
+    assert!(page.exhausted);
+    assert_eq!(
+        archive
+            .count_messages_between(account, peer, 0, u64::MAX)
+            .unwrap(),
+        0
+    );
 }
 
 /// #182: a switched-device resume sends `seq = u64::MAX`; the grant's `until_ms` still caps the

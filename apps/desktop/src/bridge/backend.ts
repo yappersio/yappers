@@ -489,6 +489,26 @@ export interface ConversationReplySnapshot {
   authorAccountId: string | null;
   excerpt: string | null;
   mentionsReader: boolean;
+  /** The answered expression to localize, `null` for an ordinary reply. */
+  expression?: "gif" | "sticker" | null;
+}
+
+/** One validated GIPHY reference a GIF DM carries. */
+export interface ConversationGifSnapshot {
+  id: string;
+  title: string;
+  animatedUrl: string;
+  stillUrl: string;
+  width: number;
+  height: number;
+}
+
+/** A DM sticker (review M4): one still WebP whose bytes the host checks against `stickerId`. */
+export interface ConversationStickerSnapshot {
+  title: string;
+  width: number;
+  height: number;
+  stickerId: string;
 }
 
 export interface ConversationReactionSnapshot {
@@ -520,8 +540,16 @@ export interface ConversationMessageSnapshot {
   replyTo: ConversationReplySnapshot | null;
   /** The files the DM carries (test round 1, T29h), empty for one that carries none. */
   attachments: DmAttachmentSnapshot[];
+  /** The GIPHY reference when this DM is a GIF, `null` otherwise. */
+  gif?: ConversationGifSnapshot | null;
+  /** A GIF reference that does not validate: show "GIF unavailable", never an image. */
+  gifInvalid?: boolean;
+  /** The sticker this DM's one file is, absent for every other DM. */
+  sticker?: ConversationStickerSnapshot | null;
   /** Present participant winners; pending local rows omit these. */
   reactions?: readonly ConversationReactionSnapshot[];
+  /** Polls: the card for a marked DM, `null` or absent for one that is not a poll. */
+  poll?: import("./scopedMessageDto").ScopedPoll | null;
   /** #142: the shared pin register pins this DM (absent when false). */
   pinned?: boolean;
   /** #142: on a pinned-list row, when the newest pin action was stamped. */
@@ -1259,6 +1287,144 @@ export function sendDirectMessage(
     // FE-02: the kept send request this DM commits; a request sent already answers with it.
     ...(requestId === null ? {} : { requestId }),
   }).then(parsePacketDelivery);
+}
+
+/**
+ * Polls: what sending one DM poll did. `setupFailed` means the fallback
+ * message went out but its definition did not; the caller may retry with
+ * `targetDeliveryId` set to `message.deliveryId`.
+ */
+export interface DirectPollResponse {
+  message: PacketDeliveryResponse;
+  definitionDeliveryId: string | null;
+  setupFailed: boolean;
+}
+
+/** Polls: sends a DM poll, or only its definition when `targetDeliveryId` names a sent fallback. */
+export function sendDirectPoll(
+  peerAccountId: string,
+  question: string,
+  options: string[],
+  multiple: boolean,
+  showVoters: boolean,
+  endsAtMs: number | null,
+  targetDeliveryId: string | null = null,
+): Promise<DirectPollResponse> {
+  return invoke<unknown>("send_direct_poll", {
+    peerAccountId,
+    question,
+    options,
+    multiple,
+    showVoters,
+    endsAtMs,
+    targetDeliveryId,
+  }).then((value) => {
+    const response = record(value, "Direct poll response");
+    const definition = response.definitionDeliveryId;
+    if (definition !== null && (typeof definition !== "string" || !/^[0-9a-f]{32}$/u.test(definition))) {
+      throw new BridgeValidationError("Direct poll definition delivery is invalid");
+    }
+    if (typeof response.setupFailed !== "boolean") {
+      throw new BridgeValidationError("Direct poll setup flag is invalid");
+    }
+    return {
+      message: parsePacketDelivery(response.message),
+      definitionDeliveryId: definition,
+      setupFailed: response.setupFailed,
+    };
+  });
+}
+
+/** Polls: one page of a DM poll option's voters. */
+export function directPollVoters(
+  peerAccountId: string,
+  deliveryId: string,
+  option: number,
+  limit: number,
+): Promise<{ accountIds: string[]; next: string | null }> {
+  return invoke<unknown>("direct_poll_voters", {
+    peerAccountId,
+    deliveryId,
+    option,
+    limit,
+  }).then((value) => {
+    const response = record(value, "Direct poll voters response");
+    if (!Array.isArray(response.accountIds) || response.next !== null) {
+      throw new BridgeValidationError("Direct poll voters response is invalid");
+    }
+    return {
+      accountIds: response.accountIds.map((accountId) => {
+        if (typeof accountId !== "string" || !/^[0-9a-f]{64}$/u.test(accountId)) {
+          throw new BridgeValidationError("Direct poll voter is invalid");
+        }
+        return accountId;
+      }),
+      next: null,
+    };
+  });
+}
+
+/** Polls: sets this account's whole current choice set on a DM poll, or withdraws it with zero. */
+export function setDirectPollVote(
+  peerAccountId: string,
+  deliveryId: string,
+  choices: number,
+): Promise<PacketDeliveryResponse> {
+  return invoke<unknown>("set_direct_poll_vote", {
+    peerAccountId,
+    deliveryId,
+    choices,
+  }).then(parsePacketDelivery);
+}
+
+/** Polls: ends the author's DM poll early. */
+export function endDirectPoll(
+  peerAccountId: string,
+  deliveryId: string,
+): Promise<PacketDeliveryResponse> {
+  return invoke<unknown>("end_direct_poll", {
+    peerAccountId,
+    deliveryId,
+  }).then(parsePacketDelivery);
+}
+
+/** One GIF the picker picked, as GIPHY's response named it. */
+export interface GifInput {
+  id: string;
+  title: string;
+  animatedUrl: string;
+  stillUrl: string;
+  width: number;
+  height: number;
+}
+
+/** Sends one GIPHY GIF reference as a DM; the host validates it (`gif_invalid`). */
+export function sendDirectGif(
+  peerAccountId: string,
+  gif: GifInput,
+  replyTo: string | null = null,
+): Promise<PacketDeliveryResponse> {
+  return invoke<unknown>("dm_send_gif", { peerAccountId, gif, replyTo })
+    .then(parsePacketDelivery);
+}
+
+/** Sends one personal sticker as a DM (review M4); the host reads and checks its bytes. */
+export function sendDirectSticker(
+  peerAccountId: string,
+  stickerId: string,
+  title: string,
+  replyTo: string | null = null,
+): Promise<PacketDeliveryResponse> {
+  return invoke<unknown>("dm_send_sticker", { peerAccountId, stickerId, title, replyTo })
+    .then(parsePacketDelivery);
+}
+
+/** One DM sticker's WebP, refused by the host unless it hashes to the sticker's id. */
+export function directStickerBytes(peerAccountId: string, deliveryId: string): Promise<Uint8Array> {
+  return invoke<number[]>("dm_sticker_bytes", { peerAccountId, deliveryId }).then((value) => {
+    if (!Array.isArray(value)) throw new BridgeValidationError("dm_sticker_bytes");
+    return Uint8Array.from(value);
+  });
 }
 
 export function markConversationRead(

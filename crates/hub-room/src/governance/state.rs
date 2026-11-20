@@ -55,8 +55,8 @@ use hub_core::{
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        RoomChannelType, RoomScopedDenialKind, RoomScopedJoinPolicy, RoomWordFilterEntry,
-        RoomWordFilterSetAction, derive_space_key_line_id,
+        RoomChannelAppSetAction, RoomChannelType, RoomScopedDenialKind, RoomScopedJoinPolicy,
+        RoomWordFilterEntry, RoomWordFilterSetAction, derive_space_key_line_id,
     },
     room_scoped_governance::SubjectKey,
     wire::Ed25519PublicKey,
@@ -251,6 +251,8 @@ fn intersected<'a>(stated: impl Iterator<Item = &'a ScopedChainCutoffs>) -> Scop
 
 #[cfg(any(test, feature = "fold-oracle"))]
 thread_local! { static MEMBER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(any(test, feature = "fold-oracle"))]
+thread_local! { static CHANNEL_READER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 /// The governance every read goes through (see the module documentation).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -283,6 +285,9 @@ pub struct GovernanceState {
     title_tops: BTreeMap<(AccountId, DeviceId, u32), (u64, RoomOperationId)>,
     name: Option<RoomName>,
     description: Option<hub_core::room_scoped_control::RoomDescription>,
+    /// The Space-wide GIPHY rating the current `SPACE_UPDATED` sets, `None`
+    /// while no update carries one (the default is `pg-13`).
+    giphy_rating: Option<hub_core::giphy::GiphyRating>,
     archived: bool,
     /// Whether a stored record this build cannot apply is critical
     /// (P-FORWARD-COMPAT slice 4): this build then writes no governance here.
@@ -333,6 +338,9 @@ pub struct GovernanceState {
     /// scope, whatever its verdict, with how many: each holds a chain there.
     channel_authors: Sharded<RoomChannelId, BTreeMap<AccountId, u32>>,
     pins: Sharded<RoomChannelId, BTreeMap<RoomOperationId, RoomOperationId>>,
+    /// Each channel's current app pin (plan slice S1): the latest effective
+    /// `CHANNEL_APP_SET` and its action.
+    channel_apps: Sharded<RoomChannelId, (RoomOperationId, RoomChannelAppSetAction)>,
     /// Each channel to the message revisions an effective approval names,
     /// with those approvals.
     approvals: Sharded<RoomChannelId, BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>>,
@@ -438,6 +446,7 @@ impl GovernanceState {
             title_tops: BTreeMap::new(),
             name: None,
             description: None,
+            giphy_rating: None,
             archived: false,
             update_required: false,
             avatar: None,
@@ -463,6 +472,7 @@ impl GovernanceState {
             ineffective_epochs: Sharded::default(),
             channel_authors: Sharded::default(),
             pins: Sharded::default(),
+            channel_apps: Sharded::default(),
             approvals: Sharded::default(),
             word_filter_versions: Arc::new(Vec::new()),
             moderation: Arc::new(SpaceModeration::default()),
@@ -573,6 +583,7 @@ impl GovernanceState {
             ineffective_epochs,
             channel_authors,
             pins,
+            channel_apps,
             approvals,
             word_filter_versions,
             moderation,
@@ -649,6 +660,8 @@ mod row {
     pub(super) const DEVICE_FIX: u8 = 42;
     /// #214: the declared text chat of a voice channel, in its own row.
     pub(super) const CHANNEL_CHAT: u8 = 43;
+    /// Plan slice S1: a channel's current app pin.
+    pub(super) const CHANNEL_APP: u8 = 44;
     pub(super) const CATEGORY_OVERRIDE: u8 = 23;
 }
 
@@ -1125,6 +1138,21 @@ impl GovernanceState {
                     .id(message.as_bytes()),
             );
         }
+        if let Some((operation_id, app)) = self.channel_apps.get(&channel) {
+            let mut entry = CheckpointEntry::new(row::CHANNEL_APP)
+                .id(id)
+                .id(operation_id.as_bytes())
+                .id(app.bundle.as_bytes())
+                .u64(app.size)
+                .u32(app.state_epoch)
+                .byte(app.ledger.bits())
+                .bytes(app.name.as_str().as_bytes())
+                .flag(app.icon_hash.is_some());
+            if let Some(icon) = app.icon_hash {
+                entry = entry.id(icon.as_bytes());
+            }
+            push(entry);
+        }
         for revision in self
             .approvals
             .get(&channel)
@@ -1191,14 +1219,28 @@ fn current_among(
             record.verdict.is_effective() && includes(*node)
         })
         .collect();
+    let effective_set: BTreeSet<NodeId> = effective.iter().copied().collect();
+    // A record a direct namer dominates needs no pairwise scan (the same
+    // fast path `subject_heads` takes): a sequential setting history, every
+    // version named by the next, stays linear instead of quadratic.
+    let dominated = |node: NodeId| {
+        let named_by_a_dominant = graph
+            .namers
+            .get(&graph.nodes[node].id())
+            .is_some_and(|namers| {
+                namers.iter().any(|namer| {
+                    effective_set.contains(namer) && ctx.dominates(*namer, subject, node)
+                })
+            });
+        named_by_a_dominant
+            || effective
+                .iter()
+                .any(|other| *other != node && ctx.dominates(*other, subject, node))
+    };
     effective
         .iter()
         .copied()
-        .filter(|node| {
-            !effective
-                .iter()
-                .any(|other| other != node && ctx.dominates(*other, subject, *node))
-        })
+        .filter(|node| !dominated(*node))
         .max_by_key(|node| conflict_key(ctx, *node))
 }
 
@@ -1440,6 +1482,15 @@ impl GovernanceState {
     }
     pub fn description(&self) -> Option<&str> {
         self.description.as_ref().map(|text| text.as_str())
+    }
+
+    /// The Space's GIPHY content rating (test round 1, GIFs, design slice
+    /// D2), `pg-13` unless a `SPACE_UPDATED` set one.
+    #[must_use]
+    pub fn giphy_rating(&self) -> hub_core::giphy::GiphyRating {
+        self.giphy_rating
+            .unwrap_or(hub_core::giphy::GiphyRating::PG_13)
+            .effective()
     }
     pub fn genesis_operation_id(&self) -> Option<RoomOperationId> {
         self.genesis.as_ref().map(|genesis| genesis.operation_id)
@@ -2589,6 +2640,18 @@ impl GovernanceState {
             .map(|channel| channel.channel_type)
     }
 
+    /// The channel's current app pin (plan slice S1): the latest effective
+    /// `CHANNEL_APP_SET` and the record that wrote it.
+    #[must_use]
+    pub fn channel_app(
+        &self,
+        channel_id: RoomChannelId,
+    ) -> Option<(RoomOperationId, &RoomChannelAppSetAction)> {
+        self.channel_apps
+            .get(&channel_id)
+            .map(|(operation_id, app)| (*operation_id, app))
+    }
+
     /// Whether an effective `CHANNEL_ARCHIVED` deleted the channel.
     #[must_use]
     pub fn is_channel_archived(&self, channel_id: RoomChannelId) -> bool {
@@ -2600,15 +2663,18 @@ impl GovernanceState {
     /// How the account may take part in the voice channel now: `Speak` with
     /// read-write access, `join_voice` and `speak`, `Listen` with access and
     /// `join_voice` alone; `None` for a text, unknown or deleted channel, a
-    /// deleted Space, and an account without access or `join_voice`.
+    /// deleted Space, and an account without access or `join_voice`. An app
+    /// room's live session reuses this rule (plan slice S1): `VOICE || APP`.
     #[must_use]
     pub fn voice_standing(
         &self,
         account_id: AccountId,
         channel_id: RoomChannelId,
     ) -> Option<ScopedVoiceStanding> {
-        if self.channel_type(channel_id)? != RoomChannelType::VOICE
-            || self.is_archived()
+        if !matches!(
+            self.channel_type(channel_id)?,
+            RoomChannelType::VOICE | RoomChannelType::APP
+        ) || self.is_archived()
             || self.is_channel_archived(channel_id)
         {
             return None;
@@ -2822,11 +2888,18 @@ impl GovernanceState {
     /// Every current member with access to the channel now.
     #[must_use]
     pub fn channel_readers(&self, channel_id: RoomChannelId) -> BTreeSet<AccountId> {
+        #[cfg(any(test, feature = "fold-oracle"))]
+        CHANNEL_READER_CALLS.with(|calls| calls.set(calls.get() + 1));
         self.members
             .keys()
             .copied()
             .filter(|account_id| self.channel_access(*account_id, channel_id).is_some())
             .collect()
+    }
+
+    #[cfg(any(test, feature = "fold-oracle"))]
+    pub fn take_channel_reader_calls_for_test() -> usize {
+        CHANNEL_READER_CALLS.with(|calls| calls.replace(0))
     }
 
     /// Whether the channel exists and no live grant to everyone stands in
@@ -3362,6 +3435,11 @@ impl GovernanceView for GovernanceState {
     }
     fn channel_kind(&self, channel_id: RoomChannelId) -> Option<RoomChannelType> {
         self.view.channel_kind(channel_id)
+    }
+
+    fn channel_expressions(&self, channel_id: RoomChannelId) -> bool {
+        self.channel(channel_id)
+            .is_some_and(|channel| channel.expressions)
     }
 
     fn account_incarnations(&self, account_id: AccountId) -> impl Iterator<Item = RoomOperationId> {

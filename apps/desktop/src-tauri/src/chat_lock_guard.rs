@@ -6,7 +6,7 @@
 //! cancellations and send-queue bookkeeping). Every registered command is in exactly one class;
 //! the test below fails a new command until someone classifies it.
 
-use tauri::{Manager, Runtime, ipc::Invoke, ipc::InvokeBody};
+use tauri::{Manager, Runtime, http::HeaderMap, ipc::Invoke, ipc::InvokeBody};
 
 use hub_store::ChatLockKind;
 use serde_json::Value;
@@ -26,6 +26,9 @@ pub(crate) enum TargetSpec {
     Nested(&'static str, &'static str, ChatLockKind),
     /// A download selector: `{"dm":[peer, ..]}` or `{"space":[room, ..]}`, each id raw bytes.
     Download(&'static str),
+    /// A paste's piece header (`x-yappers-paste`, or the JSON `header` on Android), parsed the
+    /// way the command parses it: its `target` names the DM or the Space.
+    PasteHeader,
 }
 
 const DM: ChatLockKind = ChatLockKind::Dm;
@@ -38,11 +41,15 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         TargetSpec::Field("peerAccountId", DM),
     ),
     ("remove_download", TargetSpec::Download("target")),
+    ("stage_pasted_attachment", TargetSpec::PasteHeader),
     ("send_packet", TargetSpec::Field("peerAccountId", DM)),
     (
         "send_direct_message",
         TargetSpec::Field("peerAccountId", DM),
     ),
+    ("dm_send_gif", TargetSpec::Field("peerAccountId", DM)),
+    ("dm_send_sticker", TargetSpec::Field("peerAccountId", DM)),
+    ("dm_sticker_bytes", TargetSpec::Field("peerAccountId", DM)),
     (
         "edit_direct_message",
         TargetSpec::Field("peerAccountId", DM),
@@ -51,6 +58,13 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         "react_to_direct_message",
         TargetSpec::Field("peerAccountId", DM),
     ),
+    ("send_direct_poll", TargetSpec::Field("peerAccountId", DM)),
+    ("direct_poll_voters", TargetSpec::Field("peerAccountId", DM)),
+    (
+        "set_direct_poll_vote",
+        TargetSpec::Field("peerAccountId", DM),
+    ),
+    ("end_direct_poll", TargetSpec::Field("peerAccountId", DM)),
     (
         "delete_direct_message",
         TargetSpec::Field("peerAccountId", DM),
@@ -144,9 +158,34 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         TargetSpec::Field("spaceId", ROOM),
     ),
     ("scoped_send_message", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_send_gif", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_send_sticker", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_sticker_bytes", TargetSpec::Field("spaceId", ROOM)),
+    (
+        "scoped_expressions_list",
+        TargetSpec::Field("spaceId", ROOM),
+    ),
+    (
+        "scoped_expressions_item_bytes",
+        TargetSpec::Field("spaceId", ROOM),
+    ),
+    ("scoped_expressions_add", TargetSpec::Field("spaceId", ROOM)),
+    (
+        "scoped_expressions_remove",
+        TargetSpec::Field("spaceId", ROOM),
+    ),
+    ("scoped_giphy_rating", TargetSpec::Field("spaceId", ROOM)),
+    (
+        "scoped_giphy_rating_set",
+        TargetSpec::Field("spaceId", ROOM),
+    ),
     ("scoped_edit_message", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_delete_message", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_set_reaction", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_create_poll", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_set_poll_vote", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_poll_voters", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_end_poll", TargetSpec::Field("spaceId", ROOM)),
     (
         "scoped_mark_channel_read",
         TargetSpec::Field("spaceId", ROOM),
@@ -598,6 +637,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "word-filter settings and the caller's own draft only; no stored message.",
     ),
     (
+        "screen_share_push_frames",
+        "the raw body is the caller's own outgoing share frames; it names no chat.",
+    ),
+    (
         "screen_share_report_media_error",
         "media error metadata only; no message content.",
     ),
@@ -678,13 +721,12 @@ pub(crate) const FREE: &[&str] = &[
     "accounts_add",
     "accounts_avatar",
     "accounts_bind_ui",
-    "accounts_keep_inactive_connected",
     "accounts_list",
     "accounts_remove",
     "accounts_rename",
     "accounts_report_unread",
     "accounts_set_auto_open",
-    "accounts_set_keep_inactive_connected",
+    "accounts_set_while_inactive",
     "accounts_switch",
     "acknowledge_startup_store_notice",
     "answer_pairing_words",
@@ -745,6 +787,9 @@ pub(crate) const FREE: &[&str] = &[
     "enable_device_admin",
     "export_account_backup",
     "export_logs",
+    "expressions_delete",
+    "expressions_import",
+    "expressions_sticker_bytes",
     "fetch_link_image",
     "fetch_link_media",
     "fetch_link_metadata",
@@ -823,6 +868,7 @@ pub(crate) const FREE: &[&str] = &[
     "rotate_permanent_friend_code",
     "runtime_e2e_drop_files",
     "runtime_e2e_set_backup_path",
+    "runtime_e2e_store_fingerprint",
     "salvage_import",
     "salvage_scan",
     "salvage_skip",
@@ -976,7 +1022,6 @@ pub(crate) const FREE: &[&str] = &[
     "skip_restore_backup_search",
     "space_join_link_code",
     "space_short_codes",
-    "stage_pasted_attachment",
     "stage_restore_account_backup",
     "start_account_restore_empty",
     "start_device_pairing",
@@ -998,6 +1043,7 @@ pub(crate) const FREE: &[&str] = &[
     "webxdc_catalog_fetch",
     "webxdc_close",
     "webxdc_e2e_deliver_update",
+    "webxdc_e2e_native_windows",
     "webxdc_e2e_open_hostile",
     "webxdc_e2e_probe_snapshot",
     "webxdc_e2e_probe_proxy",
@@ -1017,17 +1063,18 @@ pub(crate) enum Decision {
     Pass,
 }
 
-/// Whether `command` with `payload` may run now.
+/// Whether `command` with `payload` and request `headers` may run now.
 pub(crate) fn before_command(
     state: &DesktopState,
     command: &str,
     payload: &InvokeBody,
+    headers: &HeaderMap,
 ) -> Decision {
     if let Some(spec) = TARGETS
         .iter()
         .find(|(name, _)| *name == command)
         .map(|(_, spec)| spec)
-        && refuses(state, spec, payload)
+        && refuses(state, spec, payload, headers)
     {
         return Decision::Refused;
     }
@@ -1043,8 +1090,12 @@ pub(crate) fn guarded<R: Runtime>(
         let Some(state) = crate::account_host::current(webview.app_handle()) else {
             return handler(invoke);
         };
-        if before_command(&state, invoke.message.command(), invoke.message.payload())
-            == Decision::Refused
+        if before_command(
+            &state,
+            invoke.message.command(),
+            invoke.message.payload(),
+            invoke.message.headers(),
+        ) == Decision::Refused
         {
             invoke
                 .resolver
@@ -1056,8 +1107,34 @@ pub(crate) fn guarded<R: Runtime>(
 }
 
 /// Whether `spec`'s target is locked and the session is closed: the guard's one question.
-pub(crate) fn refuses(state: &DesktopState, spec: &TargetSpec, payload: &InvokeBody) -> bool {
-    target_from_payload(spec, payload).is_some_and(|target| state.chat_lock_blocks(target))
+pub(crate) fn refuses(
+    state: &DesktopState,
+    spec: &TargetSpec,
+    payload: &InvokeBody,
+    headers: &HeaderMap,
+) -> bool {
+    target_from_request(spec, payload, headers).is_some_and(|target| state.chat_lock_blocks(target))
+}
+
+fn target_from_request(
+    spec: &TargetSpec,
+    payload: &InvokeBody,
+    headers: &HeaderMap,
+) -> Option<ChatLockTarget> {
+    match spec {
+        TargetSpec::PasteHeader => paste_target(payload, headers),
+        _ => target_from_payload(spec, payload),
+    }
+}
+
+/// A paste names its tray inside its piece header, the body being the file's raw bytes.
+fn paste_target(payload: &InvokeBody, headers: &HeaderMap) -> Option<ChatLockTarget> {
+    let header = crate::composer_attachment_commands::paste_header(headers, payload);
+    let piece = crate::state::pasted_header(header).ok()?;
+    match piece.target() {
+        crate::state::PastedTarget::Dm { peer_account_id } => target_from_hex(peer_account_id, DM),
+        crate::state::PastedTarget::Space { space_id, .. } => target_from_hex(space_id, ROOM),
+    }
 }
 
 fn target_from_payload(spec: &TargetSpec, payload: &InvokeBody) -> Option<ChatLockTarget> {
@@ -1085,6 +1162,7 @@ fn target_from_payload(spec: &TargetSpec, payload: &InvokeBody) -> Option<ChatLo
             .get(*key)
             .and_then(|value| target_from_value(value, *kind)),
         TargetSpec::Download(key) => payload.get(*key).and_then(download_target),
+        TargetSpec::PasteHeader => None,
     }
 }
 
@@ -1116,7 +1194,10 @@ fn raw_id(value: &Value) -> Option<[u8; 32]> {
 }
 
 fn target_from_value(value: &Value, kind: ChatLockKind) -> Option<ChatLockTarget> {
-    let id = value.as_str()?;
+    target_from_hex(value.as_str()?, kind)
+}
+
+fn target_from_hex(id: &str, kind: ChatLockKind) -> Option<ChatLockTarget> {
     let bytes = data_encoding::HEXLOWER.decode(id.as_bytes()).ok()?;
     let bytes: [u8; 32] = bytes.try_into().ok()?;
     if crate::state::encode_id(&bytes) != id {
@@ -1323,6 +1404,64 @@ mod tests {
             assert!(FREE.contains(name), "{name} is not a free command");
             assert!(!reason.trim().is_empty(), "{name} needs a reason");
         }
+        // A command that takes the raw `Request` reads headers and a body no argument name
+        // shows (desktop-host-2 M1: the paste names its chat in a header).
+        let targets: BTreeSet<&str> = TARGETS.iter().map(|(name, _)| *name).collect();
+        let raw = raw_request_commands();
+        assert!(
+            raw.contains("stage_pasted_attachment"),
+            "the parse found the raw-request commands: {raw:?}"
+        );
+        for name in &raw {
+            assert!(
+                targets.contains(name.as_str()) || metadata.contains(name.as_str()),
+                "{name} takes the raw request: put it in TARGETS or in METADATA_ONLY with a reason"
+            );
+        }
+    }
+
+    /// The commands whose signature takes Tauri's raw `Request<'_>`, read from the sources.
+    fn raw_request_commands() -> BTreeSet<String> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut pending = vec![root];
+        let mut names = BTreeSet::new();
+        while let Some(directory) = pending.pop() {
+            for entry in std::fs::read_dir(&directory).expect("the command sources are readable") {
+                let path = entry.expect("a source entry is readable").path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                // This file names the marker in its own tests.
+                if path.extension().is_none_or(|extension| extension != "rs")
+                    || path
+                        .file_name()
+                        .is_some_and(|name| name == "chat_lock_guard.rs")
+                {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).expect("a source is readable");
+                for (marker, _) in source.match_indices("#[tauri::command") {
+                    let after = &source[marker..];
+                    let Some(function) = after.find("fn ") else {
+                        continue;
+                    };
+                    let signature = &after[function + "fn ".len()..];
+                    let end = signature.find('{').unwrap_or(signature.len());
+                    if signature[..end].contains("Request<'_>") {
+                        names.insert(
+                            signature
+                                .chars()
+                                .take_while(|character| {
+                                    character.is_alphanumeric() || *character == '_'
+                                })
+                                .collect(),
+                        );
+                    }
+                }
+            }
+        }
+        names
     }
 
     fn payload_for(spec: &TargetSpec, dm: &str, room: &str) -> InvokeBody {
@@ -1345,8 +1484,108 @@ mod tests {
                 let id: Vec<serde_json::Value> = id.iter().map(|byte| (*byte).into()).collect();
                 serde_json::json!({ *key: { "dm": [id] } })
             }
+            // Android's shape: the piece header and the bytes both travel in the JSON body.
+            TargetSpec::PasteHeader => serde_json::json!({
+                "header": paste_header_for(serde_json::json!({ "kind": "dm", "peerAccountId": dm })),
+                "piece": data_encoding::BASE64.encode(b"abc"),
+            }),
         };
         InvokeBody::Json(body)
+    }
+
+    /// The base64 piece header the page sends with the first (and here only) piece of a paste.
+    fn paste_header_for(target: serde_json::Value) -> String {
+        let piece = serde_json::json!({
+            "target": target,
+            "base": null,
+            "fileName": "note.txt",
+            "size": 3,
+            "upload": null,
+        });
+        data_encoding::BASE64.encode(piece.to_string().as_bytes())
+    }
+
+    /// Opus desktop-host-2 M1: a paste names its tray only inside its piece header. A paste to a
+    /// locked DM or Space is refused in both shapes the page sends (desktop: raw bytes plus the
+    /// `x-yappers-paste` header; Android: one JSON body); a paste to an unlocked DM passes the
+    /// guard and stages.
+    #[tokio::test]
+    async fn a_paste_to_a_locked_chat_is_refused_and_an_unlocked_one_stages() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let locked_dm = crate::state::encode_id(&[7; 32]);
+        let locked_room = crate::state::encode_id(&[8; 32]);
+        let open_dm = crate::state::encode_id(&[9; 32]);
+        state.chat_lock_set_session_for_test(true);
+        for target in [format!("dm:{locked_dm}"), format!("group:{locked_room}")] {
+            state
+                .chat_lock_set(
+                    &target,
+                    true,
+                    crate::state::ChatLockGate {
+                        password: None,
+                        use_password: true,
+                        reason: String::new(),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        state.chat_lock_set_session_for_test(false);
+
+        let dm = |peer: &str| serde_json::json!({ "kind": "dm", "peerAccountId": peer });
+        let desktop = |target: serde_json::Value| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                crate::state::PASTED_HEADER,
+                paste_header_for(target).parse().unwrap(),
+            );
+            (InvokeBody::Raw(b"abc".to_vec()), headers)
+        };
+        let android = |target: serde_json::Value| {
+            (
+                InvokeBody::Json(serde_json::json!({
+                    "header": paste_header_for(target),
+                    "piece": data_encoding::BASE64.encode(b"abc"),
+                })),
+                HeaderMap::new(),
+            )
+        };
+        let space = serde_json::json!({
+            "kind": "space",
+            "spaceId": locked_room,
+            "channelId": crate::state::encode_id(&[10; 32]),
+        });
+        for (body, headers) in [
+            desktop(dm(&locked_dm)),
+            android(dm(&locked_dm)),
+            desktop(space.clone()),
+            android(space),
+        ] {
+            assert_eq!(
+                before_command(&state, "stage_pasted_attachment", &body, &headers),
+                Decision::Refused,
+                "a paste into a locked chat's tray must be refused"
+            );
+        }
+
+        for (body, headers) in [desktop(dm(&open_dm)), android(dm(&open_dm))] {
+            assert_eq!(
+                before_command(&state, "stage_pasted_attachment", &body, &headers),
+                Decision::Pass,
+                "a paste into an unlocked DM must pass the guard"
+            );
+            let header = crate::composer_attachment_commands::paste_header(&headers, &body);
+            let piece = crate::state::pasted_header(header).unwrap();
+            assert!(
+                matches!(
+                    state.stage_pasted(piece, b"abc").unwrap(),
+                    crate::state::PasteProgress::Done { .. }
+                ),
+                "the unlocked DM's paste must stage"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1385,18 +1624,25 @@ mod tests {
         let room_hex = crate::state::encode_id(&[8; 32]);
         for (name, spec) in TARGETS {
             let body = payload_for(spec, &dm_hex, &room_hex);
-            assert!(refuses(&state, spec, &body), "{name} must be refused");
+            assert!(
+                refuses(&state, spec, &body, &HeaderMap::new()),
+                "{name} must be refused"
+            );
         }
         // A typed target names its kind, so the same direct payload also refuses.
         assert!(refuses(
             &state,
             &TargetSpec::Typed("target"),
-            &payload_for(&TargetSpec::Typed("target"), &dm_hex, &room_hex)
+            &payload_for(&TargetSpec::Typed("target"), &dm_hex, &room_hex),
+            &HeaderMap::new()
         ));
         state.chat_lock_set_session_for_test(true);
         for (name, spec) in TARGETS {
             let body = payload_for(spec, &dm_hex, &room_hex);
-            assert!(!refuses(&state, spec, &body), "{name} must run while open");
+            assert!(
+                !refuses(&state, spec, &body, &HeaderMap::new()),
+                "{name} must run while open"
+            );
         }
     }
 
@@ -1475,21 +1721,21 @@ mod tests {
         let target = InvokeBody::Json(serde_json::json!({ "peerAccountId": peer }));
 
         assert_eq!(
-            before_command(&state, "chat_lock_status", &free),
+            before_command(&state, "chat_lock_status", &free, &HeaderMap::new()),
             Decision::Pass
         );
         assert_eq!(
-            before_command(&state, "send_direct_message", &target),
+            before_command(&state, "send_direct_message", &target, &HeaderMap::new()),
             Decision::Pass,
             "the session is open"
         );
         tokio::time::advance(std::time::Duration::from_secs(4 * 60)).await;
         assert_eq!(
-            before_command(&state, "chat_lock_status", &free),
+            before_command(&state, "chat_lock_status", &free, &HeaderMap::new()),
             Decision::Pass
         );
         assert_eq!(
-            before_command(&state, "send_direct_message", &target),
+            before_command(&state, "send_direct_message", &target, &HeaderMap::new()),
             Decision::Pass
         );
         tokio::time::advance(std::time::Duration::from_millis(

@@ -94,6 +94,7 @@ mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
 mod scoped_channel_permission_commands;
 mod scoped_commands;
+mod scoped_expressions_commands;
 mod scoped_moderation_commands;
 mod scoped_role_commands;
 mod scoped_settings_commands;
@@ -102,6 +103,8 @@ mod scoped_word_filter_commands;
 mod screen_share_commands;
 #[cfg(target_os = "macos")]
 mod screen_share_native_commands;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod seeder_pool;
 mod server_link_commands;
 mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -269,7 +272,7 @@ pub(crate) fn shutdown_on_worker(
     let app = app.clone();
     block_on_worker(async move {
         if let Some(host) = app.try_state::<account_host::AccountHost>() {
-            host.stop_all_light_runtimes().await;
+            host.stop_all_inactive_runtimes().await;
         }
         let runtime = crate::account_host::current_runtime(app.app_handle())?;
         let state = std::sync::Arc::clone(runtime.state());
@@ -566,8 +569,7 @@ pub fn run() {
             account_slots_commands::accounts_remove,
             account_slots_commands::accounts_rename,
             account_slots_commands::accounts_set_auto_open,
-            account_slots_commands::accounts_keep_inactive_connected,
-            account_slots_commands::accounts_set_keep_inactive_connected,
+            account_slots_commands::accounts_set_while_inactive,
             account_slots_commands::accounts_avatar,
             commands::accounts_report_unread,
             startup_recovery::retry_startup_open,
@@ -600,6 +602,8 @@ pub fn run() {
             webxdc::webxdc_e2e_probe_snapshot,
             #[cfg(all(desktop, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_probe_proxy,
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_native_windows,
             #[cfg(all(desktop, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_write_report,
             commands::get_app_snapshot,
@@ -646,12 +650,19 @@ pub fn run() {
             commands::get_conversation_page_around,
             commands::get_conversation_placeholders,
             commands::send_direct_message,
+            commands::dm_send_gif,
+            commands::dm_send_sticker,
+            commands::dm_sticker_bytes,
             commands::pending_sends_put,
             commands::pending_sends_list,
             commands::pending_sends_mark,
             commands::pending_sends_discard,
             commands::edit_direct_message,
             commands::react_to_direct_message,
+            commands::send_direct_poll,
+            commands::direct_poll_voters,
+            commands::set_direct_poll_vote,
+            commands::end_direct_poll,
             commands::pin_direct_message,
             commands::pinned_direct_messages,
             commands::send_dm_typing,
@@ -787,6 +798,18 @@ pub fn run() {
             scoped_commands::scoped_channel_messages,
             scoped_commands::scoped_channel_messages_around,
             scoped_commands::scoped_send_message,
+            scoped_commands::scoped_send_gif,
+            scoped_expressions_commands::scoped_send_sticker,
+            scoped_expressions_commands::scoped_sticker_bytes,
+            scoped_expressions_commands::scoped_expressions_list,
+            scoped_expressions_commands::scoped_expressions_item_bytes,
+            scoped_expressions_commands::scoped_expressions_add,
+            scoped_expressions_commands::scoped_expressions_remove,
+            scoped_expressions_commands::scoped_giphy_rating,
+            scoped_expressions_commands::scoped_giphy_rating_set,
+            scoped_expressions_commands::expressions_import,
+            scoped_expressions_commands::expressions_delete,
+            scoped_expressions_commands::expressions_sticker_bytes,
             scoped_commands::scoped_edit_message,
             scoped_commands::scoped_delete_message,
             scoped_commands::scoped_mark_channel_read,
@@ -805,6 +828,10 @@ pub fn run() {
             scoped_commands::scoped_targeted_invites,
             scoped_commands::scoped_redeem_invite_link,
             scoped_commands::scoped_set_reaction,
+            scoped_commands::scoped_create_poll,
+            scoped_commands::scoped_set_poll_vote,
+            scoped_commands::scoped_poll_voters,
+            scoped_commands::scoped_end_poll,
             scoped_commands::scoped_message_reactors,
             scoped_commands::scoped_pin_message,
             scoped_commands::scoped_unpin_message,
@@ -995,6 +1022,8 @@ pub fn run() {
             runtime_e2e::runtime_e2e_drop_files,
             #[cfg(feature = "runtime-e2e")]
             runtime_e2e::runtime_e2e_set_backup_path,
+            #[cfg(feature = "runtime-e2e")]
+            runtime_e2e::runtime_e2e_store_fingerprint,
             composer_attachment_commands::add_dropped_dm_attachments,
             mailbox_commands::mailbox_settings,
             mailbox_commands::check_mailbox_change,
@@ -1091,7 +1120,7 @@ fn spawn_startup_open(app: tauri::AppHandle) {
                 // eligible ready slot starts its light runtime.
                 startup.set_failure(None);
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                account_host::spawn_light_reconcile(&app);
+                account_host::spawn_inactive_reconcile(&app);
             }
             Err(failure) => {
                 // A root failure moves the root itself on Start fresh, which is the directory
@@ -1225,10 +1254,20 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     spawn_content_gc(app.clone(), runtime);
     spawn_backup_production(runtime);
     spawn_device_cleanup_resume(runtime);
+    spawn_owed_poll_definitions(runtime);
     if let Ok(status) = state.app_lock_status() {
         mirror_privacy_cover(status.password_set());
     }
-    content_signals::spawn(runtime);
+    content_signals::spawn(app, runtime);
+}
+
+/// Polls: sends the definitions this device's own DM poll messages still owe
+/// after a quit or crash between the message and its definition.
+fn spawn_owed_poll_definitions(runtime: &std::sync::Arc<account_host::AccountRuntime>) {
+    let state = std::sync::Arc::clone(runtime.state());
+    runtime.spawn("owed-poll-definitions", async move {
+        state.resume_owed_poll_definitions().await;
+    });
 }
 
 /// L5: finishes a removed device's message cleanup a quit or crash left half done.

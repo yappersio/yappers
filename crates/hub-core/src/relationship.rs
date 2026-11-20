@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    codec::{
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
+        encode_canonical_body,
+    },
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, FriendRequestId, ManifestId, RelationshipEventId},
     limits::{
@@ -118,10 +121,13 @@ impl RelationshipEventIdBody {
             let body = decode_selected::<RelationshipContactRemoved>(&self.event_body)?;
             self.validate_nested_peer(body.peer_account)?;
             self.validate_parent_reference(body.accepted_event_id)
-        } else {
-            // A kind this build does not know (P-FORWARD-COMPAT): the signed event stays a lane
-            // link, counted and chained, whose opaque body has no effect here.
+        } else if self.event_kind.code().is_multiple_of(2) {
+            // An unknown even kind (P-FORWARD-COMPAT): the signed event stays a lane link,
+            // counted and chained, whose opaque body has no effect here.
             Ok(())
+        } else {
+            // An unknown odd kind is one this build must refuse, never skip.
+            Err(RelationshipShapeError::Unknown(self.event_kind.code()))
         }
     }
 
@@ -269,6 +275,8 @@ pub enum RelationshipShapeError {
     CausalParentsNotSortedUnique,
     #[error("relationship event body does not match its canonical selected kind")]
     InvalidEventBody,
+    #[error("relationship event kind {0} needs a newer app")]
+    Unknown(u16),
     #[error("selected relationship event body peer does not match outer peer")]
     SelectedBodyPeerMismatch,
     #[error("selected relationship event reference must appear in causal parents")]
@@ -289,6 +297,17 @@ pub enum RelationshipShapeError {
     MissingPredecessor,
     #[error("relationship predecessor sequence is not exactly one lower")]
     InvalidPredecessorSequence,
+}
+
+impl RelationshipShapeError {
+    /// The codec's view: a kind this build does not know becomes an unknown part, so a caller
+    /// can tell "needs a newer app" apart from a malformed event.
+    fn canonical(self) -> CanonicalShapeError {
+        match self {
+            Self::Unknown(code) => CanonicalShapeError::unknown(code),
+            _ => CanonicalShapeError::new("invalid relationship event"),
+        }
+    }
 }
 
 canonical_body!(
@@ -313,28 +332,28 @@ canonical_body!(
     RelationshipEventIdBody,
     "relationship-event-id-body-v1",
     SIGNED_RELATIONSHIP_EVENT_BYTES,
-    RelationshipEventIdBody::validate_shape;
+    RelationshipEventIdBody::validate_shape => RelationshipShapeError::canonical;
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     RelationshipEventUnsigned,
     "relationship-event-unsigned-v1",
     SIGNED_RELATIONSHIP_EVENT_BYTES,
-    RelationshipEventUnsigned::validate_integrity;
+    RelationshipEventUnsigned::validate_integrity => RelationshipShapeError::canonical;
     forward_ext = id_body, crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     SignedRelationshipEvent,
     "signed-relationship-event-v1",
     SIGNED_RELATIONSHIP_EVENT_BYTES,
-    SignedRelationshipEvent::validate_integrity;
+    SignedRelationshipEvent::validate_integrity => RelationshipShapeError::canonical;
     nested = |value: &SignedRelationshipEvent| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     RelationshipLaneProof,
     "relationship-lane-proof-v1",
     RELATIONSHIP_LANE_PROOF_BYTES,
-    RelationshipLaneProof::validate_shape;
+    RelationshipLaneProof::validate_shape => RelationshipShapeError::canonical;
     nested = |value: &RelationshipLaneProof| {
 for nested_0 in value.events.as_slice() {
 crate::codec::validate_nested_body(nested_0)?;
@@ -371,7 +390,7 @@ mod unknown_ext_tests {
             previous_event_id: None,
             causal_parents: crate::bounded::BoundedVec::new(Vec::new()).unwrap(),
             created_at_ms: 5,
-            event_kind: RelationshipEventKind::from_code(9).unwrap(),
+            event_kind: RelationshipEventKind::from_code(6).unwrap(),
             event_body: crate::bounded::BoundedBytes::new(Vec::new()).unwrap(),
             ext,
         };

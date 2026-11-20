@@ -103,6 +103,15 @@ impl DmSiblingCarrierSubject {
             | LogSubject::Pin {
                 peer_account_id, ..
             }
+            | LogSubject::PollDefinition {
+                peer_account_id, ..
+            }
+            | LogSubject::PollVote {
+                peer_account_id, ..
+            }
+            | LogSubject::PollEnd {
+                peer_account_id, ..
+            }
             | LogSubject::ShareDecision {
                 peer_account_id, ..
             } => peer_account_id,
@@ -119,6 +128,9 @@ impl DmSiblingCarrierSubject {
             LogSubject::Delete { .. } => DmHistoryEntryKind::DELETE,
             LogSubject::Read { .. } => DmHistoryEntryKind::READ,
             LogSubject::Pin { .. } => DmHistoryEntryKind::PIN,
+            LogSubject::PollDefinition { .. } => DmHistoryEntryKind::POLL,
+            LogSubject::PollVote { .. } => DmHistoryEntryKind::POLL_VOTE,
+            LogSubject::PollEnd { .. } => DmHistoryEntryKind::POLL_END,
             LogSubject::ShareDecision { .. } => DmHistoryEntryKind::SHARE_DECISION,
         }
     }

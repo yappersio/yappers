@@ -14,8 +14,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 webdriver = ["runtime-e2e", "dep:tauri-plugin-wdio-webdriver"]
-# Unsigned local runtime harnesses only; build.rs refuses product/signing builds.
-runtime-e2e = ["hub-net/swarm-hooks"]
+# Unsigned local runtime harnesses only; build.rs refuses product/signing builds. The store
+# diagnostics (the persisted-row fingerprint) ride this feature so a product build never has them.
+runtime-e2e = ["hub-net/swarm-hooks", "hub-store/store-fingerprint", "hub-store/test-support"]
 # Headless access for the bot swarm test harness (`apps/yappers-swarm`,
 # `src/swarm_hooks.rs`), with hub-app's modified-client switches for its
 # spammer bots (off until a bot sets them); no product build turns it on.
@@ -23,6 +24,9 @@ swarm-hooks = ["hub-app/swarm-hooks"]
 # mimalloc as the global allocator (main.rs, and lib.rs on mobile), tuned to hand freed memory
 # back to the OS at once (`tune_mimalloc`); off unless a build asks for it, for the memory A/B.
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
+# The release gate's N+1 fixture only: a synthetic next store schema and migration step. Never
+# enable it for a release build; build.rs refuses it without HUB_UPDATER_GATE_FIXTURE=1.
+updater-gate-fixture = ["hub-store/updater-gate-fixture"]
 
 [build-dependencies]
 cc = "=1.2.66"
@@ -84,11 +88,17 @@ tauri-plugin-single-instance = { version = "=2.4.3", features = ["deep-link"] }
 tauri-plugin-deep-link = "=2.4.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The seeder pool's thread nice value (seeder_pool.rs): the workspace's libc, which the macOS
+# build already names and every Linux build already compiles; nothing new is fetched.
+libc.workspace = true
 tauri-plugin-wdio-webdriver = { version = "=1.3.0-next.1", optional = true }
 # The screen capture permission handler (T13, `screen_share_commands.rs`): the
 # version wry and Tauri already lock, with the WebKitGTK 2.40 API the child
 # runner's ITP switch needs; nothing new is fetched.
 webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
+# The platform smoke's native window count (`webxdc_e2e_native_windows`): the
+# version wry and Tauri already lock; nothing new is fetched.
+gtk = "=0.18.2"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
 hub-audio-platform.workspace = true
@@ -99,6 +109,9 @@ ndk-context = "=0.1.1"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 rustls = { version = "=0.23.46", default-features = false, features = ["ring"] }
+# setAlternateIconName (app_icon_commands.rs); both are already locked for wry and macOS.
+objc2 = "=0.6.4"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 # The raw child webview the mini app runner builds with Tauri absent (note 33
@@ -210,6 +223,7 @@ objc2-web-kit = { version = "=0.3.2", default-features = false, features = [
     "objc2-app-kit",
     "WKContentRuleList",
     "WKContentRuleListStore",
+    "WKPreferences",
     "WKUserContentController",
     "WKWebView",
     "WKWebViewConfiguration",

@@ -23,6 +23,9 @@ function row(overrides) {
     pushWaiting: false,
     autoOpen: false,
     unreadCount: 0,
+    whileInactive: "light",
+    inactiveEligible: true,
+    passwordSealed: false,
     ...overrides,
   };
 }
@@ -46,6 +49,7 @@ const WORK_ROW = row({
   displayName: "Deniz Yılmaz",
   accountId: accountId("work"),
   lastActiveAtMs: minutesAgo(60 * 20),
+  whileInactive: "seeder",
 });
 
 const FIVE = [
@@ -58,6 +62,9 @@ const FIVE = [
     accountId: accountId("mert-account"),
     lastActiveAtMs: minutesAgo(60 * 24 * 3),
     pushWaiting: true,
+    whileInactive: "off",
+    inactiveEligible: false,
+    passwordSealed: true,
   }),
   row({
     slot: OLD,

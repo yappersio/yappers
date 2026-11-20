@@ -10,7 +10,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    channel_message_payload::TextRef,
+    channel_message_payload::{TextRef, TextRefTarget},
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
@@ -248,6 +248,7 @@ fn send(
             None,
             None,
             at_ms + 1,
+            None,
         )
         .expect("send a message")
         .operation_id
@@ -333,6 +334,158 @@ async fn a_mention_wakes_an_asleep_member_once_and_ordinary_messages_do_not() {
         )
         .await;
     assert_eq!(records.lock().unwrap().len(), 1);
+}
+
+/// Authors one message naming `role_id` in `text`.
+fn send_role(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    text: &str,
+    role_id: RoomOperationId,
+    at_ms: u64,
+) -> RoomOperationId {
+    let scoped = author.app.scoped_rooms();
+    scoped
+        .ensure_writer_lane(author.device(), room_id, channel_id, at_ms)
+        .expect("open the author's writer lane");
+    let refs = vec![TextRef {
+        start: 0,
+        end: text.len(),
+        target: TextRefTarget::Role(role_id),
+    }];
+    scoped
+        .author_text(
+            author.device(),
+            room_id,
+            channel_id,
+            text,
+            &refs,
+            None,
+            None,
+            at_ms + 1,
+            None,
+        )
+        .expect("send a role mention")
+        .operation_id
+}
+
+/// Review scoped-room-rest: a role assigned after the waker index was built
+/// still receives the mention; the role change drops the cached index.
+#[tokio::test]
+async fn a_role_assigned_after_the_index_was_built_receives_its_mention() {
+    let owner = TestAccount::create("space-waker-roles-owner");
+    let member = TestAccount::create("space-waker-roles-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room_id]));
+    owner
+        .app
+        .store()
+        .set_space_wake_registration(
+            room_id,
+            member.account_id(),
+            member.device_id(),
+            &registration(room_id),
+        )
+        .unwrap();
+    let (delivery, records) = SpaceWakeDelivery::recording();
+    let session = owner.unlocked.duplicate_vault_session().unwrap();
+    let (device, _endpoint) = session.into_parts();
+    let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
+
+    // The first ordinary message builds the index while the member has no
+    // roles.
+    let ordinary = send(&owner, room_id, channel_id, "just talking", None, 1_100);
+    waker
+        .wake_message(
+            (room_id, channel_id, ordinary),
+            1_101,
+            11_101,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert!(records.lock().unwrap().is_empty());
+
+    let role = owner
+        .app
+        .scoped_rooms()
+        .define_role(
+            owner.device(),
+            room_id,
+            "Crew",
+            hub_core::room_permissions::RoomPermissions::VIEW_CHANNEL,
+            crate::scoped_room::ScopedRoleLook::default(),
+            1_200,
+        )
+        .expect("define the role");
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(owner.device(), room_id, role, member.account_id(), 1_210)
+        .expect("assign the role");
+
+    let mention = send_role(&owner, room_id, channel_id, "@Crew", role, 1_300);
+    waker
+        .wake_message(
+            (room_id, channel_id, mention),
+            1_301,
+            11_301,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert_eq!(
+        records.lock().unwrap().len(),
+        1,
+        "a role assigned after the index was built still wakes its holder"
+    );
+}
+
+/// Review scoped-room-rest: an ordinary message with no reference and no
+/// `ALL` registration checks no channel reader set; the waker's work grows
+/// with the message's targets, not with the member count.
+#[tokio::test]
+async fn an_ordinary_message_builds_no_channel_reader_set() {
+    let owner = TestAccount::create("space-waker-cost-owner");
+    let member = TestAccount::create("space-waker-cost-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_waker_spaces(BTreeSet::from([room_id]));
+    owner
+        .app
+        .store()
+        .set_space_wake_registration(
+            room_id,
+            member.account_id(),
+            member.device_id(),
+            &registration(room_id),
+        )
+        .unwrap();
+    let (delivery, records) = SpaceWakeDelivery::recording();
+    let session = owner.unlocked.duplicate_vault_session().unwrap();
+    let (device, _endpoint) = session.into_parts();
+    let mut waker = SpaceWaker::new(Arc::clone(&owner.app), Arc::new(device), delivery);
+    hub_room::GovernanceState::take_channel_reader_calls_for_test();
+
+    let ordinary = send(&owner, room_id, channel_id, "just talking", None, 1_100);
+    waker
+        .wake_message(
+            (room_id, channel_id, ordinary),
+            1_101,
+            11_101,
+            tokio::time::Instant::now(),
+        )
+        .await;
+    assert!(records.lock().unwrap().is_empty());
+    assert_eq!(
+        hub_room::GovernanceState::take_channel_reader_calls_for_test(),
+        0,
+        "the waker materialised the channel's readers for an untargeted message"
+    );
 }
 
 /// S10: an expired registration is not a target and is pruned from the store.
@@ -504,6 +657,59 @@ async fn a_plain_member_announcing_mirror_and_waker_hints_with_a_low_device_id_i
     // Only the local device is left standing, and a member never registers
     // with itself.
     assert!(rooms.space_wake_wakers(room_id, now).is_empty());
+}
+
+/// M10: an explicit All choice for one channel must not turn every unconfigured channel into
+/// All; those keep the mentions-only default.
+#[tokio::test]
+async fn a_single_all_channel_stays_a_channel_override() {
+    use hub_core::sibling_wake::WakeChannel;
+
+    let owner = TestAccount::create("space-wake-all-channel");
+    let room_id = RoomId::from_bytes([3; 32]);
+    let all_channel = RoomChannelId::from_bytes([4; 32]);
+    let muted_channel = RoomChannelId::from_bytes([5; 32]);
+    owner
+        .app
+        .set_sibling_wake_interests(
+            owner.account_id(),
+            true,
+            vec![
+                WakeChannel {
+                    room: room_id,
+                    channel: all_channel,
+                    all: true,
+                },
+                WakeChannel {
+                    room: room_id,
+                    channel: muted_channel,
+                    all: false,
+                },
+            ],
+            Vec::new(),
+        )
+        .unwrap();
+    let settings = owner
+        .app
+        .scoped_rooms()
+        .space_wake_settings(owner.account_id(), room_id);
+    assert_eq!(settings.level, SpaceWakeLevel::MENTIONS);
+    assert_eq!(
+        settings
+            .channels
+            .iter()
+            .find(|choice| choice.channel == all_channel)
+            .map(|choice| choice.all),
+        Some(true)
+    );
+    assert_eq!(
+        settings
+            .channels
+            .iter()
+            .find(|choice| choice.channel == muted_channel)
+            .map(|choice| choice.all),
+        Some(false)
+    );
 }
 
 /// M2/M9: the waker's answer carries the revision it holds, so a stale

@@ -586,7 +586,7 @@ impl NativeShare {
     /// keyframe requests reach the capture.
     pub(super) fn observe(self: &Arc<Self>, event: &SharerEventDto) {
         match event {
-            SharerEventDto::KeyframeWanted => {
+            SharerEventDto::KeyframeWanted { .. } => {
                 if let Some(capture) = lock(&self.state).capture.as_ref() {
                     capture.request_keyframe();
                 }
@@ -595,6 +595,7 @@ impl NativeShare {
                 bitrate_bps,
                 fps,
                 resolution,
+                ..
             } => self.target(
                 RateTargets {
                     bitrate_bps: *bitrate_bps,

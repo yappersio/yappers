@@ -6,7 +6,7 @@ use hub_core::{
 
 #[test]
 fn permission_registry_matches_fixed_bit_and_byte_vectors() {
-    let vectors: [(RoomPermissions, u64, &[u8]); 24] = [
+    let vectors: [(RoomPermissions, u64, &[u8]); 26] = [
         (RoomPermissions::NONE, 0, &[0]),
         (RoomPermissions::VIEW_CHANNEL, 1, &[1]),
         (RoomPermissions::SEND_MESSAGE, 2, &[2]),
@@ -28,6 +28,7 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
         (RoomPermissions::STREAM, 65536, &[0x80, 0x80, 4]),
         (RoomPermissions::EDIT_INFO, 131072, &[0x80, 0x80, 8]),
         (RoomPermissions::MIRROR_SPACE, 262144, &[0x80, 0x80, 16]),
+        (RoomPermissions::INSTALL_APP, 1 << 19, &[0x80, 0x80, 32]),
         (RoomPermissions::USE_SOUNDBOARD, 1 << 20, &[0x80, 0x80, 64]),
         (
             RoomPermissions::MANAGE_SOUNDS,
@@ -35,9 +36,14 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
             &[0x80, 0x80, 0x80, 1],
         ),
         (
+            RoomPermissions::MANAGE_EXPRESSIONS,
+            1 << 22,
+            &[0x80, 0x80, 0x80, 2],
+        ),
+        (
             RoomPermissions::ALL_ASSIGNABLE,
-            0x37ffff,
-            &[0xff, 0xff, 0xdf, 1],
+            0x7fffff,
+            &[0xff, 0xff, 0xff, 3],
         ),
     ];
     for (permission, bits, encoded) in vectors {
@@ -61,7 +67,7 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
 /// such a bit grants nothing and asks for nothing.
 #[test]
 fn permission_mask_keeps_unknown_bits_which_grant_nothing() {
-    for bit in [19, 40, 63] {
+    for bit in [23, 40, 63] {
         for known in [0, RoomPermissions::ALL_ASSIGNABLE.bits()] {
             let bits = (1_u64 << bit) | known;
             let mask = RoomPermissions::from_bits(bits);
@@ -90,10 +96,10 @@ fn permission_mask_keeps_unknown_bits_which_grant_nothing() {
         (1 << 40) | RoomPermissions::SEND_MESSAGE.bits()
     );
     assert!(edited.contains(RoomPermissions::SEND_MESSAGE));
-    // The soundboard bits are this build's; approom's bit 19 stays a hole.
+    // INSTALL_APP and the soundboard bits are this build's.
+    assert!(RoomPermissions::ALL_ASSIGNABLE.contains(RoomPermissions::INSTALL_APP));
     assert!(RoomPermissions::ALL_ASSIGNABLE.contains(RoomPermissions::USE_SOUNDBOARD));
     assert!(RoomPermissions::ALL_ASSIGNABLE.contains(RoomPermissions::MANAGE_SOUNDS));
-    assert_eq!(RoomPermissions::ALL_ASSIGNABLE.bits() & (1 << 19), 0);
     // A mask a `u16` wrote reads unchanged.
     let stored = postcard::to_allocvec(&0x3fff_u16).unwrap();
     assert_eq!(

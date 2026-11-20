@@ -79,6 +79,7 @@ impl RoomScopedGenesisIdBody {
             A::ChannelUpdated(_)
             | A::ChannelArchived(_)
             | A::ChannelPlacementSet(_)
+            | A::ChannelAppSet(_)
             | A::CategoryCreated(_)
             | A::CategoryUpdated(_)
             | A::CategoryArchived(_)
@@ -190,6 +191,15 @@ impl RoomSpaceCreatedAction {
     }
 }
 
+extensions! {
+    /// A channel's founding extension region. Its one field marks the hidden,
+    /// members-only expressions channel a Space sticker pack lives in. Even:
+    /// an older client sees an ordinary text channel.
+    pub struct RoomChannelCreatedExt {
+        2 => expressions: (),
+    }
+}
+
 /// The channel's founding record; its context checker binds it to a fresh
 /// channel-authority scope carrying no existing channel proof. Its
 /// `channel_type` is the channel's for good: no other operation carries one.
@@ -203,7 +213,7 @@ pub struct RoomChannelCreatedAction {
     pub channel: RoomChannelIdBody,
     pub name: RoomChannelName,
     pub icon: Option<RoomIconId>,
-    pub ext: OpaqueExtensions,
+    pub ext: RoomChannelCreatedExt,
 }
 
 impl RoomChannelCreatedAction {

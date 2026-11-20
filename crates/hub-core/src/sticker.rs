@@ -1,0 +1,111 @@
+//! Sticker markers: the small identity a sticker message carries beside its
+//! normal attachment.
+//!
+//! A sticker's bytes are an ordinary encrypted attachment; the marker only
+//! names the canonical still WebP's identity so the same picture stays one
+//! sticker across channels, DMs and key epochs, and so a receiver can verify
+//! the bytes it decrypted before rendering them as a sticker. An absent or
+//! invalid marker, a mismatched hash or a badly sized attachment falls back to
+//! the normal attachment view.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{bounded::BoundedString, ids::RoomOperationId};
+
+/// A sticker title's byte bound.
+pub const STICKER_TITLE_BYTES: usize = 64;
+
+/// The largest width or height a sticker may claim, and the size the import
+/// pipeline fits an image inside.
+pub const STICKER_MAX_DIMENSION: u16 = 320;
+
+/// The largest canonical WebP a sticker may be.
+pub const STICKER_MAX_BYTES: u64 = 512 * 1024;
+
+/// A sticker's title, at most 64 bytes, with control characters replaced by
+/// spaces when it is built from a user's file name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerTitle(BoundedString<STICKER_TITLE_BYTES>);
+
+impl StickerTitle {
+    /// Replaces every control character with a space and truncates to the byte
+    /// bound on a character boundary.
+    #[must_use]
+    pub fn sanitized(title: &str) -> Self {
+        let mut cleaned = title
+            .chars()
+            .map(|character| {
+                if character.is_control() {
+                    ' '
+                } else {
+                    character
+                }
+            })
+            .collect::<String>();
+        while cleaned.len() > STICKER_TITLE_BYTES {
+            cleaned.pop();
+        }
+        Self(BoundedString::new(cleaned).expect("a title cut to the bound fits it"))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+/// The identity a sticker message carries beside its one attachment.
+///
+/// `sticker_id` is BLAKE3 of the canonical WebP plaintext, so it survives a
+/// re-encryption: the same sticker sent in a DM and in several Space channels
+/// keeps one identity while each context has its own ciphertext. `pack_item`
+/// is provenance only -- the expressions-channel message the sticker came
+/// from, when it came from a Space pack -- and is never fetched through.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerMarker {
+    pub title: StickerTitle,
+    pub width: u16,
+    pub height: u16,
+    pub sticker_id: [u8; 32],
+    pub pack_item: Option<RoomOperationId>,
+}
+
+impl StickerMarker {
+    /// Checks what a marker alone can: a bounded title, nonzero dimensions
+    /// inside the sticker bound, and a nonzero identity.
+    pub fn validate(&self) -> Result<(), StickerMarkerError> {
+        if self.title.as_str().chars().any(char::is_control) {
+            return Err(StickerMarkerError::Title);
+        }
+        if self.width == 0
+            || self.height == 0
+            || self.width > STICKER_MAX_DIMENSION
+            || self.height > STICKER_MAX_DIMENSION
+        {
+            return Err(StickerMarkerError::Dimensions);
+        }
+        if self.sticker_id == [0; 32] {
+            return Err(StickerMarkerError::Identity);
+        }
+        if self
+            .pack_item
+            .is_some_and(|pack_item| pack_item.as_bytes() == &[0; 32])
+        {
+            return Err(StickerMarkerError::PackItem);
+        }
+        Ok(())
+    }
+}
+
+/// Why a sticker marker is not usable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum StickerMarkerError {
+    #[error("sticker title has a control character")]
+    Title,
+    #[error("sticker dimensions are out of bounds")]
+    Dimensions,
+    #[error("sticker identity is zero")]
+    Identity,
+    #[error("sticker pack item names no operation")]
+    PackItem,
+}

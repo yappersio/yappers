@@ -78,8 +78,9 @@ pub use channel_key_epoch::{
     derive_channel_history_key_commitment, derive_channel_message_key,
     encrypt_channel_attachment_stream_with_epoch, encrypt_channel_attachment_with_epoch,
     encrypt_channel_object_with_epoch, open_channel_attachment_with_epoch,
-    open_channel_history_link, open_channel_object_with_epoch, open_reaction_set,
-    seal_channel_history_link, seal_reaction_set,
+    open_channel_history_link, open_channel_object_with_epoch, open_poll_definition,
+    open_poll_vote, open_reaction_set, seal_channel_history_link, seal_poll_definition,
+    seal_poll_vote, seal_reaction_set,
 };
 pub use channel_object::{
     ChannelObjectCryptoError, EncryptedChannelObject, MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES,
@@ -205,11 +206,12 @@ pub use signing::{
     verify_peer_governance_request_signature, verify_presence_state_signature,
     verify_receipt_for_manifest, verify_relationship_event_signature,
     verify_room_member_profile_card, verify_room_scoped_operation_signature,
-    verify_room_scoped_reaction_state, verify_room_scoped_session_proof_signature,
-    verify_room_target_join_request_signature, verify_root_governance,
-    verify_soundboard_play_signature, verify_typing_signal_signature, verify_video_frame_signature,
-    verify_voice_frame_signature, verify_voice_link_device_proof_signature,
-    verify_voice_state_signature,
+    verify_room_scoped_poll_definition_state, verify_room_scoped_poll_end_state,
+    verify_room_scoped_poll_vote_state, verify_room_scoped_reaction_state,
+    verify_room_scoped_session_proof_signature, verify_room_target_join_request_signature,
+    verify_root_governance, verify_soundboard_play_signature, verify_typing_signal_signature,
+    verify_video_frame_signature, verify_voice_frame_signature,
+    verify_voice_link_device_proof_signature, verify_voice_state_signature,
 };
 pub use space_avatar::{
     EncryptedSpaceAvatar, SpaceAvatarCryptoError, derive_space_avatar_content_id,
