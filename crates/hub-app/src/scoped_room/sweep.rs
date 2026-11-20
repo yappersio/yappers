@@ -826,27 +826,24 @@ impl ScopedSweeps {
         // Watchers `unwatch` ended are reaped here.
         while self.watchers.try_join_next().is_some() {}
         // Multi-account Seeder: every sweep step authors (records, rotations, seals, checkpoints,
-        // attestations, past fixes, invite expiries), so a serving-only app watches no room; an
-        // owed rotation stays owed for the next full open.
-        if app.serving_only() {
-            return;
-        }
+        // attestations, past fixes, invite expiries), so a serving-only app runs none. It only
+        // records what a loss it admits owes (local rows, no signed record), so the next full
+        // open pays it ([`record_owed_room`]).
+        let serving_only = app.serving_only();
         for room_id in room_ids {
             if let btree_map::Entry::Vacant(entry) = self.watched.entry(room_id) {
-                entry.insert(self.watchers.spawn(watch_room(
-                    Arc::clone(app),
-                    Arc::clone(device),
-                    room_id,
-                    self.cancel.clone(),
-                )));
+                let app = Arc::clone(app);
+                let device = Arc::clone(device);
+                let cancel = self.cancel.clone();
+                entry.insert(if serving_only {
+                    self.watchers
+                        .spawn(record_owed_room(app, device, room_id, cancel))
+                } else {
+                    self.watchers
+                        .spawn(watch_room(app, device, room_id, cancel))
+                });
             }
         }
-    }
-
-    /// How many rooms have a watcher.
-    #[cfg(test)]
-    pub(super) fn watched_rooms(&self) -> usize {
-        self.watched.len()
     }
 
     /// ADR 0055 plan slice S37c: ends the watcher of each of `room_ids`, a
@@ -865,6 +862,62 @@ impl ScopedSweeps {
     /// fired.
     pub(super) async fn shutdown(mut self) {
         self.watchers.shutdown().await;
+    }
+}
+
+/// A serving-only app's watcher of one room (multi-account Seeder, review HIGH-2): on the same
+/// arms as [`watch_room`] it records the room's durable owed rotation for a reader loss this
+/// manager device admits, and a non-manager's first sight of each exposed channel. Both are
+/// local rows; it signs nothing, sweeps nothing and pays nothing, so the slot's next full open
+/// (whose watcher pays owed rows at once) rotates the key the removed member held.
+async fn record_owed_room(
+    app: Arc<HubApp>,
+    device: Arc<DeviceKeyBundle>,
+    room_id: RoomId,
+    cancel: CancellationToken,
+) {
+    let mut admissions = app.scoped_room_runtime.subscribe_live(room_id);
+    let mut authority_changes = app.scoped_room_runtime.authority_changes().subscribe();
+    let mut authority_changes_closed = false;
+    let own = app.scoped_rooms().local_account_id().ok();
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            changed = authority_changes.recv(), if !authority_changes_closed => match changed {
+                Ok(account_id) if Some(account_id) == own || room_member(&app, room_id, account_id) => {
+                    owe_room_rotation(&app, &device, room_id);
+                }
+                Ok(_) => {}
+                Err(RecvError::Lagged(_)) => {
+                    owe_room_rotation(&app, &device, room_id);
+                }
+                Err(RecvError::Closed) => authority_changes_closed = true,
+            },
+            received = admissions.recv() => match received {
+                Ok(admission) => {
+                    let inbound = admission
+                        .operations
+                        .iter()
+                        .any(|live| live.path != ScopedAdmissionPath::Broadcast);
+                    let loss = sweep_trigger(&admission).and_then(|(target, _, _)| {
+                        target
+                            .losses
+                            .as_ref()
+                            .is_some_and(|losses| !losses.is_empty())
+                            .then_some(target)
+                    });
+                    if inbound && let Some(target) = loss {
+                        owe_room_rotation(&app, &device, room_id);
+                        note_exposures(&app, room_id, &target).await;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    owe_room_rotation(&app, &device, room_id);
+                }
+                Err(RecvError::Closed) => return,
+            },
+        }
     }
 }
 

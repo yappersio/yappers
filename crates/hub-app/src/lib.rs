@@ -2091,6 +2091,13 @@ impl HubApp {
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
+    /// Test-only: the same store opened in full again (a slot's next full open).
+    #[cfg(test)]
+    pub fn clear_serving_only_for_test(&self) {
+        self.serving_only
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+
     /// Whether this app serves only: it answers, relays and stores what peers send, and authors
     /// no signed record of its own (no Space or channel operation, key seal, rotation,
     /// checkpoint or account-log record).

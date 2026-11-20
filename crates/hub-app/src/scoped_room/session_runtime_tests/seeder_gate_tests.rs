@@ -123,17 +123,25 @@ async fn a_serving_only_app_authors_nothing() {
 }
 
 /// The sweep, whose every step authors (loss records, rotations including an owed one after a
-/// kick, seals, checkpoints, attestations, past fixes), watches no room on a serving-only app.
+/// kick, seals, checkpoints, attestations, past fixes), runs nowhere on a serving-only app: its
+/// room watcher only records owed rotations (`sweep_tests`), and authors nothing here.
 #[tokio::test(start_paused = true)]
 async fn a_serving_only_app_starts_no_sweep() {
     let base = test_now_ms();
     let owner = TestAccount::create("seeder-gate-2").await;
-    let (room_id, _) = space_with_a_message(&owner, base);
+    let (room_id, channel_id) = space_with_a_message(&owner, base);
     owner.app.set_serving_only();
     let cancel = tokio_util::sync::CancellationToken::new();
     let mut sweeps = ScopedSweeps::new(cancel.clone());
+    let before = own_operations(&owner, room_id, channel_id);
     sweeps.watch(&owner.app, &owner.device, [room_id]);
-    assert_eq!(sweeps.watched_rooms(), 0);
+    tokio::time::advance(Duration::from_secs(600)).await;
+    settle().await;
+    assert_eq!(
+        own_operations(&owner, room_id, channel_id),
+        before,
+        "the serving-only watcher authors nothing"
+    );
     cancel.cancel();
     sweeps.shutdown().await;
 }
