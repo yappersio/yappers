@@ -54,7 +54,7 @@ pub struct DeviceRemovalFollowUp {
     resync: Option<(Vec<hub_core::ids::AccountId>, HeldRoot)>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 impl DeviceRemovalFollowUp {
     /// Whether this follow-up holds an unlocked root, and the flag its lock sets.
     pub(super) fn held_root(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {

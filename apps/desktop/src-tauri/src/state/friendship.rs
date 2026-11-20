@@ -130,10 +130,12 @@ pub(super) struct FriendInvitePublicationTestGate {
 
 #[cfg(test)]
 impl FriendInvitePublicationTestGate {
+    #[cfg(windows)]
     pub(super) async fn wait_until_entered(&self) {
         self.entered.notified().await;
     }
 
+    #[cfg(windows)]
     pub(super) fn release(&self) {
         self.release.notify_one();
     }

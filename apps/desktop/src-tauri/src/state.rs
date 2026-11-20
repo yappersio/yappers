@@ -197,10 +197,11 @@ pub use message::{
     ConversationPlaceholderSnapshot, DirectPinnedMessagesResponse, MarkConversationReadResponse,
 };
 mod packet;
+#[cfg(all(test, windows))]
+use friendship::FriendDeliveryPathSnapshot;
 #[cfg(test)]
 use friendship::{
-    FriendDeliveryPathSnapshot, MAX_DISPLAY_NAME_INPUT_BYTES, MAX_FRIEND_INVITE_INPUT_BYTES,
-    normalize_friend_invite_input,
+    MAX_DISPLAY_NAME_INPUT_BYTES, MAX_FRIEND_INVITE_INPUT_BYTES, normalize_friend_invite_input,
 };
 pub use packet::{
     ActivityCursorSnapshot, ActivityPageResponse, DeliveryActionResponse, MessageDeliverySnapshot,
@@ -701,7 +702,7 @@ impl DesktopShutdownOutcome {
         self.clean
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     #[must_use]
     pub const fn revision(self) -> Option<u64> {
         self.revision
@@ -4036,7 +4037,7 @@ impl DesktopState {
     /// `network_owner_transition`, as before. `None` once the account is no
     /// longer this state's own or the state shuts down; otherwise the
     /// revision the refreshed condition is told with.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub async fn refresh_network_after_invalidation(
         &self,
         invalidated_account_id: AccountId,
@@ -4782,7 +4783,7 @@ mod friend_control_tests;
 #[cfg(test)]
 #[path = "state/joiner_pairing_lock_tests.rs"]
 mod joiner_pairing_lock_tests;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[path = "state/light_tests.rs"]
 mod light_tests;
 #[cfg(test)]
@@ -5082,5 +5083,5 @@ mod route_refresh_binding_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod mailbox_test_support;

@@ -347,7 +347,7 @@ impl LightRuntime {
 
     /// Runs one mailbox opportunity now: the host test's deterministic delivery, as the poll's
     /// own cadence does on a timer.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) async fn poll_now(
         &self,
     ) -> Result<hub_app::MailboxPollReport, hub_app::MailboxPollRuntimeError> {
@@ -359,7 +359,7 @@ impl LightRuntime {
     }
 
     /// The slot's store, for the host test's read after delivery.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn state(&self) -> &Arc<DesktopState> {
         &self.state
     }
