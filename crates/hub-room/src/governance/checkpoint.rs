@@ -2556,7 +2556,7 @@ impl GovernanceEvaluator {
         let measured = nested.measurements();
         Some(format!(
             "judgments {}, skips {}, judgment {:.1} ms, settle {:.1} ms, cut refresh {:.1} ms, \
-             propagate {:.1} ms, state {:.1} ms, trim {:.1} ms; parts {:?}; kinds {:?}",
+             propagate {:.1} ms, state {:.1} ms, trim {:.1} ms, store {:.1} ms, mark {:.1} ms;              parts {:?}; kinds {:?}",
             nested.judgments(),
             nested.unseen_skips(),
             measured.judgment_nanos as f64 / 1e6,
@@ -2565,6 +2565,8 @@ impl GovernanceEvaluator {
             measured.propagate_nanos as f64 / 1e6,
             measured.insert_state_nanos as f64 / 1e6,
             measured.trim_nanos as f64 / 1e6,
+            measured.store_nanos as f64 / 1e6,
+            measured.mark_nanos as f64 / 1e6,
             nested.tracker.as_ref().map(|tracker| tracker
                 .part_nanos()
                 .map(|(nanos, count)| (nanos / 1_000_000, count))),

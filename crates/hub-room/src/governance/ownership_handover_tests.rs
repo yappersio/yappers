@@ -924,7 +924,9 @@ fn chain_readers(cast: &[Author], handovers: usize) -> Vec<GovernanceInput> {
 /// Round 9: denials, purges and role changes read the ownership chain. It is
 /// kept in the rules memo with a wake-up from `propagate`, so twice the
 /// handovers and twice the readers cost about twice, and the chain is walked
-/// a bounded number of times rather than once per reader. The timed runs
+/// a bounded number of times rather than once per reader. Round 10: each
+/// rejoin weighs only the denials its invite had not seen, so acceptance
+/// judgments cost about twice too. The timed runs
 /// have the whole-past oracles off; the smaller history is also judged with
 /// every oracle on, the kept chain checked against a fresh walk at every
 /// read, and the same build without the memo gives the before numbers.
@@ -933,30 +935,41 @@ fn ownership_chain_readers_stay_near_linear() {
     let cast = cast();
     let mut timings = Vec::new();
     let mut walks = Vec::new();
+    let mut accepted = Vec::new();
     for handovers in [61_usize, 121] {
         let inputs = chain_readers(&cast, handovers);
         let checked = (handovers == 61).then(|| verdicts(&evaluate(&inputs)));
-        for memo in [false, true] {
-            let _walk = (!memo).then(crate::governance::without_ownership_chain_memo);
+        // As of round 8 (every reader walks the chain), round 9 (the kept
+        // chain) and round 10 (the kept enders and the join denial index).
+        for round in [8, 9, 10] {
+            let _walk = (round < 9).then(crate::governance::without_ownership_chain_memo);
+            let _enders = (round < 10).then(crate::governance::without_enders_memo);
+            let _scan = (round < 10).then(crate::governance::without_join_denial_index);
             let _no_oracles = without_oracles();
             let started = std::time::Instant::now();
             let evaluator = evaluate(&inputs);
             let elapsed = started.elapsed();
             if let Some(checked) = &checked {
-                assert_eq!(&verdicts(&evaluator), checked, "memo {memo}");
+                assert_eq!(&verdicts(&evaluator), checked, "round {round}");
             }
             assert_eq!(evaluator.owner(), Some(MEMBER));
             assert!(!evaluator.state().is_member(THIRD));
+            let kinds = evaluator.judgment_kinds();
+            let acceptance_nanos = kinds
+                .get("TargetInviteAccepted")
+                .map_or(0, |(_, nanos)| *nanos);
             eprintln!(
-                "chain readers, {handovers} handovers, memo {memo}: {elapsed:?}, judgments {},                  chain walks {}; settle {:.1} ms; kinds {:?}",
+                "chain readers, {handovers} handovers, round {round}: {elapsed:?}, judgments {}, \
+                 chain walks {}, acceptance judgment {:.1} ms; settle {:.1} ms; kinds {kinds:?}",
                 evaluator.judgments(),
                 evaluator.ownership_chain_walks(),
+                acceptance_nanos as f64 / 1e6,
                 evaluator.measurements().settle_nanos as f64 / 1e6,
-                evaluator.judgment_kinds()
             );
-            if memo {
+            if round == 10 {
                 timings.push(elapsed);
                 walks.push(evaluator.ownership_chain_walks());
+                accepted.push(acceptance_nanos);
             }
         }
     }
@@ -967,6 +980,10 @@ fn ownership_chain_readers_stay_near_linear() {
     assert!(
         timings[1] <= timings[0] * 3,
         "ownership chain readers grew superlinearly: {timings:?}"
+    );
+    assert!(
+        accepted[1] <= accepted[0] * 3,
+        "acceptance judgments grew superlinearly: {accepted:?}"
     );
 }
 

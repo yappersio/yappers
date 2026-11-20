@@ -819,6 +819,12 @@ pub(super) struct Graph {
     pub(super) insert_state_nanos: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) propagate_nanos: std::sync::atomic::AtomicU64,
+    /// The nanoseconds an insert spent storing its records, and marking what
+    /// they change (dependents, memo invalidation, the cut graph).
+    #[cfg(test)]
+    pub(super) store_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) mark_nanos: std::sync::atomic::AtomicU64,
     /// Every causal-past visit `reaches` made from `checkpoints_seen`, for
     /// the scale measurements.
     #[cfg(test)]
@@ -911,6 +917,12 @@ pub(super) struct Graph {
         BTreeMap<(u8, AccountId, RoomOperationId, RoomScopeId), Vec<NodeId>>,
     /// Each subject's denials authored by another account (ADR 0063 F1).
     pub(super) foreign_denials: BTreeMap<AccountId, Vec<NodeId>>,
+    /// Each subject and device chain to the stored denials of the subject
+    /// on that chain, ascending by sequence (round 10): what a join reads
+    /// for the denials its invite had not seen.
+    denials_by_chain: BTreeMap<(AccountId, usize), Vec<NodeId>>,
+    /// Each subject to its stored bans (round 10).
+    bans_of: BTreeMap<AccountId, Vec<NodeId>>,
     /// Each account to its own denials: what a record's self-denial list is
     /// filtered from by its author, instead of carrying every author's list
     /// (A3).
@@ -1090,6 +1102,22 @@ impl Graph {
         }
     }
 
+    /// Every stored denial of `account`, by the device chain it stands on,
+    /// each chain's ascending by sequence (round 10).
+    pub(super) fn denials_by_chain(
+        &self,
+        account: AccountId,
+    ) -> impl Iterator<Item = (usize, &[NodeId])> + '_ {
+        self.denials_by_chain
+            .range((account, 0)..=(account, usize::MAX))
+            .map(|((_, chain), nodes)| (*chain, nodes.as_slice()))
+    }
+
+    /// Every stored ban of `account` (round 10).
+    pub(super) fn bans_of(&self, account: AccountId) -> &[NodeId] {
+        self.bans_of.get(&account).map_or(&[], Vec::as_slice)
+    }
+
     /// Every stored denial of `account` signed by another account.
     pub(super) fn foreign_denials(&self, account: AccountId) -> &[NodeId] {
         self.foreign_denials
@@ -1195,6 +1223,19 @@ impl Graph {
             self.self_losses_by_key.entry(key).or_default().push(node);
         }
         if let DecodedRoomScopedControlAction::Denial(denial) = &self.nodes[node].action {
+            let seq = self.nodes[node].seq();
+            let on_chain = self
+                .denials_by_chain
+                .entry((denial.subject_account_id, chain))
+                .or_default();
+            let at = on_chain.partition_point(|other| self.nodes[*other].seq() <= seq);
+            on_chain.insert(at, node);
+            if denial.kind == hub_core::room_scoped_control::RoomScopedDenialKind::ACCOUNT_BANNED {
+                self.bans_of
+                    .entry(denial.subject_account_id)
+                    .or_default()
+                    .push(node);
+            }
             if denial.subject_account_id != self.nodes[node].author() {
                 self.foreign_denials
                     .entry(denial.subject_account_id)
@@ -1483,6 +1524,21 @@ impl Graph {
                 self.self_losses_by_key.remove(&key);
             }
         }
+        if let DecodedRoomScopedControlAction::Denial(denial) = &self.nodes[node].action {
+            let key = (denial.subject_account_id, self.nodes[node].chain);
+            if let Some(nodes) = self.denials_by_chain.get_mut(&key) {
+                nodes.retain(|other| *other != node);
+                if nodes.is_empty() {
+                    self.denials_by_chain.remove(&key);
+                }
+            }
+            if let Some(nodes) = self.bans_of.get_mut(&denial.subject_account_id) {
+                nodes.retain(|other| *other != node);
+                if nodes.is_empty() {
+                    self.bans_of.remove(&denial.subject_account_id);
+                }
+            }
+        }
         if let Some(subject) = foreign_denial
             && let Some(nodes) = self.foreign_denials.get_mut(&subject)
         {
@@ -1761,6 +1817,8 @@ impl Graph {
             .chain(self.closes_by_offer.values_mut())
             .chain(self.self_losses_by_key.values_mut())
             .chain(self.foreign_denials.values_mut())
+            .chain(self.denials_by_chain.values_mut())
+            .chain(self.bans_of.values_mut())
             .chain(self.self_denials_by_author.values_mut())
             .chain(self.buckets.values_mut())
         {
@@ -3870,6 +3928,8 @@ impl Graph {
             + index_bytes(&self.closes_by_offer)
             + index_bytes(&self.self_losses_by_key)
             + index_bytes(&self.foreign_denials)
+            + index_bytes(&self.denials_by_chain)
+            + index_bytes(&self.bans_of)
             + index_bytes(&self.self_denials_by_author)
             + index_bytes(&self.buckets);
         for stub in self.stubs.values() {

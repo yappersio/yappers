@@ -1800,7 +1800,7 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
             let mut ended: BTreeSet<RoomOperationId> = ctx
                 .incarnations(denial.subject_account_id)
                 .into_iter()
-                .filter(|incarnation| ctx.ends(node, *incarnation))
+                .filter(|incarnation| ctx.ends_effective(node, *incarnation))
                 .map(|incarnation| graph.nodes[incarnation].id())
                 .collect();
             ended.extend(denial.grant_operation_id);

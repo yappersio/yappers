@@ -1,7 +1,9 @@
 //! Round 9 (OWN-7, P1): a change judges no reader again whose every read of
 //! the changed record's bucket ignores it ([`super::super::rules::Unseen`]).
-//! The skip must keep every verdict, for both peers and in every arrival
-//! order. Linked as a child of governance/tests.rs.
+//! Round 10: the kept enders of an incarnation and a join's denial index.
+//! Each must keep every verdict, for both peers and in every arrival order:
+//! the runs "with the skip" use all three, the runs without use none.
+//! Linked as a child of governance/tests.rs.
 use super::growth_tests::pruned_first;
 use super::*;
 
@@ -60,6 +62,8 @@ fn skipping_readers_that_ignore_a_change_keeps_every_verdict() {
             let inputs = derive(&history, &state).inputs;
             let reference = {
                 let _whole = crate::governance::without_unseen_reads();
+                let _walk = crate::governance::without_enders_memo();
+                let _scan = crate::governance::without_join_denial_index();
                 judged(room, &BTreeMap::new(), &inputs, false)
             };
             let stubs = pruned_first(&reference, &inputs, inputs.len() / 2);
@@ -73,6 +77,8 @@ fn skipping_readers_that_ignore_a_change_keeps_every_verdict() {
             seeds += 1;
             for skip in [true, false] {
                 let _whole = (!skip).then(crate::governance::without_unseen_reads);
+                let _walk = (!skip).then(crate::governance::without_enders_memo);
+                let _scan = (!skip).then(crate::governance::without_join_denial_index);
                 let runs = [
                     ("keep batch", judged(room, &BTreeMap::new(), &inputs, false)),
                     (

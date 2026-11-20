@@ -314,7 +314,8 @@ pub(crate) use graph::{
 };
 #[cfg(test)]
 pub(crate) use rules::{
-    without_ownership_chain_memo, without_unseen_reads, without_unseen_skip_cross_check,
+    without_enders_memo, without_join_denial_index, without_ownership_chain_memo,
+    without_unseen_reads, without_unseen_skip_cross_check,
 };
 mod input;
 mod member_chains;
@@ -559,6 +560,8 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) trim_nanos: u64,
     pub(crate) insert_state_nanos: u64,
     pub(crate) propagate_nanos: u64,
+    pub(crate) store_nanos: u64,
+    pub(crate) mark_nanos: u64,
     pub(crate) trim_visited: u64,
     pub(crate) checkpoint_reaches_visits: u64,
     pub(crate) digest_replays: u64,
@@ -876,6 +879,8 @@ impl GovernanceEvaluator {
             trim_nanos: self.graph.trim_nanos.load(Relaxed),
             insert_state_nanos: self.graph.insert_state_nanos.load(Relaxed),
             propagate_nanos: self.graph.propagate_nanos.load(Relaxed),
+            store_nanos: self.graph.store_nanos.load(Relaxed),
+            mark_nanos: self.graph.mark_nanos.load(Relaxed),
             trim_visited: self.graph.trim_visited.load(Relaxed),
             checkpoint_reaches_visits: self.graph.checkpoint_reaches_visits.load(Relaxed),
             digest_replays: self.graph.digest_replays.load(Relaxed),
@@ -1151,6 +1156,8 @@ impl GovernanceEvaluator {
         // the batch is current again.
         self.graph.live_state_ready = false;
         let mut added = Vec::new();
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         for record in records {
             let operation_id = record.operation.unsigned.operation_id;
             match self.store(record) {
@@ -1158,6 +1165,11 @@ impl GovernanceEvaluator {
                 Err(refusal) => report.refused.push((operation_id, refusal)),
             }
         }
+        #[cfg(test)]
+        self.graph.store_nanos.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if added.is_empty() {
             return report;
         }
@@ -1193,6 +1205,8 @@ impl GovernanceEvaluator {
             std::sync::atomic::Ordering::Relaxed,
         );
         let mut dirty = BTreeSet::new();
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         for node in added.iter().chain(&settled) {
             self.mark(&mut dirty, *node);
             self.mark_dependents(&mut dirty, *node);
@@ -1211,6 +1225,11 @@ impl GovernanceEvaluator {
             self.mark(&mut dirty, node);
             touch(&mut self.tracker, &self.graph, node);
         }
+        #[cfg(test)]
+        self.graph.mark_nanos.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         #[cfg(test)]
         let started = std::time::Instant::now();
         report.capped = self.propagate(dirty, &mut report.changed);
@@ -1598,6 +1617,12 @@ impl GovernanceEvaluator {
         let Some(chain) = self.graph.chain_of(operation) else {
             return false;
         };
+        // Fewer stored records than the bound on the chain cannot reach it
+        // above any floor, so the floors, which read every incarnation's
+        // takers, are not derived (round 10).
+        if self.graph.chains[chain].nodes.len() < REMOVED_CHAIN_BOUND {
+            return false;
+        }
         let ctx = self.quiet();
         let floors = ctx.removal_floor(chain);
         if floors.is_empty() {
@@ -1815,7 +1840,11 @@ impl GovernanceEvaluator {
                 } else {
                     self.future_dated.remove(&node);
                 }
+                let was_effective = self.graph.nodes[node].verdict.is_effective();
                 self.graph.nodes[node].verdict = verdict;
+                self.cuts
+                    .memo
+                    .denial_effect_changed(&self.graph, node, was_effective);
                 changed.insert(self.graph.nodes[node].id());
                 touch(&mut self.tracker, &self.graph, node);
                 cut_seeds.insert(node);

@@ -29,7 +29,8 @@ fn chain(cast: &[Author], links: usize) -> (Story<'_>, RoomOperationId, Vec<Room
 
 /// OWN-7: many self-losses of one subject and incarnation, each from its own
 /// forked device chain, share one cut key. They must not make the cut graph
-/// recompute their component per record.
+/// recompute their component per record, nor the state ask every leave of
+/// every other one whether it ended the incarnation first (round 10).
 #[test]
 fn a_thousand_forked_leaves_stay_near_linear() {
     struct LeafEntropy(u64);
@@ -66,12 +67,27 @@ fn a_thousand_forked_leaves_stay_near_linear() {
             ));
         }
         let inputs = story.inputs();
-        let started = std::time::Instant::now();
-        let evaluator = evaluate(&inputs);
-        timings.push(started.elapsed());
+        // Timed with the whole-past oracles off (round 10: the enders oracle
+        // asks the recursive rule of every leave, quadratic by design); the
+        // smaller history is also judged with every oracle on and must agree.
+        let checked = (leaves == 500).then(|| verdicts(&evaluate(&inputs)));
+        let (evaluator, elapsed) = {
+            let _no_oracles = super::without_oracles();
+            let started = std::time::Instant::now();
+            let evaluator = evaluate(&inputs);
+            (evaluator, started.elapsed())
+        };
+        if let Some(checked) = checked {
+            assert_eq!(
+                verdicts(&evaluator),
+                checked,
+                "the oracles judged otherwise"
+            );
+        }
+        timings.push(elapsed);
         judgments.push(evaluator.judgments());
         eprintln!(
-            "OWN-7 {leaves}: judgments {} cut checks {} causal tests {}",
+            "OWN-7 {leaves}: {elapsed:?}, judgments {} cut checks {} causal tests {}",
             evaluator.judgments(),
             evaluator.cut_checks(),
             evaluator.causal_tests()

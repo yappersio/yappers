@@ -165,13 +165,17 @@ fn measure_checkpoint_life_with_leaves() {
     let _no_reduced = crate::governance::without_reduced_frontier_cross_check();
     let _no_newest = crate::governance::without_newest_loss_cross_check();
     let _no_skip_check = crate::governance::without_unseen_skip_cross_check();
+    let _no_memo_check = crate::GovernanceState::without_rule_memo_cross_check_for_test();
     let mut totals = Vec::new();
-    for (checkpoints, skip) in [10_usize, 20, 40]
+    for (checkpoints, round) in [10_usize, 20, 40]
         .into_iter()
-        .flat_map(|checkpoints| [(checkpoints, false), (checkpoints, true)])
+        .flat_map(|checkpoints| [(checkpoints, 8), (checkpoints, 9), (checkpoints, 10)])
     {
-        // Round 9: the same build without the skip gives the before numbers.
-        let _whole = (!skip).then(crate::governance::without_unseen_reads);
+        // The same build as of rounds 8, 9 and 10: without round 9's skip,
+        // and without round 10's kept enders and denial index.
+        let _whole = (round < 9).then(crate::governance::without_unseen_reads);
+        let _walk = (round < 10).then(crate::governance::without_enders_memo);
+        let _scan = (round < 10).then(crate::governance::without_join_denial_index);
         let fixture_started = Instant::now();
         let (inputs, ids) = checkpoint_life_with_leaves(checkpoints);
         let fixture_elapsed = fixture_started.elapsed();
@@ -180,11 +184,11 @@ fn measure_checkpoint_life_with_leaves() {
         let elapsed = started.elapsed();
         let measured = evaluator.measurements();
         let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
-        if skip {
+        if round == 10 {
             totals.push(elapsed);
         }
         eprintln!(
-            "P1 leaves {checkpoints} checkpoints, skip {skip}, {} records: {elapsed:?}; settle {:.1} ms \
+            "P1 leaves {checkpoints} checkpoints, round {round}, {} records: {elapsed:?}; settle {:.1} ms \
              (check {:.1}, present {:.1}, loss frontier {:.1}, self-denial {:.1}), loss builds {} \
              visits {} bases {} full walks {}; {} checkpoints effect {:?}; fixture {:?}",
             inputs.len(),
@@ -204,7 +208,7 @@ fn measure_checkpoint_life_with_leaves() {
             fixture_elapsed
         );
         eprintln!(
-            "P1 profile {checkpoints}, skip {skip}: skips {}, judgments {}, judgment {:.1} ms \
+            "P1 profile {checkpoints}, round {round}: skips {}, judgments {}, judgment {:.1} ms \
              (checkpoint {:.1}, invite {:.1}), cut refresh {:.1} ms, digest replay {:.1} ms, digest stubs {:.1} ms, \
              coverage {:.1} ms, checkpoints seen {:.1} ms; steps {:?}; kinds {:?}",
             evaluator.unseen_skips(),
@@ -221,7 +225,7 @@ fn measure_checkpoint_life_with_leaves() {
             evaluator.judgment_kinds()
         );
         eprintln!(
-            "P1 digest {checkpoints}, skip {skip}: replays {}, extensions {} ({} records), fresh              {}, live {}; frontier {:.1} ms, extension insert {:.1} ms, replay insert {:.1} ms,              nested coverage {:.1} ms, current state {:.1} ms, rows {:.1} ms, state commit              {:.1} ms",
+            "P1 digest {checkpoints}, round {round}: replays {}, extensions {} ({} records), fresh              {}, live {}; frontier {:.1} ms, extension insert {:.1} ms, replay insert {:.1} ms,              nested coverage {:.1} ms, current state {:.1} ms, rows {:.1} ms, state commit              {:.1} ms",
             measured.digest_replays,
             measured.digest_extensions,
             measured.digest_extended_records,
@@ -236,12 +240,12 @@ fn measure_checkpoint_life_with_leaves() {
             millis(measured.digest_state_commit_nanos),
         );
         eprintln!(
-            "P1 nested {checkpoints}, skip {skip}: {:?}",
+            "P1 nested {checkpoints}, round {round}: {:?}",
             evaluator.kept_digest_profile()
         );
     }
     eprintln!(
-        "P1 totals with the skip, 10/20/40 checkpoints: {totals:?}, ratios {:.2} / {:.2}",
+        "P1 totals as of round 10, 10/20/40 checkpoints: {totals:?}, ratios {:.2} / {:.2}",
         totals[1].as_secs_f64() / totals[0].as_secs_f64(),
         totals[2].as_secs_f64() / totals[1].as_secs_f64()
     );
