@@ -21,7 +21,12 @@
 
 
 .hub-exp-terminal {
-  /* One ink: the app mark is an outlined tile, as the look's file glyphs are. */
+  /* One ink: the card is framed by a hairline, as the look's file cards are. */
+  .hub-scope-webxdc-card.hub-part-root {
+    box-shadow: inset 0 0 0 1px var(--hub-border-strong);
+  }
+
+  /* The app mark is an outlined tile, as the look's file glyphs are. */
   .hub-scope-webxdc-icon.hub-part-root {
     background: transparent;
     box-shadow: inset 0 0 0 1px currentColor;
