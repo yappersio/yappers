@@ -159,7 +159,13 @@ fn manifest_name_of(entries: &BTreeMap<String, Vec<u8>>) -> Option<String> {
         if let Some(value) = line.strip_prefix("name") {
             let value = value.trim_start().strip_prefix('=')?.trim();
             let value = value.strip_prefix('"')?.strip_suffix('"')?;
-            return Some(value.chars().take(80).collect());
+            return Some(
+                value
+                    .chars()
+                    .filter(|character| super::shown_in_a_name(*character))
+                    .take(80)
+                    .collect(),
+            );
         }
     }
     None
@@ -1005,5 +1011,15 @@ mod tests {
             ("manifest.toml", b"name = \"A <b>app</b>\"\n", None),
         ]);
         assert_eq!(archive.manifest_name().as_deref(), Some("A <b>app</b>"));
+    }
+
+    #[test]
+    fn the_manifest_name_drops_bidi_controls() {
+        let manifest = "name = \"Po\u{202E}ll\u{2066}\"\n";
+        let archive = archive(&[
+            ("index.html", b"ok".as_slice(), None),
+            ("manifest.toml", manifest.as_bytes(), None),
+        ]);
+        assert_eq!(archive.manifest_name().as_deref(), Some("Poll"));
     }
 }

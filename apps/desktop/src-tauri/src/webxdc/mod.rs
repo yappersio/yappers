@@ -277,7 +277,7 @@ impl WebxdcInstanceDto {
             peer_account_id: crate::state::encode_id(record.peer.as_bytes()),
             created_by: crate::state::encode_id(record.created_by.as_bytes()),
             context: record.context.as_str().to_owned(),
-            manifest_name: record.manifest_name.clone(),
+            manifest_name: plain_manifest_name(&record.manifest_name),
             icon_hash: record
                 .icon_hash
                 .map(|hash| data_encoding::HEXLOWER.encode(&hash)),
@@ -330,6 +330,22 @@ fn card_summary(summary: &str) -> Option<String> {
         .collect();
     let line = line.trim();
     (!line.is_empty()).then(|| line.to_owned())
+}
+
+/// A peer-chosen manifest name as the host shows it (review M4): control and
+/// bidirectional formatting characters are removed, so the name can neither
+/// break a line nor reorder the host text around it ("Remove <name>?").
+pub(super) fn plain_manifest_name(name: &str) -> String {
+    name.chars()
+        .filter(|character| shown_in_a_name(*character))
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// Whether `character` may appear in a manifest name the host shows.
+pub(super) fn shown_in_a_name(character: char) -> bool {
+    !character.is_control() && !is_bidi_format(character)
 }
 
 /// The Unicode bidirectional marks, embeddings, overrides and isolates.
@@ -472,7 +488,7 @@ fn clip_manifest_name(name: String) -> String {
         if clipped.len() + character.len_utf8() > hub_core::webxdc::WEBXDC_MAX_MANIFEST_NAME_BYTES {
             break;
         }
-        if !character.is_control() {
+        if shown_in_a_name(character) {
             clipped.push(character);
         }
     }
@@ -1100,6 +1116,16 @@ pub(crate) fn spawn_update_forwarder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_manifest_name_never_carries_bidi_or_control_characters() {
+        assert_eq!(plain_manifest_name("Vote\u{202E}gnal\u{2069}"), "Votegnal");
+        assert_eq!(
+            plain_manifest_name("\u{2066}Check\nlist\u{200F} "),
+            "Checklist"
+        );
+        assert_eq!(clip_manifest_name("A\u{202A}pp\u{061C}".to_owned()), "App");
+    }
 
     #[test]
     fn the_card_summary_is_one_clipped_plain_line() {
