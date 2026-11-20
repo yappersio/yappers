@@ -126,6 +126,10 @@ pub(crate) struct RunnerSlot {
     /// One operation at a time: an open's build, a close's flush and a
     /// visibility change must not interleave their view and metadata steps.
     operation: tokio::sync::Mutex<()>,
+    /// One delivery pass at a time (review M1): the forwarder's pass and the
+    /// post-open drain read and advance the same delivered serial, so two
+    /// passes never hand the page the same update.
+    delivery: tokio::sync::Mutex<()>,
 }
 
 /// An event handler waiting for the view metadata to exist.
@@ -181,6 +185,8 @@ fn lock_bridge(bridge: &Mutex<BridgeState>) -> MutexGuard<'_, BridgeState> {
 /// dropping this closes the view and the proxy trap.
 struct OpenView {
     view: WebView,
+    /// The instance this view shows: a delivery script for any other is refused.
+    instance: String,
     _context: WebContext,
     data_dir: PathBuf,
     _proxy: ProxyTrap,
@@ -584,6 +590,7 @@ impl RunnerSlot {
         notice: WebxdcUpdateNotice,
     ) -> Result<(), String> {
         let instance = hub_app::webxdc::encode_instance_hex(&notice.instance);
+        let _delivery = self.delivery.lock().await;
         loop {
             let scripts = {
                 let host = lock_host(&self.host);
@@ -627,12 +634,18 @@ impl RunnerSlot {
                 return Ok(());
             }
             for script in scripts {
+                let target = instance.clone();
                 on_ui_thread(app, move || {
                     OPEN_VIEW.with(|slot| {
                         let slot = slot.borrow();
                         let Some(open) = slot.as_ref() else {
                             return Err("the mini app view is not open".to_owned());
                         };
+                        // The view may have been replaced since this pass read its
+                        // batch: another instance never receives this one's update.
+                        if open.instance != target {
+                            return Err("another mini app view is open".to_owned());
+                        }
                         open.view.evaluate_script(&script).map_err(|error| {
                             format!("the mini app update could not be delivered: {error}")
                         })
