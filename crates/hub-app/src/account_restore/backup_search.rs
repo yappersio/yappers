@@ -174,6 +174,26 @@ pub(crate) struct SearchState {
     preferences: Mutex<Option<([u8; 32], ExportPreferences)>>,
     /// A friend's copy asked for outside a restore, until the person merges or drops it.
     merge: Mutex<Option<merge::MergeOffer>>,
+    /// R-M1: the ciphertext hashes of copies this build can never adopt (a plaintext it
+    /// cannot read, another owner, a conflict): never journaled again, so the search moves on.
+    unusable: Mutex<std::collections::BTreeSet<[u8; 32]>>,
+}
+
+impl SearchState {
+    /// Whether the copy with `ciphertext_hash` was found unusable on this run.
+    pub(crate) fn is_unusable(&self, ciphertext_hash: &[u8; 32]) -> bool {
+        self.unusable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(ciphertext_hash)
+    }
+
+    fn mark_unusable(&self, ciphertext_hash: [u8; 32]) {
+        self.unusable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(ciphertext_hash);
+    }
 }
 
 /// The search file: when it opened, until when it runs (0: closed), whether the person went
@@ -796,6 +816,7 @@ async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()>
             worker
                 .adopt_account_backup(Some(&session), pending.blob())
                 .map(Some)
+                .map_err(|error| (error, pending.ciphertext_hash))
         })();
         session.lock();
         result
@@ -806,11 +827,35 @@ async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()>
             Ok(true)
         }
         Ok(None) => Ok(false),
-        Err(error) => {
+        Err((error, ciphertext_hash)) => {
             tracing::warn!(?error, "restore: a friend's backup copy was not installed");
+            if never_adoptable(&error) {
+                // R-M1: this copy would fail every install for the whole window. It leaves the
+                // journal and is never journaled again, so friends are asked anew and a
+                // readable copy may take its place.
+                app.account_restore.search.mark_unusable(ciphertext_hash);
+                if let Err(error) = app
+                    .store()
+                    .account_backup_adoptions()
+                    .finish(identity.account_id(), ciphertext_hash)
+                {
+                    tracing::warn!(?error, "restore: an unusable copy stayed in the journal");
+                }
+            }
             Ok(false)
         }
     }
+}
+
+/// Whether `error` fails every adoption of the same copy on this build.
+fn never_adoptable(error: &crate::AccountBackupImportError) -> bool {
+    matches!(
+        error,
+        crate::AccountBackupImportError::Unsupported
+            | crate::AccountBackupImportError::Malformed
+            | crate::AccountBackupImportError::OwnerMismatch
+            | crate::AccountBackupImportError::Conflict
+    )
 }
 
 fn pending_version(app: &HubApp) -> Option<u64> {
@@ -1289,6 +1334,56 @@ mod tests {
         }));
         app.open_restore_backup_search(unix_now_ms_saturating());
         (directory, app, secrets, password)
+    }
+
+    /// R-M1: a journaled copy this build can never adopt (its plaintext does not decode) is
+    /// marked unusable and leaves the journal, so the search goes on and a readable copy may
+    /// be journaled in its place; the same copy offered again is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_journaled_copy_this_build_cannot_read_is_dropped_and_not_offered_again() {
+        use hub_crypto::{OsEntropy, VaultPassword};
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let password = VaultPassword::new("unreadable-copy");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                &password,
+                1,
+            )
+            .unwrap();
+        let unreadable = root
+            .seal_account_backup(
+                hub_core::account_backup::AccountBackupVersion {
+                    counter: 30,
+                    author_device_id: identity.device_id(),
+                },
+                hub_core::account_state_export::ACCOUNT_STATE_EXPORT_SCHEMA,
+                b"not an account state this build reads",
+                &mut OsEntropy,
+            )
+            .unwrap();
+        assert!(app.offer_retrieved_backup_for_restore(&unreadable).unwrap());
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        *app.account_restore.credentials.lock().unwrap() = Some(Arc::new(RestoreCredentials {
+            root,
+            device: unlocked.duplicate_vault_session().unwrap(),
+            nonce: [7; 32],
+        }));
+        assert_eq!(install(&app, identity).await, Ok(false));
+        assert!(
+            app.pending_account_backup_adoption().unwrap().is_none(),
+            "the copy that can never be adopted leaves the journal"
+        );
+        assert!(
+            !app.offer_retrieved_backup_for_restore(&unreadable).unwrap(),
+            "the unusable copy is not journaled again"
+        );
     }
 
     /// H6: ending an adoption must not clear settings the journal has already replaced,

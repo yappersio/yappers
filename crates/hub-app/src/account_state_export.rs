@@ -292,6 +292,24 @@ impl HubApp {
                 .map_err(|_| AccountStateExportError::Snapshot)?,
             });
         }
+        // R-H1: a pair an adoption could not merge rides along as the copy held it, until a
+        // later adoption merges it. A pair with a document on this device is its own.
+        let documented: BTreeSet<hub_core::ids::AccountId> = prepared
+            .evidence
+            .documents()
+            .iter()
+            .filter_map(|document| document.descriptor.relationship.as_ref())
+            .map(|descriptor| descriptor.peer_account)
+            .collect();
+        for parked in self
+            .store()
+            .parked_backup_relationships(identity.account_id())
+            .map_err(|_| AccountStateExportError::Incomplete)?
+        {
+            if !documented.contains(&parked.descriptor.peer_account) {
+                relationships.push(parked);
+            }
+        }
         relationships.sort_by_key(|relationship| relationship.descriptor.peer_account);
         let applied_checkpoint = prepared
             .applied_checkpoint
