@@ -116,9 +116,16 @@
 .hub-scope-poll.hub-part-bar-fill {
   display: block;
   block-size: 100%;
-  inline-size: var(--poll-share, 0%);
+  inline-size: 100%;
   background: var(--hub-accent);
-  transition: inline-size var(--hub-motion-control) var(--hub-ease-standard);
+  /* Scaled, not resized, so a vote animates on the compositor without relayout. */
+  transform: scaleX(var(--poll-share, 0));
+  transform-origin: left center;
+  transition: transform var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+.hub-scope-poll.hub-part-bar-fill:dir(rtl) {
+  transform-origin: right center;
 }
 
 .hub-scope-poll.hub-part-meta {
