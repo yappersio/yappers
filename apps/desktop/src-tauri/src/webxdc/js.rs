@@ -19,6 +19,9 @@ pub(crate) struct InitialData {
     pub(crate) self_name: String,
     pub(crate) context: String,
     pub(crate) can_write: bool,
+    /// Webxdc S6r2: the app room is a ledger (`webxdc.yappers.ledger`), so the
+    /// app knows at startup that every update carries `yappers.ledger.time`.
+    pub(crate) ledger: bool,
     pub(crate) local: BTreeMap<String, String>,
     pub(crate) updates: Vec<serde_json::Value>,
     pub(crate) storage_quota_bytes: usize,
@@ -30,6 +33,7 @@ impl InitialData {
         self_name: String,
         context: String,
         can_write: bool,
+        ledger: bool,
         local: BTreeMap<String, String>,
     ) -> Self {
         Self {
@@ -37,6 +41,7 @@ impl InitialData {
             self_name,
             context,
             can_write,
+            ledger,
             local,
             updates: Vec::new(),
             storage_quota_bytes: WEBXDC_STORAGE_QUOTA_BYTES,
@@ -115,6 +120,7 @@ mod tests {
             "Probe </script><script>alert(1)</script>".to_owned(),
             "dm".to_owned(),
             true,
+            false,
             BTreeMap::from([("seed".to_owned(), "</script>".to_owned())]),
         )
     }
@@ -137,6 +143,11 @@ mod tests {
             assert!(prelude.contains(name), "the prelude must deny {name}");
         }
         assert!(prelude.contains("window.__WEBXDC_INITIAL__ ="));
+        // Webxdc S6r2: the app knows its room's ledger mode before its first line runs.
+        assert!(prelude.contains("\"ledger\":false"));
+        let mut ledger = initial();
+        ledger.ledger = true;
+        assert!(super::prelude(&ledger).contains("\"ledger\":true"));
         assert!(
             prelude.contains("holders.push(proto)"),
             "a deny must cover the prototype as well"
@@ -160,6 +171,7 @@ mod tests {
             "api: 1",
             "context: initial.context",
             "canWrite: Boolean(initial.canWrite)",
+            "ledger: Boolean(initial.ledger)",
             "Object.freeze(api)",
             "storageQuotaBytes",
             "MAX_QUEUED_UPDATES",

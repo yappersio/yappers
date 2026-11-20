@@ -144,7 +144,7 @@ export interface DecorSlotProps {
   SpaceMark: { spaceId: string; children?: ReactNode };
   ChannelListDecor: { accent: string };
   ChannelTypeIcon: {
-    kind: "text" | "voice" | "announcement" | "private";
+    kind: "text" | "voice" | "announcement" | "private" | "app";
     children: ReactElement<SVGProps<SVGSVGElement>>;
   };
   /** `layout`: the self node at the centre (Home, Devices; the default) or on the ring (voice). */

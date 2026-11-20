@@ -274,7 +274,8 @@
   api.yappers = Object.freeze({
     api: 1,
     context: initial.context,
-    canWrite: Boolean(initial.canWrite)
+    canWrite: Boolean(initial.canWrite),
+    ledger: Boolean(initial.ledger)
   });
 
   try {

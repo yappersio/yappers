@@ -289,6 +289,7 @@ impl RunnerSlot {
             input.self_name.clone(),
             input.context.as_str().to_owned(),
             input.can_write,
+            prepared.record.is_ledger(),
             prepared.local.clone(),
         );
         // A stored row whose payload is not JSON (written by an earlier build) is

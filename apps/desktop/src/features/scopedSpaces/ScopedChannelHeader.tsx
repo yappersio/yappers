@@ -1,4 +1,4 @@
-import { Hash, Images, Lock, Megaphone, Pin, UsersRound } from "lucide-react";
+import { Blocks, Hash, Images, Lock, Megaphone, Pin, UsersRound } from "lucide-react";
 import type { Ref } from "react";
 import { MobileHeaderActions } from "../../mobile/MobileHeaderActions";
 import { MobileChannelIdentity } from "../../mobile/MobileChannelIdentity";
@@ -77,7 +77,8 @@ export function ScopedChannelHeader({
   const text = messages.scopedSpaces;
   const TypeIcon = useDecor("ChannelTypeIcon");
   const readOnly = channel.mode === "read_only";
-  const Icon = channel.isPrivate ? Lock : readOnly ? Megaphone : Hash;
+  const app = channel.channelType === "app";
+  const Icon = app ? Blocks : channel.isPrivate ? Lock : readOnly ? Megaphone : Hash;
   // The channel's own icon (test round 1, T19), unless the library does not have it.
   const ownIcon = useGameIconStatus(channel.icon) === "unknown" ? null : channel.icon;
 
@@ -96,7 +97,7 @@ export function ScopedChannelHeader({
         )}
         <div data-scope="channel-header" data-part="title-row" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-title-row">
           {ownIcon === null ? (
-            <TypeIcon kind={channel.isPrivate ? "private" : readOnly ? "announcement" : "text"}>
+            <TypeIcon kind={app ? "app" : channel.isPrivate ? "private" : readOnly ? "announcement" : "text"}>
               <Icon aria-hidden="true" size={20} data-scope="channel-header" data-part="icon"
                 className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-icon" />
             </TypeIcon>

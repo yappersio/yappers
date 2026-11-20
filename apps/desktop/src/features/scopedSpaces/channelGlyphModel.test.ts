@@ -5,6 +5,21 @@ import { channelRowSign } from "./channelGlyphModel";
 const PLAIN = { ownIcon: false, lockAtEnd: false };
 
 describe("channelRowSign", () => {
+  it("is the app mark for an app room, its lock at the end when private, and its own icon above both", () => {
+    expect(channelRowSign({ isPrivate: false, readOnly: false, app: true }, PLAIN)).toEqual({
+      glyph: "app",
+      trailingLock: false,
+    });
+    expect(channelRowSign({ isPrivate: true, readOnly: true, app: true }, PLAIN)).toEqual({
+      glyph: "app",
+      trailingLock: true,
+    });
+    expect(channelRowSign({ isPrivate: false, readOnly: false, app: true }, { ownIcon: true, lockAtEnd: false })).toEqual({
+      glyph: "icon",
+      trailingLock: false,
+    });
+  });
+
   it("is the hash for an open channel, and the megaphone for one the reader only reads", () => {
     expect(channelRowSign({ isPrivate: false, readOnly: false }, PLAIN)).toEqual({
       glyph: "hash",

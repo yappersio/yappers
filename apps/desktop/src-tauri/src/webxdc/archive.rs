@@ -517,6 +517,7 @@ mod tests {
             "Probe".to_owned(),
             "dm".to_owned(),
             true,
+            false,
             BTreeMap::from([("probe-seed".to_owned(), "snapshot-ok".to_owned())]),
         )
     }

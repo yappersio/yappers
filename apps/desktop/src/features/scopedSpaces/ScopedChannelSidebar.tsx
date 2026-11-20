@@ -1,4 +1,4 @@
-import { FolderPlus, Hash, LayoutGrid, Lock, Megaphone, Plus, RotateCcw, Settings } from "lucide-react";
+import { Blocks, FolderPlus, Hash, LayoutGrid, Lock, Megaphone, Plus, RotateCcw, Settings } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -831,11 +831,11 @@ const TextRow = memo(function TextRow({
   // private channel and puts its lock at the row's end; so does a row with an icon of its own.
   const custom = useGameIconStatus(channel.icon) !== "unknown";
   const { glyph, trailingLock } = channelRowSign(
-    { isPrivate: channel.isPrivate, readOnly },
+    { isPrivate: channel.isPrivate, readOnly, app: channel.channelType === "app" },
     { ownIcon: custom, lockAtEnd: getThemePack(effective.experience).lockAtEnd === true },
   );
   const TypeIcon = useDecor("ChannelTypeIcon");
-  const Icon = glyph === "lock" ? Lock : glyph === "megaphone" ? Megaphone : Hash;
+  const Icon = glyph === "app" ? Blocks : glyph === "lock" ? Lock : glyph === "megaphone" ? Megaphone : Hash;
   // The open channel is being read: its count is not shown, and the view marks it read.
   const unread = !active && channel.unreadCount > 0;
   const { entries, prepare } = useRowMenuEntries(manage, channel, categories, moves, accountId, spaceId);
@@ -873,7 +873,7 @@ const TextRow = memo(function TextRow({
       >
         <span data-scope="channel-row" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-icon">
           <GameIconWithFallback id={channel.icon} size={16} fallback={
-            <TypeIcon kind={glyph === "lock" ? "private" : readOnly ? "announcement" : "text"}>
+            <TypeIcon kind={glyph === "app" ? "app" : glyph === "lock" ? "private" : readOnly ? "announcement" : "text"}>
               <Icon size={16} />
             </TypeIcon>
           } />

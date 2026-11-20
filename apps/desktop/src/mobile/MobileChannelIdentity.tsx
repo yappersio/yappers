@@ -1,4 +1,4 @@
-import { Hash, Lock, Megaphone } from "lucide-react";
+import { Blocks, Hash, Lock, Megaphone } from "lucide-react";
 import { useState } from "react";
 import type { ScopedChannelSummary } from "../bridge/scopedSpacesBridge";
 import { useI18n } from "../i18n/I18nProvider";
@@ -14,12 +14,13 @@ export function MobileChannelIdentity({ channel }: { channel: ScopedChannelSumma
   const text = messages.scopedSpaces;
   const TypeIcon = useDecor("ChannelTypeIcon");
   const readOnly = channel.mode === "read_only";
-  const Icon = channel.isPrivate ? Lock : readOnly ? Megaphone : Hash;
+  const app = channel.channelType === "app";
+  const Icon = app ? Blocks : channel.isPrivate ? Lock : readOnly ? Megaphone : Hash;
   const labels = [channel.isPrivate ? text.privateLabel : null, readOnly ? text.readOnlyLabel : null].filter(Boolean).join(" · ");
   const title = messages.spaceManage.channelTopicPanelTitle(channel.name);
   return <>
     <MobileHeaderPrimary><button type="button" className="mobile-channel-identity" aria-label={title} onClick={() => setOpen(true)}>
-      <TypeIcon kind={channel.isPrivate ? "private" : readOnly ? "announcement" : "text"}>
+      <TypeIcon kind={app ? "app" : channel.isPrivate ? "private" : readOnly ? "announcement" : "text"}>
         <Icon size={20} aria-hidden="true" />
       </TypeIcon><span><strong data-user-text="" dir="auto">{channel.name}</strong>
         {(labels || channel.topic) && <small dir="auto" data-user-text={!labels ? "" : undefined}>{labels || channel.topic}</small>}</span>
