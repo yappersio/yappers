@@ -621,6 +621,53 @@ async fn the_pack_ignores_a_voice_or_restricted_channel_with_the_marker() {
     );
 }
 
+/// Review M2: two marked text channels every member reads both stand; the
+/// pack lives in the one with the lower channel id, whichever came first.
+#[tokio::test]
+async fn the_pack_lives_in_the_lowest_marked_channel_id() {
+    use hub_core::room_scoped_control::{
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType,
+    };
+    let owner = TestAccount::create("sticker-m2-two").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(owner.device(), "Sticker Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let everyone = [(
+        RoomChannelAccessGrantee::Everyone,
+        RoomChannelAccessMode::READ_WRITE,
+    )];
+    let first = rooms
+        .create_channel_inner(
+            owner.device(),
+            room_id,
+            "Expressions",
+            RoomChannelType::TEXT,
+            None,
+            &everyone,
+            1_010,
+            true,
+        )
+        .expect("the first marked channel");
+    let second = rooms
+        .create_channel_inner(
+            owner.device(),
+            room_id,
+            "Expressions",
+            RoomChannelType::TEXT,
+            None,
+            &everyone,
+            1_020,
+            true,
+        )
+        .expect("the second marked channel");
+    assert_eq!(
+        rooms.expressions_channel(room_id).unwrap(),
+        Some(first.min(second))
+    );
+}
+
 /// Review M1: a sticker marker on a file that cannot be a sticker (here one
 /// over the sticker size bound) is no sticker; the message shows its
 /// ordinary attachment.

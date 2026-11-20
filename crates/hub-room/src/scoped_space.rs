@@ -445,10 +445,6 @@ pub enum ScopedRejectReason {
     /// channel takes `manage_expressions` beside `manage_channels`.
     #[error("issuer lacks manage_expressions permission for the expressions channel")]
     ExpressionsChannelCreatePermissionDenied,
-    /// Review M2: the Space holds one expressions channel, the marked
-    /// creation with the lowest operation id; every other one has no effect.
-    #[error("the Space already has an expressions channel")]
-    ExpressionsChannelExists,
     #[error("issuer lacks invite permission")]
     InvitePermissionDenied,
     #[error("target invite acceptance or cancellation context is invalid")]

@@ -4404,26 +4404,15 @@ impl<'a> Ctx<'a> {
         if !marks_expressions || created != GovernanceVerdict::Effective {
             return Ok(created);
         }
-        // Review M2: the expressions channel also takes manage_expressions,
-        // and the Space holds one: of the marked creations that stand, the
-        // lowest operation id, as a duplicate channel creation is judged.
-        // Channel creations name no causal parent, so no causal order picks
-        // among them.
-        let expressions = self.require(
+        // Review M2: the expressions channel also takes manage_expressions.
+        // Which marked channel holds the pack is the reader's choice over the
+        // live state (a live text channel every member reads, the lowest
+        // channel id), since later grants and archives decide that.
+        self.require(
             node,
             RoomPermissions::MANAGE_EXPRESSIONS,
             ScopedRejectReason::ExpressionsChannelCreatePermissionDenied,
-        )?;
-        if expressions != GovernanceVerdict::Effective {
-            return Ok(expressions);
-        }
-        let rival = self.created_before(node, self.bucket(Watch::ExpressionsChannels), |action| {
-            matches!(action, Action::ChannelCreated(_))
-        });
-        if rival {
-            return Ok(reject(ScopedRejectReason::ExpressionsChannelExists));
-        }
-        Ok(GovernanceVerdict::Effective)
+        )
     }
 
     /// The shape checks of

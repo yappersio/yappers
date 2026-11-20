@@ -1,7 +1,8 @@
 //! Review M2: marking a channel as the Space's hidden expressions channel
-//! takes `manage_expressions` beside `manage_channels`, and the Space holds
-//! one: of the marked creations that stand, the lowest operation id. The
-//! evaluator, the fold and a peer that pruned replaceable history agree.
+//! takes `manage_expressions` beside `manage_channels`. Every permitted
+//! marked creation stands; the reader picks the pack's channel over the live
+//! state. The evaluator, the fold and a peer that pruned replaceable history
+//! agree.
 //! Linked as a child of governance/tests.rs.
 use std::collections::BTreeMap;
 
@@ -74,31 +75,25 @@ fn a_member_holding_manage_expressions_marks_the_expressions_channel() {
 }
 
 /// Two marked creations, by the owner and by a member holding the bit, in
-/// every arrival order: the lower operation id is the expressions channel
-/// and the other has no effect, in the evaluator and the fold alike.
+/// every arrival order: both stand and both stay marked, in the evaluator
+/// and the fold alike. Whether a marked channel can hold the pack turns on
+/// later grants and archives, so no creation verdict picks among them.
 #[test]
-fn the_space_holds_one_expressions_channel_the_lowest_marked_id() {
+fn every_permitted_marked_creation_stands() {
     let cast = cast();
     let mut story = Story::new(&cast, 9_103, member_bits());
     member_with_expressions(&mut story);
     let (owner_channel, by_owner) = story.create_expressions_channel(0);
     let (member_channel, by_member) = story.create_expressions_channel(2);
-    let (winner, winner_channel, loser, loser_channel) = if by_owner < by_member {
-        (by_owner, owner_channel, by_member, member_channel)
-    } else {
-        (by_member, member_channel, by_owner, owner_channel)
-    };
     let evaluator = assert_order_independent(&story, 9_103);
-    assert_eq!(verdict(&evaluator, winner), GovernanceVerdict::Effective);
-    assert_eq!(
-        verdict(&evaluator, loser),
-        rejected(ScopedRejectReason::ExpressionsChannelExists)
-    );
-    assert!(evaluator.state().channel(loser_channel).is_none());
-    assert_eq!(
-        expressions_channels(&story),
-        (vec![winner_channel], vec![winner_channel])
-    );
+    assert_eq!(verdict(&evaluator, by_owner), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, by_member), GovernanceVerdict::Effective);
+    let mut both = vec![owner_channel, member_channel];
+    both.sort();
+    let (mut governed, mut folded) = expressions_channels(&story);
+    governed.sort();
+    folded.sort();
+    assert_eq!((governed, folded), (both.clone(), both));
 }
 
 /// A peer that pruned the Space's earlier names to stubs judges both marked
@@ -153,7 +148,7 @@ fn pruned_and_keeping_peers_agree_on_the_expressions_channel() {
             .map(|(channel_id, _)| channel_id)
             .collect::<Vec<_>>()
     };
-    assert_eq!(marked(&pruned).len(), 1);
+    assert_eq!(marked(&pruned).len(), 2);
     assert_eq!(marked(&pruned), marked(&full));
 }
 
