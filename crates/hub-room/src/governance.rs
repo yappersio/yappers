@@ -307,6 +307,8 @@ pub(crate) fn with_whole_loss_frontiers<T>(run: impl FnOnce() -> T) -> T {
     result
 }
 #[cfg(test)]
+pub(crate) use cuts::{without_cut_index, without_cut_index_cross_check};
+#[cfg(test)]
 pub(crate) use graph::{
     without_frontier_index, without_frontier_index_cross_check, without_link_class_index,
     without_newest_loss_cross_check, without_reduced_frontier_cross_check,
@@ -1429,7 +1431,7 @@ impl GovernanceEvaluator {
         }
         self.deferred = self.deferred.iter().filter_map(new).collect();
         self.future_dated = self.future_dated.iter().filter_map(new).collect();
-        self.cuts.renumber(&map);
+        self.cuts.renumber(&self.graph, &map);
     }
 
     /// Moves the clock future dates are judged against to `now_ms`, judging
