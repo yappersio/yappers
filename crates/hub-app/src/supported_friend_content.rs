@@ -15,9 +15,9 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_POLL_CONTENT_TYPE,
-        DIRECT_MESSAGE_POLL_END_CONTENT_TYPE, DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE,
-        DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        DIRECT_MESSAGE_GIF_CONTENT_TYPE, DIRECT_MESSAGE_PIN_CONTENT_TYPE,
+        DIRECT_MESSAGE_POLL_CONTENT_TYPE, DIRECT_MESSAGE_POLL_END_CONTENT_TYPE,
+        DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
     },
     dm_history_share::{
         DM_HISTORY_SHARE_GRANT_CONTENT_TYPE, DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE,
@@ -70,6 +70,9 @@ pub(crate) enum SupportedFriendPacketContent {
     /// A DM that carries files (test round 1, T29h), archived like
     /// [`Self::DirectMessage`].
     DirectMessageAttachments,
+    /// A DM carrying one GIPHY reference, archived like
+    /// [`Self::DirectMessage`] and waking as new mail.
+    DirectMessageGif,
     /// An edit of an earlier DM (P-MULTI-DEVICE-DM, D4): accepted and receipted, applied from
     /// slice MD6 on.
     DirectMessageEdit,
@@ -152,6 +155,7 @@ impl SupportedFriendPacketContent {
         Some(match content_type {
             DIRECT_MESSAGE_CONTENT_TYPE => Self::DirectMessage,
             DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE => Self::DirectMessageAttachments,
+            DIRECT_MESSAGE_GIF_CONTENT_TYPE => Self::DirectMessageGif,
             DIRECT_MESSAGE_EDIT_CONTENT_TYPE => Self::DirectMessageEdit,
             DIRECT_MESSAGE_DELETE_CONTENT_TYPE => Self::DirectMessageDelete,
             DIRECT_MESSAGE_REACTION_CONTENT_TYPE => Self::DirectMessageReaction,
@@ -177,9 +181,10 @@ impl SupportedFriendPacketContent {
     /// What a mailbox wake for this content is for ([`mailbox_wake_class`]).
     const fn wake_class(self) -> PushWakeClass {
         match self {
-            Self::DirectMessage | Self::DirectMessageAttachments | Self::DmHistoryShareRequest => {
-                PushWakeClass::MESSAGE
-            }
+            Self::DirectMessage
+            | Self::DirectMessageAttachments
+            | Self::DirectMessageGif
+            | Self::DmHistoryShareRequest => PushWakeClass::MESSAGE,
             Self::AudioOffer => PushWakeClass::CALL,
             Self::DirectMessageEdit
             | Self::DirectMessageDelete
@@ -207,6 +212,7 @@ impl SupportedFriendPacketContent {
         match self {
             Self::DirectMessage
             | Self::DirectMessageAttachments
+            | Self::DirectMessageGif
             | Self::DirectMessageEdit
             | Self::DirectMessageDelete
             | Self::DirectMessageReaction
@@ -303,6 +309,11 @@ mod tests {
             (
                 SupportedFriendPacketContent::DirectMessageAttachments,
                 DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::DirectMessageGif,
+                DIRECT_MESSAGE_GIF_CONTENT_TYPE,
                 PayloadClass::INLINE,
             ),
             (
@@ -407,6 +418,7 @@ mod tests {
     const PARKED_CONTENT_DECODERS: &[(&str, u32)] = &[
         (DIRECT_MESSAGE_CONTENT_TYPE, 1),
         (DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, 1),
+        (DIRECT_MESSAGE_GIF_CONTENT_TYPE, 2),
         (DIRECT_MESSAGE_EDIT_CONTENT_TYPE, 1),
         (DIRECT_MESSAGE_DELETE_CONTENT_TYPE, 1),
         (DIRECT_MESSAGE_REACTION_CONTENT_TYPE, 1),
@@ -428,11 +440,12 @@ mod tests {
     ];
 
     /// Every variant, so a new one cannot slip past the registry check.
-    fn every_content() -> [SupportedFriendPacketContent; 21] {
+    fn every_content() -> [SupportedFriendPacketContent; 22] {
         use SupportedFriendPacketContent as Content;
         let all = [
             Content::DirectMessage,
             Content::DirectMessageAttachments,
+            Content::DirectMessageGif,
             Content::DirectMessageEdit,
             Content::DirectMessageDelete,
             Content::DirectMessageReaction,
@@ -457,6 +470,7 @@ mod tests {
             match content {
                 Content::DirectMessage
                 | Content::DirectMessageAttachments
+                | Content::DirectMessageGif
                 | Content::DirectMessageEdit
                 | Content::DirectMessageDelete
                 | Content::DirectMessageReaction
@@ -488,6 +502,7 @@ mod tests {
             content,
             SupportedFriendPacketContent::DirectMessage
                 | SupportedFriendPacketContent::DirectMessageAttachments
+                | SupportedFriendPacketContent::DirectMessageGif
                 | SupportedFriendPacketContent::DirectMessageEdit
                 | SupportedFriendPacketContent::DirectMessageDelete
                 | SupportedFriendPacketContent::DirectMessageReaction
@@ -546,6 +561,23 @@ mod tests {
         let pin = hub_core::direct_message::DIRECT_MESSAGE_PIN_CONTENT_TYPE;
         assert!(!shows_placeholder(pin));
         assert!(!pin.starts_with(VISIBLE_UNKNOWN_PREFIX));
+    }
+
+    /// A DM GIF carries the dotted direct-message type, so a reader without
+    /// it parks the DM with the visible "needs a newer version" row, and a
+    /// reader with it wakes the recipient as new mail.
+    #[test]
+    fn the_gif_content_type_is_visible_unknown_to_an_older_reader_and_wakes_as_mail() {
+        let gif = hub_core::direct_message::DIRECT_MESSAGE_GIF_CONTENT_TYPE;
+        assert!(shows_placeholder(gif));
+        assert_eq!(
+            mailbox_wake_class(PacketKind::GENERIC, gif),
+            PushWakeClass::MESSAGE
+        );
+        assert_eq!(
+            SupportedFriendPacketContent::from_content_type(gif),
+            Some(SupportedFriendPacketContent::DirectMessageGif)
+        );
     }
 
     /// #142: a pin is a silent state change, like an edit or a reaction.

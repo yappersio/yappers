@@ -192,6 +192,23 @@ pub async fn scoped_send_message(
         .map_err(Into::into)
 }
 
+/// Sends one GIPHY GIF reference as its own message in `channel_id`,
+/// answering the create operation `reply_to` when given. The reference is
+/// validated before anything is signed; a failure is `gif_invalid`.
+#[tauri::command]
+pub async fn scoped_send_gif(
+    space_id: String,
+    channel_id: String,
+    gif: crate::state::GifInput,
+    reply_to: Option<String>,
+    state: Active,
+) -> Result<ScopedMessageSentResponse, CommandError> {
+    state
+        .scoped_send_gif(space_id, channel_id, gif, reply_to)
+        .await
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn scoped_edit_message(
     space_id: String,

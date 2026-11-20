@@ -489,6 +489,26 @@ export interface ConversationReplySnapshot {
   authorAccountId: string | null;
   excerpt: string | null;
   mentionsReader: boolean;
+  /** The answered expression to localize, `null` for an ordinary reply. */
+  expression?: "gif" | "sticker" | null;
+}
+
+/** One validated GIPHY reference a GIF DM carries. */
+export interface ConversationGifSnapshot {
+  id: string;
+  title: string;
+  animatedUrl: string;
+  stillUrl: string;
+  width: number;
+  height: number;
+}
+
+/** A DM sticker (review M4): one still WebP whose bytes the host checks against `stickerId`. */
+export interface ConversationStickerSnapshot {
+  title: string;
+  width: number;
+  height: number;
+  stickerId: string;
 }
 
 export interface ConversationReactionSnapshot {
@@ -520,6 +540,12 @@ export interface ConversationMessageSnapshot {
   replyTo: ConversationReplySnapshot | null;
   /** The files the DM carries (test round 1, T29h), empty for one that carries none. */
   attachments: DmAttachmentSnapshot[];
+  /** The GIPHY reference when this DM is a GIF, `null` otherwise. */
+  gif?: ConversationGifSnapshot | null;
+  /** A GIF reference that does not validate: show "GIF unavailable", never an image. */
+  gifInvalid?: boolean;
+  /** The sticker this DM's one file is, absent for every other DM. */
+  sticker?: ConversationStickerSnapshot | null;
   /** Present participant winners; pending local rows omit these. */
   reactions?: readonly ConversationReactionSnapshot[];
   /** Polls: the card for a marked DM, `null` or absent for one that is not a poll. */
@@ -1360,6 +1386,45 @@ export function endDirectPoll(
     peerAccountId,
     deliveryId,
   }).then(parsePacketDelivery);
+}
+
+/** One GIF the picker picked, as GIPHY's response named it. */
+export interface GifInput {
+  id: string;
+  title: string;
+  animatedUrl: string;
+  stillUrl: string;
+  width: number;
+  height: number;
+}
+
+/** Sends one GIPHY GIF reference as a DM; the host validates it (`gif_invalid`). */
+export function sendDirectGif(
+  peerAccountId: string,
+  gif: GifInput,
+  replyTo: string | null = null,
+): Promise<PacketDeliveryResponse> {
+  return invoke<unknown>("dm_send_gif", { peerAccountId, gif, replyTo })
+    .then(parsePacketDelivery);
+}
+
+/** Sends one personal sticker as a DM (review M4); the host reads and checks its bytes. */
+export function sendDirectSticker(
+  peerAccountId: string,
+  stickerId: string,
+  title: string,
+  replyTo: string | null = null,
+): Promise<PacketDeliveryResponse> {
+  return invoke<unknown>("dm_send_sticker", { peerAccountId, stickerId, title, replyTo })
+    .then(parsePacketDelivery);
+}
+
+/** One DM sticker's WebP, refused by the host unless it hashes to the sticker's id. */
+export function directStickerBytes(peerAccountId: string, deliveryId: string): Promise<Uint8Array> {
+  return invoke<number[]>("dm_sticker_bytes", { peerAccountId, deliveryId }).then((value) => {
+    if (!Array.isArray(value)) throw new BridgeValidationError("dm_sticker_bytes");
+    return Uint8Array.from(value);
+  });
 }
 
 export function markConversationRead(

@@ -9,7 +9,9 @@ use hub_core::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, CONTENT_MAX_PLAINTEXT_BYTES,
         ContentFileName, content_chunk_count,
     },
+    giphy::{ChannelMessageGif, GiphyGif, GiphyGifId, GiphyMediaUrl, GiphyTitle},
     ids::{CiphertextBlobHash, ContentId, RoomOperationId},
+    sticker::{StickerMarker, StickerTitle},
     wire::{ContentType, WireVersion},
 };
 
@@ -232,6 +234,78 @@ fn print_channel_message_payload_vectors() {
     );
 }
 
+fn gif() -> ChannelMessageGif {
+    ChannelMessageGif {
+        version: WireVersion::new(),
+        gif: GiphyGif {
+            id: GiphyGifId::parse("abc123").unwrap(),
+            title: GiphyTitle::sanitized("A waving crab"),
+            animated_url: GiphyMediaUrl::parse("https://media.giphy.com/media/abc123/giphy.gif")
+                .unwrap(),
+            still_url: GiphyMediaUrl::parse("https://media.giphy.com/media/abc123/giphy_s.gif")
+                .unwrap(),
+            width: 480,
+            height: 270,
+        },
+    }
+}
+
+fn sticker() -> StickerMarker {
+    StickerMarker {
+        title: StickerTitle::sanitized("Party"),
+        width: 160,
+        height: 160,
+        sticker_id: [7; 32],
+        pack_item: Some(RoomOperationId::from_bytes([8; 32])),
+    }
+}
+
+/// The GIF and sticker markers sit in even fields (10 and 12), so an older
+/// reader keeps them and shows the `GIF` text or the `.webp` attachment.
+#[test]
+fn gif_and_sticker_markers_round_trip_in_their_even_fields() {
+    let mut with_gif = payload(Some("GIF"), vec![]);
+    with_gif.ext.gif = Some(gif());
+    let encoded = encode_canonical_body(&with_gif).unwrap();
+    assert_eq!(
+        decode_canonical_body::<ChannelMessagePayload>(&encoded).unwrap(),
+        with_gif
+    );
+
+    let mut with_sticker = payload(None, vec![reference_value()]);
+    with_sticker.ext.sticker = Some(sticker());
+    let encoded = encode_canonical_body(&with_sticker).unwrap();
+    assert_eq!(
+        decode_canonical_body::<ChannelMessagePayload>(&encoded).unwrap(),
+        with_sticker
+    );
+}
+
+/// An unknown even field is kept byte for byte; an unknown odd field makes
+/// the payload unknown rather than malformed.
+#[test]
+fn an_unknown_even_field_is_kept_and_an_unknown_odd_field_is_unknown() {
+    let mut value = payload(Some("GIF"), vec![]);
+    value.ext.gif = Some(gif());
+    value.ext.unknown = postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[2, 14, 0])
+        .unwrap()
+        .unknown;
+    let encoded = encode_canonical_body(&value).unwrap();
+    let decoded = decode_canonical_body::<ChannelMessagePayload>(&encoded).unwrap();
+    assert_eq!(decoded, value);
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), encoded);
+
+    let mut critical = payload(Some("GIF"), vec![]);
+    critical.ext.unknown = postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[2, 13, 0])
+        .unwrap()
+        .unknown;
+    let raw = postcard::to_allocvec(&critical).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<ChannelMessagePayload>(&raw),
+        Err(hub_core::codec::CanonicalWireError::Unknown(_))
+    ));
+}
+
 #[test]
 fn payload_rejects_carrying_nothing_and_a_redundant_empty_text() {
     // Neither text nor any attachment: nothing for the message to carry.
@@ -370,7 +444,7 @@ fn payload_and_reply_regions_have_separate_unambiguous_boundaries() {
                 reply_to: Some(reply_value()),
             };
             if payload_field {
-                body.payload.ext = postcard::from_bytes(&[3, 10, 1, 0xa5]).unwrap();
+                body.payload.ext = postcard::from_bytes(&[3, 14, 1, 0xa5]).unwrap();
             }
             if reply_field {
                 body.reply_to.as_mut().unwrap().ext =
@@ -775,12 +849,12 @@ fn unusable_references_are_skipped_and_the_rest_kept() {
 fn reference_region_keeps_unknown_fields_and_caps_each_kind() {
     let mut value = with_refs("#a", vec![channel_ref(0, 2, 1)], vec![]);
     let mut raw = encode_canonical_body(&value).unwrap();
-    // Append field 10 (ignorable) after field 2: rebuild the region by hand.
+    // Append field 14 (ignorable) after field 2: rebuild the region by hand.
     let region_at = encode_canonical_body(&payload(Some("#a"), vec![]))
         .unwrap()
         .len();
     let mut entries = raw[region_at + 1..].to_vec();
-    entries.extend_from_slice(&[10, 1, 0xa5]);
+    entries.extend_from_slice(&[14, 1, 0xa5]);
     raw.truncate(region_at);
     raw.push(u8::try_from(entries.len()).unwrap());
     raw.extend_from_slice(&entries);
@@ -790,7 +864,7 @@ fn reference_region_keeps_unknown_fields_and_caps_each_kind() {
 
     let mut critical = raw.clone();
     let field = critical.len() - 3;
-    critical[field] = 11;
+    critical[field] = 15;
     assert!(matches!(
         decode_canonical_body::<ChannelMessagePayload>(&critical),
         Err(hub_core::codec::CanonicalWireError::Unknown(_))

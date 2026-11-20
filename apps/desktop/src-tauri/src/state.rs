@@ -194,7 +194,7 @@ pub use dm_history_status::DmHistorySyncStatusResponse;
 pub(crate) use dm_history_status::spawn_status_forwarder;
 pub use message::{
     ClearConversationHistoryResponse, ConversationAroundResponse, ConversationPageResponse,
-    ConversationPlaceholderSnapshot, DirectPinnedMessagesResponse, DirectPollResponse,
+    ConversationPlaceholderSnapshot, DirectPinnedMessagesResponse, DirectPollResponse, GifInput,
     MarkConversationReadResponse,
 };
 mod packet;
@@ -336,6 +336,7 @@ use scoped_fetch_cancellation::ScopedFetchCancellations;
 mod scoped_channel_access;
 mod scoped_channel_permissions;
 mod scoped_dashboard;
+mod scoped_expressions;
 mod scoped_moderation;
 pub use reporting::{ReportFactsResponse, ReportInput, ReportReceiptResponse, ReportsResponse};
 mod scoped_moderation_log;
@@ -375,6 +376,10 @@ pub use scoped_channel_access::{
 pub use scoped_channel_permissions::{
     ScopedCategoryPermissionsResponse, ScopedChannelPermissionsResponse,
     ScopedPermissionTargetInput,
+};
+pub use scoped_expressions::{
+    ExpressionsStickerDto, ScopedExpressionsListResponse, ScopedGiphyRatingResponse,
+    StickerSendInput,
 };
 pub use scoped_moderation::{
     ScopedPrunePreviewResponse, ScopedPurgePreviewResponse, ScopedSendPacingResponse,
@@ -991,6 +996,8 @@ pub enum DesktopStateError {
     MessageHistory,
     /// Test round 1, T20: a DM reply named a DM of another conversation.
     DirectMessageReplyOutsideConversation,
+    /// A GIF reference failed the GIPHY media grammar.
+    GifInvalid,
     /// P-MULTI-DEVICE-DM, D4: an edit or delete named no own DM of the
     /// conversation that this device holds.
     DirectMessageChangeUnavailable,

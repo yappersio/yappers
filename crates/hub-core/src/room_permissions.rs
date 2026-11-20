@@ -56,6 +56,9 @@ impl RoomPermissions {
     pub const USE_SOUNDBOARD: Self = Self(1 << 20);
     /// Add, rename and remove the Space's soundboard clips.
     pub const MANAGE_SOUNDS: Self = Self(1 << 21);
+    /// Add or remove items of the Space sticker pack inside its hidden
+    /// expressions channel. Space-wide; no channel override reaches it.
+    pub const MANAGE_EXPRESSIONS: Self = Self(1 << 22);
     pub const GROUP_MEMBER_BASE: Self = Self::VIEW_CHANNEL
         .union(Self::SEND_MESSAGE)
         .union(Self::JOIN_VOICE)
@@ -74,8 +77,8 @@ impl RoomPermissions {
         .union(Self::PIN_MESSAGES)
         .union(Self::STREAM);
 
-    /// Every permission this build knows: bits 0..=21.
-    pub const ALL_ASSIGNABLE: Self = Self(0x3fffff);
+    /// Every permission this build knows: bits 0..=22.
+    pub const ALL_ASSIGNABLE: Self = Self(0x7fffff);
 
     /// Any mask, unknown bits included.
     #[must_use]

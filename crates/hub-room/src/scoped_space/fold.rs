@@ -1146,6 +1146,10 @@ pub struct ScopedSpaceState {
     /// while the genesis name stands (see [`ScopedSpaceState::name`]).
     space_name: Option<RoomName>,
     space_description: Option<hub_core::room_scoped_control::RoomDescription>,
+    /// The Space-wide GIPHY rating the fold applied last (test round 1,
+    /// GIFs, design slice D2): an unknown code reads as `pg-13`, the
+    /// default. It travels in the even `SPACE_UPDATED` extension field 2.
+    giphy_rating: Option<hub_core::giphy::GiphyRating>,
     group_links: BTreeMap<
         RoomOperationId,
         (
@@ -1295,6 +1299,7 @@ impl ScopedSpaceState {
             join_histories: BTreeMap::new(),
             space_name: None,
             space_description: None,
+            giphy_rating: None,
             group_links: BTreeMap::new(),
             group_link_revocations: BTreeMap::new(),
             archived: None,
@@ -1496,6 +1501,16 @@ impl ScopedSpaceState {
     }
     pub fn description(&self) -> Option<&str> {
         self.space_description.as_ref().map(|text| text.as_str())
+    }
+
+    /// The Space's GIPHY content rating (test round 1, GIFs, design slice
+    /// D2), `pg-13` when no update set one or the applied code is one this
+    /// build does not know.
+    #[must_use]
+    pub fn giphy_rating(&self) -> hub_core::giphy::GiphyRating {
+        self.giphy_rating
+            .unwrap_or(hub_core::giphy::GiphyRating::PG_13)
+            .effective()
     }
     pub fn default_member_permissions(&self) -> Option<RoomPermissions> {
         self.genesis
@@ -3842,12 +3857,38 @@ fn authorize_channel_created(
     if state.channels.contains_key(&channel_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::ChannelAlreadyExists);
     }
-    require_permission(
+    let created = require_permission(
         state,
         operation,
         RoomPermissions::MANAGE_CHANNELS,
         ScopedRejectReason::ChannelCreatePermissionDenied,
-    )
+    );
+    let marks_expressions = match decode_room_scoped_control_action(operation) {
+        Ok(DecodedRoomScopedControlAction::ChannelCreated(action)) => {
+            super::marks_expressions_channel(&action)
+        }
+        _ => false,
+    };
+    if !marks_expressions || created != ScopedAuthorization::Admit {
+        return created;
+    }
+    // Review M2: the expressions channel also takes manage_expressions, and
+    // the Space holds one. Channel creations name no causal parent, so this
+    // fold admits them in operation-id order: the lowest marked id wins, as
+    // the evaluator's rule does.
+    let expressions = require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_EXPRESSIONS,
+        ScopedRejectReason::ExpressionsChannelCreatePermissionDenied,
+    );
+    if expressions != ScopedAuthorization::Admit {
+        return expressions;
+    }
+    if state.channels.values().any(|channel| channel.expressions) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::ExpressionsChannelExists);
+    }
+    ScopedAuthorization::Admit
 }
 
 // Approval is read only in the issuance causal past; concurrent and future
@@ -5341,6 +5382,17 @@ fn authorize_space_updated(
     {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
     }
+    // Test round 1, GIFs, design decision 7.2: the GIF rating is Space
+    // management, never `edit_info`; a rating-only update is the reason
+    // `validate_shape` accepts an update with no name or description.
+    if action.ext.giphy_rating.is_some() {
+        return require_permission(
+            state,
+            operation,
+            RoomPermissions::MANAGE_SPACE,
+            ScopedRejectReason::SpaceUpdatePermissionDenied,
+        );
+    }
     require_info(
         state,
         operation,
@@ -6496,6 +6548,11 @@ impl GovernanceView for ScopedSpaceState {
 
     fn channel_kind(&self, channel_id: RoomChannelId) -> Option<RoomChannelType> {
         self.channel_type(channel_id)
+    }
+
+    fn channel_expressions(&self, channel_id: RoomChannelId) -> bool {
+        self.channel(channel_id)
+            .is_some_and(|channel| channel.expressions)
     }
 
     fn account_incarnations(&self, account_id: AccountId) -> impl Iterator<Item = RoomOperationId> {
@@ -7967,6 +8024,23 @@ fn publication_standing(
     validate_direct_dependencies(state, operation)?;
     let standing = lane_standing(state, operation, channel_id, membership)?;
     channel_key_epoch_standing(state, channel_id, publication.epoch_id)?;
+    if state
+        .channel(channel_id)
+        .is_some_and(|channel| channel.expressions)
+    {
+        return match standing.verdict(
+            RoomPermissions::MANAGE_EXPRESSIONS,
+            ScopedRejectReason::ExpressionsPermissionDenied,
+        ) {
+            ScopedAuthorization::Admit => Ok(()),
+            ScopedAuthorization::Pending { .. } => Err(ScopedAuthorization::Pending {
+                missing: Vec::new(),
+            }),
+            ScopedAuthorization::NoEffect(_) | ScopedAuthorization::Reject(_) => Err(
+                ScopedAuthorization::NoEffect(ScopedRejectReason::ExpressionsPermissionDenied),
+            ),
+        };
+    }
     let sends = standing.verdict(
         RoomPermissions::SEND_MESSAGE,
         ScopedRejectReason::SendMessagePermissionDenied,
@@ -8434,6 +8508,31 @@ fn authorize_moderation(
     if original.unsigned.id_body.author_account_id == body.author_account_id {
         return ScopedAuthorization::Admit;
     }
+    if body
+        .scope
+        .channel_id
+        .and_then(|channel_id| state.channel(channel_id))
+        .is_some_and(|channel| channel.expressions)
+        && standing.verdict(
+            RoomPermissions::DELETE_OTHERS_MESSAGES,
+            ScopedRejectReason::MessageDeletePermissionDenied,
+        ) != ScopedAuthorization::Admit
+    {
+        // Review M3: there `manage_expressions` also removes a pack item;
+        // `delete_others_messages` keeps its ordinary reach.
+        return match standing.verdict(
+            RoomPermissions::MANAGE_EXPRESSIONS,
+            ScopedRejectReason::ExpressionsPermissionDenied,
+        ) {
+            ScopedAuthorization::Admit => ScopedAuthorization::Admit,
+            ScopedAuthorization::Pending { .. } => ScopedAuthorization::Pending {
+                missing: Vec::new(),
+            },
+            ScopedAuthorization::NoEffect(_) | ScopedAuthorization::Reject(_) => {
+                ScopedAuthorization::NoEffect(ScopedRejectReason::ExpressionsPermissionDenied)
+            }
+        };
+    }
     standing.verdict(
         RoomPermissions::DELETE_OTHERS_MESSAGES,
         ScopedRejectReason::MessageDeletePermissionDenied,
@@ -8659,6 +8758,8 @@ fn apply_admitted_governance(
         }
         DecodedRoomScopedControlAction::ChannelCreated(action) => {
             if let Some(channel_id) = body.scope.channel_id {
+                // Review M2: only a text channel holds the pack.
+                let expressions = super::marks_expressions_channel(&action);
                 state.channels.insert(
                     channel_id,
                     ScopedSpaceChannel {
@@ -8668,6 +8769,7 @@ fn apply_admitted_governance(
                         icon: action.icon,
                         chat: None,
                         channel_type: action.channel_type,
+                        expressions,
                         archived: None,
                     },
                 );
@@ -9125,6 +9227,9 @@ fn apply_admitted_governance(
             }
             if let Some(description) = action.description {
                 state.space_description = Some(description);
+            }
+            if let Some(rating) = action.ext.giphy_rating {
+                state.giphy_rating = Some(rating);
             }
         }
         DecodedRoomScopedControlAction::SpaceArchived(_) => {

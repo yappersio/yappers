@@ -1,0 +1,66 @@
+/**
+ * The exact GIPHY media hosts the webview may load an image from. The Rust
+ * wire validator (`hub_core::giphy::GIPHY_MEDIA_HOSTS`) and the CSP `img-src`
+ * list are the same seven hosts; a drift test binds all three.
+ */
+export const GIPHY_MEDIA_HOSTS = [
+  "media.giphy.com",
+  "media0.giphy.com",
+  "media1.giphy.com",
+  "media2.giphy.com",
+  "media3.giphy.com",
+  "media4.giphy.com",
+  "i.giphy.com",
+] as const;
+
+export type GiphyMediaKind = "animated" | "still";
+
+const SEGMENT = /^[A-Za-z0-9._-]{1,128}$/u;
+const FILE = /^([A-Za-z0-9._-]{1,64})\.([A-Za-z0-9]+)$/u;
+
+function fileAllowed(file: string, kind: GiphyMediaKind): boolean {
+  const match = FILE.exec(file);
+  if (match === null) return false;
+  const extension = match[2].toLowerCase();
+  return kind === "animated"
+    ? extension === "gif" || extension === "webp"
+    : ["gif", "webp", "png", "jpg", "jpeg"].includes(extension);
+}
+
+function pathAllowed(host: string, pathname: string, kind: GiphyMediaKind): boolean {
+  if (/%|\\/u.test(pathname)) return false;
+  const segments = pathname.split("/").slice(1);
+  if (segments.length === 0 || segments.some((segment) => segment === "")) return false;
+  if (host === "i.giphy.com" && segments.length === 1) return fileAllowed(segments[0], kind);
+  if (segments.length === 3 && segments[0] === "media") {
+    return SEGMENT.test(segments[1]) && !["." , ".."].includes(segments[1])
+      && fileAllowed(segments[2], kind);
+  }
+  return false;
+}
+
+/**
+ * The canonical GIPHY rendition URL, or null. The Rust validator is the wire
+ * authority; this check runs before a string ever reaches an `<img src>`.
+ * A query or fragment is stripped before the check, as authoring does.
+ */
+export function giphyMediaUrl(value: string, kind: GiphyMediaKind = "animated"): string | null {
+  const bare = value.split(/[?#]/u, 1)[0] ?? "";
+  if (bare.includes("\\")) return null;
+  // One canonical form: no explicit port, not even the scheme's default,
+  // which `URL` would otherwise hide.
+  const authority = bare.slice("https://".length).split("/", 1)[0] ?? "";
+  if (authority.includes(":")) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(bare);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== ""
+    || parsed.port !== "" || parsed.search !== "" || parsed.hash !== "") return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!(GIPHY_MEDIA_HOSTS as readonly string[]).includes(host)) return null;
+  if (!pathAllowed(host, parsed.pathname, kind)) return null;
+  return `https://${host}${parsed.pathname}`;
+}

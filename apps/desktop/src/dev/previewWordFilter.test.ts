@@ -259,6 +259,9 @@ describe("preview word filter: sends and edits", () => {
       kind: "available",
       text: "please *** me",
       attachments: [],
+      gif: null,
+      gifInvalid: false,
+      sticker: null,
     });
     // Masking a built-in list's word too (a mild stand-in list).
     await scopedSendMessage(TOKYO, TOKYO_GENERAL, "oh darn it");
@@ -291,8 +294,8 @@ describe("preview word filter: the review queue", () => {
     await hold("newer");
     const held = await scopedHeldMessages(TOKYO);
     expect(held.map((entry) => entry.message.content)).toEqual([
-      { kind: "available", text: "newer", attachments: [] },
-      { kind: "available", text: "older", attachments: [] },
+      { kind: "available", text: "newer", attachments: [], gif: null, gifInvalid: false, sticker: null },
+      { kind: "available", text: "older", attachments: [], gif: null, gifInvalid: false, sticker: null },
     ]);
     expect(held.every((entry) => entry.channelId === TOKYO_GENERAL)).toBe(true);
     expect(held[0]?.message.authorAccountId).toBe(AIKO);

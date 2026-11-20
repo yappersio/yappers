@@ -14,7 +14,7 @@ import { base64UrlFromHex, hexCursor, hexId, parseHexCursor } from "./ids.mjs";
 import { previewBoundedImage, previewFileBytes, previewSafety, previewThumbnail } from "./preview-files.mjs";
 import { previewFetchMs, trackPreviewDownload } from "./download-progress.mjs";
 import { refuse, scope } from "./scoped-context.mjs";
-import { CIPHERTEXT_OVERHEAD_BYTES, channelModeFor } from "./scoped-state.mjs";
+import { CIPHERTEXT_OVERHEAD_BYTES, channelModeFor, expressionOf } from "./scoped-state.mjs";
 
 /** Past this size a preview Space fetch takes its time (test 0.0.1 #10-#12). */
 const LARGE_FILE_BYTES = 8 * 1_048_576;
@@ -170,6 +170,7 @@ export function messageHandlers(context) {
         excerpt: null,
         hasAttachments: false,
         mentionsReader: false,
+        expression: null,
       };
     }
     const deleted = target.content.kind !== "available";
@@ -181,6 +182,8 @@ export function messageHandlers(context) {
       excerpt: deleted ? null : [...(target.content.text ?? "").split("\n")[0]].slice(0, 120).join(""),
       hasAttachments: !deleted && target.content.attachments.length > 0,
       mentionsReader: false,
+      // A quoted GIF or sticker shows as its kind, never as its text.
+      expression: deleted ? null : expressionOf(target.content),
     };
   }
 
@@ -192,7 +195,7 @@ export function messageHandlers(context) {
       authorDeviceId: context.localDeviceId(),
       createdAtMs: Date.now(),
       edited: false,
-      content: { kind: "available", text, attachments },
+      content: { kind: "available", text, attachments, gif: null, gifInvalid: false, sticker: null },
       delivery: "sent",
       reactions: [],
       pinned: false,
@@ -435,7 +438,7 @@ export function messageHandlers(context) {
           authorDeviceId: hexId(`preview:device:${author.accountId}`),
           createdAtMs: Date.now(),
           edited: false,
-          content: { kind: "available", text: args.text, attachments: [] },
+          content: { kind: "available", text: args.text, attachments: [], gif: null, gifInvalid: false, sticker: null },
           delivery: null,
           reactions: [],
           pinned: false,
@@ -528,7 +531,14 @@ export function messageHandlers(context) {
         authorDeviceId: context.localDeviceId?.() ?? context.localAccountId(),
         createdAtMs: created,
         edited: false,
-        content: { kind: "available", text: `Poll: ${args.question} (update to vote)`, attachments: [] },
+        content: {
+          kind: "available",
+          text: `Poll: ${args.question} (update to vote)`,
+          attachments: [],
+          gif: null,
+          gifInvalid: false,
+          sticker: null,
+        },
         delivery: "delivered",
         reactions: [],
         poll,

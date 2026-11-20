@@ -441,6 +441,8 @@ export const scopedSpacesMessages = {
         return "Install apps";
       case "manage_channels":
         return "Manage channels";
+      case "manage_expressions":
+        return "Manage expressions";
       case "manage_roles":
         return "Manage roles";
       case "manage_sounds":

@@ -113,19 +113,20 @@
   background: var(--hub-line-subtle);
 }
 
+/* The fill spans the bar and scales to the option's share (a 0-1 number), so
+   a vote animates on the compositor instead of re-laying out the bar. */
 .hub-scope-poll.hub-part-bar-fill {
   display: block;
   block-size: 100%;
   inline-size: 100%;
   background: var(--hub-accent);
-  /* Scaled, not resized, so a vote animates on the compositor without relayout. */
   transform: scaleX(var(--poll-share, 0));
-  transform-origin: left center;
+  transform-origin: left;
   transition: transform var(--hub-motion-control) var(--hub-ease-standard);
 }
 
 .hub-scope-poll.hub-part-bar-fill:dir(rtl) {
-  transform-origin: right center;
+  transform-origin: right;
 }
 
 .hub-scope-poll.hub-part-meta {

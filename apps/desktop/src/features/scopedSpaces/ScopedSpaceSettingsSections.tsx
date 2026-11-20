@@ -9,6 +9,7 @@ import {
   LogIn,
   ShieldAlert,
   ShieldCheck,
+  Sticker,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -34,6 +35,7 @@ import "../../mobile/MobileSpaceAdmin.css";
 import "../../mobile/MobileSettings.css";
 
 import { ScopedCategoryManagerDialog } from "./ScopedCategoryManagerDialog";
+import { ScopedExpressionsSettings } from "./ScopedExpressionsSettings";
 import { ScopedHistoryPolicyControls } from "./ScopedHistoryPolicyControls";
 import { ScopedJoinPolicyControls } from "./ScopedJoinPolicyControls";
 import { ScopedJoinRequestsList } from "./ScopedJoinRequestsList";
@@ -57,6 +59,7 @@ export type SpaceSettingsSectionId =
   | "joining"
   | "requests"
   | "history"
+  | "expressions"
   | "roles"
   | "moderation"
   | "members";
@@ -82,6 +85,7 @@ export function spaceSettingsSections(isOwner: boolean, permissions: readonly Sc
   if (can.manageSpace) sections.push("joining");
   if (can.invite) sections.push("requests");
   if (can.manageSpace) sections.push("history");
+  if (can.manageSpace) sections.push("expressions");
   if (can.manageRoles) sections.push("roles");
   if (can.moderationLog) sections.push("moderation");
   sections.push("members");
@@ -109,6 +113,7 @@ const SECTION_ICONS: Record<SpaceSettingsSectionId, ReactNode> = {
   joining: <LogIn aria-hidden="true" size={16} />,
   requests: <Inbox aria-hidden="true" size={16} />,
   history: <History aria-hidden="true" size={16} />,
+  expressions: <Sticker aria-hidden="true" size={16} />,
   roles: <ShieldCheck aria-hidden="true" size={16} />,
   moderation: <ShieldAlert aria-hidden="true" size={16} />,
   members: <Crown aria-hidden="true" size={16} />,
@@ -220,6 +225,7 @@ export function ScopedSpaceSettingsSections({
     ),
     requests: <ScopedJoinRequestsList spaceId={spaceId} entry={requestsEntry} />,
     history: <ScopedHistoryPolicyControls spaceId={spaceId} isOwner={isOwner} permissions={permissions} />,
+    expressions: <ScopedExpressionsSettings spaceId={spaceId} />,
     roles: <ScopedRolesSection spaceId={spaceId} entry={rolesEntry} held={permissions} />,
     moderation: (
       <ScopedModerationSection

@@ -51,7 +51,7 @@ use hub_room::{GovernanceState, ScopedChannelHistory};
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases, index, member_profiles,
-    projection::{MessageBodyRead, ScopedMessageView, ScopedReplyState},
+    projection::{MessageBodyRead, ScopedMessageExpression, ScopedMessageView, ScopedReplyState},
     word_filter::HeldReader,
 };
 use crate::message_history::reply_excerpt;
@@ -64,6 +64,7 @@ enum ReplyTarget {
         author_account_id: AccountId,
         excerpt: String,
         has_attachments: bool,
+        expression: Option<ScopedMessageExpression>,
     },
     Deleted {
         author_account_id: AccountId,
@@ -176,11 +177,16 @@ impl ScopedRoomUseCases {
             let mentions = |author_account_id: AccountId| {
                 author_account_id == local_account_id && reply_author != local_account_id
             };
+            reply.expression = match &targets[&target_operation_id] {
+                ReplyTarget::Available { expression, .. } => *expression,
+                ReplyTarget::Deleted { .. } | ReplyTarget::Missing => None,
+            };
             reply.state = match &targets[&target_operation_id] {
                 ReplyTarget::Available {
                     author_account_id,
                     excerpt,
                     has_attachments,
+                    ..
                 } => ScopedReplyState::Available {
                     author_account_id: *author_account_id,
                     author_display_name: names
@@ -275,6 +281,13 @@ impl ScopedRoomUseCases {
         if !reader.shows_review(author_account_id, filtered.review.as_ref()) {
             return Ok(ReplyTarget::Missing);
         }
+        let expression = if body.payload.ext.gif.is_some() {
+            Some(ScopedMessageExpression::Gif)
+        } else if body.payload.ext.sticker.is_some() {
+            Some(ScopedMessageExpression::Sticker)
+        } else {
+            None
+        };
         Ok(ReplyTarget::Available {
             author_account_id,
             excerpt: filtered
@@ -282,6 +295,7 @@ impl ScopedRoomUseCases {
                 .map(|text| reply_excerpt(&text))
                 .unwrap_or_default(),
             has_attachments: !body.payload.attachments.is_empty(),
+            expression,
         })
     }
 }

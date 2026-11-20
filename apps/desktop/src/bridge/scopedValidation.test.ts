@@ -173,10 +173,10 @@ describe("parseScopedOperationResponse", () => {
 
 // ADR 0055 plan slice S36b: a permission mask crosses as its names.
 describe("SCOPED_PERMISSIONS/parseScopedPermissionList", () => {
-  it("names the twenty-two permissions once each, in ascending order", () => {
-    expect(SCOPED_PERMISSIONS).toHaveLength(22);
+  it("names the twenty-three permissions once each, in ascending order", () => {
+    expect(SCOPED_PERMISSIONS).toHaveLength(23);
     expect([...SCOPED_PERMISSIONS].sort()).toEqual([...SCOPED_PERMISSIONS]);
-    expect(new Set(SCOPED_PERMISSIONS).size).toBe(22);
+    expect(new Set(SCOPED_PERMISSIONS).size).toBe(23);
   });
 
   it("accepts known names in ascending order, and the empty list", () => {

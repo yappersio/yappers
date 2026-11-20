@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
-import { commandErrorCode } from "../../bridge/backend";
-import { toast } from "../../shared/ui/overlay/toast";
+import { commandErrorCode, sendDirectGif, sendDirectSticker } from "../../bridge/backend";
 import { loadSelectionAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
 
@@ -22,9 +21,12 @@ import {
   type PastedSource,
 } from "../composer/composerFiles";
 import { DropOverlay } from "../composer/DropOverlay";
-import { EmojiPicker } from "../composer/EmojiPicker";
+import { ExpressionPicker, type PickedGif } from "../expressions/ExpressionPicker";
+import type { PickedSticker } from "../expressions/StickerTab";
 import type { MentionCandidate } from "../composer/mentionModel";
 import { insertText } from "../composer/pasteModel";
+import { commandErrorMessage } from "../../i18n/commandErrors";
+import { toast } from "../../shared/ui/overlay/toast";
 import { composerReplies } from "../composer/replyStore";
 import { currentSelection, useDraftEditor } from "../composer/useDraftEditor";
 import { useComposerPaste } from "../composer/useComposerPaste";
@@ -206,6 +208,32 @@ export function MessageComposer({
     onDrop: (paths) => void addDroppedFiles(paths, adder).then(report),
   });
 
+  function sendGif(gif: PickedGif) {
+    const replyTo = strip.reply?.targetId ?? null;
+    strip.clear();
+    void sendDirectGif(peerAccountId, gif, replyTo).catch((error) => {
+      toast.show({
+        tone: "danger",
+        title: commandErrorMessage(locale, commandErrorCode(error)),
+        owner: "expressions",
+      });
+    });
+  }
+
+  // Review M4: a personal sticker picked in a DM is sent as its own DM.
+  function sendSticker(sticker: PickedSticker) {
+    if (sticker.kind !== "personal") return;
+    const replyTo = strip.reply?.targetId ?? null;
+    strip.clear();
+    void sendDirectSticker(peerAccountId, sticker.stickerId, sticker.title, replyTo).catch((error) => {
+      toast.show({
+        tone: "danger",
+        title: commandErrorMessage(locale, commandErrorCode(error)),
+        owner: "expressions",
+      });
+    });
+  }
+
   function insertEmoji(emoji: string) {
     const { start, end } = currentSelection(input.current, latestDraft.current);
     const inserted = insertText(latestDraft.current, emoji, start, end);
@@ -350,7 +378,9 @@ export function MessageComposer({
         placeholder={isMobileRuntime() ? text.mobileComposerPlaceholder : text.composerPlaceholder(peerName)}
         label={text.composerLabel(peerName)}
         inputRef={input}
-        trailing={<EmojiPicker onPick={insertEmoji} />}
+        trailing={
+          <ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker} />
+        }
         onPaste={onPaste}
         onInputKeyDown={mention.onKeyDown}
         onInputSelect={mention.onSelect}

@@ -4083,6 +4083,13 @@ impl<'a> Ctx<'a> {
                 {
                     return Ok(reject(Reason::InvalidPayload));
                 }
+                if update.ext.giphy_rating.is_some() {
+                    return self.require(
+                        node,
+                        RoomPermissions::MANAGE_SPACE,
+                        Reason::SpaceUpdatePermissionDenied,
+                    );
+                }
                 self.require_info(node, Reason::SpaceUpdatePermissionDenied)
             }
             Action::SpaceArchived(_) => {
@@ -4385,11 +4392,38 @@ impl<'a> Ctx<'a> {
         if earlier {
             return Ok(reject(ScopedRejectReason::ChannelAlreadyExists));
         }
-        self.require(
+        let created = self.require(
             node,
             RoomPermissions::MANAGE_CHANNELS,
             ScopedRejectReason::ChannelCreatePermissionDenied,
-        )
+        )?;
+        let marks_expressions = matches!(
+            &record.action,
+            Action::ChannelCreated(action) if crate::scoped_space::marks_expressions_channel(action)
+        );
+        if !marks_expressions || created != GovernanceVerdict::Effective {
+            return Ok(created);
+        }
+        // Review M2: the expressions channel also takes manage_expressions,
+        // and the Space holds one: of the marked creations that stand, the
+        // lowest operation id, as a duplicate channel creation is judged.
+        // Channel creations name no causal parent, so no causal order picks
+        // among them.
+        let expressions = self.require(
+            node,
+            RoomPermissions::MANAGE_EXPRESSIONS,
+            ScopedRejectReason::ExpressionsChannelCreatePermissionDenied,
+        )?;
+        if expressions != GovernanceVerdict::Effective {
+            return Ok(expressions);
+        }
+        let rival = self.created_before(node, self.bucket(Watch::ExpressionsChannels), |action| {
+            matches!(action, Action::ChannelCreated(_))
+        });
+        if rival {
+            return Ok(reject(ScopedRejectReason::ExpressionsChannelExists));
+        }
+        Ok(GovernanceVerdict::Effective)
     }
 
     /// The shape checks of

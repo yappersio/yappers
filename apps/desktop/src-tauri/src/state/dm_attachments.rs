@@ -34,10 +34,10 @@ use hub_app::{
     ConversationAttachment, DirectMessageAttachmentError, DirectMessageAttachmentFetchError,
     DirectMessageOutgoingAttachment, DirectMessageSharedContentPage, DirectMessageSharedItem,
     MessageHistoryError, ScopedAttachmentState, ScopedSharedContentPage, ScopedSharedItem,
-    SharedContentError, SharedContentKind, direct_message_attachment,
+    SharedContentError, SharedContentKind, direct_message_attachment, direct_message_sticker_bytes,
     export_direct_message_attachment_with_protection, preview_direct_message_attachment,
     release_direct_message_attachments, scoped_channel_shared_content,
-    stage_direct_message_attachments,
+    stage_direct_message_attachments, stage_direct_message_sticker,
 };
 use hub_core::{
     direct_message::DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES,
@@ -497,6 +497,9 @@ fn dm_fetch_error_kind(error: &DesktopDmAttachmentFetchNetworkError) -> DmAttach
 
 fn map_dm_history_error(error: MessageHistoryError) -> DesktopStateError {
     match error {
+        MessageHistoryError::InvalidSticker => {
+            DesktopStateError::Scoped(super::scoped_spaces::ScopedErrorKind::StickerInvalid)
+        }
         MessageHistoryError::ReplyTargetOutsideConversation => {
             DesktopStateError::DirectMessageReplyOutsideConversation
         }
@@ -760,6 +763,128 @@ impl DesktopState {
             release_direct_message_attachments(&self.app, &staged, now_ms().unwrap_or(now));
         }
         sent
+    }
+
+    /// Sends one personal sticker to `peer_account_id` as a DM (review M4),
+    /// answering the DM delivered as `reply_to` when given: its canonical
+    /// bytes from this account's sticker store, an earlier copy this account
+    /// sent in the conversation reused or a new one encrypted from memory,
+    /// and the marker in the DM's extension. A failed send releases only a
+    /// copy it staged itself.
+    pub async fn dm_send_sticker(
+        &self,
+        peer_account_id: String,
+        sticker_id: String,
+        title: String,
+        reply_to: Option<String>,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let reply_to = reply_to.as_deref().map(parse_delivery_id).transpose()?;
+        let bytes = self.expressions_sticker_bytes(&sticker_id)?;
+        let marker = super::scoped_expressions::personal_marker(&bytes, &title)?;
+        let now = now_ms()?;
+        let _content_operation = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let (device, _binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let local_account = device.identity().account_id();
+        let staged = stage_direct_message_sticker(
+            &self.app,
+            &blobs,
+            device.signing_device(),
+            local_account,
+            peer_account,
+            bytes,
+            now,
+        )
+        .await;
+        device.lock();
+        let staged = staged.map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
+        let draft = {
+            let _operation = self.operations.write().await;
+            match self.ready_account() {
+                Ok(StartupAccount::Ready(identity)) if identity.account_id() == local_account => {
+                    self.app
+                        .message_history()
+                        .direct_message_sticker(
+                            local_account,
+                            peer_account,
+                            staged.attachment.clone(),
+                            marker,
+                            reply_to,
+                        )
+                        .map_err(map_dm_history_error)
+                }
+                Ok(_) => Err(DesktopStateError::StateUnavailable),
+                Err(error) => Err(error),
+            }
+        };
+        let sent = match draft {
+            Ok(draft) => {
+                self.send_packet_for_request(peer_account, draft, None)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        if sent.is_err() && !staged.reused {
+            release_direct_message_attachments(
+                &self.app,
+                std::slice::from_ref(&staged.attachment),
+                now_ms().unwrap_or(now),
+            );
+        }
+        sent
+    }
+
+    /// One DM sticker's canonical WebP (review M4), refused unless this
+    /// device holds it and its bytes hash to the sticker's id, so the row
+    /// falls back to the ordinary file card.
+    pub async fn dm_sticker_bytes(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+    ) -> Result<Vec<u8>, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let delivery_id = parse_delivery_id(&delivery_id)?;
+        let _content_operation = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let result = direct_message_sticker_bytes(
+            &self.app,
+            device.signing_device(),
+            &blobs,
+            device.identity().account_id(),
+            peer_account,
+            delivery_id,
+        )
+        .await;
+        let current = self.device_binding_is_current(&binding, &device);
+        device.lock();
+        if !current {
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        result.map_err(|error| dm_error(dm_attachment_error_kind(&error)))
     }
 
     /// Fetches `content_id` of the DM delivered as `delivery_id` in the

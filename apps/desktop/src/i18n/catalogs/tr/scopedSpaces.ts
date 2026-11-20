@@ -414,6 +414,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Uygulama yükle";
       case "manage_channels":
         return "Kanalları yönet";
+      case "manage_expressions":
+        return "İfadeleri yönet";
       case "manage_roles":
         return "Rolleri yönet";
       case "manage_sounds":

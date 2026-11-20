@@ -276,6 +276,9 @@ fn a_space_poll_creates_votes_changes_withdraws_and_ends() {
         ScopedMessageContent::Available {
             text: Some("Poll: Lunch? (update to vote)".to_owned()),
             attachments: Vec::new(),
+            gif: None,
+            gif_invalid: false,
+            sticker: None,
         }
     );
     let mut view = view_of(&owner, room, channel, sent.message_id);
