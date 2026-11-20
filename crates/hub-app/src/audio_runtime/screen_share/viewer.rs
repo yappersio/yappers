@@ -338,7 +338,9 @@ impl ShareHub {
             if let Some(reply) = reply.take()
                 && reply.send(Ok(())).is_err()
             {
-                // The page went away before the watch started: hold nothing.
+                // The page went away before the watch started: hold nothing,
+                // and the publisher stops feeding it.
+                self.send_to(sharer, StreamControl::Unsubscribe { track });
                 return Ok(());
             }
         } else {
@@ -447,13 +449,17 @@ impl ShareHub {
         Ok(())
     }
 
-    /// The screen this device watches, once its publication is known: its
-    /// publisher and generation. Only a screen carries sound.
+    /// The screen whose sound plays here: of the watched screens whose
+    /// publication is known, the one watched last, re-chosen whenever a
+    /// watch starts, ends or learns its publication. Only a screen carries
+    /// sound.
     pub(super) fn watched_stream(&self) -> Option<(StreamPeer, u64)> {
         self.subscriptions
             .iter()
-            .find(|(_, viewer)| viewer.track == TrackKind::SCREEN)
-            .and_then(|((sharer, _), viewer)| Some((*sharer, viewer.generation()?)))
+            .filter(|(_, viewer)| viewer.track == TrackKind::SCREEN)
+            .filter_map(|((sharer, _), viewer)| Some((viewer.id, *sharer, viewer.generation()?)))
+            .max_by_key(|(id, _, _)| *id)
+            .map(|(_, sharer, generation)| (sharer, generation))
     }
 
     /// The watch as this device sees it now (see [`WatchStatus`]).
@@ -531,7 +537,7 @@ impl ShareHub {
     /// its publisher's signature, relayed to this device's children, then
     /// put in order for the decoder.
     pub(super) fn handle_focused_inbound(&mut self, inbound: InboundFrame) {
-        let InboundFrame { serial, frame } = inbound;
+        let InboundFrame { serial, frame, .. } = inbound;
         let Some(viewer) = self.focus.as_ref() else {
             return;
         };
@@ -554,6 +560,17 @@ impl ShareHub {
             return;
         };
         let parent = viewer.parent;
+        // Only the committed parent's link feeds this watch: a frame from any
+        // other link is dropped before its signature costs anything.
+        let Some(committed_parent) = parent.map(|parent| parent.unwrap_or(viewer.sharer)) else {
+            return;
+        };
+        if self.peers.get(&committed_parent).copied() != Some(serial)
+            || self.is_blocked(committed_parent)
+            || self.is_blocked(viewer.sharer)
+        {
+            return;
+        }
         if !frame.verify(sharer_key) {
             let Some(link) = self.links.get_mut(&serial) else {
                 return;
@@ -565,15 +582,6 @@ impl ShareHub {
                 link.forged = 0;
                 self.ask_reparent(from, ReparentReason::FORGED);
             }
-            return;
-        }
-        let Some(committed_parent) = parent.map(|parent| parent.unwrap_or(viewer.sharer)) else {
-            return;
-        };
-        if self.peers.get(&committed_parent).copied() != Some(serial)
-            || self.is_blocked(committed_parent)
-            || self.is_blocked(viewer.sharer)
-        {
             return;
         }
         let Some(info) = viewer.info.as_ref() else {

@@ -116,7 +116,7 @@ fn hub() -> ShareHub {
     let memory = Arc::new(Mutex::new(RelayMemory::default()));
     let token = Arc::clone(&memory.lock().unwrap().token);
     let (state, _) = watch::channel(ScreenShareState::default());
-    let (inbound, _) = mpsc::channel(8);
+    let (inbound, _) = mpsc::unbounded_channel();
     let (link_wants, _) = watch::channel(LinkWants::default());
     let publisher = Publisher {
         state,
@@ -807,10 +807,7 @@ async fn steady_frames_do_not_rebuild_the_call_metadata() {
     .unwrap()
     .into();
     for serial in [999, 2] {
-        hub.receive_frame(InboundFrame {
-            serial,
-            frame: Arc::clone(&frame),
-        });
+        hub.receive_frame(inbound_frame(serial, Arc::clone(&frame)));
         let totals = hub.with_watch(0, |hub| hub.watch_status()).unwrap().totals;
         assert_eq!(totals.received_frames, u64::from(serial == 2));
         assert!(
@@ -1583,7 +1580,7 @@ async fn a_frame_of_a_codec_the_watched_info_does_not_name_reaches_no_child_and_
     .into();
     let (_, _, before) = hub.upload_link(3).expect("the child's link");
     assert_eq!(before.counters.offered_bytes, 0);
-    hub.receive_frame(InboundFrame { serial: 2, frame });
+    hub.receive_frame(inbound_frame(2, frame));
     let (_, _, after) = hub.upload_link(3).expect("the child's link");
     assert_eq!(
         after.counters.offered_bytes, 0,
@@ -1592,6 +1589,55 @@ async fn a_frame_of_a_codec_the_watched_info_does_not_name_reaches_no_child_and_
     assert!(
         events.try_recv().is_err(),
         "the viewer raises no frame event for it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forged_frame_from_a_link_that_feeds_nothing_is_dropped_before_its_signature() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    let mallory = ControlsOnly::new(4);
+    hub.link_up(2, root.clone(), false);
+    hub.link_up(4, mallory.clone(), false);
+    let _events = watch(&mut hub, &root);
+    hub.handle_stream_control(
+        2,
+        parent_control(
+            TRACK,
+            StreamParent {
+                generation: 7,
+                parent: None,
+                depth: 1,
+            },
+        ),
+    );
+    // Mallory's frame claims the watched publisher but carries Mallory's
+    // signature.
+    let mut forged = ShareFrame::sign(
+        &mallory.device,
+        (hub.scope.room_id, hub.scope.channel_id),
+        TRACK,
+        7,
+        0,
+        0,
+        0,
+        0,
+        EncodedVideoFrame {
+            track: TRACK,
+            encoding: 0,
+            temporal: 0,
+            keyframe: true,
+            capture_timestamp_us: 1,
+            codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+            payload: vec![42],
+        },
+    )
+    .unwrap();
+    forged.origin.sharer_device_id = root.peer.peer.device_id;
+    hub.receive_frame(inbound_frame(4, Arc::new(forged)));
+    assert_eq!(
+        hub.links[&4].forged, 0,
+        "a link that is not the committed parent is never verified or counted"
     );
 }
 
@@ -1671,6 +1717,105 @@ async fn camera_budget_order_lowers_one_viewer_to_low_before_full() {
     assert_eq!(live.tree.viewers().len(), 5);
 }
 
+/// A camera viewer moved under a relay leaves no lane of the encoding it got
+/// at the root on its link.
+#[tokio::test(start_paused = true)]
+async fn a_camera_viewer_moved_under_a_relay_stops_the_lane_it_was_fed() {
+    use super::super::{
+        ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, StreamSettings,
+        tree::Placement,
+    };
+    let mut hub = hub();
+    let viewer = ControlsOnly::new(2);
+    let relay = ControlsOnly::new(3);
+    hub.link_up(2, viewer.clone(), false);
+    hub.link_up(3, relay.clone(), false);
+    let (events, _events) = mpsc::channel(64);
+    let settings = ShareSettings {
+        quality: ShareQuality {
+            resolution: ShareResolution::P720,
+            frame_rate: ShareFrameRate::Fps30,
+            best_for: ShareBestFor::Motion,
+        },
+        stream: StreamSettings {
+            codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+            width: 1280,
+            height: 720,
+            fps: 30,
+            audio: false,
+            source: TrackKind::CAMERA,
+            low: true,
+        },
+    };
+    hub.start_share(settings, events).unwrap();
+    hub.sharer_watch(
+        viewer.peer.peer,
+        TrackKind::CAMERA,
+        StreamSubscribe {
+            encoding: Some(0),
+            max_temporal: 0,
+            decoders: VideoDecoders::H264_ANNEXB,
+            max_height: 720,
+            ext: Default::default(),
+        },
+    );
+    settle().await;
+    let main = LaneKey::own(TrackKind::CAMERA, 0);
+    let has_main = |hub: &ShareHub| {
+        hub.link_of(viewer.peer.peer)
+            .and_then(|link| link.mux.as_ref())
+            .is_some_and(|mux| mux.has_lane(main))
+    };
+    assert!(has_main(&hub), "a root child is fed main");
+    hub.assign(
+        TrackKind::CAMERA,
+        viewer.peer.peer,
+        Placement {
+            parent: Some(relay.peer.peer),
+            depth: 2,
+        },
+    );
+    assert!(!has_main(&hub), "the main lane stops with the move");
+}
+
+/// A watch whose caller went away while its control went out is taken back
+/// on the publisher too, so the publisher never feeds a watch nobody holds.
+#[tokio::test(start_paused = true)]
+async fn a_watch_whose_caller_went_away_unsubscribes_at_once() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    hub.link_up(2, root.clone(), false);
+    let (events, _events) = mpsc::channel(8);
+    let (reply, answered) = oneshot::channel();
+    drop(answered);
+    hub.start_watch(
+        WatchRequest {
+            id: 1,
+            sharer: root.peer.peer,
+            track: TRACK,
+            decoders: VideoDecoders::H264_ANNEXB,
+            ask: WatchAsk::MAIN,
+            events,
+        },
+        &mut Some(reply),
+    )
+    .expect("the watch goes out");
+    settle().await;
+    let sent = root.received.lock().unwrap().clone();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [
+                ..,
+                StreamControl::Subscribe { .. },
+                StreamControl::Unsubscribe { .. }
+            ]
+        ),
+        "{sent:?}"
+    );
+    assert!(hub.subscriptions.is_empty());
+}
+
 /// A watch of a camera starts without a link to its publisher: it waits,
 /// the link manager brings the link up, and only then does its control go
 /// out.
@@ -1746,4 +1891,9 @@ async fn a_watch_is_unreachable_only_after_the_link_wait() {
         Ok(Err(ScreenShareError::SharerUnreachable))
     ));
     assert!(hub.subscriptions.is_empty());
+}
+
+/// `frame` as link `serial`'s reader hands it to the hub.
+fn inbound_frame(serial: u64, frame: Arc<ShareFrame>) -> InboundFrame {
+    InboundFrame::for_test(serial, frame)
 }

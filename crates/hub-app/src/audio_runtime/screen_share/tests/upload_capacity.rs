@@ -162,6 +162,7 @@ impl SenderFixture {
         let (controls, receiver) = mpsc::channel(8);
         let transport: Arc<dyn StreamCarrier> = carrier.clone();
         let sender = LinkMux::spawn(transport, sealer, Arc::new(AtomicU32::new(2)), controls);
+        sender.set_paused(LaneKey::own(TrackKind::SCREEN, 0), false);
         Self {
             signer,
             carrier,
