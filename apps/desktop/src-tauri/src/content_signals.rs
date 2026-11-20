@@ -44,10 +44,15 @@ enum Watch {
     Once,
 }
 
-/// Keeps the content server's conditions current for the account's lifetime.
-pub(crate) fn spawn(runtime: &std::sync::Arc<crate::account_host::AccountRuntime>) {
+/// Keeps the content server's conditions current for the account's lifetime, and the host's
+/// copy every seeder reads (multi-account Seeder).
+pub(crate) fn spawn(
+    app: &tauri::AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
     let watch = platform::watch();
     let state = std::sync::Arc::clone(runtime.state());
+    let app = app.clone();
     runtime.spawn("content-signals", async move {
         let mut previously_connected = None;
         loop {
@@ -63,6 +68,8 @@ pub(crate) fn spawn(runtime: &std::sync::Arc<crate::account_host::AccountRuntime
             {
                 let restored = network_restored(&mut previously_connected, connected);
                 state.set_content_resource_signals(signals);
+                tauri::Manager::state::<crate::account_host::AccountHost>(&app)
+                    .set_content_signals(signals);
                 if restored {
                     let generation = state.network_change_generation();
                     state.notify_network_change(generation).await;

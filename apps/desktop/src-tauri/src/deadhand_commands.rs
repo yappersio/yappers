@@ -112,7 +112,7 @@ pub(crate) async fn wipe_and_restart(
         mark_whole_device_wipe_best_effort(&host);
         // Even a marker that could not be written leaves the wipe owning every slot: a
         // reconcile queued before it must not start a light store the wipe cannot lock.
-        host.suspend_light_runtimes();
+        host.suspend_inactive_runtimes();
     }
     #[cfg(target_os = "ios")]
     let biometric_alias = crate::ios_biometric::alias(state).ok();
@@ -140,13 +140,13 @@ pub(crate) async fn wipe_and_restart(
     // A light runtime holds its slot's store open and may still write; it stops before any key
     // or directory is destroyed.
     if let Some(host) = app.try_state::<AccountHost>() {
-        host.stop_all_light_runtimes().await;
+        host.stop_all_inactive_runtimes().await;
     }
     if let Err(error) = state.deadhand_wipe().await {
         if scope == WipeScope::WholeDevice {
             let host = app.try_state::<AccountHost>();
             if let Some(host) = host.as_deref() {
-                host.resume_light_runtimes();
+                host.resume_inactive_runtimes();
             }
             clear_wipe_marker_after_failure(host.as_deref(), state.deadhand_wiping());
         }

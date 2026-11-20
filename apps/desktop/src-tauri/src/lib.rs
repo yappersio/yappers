@@ -102,6 +102,8 @@ mod scoped_word_filter_commands;
 mod screen_share_commands;
 #[cfg(target_os = "macos")]
 mod screen_share_native_commands;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod seeder_pool;
 mod server_link_commands;
 mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -269,7 +271,7 @@ pub(crate) fn shutdown_on_worker(
     let app = app.clone();
     block_on_worker(async move {
         if let Some(host) = app.try_state::<account_host::AccountHost>() {
-            host.stop_all_light_runtimes().await;
+            host.stop_all_inactive_runtimes().await;
         }
         let runtime = crate::account_host::current_runtime(app.app_handle())?;
         let state = std::sync::Arc::clone(runtime.state());
@@ -566,8 +568,7 @@ pub fn run() {
             account_slots_commands::accounts_remove,
             account_slots_commands::accounts_rename,
             account_slots_commands::accounts_set_auto_open,
-            account_slots_commands::accounts_keep_inactive_connected,
-            account_slots_commands::accounts_set_keep_inactive_connected,
+            account_slots_commands::accounts_set_while_inactive,
             account_slots_commands::accounts_avatar,
             commands::accounts_report_unread,
             startup_recovery::retry_startup_open,
@@ -1091,7 +1092,7 @@ fn spawn_startup_open(app: tauri::AppHandle) {
                 // eligible ready slot starts its light runtime.
                 startup.set_failure(None);
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                account_host::spawn_light_reconcile(&app);
+                account_host::spawn_inactive_reconcile(&app);
             }
             Err(failure) => {
                 // A root failure moves the root itself on Start fresh, which is the directory
@@ -1228,7 +1229,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     if let Ok(status) = state.app_lock_status() {
         mirror_privacy_cover(status.password_set());
     }
-    content_signals::spawn(runtime);
+    content_signals::spawn(app, runtime);
 }
 
 /// L5: finishes a removed device's message cleanup a quit or crash left half done.

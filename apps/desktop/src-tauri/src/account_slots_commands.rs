@@ -6,7 +6,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::account_host::{AccountHost, slot_error_code};
-use crate::account_slots::{AccountEntry, SlotId};
+use crate::account_slots::{AccountEntry, SlotId, WhileInactive};
 use crate::commands::CommandError;
 use crate::startup_recovery::DesktopStartup;
 
@@ -26,6 +26,10 @@ pub struct AccountSlotEntry {
     push_waiting: bool,
     auto_open: bool,
     unread_count: u32,
+    /// What the account does while it is not the one in use.
+    while_inactive: WhileInactive,
+    /// Whether it may run while not in use at all: an app password keeps it push-only.
+    inactive_eligible: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -50,7 +54,13 @@ fn parse_slot(value: &str) -> Result<SlotId, CommandError> {
 }
 
 impl AccountSlotEntry {
-    fn from_entry(entry: &AccountEntry, active: &str, has_avatar: bool, hidden: bool) -> Self {
+    fn from_entry(
+        entry: &AccountEntry,
+        active: &str,
+        has_avatar: bool,
+        hidden: bool,
+        inactive_eligible: bool,
+    ) -> Self {
         let state = if entry.last_failure.is_some() {
             "attention"
         } else if entry.account_id.is_some() {
@@ -79,6 +89,8 @@ impl AccountSlotEntry {
             push_waiting: entry.push_waiting,
             auto_open: entry.auto_open,
             unread_count: entry.unread_count,
+            while_inactive: entry.while_inactive,
+            inactive_eligible,
         }
     }
 }
@@ -149,7 +161,10 @@ pub async fn accounts_list(app: AppHandle) -> Result<AccountSlotsResponse, Comma
         .map(|entry| {
             let slot = SlotId::parse(&entry.slot).ok();
             let has_avatar = slot.as_ref().is_some_and(|slot| host.has_avatar(slot));
-            AccountSlotEntry::from_entry(entry, active, has_avatar, hidden)
+            let inactive_eligible = slot
+                .as_ref()
+                .is_some_and(|slot| host.inactive_eligible(entry, slot));
+            AccountSlotEntry::from_entry(entry, active, has_avatar, hidden, inactive_eligible)
         })
         .collect();
     Ok(AccountSlotsResponse { accounts })
@@ -229,25 +244,21 @@ pub async fn accounts_remove(
     }
 }
 
-/// Whether inactive accounts keep their light mailbox runtime.
+/// Records what `slot` does while it is not the one in use (multi-account Seeder): `off`,
+/// `light` or `seeder`. The slot's runtime is restarted in the new mode; answers the new list.
 #[tauri::command]
-pub async fn accounts_keep_inactive_connected(app: AppHandle) -> Result<bool, CommandError> {
-    Ok(app.state::<AccountHost>().keep_inactive_connected())
-}
-
-/// Turns the inactive-account light runtime off or on and answers the stored choice.
-#[tauri::command]
-pub async fn accounts_set_keep_inactive_connected(
-    enabled: bool,
+pub async fn accounts_set_while_inactive(
+    slot: String,
+    mode: String,
     app: AppHandle,
-) -> Result<bool, CommandError> {
-    let host = app.state::<AccountHost>();
-    host.set_keep_inactive_connected(enabled).await?;
+) -> Result<AccountSlotsResponse, CommandError> {
+    let slot = parse_slot(&slot)?;
+    let mode = WhileInactive::parse(&mode)
+        .ok_or_else(|| CommandError::from_code("account_while_inactive_write_failed"))?;
+    app.state::<AccountHost>().set_while_inactive(&slot, mode)?;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if enabled {
-        crate::account_host::spawn_light_reconcile(&app);
-    }
-    Ok(host.keep_inactive_connected())
+    crate::account_host::spawn_inactive_reconcile(&app);
+    accounts_list(app).await
 }
 
 /// The cached switcher avatar as raw bytes; empty when the slot has none.
@@ -285,6 +296,7 @@ mod tests {
             push_waiting: false,
             auto_open: false,
             unread_count: 0,
+            while_inactive: crate::account_slots::WhileInactive::Light,
         }
     }
 
@@ -304,25 +316,25 @@ mod tests {
     #[test]
     fn the_list_row_names_setup_attention_ready_and_the_active_slot() {
         let mut setup = entry("0001020304050607", "");
-        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", false, false);
+        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", false, false, false);
         assert_eq!(row.state, "setup");
         assert!(row.active);
         assert!(!row.has_avatar);
         assert_eq!(row.last_active_at_ms, None);
 
         setup.account_id = Some("11".repeat(32));
-        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", true, false);
+        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", true, false, false);
         assert_eq!(row.state, "ready");
         assert_eq!(row.account_id.as_deref(), Some("11".repeat(32).as_str()));
         assert!(row.has_avatar);
         setup.auto_open = true;
         setup.unread_count = 4;
-        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", true, false);
+        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", true, false, false);
         assert!(row.auto_open);
         assert_eq!(row.unread_count, 4);
 
         setup.last_failure = Some("store_corrupt".to_owned());
-        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", false, false);
+        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", false, false, false);
         assert_eq!(row.state, "attention");
         assert_eq!(row.last_failure.as_deref(), Some("store_corrupt"));
     }
@@ -332,11 +344,29 @@ mod tests {
         let mut entry = entry("0001020304050607", "Home");
         entry.display_name = Some("Ada".to_owned());
         entry.account_id = Some("11".repeat(32));
-        let row = AccountSlotEntry::from_entry(&entry, "", true, true);
+        let row = AccountSlotEntry::from_entry(&entry, "", true, true, false);
         assert_eq!(row.label, "Home");
         assert_eq!(row.display_name, None);
         assert_eq!(row.account_id, None);
         assert!(!row.has_avatar);
+    }
+
+    /// Multi-account Seeder: every row names its mode as the page parses it, and whether it may
+    /// run while not in use at all.
+    #[test]
+    fn a_row_carries_its_while_inactive_mode_and_eligibility() {
+        let mut entry = entry("0001020304050607", "Home");
+        entry.while_inactive = crate::account_slots::WhileInactive::Seeder;
+        let row =
+            serde_json::to_value(AccountSlotEntry::from_entry(&entry, "", false, false, true))
+                .unwrap();
+        assert_eq!(row["whileInactive"], "seeder");
+        assert_eq!(row["inactiveEligible"], true);
+        let row = serde_json::to_value(AccountSlotEntry::from_entry(
+            &entry, "", false, false, false,
+        ))
+        .unwrap();
+        assert_eq!(row["inactiveEligible"], false);
     }
 
     /// A startup failure or a slot that has not opened yet has no account to unlock, so
