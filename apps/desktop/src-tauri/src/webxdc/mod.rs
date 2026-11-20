@@ -576,8 +576,10 @@ pub(crate) fn webxdc_e2e_probe_proxy() -> Result<u64, CommandError> {
 
 /// The process's native application windows, for the platform smoke's popup
 /// check: on WebKitGTK a popup can only appear as a new `gtk::ApplicationWindow`
-/// that wry's `create` handler builds. `None` on the platforms whose engine
-/// always reaches the runner's new-window handler, which records the refusal.
+/// that wry's `create` handler builds, and on macOS as a new `NSWindow` in
+/// `NSApp.windows` (every one, hidden or not), since WKWebView refuses a
+/// gestureless `window.open` before the runner's handler. `None` on Windows,
+/// whose engine always reaches that handler, which records the refusal.
 #[cfg(all(desktop, feature = "runtime-e2e"))]
 #[tauri::command]
 pub(crate) async fn webxdc_e2e_native_windows(
@@ -601,7 +603,33 @@ pub(crate) async fn webxdc_e2e_native_windows(
             .map(Some)
             .map_err(|_| CommandError::from_code("webxdc_open_failed"))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{msg_send, rc::Retained, runtime::AnyClass};
+        use objc2_foundation::NSArray;
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let count = AnyClass::get(c"NSApplication").map(|class| {
+                // SAFETY: AppKit getters read on the main thread; both may answer nil.
+                let windows: Option<Retained<NSArray>> = unsafe {
+                    let application: Option<Retained<objc2::runtime::AnyObject>> =
+                        msg_send![class, sharedApplication];
+                    match application {
+                        Some(application) => msg_send![&*application, windows],
+                        None => None,
+                    }
+                };
+                windows.map_or(0, |windows| windows.count())
+            });
+            let _ = sender.send(count);
+        })
+        .map_err(|_| CommandError::from_code("webxdc_open_failed"))?;
+        receiver
+            .await
+            .map_err(|_| CommandError::from_code("webxdc_open_failed"))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = app;
         Ok(None)
