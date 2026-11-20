@@ -60,8 +60,9 @@ pub struct SwarmArgs {
     /// The minimum reader version to write with `--write-store-stamp`.
     #[arg(long, requires = "write_store_stamp")]
     pub min_reader: Option<u64>,
-    /// Directed coverage ranks, `join-usable`, `polls` or `seeder`, after normal convergence (comma
-    /// separated).
+    /// Directed coverage ranks or probe names (`join-usable`, `polls`, `seeder`, `device-remove`,
+    /// `multi-device`, `expressions`, `account-switch`, `ban-invites`), after normal convergence
+    /// (comma separated).
     #[arg(long, value_delimiter = ',', value_parser = coverage_rank)]
     pub coverage: Vec<u8>,
     /// The small preset: about 5 people on 8 processes, a few minutes.
@@ -394,17 +395,21 @@ struct Outcome {
     extra: Vec<Finding>,
 }
 
-/// `join-usable` is coverage rank 39, `polls` rank 40 and `seeder` rank 41; every probe stays
-/// reachable by number.
+/// The coverage probes that also answer to a name; every probe stays reachable by number.
+const NAMED_COVERAGE_RANKS: [(&str, u8); 8] = [
+    ("join-usable", 39),
+    ("polls", 40),
+    ("seeder", 41),
+    ("device-remove", 44),
+    ("multi-device", 45),
+    ("expressions", 46),
+    ("account-switch", 47),
+    ("ban-invites", 48),
+];
+
 fn coverage_rank(value: &str) -> Result<u8, String> {
-    if value == "join-usable" {
-        return Ok(39);
-    }
-    if value == "polls" {
-        return Ok(40);
-    }
-    if value == "seeder" {
-        return Ok(41);
+    if let Some((_, rank)) = NAMED_COVERAGE_RANKS.iter().find(|(name, _)| *name == value) {
+        return Ok(*rank);
     }
     value
         .parse()
@@ -2042,6 +2047,14 @@ mod tests {
                 [*rank],
                 "rank {rank}"
             );
+        }
+    }
+
+    #[test]
+    fn every_probe_name_parses_to_an_implemented_rank() {
+        for (name, rank) in super::NAMED_COVERAGE_RANKS {
+            assert_eq!(parse(&["--coverage", name]).unwrap().coverage, [rank]);
+            assert!(super::coverage::implements(rank), "{name}");
         }
     }
 
