@@ -487,7 +487,8 @@ function parseScopedMessageReference(value: unknown): ScopedMessageReference {
   );
   if (reference.id !== undefined) assertNonEmptyString(reference.id, "Reference id");
   if (reference.channelType !== undefined) {
-    assertClosedValue(reference.channelType, ["text", "voice"], "Reference channel type");
+    // Plan slice S1: a text reference to an app room carries its type too.
+    assertClosedValue(reference.channelType, ["text", "voice", "app"], "Reference channel type");
   }
   if (reference.named !== undefined) assertBoolean(reference.named, "Reference named");
   return reference as unknown as ScopedMessageReference;

@@ -7,7 +7,9 @@
 use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::ScopedSpacesDashboardResponse;
-use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
+use crate::state::{
+    DesktopStateError, PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
+};
 use crate::state::{
     ScopedCancelInviteResponse, ScopedChannelAccessChoice, ScopedChannelType,
     ScopedCreateChannelResponse, ScopedCreateSpaceResponse, ScopedDeleteMessageResponse,
@@ -108,6 +110,11 @@ pub async fn scoped_create_channel(
                 .scoped_create_voice_channel(space_id, name, access, icon)
                 .await
         }
+        // Plan slice S1 grants the wire format only: this build shows an
+        // app room as needing a newer Yappers and creates none.
+        ScopedChannelType::App => Err(DesktopStateError::Scoped(
+            crate::state::ScopedErrorKind::UpdateRequired,
+        )),
     }
     .map_err(Into::into)
 }

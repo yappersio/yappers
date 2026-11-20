@@ -46,7 +46,7 @@ use hub_core::{
     limits::ROOM_CONTENT_PRUNE_KEPT,
     room_permissions::RoomPermissions,
     room_scoped_control::{
-        RoomChannelType, RoomContentPrunedAction, RoomMemberPurgedAction, RoomScopedControlAction,
+        RoomContentPrunedAction, RoomMemberPurgedAction, RoomScopedControlAction,
     },
     wire::WireVersion,
 };
@@ -55,7 +55,8 @@ use hub_room::{GovernanceState, ScopedRejectReason};
 use hub_store::{RoomScopedIndexDelta, RoomScopedIndexTable, Store};
 
 use super::{
-    ScopedRoomError, ScopedRoomUseCases, authoring, channel_settings, governance, index, projection,
+    ScopedRoomError, ScopedRoomUseCases, authoring, carries_messages, channel_settings, governance,
+    index, projection,
 };
 use crate::{HubApp, StateInvalidationScope};
 
@@ -188,7 +189,8 @@ impl ScopedRoomUseCases {
     }
 
     /// What [`Self::purge_member_messages`] would delete here now (see the
-    /// module doc's "Dry runs"), in every channel the local account reads.
+    /// module doc's "Dry runs"), in every message channel the local account
+    /// reads (a text channel or an app room, plan slice S1).
     pub fn purge_preview(
         &self,
         room_id: RoomId,
@@ -205,7 +207,7 @@ impl ScopedRoomUseCases {
             since_ms: window.since_ms(now_ms),
         };
         let mut preview = ScopedPurgePreview::default();
-        for channel_id in readable_text_channels(&state, account_id) {
+        for channel_id in readable_message_channels(&state, account_id) {
             let count =
                 index::count_covered(&self.app, room_id, channel_id, rows, &[], PREVIEW_SCAN)?;
             preview.messages += count.messages;
@@ -215,7 +217,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Prunes the content signed before `before_ms` of `channel_ids`, or of
-    /// every text channel the local account reads when `None`, keeping their
+    /// every message channel the local account reads when `None`, keeping their
     /// pinned messages when `keep_pinned` (`CONTENT_PRUNED`, one per
     /// channel in its own scope, all in one batch; see the module doc).
     /// Refused before anything is signed, as a typed [`ScopedRoomError`]: a
@@ -264,7 +266,7 @@ impl ScopedRoomUseCases {
                 }
                 channel_ids.to_vec()
             }
-            None => readable_text_channels(&state, account_id),
+            None => readable_message_channels(&state, account_id),
         };
         let mut signed = Vec::with_capacity(targets.len());
         for channel_id in &targets {
@@ -333,7 +335,7 @@ impl ScopedRoomUseCases {
                 .copied()
                 .filter(|channel_id| state.channel_access(account_id, *channel_id).is_some())
                 .collect(),
-            None => readable_text_channels(&state, account_id),
+            None => readable_message_channels(&state, account_id),
         };
         let mut preview = ScopedPrunePreview::default();
         for channel_id in targets {
@@ -455,12 +457,13 @@ pub(super) fn content_invalidations(
     Ok(invalidations)
 }
 
-/// The live text channels `account_id` reads in `state`.
-fn readable_text_channels(state: &GovernanceState, account_id: AccountId) -> Vec<RoomChannelId> {
+/// The live message channels (text, or an app room since plan slice S1)
+/// `account_id` reads in `state`.
+fn readable_message_channels(state: &GovernanceState, account_id: AccountId) -> Vec<RoomChannelId> {
     state
         .channels()
         .filter(|(channel_id, channel)| {
-            channel.channel_type == RoomChannelType::TEXT
+            carries_messages(channel.channel_type)
                 && channel.archived.is_none()
                 && state.channel_access(account_id, *channel_id).is_some()
         })
@@ -545,7 +548,7 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
     let moderation = state.moderation();
     let mut jobs = Vec::new();
     for (channel_id, channel) in state.channels() {
-        if channel.channel_type != RoomChannelType::TEXT {
+        if !carries_messages(channel.channel_type) {
             continue;
         }
         for prune in moderation.prunes_of(channel_id) {

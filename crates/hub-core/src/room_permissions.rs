@@ -48,8 +48,10 @@ impl RoomPermissions {
     /// (the Space mirror). A Space-level permission no channel override
     /// reaches; MANAGE_SPACE grants the same (see [`Self::grants_mirror`]).
     pub const MIRROR_SPACE: Self = Self(1 << 18);
-    // Bit 19 is approom S1's INSTALL_APP on a lane not yet merged. It stays a
-    // hole here: a bit this build does not know grants nothing.
+    /// Pin an app room's mini-app bundle and state epoch (plan slice S1).
+    /// The owner and an Admin hold it as they hold every bit, and
+    /// MANAGE_SPACE grants it. A channel override cannot set or clear it.
+    pub const INSTALL_APP: Self = Self(1 << 19);
     /// Play a soundboard clip in a call of this Space, listen-only included.
     pub const USE_SOUNDBOARD: Self = Self(1 << 20);
     /// Add, rename and remove the Space's soundboard clips.
@@ -72,10 +74,8 @@ impl RoomPermissions {
         .union(Self::PIN_MESSAGES)
         .union(Self::STREAM);
 
-    /// Every permission this build knows: bits 0..=18 and 20..=21. Bit 19 is
-    /// approom S1's INSTALL_APP and is deliberately left a hole, so this build
-    /// never grants a permission it does not implement.
-    pub const ALL_ASSIGNABLE: Self = Self(0x37ffff);
+    /// Every permission this build knows: bits 0..=21.
+    pub const ALL_ASSIGNABLE: Self = Self(0x3fffff);
 
     /// Any mask, unknown bits included.
     #[must_use]

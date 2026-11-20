@@ -65,18 +65,19 @@ use hub_core::{
         DecodedRoomScopedControlAction, RoomAdminAppointedAction, RoomAdminRemovedAction,
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
-        RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelCreatedAction,
-        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType,
-        RoomObservedUnbanAction, RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction,
-        RoomOwnershipOfferedAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
-        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
-        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedControlAction,
-        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
-        RoomScopedJoinPolicy, RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey,
-        RoomSpaceAvatarSetAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
-        RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
-        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
-        default_room_target_invite_expiry, derive_room_scoped_room_id,
+        RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelAppLedgerFlags,
+        RoomChannelAppSetAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
+        RoomChannelPlacementSetAction, RoomChannelType, RoomObservedUnbanAction,
+        RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction,
+        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
+        RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
+        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
+        RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
+        decode_room_scoped_control_action, default_room_target_invite_expiry,
+        derive_room_scoped_room_id,
     },
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::{
@@ -108,6 +109,31 @@ const THIRD: AccountId = AccountId::from_bytes([4; 32]);
 const OWNER_MANIFEST: ManifestId = ManifestId::from_bytes([11; 32]);
 const MEMBER_MANIFEST: ManifestId = ManifestId::from_bytes([21; 32]);
 const THIRD_MANIFEST: ManifestId = ManifestId::from_bytes([41; 32]);
+
+/// Plan slice S1's authority: `install_app` grants an app pin, and
+/// `manage_space` implies it, in the fold's own standing.
+#[test]
+fn manage_space_implies_install_app_in_the_fold() {
+    use crate::scoped_space::judge::{ChannelAccess, Standing};
+    let denied = ScopedRejectReason::InstallAppPermissionDenied;
+    let standing = |mask| Standing {
+        kept: Some(mask),
+        reach: Some(mask),
+        had: Some(mask),
+        lost: ScopedRejectReason::AfterDenialCutoff,
+        access: ChannelAccess::NONE,
+    };
+    for mask in [RoomPermissions::INSTALL_APP, RoomPermissions::MANAGE_SPACE] {
+        assert_eq!(
+            standing(mask).verdict_install_app(denied),
+            ScopedAuthorization::Admit
+        );
+    }
+    assert_eq!(
+        standing(RoomPermissions::MANAGE_CHANNELS).verdict_install_app(denied),
+        ScopedAuthorization::Reject(denied)
+    );
+}
 
 /// Seeds the property test below runs, and the random steps each of its
 /// histories takes after the Space's genesis.
@@ -538,6 +564,11 @@ struct HistoryBuilder<'a> {
     /// transfers in channels (ADR 0055 plan slice S38); a history with
     /// transfers has device losses too.
     transfers: bool,
+    /// Whether steps also create app rooms and pin their mini apps (plan
+    /// slice S1). Off by default: the app steps take the draws of two
+    /// content steps, so only a test that wants pins in its history pays for
+    /// them and every other seed keeps the history it drew before.
+    apps: bool,
     /// Each device's last operation in each scope: its `author_seq` and id.
     chains: BTreeMap<(RoomScopeId, usize), (u64, RoomOperationId)>,
     operations: Vec<SignedRoomScopedOperation>,
@@ -761,7 +792,7 @@ impl HistoryBuilder<'_> {
     /// appoints and removes Admins; one with device losses also states them
     /// twice as often as it kicks, and records losses twice as often again;
     /// one with transfers also transfers the Space twice as often as it
-    /// kicks.
+    /// kicks; one with apps also creates app rooms and pins their mini apps.
     fn random_step(&mut self) {
         self.settle();
         let kinds = if self.transfers {
@@ -789,6 +820,8 @@ impl HistoryBuilder<'_> {
             12 => self.place_channel(),
             13 => self.set_avatar(),
             14 => self.set_join_policy(),
+            15 if self.apps => self.create_app_channel(),
+            16 if self.apps => self.set_channel_app(),
             24 => self.kick(),
             25 => self.ban(),
             26 => self.unban(),
@@ -983,9 +1016,20 @@ impl HistoryBuilder<'_> {
         self.state.channels.keys().copied().collect()
     }
 
-    /// Creates a channel and, when the fold admits it, announces its first
-    /// epoch right after, as authoring does.
+    /// Creates a text channel and, when the fold admits it, announces its
+    /// first epoch right after, as authoring does.
     fn create_channel(&mut self) {
+        self.create_channel_of_type(RoomChannelType::TEXT);
+    }
+
+    /// Creates an app room (plan slice S1).
+    fn create_app_channel(&mut self) {
+        self.create_channel_of_type(RoomChannelType::APP);
+    }
+
+    /// Creates a channel of `channel_type` and, when the fold admits it,
+    /// announces its first epoch right after, as authoring does.
+    fn create_channel_of_type(&mut self, channel_type: RoomChannelType) {
         let author = self.governor();
         let channel = RoomChannelIdBody {
             version: WireVersion::new(),
@@ -996,7 +1040,7 @@ impl HistoryBuilder<'_> {
         let action = RoomChannelCreatedAction {
             version: WireVersion::new(),
             kind: RoomChannelCreatedKind::GENESIS,
-            channel_type: RoomChannelType::TEXT,
+            channel_type,
             channel,
             name: RoomChannelName::new("general".to_string()).unwrap(),
             icon: None,
@@ -1017,6 +1061,52 @@ impl HistoryBuilder<'_> {
         if admitted {
             self.sign_epoch(author, channel_id, None);
         }
+    }
+
+    /// Pins an app room's mini app (plan slice S1): an app room the fold
+    /// admitted, created first when there is none. The author is a governor,
+    /// so a member without `install_app` sometimes has its pin refused; three
+    /// times in four the pin names the current one, so upgrades follow and
+    /// concurrent pins occur too.
+    fn set_channel_app(&mut self) {
+        let apps: Vec<RoomChannelId> = self
+            .state
+            .channels
+            .iter()
+            .filter(|(_, channel)| {
+                channel.channel_type == RoomChannelType::APP && channel.archived.is_none()
+            })
+            .map(|(channel_id, _)| *channel_id)
+            .collect();
+        let Some(channel_id) = apps.get(self.rng.below(apps.len().max(1))).copied() else {
+            self.create_app_channel();
+            return;
+        };
+        let author = self.governor();
+        let mut parents = Vec::new();
+        if self.rng.below(4) != 0
+            && let Some((pin, _)) = self.state.channel_app(channel_id)
+        {
+            parents.push(pin);
+        }
+        let action = RoomChannelAppSetAction {
+            version: WireVersion::new(),
+            bundle: CiphertextBlobHash::from_bytes(self.nonce()),
+            size: 1_000 + self.rng.below(1_000) as u64,
+            state_epoch: self.rng.below(8) as u32,
+            ledger: if self.rng.below(2) == 0 {
+                RoomChannelAppLedgerFlags::LEDGER
+            } else {
+                RoomChannelAppLedgerFlags::OFF
+            },
+            name: RoomChannelName::new(format!("App {}", self.step)).unwrap(),
+            icon_hash: None,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::channel_app_set(&action).unwrap();
+        let mut draft = self.channel_draft(channel_id, &control);
+        draft.parents = parents;
+        self.sign(author, draft);
     }
 
     /// Grants access to a channel (ADR 0055 plan slice S34c): one time in
@@ -2226,7 +2316,10 @@ impl HistoryBuilder<'_> {
 /// masks and appoint and remove Admins, so members use bits their roles give
 /// them, concurrently with those roles' revocations. A revocation is
 /// recorded in the channels waiting on it at once half the time, as
-/// authoring does, and otherwise by a later step, if any.
+/// authoring does, and otherwise by a later step, if any. With `apps`, steps
+/// also create app rooms and pin their mini apps; without, two fewer content
+/// steps draw, so every other seed keeps the history it drew before the app
+/// steps existed.
 fn random_mixed_history(
     cast: &[Author],
     seed: u64,
@@ -2234,6 +2327,7 @@ fn random_mixed_history(
     roles: bool,
     devices: bool,
     transfers: bool,
+    apps: bool,
 ) -> (RoomId, Vec<SignedRoomScopedOperation>) {
     let devices = devices || transfers;
     let roles = roles || devices;
@@ -2259,6 +2353,7 @@ fn random_mixed_history(
         roles,
         devices,
         transfers,
+        apps,
         chains: BTreeMap::new(),
         operations: Vec::new(),
         state: ScopedSpaceState::empty(room),
@@ -2320,6 +2415,7 @@ fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperatio
         roles: true,
         devices: false,
         transfers: false,
+        apps: false,
         chains: BTreeMap::new(),
         operations: Vec::new(),
         state: ScopedSpaceState::empty(room),
@@ -2473,7 +2569,7 @@ fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
     let mut saw_rejected_content = false;
     let mut saw_pending = false;
     for seed in 1..=MIXED_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, false, false, false, false);
+        let (room, history) = random_mixed_history(&cast, seed, false, false, false, false, false);
         let full = reduce_scoped_space_extensible(room, &history).unwrap();
         assert_eq!(full, single_phase_reduction(room, &history), "seed {seed}");
 
@@ -2702,7 +2798,7 @@ fn denials_fold_order_independently_and_extend_exactly_over_random_histories() {
     let mut saw_ineffective_content = false;
     let mut saw_pending_content = false;
     for seed in 1..=DENIAL_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, false, false, false);
+        let (room, history) = random_mixed_history(&cast, seed, true, false, false, false, false);
         let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
         let state = full.state();
         for operation in &history {
@@ -2785,7 +2881,7 @@ fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
     let random = (1..=ROLE_SEEDS).map(|seed| {
         (
             seed,
-            random_mixed_history(&cast, seed, true, true, false, false),
+            random_mixed_history(&cast, seed, true, true, false, false, false),
         )
     });
     let built = std::iter::once((ROLE_SEEDS + 1, role_reader_history(&cast)));
@@ -2867,7 +2963,7 @@ fn ownership_transfers_fold_order_independently_and_extend_exactly_over_random_h
     let mut saw_new_owner = false;
     let mut saw_recorded_transfer = false;
     for seed in 1..=OWNERSHIP_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, true);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, true, false);
         let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
         let state = full.state();
         saw_new_owner |= state.owner_account_id() != Some(OWNER);
@@ -3071,7 +3167,7 @@ fn profile_equals_per_op_judgment() {
     let mut saw_split_profile = false;
     let mut saw_effective_content = false;
     for seed in 1..=DEVICE_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         saw_split_profile |= assert_profile_equals_per_op_judgment(&state, &state, &history, seed);
         for operation in &history {
@@ -3113,7 +3209,7 @@ fn equal_content_fingerprints_give_equal_lane_profiles() {
     let mut saw_changed = false;
     let mut saw_unchanged = false;
     for seed in 1..=DEVICE_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false, false);
         let earlier = reduce_scoped_space(room, &history[..history.len() / 2]).unwrap();
         let later = reduce_scoped_space(room, &history).unwrap();
         let chains: BTreeSet<LaneChainId> = history.iter().filter_map(LaneChainId::of).collect();

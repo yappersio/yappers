@@ -2804,7 +2804,8 @@ fn channel_created_carries_an_optional_icon_of_icon_id_shape() {
 fn channel_created_rejects_unknown_channel_type_codes() {
     assert_eq!(RoomChannelType::TEXT.code(), 1);
     assert_eq!(RoomChannelType::VOICE.code(), 2);
-    for code in [0, 3, 127, u16::MAX] {
+    assert_eq!(RoomChannelType::APP.code(), 3);
+    for code in [0, 4, 127, u16::MAX] {
         assert_eq!(
             RoomChannelType::from_code(code),
             Err(RoomScopedControlShapeError::UnknownKind(code))
@@ -2812,7 +2813,7 @@ fn channel_created_rejects_unknown_channel_type_codes() {
     }
     let payload = vector("channel_text.payload");
     let rejects = |input: &[u8]| decode_canonical_body::<RoomChannelCreatedAction>(input).is_err();
-    for code in [0, 3, 127] {
+    for code in [0, 4, 127] {
         let mut invalid = payload.clone();
         invalid[2] = code;
         assert!(matches!(
@@ -2824,10 +2825,25 @@ fn channel_created_rejects_unknown_channel_type_codes() {
     overlong[2] |= 0x80;
     overlong.insert(3, 0);
     assert!(rejects(&overlong));
+    // Plan slice S1: code 3 is an app room, a channel type gen1 knows.
+    let mut app = payload.clone();
+    app[2] = 3;
+    let wrapper = RoomScopedControlAction {
+        version: WireVersion::new(),
+        kind: RoomScopedControlKind::CHANNEL_CREATED,
+        body: BoundedBytes::new(app).unwrap(),
+        ext: Default::default(),
+    };
+    assert!(matches!(
+        wrapper.decode(),
+        Ok(DecodedRoomScopedControlAction::ChannelCreated(created))
+            if created.channel_type == RoomChannelType::APP
+    ));
+    assert!(encode_canonical_body(&wrapper).is_ok());
     // A control wrapper carrying an unknown type decodes to no action, and
     // stays well formed: it is kept as received.
     let mut unknown = payload;
-    unknown[2] = 3;
+    unknown[2] = 4;
     let wrapper = RoomScopedControlAction {
         version: WireVersion::new(),
         kind: RoomScopedControlKind::CHANNEL_CREATED,
@@ -2836,7 +2852,7 @@ fn channel_created_rejects_unknown_channel_type_codes() {
     };
     assert!(matches!(
         wrapper.decode(),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(3)))
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(4)))
     ));
     assert!(encode_canonical_body(&wrapper).is_ok());
 }

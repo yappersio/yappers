@@ -639,6 +639,16 @@ pub enum ScopedRejectReason {
     PrunePermissionDenied,
     #[error("issuer lacks manage_channels permission for slow mode")]
     SlowModePermissionDenied,
+    #[error("issuer lacks install_app permission for an app-room pin")]
+    InstallAppPermissionDenied,
+    /// Plan slice S1: only a channel created as an app room carries a
+    /// `CHANNEL_APP_SET`; a text or voice channel's type never changes.
+    #[error("the channel is not an app room")]
+    NotAnAppChannel,
+    /// Plan slice S1 (owner addition 2026-11-17): an app room in ledger mode
+    /// keeps its state epoch; the mode is turned off by a pin that keeps it.
+    #[error("the app room is in ledger mode, which refuses a new state epoch")]
+    LedgerModeEpochDenied,
     #[error("issuer lacks manage_space permission for the new-member wait")]
     NewMemberWaitPermissionDenied,
     /// 6e E1: a link invite or revocation names no join link of this room
@@ -738,6 +748,7 @@ impl ScopedRejectReason {
                 | Self::PurgePermissionDenied
                 | Self::PrunePermissionDenied
                 | Self::SlowModePermissionDenied
+                | Self::InstallAppPermissionDenied
                 | Self::NewMemberWaitPermissionDenied
         )
     }

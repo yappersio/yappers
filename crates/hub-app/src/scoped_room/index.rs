@@ -1785,6 +1785,7 @@ pub(super) fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::CategoryUpdated(_)
             | DecodedRoomScopedControlAction::CategoryArchived(_)
             | DecodedRoomScopedControlAction::ChannelPlacementSet(_)
+            | DecodedRoomScopedControlAction::ChannelAppSet(_)
             | DecodedRoomScopedControlAction::SpaceAvatarSet(_)
             | DecodedRoomScopedControlAction::MessagePinned(_)
             | DecodedRoomScopedControlAction::MessageUnpinned(_)

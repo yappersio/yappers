@@ -5779,6 +5779,13 @@ fn require_text_channel(
     Ok(())
 }
 
+/// Plan slice S1: whether a channel of `channel_type` carries messages -- a
+/// text channel or an app room, whose writer lanes carry them too. A voice
+/// channel carries only live voice.
+pub(crate) fn carries_messages(channel_type: RoomChannelType) -> bool {
+    channel_type == RoomChannelType::TEXT || channel_type == RoomChannelType::APP
+}
+
 /// A `CHANNEL_ACCESS_GRANTED` giving `grantee` `mode` access and `history`
 /// as its history entitlement (ADR 0055 plan slices S34c, S34d and S35).
 fn access_granted_control(

@@ -93,6 +93,7 @@ pub mod request_work;
 pub mod restore_locator;
 pub mod ring_holds;
 pub mod room;
+pub mod room_app_controls;
 pub mod room_category;
 pub mod room_channel;
 pub mod room_document;

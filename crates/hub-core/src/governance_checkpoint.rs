@@ -480,6 +480,13 @@ impl CheckpointEntry {
         self
     }
 
+    /// One raw byte, for a flag set a later build may define more of.
+    #[must_use]
+    pub fn byte(mut self, value: u8) -> Self {
+        self.0.push(value);
+        self
+    }
+
     /// Bytes behind their 4-byte length.
     #[must_use]
     pub fn bytes(mut self, value: &[u8]) -> Self {

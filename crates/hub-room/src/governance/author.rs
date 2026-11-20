@@ -250,6 +250,10 @@ fn draft_writes(
             channel_id: in_channel()?,
             field: ChannelField::SlowMode,
         }],
+        Action::ChannelAppSet(_) => vec![SubjectKey::ChannelField {
+            channel_id: in_channel()?,
+            field: ChannelField::App,
+        }],
         Action::NewMemberWaitSet(_) => vec![SubjectKey::SpaceField(SpaceField::NewMemberWait)],
         // A build never authors what it does not know.
         Action::Unknown(_) => return Err(GovernanceDraftError::Underivable),

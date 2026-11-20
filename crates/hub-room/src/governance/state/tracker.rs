@@ -1136,6 +1136,7 @@ impl Book {
         }) else {
             state.channels.set(channel, None);
             state.placements.set(channel, None);
+            state.channel_apps.set(channel, None);
             return;
         };
         let field = |field| {
@@ -1195,6 +1196,14 @@ impl Book {
                 _ => None,
             },
         );
+        let app = current(ctx, field(ChannelField::App), |action| {
+            matches!(action, Action::ChannelAppSet(_))
+        })
+        .and_then(|node| match &graph.nodes[node].action {
+            Action::ChannelAppSet(app) => Some((graph.nodes[node].id(), app.clone())),
+            _ => None,
+        });
+        state.channel_apps.set(channel, app);
         let archived = effective_of(ctx, SubjectId::ChannelArchived(channel))
             .into_iter()
             .map(|archive| graph.nodes[archive].id())

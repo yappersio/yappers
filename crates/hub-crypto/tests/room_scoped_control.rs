@@ -400,6 +400,7 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                 }
                 DecodedRoomScopedControlAction::SpaceCreated(_)
                 | DecodedRoomScopedControlAction::ChannelCreated(_)
+                | DecodedRoomScopedControlAction::ChannelAppSet(_)
                 | DecodedRoomScopedControlAction::ChannelKeyEpoch(_)
                 | DecodedRoomScopedControlAction::CategoryCreated(_)
                 | DecodedRoomScopedControlAction::CategoryUpdated(_)
