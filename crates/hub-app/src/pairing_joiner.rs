@@ -395,9 +395,8 @@ impl PendingDevicePairing {
             })
             .transpose()?;
         let prepared = async {
-            let address = pairing_address(&endpoint, mode, pairing_relay_wait(mode), last_resort)
-                .await
-                .map_err(|()| DevicePairingError::NetworkNotReady)?;
+            let address =
+                pairing_address(&endpoint, mode, pairing_relay_wait(mode), last_resort).await?;
             let (payload, pairing_code) = match &invitation {
                 Some(invitation) => (
                     pairing_invitation_payload(
@@ -529,6 +528,14 @@ impl PendingDevicePairing {
 
     pub async fn complete(self) -> Result<DevicePairingReport, DevicePairingError> {
         self.complete_until(pending(), |_| {}).await
+    }
+
+    /// Test-only: an approver that confirms the comparison out of band
+    /// (`pairing_comparison::confirmed_for_test`) runs no comparison exchange, so this joiner
+    /// takes the comparison as confirmed too. Set before the approver connects.
+    #[cfg(test)]
+    pub(crate) fn auto_match_comparisons_for_test(&self) {
+        self.comparison_service.auto_match_comparisons_for_test();
     }
 
     /// Test-only joiner that answers the words as soon as its screen has them.
@@ -1426,7 +1433,7 @@ mod start_route_tests {
             &iroh::RelayMap::empty(),
         )
         .await;
-        assert!(address.is_err());
+        assert!(matches!(address, Err(DevicePairingError::NetworkNotReady)));
         endpoint.close().await;
     }
 
@@ -1452,7 +1459,7 @@ mod start_route_tests {
             &last_resort,
         )
         .await;
-        assert!(address.is_err());
+        assert!(matches!(address, Err(DevicePairingError::NetworkNotReady)));
         for url in last_resort.urls::<Vec<_>>() {
             assert!(endpoint.remove_relay(&url).await.is_none(), "{url}");
         }

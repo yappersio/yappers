@@ -120,16 +120,26 @@ pub(super) fn crossed_request(
     let Some(snapshot) = app.store().documents().get_relationship(&descriptor)? else {
         return Ok(None);
     };
+    let mut document = hub_viewbase::RelationshipDocument::load(body, &snapshot.bytes)?;
+    let records = document.records()?;
+    // The common case is no crossed request: return before the account-wide evidence load.
+    let has_outgoing = records.iter().any(|record| {
+        record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST
+            && decode_canonical_body::<RequestPlain>(record.value.as_slice())
+                .is_ok_and(|request| request.sender == local && request.recipient == peer)
+    });
+    if !has_outgoing {
+        return Ok(None);
+    }
     let authorized =
         crate::account_view_publication::requested_parents(app.store(), local, peer, checkpoint)?
             .into_iter()
             .flatten()
             .collect::<BTreeSet<_>>();
-    let mut document = hub_viewbase::RelationshipDocument::load(body, &snapshot.bytes)?;
     let mut incoming = Vec::new();
     let mut outgoing = Vec::new();
     let mut answered = BTreeSet::new();
-    for record in document.records()? {
+    for record in &records {
         if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
             let Ok(request) = decode_canonical_body::<RequestPlain>(record.value.as_slice()) else {
                 continue;

@@ -33,7 +33,7 @@ use hub_net::{
     voice_link::{VIDEO_FRAME_READ_TIMEOUT, read_video_frame_body, read_video_frame_header},
 };
 use tokio::{
-    sync::{Semaphore, mpsc},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
     task::{JoinHandle, JoinSet},
     time::{Instant, timeout},
 };
@@ -58,19 +58,58 @@ const READ_BUDGET_BYTES: usize = 16 * VIDEO_FRAME_MAX_BYTES;
 pub(super) const GAP_WAIT: Duration = Duration::from_millis(300);
 /// The most a viewer's reorder buffer holds.
 const REORDER_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// Frames one link may have waiting for the hub at once. Each link has its
+/// own share, so a link that floods never takes the room another link's
+/// frames need, and the hub's queue holds at most this many per link.
+const LINK_INBOUND_FRAMES: usize = 64;
 
 /// One frame a link's reader hands to its hub.
 pub(super) struct InboundFrame {
     pub(super) serial: u64,
     pub(super) frame: Arc<ShareFrame>,
+    /// The link's place in the hub's queue, given back when the hub drops
+    /// the frame.
+    _room: OwnedSemaphorePermit,
 }
 
-/// Starts the reader of the link numbered `serial` (see the module doc).
-pub(super) fn spawn_reader(
+impl InboundFrame {
+    /// `frame` as link `serial` hands it over, with a place of its own.
+    #[cfg(test)]
+    pub(super) fn for_test(serial: u64, frame: Arc<ShareFrame>) -> Self {
+        Self {
+            serial,
+            frame,
+            _room: Arc::new(Semaphore::new(1))
+                .try_acquire_owned()
+                .expect("a fresh place"),
+        }
+    }
+}
+
+/// Where the link numbered `serial` hands its frames to the hub: the hub's
+/// queue, and the link's own share of it.
+#[derive(Clone)]
+pub(super) struct LinkInbound {
     serial: u64,
+    queue: mpsc::UnboundedSender<InboundFrame>,
+    room: Arc<Semaphore>,
+}
+
+impl LinkInbound {
+    pub(super) fn new(serial: u64, queue: mpsc::UnboundedSender<InboundFrame>) -> Self {
+        Self {
+            serial,
+            queue,
+            room: Arc::new(Semaphore::new(LINK_INBOUND_FRAMES)),
+        }
+    }
+}
+
+/// Starts the reader of the link `inbound` names (see the module doc).
+pub(super) fn spawn_reader(
     carrier: Arc<dyn StreamCarrier>,
     openers: Arc<Mutex<VideoOpeners>>,
-    inbound: mpsc::Sender<InboundFrame>,
+    inbound: LinkInbound,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut reads = JoinSet::new();
@@ -93,7 +132,7 @@ pub(super) fn spawn_reader(
                             .unwrap_or_else(PoisonError::into_inner)
                             .open(frame, Instant::now());
                         if let Opened::Plaintext(header, plaintext) = opened {
-                            deliver(serial, header, plaintext, &inbound);
+                            deliver(header, plaintext, &inbound);
                         }
                     });
                 }
@@ -127,24 +166,24 @@ async fn read_frame(
 }
 
 /// Reads one opened frame and hands it to the hub when its header repeats
-/// what its sharer signed; drops it otherwise, or when the hub cannot take
-/// it now.
-pub(super) fn deliver(
-    serial: u64,
-    header: VideoFrameHeader,
-    plaintext: Vec<u8>,
-    inbound: &mpsc::Sender<InboundFrame>,
-) {
+/// what its sharer signed; drops it otherwise, or when the link's share of
+/// the hub's queue is full.
+pub(super) fn deliver(header: VideoFrameHeader, plaintext: Vec<u8>, inbound: &LinkInbound) {
     let Ok(frame) = ShareFrame::parse(plaintext) else {
         return;
     };
     if !header.matches(&frame.origin) || !frame.origin.track.is_known() {
         return;
     }
-    let frame = Arc::new(frame);
-    if inbound.try_send(InboundFrame { serial, frame }).is_err() {
+    let Ok(room) = Arc::clone(&inbound.room).try_acquire_owned() else {
         tracing::debug!("screen share: a received frame was dropped");
-    }
+        return;
+    };
+    let _ = inbound.queue.send(InboundFrame {
+        serial: inbound.serial,
+        frame: Arc::new(frame),
+        _room: room,
+    });
 }
 
 /// What one step of the reorder buffer did.
@@ -272,6 +311,12 @@ impl ReorderBuffer {
             self.jump_to_keyframe(&frame, &mut step);
         } else if frame.is_keyframe() && self.newest.is_none_or(|newest| sequence > newest) {
             self.jump_to_keyframe(&frame, &mut step);
+        } else if self.newest.is_some_and(|newest| sequence <= newest)
+            && (frame.is_keyframe() || !self.decoded.contains(&frame.origin.depends_on))
+        {
+            // Older than what was decoded and not decodable from it: a frame
+            // a keyframe jumped over, or an older keyframe.
+            step.late = 1;
         } else if frame.origin.depends_on == sequence
             || self.decoded.contains(&frame.origin.depends_on)
         {
@@ -391,7 +436,7 @@ mod tests {
     };
     use tokio::{sync::mpsc, time::Instant};
 
-    use super::{GAP_WAIT, ReorderBuffer, Reordered, deliver};
+    use super::{GAP_WAIT, LINK_INBOUND_FRAMES, LinkInbound, ReorderBuffer, Reordered, deliver};
     use crate::audio_runtime::screen_share::frame::ShareFrame;
 
     /// Frame `sequence` of share 7, `len` payload bytes.
@@ -489,21 +534,52 @@ mod tests {
 
     #[test]
     fn a_frame_of_an_unknown_track_is_dropped() {
-        let (inbound, mut received) = mpsc::channel(1);
+        let (queue, mut received) = mpsc::unbounded_channel();
+        let inbound = LinkInbound::new(1, queue);
         let (header, plaintext) = opened(TrackKind::SCREEN, 1);
-        deliver(1, header, plaintext, &inbound);
+        deliver(header, plaintext, &inbound);
         assert!(received.try_recv().is_ok());
         let (header, plaintext) = opened(TrackKind::from_code(0x40).unwrap(), 2);
-        deliver(1, header, plaintext, &inbound);
+        deliver(header, plaintext, &inbound);
         assert!(received.try_recv().is_err());
     }
 
     #[test]
+    fn a_flooding_link_fills_only_its_own_share_of_the_hubs_queue() {
+        let (queue, mut received) = mpsc::unbounded_channel();
+        let flooding = LinkInbound::new(1, queue.clone());
+        let parent = LinkInbound::new(2, queue);
+        for sequence in 0..=LINK_INBOUND_FRAMES as u64 {
+            let (header, plaintext) = opened(TrackKind::SCREEN, sequence);
+            deliver(header, plaintext, &flooding);
+        }
+        let (header, plaintext) = opened(TrackKind::SCREEN, 1_000);
+        deliver(header, plaintext, &parent);
+        let mut held = Vec::new();
+        while let Ok(frame) = received.try_recv() {
+            held.push(frame);
+        }
+        let serials = |serial| held.iter().filter(|frame| frame.serial == serial).count();
+        assert_eq!(
+            serials(1),
+            LINK_INBOUND_FRAMES,
+            "the flood stops at its share"
+        );
+        assert_eq!(serials(2), 1, "the parent's frame still gets in");
+        // The hub done with a frame gives its place back.
+        held.clear();
+        let (header, plaintext) = opened(TrackKind::SCREEN, 2_000);
+        deliver(header, plaintext, &flooding);
+        assert_eq!(received.try_recv().map(|frame| frame.serial).ok(), Some(1));
+    }
+
+    #[test]
     fn the_link_reader_keeps_a_frame_of_a_codec_it_does_not_know() {
-        let (inbound, mut received) = mpsc::channel(1);
+        let (queue, mut received) = mpsc::unbounded_channel();
+        let inbound = LinkInbound::new(1, queue);
         let future = AudioCodecProfile::from_code(77).unwrap();
         let (header, plaintext) = opened_codec(TrackKind::CAMERA, future, 1);
-        deliver(1, header, plaintext, &inbound);
+        deliver(header, plaintext, &inbound);
         let frame = received.try_recv().expect("the relay takes the frame");
         assert_eq!(frame.frame.origin.codec, future);
     }
@@ -566,6 +642,26 @@ mod tests {
         assert_eq!(buffer.push(small(3, false), now).late, 1);
         assert_eq!(ready(&buffer.push(small(2, false), now)), [2, 3]);
         assert_eq!(buffer.push(small(2, false), now).late, 1);
+    }
+
+    #[test]
+    fn frames_older_than_a_just_installed_keyframe_are_late_not_buffered() {
+        let now = Instant::now();
+        let mut buffer = ReorderBuffer::new();
+        assert_eq!(ready(&buffer.push(small(1, true), now)), [1]);
+        assert!(ready(&buffer.push(small(3, false), now)).is_empty());
+        assert_eq!(ready(&buffer.push(small(100, true), now)), [100]);
+        // Frames the keyframe jumped over arrive after it: late, no gap opens.
+        let step = buffer.push(small(99, false), now);
+        assert!(step.ready.is_empty());
+        assert_eq!(step.late, 1);
+        assert_eq!(buffer.gap_deadline(), None);
+        // An older keyframe is never delivered after the newer one.
+        let step = buffer.push(small(98, true), now);
+        assert!(step.ready.is_empty());
+        assert_eq!(step.late, 1);
+        assert_eq!(ready(&buffer.push(small(101, false), now)), [101]);
+        assert_eq!(buffer.gap_deadline(), None);
     }
 
     #[test]

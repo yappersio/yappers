@@ -678,6 +678,13 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         peer_account: AccountId,
         created_at_ms: u64,
     ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
+        // Take the one-ending lock before reading the view: a previous ending must be visible
+        // here, or the same friendship is removed twice.
+        let _ending = self
+            .app
+            .friendship_endings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let account_id = self
             .app
             .store()
@@ -688,7 +695,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .app
             .friend_view(account_id, SettleWait::Wait)
             .map_err(|error| end_friendship_error(error.into()))?;
-        self.end_standing_friendships_in_view(
+        self.end_standing_friendships_in_view_locked(
             device,
             peer_account,
             created_at_ms,
@@ -696,24 +703,13 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         )
     }
 
-    /// Ends every friendship the local account still holds with
-    /// `peer_account`, for [`Self::block_ending_friendship`] and
-    /// [`Self::remove_friend`]; nothing when none stands, which needs no
-    /// local HubCard. `checkpoint` is the view read once for the pass.
-    fn end_standing_friendships_in_view(
+    fn end_standing_friendships_in_view_locked(
         &self,
         device: &DeviceKeyBundle,
         peer_account: AccountId,
         created_at_ms: u64,
         checkpoint: &AccountViewCheckpoint,
     ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
-        // One ending at a time: the next reads the friendships after the previous one's removal
-        // is in the published view, so no friendship is ever removed twice (AP-1).
-        let _ending = self
-            .app
-            .friendship_endings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let account_id = self
             .app
             .store()

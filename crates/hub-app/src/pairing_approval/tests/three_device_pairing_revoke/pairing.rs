@@ -16,6 +16,9 @@ pub(super) async fn blind_pair_and_catch_up<E: EntropySource>(
         joiner.app.shared_store(),
     );
     service.create_local(joiner.qr_payload()).unwrap();
+    // The approver side confirms the comparison out of band
+    // (`pairing_comparison::confirmed_for_test`); this joiner takes it as confirmed too.
+    service.auto_match_comparisons_for_test();
     let joiner_endpoint = EndpointConfig::new(joiner.transport.clone(), EndpointMode::LocalOnly)
         .bind()
         .await

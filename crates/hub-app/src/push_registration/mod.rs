@@ -195,6 +195,13 @@ impl PushRegistration {
             && !machine.record.unregister_pending
     }
 
+    /// Whether no unregister is owed, whatever the push state: no live registration is named
+    /// and none is pending. A timed-out unregister leaves this false so its caller retries it.
+    pub fn unregister_settled(&self) -> bool {
+        let machine = self.machine.lock().unwrap_or_else(PoisonError::into_inner);
+        machine.record.last_registered.is_none() && !machine.record.unregister_pending
+    }
+
     fn change(&self, update: impl FnOnce(&mut Machine), notify: bool) -> io::Result<PushSnapshot> {
         let mut current = self.machine.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = current.clone();

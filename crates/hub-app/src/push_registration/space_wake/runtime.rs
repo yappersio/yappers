@@ -5,6 +5,7 @@
 //! record; a failed one is retried by the next pass.
 
 use super::*;
+use crate::HubApp;
 use crate::push_registration::PushNetwork;
 use crate::scoped_room::ScopedRoomSessionClient;
 use hub_crypto::OsEntropy;
@@ -50,6 +51,37 @@ pub enum SpaceWakeRunError {
     Store(#[from] hub_store::SpaceWakeStoreError),
     #[error(transparent)]
     Crypto(#[from] hub_crypto::CryptoError),
+}
+
+/// Records a waker's stored acknowledgement in the next member record. A stored clear means
+/// the waker holds no registration any more, so its row must leave the record; any other
+/// stored registration records the revision the waker now holds.
+pub(super) fn record_stored_registration(
+    next: &mut SpaceWakeMemberRecord,
+    endpoint: IrohEndpointId,
+    waker_account: AccountId,
+    waker_device: DeviceId,
+    encryption_key: hub_core::wire::X25519PublicKey,
+    registration: &SpaceWakeRegistration,
+    revision: u32,
+) {
+    let record = SpaceWakeRegistrationRecord {
+        endpoint: endpoint.into_bytes(),
+        account: waker_account,
+        device: waker_device.into_bytes(),
+        encryption_key: encryption_key.as_bytes().to_owned(),
+        revision,
+        issued_at_ms: registration.issued_at_ms,
+    };
+    next.revision = next.revision.max(revision);
+    if registration.is_clear() {
+        // The waker stored the clear: nothing is left to clear again, so the row that drives
+        // the member cleanup (and the next clear) must not come back.
+        next.registrations
+            .retain(|row| row.endpoint != endpoint.into_bytes());
+        return;
+    }
+    upsert_registration(&mut next.registrations, record);
 }
 
 impl PushNetwork {
@@ -333,16 +365,15 @@ impl PushNetwork {
                 return Ok(false);
             };
             if let Some(revision) = stored_revision(registration.revision, &ack) {
-                let record = SpaceWakeRegistrationRecord {
-                    endpoint: endpoint.into_bytes(),
-                    account: waker_account,
-                    device: waker_device.into_bytes(),
-                    encryption_key: encryption_key.as_bytes().to_owned(),
+                record_stored_registration(
+                    next,
+                    endpoint,
+                    waker_account,
+                    waker_device,
+                    encryption_key,
+                    &registration,
                     revision,
-                    issued_at_ms: registration.issued_at_ms,
-                };
-                next.revision = next.revision.max(revision);
-                upsert_registration(&mut next.registrations, record);
+                );
                 return Ok(true);
             }
             match ack {
@@ -392,19 +423,37 @@ impl SpaceWakeMemberRuntime {
     }
 }
 
+/// Waits for the next input that can change a Space-wake plan: a membership/interests change or
+/// the slow renewal ticker. Sibling-wake admissions and read changes wake only the sibling-wake
+/// runtime, so they must not be consumed here.
+async fn wait_for_member_input(
+    app: &HubApp,
+    membership: &mut tokio::sync::watch::Receiver<u64>,
+    membership_open: &mut bool,
+    ticker: &mut tokio::time::Interval,
+) {
+    tokio::select! {
+        _ = app.sibling_wake.space_wake_changed.notified() => {}
+        changed = membership.changed(), if *membership_open => {
+            *membership_open = changed.is_ok();
+        }
+        _ = ticker.tick() => {}
+    }
+}
+
 async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
     let mut membership = network.app.scoped_rooms().space_wake_membership_changes();
     let mut membership_open = true;
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tokio::select! {
-            _ = network.app.sibling_wake.changed.notified() => {}
-            changed = membership.changed(), if membership_open => {
-                membership_open = changed.is_ok();
-            }
-            _ = ticker.tick() => {}
-        }
+        wait_for_member_input(
+            &network.app,
+            &mut membership,
+            &mut membership_open,
+            &mut ticker,
+        )
+        .await;
         let mut rooms: BTreeSet<RoomId> = BTreeSet::new();
         if let Ok(directory) = network.app.scoped_rooms().space_directory() {
             rooms.extend(directory.entries().iter().map(|entry| entry.room_id));
@@ -507,5 +556,28 @@ mod tests {
             None
         );
         assert_eq!(stored_revision(7, &SpaceWakeAck::Refused), None);
+    }
+
+    /// H5: the member runtime waits on its own change signal, so one admitted sibling message
+    /// cannot be consumed by it and lost for the sibling-wake runtime.
+    #[tokio::test(start_paused = true)]
+    async fn a_sibling_admission_does_not_consume_the_member_runtime_wake() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(crate::HubApp::open(Some(directory.path())).unwrap());
+        let mut membership = app.scoped_rooms().space_wake_membership_changes();
+        let mut membership_open = true;
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));
+        ticker.tick().await;
+        let wait = wait_for_member_input(&app, &mut membership, &mut membership_open, &mut ticker);
+        tokio::pin!(wait);
+        app.sibling_wake.changed.notify_one();
+        tokio::select! {
+            () = &mut wait => panic!("a sibling admission woke the Space-wake member runtime"),
+            () = tokio::task::yield_now() => {}
+        }
+        app.sibling_wake.space_wake_changed.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(1), &mut wait)
+            .await
+            .expect("a Space-wake change wakes the member runtime");
     }
 }

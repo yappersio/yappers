@@ -1,7 +1,8 @@
 //! #181/#200: each friend's last known display name, from a request it carried or from the
 //! restored backup. Device-local display data, never authority: the friend list shows it until
-//! the friend's signed profile card arrives. A restore replaces the owner's whole set, so the
-//! rows stay within one backup's friends (`MAX_RELATIONSHIP_PEERS`).
+//! the friend's signed profile card arrives. An adoption adds the copy's names to the ones
+//! held (R-M3: a held name wins) and writes the set in one go, at most
+//! `MAX_RELATIONSHIP_PEERS` rows.
 use std::collections::BTreeMap;
 
 use hub_core::{ids::AccountId, limits::DISPLAY_NAME_BYTES};

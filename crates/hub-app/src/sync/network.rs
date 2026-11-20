@@ -107,6 +107,14 @@ impl DeviceSyncHandler {
                 SelectedDocument::Relationship(descriptor) => Some(descriptor.id_body.peer_account),
                 _ => None,
             };
+            // Before any per-account state is read or kept: an unauthenticated open gets no
+            // checkpoint read and no entry in the connection's invalidation map.
+            let context = self.app.authorize_sync_peer(
+                descriptor.account_id(),
+                remote_open.device_id,
+                remote_open.device_generation,
+                peer.endpoint_id(),
+            )?;
             let core_invalidation = if rebuild_view {
                 Some(SyncInvalidationBaseline::capture(
                     self.app.as_ref(),
@@ -122,12 +130,6 @@ impl DeviceSyncHandler {
                 }
                 None
             };
-            let context = self.app.authorize_sync_peer(
-                descriptor.account_id(),
-                remote_open.device_id,
-                remote_open.device_generation,
-                peer.endpoint_id(),
-            )?;
             if matches!(descriptor, SelectedDocument::Relationship(_)) {
                 relationship_push = Some(account_id);
             }

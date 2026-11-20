@@ -126,7 +126,15 @@ impl HubApp {
         let merged =
             crate::run_store_work(|| self.merge_account_backup(root.session(), &offer.blob));
         root.release();
-        merged.map(Some)
+        match merged {
+            Ok(adoption) => Ok(Some(adoption)),
+            Err(error) => {
+                // The merge is additive and idempotent: a failed one is safe to retry with the
+                // same reviewed copy, which must not be lost by the error.
+                *self.merge_offer() = Some(offer);
+                Err(error)
+            }
+        }
     }
 
     /// The person's no to the reviewed copy, or a new ask: the copy goes.
@@ -140,5 +148,58 @@ impl HubApp {
             .merge
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::{
+        account_state_export::ExportPreferences,
+        bounded::{BoundedString, BoundedVec},
+    };
+
+    fn preferences() -> ExportPreferences {
+        ExportPreferences {
+            language: BoundedString::new("en".to_owned()).unwrap(),
+            theme: BoundedString::new("dark".to_owned()).unwrap(),
+            requests_with_code: None,
+            requests_from_spaces: None,
+            protect_trusted_friends: None,
+            nicknames: BoundedVec::new(Vec::new()).unwrap(),
+            spaces: BoundedVec::new(Vec::new()).unwrap(),
+            desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        }
+    }
+
+    /// M19: a merge that fails after a partial write must keep the reviewed copy, so the person
+    /// can retry it instead of getting "nothing is pending".
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_failed_merge_keeps_the_reviewed_copy_for_a_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        app.create_account(crate::InitialVaultProtector::WindowsUser)
+            .unwrap();
+        *app.merge_offer() = Some(MergeOffer {
+            blob: vec![0xff; 8],
+            review: BackupMergeReview {
+                holder_name: Some("Friend".to_owned()),
+                preview: AccountBackupMergePreview {
+                    created_at_ms: None,
+                    friends: Vec::new(),
+                    spaces: Vec::new(),
+                    preferences: preferences(),
+                },
+            },
+        });
+        assert!(app.merge_reviewed_backup().await.is_err());
+        assert!(
+            app.backup_merge_review().is_some(),
+            "the copy still waits for another try"
+        );
+        assert!(app.merge_reviewed_backup().await.is_err());
+        assert!(app.backup_merge_review().is_some());
     }
 }

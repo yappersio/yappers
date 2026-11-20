@@ -846,6 +846,8 @@ impl From<PairingClientError> for PairingApprovalError {
 #[cfg(test)]
 mod tests;
 
+mod withdrawal_journal;
+
 /// Local debug diagnostics; never sent to the peer and never includes secret bootstrap bytes.
 pub(crate) fn trace_pairing_activation(stage: &str, detail: impl std::fmt::Debug) {
     tracing::debug!(stage, ?detail, "pairing activation");

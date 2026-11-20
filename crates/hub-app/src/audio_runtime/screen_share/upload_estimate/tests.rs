@@ -610,3 +610,44 @@ fn an_initial_empty_report_does_not_halve_and_healthy_receipt_clears_its_silence
         assert_eq!(estimate.admission_bps(), 4_000_000);
     }
 }
+
+#[test]
+fn delivery_is_the_busiest_links_bytes_over_the_sampled_time() {
+    let start = Instant::now();
+    let children: Vec<UploadBinding> = (1..=4)
+        .map(|serial| UploadBinding {
+            serial,
+            ..binding()
+        })
+        .collect();
+    let links = |bytes: [u64; 4]| -> Vec<_> {
+        children
+            .iter()
+            .zip(bytes)
+            .map(|(child, bytes)| {
+                (
+                    child.clone(),
+                    HubTransportPath::Direct,
+                    snapshot(child, bytes),
+                )
+            })
+            .collect()
+    };
+    let mut sampler = UploadSampler::default();
+    let first = sampler.sample(links([0; 4]), start);
+    assert_eq!(first.busiest_delivered_bps, None, "nothing measured yet");
+    // Four links, each completing 1.1 Mbit in the second: the busiest is
+    // 1.1 Mbit/s, never the 4.25 Mbit/s they carry together.
+    let second = sampler.sample(
+        links([137_500, 137_500, 137_500, 100_000]),
+        start + Duration::from_secs(1),
+    );
+    assert_eq!(second.completed_bytes, 512_500);
+    assert_eq!(second.busiest_delivered_bps, Some(1_100_000));
+    // 2.2 Mbit over two seconds is 1.1 Mbit/s.
+    let third = sampler.sample(
+        links([412_500, 137_500, 137_500, 100_000]),
+        start + Duration::from_secs(3),
+    );
+    assert_eq!(third.busiest_delivered_bps, Some(1_100_000));
+}

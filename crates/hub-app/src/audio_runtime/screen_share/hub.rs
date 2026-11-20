@@ -33,7 +33,7 @@ use super::{
     audio::{StreamAudioFrame, StreamAudioOutput},
     carrier::{CarrierPeer, LinkControl, StreamCarrier, StreamInbox},
     keys::{LinkKeys, VideoOpeners, VideoSealer},
-    receiver::{InboundFrame, spawn_reader},
+    receiver::{InboundFrame, LinkInbound, spawn_reader},
     sender::{LaneKey, LinkMux, UploadSnapshot},
     sharer::Sharer,
     upload_estimate::{RelayMemory, UploadBinding, UploadEstimate, UploadSampler, VoiceReserve},
@@ -43,8 +43,6 @@ use crate::audio_runtime::runtime_time_ms;
 
 /// Stream controls from every link waiting for the hub, at most.
 const CONTROL_QUEUE: usize = 256;
-/// Received frames waiting for the hub, at most.
-const INBOUND_QUEUE: usize = 64;
 /// Encoded frames waiting for the hub, at most: a push beyond it is dropped.
 const PUSH_QUEUE: usize = 8;
 /// Captured sound frames waiting for the hub, at most, 160 ms: a push
@@ -178,7 +176,8 @@ impl HubHandle {
         link_wants.send_replace(LinkWants::default());
         let (inputs, inputs_rx) = mpsc::unbounded_channel();
         let (controls, controls_rx) = mpsc::channel(CONTROL_QUEUE);
-        let (inbound, inbound_rx) = mpsc::channel(INBOUND_QUEUE);
+        // Bounded per link by each link's share (see `receiver`).
+        let (inbound, inbound_rx) = mpsc::unbounded_channel();
         let (pushes, pushes_rx) = mpsc::channel(PUSH_QUEUE);
         let (audio_pushes, audio_pushes_rx) = mpsc::channel(AUDIO_PUSH_QUEUE);
         let key = scope.key;
@@ -310,6 +309,8 @@ pub(super) struct HubLink {
     pub(super) mux: Option<LinkMux>,
     /// Frames from this link whose sharer signature failed.
     pub(super) forged: u8,
+    /// Where this link's frames reach the hub.
+    inbound: LinkInbound,
     reader: JoinHandle<()>,
 }
 
@@ -360,11 +361,13 @@ pub(super) struct ShareHub {
     pub(super) subscriptions: BTreeMap<(StreamPeer, TrackKind), Viewer>,
     /// The subscription a handler is working on, out of the map.
     pub(super) focus: Option<Viewer>,
-    metadata_dirty: bool,
+    /// The state changed and is published after this step; a change only of
+    /// who watches below the root waits for the one-second check.
+    pub(super) metadata_dirty: bool,
     /// The streams peers announced, by publisher and track.
     pub(super) announced: BTreeMap<(StreamPeer, TrackKind), StreamInfo>,
     stream_permissions: BTreeSet<StreamPeer>,
-    pub(super) inbound: mpsc::Sender<InboundFrame>,
+    pub(super) inbound: mpsc::UnboundedSender<InboundFrame>,
     publisher: Publisher,
     /// Where the sound of the screen this device watches plays.
     pub(super) stream_audio: Arc<StreamAudioOutput>,
@@ -374,7 +377,7 @@ impl ShareHub {
     fn new(
         scope: ShareScope,
         relay: RelaySettings,
-        inbound: mpsc::Sender<InboundFrame>,
+        inbound: mpsc::UnboundedSender<InboundFrame>,
         publisher: Publisher,
         stream_audio: Arc<StreamAudioOutput>,
     ) -> Self {
@@ -409,7 +412,7 @@ impl ShareHub {
         mut self,
         mut inputs: mpsc::UnboundedReceiver<HubInput>,
         mut controls: mpsc::Receiver<(u64, LinkControl)>,
-        mut inbound: mpsc::Receiver<InboundFrame>,
+        mut inbound: mpsc::UnboundedReceiver<InboundFrame>,
         mut pushes: mpsc::Receiver<EncodedVideoFrame>,
         mut audio_pushes: mpsc::Receiver<StreamAudioFrame>,
     ) {
@@ -612,12 +615,8 @@ impl ShareHub {
         let (video_keys, video_keys_rx) = mpsc::channel(LINK_CONTROL_QUEUE);
         tokio::spawn(run_control_writer(Arc::clone(&carrier), controls_rx));
         tokio::spawn(run_video_key_writer(Arc::clone(&carrier), video_keys_rx));
-        let reader = spawn_reader(
-            serial,
-            Arc::clone(&carrier),
-            Arc::clone(&openers),
-            self.inbound.clone(),
-        );
+        let inbound = LinkInbound::new(serial, self.inbound.clone());
+        let reader = spawn_reader(Arc::clone(&carrier), Arc::clone(&openers), inbound.clone());
         let link = HubLink {
             carrier,
             peer,
@@ -627,6 +626,7 @@ impl ShareHub {
             epochs: Arc::new(AtomicU32::new(1)),
             mux: None,
             forged: 0,
+            inbound,
             reader,
         };
         // A new peer of the call learns every publication this device sends.
@@ -915,9 +915,8 @@ impl ShareHub {
             .filter_map(|serial| self.upload_link(serial))
             .collect();
         let window = self.upload_sampler.sample(links, now);
-        // G-11 reads what the link completed, one second at a time.
-        self.last_delivered_bps =
-            Some(u32::try_from(window.completed_bytes.saturating_mul(8)).unwrap_or(u32::MAX));
+        // G-11 reads what the busiest link completed, per second.
+        self.last_delivered_bps = window.busiest_delivered_bps;
         if self.upload.record(window, now) {
             self.relay.upload_estimate_bps = self.upload.admission_bps();
             self.publisher.learn_upload(self.upload.admission_bps());
@@ -940,6 +939,11 @@ impl ShareHub {
     }
 
     fn handle_control(&mut self, serial: u64, control: LinkControl) {
+        // A control that only moves this device's own audience waits for the
+        // one-second check to publish it, so a herd of watches publishes the
+        // audience once a second, not once per watch. A change of the root's
+        // own children, at most the tree's fan-out, publishes at once: the
+        // call's links follow them.
         self.metadata_dirty |= match &control {
             LinkControl::VideoKey(_) => false,
             LinkControl::Stream(control) => !matches!(
@@ -949,6 +953,10 @@ impl ShareHub {
                     | StreamControl::CatchingUp { .. }
                     | StreamControl::Progress { .. }
                     | StreamControl::Serving { .. }
+                    | StreamControl::Subscribe { .. }
+                    | StreamControl::Unsubscribe { .. }
+                    | StreamControl::Capacity { .. }
+                    | StreamControl::Reparent { .. }
             ),
         };
         let Some(link) = self.links.get(&serial) else {
@@ -1152,7 +1160,7 @@ impl ShareHub {
                     grant.unsigned.aad.key_epoch,
                 );
                 for (header, plaintext) in opened {
-                    super::receiver::deliver(serial, header, plaintext, &self.inbound);
+                    super::receiver::deliver(header, plaintext, &link.inbound);
                 }
             }
             Err(error) => {

@@ -24,6 +24,10 @@ use hub_store::{
 };
 use std::collections::BTreeSet;
 
+/// How many waker rows and registrations one member record may hold, as the store validates.
+const SPACE_WAKE_MAX_WAKER_ROWS: usize = 4;
+const SPACE_WAKE_MAX_REGISTRATIONS: usize = 2;
+
 /// A WAKE grant's absolute lifetime.
 pub const SPACE_WAKE_GRANT_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 /// How often a grant and registration are renewed.
@@ -142,6 +146,8 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
     } else {
         Vec::new()
     };
+    let policy_changed =
+        state.level != level_code(settings.level) || state.channels != settings.channels;
     let selected_pairs: Vec<(IrohEndpointId, AllocationId)> = selected
         .iter()
         .flat_map(|waker| {
@@ -235,6 +241,7 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
     if selected.is_empty() {
         next.level = 0;
         next.channels.clear();
+        cap_member_rows(&mut next, &selected_endpoints);
         return SpaceWakePlan {
             state: next,
             actions,
@@ -379,10 +386,42 @@ pub fn plan(state: &SpaceWakeMemberRecord, input: &SpaceWakeInput<'_>) -> SpaceW
     }
     next.level = level_code(settings.level);
     next.channels = settings.channels;
+    if policy_changed {
+        // A retained offline waker still holds the policy it was sent. Mark its row due so the
+        // next time it is online it receives the new one instead of waking on the old policy
+        // until its seven-day renewal.
+        let selected: std::collections::BTreeSet<[u8; 32]> = selected_endpoints
+            .iter()
+            .map(|endpoint| endpoint.into_bytes())
+            .collect();
+        for row in &mut next.registrations {
+            if !selected.contains(&row.endpoint) {
+                row.issued_at_ms = 0;
+            }
+        }
+    }
+    cap_member_rows(&mut next, &selected_endpoints);
     SpaceWakePlan {
         state: next,
         actions,
     }
+}
+
+/// Keeps the next record inside the store's per-record caps, preferring the wakers this plan
+/// selected over rows merely retained for an offline waker.
+fn cap_member_rows(state: &mut SpaceWakeMemberRecord, selected: &[IrohEndpointId]) {
+    let selected: std::collections::BTreeSet<[u8; 32]> = selected
+        .iter()
+        .map(|endpoint| endpoint.into_bytes())
+        .collect();
+    state
+        .wakers
+        .sort_by_key(|row| !selected.contains(&row.endpoint));
+    state.wakers.truncate(SPACE_WAKE_MAX_WAKER_ROWS);
+    state
+        .registrations
+        .sort_by_key(|row| !selected.contains(&row.endpoint));
+    state.registrations.truncate(SPACE_WAKE_MAX_REGISTRATIONS);
 }
 
 fn choose_wakers(wakers: &[SpaceWakeWaker]) -> Vec<SpaceWakeWaker> {
@@ -398,6 +437,7 @@ fn normalized_settings(settings: &SpaceWakeSettings) -> SpaceWakeSettings {
     let mut channels = settings.channels.clone();
     channels.sort_by_key(|choice| choice.channel);
     channels.dedup_by_key(|choice| choice.channel);
+    channels.truncate(SPACE_WAKE_CHANNELS);
     SpaceWakeSettings {
         enabled: settings.enabled,
         level: settings.level,

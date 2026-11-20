@@ -23,9 +23,9 @@ pub(crate) async fn pairing_address(
     mode: EndpointMode,
     relay_wait: Duration,
     last_resort: &iroh::RelayMap,
-) -> Result<hub_net::IrohEndpointAddr, ()> {
+) -> Result<hub_net::IrohEndpointAddr, crate::DevicePairingError> {
     hub_net::wait_until_reachable_or_last_resort(endpoint, mode, relay_wait, last_resort)
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| crate::DevicePairingError::NetworkNotReady)?;
     Ok(endpoint.addr())
 }

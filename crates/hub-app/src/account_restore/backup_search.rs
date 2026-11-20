@@ -169,10 +169,31 @@ pub(crate) struct SearchState {
     status: Mutex<Option<RestoreBackupSearchStatus>>,
     poke: tokio::sync::Notify,
     cancel: Mutex<Option<CancellationToken>>,
-    /// The installed copy's preferences, until an adoption finishes.
-    preferences: Mutex<Option<ExportPreferences>>,
+    /// The installed copy's preferences, with the ciphertext hash they belong to, until an
+    /// adoption finishes.
+    preferences: Mutex<Option<([u8; 32], ExportPreferences)>>,
     /// A friend's copy asked for outside a restore, until the person merges or drops it.
     merge: Mutex<Option<merge::MergeOffer>>,
+    /// R-M1: the ciphertext hashes of copies this build can never adopt (a plaintext it
+    /// cannot read, another owner, a conflict): never journaled again, so the search moves on.
+    unusable: Mutex<std::collections::BTreeSet<[u8; 32]>>,
+}
+
+impl SearchState {
+    /// Whether the copy with `ciphertext_hash` was found unusable on this run.
+    pub(crate) fn is_unusable(&self, ciphertext_hash: &[u8; 32]) -> bool {
+        self.unusable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(ciphertext_hash)
+    }
+
+    fn mark_unusable(&self, ciphertext_hash: [u8; 32]) {
+        self.unusable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(ciphertext_hash);
+    }
 }
 
 /// The search file: when it opened, until when it runs (0: closed), whether the person went
@@ -438,7 +459,9 @@ impl HubApp {
             .search
             .preferences
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = adoption.preferences;
+            .unwrap_or_else(PoisonError::into_inner) = adoption
+            .preferences
+            .map(|preferences| (adoption.ciphertext_hash, preferences));
         // RS-2: the search stays open for its window; a higher version found later installs too.
         self.account_restore.clear_credentials();
         self.set_search_status(Some(RestoreBackupSearchStatus::Installed {
@@ -459,10 +482,10 @@ impl HubApp {
         self.account_restore.search.poke.notify_one();
     }
 
-    /// The preferences of the copy the search installed. Reading does not consume them: they
-    /// stay until [`HubApp::finish_account_backup_adoption`] ends the adoption, so a
-    /// read that does not reach the webview loses nothing.
-    pub fn restore_backup_preferences(&self) -> Option<ExportPreferences> {
+    /// The preferences of the copy the search installed, with that copy's ciphertext hash.
+    /// Reading does not consume them: they stay until [`HubApp::finish_account_backup_adoption`]
+    /// ends the adoption, so a read that does not reach the webview loses nothing.
+    pub fn restore_backup_preferences(&self) -> Option<([u8; 32], ExportPreferences)> {
         self.account_restore
             .search
             .preferences
@@ -793,6 +816,7 @@ async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()>
             worker
                 .adopt_account_backup(Some(&session), pending.blob())
                 .map(Some)
+                .map_err(|error| (error, pending.ciphertext_hash))
         })();
         session.lock();
         result
@@ -803,11 +827,35 @@ async fn install(app: &Arc<HubApp>, identity: LocalIdentity) -> Result<bool, ()>
             Ok(true)
         }
         Ok(None) => Ok(false),
-        Err(error) => {
+        Err((error, ciphertext_hash)) => {
             tracing::warn!(?error, "restore: a friend's backup copy was not installed");
+            if never_adoptable(&error) {
+                // R-M1: this copy would fail every install for the whole window. It leaves the
+                // journal and is never journaled again, so friends are asked anew and a
+                // readable copy may take its place.
+                app.account_restore.search.mark_unusable(ciphertext_hash);
+                if let Err(error) = app
+                    .store()
+                    .account_backup_adoptions()
+                    .finish(identity.account_id(), ciphertext_hash)
+                {
+                    tracing::warn!(?error, "restore: an unusable copy stayed in the journal");
+                }
+            }
             Ok(false)
         }
     }
+}
+
+/// Whether `error` fails every adoption of the same copy on this build.
+fn never_adoptable(error: &crate::AccountBackupImportError) -> bool {
+    matches!(
+        error,
+        crate::AccountBackupImportError::Unsupported
+            | crate::AccountBackupImportError::Malformed
+            | crate::AccountBackupImportError::OwnerMismatch
+            | crate::AccountBackupImportError::Conflict
+    )
 }
 
 fn pending_version(app: &HubApp) -> Option<u64> {
@@ -1047,13 +1095,22 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
         + Duration::from_millis(window.until_ms.saturating_sub(unix_now_ms_saturating()));
     // A copy may have arrived before Ready, or been staged by the person.
     // Use the same adoption path (and verification) as a newly retrieved copy.
+    let mut installed = false;
+    // RS-2: the version this search installed; only a higher one is installed after it.
+    let mut installed_version = None;
     if let Some(app) = app.upgrade()
         && let Some(status) = journal_status(&app, window.skipped)
     {
         app.set_search_status(Some(status));
         if !window.skipped {
             match or_cancel(&cancel, install(&app, search.identity)).await {
-                None | Some(Ok(true)) => return,
+                None => return,
+                Some(Ok(true)) => {
+                    // RS-2: the search stays open for its window; a higher version found later
+                    // installs too, so this is not an end of the task.
+                    installed = true;
+                    installed_version = pending_version(&app);
+                }
                 Some(Err(())) => {
                     app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
                 }
@@ -1072,9 +1129,6 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     let mut retrieves = JoinSet::new();
     let mut grace = None;
     let mut found_from = None;
-    let mut installed = false;
-    // RS-2: the version this search installed; only a higher one is installed after it.
-    let mut installed_version = None;
     // #59: the account id is the identity. Every accepted friend is asked directly over its
     // known devices, at the start, on a poke and when the friends change (a re-friend), at
     // most every FRIEND_ASK_EVERY each; the locator above stays for friends this device does
@@ -1282,6 +1336,149 @@ mod tests {
         (directory, app, secrets, password)
     }
 
+    /// R-M1: a journaled copy this build can never adopt (its plaintext does not decode) is
+    /// marked unusable and leaves the journal, so the search goes on and a readable copy may
+    /// be journaled in its place; the same copy offered again is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_journaled_copy_this_build_cannot_read_is_dropped_and_not_offered_again() {
+        use hub_crypto::{OsEntropy, VaultPassword};
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let password = VaultPassword::new("unreadable-copy");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                &password,
+                1,
+            )
+            .unwrap();
+        let unreadable = root
+            .seal_account_backup(
+                hub_core::account_backup::AccountBackupVersion {
+                    counter: 30,
+                    author_device_id: identity.device_id(),
+                },
+                hub_core::account_state_export::ACCOUNT_STATE_EXPORT_SCHEMA,
+                b"not an account state this build reads",
+                &mut OsEntropy,
+            )
+            .unwrap();
+        assert!(app.offer_retrieved_backup_for_restore(&unreadable).unwrap());
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        *app.account_restore.credentials.lock().unwrap() = Some(Arc::new(RestoreCredentials {
+            root,
+            device: unlocked.duplicate_vault_session().unwrap(),
+            nonce: [7; 32],
+        }));
+        assert_eq!(install(&app, identity).await, Ok(false));
+        assert!(
+            app.pending_account_backup_adoption().unwrap().is_none(),
+            "the copy that can never be adopted leaves the journal"
+        );
+        assert!(
+            !app.offer_retrieved_backup_for_restore(&unreadable).unwrap(),
+            "the unusable copy is not journaled again"
+        );
+    }
+
+    /// H6: ending an adoption must not clear settings the journal has already replaced,
+    /// or a newer copy's install loses the settings that were actually delivered.
+    #[test]
+    fn a_finish_that_removed_nothing_keeps_the_installed_settings() {
+        use hub_core::account_state_export::ExportPreferences;
+        use hub_core::bounded::{BoundedString, BoundedVec};
+        use hub_crypto::OsEntropy;
+
+        fn preferences(theme: &str) -> ExportPreferences {
+            ExportPreferences {
+                language: BoundedString::new("en".to_owned()).unwrap(),
+                theme: BoundedString::new(theme.to_owned()).unwrap(),
+                requests_with_code: None,
+                requests_from_spaces: None,
+                protect_trusted_friends: None,
+                nicknames: BoundedVec::new(Vec::new()).unwrap(),
+                spaces: BoundedVec::new(Vec::new()).unwrap(),
+                desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+                ext: Default::default(),
+            }
+        }
+
+        let (_directory, app, _secrets, password) = journaled_search();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let pending_a = app.pending_account_backup_adoption().unwrap().unwrap();
+        let hash_a = pending_a.ciphertext_hash;
+        let version_a = pending_a.backup_version;
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                &password,
+                1,
+            )
+            .unwrap();
+        let backup_b = app
+            .export_account_state(Some(&root), preferences("light"), &mut OsEntropy)
+            .unwrap();
+        root.lock();
+
+        app.installed_restore_backup(crate::AccountBackupAdoption {
+            owner: identity.account_id(),
+            version: version_a,
+            ciphertext_hash: hash_a,
+            relation: crate::AccountBackupVersionRelation::Current,
+            contacts: 0,
+            contacts_waiting: 0,
+            contacts_failed: 0,
+            omitted_records: 0,
+            omitted_preferences: 0,
+            omitted_metadata: 0,
+            blocks: 0,
+            spaces: 0,
+            account_records_merged: 0,
+            account_records_left: 0,
+            lanes_merged: 0,
+            lanes_left: 0,
+            preferences: Some(preferences("dark")),
+        });
+        assert_eq!(
+            app.restore_backup_preferences().map(|(hash, preferences)| {
+                assert_eq!(hash, hash_a, "the settings carry their own copy's hash");
+                preferences.theme.as_str().to_owned()
+            }),
+            Some("dark".to_owned())
+        );
+        assert!(
+            app.offer_retrieved_backup_for_restore(backup_b.bytes())
+                .unwrap(),
+            "the higher copy replaces the journal row"
+        );
+        let hash_b = app
+            .pending_account_backup_adoption()
+            .unwrap()
+            .unwrap()
+            .ciphertext_hash;
+        assert_ne!(hash_a, hash_b);
+        assert!(
+            !app.finish_account_backup_adoption(hash_a).unwrap(),
+            "A was replaced in the journal"
+        );
+        assert!(
+            app.pending_account_backup_adoption().unwrap().is_some(),
+            "B still waits for its own install"
+        );
+        assert!(
+            app.restore_backup_preferences()
+                .is_some_and(|(hash, _)| hash == hash_a),
+            "a finish that removed nothing must keep the settings that were delivered"
+        );
+    }
+
     /// Review B: a device removal re-adopts only a copy whose adoption began; an offered copy
     /// still waiting for the person is not installed by it.
     #[test]
@@ -1326,9 +1523,9 @@ mod tests {
             identity,
             registry: None,
         };
-        // RS-2: the search stays open after the install; it is stopped here once installed.
+        // RS-2/M18: the search stays open after an install; it is stopped here once installed.
         let cancel = CancellationToken::new();
-        let running = tokio::spawn(run(Arc::downgrade(&app), search, cancel.clone()));
+        let mut running = tokio::spawn(run(Arc::downgrade(&app), search, cancel.clone()));
         tokio::time::timeout(Duration::from_secs(10), async {
             while !matches!(
                 app.restore_backup_search_status(),
@@ -1339,6 +1536,11 @@ mod tests {
         })
         .await
         .unwrap();
+        tokio::select! {
+            biased;
+            result = &mut running => panic!("the search must stay open after an early install: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
         cancel.cancel();
         running.await.unwrap();
         node.shutdown().await;

@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 255] = [
+const EXPECTED_TABLES: [&str; 256] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -270,6 +270,7 @@ const EXPECTED_TABLES: [&str; 255] = [
     "room_scoped_postings",
     "room_scoped_gov_checkpoints",
     "room_scoped_gov_attestations",
+    "parked_backup_relationships",
     "parked_unknown",
     "room_scoped_gov_stubs",
     "account_blocks",

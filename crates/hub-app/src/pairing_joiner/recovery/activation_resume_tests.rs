@@ -55,6 +55,8 @@ async fn staged_target(authorize: bool) -> AuthorizedTarget {
     .await
     .unwrap();
     let qr = decode_pairing_qr(pending.pairing_code().expect("forward pairing code")).unwrap();
+    // The source below confirms the comparison out of band (`confirmed_for_test`).
+    pending.auto_match_comparisons_for_test();
     let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
     let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[0x5e; 32]), EndpointMode::LocalOnly)
         .bind()

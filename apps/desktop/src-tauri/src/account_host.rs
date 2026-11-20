@@ -1876,7 +1876,7 @@ impl AccountHost {
             let _ = registration.set_choice(false);
             return false;
         }
-        if !registration.snapshot().enabled {
+        if !registration.snapshot().enabled && registration.unregister_settled() {
             return true;
         }
         if registration.set_choice(false).is_err() {

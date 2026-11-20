@@ -649,6 +649,8 @@ struct EncoderLog {
     keyframes_wanted: usize,
     targets: Vec<EncoderTargets>,
     notices: Vec<SharerNotice>,
+    /// How many audience lists the share sent.
+    viewer_lists: usize,
     ended: Option<ShareEnd>,
 }
 
@@ -730,7 +732,7 @@ impl Encoder {
                                 }
                                 SharerEvent::Targets(targets) => log.targets.push(targets),
                                 SharerEvent::Notice(notice) => log.notices.push(notice),
-                                SharerEvent::Viewers(_) => {}
+                                SharerEvent::Viewers(_) => log.viewer_lists += 1,
                                 SharerEvent::Ended(end) => log.ended = Some(end),
                             }
                             log.ended.is_some()
@@ -1556,6 +1558,32 @@ async fn ten_viewers_watching_at_once_before_any_capacity_report_are_all_placed(
             .is_some_and(|live| live.viewers.len() == 10)
     })
     .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_herd_of_watches_tells_the_publisher_its_audience_at_most_once_a_second() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewers: Vec<Node> = (1..=6).map(|index| Node::new(index, no_relay())).collect();
+    let mut everyone: Vec<&Node> = vec![&sharer];
+    everyone.extend(viewers.iter());
+    mesh(&everyone);
+    let (_, encoder) = go_live(&sharer, 1_000).await;
+    let (asked, began) = herd(&sharer, &viewers).await;
+    assert!(began.iter().all(|(_, outcome)| outcome.is_ok()));
+    until_state(&sharer, |state| {
+        state
+            .live
+            .get(&TRACK)
+            .is_some_and(|live| live.viewers.len() == viewers.len())
+    })
+    .await;
+    sleep(Duration::from_secs(1)).await;
+    let seconds = asked.elapsed().as_secs() + 1;
+    let lists = lock(&encoder.log).viewer_lists;
+    assert!(
+        u64::try_from(lists).unwrap() <= seconds,
+        "{lists} audience lists in {seconds} s"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -2502,6 +2530,41 @@ async fn a_path_turning_relayed_lowers_the_quality_with_a_notice() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_path_staying_relayed_lowers_the_bitrate_once_and_lets_it_climb() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(
+        1,
+        RelaySettings {
+            help_relay: false,
+            ..relay(WIDE_UPLOAD)
+        },
+    );
+    connect(&sharer, &viewer);
+    let (_, encoder) = go_live(&sharer, 1_000).await;
+    let mut watch = viewer.watch(&sharer).await;
+    next_frame(&mut watch).await;
+    tokio::spawn(async move { while watch.events.recv().await.is_some() {} });
+    sharer.end_to(&viewer).set_path(HubTransportPath::Relay);
+    until_encoder(&encoder, |encoder| {
+        encoder.noticed(SharerNotice::RelayBudget)
+    })
+    .await;
+    let lowered = encoder.bitrate().expect("a bitrate");
+    sleep(Duration::from_secs(12)).await;
+    let notices = lock(&encoder.log)
+        .notices
+        .iter()
+        .filter(|notice| **notice == SharerNotice::RelayBudget)
+        .count();
+    assert_eq!(notices, 1, "one lowering for one turn to a relayed path");
+    assert!(
+        encoder.bitrate().is_some_and(|bitrate| bitrate > lowered),
+        "a healthy relayed path climbs back: {:?} after {lowered}",
+        encoder.bitrate()
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_blocked_account_is_refused_as_unavailable() {
     let sharer = Node::new(0, relay(WIDE_UPLOAD));
     let viewer = Node::new(1, relay(WIDE_UPLOAD));
@@ -3112,6 +3175,24 @@ async fn a_shares_sound_plays_in_the_viewers_mix_while_its_stage_is_hidden() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_newest_watched_screen_plays_its_sound_whatever_the_peer_order() {
+    let viewer = Node::new(0, relay(WIDE_UPLOAD));
+    let first = Node::new(1, relay(WIDE_UPLOAD));
+    let second = Node::new(2, relay(WIDE_UPLOAD));
+    mesh(&[&viewer, &first, &second]);
+    assert!(first.peer < second.peer, "the silent share sorts first");
+    let (_, _silent) = go_live(&first, 1_000).await;
+    let (_, _loud) = go_live_with_sound(&second, 1_000).await;
+    let _sound = SoundSource::start(&second);
+    let mix = Mix::start(&viewer);
+    let mut silent_watch = keeping_up(viewer.watch(&first).await);
+    next_frame(&mut silent_watch).await;
+    let mut loud_watch = keeping_up(viewer.watch(&second).await);
+    next_frame(&mut loud_watch).await;
+    mix.hears(10).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn sound_goes_out_only_while_the_share_carries_it_and_silence_is_not_sent() {
     let sharer = Node::new(0, relay(WIDE_UPLOAD));
     let viewer = Node::new(1, relay(WIDE_UPLOAD));
@@ -3248,6 +3329,7 @@ async fn a_links_sound_lane_keeps_the_newest_500_ms_even_while_paused() {
         Arc::new(std::sync::atomic::AtomicU32::new(2)),
         controls,
     );
+    sender.set_paused(super::sender::LaneKey::own(TRACK, 0), false);
     let sound = |sequence: u64| {
         let encoded = EncodedVideoFrame {
             track: TrackKind::SCREEN,

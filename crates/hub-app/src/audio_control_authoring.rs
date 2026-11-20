@@ -274,3 +274,115 @@ impl From<crate::FriendPacketAuthoringError> for AudioControlAuthoringError {
         Self::FriendPacket(Box::new(error))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use hub_core::{
+        audio::{AudioScope, AudioSessionContext},
+        ids::AudioSessionId,
+        wire::{AudioCodecProfile, AudioScopeKind, WireVersion},
+    };
+
+    use super::*;
+    use crate::friend_private_decision::lifecycle_tests::{
+        AcceptedFixture, AccountFixture, PatternEntropy,
+    };
+
+    /// What `account`'s signed account log holds: its own source operations and the revision
+    /// of each of its account documents.
+    fn account_log_footprint(app: &HubApp, account: AccountId) -> (u64, Vec<(u64, [u8; 32])>) {
+        let operations = app
+            .store()
+            .local_sources()
+            .usage(account)
+            .unwrap()
+            .operation_count;
+        let documents = app
+            .store()
+            .documents()
+            .catalog_entries(account)
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.revision, *entry.document_id.as_bytes()))
+            .collect();
+        (operations, documents)
+    }
+
+    /// P-ACCOUNT-LOG AL2: a call ring is an activity row, never an account operation: the
+    /// account log, its documents and its stored view stay as they were.
+    #[test]
+    fn a_call_ring_writes_no_account_operation() {
+        let fixture = AcceptedFixture::new();
+        let app = &fixture.app;
+        let account = fixture.local.account_id();
+        app.current_account_view(account).unwrap();
+        let footprint = account_log_footprint(app, account);
+        let rows = app.store().packet_activity().count(account).unwrap();
+        let rebuilds = app.account_view_refreshes_for_test();
+        let participant = |fixture: &AccountFixture| {
+            let device = fixture.device(0);
+            AudioParticipant {
+                account_id: fixture.account_id(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                manifest_id: fixture.proof.manifest.decode().unwrap().manifest_id,
+            }
+        };
+        let now_ms = hub_core::time::unix_now_ms().unwrap();
+        let proof =
+            ManifestProofBytes::new(encode_canonical_body(&fixture.local.proof).unwrap()).unwrap();
+        let ring = app
+            .audio_control_authoring()
+            .offer(
+                fixture.local.device(0),
+                proof,
+                AudioOffer {
+                    ext: Default::default(),
+                    version: WireVersion::new(),
+                    context: AudioSessionContext {
+                        session_id: AudioSessionId::from_bytes([153; 16]),
+                        offerer: participant(&fixture.local),
+                        answerer: participant(&fixture.peer),
+                        scope: AudioScope {
+                            kind: AudioScopeKind::DIRECT,
+                            room_id: None,
+                            room_authority: None,
+                        },
+                        codec_profile: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+                        channels: hub_core::limits::AUDIO_CHANNELS,
+                        sample_rate_hz: hub_core::limits::AUDIO_SAMPLE_RATE_HZ,
+                        frame_duration_ms: hub_core::limits::AUDIO_FRAME_DURATION_MS,
+                        min_bitrate_bps: hub_core::limits::AUDIO_MIN_BITRATE_BPS,
+                        max_bitrate_bps: hub_core::limits::AUDIO_MAX_BITRATE_BPS,
+                        max_duration_ms: hub_core::limits::AUDIO_MAX_DURATION_MS,
+                    },
+                    created_at_ms: now_ms - 1_000,
+                    expires_at_ms: now_ms + 10_000,
+                },
+                &mut PatternEntropy(154),
+            )
+            .unwrap();
+
+        assert_eq!(account_log_footprint(app, account), footprint);
+        assert_eq!(app.account_view_refreshes_for_test(), rebuilds);
+        assert!(
+            app.store()
+                .account_views()
+                .load_current_checkpoint(account)
+                .unwrap()
+                .is_some(),
+            "a session control left the account view stale"
+        );
+        assert_eq!(
+            app.store().packet_activity().count(account).unwrap(),
+            rows + 1
+        );
+        assert!(
+            app.activity()
+                .recent(account, 50)
+                .unwrap()
+                .iter()
+                .any(|item| item.delivery_id == ring.envelope.delivery_id)
+        );
+    }
+}

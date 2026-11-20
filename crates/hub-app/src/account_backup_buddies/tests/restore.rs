@@ -266,6 +266,18 @@ async fn restore_after_the_author_is_removed(friend_after_seal: bool) {
             waiting.contacts, 0,
             "the survivor may still hold the openings"
         );
+        // R-H1: an adoption that left the friends' frozen lanes out is no descendant of the
+        // copy, so the next backup of this device does not name it.
+        assert!(
+            restored
+                .store()
+                .own_account_backup_versions()
+                .state(local)
+                .unwrap()
+                .adopted_floor
+                .is_none(),
+            "a restore that refused records does not raise the adopted floor"
+        );
         assert_eq!(
             restored.store().governance().frontier(local).unwrap(),
             frontier

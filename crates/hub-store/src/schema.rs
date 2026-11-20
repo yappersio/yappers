@@ -616,6 +616,11 @@ pub(crate) const ACCOUNT_BACKUP_FRIENDS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const CONTACT_LAST_KNOWN_NAMES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("contact_last_known_names");
 
+/// R-H1: a friend's relationship a backup adoption could not merge
+/// (`parked_backup_relationships`), owner || peer -> a format byte and the copy's records.
+pub(crate) const PARKED_BACKUP_RELATIONSHIPS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("parked_backup_relationships");
+
 /// BKP-03: ignores a restored backup carried (`restored_ignores`), owner || peer -> the
 /// ignore's signed time, big-endian u64.
 pub(crate) const RESTORED_IGNORES: TableDefinition<&[u8], &[u8]> =

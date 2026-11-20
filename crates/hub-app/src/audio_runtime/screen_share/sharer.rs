@@ -119,6 +119,10 @@ pub(super) struct Sharer {
     next_audio_sequence: u64,
     /// The viewers waiting for a place, the oldest first.
     queue: VecDeque<Queued>,
+    /// Whether a viewer's path was relayed at the last check: the bitrate
+    /// steps down for room once when a path turns relayed, not every second
+    /// it stays so.
+    relayed: bool,
 }
 
 impl Sharer {
@@ -445,6 +449,7 @@ impl ShareHub {
                 .flatten(),
             next_audio_sequence: 0,
             queue: VecDeque::new(),
+            relayed: false,
         };
         sharer.emit(SharerEvent::Targets(sharer.targets()));
         let info = sharer.info();
@@ -943,7 +948,6 @@ impl ShareHub {
         }
         let admitted = self.admit(track, from, selected, limits, paused);
         if admitted {
-            self.viewers_changed(track);
             self.reconcile_camera_main_size(track);
         } else if queue_len >= ADMISSION_QUEUE {
             super::log::refused(label, &peer, "full");
@@ -1086,13 +1090,12 @@ impl ShareHub {
                 });
             }
         }
-        self.viewers_changed(track);
         self.reconcile_camera_main_size(track);
     }
 
     /// Tells `viewer` and its new parent where it was placed, and asks for
     /// the keyframe it starts at.
-    fn assign(&mut self, track: TrackKind, viewer: StreamPeer, placement: Placement) {
+    pub(super) fn assign(&mut self, track: TrackKind, viewer: StreamPeer, placement: Placement) {
         let Some((generation, encoding, paused, has_low)) =
             self.published.get(&track).map(|sharer| {
                 (
@@ -1118,9 +1121,10 @@ impl ShareHub {
         match placement.parent {
             None => {
                 self.start_lane(viewer, LaneKey::own(track, encoding), paused);
+                self.metadata_dirty = true;
             }
             Some(parent) => {
-                self.stop_lane(viewer, LaneKey::own(track, encoding));
+                self.stop_own_lanes(track, viewer);
                 self.send_to(
                     parent,
                     StreamControl::Child {
@@ -1290,7 +1294,7 @@ impl ShareHub {
     /// its feed stops, its children, each with its subtree, are placed
     /// again, and the queue gets the place it left.
     pub(super) fn remove_viewer(&mut self, track: TrackKind, viewer: StreamPeer) {
-        let Some((generation, parent, orphans, parents_encoding)) = self
+        let Some((generation, parent, orphans)) = self
             .with_publication(track, |_, sharer| {
                 sharer.queue.retain(|queued| queued.viewer != viewer);
                 if !sharer.tree.contains(viewer) {
@@ -1302,7 +1306,6 @@ impl ShareHub {
                     .tree
                     .placement(viewer)
                     .and_then(|placement| placement.parent);
-                let encoding = sharer.encoding.get(&viewer).copied().unwrap_or(0);
                 let orphans = sharer.tree.remove(viewer);
                 sharer.decoders.remove(&viewer);
                 sharer.encoding.remove(&viewer);
@@ -1311,13 +1314,14 @@ impl ShareHub {
                 sharer.max_height.remove(&viewer);
                 sharer.paused.remove(&viewer);
                 sharer.lagging.remove(&viewer);
-                Some((sharer.generation, parent, orphans, (encoding, parent)))
+                Some((sharer.generation, parent, orphans))
             })
             .flatten()
         else {
             return;
         };
-        self.stop_lane(viewer, LaneKey::own(track, parents_encoding.0));
+        self.stop_own_lanes(track, viewer);
+        self.metadata_dirty |= parent.is_none();
         if let Some(parent) = parent {
             self.send_to(
                 parent,
@@ -1333,7 +1337,6 @@ impl ShareHub {
         }
         self.place_again(track, orphans);
         self.admit_queued(track);
-        self.viewers_changed(track);
         self.reconcile_camera_main_size(track);
     }
 
@@ -1381,6 +1384,8 @@ impl ShareHub {
             else {
                 break;
             };
+            // Detached and waiting: whatever this device fed it stops.
+            self.stop_own_lanes(track, viewer);
             waiting.extend(orphans);
             match limits {
                 Some(limits) => {
@@ -1402,6 +1407,19 @@ impl ShareHub {
                     },
                 ),
             }
+        }
+    }
+
+    /// Stops every encoding's own lane of `track` to `viewer`: the lane it
+    /// was started on, whichever encoding the maps name now.
+    fn stop_own_lanes(&mut self, track: TrackKind, viewer: StreamPeer) {
+        let encodings = self
+            .published
+            .get(&track)
+            .map(Sharer::encoding_ids)
+            .unwrap_or_default();
+        for encoding in encodings {
+            self.stop_lane(viewer, LaneKey::own(track, encoding));
         }
     }
 
@@ -1547,7 +1565,6 @@ impl ShareHub {
         }
         self.place_again(track, excess);
         self.admit_queued(track);
-        self.viewers_changed(track);
     }
 
     /// `from` asks for another parent than the relaying viewer it names,
@@ -1596,7 +1613,6 @@ impl ShareHub {
             );
         }
         self.place_again(track, vec![from]);
-        self.viewers_changed(track);
     }
 
     /// A relaying viewer refuses, or dropped, `child.child`: it is placed
@@ -1625,11 +1641,12 @@ impl ShareHub {
             sharer.tree.exclude(viewer, from);
         });
         self.place_again(track, vec![viewer]);
-        self.viewers_changed(track);
     }
 
-    /// Tells the publisher who watches, when that changed.
-    fn viewers_changed(&mut self, track: TrackKind) {
+    /// Tells the publisher who watches, when that changed since the last
+    /// check: once a second at most, however many viewers came and went, so a
+    /// herd of watches costs one list a second, not one per watch.
+    fn publish_viewers(&mut self, track: TrackKind) {
         let _ = self.with_publication(track, |_, sharer| {
             let viewers = sharer.tree.viewers();
             if viewers != sharer.viewers_shown {
@@ -1692,12 +1709,15 @@ impl ShareHub {
             .map(|viewer| (*viewer, self.path_of(*viewer)))
             .collect();
         let relayed_now = paths.iter().any(|(_, (relayed, _))| *relayed);
-        let _ = self.with_publication(track, |_, sharer| {
-            for (viewer, (relayed, rtt)) in paths {
-                sharer.tree.set_path(viewer, relayed, rtt);
-            }
-        });
-        if relayed_now {
+        let turned_relayed = self
+            .with_publication(track, |_, sharer| {
+                for (viewer, (relayed, rtt)) in paths {
+                    sharer.tree.set_path(viewer, relayed, rtt);
+                }
+                !std::mem::replace(&mut sharer.relayed, relayed_now) && relayed_now
+            })
+            .unwrap_or(false);
+        if turned_relayed {
             let lowered = self
                 .with_publication(track, |_, sharer| {
                     sharer.rate.step_down_for_room(Instant::now())
@@ -1860,7 +1880,7 @@ impl ShareHub {
                 }
             }
         }
-        self.viewers_changed(track);
+        self.publish_viewers(track);
     }
 }
 

@@ -83,6 +83,9 @@ async fn acknowledged_iroh_exchange_yields_one_authenticated_handoff() {
     let (service, clock) = fixture.service_with_clock();
     clock.set(PairingNow::new(1, 0));
     service.create_local(fixture.qr_payload()).unwrap();
+    // The approver side confirms the comparison out of band
+    // (`pairing_comparison::confirmed_for_test`); this joiner takes it as confirmed too.
+    service.auto_match_comparisons_for_test();
     let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
         .bind()
         .await
@@ -808,6 +811,9 @@ async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
         Arc::clone(&store),
     );
     service.create_local(fixture.qr_payload()).unwrap();
+    // The approver side confirms the comparison out of band
+    // (`pairing_comparison::confirmed_for_test`); this joiner takes it as confirmed too.
+    service.auto_match_comparisons_for_test();
     let approver = live_authenticated_peer(fixture.approver_transport.clone()).await;
     let exporter = PairingExporterSecret::try_from_bytes([72; 32]).unwrap();
     let confirmation = fixture.approver_confirmation(&exporter);
@@ -918,6 +924,9 @@ async fn durable_authorization_stage_renews_matching_handoff_once() {
     );
     let mut staged = service.subscribe_authorization_staged();
     service.create_local(fixture.qr_payload()).unwrap();
+    // The approver side confirms the comparison out of band
+    // (`pairing_comparison::confirmed_for_test`); this joiner takes it as confirmed too.
+    service.auto_match_comparisons_for_test();
     let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
         .bind()
         .await
@@ -1044,6 +1053,9 @@ async fn a_proposal_cancelled_after_the_bind_still_stages_its_identity() {
         Arc::clone(&store),
     );
     service.create_local(fixture.qr_payload()).unwrap();
+    // The approver side confirms the comparison out of band
+    // (`pairing_comparison::confirmed_for_test`); this joiner takes it as confirmed too.
+    service.auto_match_comparisons_for_test();
     let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
         .bind()
         .await
@@ -1119,6 +1131,9 @@ async fn authenticated_handoff_expires_at_monotonic_deadline() {
     let fixture = Fixture::new();
     let (service, clock) = fixture.service_with_clock();
     service.create_local(fixture.qr_payload()).unwrap();
+    // The approver side confirms the comparison out of band
+    // (`pairing_comparison::confirmed_for_test`); this joiner takes it as confirmed too.
+    service.auto_match_comparisons_for_test();
     let approver = live_authenticated_peer(fixture.approver_transport.clone()).await;
     let exporter = PairingExporterSecret::try_from_bytes([73; 32]).unwrap();
     let confirmation = fixture.approver_confirmation(&exporter);
