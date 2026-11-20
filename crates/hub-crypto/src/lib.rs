@@ -45,6 +45,7 @@ pub mod pairing_recovery;
 pub mod profile_card;
 pub mod push;
 pub mod recovery;
+pub mod webxdc_realtime;
 pub use friend_recovery::verify_friend_recovery_read;
 pub mod reporting;
 pub mod restore_rendezvous;

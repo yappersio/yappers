@@ -109,6 +109,10 @@ pub mod sibling_wake;
 mod space_waker;
 mod sticker_image;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
+pub use webxdc_realtime::{
+    WEBXDC_REALTIME_INBOX_FRAMES, WebxdcRealtimeChannel, WebxdcRealtimeError,
+    WebxdcRealtimeSendOutcome,
+};
 mod dm_pin_reconciliation;
 mod friend_code_resolution;
 mod friend_ingress;
@@ -202,6 +206,7 @@ mod supported_friend_content;
 #[cfg(feature = "swarm-hooks")]
 pub mod swarm_hooks;
 pub mod webxdc;
+mod webxdc_realtime;
 #[cfg(feature = "swarm-hooks")]
 pub use scoped_room::set_swarm_hooks_historical_signer;
 pub mod sync;
@@ -919,6 +924,8 @@ pub struct HubApp {
     /// Note 33, S3: an accepted mini app update reached the store or a sibling
     /// copy applied, so an open app view reads what is new.
     webxdc_updates: tokio::sync::broadcast::Sender<crate::webxdc::WebxdcUpdateNotice>,
+    /// Note 33, S7: the mini app realtime channels this device joined.
+    webxdc_realtime: webxdc_realtime::WebxdcRealtimeRegistry,
     /// Multi-account Seeder: set once, before any runtime starts, for an inactive account's
     /// app. It then authors no signed record ([`Self::serving_only`]).
     serving_only: std::sync::atomic::AtomicBool,
@@ -1127,6 +1134,7 @@ impl HubApp {
             store_audits: store_audits::DeferredStoreAudits::default(),
             message_clock: message_clock::MessageClock::default(),
             webxdc_updates: tokio::sync::broadcast::channel(crate::webxdc::WEBXDC_UPDATE_NOTICES).0,
+            webxdc_realtime: webxdc_realtime::WebxdcRealtimeRegistry::default(),
             serving_only: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             account_view_refresh_count: std::sync::atomic::AtomicU64::new(0),

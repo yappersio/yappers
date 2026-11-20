@@ -2284,6 +2284,207 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
     mailbox.close().await;
 }
 
+/// Note 33, S7: a DM instance's realtime frame reaches the friend's joined view
+/// over the live connection and nowhere else, nothing is written to either
+/// store, a frame with no live connection is gone, and a frame over the
+/// sender's bucket is dropped before it leaves.
+#[tokio::test]
+async fn live_dm_app_realtime_round_trip_drops_offline_and_over_budget_and_writes_nothing() {
+    use hub_core::{
+        friend::FriendPacketBody,
+        wire::{ContentType, WireVersion},
+    };
+    use hub_net::FriendPacketClient;
+    let sender = TestAccount::new();
+    let receiver = TestAccount::new();
+    let mailbox = mailbox(232).await;
+    let source = AccountProtocolServer::start(Arc::clone(&sender.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let target = AccountProtocolServer::start(Arc::clone(&receiver.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let requested = authored_request(&sender.app, &source, &receiver.app, 41);
+    let request_id = requested.request_id;
+    send_request(&sender.app, &receiver.app, &source, &target, &requested).await;
+    let accepted = accept_request(&receiver.app, &target, &source, request_id);
+    let receipt = send_decision(&target, source.endpoint_addr(), &accepted).await;
+    receiver
+        .app
+        .deliveries()
+        .apply_receipt_exchange(&receipt, hub_core::time::unix_now_ms_saturating())
+        .unwrap();
+    let peer = target.identity().account_id();
+    let local = source.identity().account_id();
+    sender.app.rebuild_account_view(local).unwrap();
+    receiver.app.rebuild_account_view(peer).unwrap();
+
+    // The same DM instance on both sides, each naming the other as its peer.
+    let instance = [0x5a; 16];
+    let row = |account, other| hub_store::WebxdcInstance {
+        account,
+        instance,
+        created_by: local,
+        place: hub_store::WebxdcPlace::Dm {
+            peer: other,
+            message_delivery_id: hub_core::ids::DeliveryId::from_bytes([3; 16]),
+        },
+        salt: [4; 32],
+        manifest_name: "Board".to_owned(),
+        icon_hash: None,
+        bundle: hub_store::WebxdcBundleRef {
+            content_id: hub_core::ids::ContentId::from_bytes([5; 32]),
+            ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([6; 32]),
+            ciphertext_bytes: 2,
+            plaintext_bytes: 1,
+            file_name: "board.xdc".to_owned(),
+            media_type: "application/x-webxdc".to_owned(),
+        },
+        next_sequence: 1,
+        next_serial: 1,
+        stored_updates: 0,
+        stored_bytes: 0,
+        dropped_updates: 0,
+        last_seen_serial: 0,
+        created_at_ms: 1,
+    };
+    for (app, server, account, other) in [
+        (&sender.app, &source, local, peer),
+        (&receiver.app, &target, peer, local),
+    ] {
+        let key = hub_crypto::WebxdcStorageKey::for_device(&server.signing_device());
+        app.store()
+            .webxdc_state()
+            .insert_instance(&key, &row(account, other))
+            .unwrap();
+    }
+    let mut channel = receiver.app.join_webxdc_realtime(peer, instance).unwrap();
+    let typing = source.dm_typing_sender();
+    // Not joined on the sending device: nothing is sent.
+    assert!(matches!(
+        typing.send_app_realtime(instance, b"early".to_vec()).await,
+        Err(crate::WebxdcRealtimeError::NotJoined)
+    ));
+    let _own = sender.app.join_webxdc_realtime(local, instance).unwrap();
+    // No live connection yet: the frame is gone, never dialed or queued.
+    assert_eq!(
+        typing
+            .send_app_realtime(instance, b"offline".to_vec())
+            .await
+            .unwrap(),
+        crate::WebxdcRealtimeSendOutcome::NoLiveConnection
+    );
+    assert!(sender.app.friend_packet_connections.is_empty());
+
+    // A real receipted DM warms the shared connection pool.
+    let device = source.signing_device();
+    let delivery = sender
+        .app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&device),
+            sender.app.current_manifest_authority(local).unwrap(),
+            peer,
+            ContentType::new(hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text("warm", None).unwrap(),
+            3000,
+            &mut PatternEntropy(233),
+        )
+        .unwrap();
+    let authority = sender
+        .app
+        .prepare_packet_authority(&delivery.envelope, &device)
+        .unwrap();
+    FriendPacketClient::new()
+        .with_connection_pool(sender.app.friend_packet_connections.clone())
+        .send(
+            source.endpoint(),
+            target.endpoint_addr(),
+            &FriendPacketBody {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                authority: authority.carrier,
+                packet: delivery.envelope.clone(),
+            },
+            &authority.page_plan,
+        )
+        .await
+        .unwrap();
+    let before_sender = sender.app.store().persisted_rows_fingerprint().unwrap();
+    let before_receiver = receiver.app.store().persisted_rows_fingerprint().unwrap();
+    assert!(
+        channel.frames.try_recv().is_err(),
+        "the offline frame never arrives"
+    );
+
+    assert_eq!(
+        typing
+            .send_app_realtime(instance, b"move e4".to_vec())
+            .await
+            .unwrap(),
+        crate::WebxdcRealtimeSendOutcome::Written
+    );
+    let frame = tokio::time::timeout(Duration::from_secs(10), channel.frames.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(frame, b"move e4");
+
+    // The sender's own bucket: the burst passes, the next large frame is
+    // dropped before it leaves the device.
+    assert_eq!(
+        typing
+            .send_app_realtime(instance, vec![7; 120_000])
+            .await
+            .unwrap(),
+        crate::WebxdcRealtimeSendOutcome::Written
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), channel.frames.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .len(),
+        120_000
+    );
+    assert!(matches!(
+        typing.send_app_realtime(instance, vec![8; 60_000]).await,
+        Err(crate::WebxdcRealtimeError::OverBudget)
+    ));
+    assert!(matches!(
+        typing.send_app_realtime(instance, vec![9; 128_001]).await,
+        Err(crate::WebxdcRealtimeError::TooLarge)
+    ));
+
+    // A view that left gets nothing more, and the frame is not kept for it.
+    receiver.app.leave_webxdc_realtime(peer, instance);
+    assert!(channel.frames.recv().await.is_none());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        typing
+            .send_app_realtime(instance, b"after leave".to_vec())
+            .await
+            .unwrap(),
+        crate::WebxdcRealtimeSendOutcome::Written
+    );
+    let mut rejoined = receiver.app.join_webxdc_realtime(peer, instance).unwrap();
+    assert!(rejoined.frames.try_recv().is_err(), "nothing is replayed");
+
+    // Nothing realtime touched either store.
+    assert_eq!(
+        sender.app.store().persisted_rows_fingerprint().unwrap(),
+        before_sender
+    );
+    assert_eq!(
+        receiver.app.store().persisted_rows_fingerprint().unwrap(),
+        before_receiver
+    );
+    source.shutdown().await.unwrap();
+    target.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
 #[tokio::test]
 async fn live_dm_typing_lock_epoch_clears_and_closes_subscription_without_another_endpoint() {
     let account = TestAccount::new();

@@ -1917,6 +1917,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::DmHistoryShare => DM_HISTORY_SHARE_FRAME_BYTES,
         MessageType::ProfilePhotoRequest => crate::profile_photo::PROFILE_PHOTO_REQUEST_BODY_BYTES,
         MessageType::DmTyping => crate::dm_typing::DM_TYPING_BODY_BYTES,
+        MessageType::DmAppRealtime => crate::webxdc_realtime::DM_APP_REALTIME_BODY_BYTES,
         MessageType::BackupBuddyRequest | MessageType::BackupBuddyResponse => {
             crate::account_backup_buddy::BACKUP_BUDDY_CONTROL_BODY_BYTES
         }

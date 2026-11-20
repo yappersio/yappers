@@ -433,6 +433,34 @@ impl DmTypingSender {
         }
     }
 }
+impl DmTypingSender {
+    /// Note 33, S7: sends one mini app realtime frame of `instance` to the
+    /// friend's current devices that hold a live connection. The instance must
+    /// be joined on this device ([`HubApp::join_webxdc_realtime`]) and the
+    /// frame must fit this device's own bucket; a frame over it is dropped.
+    pub async fn send_app_realtime(
+        &self,
+        instance: hub_core::webxdc::WebxdcInstanceId,
+        payload: Vec<u8>,
+    ) -> Result<crate::WebxdcRealtimeSendOutcome, crate::WebxdcRealtimeError> {
+        let context = self.0.upgrade().ok_or(DmTypingError::Closed)?;
+        let app = context.app.upgrade().ok_or(DmTypingError::Closed)?;
+        let device = context.device.upgrade().ok_or(DmTypingError::Closed)?;
+        tokio::select! {
+            biased;
+            _ = context.cancel.cancelled() => Err(DmTypingError::Closed.into()),
+            result = send_app_realtime(
+                &app,
+                context.epoch,
+                &device,
+                context.identity,
+                &context.endpoint,
+                instance,
+                payload,
+            ) => result,
+        }
+    }
+}
 pub(crate) struct DmTypingRuntime {
     sender: Arc<SenderContext>,
     registry: Arc<DmTypingRegistry>,
@@ -570,6 +598,19 @@ impl LocalTypingBinding {
         }
     }
 }
+/// Who a live-only notice says sent it, to whom: checked against the connection
+/// it came on by [`HubApp::check_live_sender`].
+#[derive(Clone, Copy)]
+pub(crate) struct LiveSender {
+    pub(crate) to_account: AccountId,
+    pub(crate) from_account: AccountId,
+    pub(crate) from_device: hub_core::ids::DeviceId,
+    pub(crate) device_generation: u32,
+}
+
+/// A sender's current devices: id, generation and stable endpoint.
+pub(crate) type LiveRoster = Vec<(hub_core::ids::DeviceId, u32, IrohEndpointId)>;
+
 /// MEDIUM-2: a typing notice's contact check. Typing is best effort and its
 /// authority work runs in the typing CPU lane, so it reads the
 /// stored current account view only -- or, with none, the last published
@@ -733,26 +774,63 @@ impl HubApp {
         at: Instant,
     ) -> Result<(), DmTypingError> {
         let body = &notice.unsigned;
+        let (identity, roster) = self.check_live_sender(
+            epoch,
+            device,
+            endpoint,
+            LiveSender {
+                to_account: body.to_account,
+                from_account: body.from_account,
+                from_device: body.from_device,
+                device_generation: body.device_generation,
+            },
+        )?;
+        self.dm_typing.receive(
+            epoch,
+            identity,
+            body.from_account,
+            body.from_device,
+            body.device_generation,
+            endpoint,
+            body.active,
+            at,
+            &roster,
+        )
+    }
+
+    /// The checks every live-only notice on a friend-packet connection runs,
+    /// typing and (note 33, S7) mini app realtime alike: the notice names this
+    /// device's account, the typing owner is current, the sender is an accepted
+    /// contact, and its device is current in its account's manifest on exactly
+    /// the connection's `endpoint`. Answers this device's identity and the
+    /// sender's current device roster.
+    pub(crate) fn check_live_sender(
+        &self,
+        epoch: u64,
+        device: LocalTypingBinding,
+        endpoint: IrohEndpointId,
+        sender: LiveSender,
+    ) -> Result<(LocalIdentity, LiveRoster), DmTypingError> {
         let identity = self
             .store()
             .local_identity()
             .map_err(|_| DmTypingError::Authority)?
             .ok_or(DmTypingError::Closed)?;
-        if body.to_account != identity.account_id() {
+        if sender.to_account != identity.account_id() {
             return Err(DmTypingError::Authority);
         }
         validate_local(self, epoch, device, identity)?;
-        require_typing_contact(self, identity.account_id(), body.from_account)?;
+        require_typing_contact(self, identity.account_id(), sender.from_account)?;
         let authority = self
             .store()
             .peer_destinations()
             .prepare_current_device(
                 identity.account_id(),
-                body.from_account,
+                sender.from_account,
                 DeviceRouteSelector {
-                    account_id: body.from_account,
-                    device_id: body.from_device,
-                    device_generation: body.device_generation,
+                    account_id: sender.from_account,
+                    device_id: sender.from_device,
+                    device_generation: sender.device_generation,
                 },
             )
             .map_err(|_| DmTypingError::Authority)?;
@@ -766,7 +844,7 @@ impl HubApp {
             .as_slice()
             .iter()
             .find(|d| {
-                d.device_id == body.from_device && d.device_generation == body.device_generation
+                d.device_id == sender.from_device && d.device_generation == sender.device_generation
             })
             .ok_or(DmTypingError::Authority)?;
         self.store()
@@ -774,7 +852,7 @@ impl HubApp {
             .revalidate(&authority)
             .map_err(|_| DmTypingError::Authority)?;
         validate_local(self, epoch, device, identity)?;
-        require_typing_contact(self, identity.account_id(), body.from_account)?;
+        require_typing_contact(self, identity.account_id(), sender.from_account)?;
         let roster = authority
             .manifest()
             .id_body
@@ -783,17 +861,7 @@ impl HubApp {
             .iter()
             .map(|d| (d.device_id, d.device_generation, d.iroh_endpoint_id))
             .collect::<Vec<_>>();
-        self.dm_typing.receive(
-            epoch,
-            identity,
-            body.from_account,
-            body.from_device,
-            body.device_generation,
-            endpoint,
-            body.active,
-            at,
-            &roster,
-        )
+        Ok((identity, roster))
     }
 }
 
@@ -890,6 +958,76 @@ pub(crate) async fn send(
     }
     app.dm_typing.release_unsent(epoch, peer, at);
     Ok(DmTypingSendOutcome::NoLiveConnection)
+}
+
+/// Note 33, S7: one realtime frame to `instance`'s peer, on live connections
+/// only. The registry's own bucket judges it first, so an app over budget
+/// costs no authority work.
+async fn send_app_realtime(
+    app: &Arc<HubApp>,
+    epoch: u64,
+    device: &Arc<DeviceKeyBundle>,
+    identity: LocalIdentity,
+    endpoint: &IrohEndpoint,
+    instance: hub_core::webxdc::WebxdcInstanceId,
+    payload: Vec<u8>,
+) -> Result<crate::WebxdcRealtimeSendOutcome, crate::WebxdcRealtimeError> {
+    let peer = app
+        .webxdc_realtime
+        .take_send(identity.account_id(), instance, payload.len())?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let admission = app
+        .typing_cpu_lane
+        .admit(deadline)
+        .await
+        .map_err(|_| DmTypingError::Closed)?;
+    let app_job = Arc::clone(app);
+    let binding = LocalTypingBinding::from_device(device);
+    let destinations = admission
+        .run_until(deadline, move || {
+            if std::time::Instant::now() >= deadline {
+                return Err(DmTypingError::Closed);
+            }
+            validate_local(&app_job, epoch, binding, identity)?;
+            require_typing_contact(&app_job, identity.account_id(), peer)?;
+            current_typing_destinations(&app_job, identity, peer)
+        })
+        .await
+        .map_err(|_| DmTypingError::Closed)??;
+    let payload = hub_core::bounded::BoundedBytes::new(payload)
+        .map_err(|_| crate::WebxdcRealtimeError::TooLarge)?;
+    let body = hub_core::webxdc_realtime::DmAppRealtimeUnsigned {
+        version: WireVersion::new(),
+        from_account: identity.account_id(),
+        to_account: peer,
+        from_device: device.device_id(),
+        device_generation: device.generation(),
+        instance,
+        sequence: 0,
+        payload,
+        ext: Default::default(),
+    };
+    let client =
+        FriendPacketClient::new().with_connection_pool(app.friend_packet_connections.clone());
+    let mut written = false;
+    for destination in destinations {
+        // A device without a live connection, or a failed write, loses this
+        // frame only: realtime is never retried or queued.
+        if let Ok(FriendTypingSendOutcome::Written) = client
+            .send_app_realtime_on_live_connection(endpoint, destination, device, body.clone())
+            .await
+        {
+            written = true;
+        }
+        if !app.dm_typing.current(epoch, identity) {
+            return Err(DmTypingError::Closed.into());
+        }
+    }
+    Ok(if written {
+        crate::WebxdcRealtimeSendOutcome::Written
+    } else {
+        crate::WebxdcRealtimeSendOutcome::NoLiveConnection
+    })
 }
 
 /// The stable endpoints of `peer`'s current devices a typing notice may go to, each frozen

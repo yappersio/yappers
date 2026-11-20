@@ -50,6 +50,8 @@ pub enum MessageType {
     FriendRecoveryFrame = 0x002c,
     /// #182: one frame of an approved DM-history share transfer.
     DmHistoryShare = 0x002d,
+    /// Note 33, S7: one mini app realtime frame on a live DM connection.
+    DmAppRealtime = 0x002e,
 }
 
 impl MessageType {
@@ -115,6 +117,7 @@ impl MessageType {
             0x002b => Some(Self::MailboxFrame),
             0x002c => Some(Self::FriendRecoveryFrame),
             0x002d => Some(Self::DmHistoryShare),
+            0x002e => Some(Self::DmAppRealtime),
             _ => None,
         }
     }

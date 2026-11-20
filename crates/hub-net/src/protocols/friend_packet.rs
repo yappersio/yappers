@@ -183,6 +183,45 @@ impl FriendPacketClient {
         result
     }
 
+    /// Note 33, S7: one mini app realtime frame on an already-live pooled
+    /// connection, as [`Self::send_typing_on_live_connection`] sends a typing
+    /// notice: no dial, no packet, receipt or mailbox. The frame's sequence is
+    /// the connection's typing sequence, so it rises across both kinds.
+    pub async fn send_app_realtime_on_live_connection(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: crate::IrohEndpointId,
+        device: &hub_crypto::DeviceKeyBundle,
+        mut unsigned: hub_core::webxdc_realtime::DmAppRealtimeUnsigned,
+    ) -> Result<FriendTypingSendOutcome, FriendTypingSendError> {
+        let Some(connection) =
+            self.connections
+                .checkout(endpoint.id(), destination, HubProtocol::FriendPacket)
+        else {
+            return Ok(FriendTypingSendOutcome::NoLiveConnection);
+        };
+        let result = timeout(Duration::from_secs(2), async {
+            unsigned.sequence = connection
+                .next_typing_sequence()
+                .ok_or(FriendTypingSendError::SequenceExhausted)?;
+            let secret = app_realtime_exporter(&connection)?;
+            let frame = secret
+                .seal(device, unsigned)
+                .map_err(|_| FriendTypingSendError::Binding)?;
+            let mut stream = connection.open_bi().await?;
+            crate::write_wire_body(stream.send_mut(), &frame, Duration::from_secs(2)).await?;
+            stream.finish_request()?;
+            stream.require_response_end(Duration::from_secs(2)).await?;
+            Ok(FriendTypingSendOutcome::Written)
+        })
+        .await
+        .map_err(|_| FriendTypingSendError::Timeout)
+        .and_then(|r| r);
+        // A dropped realtime frame is no reason to evict a healthy connection.
+        connection.finish(true);
+        result
+    }
+
     /// A stream to `destination` on the pooled connection, or on a new one
     /// when none is pooled or the pooled one no longer opens streams.
     async fn open_stream(
@@ -328,6 +367,16 @@ pub trait FriendPacketService: Send + Sync + std::fmt::Debug + 'static {
     ) -> impl Future<Output = Result<(), FriendPacketServiceError>> + Send {
         async { Ok(()) }
     }
+    /// Note 33, S7: one mini app realtime frame whose connection proof
+    /// verified. Optional and live-only, like typing; never called for a
+    /// mailbox packet.
+    fn handle_app_realtime(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _frame: hub_core::webxdc_realtime::DmAppRealtimeFrame,
+    ) -> impl Future<Output = Result<(), FriendPacketServiceError>> + Send {
+        async { Ok(()) }
+    }
     fn handle(
         &self,
         peer: AuthenticatedTransportPeer,
@@ -461,7 +510,11 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
             AuthorityExchangeFrameBudget::new(crate::resources::FRIEND_PACKET_REQUEST_BYTES);
         let frame = match read_frame_with_authority_exchange_budget(
             stream.recv_mut(),
-            &[MessageType::Packet, MessageType::DmTyping],
+            &[
+                MessageType::Packet,
+                MessageType::DmTyping,
+                MessageType::DmAppRealtime,
+            ],
             first_request_deadline,
             deadline.hard_deadline(),
             deadline,
@@ -502,6 +555,34 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
                 let _ = timeout(
                     Duration::from_secs(2),
                     self.service.handle_typing(peer, notice),
+                )
+                .await;
+            }
+            return stream
+                .finish_response(Duration::from_secs(2))
+                .await
+                .map_err(AcceptError::from_err);
+        }
+        if frame.header().message_type() == MessageType::DmAppRealtime {
+            stream
+                .require_request_end(Duration::from_secs(2))
+                .await
+                .map_err(AcceptError::from_err)?;
+            if typing.ready.load(std::sync::atomic::Ordering::Acquire)
+                && let Ok(realtime) =
+                    frame.decode::<hub_core::webxdc_realtime::DmAppRealtimeFrame>()
+                && let Ok(secret) = app_realtime_exporter(connection)
+                && secret.verify(&realtime).is_ok()
+                && typing.realtime_last.fetch_max(
+                    realtime.unsigned.sequence,
+                    std::sync::atomic::Ordering::AcqRel,
+                ) < realtime.unsigned.sequence
+                && typing.admit_realtime(realtime.unsigned.payload.as_slice().len())
+            {
+                // A refused or slow frame is dropped; nothing is queued or stored.
+                let _ = timeout(
+                    Duration::from_secs(2),
+                    self.service.handle_app_realtime(peer, realtime),
                 )
                 .await;
             }
@@ -898,13 +979,48 @@ mod outbound_authority_byte_tests {
     }
 }
 
-#[derive(Default)]
+/// The live-only notices of one inbound connection: typing and (note 33, S7)
+/// mini app realtime frames. Both wait for a first full packet exchange.
 struct TypingConnectionState {
     ready: std::sync::atomic::AtomicBool,
     last: std::sync::atomic::AtomicU64,
     gate: std::sync::Mutex<Option<(Instant, bool)>>,
+    /// The newest realtime frame sequence taken on this connection.
+    realtime_last: std::sync::atomic::AtomicU64,
+    /// The connection's realtime byte bucket, judged before any App work, so
+    /// a flooding peer costs no authority checks.
+    realtime: std::sync::Mutex<hub_core::webxdc_realtime::RealtimeBucket>,
+    opened: Instant,
+}
+impl Default for TypingConnectionState {
+    fn default() -> Self {
+        Self {
+            ready: std::sync::atomic::AtomicBool::new(false),
+            last: std::sync::atomic::AtomicU64::new(0),
+            gate: std::sync::Mutex::new(None),
+            realtime_last: std::sync::atomic::AtomicU64::new(0),
+            realtime: std::sync::Mutex::new(hub_core::webxdc_realtime::RealtimeBucket::new(0)),
+            opened: Instant::now(),
+        }
+    }
 }
 impl TypingConnectionState {
+    /// Whether one realtime frame of `bytes` payload bytes fits the
+    /// connection's bucket; one that does not is dropped, never queued.
+    fn admit_realtime(&self, bytes: usize) -> bool {
+        let now_ms = u64::try_from(
+            Instant::now()
+                .saturating_duration_since(self.opened)
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
+        let mut bucket = self
+            .realtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        bucket.admit(bytes, now_ms) == hub_core::webxdc_realtime::RealtimeVerdict::Pass
+    }
+
     fn admit_notice(&self, active: bool) -> bool {
         let mut gate = self
             .gate
@@ -944,6 +1060,21 @@ pub enum FriendTypingSendError {
     Stream(#[from] HubStreamError),
     #[error(transparent)]
     Frame(#[from] FrameIoError),
+}
+/// Note 33, S7: the connection's realtime exporter secret.
+fn app_realtime_exporter(
+    connection: &HubConnection,
+) -> Result<hub_crypto::webxdc_realtime::DmAppRealtimeExporterSecret, FriendTypingSendError> {
+    let mut secret = zeroize::Zeroizing::new([0; 32]);
+    connection
+        .export_keying_material(
+            &mut secret[..],
+            hub_core::webxdc_realtime::DM_APP_REALTIME_EXPORTER_LABEL,
+            b"friend-packet-live-only",
+        )
+        .map_err(|_| FriendTypingSendError::Binding)?;
+    hub_crypto::webxdc_realtime::DmAppRealtimeExporterSecret::from_bytes(secret)
+        .map_err(|_| FriendTypingSendError::Binding)
 }
 fn typing_exporter(
     connection: &HubConnection,

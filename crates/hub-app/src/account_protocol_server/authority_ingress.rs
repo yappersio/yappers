@@ -105,6 +105,14 @@ impl<S: FriendPacketService> FriendPacketService for Swappable<S> {
         let service = self.current();
         async move { service.handle_typing(peer, body).await }
     }
+    fn handle_app_realtime(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        frame: hub_core::webxdc_realtime::DmAppRealtimeFrame,
+    ) -> impl Future<Output = Result<(), FriendPacketServiceError>> + Send {
+        let service = self.current();
+        async move { service.handle_app_realtime(peer, frame).await }
+    }
     fn handle(
         &self,
         peer: AuthenticatedTransportPeer,

@@ -897,6 +897,41 @@ impl FriendPacketService for FriendPacketIngress {
                 FriendPacketServiceError::Rejected("typing contact or owner is no longer current")
             })
     }
+    async fn handle_app_realtime(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        frame: hub_core::webxdc_realtime::DmAppRealtimeFrame,
+    ) -> Result<(), FriendPacketServiceError> {
+        // Note 33, S7: a realtime frame takes the typing CPU lane's authority
+        // checks; when the lane is busy the frame is dropped, never queued.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let admission = self
+            .app
+            .typing_cpu_lane
+            .admit(deadline)
+            .await
+            .map_err(|_| {
+                FriendPacketServiceError::Rejected("realtime authority capacity unavailable")
+            })?;
+        let app = Arc::clone(&self.app);
+        let device = crate::dm_typing::LocalTypingBinding::from_device(&self.recipient);
+        let epoch = self.typing_epoch;
+        admission
+            .run_until(deadline, move || {
+                if std::time::Instant::now() >= deadline {
+                    return Err(crate::DmTypingError::Closed);
+                }
+                app.receive_dm_app_realtime(epoch, device, peer.endpoint_id(), frame)
+            })
+            .await
+            .map_err(|_| {
+                FriendPacketServiceError::Rejected("realtime authority work did not complete")
+            })?
+            .map(|_| ())
+            .map_err(|_| {
+                FriendPacketServiceError::Rejected("realtime contact or owner is no longer current")
+            })
+    }
     async fn handle(
         &self,
         peer: AuthenticatedTransportPeer,
