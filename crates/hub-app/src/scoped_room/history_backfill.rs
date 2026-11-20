@@ -1580,11 +1580,25 @@ impl Book {
             selected.retry_due = now + Duration::from_secs(15);
             return Ok(true);
         }
+        if room.topics.is_empty() && room.chains.is_empty() {
+            return Ok(false);
+        }
+        let local = app.scoped_room_runtime.local_account_id(app.store())?;
+        let state = governance::state(app, room_id)?;
+        // M4: whether the asked peer reads a channel belongs to this session,
+        // not to the job. A job this peer cannot serve stays for a session
+        // that can; it goes only once the local account no longer reads the
+        // channel (picked here so the arms below drop it).
+        let askable = |channel: RoomChannelId| {
+            history_readable(&state, peer, channel) || !history_readable(&state, local, channel)
+        };
         let topic_job = room
             .topics
             .iter()
             .filter(|(_, job)| {
-                job.serves(id) && !room.channel_marked_unavailable(id, job.channel, Instant::now())
+                job.serves(id)
+                    && askable(job.channel)
+                    && !room.channel_marked_unavailable(id, job.channel, Instant::now())
             })
             .min_by_key(|(_, job)| {
                 let quota = if Some(job.channel) == room.on_screen {
@@ -1608,6 +1622,7 @@ impl Book {
                 job.priority == 0
                     && job.head_pages < 8
                     && job.serves(id)
+                    && askable(job.channel)
                     && !room.channel_marked_unavailable(id, job.channel, Instant::now())
             });
         // G3/G7 targets keep their priority. A hole repair waits behind the
@@ -1616,7 +1631,9 @@ impl Book {
             .chains
             .iter()
             .filter(|(_, job)| {
-                job.session.is_none_or(|session| session == id) && (job.target || !head_waiting)
+                job.session.is_none_or(|session| session == id)
+                    && (job.target || !head_waiting)
+                    && askable(job.channel)
             })
             .min_by_key(|(id, job)| (u8::from(!job.target), **id))
             .map(|(id, job)| (*id, job.clone()));
@@ -1633,11 +1650,7 @@ impl Book {
                 }
                 return Err(error.into());
             }
-            let local = app.scoped_room_runtime.local_account_id(app.store())?;
-            let state = governance::state(app, room_id)?;
-            if !history_readable(&state, local, job.channel)
-                || !history_readable(&state, peer, job.channel)
-            {
+            if !history_readable(&state, local, job.channel) {
                 room.chains.remove(&job_id);
                 return Ok(false);
             }
@@ -1719,9 +1732,7 @@ impl Book {
             }
             return Err(error.into());
         }
-        let local = app.scoped_room_runtime.local_account_id(app.store())?;
-        let state = governance::state(app, room_id)?;
-        if !history_readable(&state, local, channel) || !history_readable(&state, peer, channel) {
+        if !history_readable(&state, local, channel) {
             room.topics.remove(&topic);
             return Ok(false);
         }
@@ -2281,6 +2292,57 @@ impl Book {
                     .chains
                     .values()
                     .filter(|job| job.target)
+                    .map(|job| job.channel)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Test-only (M4): queues a hole repair of `chain` in `channel` for any
+    /// session, as [`Self::hole_repairs`] leaves one whose session ended.
+    #[cfg(test)]
+    pub(super) fn queue_hole_for_test(
+        &self,
+        room: RoomId,
+        channel: RoomChannelId,
+        chain: index::HistoryChainRef,
+        author: AccountId,
+        now: Instant,
+    ) -> Result<(), ScopedSyncError> {
+        let topic = derive_room_scope_id(&authoring::channel_scope(room, channel))?;
+        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = rooms.entry(room).or_insert_with(|| Room::new(now));
+        state.chain_serial = state.chain_serial.checked_add(1).expect("test serial");
+        state.chains.insert(
+            state.chain_serial,
+            ChainJob {
+                channel,
+                topic,
+                chain,
+                before: None,
+                within: None,
+                pages_left: HOLE_PAGES,
+                session: None,
+                target: false,
+                author: Some(author),
+                since: 0,
+            },
+        );
+        Ok(())
+    }
+
+    /// Test-only (M4): the channels with a queued hole repair.
+    #[cfg(test)]
+    pub(super) fn hole_channels_for_test(&self, room: RoomId) -> Vec<RoomChannelId> {
+        self.rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&room)
+            .map(|state| {
+                state
+                    .chains
+                    .values()
+                    .filter(|job| !job.target)
                     .map(|job| job.channel)
                     .collect()
             })

@@ -30,6 +30,40 @@ use hub_crypto::DeviceKeyBundle;
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance};
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the chunk size [`complete_device_past_fixes`] uses in place
+    /// of [`ROOM_DEVICE_PAST_TOPS`], so a test reaches several chunks with a
+    /// few tops.
+    pub(super) static DEVICE_PAST_TOPS_LIMIT: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// [`ROOM_DEVICE_PAST_TOPS`], or a test's own bound.
+fn device_past_tops_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = DEVICE_PAST_TOPS_LIMIT.with(std::cell::Cell::get) {
+        return limit;
+    }
+    ROOM_DEVICE_PAST_TOPS
+}
+
+/// Whether `account_id` reads a live channel whose authority scope `known`
+/// lacks: one point access read per channel, never the channel's full reader
+/// set, so the check costs channels rather than channels times members.
+pub(super) fn missing_channel_scope(
+    state: &hub_room::GovernanceState,
+    room_id: RoomId,
+    account_id: AccountId,
+    known: &[hub_core::room_scope::RoomScopeIdBody],
+) -> bool {
+    state.channels().any(|(channel_id, _)| {
+        !state.is_channel_archived(channel_id)
+            && state.channel_lane_basis(channel_id, account_id).is_some()
+            && !known.contains(&authoring::channel_scope(room_id, channel_id))
+    })
+}
+
 impl ScopedRoomUseCases {
     /// Authors, as `device`, the fixes of the pasts of its account's removed devices that
     /// `room_id` has none of yet (see the module doc). Nothing while this device is not caught up
@@ -78,12 +112,7 @@ impl ScopedRoomUseCases {
         let known = store.room_scoped_known_scopes(room_id)?;
         // N1: every channel this account reads has its authority scope held here, so no
         // channel's founding records go unnamed. A presence check, not a catch-up.
-        let missing = state.channels().any(|(channel_id, _)| {
-            !state.is_channel_archived(channel_id)
-                && state.channel_readers(channel_id).contains(&account_id)
-                && !known.contains(&authoring::channel_scope(room_id, channel_id))
-        });
-        if missing {
+        if missing_channel_scope(&state, room_id, account_id, &known) {
             return Ok(0);
         }
         let mut scopes = vec![space];
@@ -112,8 +141,9 @@ impl ScopedRoomUseCases {
             let chunks: Vec<&[RoomDevicePastTop]> = if tops.is_empty() {
                 vec![&[]]
             } else {
-                tops.chunks(ROOM_DEVICE_PAST_TOPS).collect()
+                tops.chunks(device_past_tops_limit()).collect()
             };
+            let mut controls = Vec::with_capacity(chunks.len());
             for chunk in chunks {
                 let action = RoomDevicePastFixedAction {
                     version: WireVersion::new(),
@@ -124,10 +154,12 @@ impl ScopedRoomUseCases {
                     ext: Default::default(),
                 };
                 action.validate_shape()?;
-                let control = RoomScopedControlAction::device_past_fixed(&action)?;
-                self.author_device_past_fix(device, room_id, &control, removed, now_ms)?;
-                committed += 1;
+                controls.push(RoomScopedControlAction::device_past_fixed(&action)?);
             }
+            // One batch: a fix the memo then hides must never be half-written.
+            committed += self
+                .author_device_past_fixes(device, room_id, &controls, removed, now_ms)?
+                .len();
             tracing::info!(
                 room = ?room_id,
                 "scoped rooms: fixed the past of a device the account removed"

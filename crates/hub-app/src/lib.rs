@@ -1243,6 +1243,15 @@ impl HubApp {
             // A sibling's interests may have changed; the wake runtime refolds only then.
             self.sibling_wake.changed.notify_one();
         }
+        // A room's role holders or member list changed: its cached waker index
+        // still names the old roles, so drop it and rebuild from the store.
+        for room_id in scopes.iter().filter_map(|scope| match scope {
+            StateInvalidationScope::SpaceRoles { room_id }
+            | StateInvalidationScope::SpaceMember { room_id, .. } => Some(*room_id),
+            _ => None,
+        }) {
+            self.sibling_wake.space_wake_registration_rebuild(room_id);
+        }
         if generic_routes {
             self.network_route_changes.unknown(account_id);
         }

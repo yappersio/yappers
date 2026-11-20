@@ -259,9 +259,9 @@ fn text_channel(channel_id: RoomChannelId) -> ScopedTextReferenceTarget {
 }
 
 /// A public mention shows the channel's current name to every reader; a
-/// private channel's name is never written into the message and shows only
-/// to its readers; a rename shows in old messages, and a deletion leaves a
-/// neutral, id-less reference.
+/// private channel's name is never written into the message, and a mention
+/// of it from another channel carries no id to anyone; a rename shows in old
+/// messages, and a deletion leaves a neutral, id-less reference.
 #[test]
 fn channel_references_resolve_per_reader_and_never_write_a_private_name() {
     let owner = TestAccount::create("r220-channels-owner");
@@ -276,30 +276,40 @@ fn channel_references_resolve_per_reader_and_never_write_a_private_name() {
         &[channel(4, 11, random), channel(16, 22, staff)],
         1_200,
     );
-    // The private name never reaches the wire.
+    // The private name never reaches the wire, and a private channel's
+    // reference from another channel carries no id in the extension either.
     let wire = wire_text(&owner, room_id, general, message);
     assert_eq!(wire, format!("see #random and {CHANNEL_REF_NEUTRAL}"));
+    let body = owner
+        .app
+        .scoped_rooms()
+        .shown_message_body(owner.device(), room_id, general, message)
+        .expect("open the message")
+        .expect("the message opens");
+    let channel_refs = body
+        .payload
+        .ext
+        .channel_refs
+        .as_ref()
+        .map(hub_core::bounded::BoundedVec::as_slice)
+        .unwrap_or_default();
+    assert_eq!(channel_refs.len(), 1, "{channel_refs:?}");
+    assert_eq!(channel_refs[0].channel_id, random);
 
-    // Its reader sees it under its name; the member, who does not read it,
-    // sees the neutral stand-in and no id.
+    // Its own reader sees the neutral text too: the id is not in the body,
+    // so nobody resolves it; the member, who does not read it, sees the same.
     let owner_view = view_of(&owner, room_id, general, message);
-    assert_eq!(text_of(&owner_view), "see #random and #staff");
+    assert_eq!(text_of(&owner_view), wire);
     assert_eq!(
         owner_view.references,
-        vec![
-            shown(4, 11, text_channel(random)),
-            shown(16, 22, text_channel(staff)),
-        ]
+        vec![shown(4, 11, text_channel(random))]
     );
     catch_up(&owner, &member, room_id, general);
     let member_view = view_of(&member, room_id, general, message);
     assert_eq!(text_of(&member_view), wire);
     assert_eq!(
         member_view.references,
-        vec![
-            shown(4, 11, text_channel(random)),
-            shown(16, 20, ScopedTextReferenceTarget::UnknownChannel),
-        ]
+        vec![shown(4, 11, text_channel(random))]
     );
 
     // A rename shows in the old message, for both.
@@ -344,6 +354,47 @@ fn channel_references_resolve_per_reader_and_never_write_a_private_name() {
             .references
             .iter()
             .all(|reference| reference.target == ScopedTextReferenceTarget::UnknownChannel)
+    );
+}
+
+/// A private channel's mention in its own channel keeps its reference: every
+/// reader of the message already reads the channel.
+#[test]
+fn a_private_channels_mention_in_its_own_channel_keeps_its_reference() {
+    let owner = TestAccount::create("r220-self-channel-owner");
+    let member = TestAccount::create("r220-self-channel-member");
+    let (room_id, _general, _random, staff) = space(&owner, &member, 1_000);
+    let message = send(
+        &owner,
+        room_id,
+        staff,
+        "see #staff",
+        &[channel(4, 10, staff)],
+        1_200,
+    );
+    let body = owner
+        .app
+        .scoped_rooms()
+        .shown_message_body(owner.device(), room_id, staff, message)
+        .expect("open the message")
+        .expect("the message opens");
+    let expected = format!("see {CHANNEL_REF_NEUTRAL}");
+    assert_eq!(
+        body.payload.text.as_ref().map(|text| text.as_str()),
+        Some(expected.as_str())
+    );
+    let channel_refs = body
+        .payload
+        .ext
+        .channel_refs
+        .as_ref()
+        .map(hub_core::bounded::BoundedVec::as_slice)
+        .unwrap_or_default();
+    assert_eq!(channel_refs.len(), 1);
+    assert_eq!(channel_refs[0].channel_id, staff);
+    assert_eq!(
+        text_of(&view_of(&owner, room_id, staff, message)),
+        "see #staff"
     );
 }
 
@@ -513,4 +564,23 @@ fn compose_masks_outside_references_and_shifts_their_ranges() {
         ..refs[0].clone()
     }];
     assert_eq!(compose(text, &[], &kept).0, text);
+}
+
+/// Review scoped-room-rest: the word filter masks a blocked word inside a
+/// member reference whose name this device does not hold; the raw span cannot
+/// carry the word through unmasked.
+#[test]
+fn a_blocked_word_inside_an_unnamed_reference_is_masked() {
+    let refs = [ShownRef {
+        start: 0,
+        end: 5,
+        replacement: None,
+        target: ScopedTextReferenceTarget::Member {
+            account_id: AccountId::from_bytes([7; 32]),
+            named: false,
+        },
+    }];
+    let (shown_text, ranges) = compose("@scam", &[(1, 5)], &refs);
+    assert_eq!(shown_text, "***");
+    assert!(ranges.is_empty(), "a fully masked reference shows no range");
 }

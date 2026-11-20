@@ -77,11 +77,15 @@ pub(super) struct ShownRef {
 /// private channel rewritten to [`CHANNEL_REF_NEUTRAL`], and the references
 /// of `refs` that `author` may make in `state`, in that text, ascending.
 /// `refs` are byte ranges of `text`; an unusable or overlapping one, and one
-/// naming what the author may not name, is dropped. The rewrite never adds a
-/// character, so the text stays within its character bound.
+/// naming what the author may not name, is dropped. A private channel's
+/// reference is kept only in that channel's own messages: posted elsewhere
+/// it would carry its id to readers who cannot see the channel, so only the
+/// neutral text remains. The rewrite never adds a character, so the text
+/// stays within its character bound.
 pub(super) fn author_text_refs(
     state: &GovernanceState,
     author: AccountId,
+    posted_in: RoomChannelId,
     text: &str,
     refs: &[TextRef],
 ) -> (String, Vec<TextRef>) {
@@ -98,12 +102,15 @@ pub(super) fn author_text_refs(
         if reference.start < at {
             continue;
         }
+        let mut keep = true;
         let rewrite = match reference.target {
             TextRefTarget::Channel(channel_id) => {
                 if !reads_channel(state, author, channel_id) {
                     continue;
                 }
-                state.is_private(channel_id)
+                let private = state.is_private(channel_id);
+                keep = !private || channel_id == posted_in;
+                private
             }
             TextRefTarget::Member(account_id) => {
                 if !state.is_member(account_id) {
@@ -125,11 +132,13 @@ pub(super) fn author_text_refs(
         } else {
             shown.push_str(&text[reference.start..reference.end]);
         }
-        kept.push(TextRef {
-            start,
-            end: shown.len(),
-            target: reference.target,
-        });
+        if keep {
+            kept.push(TextRef {
+                start,
+                end: shown.len(),
+                target: reference.target,
+            });
+        }
         at = reference.end;
     }
     shown.push_str(&text[at..]);
@@ -231,9 +240,11 @@ impl ScopedRoomUseCases {
 
 /// The shown text of the wire `text`: each byte range of `mask` outside the
 /// references -- merged where they overlap or touch, and cut where a
-/// reference interrupts them -- replaced by `***`, and each of `refs`
-/// (ascending, never overlapping) by its replacement, with each reference's
-/// range in the result.
+/// reference the reader can replace interrupts them -- replaced by `***`,
+/// and each of `refs` (ascending, never overlapping) by its replacement, with
+/// each reference's range in the result. A reference the reader holds no
+/// replacement for is masked over its whole raw span when any mask touches
+/// it, so a filtered word cannot hide inside an unknown name.
 pub(super) fn compose(
     text: &str,
     mask: &[(usize, usize)],
@@ -241,17 +252,30 @@ pub(super) fn compose(
 ) -> (String, Vec<ScopedTextReference>) {
     let mut ranges = mask.to_vec();
     ranges.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    for (start, end) in ranges {
-        match merged.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
-            _ => merged.push((start, end)),
+    let mut merged = merge_ranges(ranges);
+    // An unknown reference cannot stay out of a mask: its raw span is masked
+    // whole, so `*** ` never leaves the filtered word around it.
+    for reference in refs
+        .iter()
+        .filter(|reference| reference.replacement.is_none())
+    {
+        if merged
+            .iter()
+            .any(|(start, end)| *start < reference.end && reference.start < *end)
+        {
+            merged.push((reference.start, reference.end));
         }
     }
-    // A mask never covers a reference: cut each range around the spans.
+    merged.sort_unstable();
+    let merged = merge_ranges(merged);
+    // A mask never covers a reference the reader can replace: cut each range
+    // around those spans.
     let mut masks = Vec::with_capacity(merged.len());
     for (mut start, end) in merged {
-        for reference in refs {
+        for reference in refs
+            .iter()
+            .filter(|reference| reference.replacement.is_some())
+        {
             if reference.end <= start || reference.start >= end {
                 continue;
             }
@@ -264,40 +288,59 @@ pub(super) fn compose(
             masks.push((start, end));
         }
     }
+    let masked = |reference: &ShownRef| {
+        masks
+            .iter()
+            .any(|(start, end)| *start <= reference.start && reference.end <= *end)
+    };
+    let mut pieces: Vec<(usize, usize, Option<usize>)> = masks
+        .iter()
+        .map(|(start, end)| (*start, *end, None))
+        .collect();
+    for (index, reference) in refs.iter().enumerate() {
+        if reference.replacement.is_some() || !masked(reference) {
+            pieces.push((reference.start, reference.end, Some(index)));
+        }
+    }
+    pieces.sort_unstable();
     let mut out = String::with_capacity(text.len());
     let mut shown = Vec::with_capacity(refs.len());
     let mut at = 0;
-    let mut pending_masks = masks.into_iter().peekable();
-    for reference in refs {
-        while let Some(&(start, end)) = pending_masks.peek() {
-            if start >= reference.start {
-                break;
-            }
-            out.push_str(&text[at..start]);
-            out.push_str("***");
-            at = end;
-            pending_masks.next();
+    for (start, end, reference) in pieces {
+        if start < at {
+            continue;
         }
-        out.push_str(&text[at..reference.start]);
-        let start = out.len();
-        out.push_str(
-            reference
-                .replacement
-                .as_deref()
-                .unwrap_or(&text[reference.start..reference.end]),
-        );
-        shown.push(ScopedTextReference {
-            start,
-            end: out.len(),
-            target: reference.target.clone(),
-        });
-        at = reference.end;
-    }
-    for (start, end) in pending_masks {
         out.push_str(&text[at..start]);
-        out.push_str("***");
+        match reference {
+            None => out.push_str("***"),
+            Some(index) => {
+                let reference = &refs[index];
+                let start = out.len();
+                match &reference.replacement {
+                    Some(replacement) => out.push_str(replacement),
+                    None => out.push_str(&text[reference.start..reference.end]),
+                }
+                shown.push(ScopedTextReference {
+                    start,
+                    end: out.len(),
+                    target: reference.target.clone(),
+                });
+            }
+        }
         at = end;
     }
     out.push_str(&text[at..]);
     (out, shown)
+}
+
+/// `ranges` sorted by start, with every overlap or touch joined.
+fn merge_ranges(ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
 }

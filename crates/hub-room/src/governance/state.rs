@@ -249,6 +249,8 @@ fn intersected<'a>(stated: impl Iterator<Item = &'a ScopedChainCutoffs>) -> Scop
 
 #[cfg(any(test, feature = "fold-oracle"))]
 thread_local! { static MEMBER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(any(test, feature = "fold-oracle"))]
+thread_local! { static CHANNEL_READER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 /// The governance every read goes through (see the module documentation).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2587,11 +2589,18 @@ impl GovernanceState {
     /// Every current member with access to the channel now.
     #[must_use]
     pub fn channel_readers(&self, channel_id: RoomChannelId) -> BTreeSet<AccountId> {
+        #[cfg(any(test, feature = "fold-oracle"))]
+        CHANNEL_READER_CALLS.with(|calls| calls.set(calls.get() + 1));
         self.members
             .keys()
             .copied()
             .filter(|account_id| self.channel_access(*account_id, channel_id).is_some())
             .collect()
+    }
+
+    #[cfg(any(test, feature = "fold-oracle"))]
+    pub fn take_channel_reader_calls_for_test() -> usize {
+        CHANNEL_READER_CALLS.with(|calls| calls.replace(0))
     }
 
     /// Whether the channel exists and no live grant to everyone stands in

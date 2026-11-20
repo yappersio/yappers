@@ -531,6 +531,7 @@ pub(super) fn sweep_trigger(
 ) -> Option<(SweepTarget, u64, [u8; 32])> {
     let mut swept: Option<SweptChannels> = None;
     let mut losses = BTreeSet::new();
+    let mut every_loss = false;
     let mut floor_ms = 0;
     let mut trigger: Option<RoomOperationId> = None;
     for live in &admission.operations {
@@ -541,12 +542,12 @@ pub(super) fn sweep_trigger(
         let Ok(action) = decode_room_scoped_control_action(&live.operation) else {
             continue;
         };
-        let (channels, loss) = match (action, body.scope.channel_id) {
+        let (channels, loss, all) = match (action, body.scope.channel_id) {
             (
                 DecodedRoomScopedControlAction::RoleAssigned(_)
                 | DecodedRoomScopedControlAction::AdminAppointed(_),
                 None,
-            ) => (SweptChannels::Every, false),
+            ) => (SweptChannels::Every, false, false),
             (
                 DecodedRoomScopedControlAction::Denial(_)
                 | DecodedRoomScopedControlAction::RoleUnassigned(_)
@@ -555,15 +556,40 @@ pub(super) fn sweep_trigger(
                 | DecodedRoomScopedControlAction::AdminRemoved(_)
                 | DecodedRoomScopedControlAction::OwnershipAccepted(_),
                 None,
-            ) => (SweptChannels::Every, true),
-            (DecodedRoomScopedControlAction::ChannelAccessGranted(_), Some(channel_id)) => {
-                (SweptChannels::Only(BTreeSet::from([channel_id])), false)
+            ) => (SweptChannels::Every, true, false),
+            (DecodedRoomScopedControlAction::ChannelAccessGranted(_), Some(channel_id)) => (
+                SweptChannels::Only(BTreeSet::from([channel_id])),
+                false,
+                false,
+            ),
+            (DecodedRoomScopedControlAction::ChannelAccessRevoked(_), Some(channel_id)) => (
+                SweptChannels::Only(BTreeSet::from([channel_id])),
+                true,
+                false,
+            ),
+            // ADR 0061: a channel override reduction is a loss in its own
+            // channel; a category reduction reaches every channel following it.
+            (DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_), Some(channel_id)) => {
+                (
+                    SweptChannels::Only(BTreeSet::from([channel_id])),
+                    true,
+                    false,
+                )
             }
-            (DecodedRoomScopedControlAction::ChannelAccessRevoked(_), Some(channel_id)) => {
-                (SweptChannels::Only(BTreeSet::from([channel_id])), true)
+            (DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_), None) => {
+                (SweptChannels::Every, true, false)
             }
+            // A sync applies the category's (or its own) layer, whose loss ids
+            // this batch does not name: let the sweep record every unrecorded
+            // loss in the channel.
+            (DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_), Some(channel_id)) => (
+                SweptChannels::Only(BTreeSet::from([channel_id])),
+                true,
+                true,
+            ),
             _ => continue,
         };
+        every_loss |= all;
         // A batch authored here carried its own keys and records; only its
         // losses still owe a rotation, which the ranked sweep makes.
         if live.path == ScopedAdmissionPath::Broadcast && !loss {
@@ -582,7 +608,7 @@ pub(super) fn sweep_trigger(
     }
     let target = SweepTarget {
         channels: swept?,
-        losses: Some(losses),
+        losses: if every_loss { None } else { Some(losses) },
         accounts: Some(BTreeSet::new()),
         seal_others: true,
     };

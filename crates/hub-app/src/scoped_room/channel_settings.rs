@@ -364,16 +364,26 @@ impl ScopedRoomUseCases {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the chunk index whose signature a test fails, to prove the
+    /// chunks commit together.
+    pub(super) static DEVICE_PAST_SIGN_FAIL_AT: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
 impl ScopedRoomUseCases {
-    /// [`Self::author_space_setting`] for a fix of `removed`'s past (ADR 0062 N2).
-    pub(super) fn author_device_past_fix(
+    /// [`Self::author_space_setting`] for every chunk of `removed`'s past
+    /// (ADR 0062 N2), signed in order and committed in one batch: a failure
+    /// leaves no chunk behind, so the memo can never hide a missing one.
+    pub(super) fn author_device_past_fixes(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
-        control: &RoomScopedControlAction,
+        controls: &[RoomScopedControlAction],
         removed: authoring::RemovedDevice,
         now_ms: u64,
-    ) -> Result<RoomOperationId, ScopedRoomError> {
+    ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         let local_authority = self.local_account_authority(room_id)?;
@@ -381,26 +391,39 @@ impl ScopedRoomUseCases {
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         require_live_space(&state)?;
-        let operation = governance::sign_device_past_fix(
-            &self.app,
-            device,
-            authoring::space_scope(room_id),
-            &local_authority,
-            control,
-            removed,
-            now_ms,
-        )?;
-        let operation_id = operation.unsigned.operation_id;
+        let mut operations = Vec::with_capacity(controls.len());
+        for (index, control) in controls.iter().enumerate() {
+            #[cfg(not(test))]
+            let _ = index;
+            #[cfg(test)]
+            if DEVICE_PAST_SIGN_FAIL_AT.with(std::cell::Cell::get) == Some(index) {
+                return Err(ScopedRoomError::Pending { missing: 1 });
+            }
+            operations.push(governance::sign_device_past_fix(
+                &self.app,
+                device,
+                authoring::space_scope(room_id),
+                &local_authority,
+                control,
+                removed,
+                &operations,
+                now_ms,
+            )?);
+        }
+        let operation_ids = operations
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .collect();
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
-        self.commit_one(
+        self.commit_operations(
             room_id,
-            operation,
+            operations,
             Vec::new(),
             &authorities,
             vec![StateInvalidationScope::Space { room_id }],
         )?;
-        Ok(operation_id)
+        Ok(operation_ids)
     }
 }
 

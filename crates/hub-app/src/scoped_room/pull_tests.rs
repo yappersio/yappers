@@ -5493,6 +5493,56 @@ async fn a_walk_below_the_responders_floor_ends_with_a_falling_cursor() {
     assert!(next < before, "the continuation strictly falls");
 }
 
+/// Opus H1: an order-2 page whose scan hits the work bound before it finds a
+/// seed ends at the skipped chain's tip instead of answering `Unsupported`
+/// and disabling ranged history for the session.
+#[tokio::test(start_paused = true)]
+async fn a_tails_page_below_the_work_bound_keeps_a_falling_cursor() {
+    let owner = TestAccount::create("h1-tails-owner").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let channel_id = rooms
+        .create_channel(&owner.device, room_id, "general", 1_010)
+        .expect("create a channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, channel_id, 1_020)
+        .expect("open the owner's lane");
+    rooms
+        .send_text(
+            &owner.device,
+            room_id,
+            channel_id,
+            "after the window",
+            2_000,
+        )
+        .expect("the owner writes");
+    let pull = RoomScopedHistoryPull {
+        topic: channel_topic(room_id, channel_id),
+        since_ms: 1_500,
+        before: None,
+        max_ops: 32,
+        ext: RoomScopedHistoryExt {
+            request_nonce: Some([0x22; 16]),
+            order: Some(2),
+            ..Default::default()
+        },
+    };
+    let (operations, _next) = sync::serve_history_tails_for_test(
+        owner.app.store(),
+        room_id,
+        channel_id,
+        &pull,
+        1_500,
+        32,
+        1,
+    )
+    .expect("the work bound ends the page, it does not refuse the pull");
+    assert_eq!(operations, 0, "the chain has no anchor in the window");
+}
+
 /// Puts `member`'s channel cursor at the tails phase, so the next request
 /// asks order 2 for the one segment that crosses the window's start.
 fn start_at_tails(member: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) {
@@ -8677,6 +8727,117 @@ async fn a_refused_seal_target_is_retried_by_the_next_selection() {
         book.target_channels_for_test(room_id).contains(&second),
         "a later join hint retries the refused channel"
     );
+}
+
+/// M4: whether a session's peer reads a channel belongs to that session,
+/// not to the queued hole repair. A windowed joiner of a private channel few
+/// members read keeps its hole job while non-reader sessions are asked, and
+/// a reader's session then sends it.
+#[tokio::test(start_paused = true)]
+async fn a_hole_repair_waits_out_sessions_that_cannot_read_its_channel() {
+    let owner = TestAccount::create("m4-hole-owner").await;
+    let member = TestAccount::create("m4-hole-member").await;
+    let outsider = TestAccount::create("m4-hole-outsider").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[&owner, &member, &outsider], room_id);
+    let acceptance = invite_and_join(&owner, &member, room_id, 1_100);
+    invite_and_join(&owner, &outsider, room_id, 1_200);
+    let secret = rooms
+        .create_channel_with_access(&owner.device, room_id, "staff", &[], 1_500)
+        .expect("create a private channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, secret, 1_510)
+        .expect("open the owner's lane");
+    rooms
+        .grant_channel_access(
+            &owner.device,
+            room_id,
+            secret,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id(),
+                membership_operation_id: acceptance,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            1_600,
+        )
+        .expect("grant the member the channel");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        authoring::channel_scope(room_id, secret),
+    );
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            1_700,
+        )
+        .unwrap();
+    let book = member.app.scoped_room_runtime.history_backfill();
+    let lane = derive_room_scope_id(&lane_scope(&member, room_id, secret, owner.account_id()))
+        .expect("the owner's lane id");
+    let now = tokio::time::Instant::now();
+    book.queue_hole_for_test(
+        room_id,
+        secret,
+        index::HistoryChainRef {
+            lane_scope: lane,
+            device_id: owner.device.device_id(),
+            device_generation: owner.device.generation(),
+        },
+        owner.account_id(),
+        now,
+    )
+    .expect("queue the hole repair");
+    let outsider_session = book.register(room_id, outsider.account_id(), now);
+    let owner_session = book.register(room_id, owner.account_id(), now);
+
+    let (outsider_queue, mut outsider_frames) = sync::WriterQueue::new_for_test();
+    for _ in 0..3 {
+        assert!(
+            !book
+                .request(&member.app, room_id, outsider_session, &outsider_queue, now)
+                .expect("ask the outsider's session"),
+            "a peer that cannot read the channel is not asked"
+        );
+    }
+    assert!(
+        outsider_frames.try_recv().is_err(),
+        "nothing went to the outsider"
+    );
+    assert_eq!(
+        book.hole_channels_for_test(room_id),
+        vec![secret],
+        "the hole repair outlives the non-reader's sessions"
+    );
+
+    let (owner_queue, mut owner_frames) = sync::WriterQueue::new_for_test();
+    assert!(
+        book.request(&member.app, room_id, owner_session, &owner_queue, now)
+            .expect("ask the owner's session"),
+        "a reader's session sends the hole repair"
+    );
+    match owner_frames
+        .try_recv()
+        .expect("a frame to the owner")
+        .frame
+        .kind
+    {
+        RoomScopedFrameKind::HistoryPull(pull) => {
+            assert_eq!(pull.topic, channel_topic(room_id, secret));
+            assert!(pull.ext.chain.is_some(), "the pull names the hole's chain");
+        }
+        other => panic!("a history pull, got {other:?}"),
+    }
+    assert!(book.hole_channels_for_test(room_id).is_empty());
 }
 
 /// T3 (S5): a joiner asks for the issuer's own chain first, so the key seal
