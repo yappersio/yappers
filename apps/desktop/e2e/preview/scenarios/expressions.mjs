@@ -2,7 +2,7 @@
 // received GIF/sticker timeline. The `gifs` and `gifs-privacy` worlds carry
 // local placeholder images, so no capture calls GIPHY.
 
-import { channelId, spaceId } from "../ids.mjs";
+import { accountId, channelId, spaceId } from "../ids.mjs";
 
 const general = `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`;
 const waitComposer = { kind: "wait-for", selector: 'form[data-scope="composer"] textarea' };
@@ -75,6 +75,13 @@ export const EXPRESSIONS_SCENARIOS = [
     id: "gifs-received",
     world: "gifs",
     route: general,
+  },
+  // Review M4: a received DM sticker, its row at the end of Kenji's DM.
+  {
+    id: "gifs-dm-sticker",
+    world: "gifs",
+    route: `/messages/classic/${accountId("kenji")}`,
+    steps: [{ kind: "wait-for", selector: '[data-scope="sticker-message"]' }],
   },
   {
     id: "gifs-received-privacy",

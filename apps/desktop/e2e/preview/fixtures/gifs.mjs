@@ -1,7 +1,10 @@
 // The `gifs` world (test round 1, GIFs, D9): Tokyo Crew's #general gains one
 // received GIF, one sticker and one unavailable GIF, so the timeline shows
-// GifCard's normal, sticker and invalid states. The images themselves are the
+// GifCard's normal, sticker and invalid states, and Kenji's DM ends with a
+// received sticker (review M4's DM sticker row). The images themselves are the
 // preview's own local placeholders (giphyPreview.ts); no GIPHY host is called.
+
+import { accountId } from "../ids.mjs";
 
 const GIF = {
   id: "preview1",
@@ -44,4 +47,37 @@ export function withGifs(scenario, specs) {
   );
   tokyo.messages = { ...tokyo.messages, general };
   return spaces;
+}
+
+/** Kenji's DM sticker: a DM sticker names no pack item. */
+const DM_STICKER = {
+  title: "Smiley",
+  width: 96,
+  height: 96,
+  stickerId: "b".repeat(64),
+};
+
+/** Adds a received sticker to the end of Kenji's DM for `gifs`. */
+export function withGifsDm(scenario, directMessages) {
+  if (scenario !== "gifs" && scenario !== "gifs-privacy") return directMessages;
+  const kenji = accountId("kenji");
+  const history = directMessages[kenji];
+  if (history === undefined) return directMessages;
+  return {
+    ...directMessages,
+    [kenji]: {
+      ...history,
+      messages: [
+        ...history.messages,
+        [
+          "in",
+          1,
+          "",
+          [{ file: "sticker.webp", type: "image/webp", bytes: 12_288, state: "available" }],
+          null,
+          { sticker: DM_STICKER },
+        ],
+      ],
+    },
+  };
 }

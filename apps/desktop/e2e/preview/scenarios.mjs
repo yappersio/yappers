@@ -24,7 +24,7 @@ import { dmCallWorldFor } from "./fixtures/dm-calls.mjs";
 import { FIFTY_CONTACTS, linkMapSpaces } from "./fixtures/link-maps.mjs";
 import { screenShareWorldFor } from "./fixtures/screen-share.mjs";
 import { MESSAGE_LAB_CHANNEL, withMessageLab, withMessageLabDm } from "./fixtures/message-body.mjs";
-import { withGifs } from "./fixtures/gifs.mjs";
+import { withGifs, withGifsDm } from "./fixtures/gifs.mjs";
 import { MOCKUP_EXPERIENCES } from "./fixtures/mockups.mjs";
 import { MAILBOX_RECOVERY_SCENARIOS, mailboxRecoveryFieldsFor } from "./fixtures/mailbox-recovery.mjs";
 import { accountsFor } from "./fixtures/accounts.mjs";
@@ -325,13 +325,16 @@ function directMessagesFor(empty, scenario) {
     ["out", 20, "My copy", [{ file: "Sent by me.png", type: "image/png", bytes: 1200, state: "available" }]],
     ["in", 10, "Received", [{ file: "İstanbul  李小龍 — çok-uzun-dosya-adı-2026-arşiv-çalışması.png", type: "image/png", bytes: 3456789, state: "available" }]],
   ] } };
-  return withMessageLabDm(
+  return withGifsDm(
     scenario,
-    Object.fromEntries(
-      Object.entries(DIRECT_MESSAGES).map(([peerKey, history]) => [
-        accountId(peerKey),
-        structuredClone(history),
-      ]),
+    withMessageLabDm(
+      scenario,
+      Object.fromEntries(
+        Object.entries(DIRECT_MESSAGES).map(([peerKey, history]) => [
+          accountId(peerKey),
+          structuredClone(history),
+        ]),
+      ),
     ),
   );
 }
