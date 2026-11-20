@@ -370,3 +370,56 @@ async fn an_older_copy_adds_only_its_subset_and_never_lowers_the_lineage() {
     bounded(friend_server.shutdown()).await;
     bounded(owner_server.shutdown()).await;
 }
+
+/// R-M3: a friend's last known name this device learned stays: a merge never replaces it with
+/// the copy's older one, and a restore-mode adoption keeps names the copy does not carry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn adopting_a_copy_keeps_the_names_this_device_learned() {
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let copy = owner
+        .export_account_state(Some(&root(&owner)), preferences(), &mut OsEntropy)
+        .unwrap();
+    let (target, _target_dir) = fresh_sibling(&owner);
+    let target_server = bounded(BuddyServer::start(target.clone())).await;
+    let target_root = root(&target);
+    let later_friend = AccountId::from_bytes([0x5e; 32]);
+    target
+        .store()
+        .remember_contact_last_known_name(local, friend_server.account(), "Newer name")
+        .unwrap();
+    target
+        .store()
+        .remember_contact_last_known_name(local, later_friend, "Added later")
+        .unwrap();
+
+    target
+        .merge_account_backup(&target_root, copy.bytes())
+        .unwrap();
+    let names = target.store().contact_last_known_names(local).unwrap();
+    assert_eq!(
+        names.get(&friend_server.account()).map(String::as_str),
+        Some("Newer name"),
+        "the copy's older name never replaces the newer local one"
+    );
+    target
+        .adopt_account_backup(Some(&target_root), copy.bytes())
+        .unwrap();
+    let names = target.store().contact_last_known_names(local).unwrap();
+    assert_eq!(
+        names.get(&later_friend).map(String::as_str),
+        Some("Added later"),
+        "a restore keeps a name the copy does not carry"
+    );
+    assert_eq!(
+        names.get(&friend_server.account()).map(String::as_str),
+        Some("Newer name")
+    );
+    bounded(target_server.shutdown()).await;
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
