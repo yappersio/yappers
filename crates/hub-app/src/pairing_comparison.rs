@@ -409,7 +409,7 @@ fn approval_is_unchanged(
 }
 
 /// Test-only: the next re-check of `session_id` sees an authority read that failed.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn fail_authority_read_for_test(session_id: PairingSessionId) {
     failed_authority_reads()
         .lock()
@@ -418,7 +418,7 @@ pub(crate) fn fail_authority_read_for_test(session_id: PairingSessionId) {
 }
 
 /// Test-only: the next re-check after the joiner latched Confirmed sees a failed read.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn fail_authority_read_after_confirmation_for_test(session_id: PairingSessionId) {
     failed_authority_reads_after_confirmation()
         .lock()
@@ -470,7 +470,7 @@ pub(crate) fn record_root_unlock_for_test(session_id: PairingSessionId) {
 }
 
 /// Test-only: how many times the approval behind `session_id` unlocked the root.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn root_unlocks_recorded_for_test(session_id: PairingSessionId) -> usize {
     root_unlocks_for_test()
         .lock()

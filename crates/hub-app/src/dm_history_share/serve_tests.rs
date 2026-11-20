@@ -88,6 +88,7 @@ pub(super) struct TestDevice {
 
 impl TestDevice {
     /// Wraps an app that already holds its identity, as a restored device does.
+    #[cfg(windows)]
     pub(super) fn from_app(
         app: Arc<HubApp>,
         device: Arc<DeviceKeyBundle>,

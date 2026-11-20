@@ -125,7 +125,7 @@ async fn start_inner(
     let (sender, receiver) = watch::channel(status.clone());
     let token = cancel.clone();
     let transport = Arc::new(Mutex::new(None::<hub_net::IrohEndpoint>));
-    #[cfg(any(test, feature = "scale-lab"))]
+    #[cfg(any(all(test, windows), feature = "scale-lab"))]
     let observed_transport = Arc::clone(&transport);
     let task: JoinHandle<()> = tokio::spawn(async move {
         let mut status = status;
@@ -241,7 +241,7 @@ async fn start_inner(
         task,
         receiver,
         owner,
-        #[cfg(any(test, feature = "scale-lab"))]
+        #[cfg(any(all(test, windows), feature = "scale-lab"))]
         observed_transport,
     ))
 }
