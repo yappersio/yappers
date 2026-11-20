@@ -26,6 +26,8 @@ import {
   readProductLocationAccount,
 } from "../app/router/routeDescriptors";
 import { writeLocalePreference } from "../i18n/localePreference";
+import { EXPRESSIONS_STORAGE_KEY } from "../features/expressions/personalStickerStore";
+import { accountStorage } from "../shared/storage/scopedStorage";
 import { galleryViewForScenario, mountTokenGallery } from "../shared/theme/TokenGallery";
 import { installPreviewControls } from "./previewControls";
 import { seedPreviewFullQuality, seedPreviewLook, seedPreviewRelayLabelsOff } from "./previewLook";
@@ -132,12 +134,12 @@ async function runCatalogueSteps(
   await window.__HUB_PREVIEW__?.run(steps);
 }
 
-/** The preview account's own sticker document, so My stickers and Favourites have content in the gifs worlds. */
+/** The preview account's own sticker document (its fixed slot's account storage), so My stickers and Favourites have content in the gifs worlds. */
 function seedPreviewStickers(scenario: string | null): void {
   if (scenario === null || !scenario.startsWith("gifs")) return;
   try {
-    window.localStorage.setItem(
-      "a.7072657669657701.hub.expressions.v1",
+    accountStorage.setItem(
+      EXPRESSIONS_STORAGE_KEY,
       JSON.stringify({
         version: 1,
         stickers: [

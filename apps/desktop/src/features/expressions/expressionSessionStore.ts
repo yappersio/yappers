@@ -7,8 +7,8 @@ export type ExpressionTab = (typeof EXPRESSION_TABS)[number];
 /**
  * Session-only expression state: the last tab a picker showed, whether the
  * privacy dialog was accepted for this app run, and the received GIFs the
- * reader chose to reveal. Nothing here is localStorage, account storage or
- * synced; a restart returns every field to its first value.
+ * reader chose to reveal. Nothing here is kept in browser or account storage
+ * or synced; a restart returns every field to its first value.
  */
 export interface ExpressionSessionState {
   lastTab: ExpressionTab;
