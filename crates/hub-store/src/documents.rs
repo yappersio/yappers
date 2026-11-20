@@ -13,7 +13,7 @@ use hub_core::{
     ids::{AccountId, DocumentId, GovernanceOpId},
     wire::{DocumentKind, WireVersion},
 };
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{Store, StoreError, schema};
 
@@ -1520,19 +1520,19 @@ pub(crate) fn account_documents_in_read(
     Ok(snapshots)
 }
 
-/// Builds the account-document index for a store that predates it: one scan of the stored
-/// document rows, once, before any account-view read. A fresh store creates the table empty in
-/// `open_current_tables`, and every later document write keeps it current.
-pub(crate) fn ensure_account_document_index(
-    database: &redb::Database,
+/// Builds the account-document index for a store that predates it, in the open's own table
+/// write (`open_current_tables`), before that write creates the table: one scan of the stored
+/// document rows, once, before any account-view read. A fresh store has no rows to scan, and
+/// every later document write keeps the index current.
+pub(crate) fn ensure_account_document_index_in_write(
+    write: &redb::WriteTransaction,
 ) -> Result<(), DocumentStoreError> {
-    {
-        let read = database.begin_read()?;
-        if read.open_table(schema::DOCUMENT_ACCOUNT_INDEX).is_ok() {
-            return Ok(());
-        }
+    let present = write
+        .list_tables()?
+        .any(|table| table.name() == schema::DOCUMENT_ACCOUNT_INDEX.name());
+    if present {
+        return Ok(());
     }
-    let write = crate::durable_write(database)?;
     let keys = {
         let documents = write.open_table(schema::DOCUMENTS)?;
         let mut keys = Vec::new();
@@ -1546,13 +1546,10 @@ pub(crate) fn ensure_account_document_index(
         }
         keys
     };
-    {
-        let mut index = write.open_table(schema::DOCUMENT_ACCOUNT_INDEX)?;
-        for key in keys {
-            index.insert(key.as_slice(), b"".as_slice())?;
-        }
+    let mut index = write.open_table(schema::DOCUMENT_ACCOUNT_INDEX)?;
+    for key in keys {
+        index.insert(key.as_slice(), b"".as_slice())?;
     }
-    write.commit()?;
     Ok(())
 }
 

@@ -266,6 +266,14 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::INBOX_RECEIPTS)?;
     write.open_table(schema::OUTBOX_RECEIPTS)?;
     write.open_table(schema::DOCUMENTS)?;
+    // A store that predates the account-document index gets it built from its rows here,
+    // before the table is created empty.
+    crate::documents::ensure_account_document_index_in_write(write).map_err(
+        |error| match error {
+            crate::DocumentStoreError::Store(error) => error,
+            _ => crate::StoreError::Corrupt("account-document index is unreadable"),
+        },
+    )?;
     write.open_table(schema::DOCUMENT_ACCOUNT_INDEX)?;
     write.open_table(schema::DOCUMENT_ORIGIN_DESCRIPTORS)?;
     write.open_table(schema::DOCUMENT_RECOVERY)?;

@@ -397,6 +397,9 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "space_wake_registrations",
     "space_wake_routes",
     "store_audit_state",
+    // Mini apps: an update waiting for its instance message, and the per-author flood buckets.
+    "webxdc_pending_updates",
+    "webxdc_update_rates",
 ];
 /// Every table this schema holds that is the user's data. The release gate compares
 /// all of them across an update; a new schema table must be added here or to
@@ -549,7 +552,13 @@ const USER_DATA_TABLES: &[&str] = &[
     "space_private_report_rates",
     "space_private_report_statuses",
     "space_private_reports",
+    "webxdc_instance_messages",
+    "webxdc_instances",
+    "webxdc_removed_instances",
     "webxdc_storage",
+    "webxdc_update_authors",
+    "webxdc_update_cursors",
+    "webxdc_updates",
 ];
 impl Store {
     /// O(total persisted bytes), diagnostic/test use only: not a hot-path read or

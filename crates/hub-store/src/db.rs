@@ -174,14 +174,6 @@ impl Store {
             outbox_sender_locks: Mutex::new(Vec::new()),
             _lock: instance_lock,
         };
-        // Build the derived account-document index of a store that predates it before any
-        // account-view read; a fresh store already has the empty table.
-        crate::documents::ensure_account_document_index(&store.database()).map_err(|error| {
-            match error {
-                crate::DocumentStoreError::Store(error) => error,
-                _ => crate::StoreError::Corrupt("account-document index is unreadable"),
-            }
-        })?;
         // Identity and key material: without them the account cannot exist, so these stay fatal.
         crate::identity_init::recover_pending(&store)?;
         crate::account_restore::recover_pending(&store)?;
