@@ -62,6 +62,7 @@ export const accountsMessages = {
     seederHint:
       "Ayrıca Space'lerini ve dosyalarını başkalarına açık tutar. Biraz internet kullanır, pilde veya kotalı ağda durur. Durumunu paylaşıyorsan çevrimiçi görünür.",
     lockedHint: "Uygulama şifresi olan hesaplara yalnızca anlık bildirim gelir.",
+    unavailableHint: "Şimdilik yalnızca anlık bildirimler gelir.",
     linkHint: "Space'lerindeki kişiler bu hesapların aynı cihazda olduğunu görebilir.",
   },
   startup: {

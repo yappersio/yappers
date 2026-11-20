@@ -30,6 +30,8 @@ pub struct AccountSlotEntry {
     while_inactive: WhileInactive,
     /// Whether it may run while not in use at all: an app password keeps it push-only.
     inactive_eligible: bool,
+    /// Whether the app password seals it (the reason the row gives when it is push-only).
+    password_sealed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -60,6 +62,7 @@ impl AccountSlotEntry {
         has_avatar: bool,
         hidden: bool,
         inactive_eligible: bool,
+        password_sealed: bool,
     ) -> Self {
         let state = if entry.last_failure.is_some() {
             "attention"
@@ -91,6 +94,7 @@ impl AccountSlotEntry {
             unread_count: entry.unread_count,
             while_inactive: entry.while_inactive,
             inactive_eligible,
+            password_sealed,
         }
     }
 }
@@ -164,7 +168,16 @@ pub async fn accounts_list(app: AppHandle) -> Result<AccountSlotsResponse, Comma
             let inactive_eligible = slot
                 .as_ref()
                 .is_some_and(|slot| host.inactive_eligible(entry, slot));
-            AccountSlotEntry::from_entry(entry, active, has_avatar, hidden, inactive_eligible)
+            let password_sealed = entry.account_id.is_some()
+                && slot.as_ref().is_some_and(|slot| host.password_sealed(slot));
+            AccountSlotEntry::from_entry(
+                entry,
+                active,
+                has_avatar,
+                hidden,
+                inactive_eligible,
+                password_sealed,
+            )
         })
         .collect();
     Ok(AccountSlotsResponse { accounts })
@@ -316,25 +329,29 @@ mod tests {
     #[test]
     fn the_list_row_names_setup_attention_ready_and_the_active_slot() {
         let mut setup = entry("0001020304050607", "");
-        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", false, false, false);
+        let row =
+            AccountSlotEntry::from_entry(&setup, "0001020304050607", false, false, false, false);
         assert_eq!(row.state, "setup");
         assert!(row.active);
         assert!(!row.has_avatar);
         assert_eq!(row.last_active_at_ms, None);
 
         setup.account_id = Some("11".repeat(32));
-        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", true, false, false);
+        let row =
+            AccountSlotEntry::from_entry(&setup, "0001020304050607", true, false, false, false);
         assert_eq!(row.state, "ready");
         assert_eq!(row.account_id.as_deref(), Some("11".repeat(32).as_str()));
         assert!(row.has_avatar);
         setup.auto_open = true;
         setup.unread_count = 4;
-        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", true, false, false);
+        let row =
+            AccountSlotEntry::from_entry(&setup, "0001020304050607", true, false, false, false);
         assert!(row.auto_open);
         assert_eq!(row.unread_count, 4);
 
         setup.last_failure = Some("store_corrupt".to_owned());
-        let row = AccountSlotEntry::from_entry(&setup, "0001020304050607", false, false, false);
+        let row =
+            AccountSlotEntry::from_entry(&setup, "0001020304050607", false, false, false, false);
         assert_eq!(row.state, "attention");
         assert_eq!(row.last_failure.as_deref(), Some("store_corrupt"));
     }
@@ -344,7 +361,7 @@ mod tests {
         let mut entry = entry("0001020304050607", "Home");
         entry.display_name = Some("Ada".to_owned());
         entry.account_id = Some("11".repeat(32));
-        let row = AccountSlotEntry::from_entry(&entry, "", true, true, false);
+        let row = AccountSlotEntry::from_entry(&entry, "", true, true, false, false);
         assert_eq!(row.label, "Home");
         assert_eq!(row.display_name, None);
         assert_eq!(row.account_id, None);
@@ -357,16 +374,18 @@ mod tests {
     fn a_row_carries_its_while_inactive_mode_and_eligibility() {
         let mut entry = entry("0001020304050607", "Home");
         entry.while_inactive = crate::account_slots::WhileInactive::Seeder;
-        let row =
-            serde_json::to_value(AccountSlotEntry::from_entry(&entry, "", false, false, true))
-                .unwrap();
+        let row = serde_json::to_value(AccountSlotEntry::from_entry(
+            &entry, "", false, false, true, false,
+        ))
+        .unwrap();
         assert_eq!(row["whileInactive"], "seeder");
         assert_eq!(row["inactiveEligible"], true);
         let row = serde_json::to_value(AccountSlotEntry::from_entry(
-            &entry, "", false, false, false,
+            &entry, "", false, false, false, true,
         ))
         .unwrap();
         assert_eq!(row["inactiveEligible"], false);
+        assert_eq!(row["passwordSealed"], true);
     }
 
     /// A startup failure or a slot that has not opened yet has no account to unlock, so

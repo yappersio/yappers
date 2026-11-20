@@ -31,6 +31,7 @@ function entry(overrides: Partial<AccountSlotEntry> = {}): AccountSlotEntry {
     unreadCount: 0,
     whileInactive: "light",
     inactiveEligible: true,
+    passwordSealed: false,
     ...overrides,
   };
 }
@@ -100,7 +101,13 @@ describe("Settings › Accounts", () => {
     accountsStore.setState({
       entries: [
         entry({ whileInactive: "seeder" }),
-        entry({ slot: OTHER, active: false, whileInactive: "light", inactiveEligible: false }),
+        entry({
+          slot: OTHER,
+          active: false,
+          whileInactive: "light",
+          inactiveEligible: false,
+          passwordSealed: true,
+        }),
       ],
       loading: false,
       error: null,
@@ -111,6 +118,21 @@ describe("Settings › Accounts", () => {
     expect(html).toContain(text.linkHint);
     expect(html).toContain(text.lockedHint);
     expect(html).not.toContain(text.lightHint);
+  });
+
+  it("names the app password only for an account it seals", () => {
+    accountsStore.setState({
+      entries: [
+        entry(),
+        entry({ slot: OTHER, active: false, inactiveEligible: false, passwordSealed: false }),
+      ],
+      loading: false,
+      error: null,
+    });
+    const html = draw();
+    const text = enCatalog.accounts.whileInactive;
+    expect(html).toContain(text.unavailableHint);
+    expect(html).not.toContain(text.lockedHint);
   });
 
   it("takes only the three modes from the control", () => {

@@ -23,6 +23,7 @@ function account(overrides: Partial<AccountSlotEntry>): AccountSlotEntry {
     unreadCount: 0,
     whileInactive: "light",
     inactiveEligible: true,
+    passwordSealed: false,
     ...overrides,
   };
 }

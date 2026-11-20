@@ -37,6 +37,7 @@ export function accountsHandlers(world) {
         unreadCount: 0,
         whileInactive: "light",
         inactiveEligible: true,
+        passwordSealed: false,
       });
       return null;
     },

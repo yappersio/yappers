@@ -50,6 +50,7 @@ function entry(overrides: Record<string, unknown> = {}): Record<string, unknown>
     unreadCount: 0,
     whileInactive: "light",
     inactiveEligible: true,
+    passwordSealed: false,
     ...overrides,
   };
 }
@@ -90,6 +91,7 @@ describe("an account slot row", () => {
     ["a missing inactiveEligible", without("inactiveEligible")],
     ["an unknown while-inactive mode", entry({ whileInactive: "full" })],
     ["a non-boolean inactiveEligible", entry({ inactiveEligible: "yes" })],
+    ["a missing passwordSealed", without("passwordSealed")],
     ["an unknown field", entry({ unread: 3 })],
     ["an unknown state", entry({ state: "draining" })],
     ["a setup row with an account", entry({ state: "setup" })],

@@ -62,6 +62,7 @@ export const accountsMessages = {
     seederHint:
       "Also keeps its Spaces and files available to others. Uses some bandwidth, pauses on battery or metered networks. Shows online if you share your status.",
     lockedHint: "Accounts with an app password only get push notifications.",
+    unavailableHint: "Only push notifications reach it for now.",
     linkHint: "People in your Spaces may see that these accounts are on the same device.",
   },
   startup: {

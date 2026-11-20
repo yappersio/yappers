@@ -22,6 +22,7 @@ function entry(slot: string): AccountSlotEntry {
     unreadCount: 0,
     whileInactive: "light",
     inactiveEligible: true,
+    passwordSealed: false,
   };
 }
 

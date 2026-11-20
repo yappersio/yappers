@@ -50,7 +50,8 @@ function WhileInactiveField({ entry }: { entry: AccountSlotEntry }) {
   const text = messages.accounts.whileInactive;
   const [busy, setBusy] = useState(false);
   const mode: WhileInactiveMode = entry.inactiveEligible ? entry.whileInactive : "off";
-  const hint = !entry.inactiveEligible ? text.lockedHint
+  const hint = !entry.inactiveEligible
+    ? entry.passwordSealed ? text.lockedHint : text.unavailableHint
     : mode === "off" ? text.offHint
     : mode === "light" ? text.lightHint
     : `${text.seederHint} ${text.linkHint}`;

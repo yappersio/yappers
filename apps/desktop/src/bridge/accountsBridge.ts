@@ -71,6 +71,8 @@ export interface AccountSlotEntry {
   whileInactive: WhileInactiveMode;
   /** Whether the account may run while not in use at all; an app password keeps it push-only. */
   inactiveEligible: boolean;
+  /** Whether the app password seals it, which is why it only gets push notifications. */
+  passwordSealed: boolean;
 }
 
 /** What `accounts_bind_ui` answers: the open slot and the session the page is bound to. */
@@ -125,6 +127,7 @@ export function parseAccountSlotEntry(value: unknown): AccountSlotEntry {
       "unreadCount",
       "whileInactive",
       "inactiveEligible",
+      "passwordSealed",
     ],
     "Account slot",
   );
@@ -148,6 +151,7 @@ export function parseAccountSlotEntry(value: unknown): AccountSlotEntry {
   assertSafeCount(entry.unreadCount, "Account slot unreadCount", U32_MAX);
   assertClosedValue(entry.whileInactive, WHILE_INACTIVE_MODES, "Account slot whileInactive");
   assertBoolean(entry.inactiveEligible, "Account slot inactiveEligible");
+  assertBoolean(entry.passwordSealed, "Account slot passwordSealed");
   return {
     slot: entry.slot,
     label: entry.label,
@@ -163,6 +167,7 @@ export function parseAccountSlotEntry(value: unknown): AccountSlotEntry {
     unreadCount: entry.unreadCount,
     whileInactive: entry.whileInactive,
     inactiveEligible: entry.inactiveEligible,
+    passwordSealed: entry.passwordSealed,
   };
 }
 

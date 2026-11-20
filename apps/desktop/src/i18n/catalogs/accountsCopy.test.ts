@@ -42,6 +42,7 @@ describe("the accounts copy", () => {
       seederHint:
         "Also keeps its Spaces and files available to others. Uses some bandwidth, pauses on battery or metered networks. Shows online if you share your status.",
       lockedHint: "Accounts with an app password only get push notifications.",
+      unavailableHint: "Only push notifications reach it for now.",
       linkHint: "People in your Spaces may see that these accounts are on the same device.",
     });
     expect(text.startup.other).toBe("Use another account");
@@ -96,6 +97,7 @@ describe("the accounts copy", () => {
       seederHint:
         "Ayrıca Space'lerini ve dosyalarını başkalarına açık tutar. Biraz internet kullanır, pilde veya kotalı ağda durur. Durumunu paylaşıyorsan çevrimiçi görünür.",
       lockedHint: "Uygulama şifresi olan hesaplara yalnızca anlık bildirim gelir.",
+      unavailableHint: "Şimdilik yalnızca anlık bildirimler gelir.",
       linkHint: "Space'lerindeki kişiler bu hesapların aynı cihazda olduğunu görebilir.",
     });
     expect(text.startup.other).toBe("Başka hesaba geç");

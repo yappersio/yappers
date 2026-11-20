@@ -25,6 +25,7 @@ function row(overrides) {
     unreadCount: 0,
     whileInactive: "light",
     inactiveEligible: true,
+    passwordSealed: false,
     ...overrides,
   };
 }
@@ -63,6 +64,7 @@ const FIVE = [
     pushWaiting: true,
     whileInactive: "off",
     inactiveEligible: false,
+    passwordSealed: true,
   }),
   row({
     slot: OLD,
