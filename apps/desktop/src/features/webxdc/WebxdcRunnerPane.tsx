@@ -1,8 +1,9 @@
 // The runner pane (note 33 sections 4 and 8.3, S4): fixed host chrome naming the app and who sent
 // it, the recovery-phrase warning, App info and Close, and under it the content box the host's
 // native view is placed on. The chrome is DOM in the main window, outside the app's view, so the
-// app can never draw over it. The view follows the box on every resize and hides whenever any
-// layer, menu or toast of the host would sit under it (DOM cannot draw over a native child).
+// app can never draw over it. The view follows the box on every layout change, a move without a
+// resize included, and hides whenever any layer, menu, docked column or toast of the host would
+// sit under it (DOM cannot draw over a native child).
 
 import { Info, MessageCircle, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -15,11 +16,11 @@ import { webxdcSetBounds, webxdcSetVisible } from "../../bridge/webxdcBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { layerStack } from "../../shared/ui/overlay/layerStack";
-import { toastStore } from "../../shared/ui/overlay/toast";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { paneLayout, setWebxdcPaneInset, type PaneLayout } from "./paneLayout";
 import { viewMayShow, type ViewBox } from "./runnerVisibility";
+import { trackViewBox } from "./viewTracker";
 import { WebxdcAppIcon, webxdcDisplayName } from "./WebxdcCard";
 import { closeIfShowing, closeWebxdcRunner, openRunner, viewRect } from "./webxdcRunner";
 import {
@@ -31,6 +32,7 @@ import {
 
 const STAGE = '[data-scope="shell"][data-region="stage"]';
 const TOASTS = '[data-scope="toast"][data-part="root"]';
+const DOCKED_SHEETS = '[data-scope="sheet"][data-presentation="docked"][data-state="open"]';
 
 function boxOf(element: Element | null): ViewBox | null {
   if (element === null) return null;
@@ -93,28 +95,9 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
   const latest = useRef(runner);
   latest.current = runner;
 
-  // The content box, measured where layout already ran (a resize observation or a window resize).
-  useLayoutEffect(() => {
-    const element = view.current;
-    if (element === null) return undefined;
-    let frame = 0;
-    const read = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => setBox((current) => {
-        const next = boxOf(element);
-        return JSON.stringify(next) === JSON.stringify(current) ? current : next;
-      }));
-    };
-    const observer = new ResizeObserver(read);
-    observer.observe(element);
-    window.addEventListener("resize", read);
-    read();
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      window.removeEventListener("resize", read);
-    };
-  }, [layout]);
+  // The content box, read every frame: a docked column opening beside the stage moves the pane
+  // without resizing it, and the view must follow (review H5). Only a moved box re-renders.
+  useLayoutEffect(() => trackViewBox(() => boxOf(view.current), setBox), []);
 
   // Open once the box is known; a Try again bumps `attempt` and runs it again.
   const measured = box !== null;
@@ -150,39 +133,29 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
     if (rect !== null) void webxdcSetBounds(rect).catch(() => undefined);
   }, [phase, box]);
 
-  // Hidden under every host layer, and under a tooltip or toast only where it overlaps.
+  // Hidden under every host layer, and under a tooltip, docked column or toast only where it
+  // overlaps. Checked every frame while open: a floating layer is placed a frame or two after it
+  // opens, and a docked column animates in, so no single event marks the moment it overlaps.
   useEffect(() => {
     if (phase !== "open") return undefined;
     let shown: boolean | null = null;
-    let frames: number[] = [];
+    let frame = 0;
     const sync = () => {
       const next = viewMayShow({
         view: boxOf(view.current),
         layers: layerStack.layers().map((layer) => ({ kind: layer.kind, box: boxOf(layer.element()) })),
         toasts: [...document.querySelectorAll(TOASTS)].map((toast) => boxOf(toast)!),
+        docked: [...document.querySelectorAll(DOCKED_SHEETS)].map((sheet) => boxOf(sheet)!),
       });
-      if (next === shown) return;
-      shown = next;
-      void webxdcSetVisible(next).catch(() => undefined);
+      if (next !== shown) {
+        shown = next;
+        void webxdcSetVisible(next).catch(() => undefined);
+      }
+      frame = requestAnimationFrame(sync);
     };
-    // A floating layer is placed a frame or two after it opens: look again then.
-    const schedule = () => {
-      sync();
-      frames.forEach(cancelAnimationFrame);
-      frames = [requestAnimationFrame(() => {
-        sync();
-        frames.push(requestAnimationFrame(sync));
-      })];
-    };
-    const stopLayers = layerStack.subscribe(schedule);
-    const stopToasts = toastStore.subscribe(schedule);
-    schedule();
-    return () => {
-      stopLayers();
-      stopToasts();
-      frames.forEach(cancelAnimationFrame);
-    };
-  }, [phase, box]);
+    sync();
+    return () => cancelAnimationFrame(frame);
+  }, [phase]);
 
   // Leaving the pane (another app replaces it, or the account swaps) closes the view it opened.
   useEffect(() => () => {

@@ -28,4 +28,12 @@ describe("mini app view visibility", () => {
     expect(viewMayShow({ view, layers: [], toasts: [elsewhere] })).toBe(true);
     expect(viewMayShow({ view, layers: [], toasts: [onTop] })).toBe(false);
   });
+
+  it("hides under a docked column that overlaps the app, and shows beside one", () => {
+    // Review H5: a member column docked to the right of the stage, 300 px wide.
+    const column: ViewBox = { left: 1100, top: 0, right: 1400, bottom: 900 };
+    expect(viewMayShow({ view, layers: [], toasts: [], docked: [column] })).toBe(false);
+    const moved: ViewBox = { left: 500, top: 100, right: 900, bottom: 800 };
+    expect(viewMayShow({ view: moved, layers: [], toasts: [], docked: [{ ...column, left: 1000 }] })).toBe(true);
+  });
 });
