@@ -156,3 +156,29 @@ fn pruned_and_keeping_peers_agree_on_the_expressions_channel() {
     assert_eq!(marked(&pruned).len(), 1);
     assert_eq!(marked(&pruned), marked(&full));
 }
+
+/// A refused marked creation never holds the Space's one channel: the
+/// member without `manage_expressions` is refused and the owner's marked
+/// creation stands, whichever operation id is lower and in every arrival
+/// order, in the evaluator and the fold alike.
+#[test]
+fn a_refused_marked_creation_does_not_block_the_permitted_one() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 9_105, member_bits());
+    let genesis = story.genesis;
+    let invite = story.invite(0, MEMBER, vec![genesis]);
+    story.accept(2, invite, vec![invite]);
+    let (member_channel, by_member) = story.create_expressions_channel(2);
+    let (owner_channel, by_owner) = story.create_expressions_channel(0);
+    let evaluator = assert_order_independent(&story, 9_105);
+    assert_eq!(
+        verdict(&evaluator, by_member),
+        rejected(ScopedRejectReason::ExpressionsChannelCreatePermissionDenied)
+    );
+    assert_eq!(verdict(&evaluator, by_owner), GovernanceVerdict::Effective);
+    assert!(evaluator.state().channel(member_channel).is_none());
+    assert_eq!(
+        expressions_channels(&story),
+        (vec![owner_channel], vec![owner_channel])
+    );
+}
