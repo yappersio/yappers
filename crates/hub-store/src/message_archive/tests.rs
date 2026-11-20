@@ -1064,6 +1064,55 @@ pub(crate) fn salvage_device(seed: u8) -> DeviceKeyBundle {
     test_device(seed)
 }
 
+/// #182: a share serves nothing "clear chat" removed, while the reclaim job still holds the
+/// sealed records, and the grant's estimate counts none of them.
+#[test]
+fn a_share_page_and_its_estimate_skip_a_locally_cleared_conversation() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(63);
+    let account = test_account(63);
+    let peer = test_account(64);
+    // More than one reclaim batch, so records remain after the clear returns.
+    for marker in 1..=80 {
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &envelope(
+                &device,
+                account,
+                peer,
+                LocalMessageDirection::Outgoing,
+                marker,
+            ),
+            &text_body("cleared share message"),
+            20_000,
+        )
+        .unwrap();
+    }
+    let archive = store.message_archive();
+    assert_eq!(
+        archive
+            .count_messages_between(account, peer, 0, u64::MAX)
+            .unwrap(),
+        80
+    );
+    archive.clear_conversation(account, peer).unwrap();
+    let page = archive
+        .timeline_history_entries(account, peer, 0, u64::MAX, None, 64)
+        .unwrap();
+    assert!(page.entries.is_empty(), "{} entries", page.entries.len());
+    assert!(page.exhausted);
+    assert_eq!(
+        archive
+            .count_messages_between(account, peer, 0, u64::MAX)
+            .unwrap(),
+        0
+    );
+}
+
 /// #182: a switched-device resume sends `seq = u64::MAX`; the grant's `until_ms` still caps the
 /// range, so the requester never reads messages newer than the approval.
 #[test]
