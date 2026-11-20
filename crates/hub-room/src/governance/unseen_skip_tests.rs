@@ -1,8 +1,8 @@
 //! Round 9 (OWN-7, P1): a change judges no reader again whose every read of
 //! the changed record's bucket ignores it ([`super::super::rules::Unseen`]).
 //! Round 10: the kept enders of an incarnation and a join's denial index.
-//! Rounds 11 and 12: the live-incarnation index, the reader index and the
-//! role extension.
+//! Rounds 11 to 13: the live-incarnation index, the reader index, the role
+//! extension and the cut index.
 //! Each must keep every verdict, for both peers and in every arrival order:
 //! the runs "with the skip" use all of them, the runs without use none.
 //! Linked as a child of governance/tests.rs.
@@ -76,6 +76,7 @@ fn skipping_readers_that_ignore_a_change_keeps_every_verdict() {
                 let _live = crate::governance::without_live_incarnation_index();
                 let _readers = crate::governance::without_reader_index();
                 let _roles = crate::governance::without_role_extension();
+                let _cut_index = crate::governance::without_cut_index();
                 judged(room, &BTreeMap::new(), &inputs, false)
             };
             let stubs = pruned_first(&reference, &inputs, inputs.len() / 2);
@@ -94,6 +95,7 @@ fn skipping_readers_that_ignore_a_change_keeps_every_verdict() {
                 let _live = (!skip).then(crate::governance::without_live_incarnation_index);
                 let _readers = (!skip).then(crate::governance::without_reader_index);
                 let _roles = (!skip).then(crate::governance::without_role_extension);
+                let _cut_index = (!skip).then(crate::governance::without_cut_index);
                 let runs = [
                     ("keep batch", judged(room, &BTreeMap::new(), &inputs, false)),
                     (
