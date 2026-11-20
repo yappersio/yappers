@@ -9621,11 +9621,11 @@ fn fork_below_stub_fixture() -> (
     (kept, BTreeMap::from([(pruned, stub)]), updates[3], fork)
 }
 
-/// Below a stub a chain is linear by its sequence alone (SC4b), so a
-/// chain-fork record there is in the past however deep it is; the full walk
-/// and the bounded walk agree on true.
+/// A chain is linear below a stub only until it forks: a record on the other
+/// branch is not in the walking record's past even though its sequence lies
+/// below the stub. The full walk and the bounded walk agree on false (r6).
 #[test]
-fn a_fork_below_a_stub_is_in_the_past() {
+fn a_fork_below_a_stub_is_not_in_the_past() {
     let (inputs, stubs, walker, fork) = fork_below_stub_fixture();
     let room = inputs[0].operation.unsigned.id_body.scope.room_id;
     let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
@@ -9638,10 +9638,13 @@ fn a_fork_below_a_stub_is_in_the_past() {
         walker_depth <= fork_depth,
         "the fixture must put the fork at or above the walking record's depth: {walker_depth} vs {fork_depth}"
     );
-    assert!(oracle, "the full walk sees the record below the stub");
     assert!(
-        answer,
-        "below a stub the chain is linear, so the fork is in the past"
+        !oracle,
+        "the walk follows the stub's branch, so the fork is not in its past"
+    );
+    assert!(
+        !answer,
+        "a chain is linear below a stub only until it forks"
     );
     assert_eq!(answer, oracle);
 }

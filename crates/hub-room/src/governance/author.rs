@@ -281,9 +281,22 @@ pub(super) fn subject_heads(
                 && (verdict.is_admitted() || *verdict == GovernanceVerdict::Held)
         })
         .collect();
-    // A dominator must hold this record's dot, so only a version whose clock
-    // for the record's chain reaches its sequence can be one: index the
-    // stored clocks by chain once per draft instead of comparing every pair.
+    // A checkpoint's clock is its own dot alone, so a dominator is read from
+    // the causal past, not a clock: keep the pairwise scan for it. A write's
+    // dominator must hold its dot, so only a version whose clock for the
+    // record's chain reaches its sequence can be one: index the stored clocks
+    // by chain once per draft instead of comparing every pair.
+    if super::subject::is_checkpoint_subject(subject, scope.channel_id) {
+        return stored
+            .iter()
+            .copied()
+            .filter(|node| {
+                !stored
+                    .iter()
+                    .any(|other| other != node && ctx.dominates(*other, subject, *node))
+            })
+            .collect();
+    }
     let mut by_chain: BTreeMap<ChainRef, Vec<(u64, NodeId)>> = BTreeMap::new();
     for node in &stored {
         if let Some(clock) = super::subject::derived_clock(graph, *node, subject) {

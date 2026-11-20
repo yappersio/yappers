@@ -231,7 +231,10 @@ impl GovernanceStub {
         let id_at = |at: usize| -> Option<[u8; 32]> { rest.get(at..at + 32)?.try_into().ok() };
         let mut fixed = 76;
         let previous_operation_id = match *rest.get(fixed)? {
-            0 => None,
+            0 => {
+                fixed += 1;
+                None
+            }
             1 => {
                 fixed += 1;
                 let previous = RoomOperationId::from_bytes(id_at(fixed)?);
@@ -633,11 +636,12 @@ impl Graph {
     pub(super) fn stub_of(&self, node: NodeId) -> GovernanceStub {
         let record = &self.nodes[node];
         let chain = &self.chains[record.chain];
-        let frontier = self
+        let mut frontier: Vec<(ChainRef, u64, RoomOperationId)> = self
             .frontier_tops(&self.derive_frontier(node))
             .into_iter()
             .map(|(chain, (seq, id))| (self.chains[chain].chain_ref, seq, id))
             .collect();
+        frontier.sort_unstable_by(|left, right| left.0.cmp(&right.0));
         let writes = record
             .header
             .writes

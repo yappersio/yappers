@@ -562,7 +562,10 @@ impl CheckpointStubCommitment {
         let seq = u64::from_be_bytes(bytes.get(65..73)?.try_into().ok()?);
         let mut at = 73;
         let previous = match *bytes.get(at)? {
-            0 => None,
+            0 => {
+                at += 1;
+                None
+            }
             1 => {
                 at += 1;
                 let previous =
