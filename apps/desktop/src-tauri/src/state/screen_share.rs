@@ -649,7 +649,7 @@ impl DesktopState {
     }
 
     /// The gate the platform hook of the webview's capture asks.
-    #[cfg_attr(target_os = "android", allow(dead_code))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn screen_share_capture_gate(&self) -> Arc<CaptureGate> {
         Arc::clone(&self.screen_share.capture)
     }

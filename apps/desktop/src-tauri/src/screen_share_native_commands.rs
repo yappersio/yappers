@@ -25,8 +25,8 @@ use tauri_plugin_opener::OpenerExt;
 use crate::account_host::Active;
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, DesktopStateError, NativeShareInput, NativeUpdateInput,
-    ScreenShareStartedResponse, SharerEventDto, SharerSink,
+    DesktopStateError, NativeShareInput, NativeUpdateInput, ScreenShareStartedResponse,
+    SharerEventDto, SharerSink,
 };
 
 /// Privacy & Security > Screen Recording in System Settings.

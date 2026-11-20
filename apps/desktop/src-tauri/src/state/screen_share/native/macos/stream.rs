@@ -203,6 +203,10 @@ impl CaptureShared {
         }
         // SAFETY: VideoToolbox hands a valid sample buffer, or none for a
         // dropped frame, for the duration of this call.
+        #[allow(
+            clippy::unnecessary_lazy_evaluations,
+            reason = "the sample is read only when the encoder reports success"
+        )]
         let frame = (status == 0)
             .then(|| unsafe { sample.as_ref() })
             .flatten()

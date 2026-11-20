@@ -44,7 +44,7 @@
 use hub_core::sync::LockExt;
 use std::{
     ptr::NonNull,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use dispatch2::DispatchQueue;
