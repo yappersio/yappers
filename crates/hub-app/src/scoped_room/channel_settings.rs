@@ -393,6 +393,8 @@ impl ScopedRoomUseCases {
         require_live_space(&state)?;
         let mut operations = Vec::with_capacity(controls.len());
         for (index, control) in controls.iter().enumerate() {
+            #[cfg(not(test))]
+            let _ = index;
             #[cfg(test)]
             if DEVICE_PAST_SIGN_FAIL_AT.with(std::cell::Cell::get) == Some(index) {
                 return Err(ScopedRoomError::Pending { missing: 1 });

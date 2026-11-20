@@ -8217,6 +8217,10 @@ pub(super) struct HistoryChain {
     pub(super) device_generation: u32,
 }
 
+/// A chain and the position of its tip, for a caller that must name a chain
+/// it did not serve as its page's continuation.
+pub(super) type HistoryChainTip = (HistoryChain, (u64, RoomOperationId));
+
 impl HistoryChain {
     /// The chain the stored writer-lane operation at `place` lies in.
     pub(super) fn of(place: &ContentPlace) -> Self {
@@ -8295,7 +8299,7 @@ pub(super) fn history_next_chain_with_tip(
     channel_id: RoomChannelId,
     after_chain: Option<HistoryChain>,
     work: &mut usize,
-) -> Result<Option<(HistoryChain, (u64, RoomOperationId))>, ScopedRoomError> {
+) -> Result<Option<HistoryChainTip>, ScopedRoomError> {
     let topic = channel_topic(room_id, channel_id)?;
     let budget = hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES;
     let mut lane = after_chain.map(|chain| (chain.account_id, chain.membership, chain.lane_scope));

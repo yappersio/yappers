@@ -1400,6 +1400,7 @@ pub(super) fn sign_title_record(
 
 /// [`sign`] for a fix of `removed`'s past (ADR 0062 N2): its causal parents leave out every
 /// record `removed` signed at or after its removal.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sign_device_past_fix(
     app: &HubApp,
     device: &DeviceKeyBundle,
