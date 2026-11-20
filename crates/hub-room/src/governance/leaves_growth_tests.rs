@@ -197,6 +197,83 @@ fn a_join_and_leave_compute_only_the_rows_they_reach() {
     assert!(every > 16, "the round-10 path computed {every} rows");
 }
 
+/// One role's update by the owner, named `name`, with no bits; the kept
+/// state, which reads the role's snapshot, is brought up to date after it.
+fn role_update(story: &mut SignedPermissionStory<'_>, role: RoomOperationId, name: String) {
+    let _ = story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_updated(&RoomRoleUpdatedAction {
+            version: WireVersion::new(),
+            role_id: role,
+            name: RoomChannelName::new(name).unwrap(),
+            permissions: RoomPermissions::NONE,
+            color: None,
+            badge: None,
+            hoist: false,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    let _ = story.evaluator.current_state();
+}
+
+/// The readers visited and the role snapshots folded whole for one more
+/// update of a role after `updates` of them, with the oracles off.
+fn one_more_role_update(updates: usize) -> (u64, u64) {
+    let cast = cast();
+    let mut story = SignedPermissionStory::new(&cast, 1203, member_bits());
+    let role = story.control(
+        0,
+        None,
+        RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
+            version: WireVersion::new(),
+            name: RoomChannelName::new("visited role".to_owned()).unwrap(),
+            permissions: RoomPermissions::NONE,
+            color: None,
+            badge: None,
+            hoist: false,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    for update in 0..updates {
+        role_update(&mut story, role, format!("visited role {update}"));
+    }
+    let (visits, folds) = (
+        crate::governance::reader_visits(),
+        crate::governance::role_folds(),
+    );
+    role_update(&mut story, role, "visited role last".to_owned());
+    (
+        crate::governance::reader_visits() - visits,
+        crate::governance::role_folds() - folds,
+    )
+}
+
+// Round 12: a role's next update visits only the readers it can affect --
+// none of its earlier updates, which it had seen -- and extends the role's
+// snapshot instead of folding every version again. The round-11 path walks
+// every earlier reader and folds the role whole.
+#[test]
+fn a_role_update_visits_and_folds_only_what_it_reaches() {
+    let _no_oracles = without_oracles();
+    let few = one_more_role_update(8);
+    let many = one_more_role_update(32);
+    assert_eq!(few, many, "an update's work grew with the role's history");
+    assert_eq!(many.1, 0, "the role was folded whole");
+    let walked = {
+        let _readers = crate::governance::without_reader_index();
+        let _roles = crate::governance::without_role_extension();
+        one_more_role_update(32)
+    };
+    assert!(
+        walked.0 > many.0 + 16,
+        "the round-11 path visited {walked:?}, round 12 {many:?}"
+    );
+    assert!(walked.1 > 0, "the round-11 path folded {walked:?}");
+}
+
 #[test]
 #[ignore = "opt-in P1 measurement: signs H/2H/4H lives of joins, leaves and role updates"]
 fn measure_checkpoint_life_with_leaves() {
@@ -222,26 +299,39 @@ fn measure_checkpoint_life_with_leaves() {
             (checkpoints, 9),
             (checkpoints, 10),
             (checkpoints, 11),
+            (checkpoints, 12),
         ]
     }) {
-        // The same build as of rounds 8 to 11: without round 9's skip,
-        // without round 10's kept enders and denial index, and without round
-        // 11's incarnation parts, kept Space rows and live-incarnation index.
+        // The same build as of rounds 8 to 12: without round 9's skip,
+        // without round 10's kept enders and denial index, without round
+        // 11's incarnation parts, kept Space rows and live-incarnation index,
+        // and without round 12's reader index and role extension.
         let _whole = (round < 9).then(crate::governance::without_unseen_reads);
         let _walk = (round < 10).then(crate::governance::without_enders_memo);
         let _scan = (round < 10).then(crate::governance::without_join_denial_index);
         let _rows = (round < 11).then(crate::governance::without_incarnation_parts);
         let _commit = (round < 11).then(crate::governance::without_kept_space_rows);
         let _live = (round < 11).then(crate::governance::without_live_incarnation_index);
+        let _readers = (round < 12).then(crate::governance::without_reader_index);
+        let _roles = (round < 12).then(crate::governance::without_role_extension);
         let fixture_started = Instant::now();
         let (inputs, ids) = checkpoint_life_with_leaves(checkpoints);
         let fixture_elapsed = fixture_started.elapsed();
+        let (visits, finding) = (
+            crate::governance::reader_visits(),
+            crate::governance::dependents_nanos(),
+        );
         let started = Instant::now();
         let evaluator = evaluate(&inputs);
         let elapsed = started.elapsed();
+        eprintln!(
+            "P1 readers {checkpoints}, round {round}: {} visited, finding them {:.1} ms",
+            crate::governance::reader_visits() - visits,
+            (crate::governance::dependents_nanos() - finding) as f64 / 1e6
+        );
         let measured = evaluator.measurements();
         let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
-        if round == 11 {
+        if round == 12 {
             totals.push(elapsed);
         }
         eprintln!(
@@ -302,7 +392,7 @@ fn measure_checkpoint_life_with_leaves() {
         );
     }
     eprintln!(
-        "P1 totals as of round 11, 10/20/40 checkpoints: {totals:?}, ratios {:.2} / {:.2}",
+        "P1 totals as of round 12, 10/20/40 checkpoints: {totals:?}, ratios {:.2} / {:.2}",
         totals[1].as_secs_f64() / totals[0].as_secs_f64(),
         totals[2].as_secs_f64() / totals[1].as_secs_f64()
     );

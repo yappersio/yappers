@@ -3656,6 +3656,40 @@ impl Graph {
         seen
     }
 
+    /// On `chain`, when no fork touches it, the highest sequence up to which
+    /// every record lies inside `frontier` ([`Graph::contains`]), and whether
+    /// a record above it may still lie inside (round 12): `None` on a forked
+    /// chain. On a linear chain a record lies inside when a stub's top there
+    /// lies above it, or a maximal operation's sequence is at least its own:
+    /// below the maximal's `held_from` by its sequence alone, and from there
+    /// as the one ancestor at its sequence. Above that, only a frontier with
+    /// no maxima on the chain that reads its loss's causal past, or an
+    /// incomplete one, may still hold a record.
+    pub(super) fn inside_up_to(&self, frontier: &Derived, chain: usize) -> Option<(u64, bool)> {
+        if self.chains[chain].forked {
+            return None;
+        }
+        let stubbed = frontier
+            .stubbed
+            .get(&chain)
+            .into_iter()
+            .flatten()
+            .map(|(top, _)| top.saturating_sub(1))
+            .max()
+            .unwrap_or(0);
+        Some(match frontier.maxima.get(&chain) {
+            Some(maxima) => {
+                let top = maxima
+                    .iter()
+                    .map(|maximal| self.nodes[*maximal].seq())
+                    .max()
+                    .unwrap_or(0);
+                (stubbed.max(top), frontier.incomplete)
+            }
+            None => (stubbed, frontier.partial_of.is_some()),
+        })
+    }
+
     /// Whether `node` lies inside `frontier`: an ancestor-or-self of one of
     /// its chain's maximal operations there. On a linear chain a record below
     /// a stub is inside by its sequence alone; once the chain forks, only the

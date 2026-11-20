@@ -1,8 +1,10 @@
 //! Round 9 (OWN-7, P1): a change judges no reader again whose every read of
 //! the changed record's bucket ignores it ([`super::super::rules::Unseen`]).
 //! Round 10: the kept enders of an incarnation and a join's denial index.
+//! Rounds 11 and 12: the live-incarnation index, the reader index and the
+//! role extension.
 //! Each must keep every verdict, for both peers and in every arrival order:
-//! the runs "with the skip" use all three, the runs without use none.
+//! the runs "with the skip" use all of them, the runs without use none.
 //! Linked as a child of governance/tests.rs.
 use super::growth_tests::pruned_first;
 use super::*;
@@ -71,6 +73,9 @@ fn skipping_readers_that_ignore_a_change_keeps_every_verdict() {
                 let _whole = crate::governance::without_unseen_reads();
                 let _walk = crate::governance::without_enders_memo();
                 let _scan = crate::governance::without_join_denial_index();
+                let _live = crate::governance::without_live_incarnation_index();
+                let _readers = crate::governance::without_reader_index();
+                let _roles = crate::governance::without_role_extension();
                 judged(room, &BTreeMap::new(), &inputs, false)
             };
             let stubs = pruned_first(&reference, &inputs, inputs.len() / 2);
@@ -86,6 +91,9 @@ fn skipping_readers_that_ignore_a_change_keeps_every_verdict() {
                 let _whole = (!skip).then(crate::governance::without_unseen_reads);
                 let _walk = (!skip).then(crate::governance::without_enders_memo);
                 let _scan = (!skip).then(crate::governance::without_join_denial_index);
+                let _live = (!skip).then(crate::governance::without_live_incarnation_index);
+                let _readers = (!skip).then(crate::governance::without_reader_index);
+                let _roles = (!skip).then(crate::governance::without_role_extension);
                 let runs = [
                     ("keep batch", judged(room, &BTreeMap::new(), &inputs, false)),
                     (

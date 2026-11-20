@@ -77,6 +77,40 @@ thread_local! {
     /// incarnation. Off, it walks every seen denial and incarnation, as
     /// before round 11.
     static LIVE_INCARNATION_INDEX: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Test-only: a role's snapshot extends the last one with the versions
+    /// that came since. Off, every snapshot folds the role whole, as before
+    /// round 12.
+    static ROLE_EXTENSION: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: how many role snapshots were folded whole on this thread.
+    static ROLE_FOLDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Test-only: how many role snapshots were folded whole on this thread.
+#[cfg(test)]
+pub(crate) fn role_folds() -> u64 {
+    ROLE_FOLDS.with(std::cell::Cell::get)
+}
+
+/// Test-only guard that restores the role extension on drop.
+#[cfg(test)]
+pub(crate) struct RoleExtensionGuard(bool);
+
+#[cfg(test)]
+impl Drop for RoleExtensionGuard {
+    fn drop(&mut self) {
+        ROLE_EXTENSION.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: every role snapshot folds the role whole while the guard
+/// lives.
+#[cfg(test)]
+pub(crate) fn without_role_extension() -> RoleExtensionGuard {
+    ROLE_EXTENSION.with(|flag| RoleExtensionGuard(flag.replace(false)))
 }
 
 /// Test-only guard that restores the live-incarnation index on drop.
@@ -593,6 +627,20 @@ struct MemoInner {
     /// since they last changed ([`Ctx::ended_by`]).
     #[cfg(test)]
     enders_checked: BTreeSet<(AccountId, NodeId)>,
+    /// Each role's last snapshot, kept after its entry is dropped so the
+    /// next one extends it with the versions that came since (round 12,
+    /// [`Ctx::extend_role`]); dropped once a version it read changes.
+    roles: BTreeMap<RoomOperationId, KeptRole>,
+}
+
+/// A role's last snapshot and what it was folded from (round 12): the
+/// bucket's length then, every record of the bucket then, and the deepest.
+#[derive(Debug)]
+struct KeptRole {
+    snapshot: Arc<RoleSnapshot>,
+    scanned: usize,
+    nodes: BTreeSet<NodeId>,
+    deepest: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -773,6 +821,7 @@ impl RuleMemo {
             inner.entries.clear();
             inner.deps.clear();
             inner.enders.clear();
+            inner.roles.clear();
             #[cfg(test)]
             inner.enders_checked.clear();
         }
@@ -800,6 +849,37 @@ impl RuleMemo {
             .get(&account)
             .and_then(|kept| kept.get(&incarnation))
             .map(|kept| kept.list.clone())
+    }
+
+    /// Takes `role`'s kept snapshot out, if any (round 12).
+    fn take_role(&self, graph: &Graph, role: RoomOperationId) -> Option<KeptRole> {
+        self.inner(graph).roles.remove(&role)
+    }
+
+    /// Keeps `role`'s snapshot for the next one to extend (round 12).
+    fn keep_role(&self, graph: &Graph, role: RoomOperationId, kept: KeptRole) {
+        self.inner(graph).roles.insert(role, kept);
+    }
+
+    /// Follows a change to `node`, stored, made present or judged to another
+    /// verdict (round 12): a kept role snapshot that read it is dropped, so
+    /// the next one folds the role whole. A record new to a role's bucket is
+    /// left to the next snapshot, which extends the kept one with it.
+    pub(super) fn record_changed(&self, graph: &Graph, node: NodeId) {
+        let mut inner = self.inner(graph);
+        if inner.roles.is_empty() {
+            return;
+        }
+        for watch in graph.touched(node) {
+            if let Watch::Subject(SubjectId::Role(role)) = watch
+                && inner
+                    .roles
+                    .get(&role)
+                    .is_some_and(|kept| kept.nodes.contains(&node))
+            {
+                inner.roles.remove(&role);
+            }
+        }
     }
 
     fn put_enders(
@@ -1077,7 +1157,7 @@ struct EveryoneSnapshot {
 }
 
 /// One role's effective versions and their derived values.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct RoleSnapshot {
     /// The versions and dropped bits feed the test-only pairwise oracle.
     #[cfg(test)]
@@ -1091,6 +1171,8 @@ struct RoleSnapshot {
     dropped: BTreeMap<NodeId, RoomPermissions>,
     reductions: Vec<(NodeId, RoomPermissions)>,
     chain: Option<BTreeMap<NodeId, usize>>,
+    /// The last effective version, in bucket order (round 12).
+    last: Option<NodeId>,
 }
 
 /// One override subject's effective versions and their derived values.
@@ -3127,7 +3209,46 @@ impl<'a> Ctx<'a> {
             return snapshot;
         }
         let subject = SubjectId::Role(role);
-        let versions: Vec<NodeId> = self.effective_of(subject).collect();
+        let bucket = self.graph.bucket(Watch::Subject(subject));
+        #[cfg(test)]
+        let extend = ROLE_EXTENSION.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let extend = true;
+        let (snapshot, kept) = match self.cuts.memo.take_role(self.graph, role) {
+            Some(kept) if extend => match self.extend_role(subject, kept, bucket) {
+                Some(extended) => extended,
+                None => self.fold_role(subject, bucket),
+            },
+            _ => self.fold_role(subject, bucket),
+        };
+        #[cfg(test)]
+        if rule_memo_cross_check() {
+            self.cross_check_role(role, &snapshot);
+            let (folded, _) = self.sibling().fold_role(subject, bucket);
+            assert_eq!(snapshot.maxima, folded.maxima, "role maxima");
+            assert_eq!(snapshot.chain, folded.chain, "role chain");
+            assert_eq!(snapshot.last, folded.last, "role last version");
+        }
+        self.cuts.memo.keep_role(self.graph, role, kept);
+        self.cuts.memo.put(
+            self.graph,
+            MemoKey::Role(role),
+            vec![Watch::Subject(subject)],
+            MemoValue::Role(Arc::clone(&snapshot)),
+        );
+        snapshot
+    }
+
+    /// One role's snapshot folded from every version in `bucket`, its
+    /// subject's bucket, with what the next snapshot extends it from.
+    fn fold_role(&self, subject: SubjectId, bucket: &[NodeId]) -> (Arc<RoleSnapshot>, KeptRole) {
+        #[cfg(test)]
+        ROLE_FOLDS.with(|folds| folds.set(folds.get() + 1));
+        let versions: Vec<NodeId> = bucket
+            .iter()
+            .copied()
+            .filter(|node| self.record(*node).verdict.is_effective())
+            .collect();
         let writes: Vec<NodeId> = versions
             .iter()
             .copied()
@@ -3196,6 +3317,7 @@ impl<'a> Ctx<'a> {
             .filter(|node| matches!(self.record(**node).action, Action::RoleUpdated(_)))
             .filter_map(|node| dropped.get(node).map(|bits| (*node, *bits)))
             .collect();
+        let last = versions.last().copied();
         let snapshot = Arc::new(RoleSnapshot {
             #[cfg(test)]
             versions,
@@ -3208,18 +3330,189 @@ impl<'a> Ctx<'a> {
             dropped,
             reductions,
             chain,
+            last,
         });
-        #[cfg(test)]
-        if rule_memo_cross_check() {
-            self.cross_check_role(role, &snapshot);
+        let kept = KeptRole {
+            snapshot: Arc::clone(&snapshot),
+            scanned: bucket.len(),
+            nodes: bucket.iter().copied().collect(),
+            deepest: bucket
+                .iter()
+                .map(|node| self.record(*node).depth)
+                .max()
+                .unwrap_or(0),
+        };
+        (snapshot, kept)
+    }
+
+    /// `kept`, a role's last snapshot, extended with the versions `bucket`
+    /// gained since (round 12): `None` when that is not exact, and the role
+    /// is folded whole. It is exact when the kept versions form one
+    /// supersedes chain and stay one with the new ones appended: every new
+    /// version supersedes, of the versions, exactly the one before it; it lies
+    /// deeper than every record the kept snapshot read, so none of those had
+    /// seen it; and none of those names it. Then, as the whole fold computes
+    /// them:
+    /// - the maxima are the kept ones no new write had seen, then the new
+    ///   writes no other new write had seen;
+    /// - each kept reduction loses the bits a new write gives again (the
+    ///   chain's suffix union grows by exactly those), and each new update
+    ///   drops what it removed less what a later new write gives again.
+    fn extend_role(
+        &self,
+        subject: SubjectId,
+        kept: KeptRole,
+        bucket: &[NodeId],
+    ) -> Option<(Arc<RoleSnapshot>, KeptRole)> {
+        let KeptRole {
+            snapshot: mut extended,
+            scanned,
+            mut nodes,
+            mut deepest,
+        } = kept;
+        let tail = bucket.get(scanned..)?;
+        let chain = extended.chain.as_ref()?;
+        let fresh: Vec<NodeId> = tail
+            .iter()
+            .copied()
+            .filter(|node| self.record(*node).verdict.is_effective())
+            .collect();
+        let is_write = |node: NodeId| {
+            matches!(
+                self.record(node).action,
+                Action::RoleDefined(_) | Action::RoleUpdated(_)
+            )
+        };
+        let positions_after = |node: NodeId| chain.contains_key(&node) || fresh.contains(&node);
+        let mut previous = extended.last;
+        for version in &fresh {
+            let record = self.record(*version);
+            if record.depth <= deepest {
+                return None;
+            }
+            let named_by_kept = self
+                .graph
+                .namers
+                .get(&record.id())
+                .into_iter()
+                .flatten()
+                .any(|namer| chain.contains_key(namer));
+            if named_by_kept {
+                return None;
+            }
+            let supersedes = &record
+                .header
+                .writes
+                .as_slice()
+                .iter()
+                .find(|write| SubjectId::of(&write.subject) == subject)?
+                .supersedes;
+            let superseded: Vec<NodeId> = supersedes
+                .as_slice()
+                .iter()
+                .filter_map(|id| self.graph.get(*id))
+                .filter(|node| positions_after(*node))
+                .collect();
+            if superseded != previous.into_iter().collect::<Vec<_>>() {
+                return None;
+            }
+            previous = Some(*version);
         }
-        self.cuts.memo.put(
-            self.graph,
-            MemoKey::Role(role),
-            vec![Watch::Subject(subject)],
-            MemoValue::Role(Arc::clone(&snapshot)),
+        let new_writes: Vec<NodeId> = fresh
+            .iter()
+            .copied()
+            .filter(|node| is_write(*node))
+            .collect();
+        let given_again = new_writes.iter().fold(RoomPermissions::NONE, |mask, node| {
+            mask.union(self.mask_of(*node))
+        });
+        let snapshot = Arc::make_mut(&mut extended);
+        let start = snapshot.chain.as_ref().map_or(0, BTreeMap::len);
+        let positions = snapshot.chain.as_mut()?;
+        for (offset, version) in fresh.iter().enumerate() {
+            positions.insert(*version, start + offset);
+        }
+        #[cfg(test)]
+        snapshot.versions.extend(fresh.iter().copied());
+        snapshot.deletions.extend(
+            fresh
+                .iter()
+                .copied()
+                .filter(|node| matches!(self.record(*node).action, Action::RoleDeleted(_))),
         );
-        snapshot
+        let mut maxima: Vec<NodeId> = snapshot
+            .maxima
+            .iter()
+            .copied()
+            .filter(|kept| {
+                !new_writes
+                    .iter()
+                    .any(|write| self.dominates(*write, subject, *kept))
+            })
+            .collect();
+        maxima.extend(new_writes.iter().copied().filter(|write| {
+            !new_writes
+                .iter()
+                .any(|other| other != write && self.dominates(*other, subject, *write))
+        }));
+        snapshot.mask = maxima
+            .iter()
+            .map(|node| self.mask_of(*node))
+            .reduce(RoomPermissions::intersection)
+            .unwrap_or(RoomPermissions::NONE);
+        snapshot.maxima = maxima;
+        snapshot.had = snapshot.had.union(given_again);
+        if snapshot
+            .reductions
+            .iter()
+            .any(|(_, bits)| bits.intersection(given_again) != RoomPermissions::NONE)
+        {
+            snapshot.reductions = snapshot
+                .reductions
+                .iter()
+                .map(|(update, bits)| (*update, bits.difference(given_again)))
+                .filter(|(_, bits)| *bits != RoomPermissions::NONE)
+                .collect();
+        }
+        #[cfg(test)]
+        {
+            snapshot.dropped = snapshot
+                .dropped
+                .iter()
+                .map(|(update, bits)| (*update, bits.difference(given_again)))
+                .filter(|(_, bits)| *bits != RoomPermissions::NONE)
+                .collect();
+        }
+        for (index, write) in new_writes.iter().enumerate() {
+            if !matches!(self.record(*write).action, Action::RoleUpdated(_)) {
+                continue;
+            }
+            let later = new_writes[index + 1..]
+                .iter()
+                .fold(RoomPermissions::NONE, |mask, node| {
+                    mask.union(self.mask_of(*node))
+                });
+            let bits = self.removed_bits(*write).difference(later);
+            if bits != RoomPermissions::NONE {
+                snapshot.reductions.push((*write, bits));
+                #[cfg(test)]
+                snapshot.dropped.insert(*write, bits);
+            }
+        }
+        snapshot.writes.extend(new_writes);
+        snapshot.last = previous;
+        nodes.extend(tail.iter().copied());
+        deepest = tail
+            .iter()
+            .map(|node| self.record(*node).depth)
+            .fold(deepest, u32::max);
+        let kept = KeptRole {
+            snapshot: Arc::clone(&extended),
+            scanned: bucket.len(),
+            nodes,
+            deepest,
+        };
+        Some((extended, kept))
     }
 
     pub(super) fn deletions(&self, role: RoomOperationId) -> Vec<NodeId> {
@@ -4526,6 +4819,7 @@ impl<'a> Ctx<'a> {
         // The caller writes this verdict next only when it differs: every
         // memo that read a subject this record writes may then be stale.
         if verdict != before {
+            self.cuts.memo.record_changed(self.graph, node);
             self.cuts
                 .memo
                 .invalidate(self.graph, &Watch::Id(self.record(node).id()));

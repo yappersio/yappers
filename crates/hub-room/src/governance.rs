@@ -313,6 +313,10 @@ pub(crate) use graph::{
     without_self_denial_cross_check, without_self_denial_index,
 };
 #[cfg(test)]
+pub(crate) use reader_index::{dependents_nanos, reader_visits, without_reader_index};
+#[cfg(test)]
+pub(crate) use rules::{role_folds, without_role_extension};
+#[cfg(test)]
 pub(crate) use rules::{
     without_enders_memo, without_join_denial_index, without_live_incarnation_index,
     without_ownership_chain_memo, without_unseen_reads, without_unseen_skip_cross_check,
@@ -321,6 +325,7 @@ pub(crate) use rules::{
 pub(crate) use state::{without_incarnation_parts, without_kept_space_rows};
 mod input;
 mod member_chains;
+mod reader_index;
 mod rules;
 mod sharded;
 mod state;
@@ -627,8 +632,9 @@ pub struct GovernanceEvaluator {
     now_ms: u64,
     graph: Graph,
     cuts: Cuts,
-    /// Each thing a judgment read, to the records whose judgment read it.
-    readers: BTreeMap<Watch, BTreeSet<NodeId>>,
+    /// Each thing a judgment read, to the records whose judgment read it,
+    /// indexed by how they read it (round 12).
+    readers: reader_index::Readers,
     /// What each record's last judgment read, by record.
     reads: Vec<Vec<Watch>>,
     /// The watches each record's last judgment read only through a site that
@@ -726,7 +732,7 @@ impl GovernanceEvaluator {
             now_ms,
             graph,
             cuts: Cuts::default(),
-            readers: BTreeMap::new(),
+            readers: reader_index::Readers::default(),
             reads: Vec::new(),
             unseen: Vec::new(),
             #[cfg(test)]
@@ -1223,6 +1229,7 @@ impl GovernanceEvaluator {
             touch(&mut self.tracker, &self.graph, *node);
             // A record stored or made present changes what a kept rules value
             // read by id or through a bucket, whatever its verdict.
+            self.cuts.memo.record_changed(&self.graph, *node);
             self.cuts
                 .memo
                 .invalidate(&self.graph, &Watch::Id(self.graph.nodes[*node].id()));
@@ -1301,7 +1308,7 @@ impl GovernanceEvaluator {
                 watches.extend(self.graph.touched(*node));
             }
             for watch in &watches {
-                for reader in self.readers.get(watch).into_iter().flatten() {
+                for reader in self.readers.every(watch).iter() {
                     if !removed.contains(reader) {
                         self.mark(&mut dirty, *reader);
                     }
@@ -1325,7 +1332,7 @@ impl GovernanceEvaluator {
             for account in accounts {
                 for incarnation in rules::incarnation_records_of(&self.graph, account) {
                     let watch = Watch::IncarnationEnds(self.graph.nodes[incarnation].id());
-                    for reader in self.readers.get(&watch).into_iter().flatten() {
+                    for reader in self.readers.every(&watch).iter() {
                         if !removed.contains(reader) {
                             self.mark(&mut dirty, *reader);
                         }
@@ -1411,10 +1418,14 @@ impl GovernanceEvaluator {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clear();
-        for readers in self.readers.values_mut() {
-            *readers = readers.iter().filter_map(new).collect();
+        // The readers are indexed by chain and sequence, which the new
+        // numbering keeps; they are put back under their new numbers.
+        self.readers = reader_index::Readers::default();
+        for node in 0..self.reads.len() {
+            let place = self.place(node);
+            self.readers
+                .add(node, place, &self.reads[node], &self.unseen[node]);
         }
-        self.readers.retain(|_, readers| !readers.is_empty());
         self.deferred = self.deferred.iter().filter_map(new).collect();
         self.future_dated = self.future_dated.iter().filter_map(new).collect();
         self.cuts.renumber(&map);
@@ -1765,7 +1776,7 @@ impl GovernanceEvaluator {
         };
         for incarnation in incarnations {
             let watch = Watch::IncarnationEnds(self.graph.nodes[incarnation].id());
-            for reader in self.readers.get(&watch).into_iter().flatten() {
+            for reader in self.readers.every(&watch).iter() {
                 dirty.insert((self.graph.nodes[*reader].depth, *reader));
             }
             if let Some(tracker) = &mut self.tracker {
@@ -1781,12 +1792,7 @@ impl GovernanceEvaluator {
         if !self.cuts.memo.take_chain_dropped() {
             return;
         }
-        for reader in self
-            .readers
-            .get(&Watch::OwnershipChain)
-            .into_iter()
-            .flatten()
-        {
+        for reader in &self.readers.every(&Watch::OwnershipChain) {
             dirty.insert((self.graph.nodes[*reader].depth, *reader));
         }
         if let Some(tracker) = &mut self.tracker {
@@ -1798,34 +1804,254 @@ impl GovernanceEvaluator {
     /// bucket `node` writes into, unless every site that read the bucket
     /// ignores `node` for that reader (round 9: see [`Unseen`]). Only a
     /// present record is ignored; a read by id is always whole.
+    ///
+    /// Round 12: the readers are visited through the reader index
+    /// ([`reader_index`]), so a reader whose read the change ignores by its
+    /// place alone is counted, never visited.
     fn dependents(&self, node: NodeId) -> BTreeSet<NodeId> {
+        #[cfg(test)]
+        let started = std::time::Instant::now();
+        let dependents = self.dependents_untimed(node);
+        #[cfg(test)]
+        reader_index::note_dependents_nanos(started.elapsed().as_nanos() as u64);
+        dependents
+    }
+
+    /// [`Self::dependents`], untimed.
+    fn dependents_untimed(&self, node: NodeId) -> BTreeSet<NodeId> {
+        #[cfg(test)]
+        if !reader_index::reader_index() {
+            return self.dependents_by_walk(node, true);
+        }
         let id = Watch::Id(self.graph.nodes[node].id());
-        let mut dependents: BTreeSet<NodeId> = self
-            .readers
-            .get(&id)
-            .into_iter()
-            .flatten()
-            .copied()
-            .collect();
+        let mut dependents = self.readers.every(&id);
         let present = self.graph.nodes[node].is_present();
         for watch in self.graph.touched(node) {
-            for reader in self.readers.get(&watch).into_iter().flatten() {
-                if dependents.contains(reader) {
+            for reader in self.readers.whole(&watch) {
+                self.weigh(&mut dependents, reader, &watch, node, present);
+            }
+            self.denial_readers(&mut dependents, &watch, node, present);
+            self.seen_readers(&mut dependents, &watch, node, present);
+        }
+        #[cfg(test)]
+        if rules::cross_check_unseen_skips() {
+            assert_eq!(
+                dependents,
+                self.dependents_by_walk(node, false),
+                "the indexed readers of {} differ",
+                self.describe(node)
+            );
+        }
+        dependents
+    }
+
+    /// Adds `reader` to `dependents` unless every site through which it read
+    /// `watch` ignores `changed`, a record that is present when `present`.
+    fn weigh(
+        &self,
+        dependents: &mut BTreeSet<NodeId>,
+        reader: NodeId,
+        watch: &Watch,
+        changed: NodeId,
+        present: bool,
+    ) {
+        #[cfg(test)]
+        reader_index::note_visits(1);
+        if dependents.contains(&reader) {
+            return;
+        }
+        if present && self.ignores(reader, watch, changed) {
+            self.note_skipped(reader);
+            return;
+        }
+        dependents.insert(reader);
+    }
+
+    /// The readers of `watch` that weigh only denials outside their
+    /// frontier: a present record that is no denial affects none of them.
+    fn denial_readers(
+        &self,
+        dependents: &mut BTreeSet<NodeId>,
+        watch: &Watch,
+        changed: NodeId,
+        present: bool,
+    ) {
+        use hub_core::room_scoped_control::DecodedRoomScopedControlAction as Action;
+        let Some(readers) = self.readers.denials(watch) else {
+            return;
+        };
+        let record = &self.graph.nodes[changed];
+        if present && !matches!(record.action, Action::Denial(_)) {
+            self.note_skips(readers.iter().copied());
+            return;
+        }
+        for reader in readers {
+            self.weigh(dependents, *reader, watch, changed, present);
+        }
+    }
+
+    /// The readers of `watch` that weigh only what they had not seen on one
+    /// subject. A present record ignores such a reader when it had seen it
+    /// there ([`subject::dominates`]). When neither its own chain nor the
+    /// reader's is forked and the subject is no checkpoint subject, that is
+    /// when its clock for the subject holds the reader's sequence: each clock
+    /// entry is a record of the holder's causal past, so the reader's clock
+    /// cannot hold the changed record back. Those readers are a prefix of the
+    /// chain's readers by sequence, counted and never visited; the rest are
+    /// all affected. Anything else is asked reader by reader. A reader that
+    /// also weighs denials outside its frontier is ignored by a denial only
+    /// within both bounds.
+    fn seen_readers(
+        &self,
+        dependents: &mut BTreeSet<NodeId>,
+        watch: &Watch,
+        changed: NodeId,
+        present: bool,
+    ) {
+        let Some(subjects) = self.readers.seen(watch) else {
+            return;
+        };
+        use hub_core::room_scoped_control::DecodedRoomScopedControlAction as Action;
+        let graph = &self.graph;
+        let record = &graph.nodes[changed];
+        let own = (record.seq(), changed);
+        let denial = matches!(record.action, Action::Denial(_));
+        for ((subject, also_denials), chains) in subjects {
+            let clock = (present
+                && !graph.chains[record.chain].forked
+                && !subject::is_checkpoint_subject(*subject, record.channel()))
+            .then(|| subject::derived_clock(graph, changed, *subject))
+            .flatten();
+            for (chain, readers) in chains {
+                let Some(clock) = clock.filter(|_| !graph.chains[*chain].forked) else {
+                    for (_, reader) in readers {
+                        self.weigh(dependents, *reader, watch, changed, present);
+                    }
+                    continue;
+                };
+                let held = clock.get(&graph.chains[*chain].chain_ref).unwrap_or(0);
+                // A reader that also weighs denials outside its frontier is
+                // ignored by a denial only when that frontier holds it too:
+                // on this chain, up to the sequence the frontier holds whole
+                // ([`Graph::inside_up_to`]); above it, each is asked when the
+                // frontier may still hold it, else it is affected.
+                let (ignored, ask) = match (*also_denials && denial, record.frontier.as_ref()) {
+                    (false, _) => (held, false),
+                    (true, None) => (0, false),
+                    (true, Some(frontier)) => match graph.inside_up_to(frontier, *chain) {
+                        Some((inside, ask)) => (held.min(inside), ask),
+                        None => (0, true),
+                    },
+                };
+                let above = (held.saturating_add(1), 0);
+                let lowest = (ignored.saturating_add(1), 0);
+                let affected = readers.range(above..).map(|(_, reader)| *reader);
+                #[cfg(test)]
+                let affected = affected.inspect(|_| reader_index::note_visits(1));
+                dependents.extend(affected);
+                for (_, reader) in readers.range(lowest..above) {
+                    if ask {
+                        self.weigh(dependents, *reader, watch, changed, present);
+                    } else {
+                        #[cfg(test)]
+                        reader_index::note_visits(1);
+                        dependents.insert(*reader);
+                    }
+                }
+                // A record never had seen itself.
+                if readers.contains(&own) && own.0 <= ignored {
+                    dependents.insert(changed);
+                }
+                self.note_seen_skips(readers, lowest, own);
+            }
+        }
+    }
+
+    /// Test-only bookkeeping of a reader a change did not judge again.
+    #[cfg_attr(not(test), allow(unused_variables))]
+    fn note_skipped(&self, reader: NodeId) {
+        #[cfg(test)]
+        {
+            self.skips
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if rules::cross_check_unseen_skips() {
+                self.skipped
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .insert(reader);
+            }
+        }
+    }
+
+    /// [`Self::note_skipped`] for readers skipped as a whole; they are
+    /// walked only while the oracle that judges them again is on.
+    #[cfg_attr(not(test), allow(unused_variables))]
+    fn note_skips(&self, readers: impl ExactSizeIterator<Item = NodeId>) {
+        #[cfg(test)]
+        {
+            self.skips
+                .fetch_add(readers.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            if rules::cross_check_unseen_skips() {
+                self.skipped
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .extend(readers);
+            }
+        }
+    }
+
+    /// [`Self::note_skips`] for one chain's readers below `above`, but the
+    /// changed record itself.
+    #[cfg_attr(not(test), allow(unused_variables))]
+    fn note_seen_skips(
+        &self,
+        readers: &reader_index::ChainReaders,
+        above: (u64, NodeId),
+        own: (u64, NodeId),
+    ) {
+        #[cfg(test)]
+        {
+            if rules::cross_check_unseen_skips() {
+                let below: Vec<NodeId> = readers
+                    .range(..above)
+                    .filter(|place| **place != own)
+                    .map(|(_, reader)| *reader)
+                    .collect();
+                self.note_skips(below.into_iter());
+            } else {
+                let after = readers.range(above..).count();
+                let mine = usize::from(readers.contains(&own) && own < above);
+                self.skips.fetch_add(
+                    (readers.len() - after - mine) as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+        }
+    }
+
+    /// Test-only: [`Self::dependents`] by walking every reader of each watch
+    /// `node` touches and asking each whether its reads ignore `node`, as
+    /// before round 12: the before path when `note`, and the oracle.
+    #[cfg(test)]
+    fn dependents_by_walk(&self, node: NodeId, note: bool) -> BTreeSet<NodeId> {
+        let id = Watch::Id(self.graph.nodes[node].id());
+        let mut dependents = self.readers.every(&id);
+        let present = self.graph.nodes[node].is_present();
+        for watch in self.graph.touched(node) {
+            for reader in self.readers.every(&watch) {
+                if note {
+                    reader_index::note_visits(1);
+                }
+                if dependents.contains(&reader) {
                     continue;
                 }
-                if present && self.ignores(*reader, &watch, node) {
-                    #[cfg(test)]
-                    {
-                        self.skipped
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner())
-                            .insert(*reader);
-                        self.skips
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if present && self.ignores(reader, &watch, node) {
+                    if note {
+                        self.note_skipped(reader);
                     }
                     continue;
                 }
-                dependents.insert(*reader);
+                dependents.insert(reader);
             }
         }
         dependents
@@ -2058,16 +2284,18 @@ impl GovernanceEvaluator {
 
     /// Records what `node`'s last judgment read.
     fn replace_reads(&mut self, node: NodeId, reads: JudgedReads) {
-        for watch in &self.reads[node] {
-            if let Some(readers) = self.readers.get_mut(watch) {
-                readers.remove(&node);
-            }
-        }
-        for watch in &reads.watches {
-            self.readers.entry(*watch).or_default().insert(node);
-        }
+        let place = self.place(node);
+        self.readers
+            .remove(node, place, &self.reads[node], &self.unseen[node]);
+        self.readers.add(node, place, &reads.watches, &reads.unseen);
         self.reads[node] = reads.watches;
         self.unseen[node] = reads.unseen;
+    }
+
+    /// A record's chain and sequence: where the reader index keeps it.
+    fn place(&self, node: NodeId) -> (usize, u64) {
+        let record = &self.graph.nodes[node];
+        (record.chain, record.seq())
     }
 }
 
