@@ -68,20 +68,22 @@ use super::{
     reaction_states,
 };
 
-/// One voter's votes leave in bounded pages: `room ++ 10 ++ topic ++ voter`.
-pub(super) const VOTER_DROP: u8 = 11;
+/// One voter's votes leave in bounded pages: `room ++ 12 ++ topic ++ voter`.
+/// The poll jobs take states 12 to 16 of the decrypt queue; state 11 is an
+/// attachment release row (`super::derived`'s `RELEASE`).
+pub(super) const VOTER_DROP: u8 = 12;
 /// One target's poll rows leave in bounded pages:
-/// `room ++ 11 ++ topic ++ target`.
-pub(super) const TARGET_DROP: u8 = 12;
+/// `room ++ 13 ++ topic ++ target`.
+pub(super) const TARGET_DROP: u8 = 13;
 /// One target's votes are judged again, from the cursor its value holds:
-/// `room ++ 12 ++ topic ++ target`.
-pub(super) const TARGET_RECOUNT: u8 = 13;
+/// `room ++ 14 ++ topic ++ target`.
+pub(super) const TARGET_RECOUNT: u8 = 14;
 /// One voter's votes are judged again through the reverse index:
-/// `room ++ 13 ++ topic ++ voter`.
-pub(super) const VOTER_RECOUNT: u8 = 14;
+/// `room ++ 15 ++ topic ++ voter`.
+pub(super) const VOTER_RECOUNT: u8 = 15;
 /// Every vote of a channel is judged again:
-/// `room ++ 14 ++ topic ++ zero`.
-pub(super) const CHANNEL_RECOUNT: u8 = 15;
+/// `room ++ 16 ++ topic ++ zero`.
+pub(super) const CHANNEL_RECOUNT: u8 = 16;
 
 const HIDDEN: &[u8] = b"hub.poll-hidden.v1";
 const SUMMARY: &[u8] = b"hub.poll-vote-summary.v1";

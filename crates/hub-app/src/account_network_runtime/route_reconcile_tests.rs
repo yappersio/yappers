@@ -1232,8 +1232,8 @@ fn delayed_old_publication_cannot_replace_a_newer_route_projection_and_store_cha
         .friend_private_decisions()
         .block(&fixture.device, peer, now_ms().unwrap())
         .unwrap();
-    let (new, new_receipt) = fixture.app.network_route_changes.published(local).unwrap();
-    assert!(new_receipt.generation() > old_receipt.generation());
+    // The block's own write leaves the remembered projection stale; it materializes no whole
+    // view, so the next reader publishes the newer one, as route planning does.
     assert!(
         !fixture
             .app
@@ -1242,6 +1242,8 @@ fn delayed_old_publication_cannot_replace_a_newer_route_projection_and_store_cha
             .receipt_is_current(&old_receipt)
             .unwrap()
     );
+    let (new, new_receipt) = fixture.app.action_projection(local).unwrap();
+    assert!(new_receipt.generation() > old_receipt.generation());
     assert!(
         fixture
             .app
