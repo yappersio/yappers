@@ -1084,10 +1084,10 @@ pub(crate) fn delete_instance_in_write(
                 break;
             }
             update_keys.push(key.to_vec());
-            if let Some(serial) = key.get(key.len().saturating_sub(8)..) {
-                if let Ok(serial) = <[u8; 8]>::try_from(serial) {
-                    updates_seen.push(u64::from_be_bytes(serial));
-                }
+            if let Some(serial) = key.get(key.len().saturating_sub(8)..)
+                && let Ok(serial) = <[u8; 8]>::try_from(serial)
+            {
+                updates_seen.push(u64::from_be_bytes(serial));
             }
             if update_keys.len() > WEBXDC_INSTANCE_UPDATE_LIMIT.updates {
                 break;
