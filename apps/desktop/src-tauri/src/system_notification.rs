@@ -277,8 +277,12 @@ fn clear_macos_delivered_notifications() {
 
     // The centre is nil for a process without a bundle identifier (an unbundled dev or
     // e2e binary); the generated binding assumes non-null and would panic.
-    let center: Option<Retained<NSUserNotificationCenter>> =
-        unsafe { msg_send![NSUserNotificationCenter::class(), defaultUserNotificationCenter] };
+    let center: Option<Retained<NSUserNotificationCenter>> = unsafe {
+        msg_send![
+            NSUserNotificationCenter::class(),
+            defaultUserNotificationCenter
+        ]
+    };
     if let Some(center) = center {
         center.removeAllDeliveredNotifications();
     }
