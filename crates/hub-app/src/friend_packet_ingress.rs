@@ -895,10 +895,11 @@ impl FriendPacketService for FriendPacketIngress {
 }
 
 /// Whether `content` is something its sender wrote on the DM side -- a DM, a reply, files, an
-/// edit, a reaction or a delete for everyone -- which a block keeps from ever taking effect
-/// (PM-16: a delete too, so a DM written before the block is not taken away by one written
-/// during it). A call, a stream or a profile card written during a block has expired or been
-/// replaced since.
+/// edit, a reaction, a delete for everyone or a mini app update -- which a block keeps from ever
+/// taking effect (PM-16: a delete too, so a DM written before the block is not taken away by one
+/// written during it; review H1: an update too, so a blocked friend cannot keep writing into an
+/// app shared before the block). The live DM pace applies to all of them. A call, a stream or a
+/// profile card written during a block has expired or been replaced since.
 fn peer_authored_dm_item(content: SupportedFriendPacketContent) -> bool {
     matches!(
         content,
@@ -908,6 +909,7 @@ fn peer_authored_dm_item(content: SupportedFriendPacketContent) -> bool {
             | SupportedFriendPacketContent::DirectMessageReaction
             | SupportedFriendPacketContent::DirectMessagePin
             | SupportedFriendPacketContent::DirectMessageDelete
+            | SupportedFriendPacketContent::DirectMessageAppUpdate
     )
 }
 

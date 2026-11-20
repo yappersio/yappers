@@ -3335,3 +3335,132 @@ async fn a_block_that_left_a_friendship_standing_ends_it_once() {
         "a removal already written is never written again"
     );
 }
+
+/// Review H1 (note 33): a mini app update its sender wrote while the recipient blocked it is
+/// ignored like a DM written then -- receipted, never applied -- straight from the sender's
+/// device or as its mailbox copy, so the instance's newest summary (the card line) stays the
+/// one written before the block. An update written after the unblock is applied.
+#[tokio::test]
+async fn an_app_update_written_during_a_block_is_never_applied() {
+    use hub_core::webxdc::{DirectMessageAppUpdate, WEBXDC_UPDATE_CONTENT_TYPE};
+    const BLOCKED_AT: u64 = 1_000_000;
+    const UNBLOCKED_AT: u64 = 1_600_000;
+    const INSTANCE: [u8; 16] = [0x51; 16];
+    let Friends { alice, bob } = friends().await;
+    alice
+        .app
+        .store()
+        .set_webxdc_storage_key(Some(hub_crypto::WebxdcStorageKey::for_device(
+            &alice.device,
+        )));
+    alice
+        .app
+        .store()
+        .webxdc_state()
+        .insert_instance(&hub_store::WebxdcInstance {
+            account: alice.account_id,
+            instance: INSTANCE,
+            context: hub_store::WebxdcContext::Dm,
+            created_by: bob.account_id,
+            peer: bob.account_id,
+            message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x52; 16]),
+            salt: [0x53; 32],
+            manifest_name: "Checklist".to_owned(),
+            icon_hash: None,
+            bundle: hub_store::WebxdcBundleRef {
+                content_id: hub_core::ids::ContentId::from_bytes([0x54; 32]),
+                ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([0x55; 32]),
+                ciphertext_bytes: 2,
+                plaintext_bytes: 1,
+                file_name: "checklist.xdc".to_owned(),
+                media_type: "application/x-webxdc".to_owned(),
+            },
+            next_sequence: 1,
+            next_serial: 1,
+            stored_updates: 0,
+            stored_bytes: 0,
+            dropped_updates: 0,
+            last_seen_serial: 0,
+            created_at_ms: 1,
+        })
+        .unwrap();
+    let app_update = |serial: u64, summary: &str, at_ms: u64| {
+        queue_packet(
+            &bob,
+            &alice,
+            ContentType::new(WEBXDC_UPDATE_CONTENT_TYPE.to_owned()).unwrap(),
+            &DirectMessageAppUpdate::encode(INSTANCE, serial, b"{}", summary, Vec::new()).unwrap(),
+            at_ms,
+        )
+    };
+    let summaries = || {
+        alice
+            .app
+            .store()
+            .webxdc_state()
+            .updates(alice.account_id, &INSTANCE, 0, 16)
+            .unwrap()
+            .into_iter()
+            .map(|update| update.summary)
+            .collect::<Vec<_>>()
+    };
+    let before = app_update(1, "before the block", BLOCKED_AT - 60_000);
+    deliver_dm(
+        &bob,
+        &alice,
+        &before,
+        Path::Direct {
+            now_ms: BLOCKED_AT - 59_000,
+        },
+    )
+    .unwrap();
+    assert_eq!(summaries(), vec!["before the block".to_owned()]);
+
+    let decisions = alice.app.friend_private_decisions();
+    let mut blocked = decisions
+        .block_ending_friendship(&alice.device, bob.account_id, BLOCKED_AT)
+        .unwrap();
+    let removal = blocked.ended.remove(0);
+    let direct = app_update(2, "written while blocked", BLOCKED_AT + 60_000);
+    let mailboxed = app_update(3, "written while blocked, mailbox", UNBLOCKED_AT - 1_000);
+    deliver_removal(&bob, removal);
+    decisions
+        .unblock(&alice.device, bob.account_id, UNBLOCKED_AT)
+        .unwrap();
+    befriend(&alice, &bob, UNBLOCKED_AT + 200, 150);
+
+    deliver_dm(
+        &bob,
+        &alice,
+        &direct,
+        Path::Direct {
+            now_ms: UNBLOCKED_AT + 3_000,
+        },
+    )
+    .expect("an update written during the block is receipted");
+    deliver_dm(&bob, &alice, &mailboxed, Path::Mailbox)
+        .expect("a mailbox copy written during the block is receipted");
+    assert_eq!(
+        summaries(),
+        vec!["before the block".to_owned()],
+        "an update written during the block is never applied"
+    );
+
+    let after = app_update(4, "after the unblock", UNBLOCKED_AT + 1_000);
+    deliver_dm(
+        &bob,
+        &alice,
+        &after,
+        Path::Direct {
+            now_ms: UNBLOCKED_AT + 4_000,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        summaries(),
+        vec![
+            "before the block".to_owned(),
+            "after the unblock".to_owned()
+        ]
+    );
+}
