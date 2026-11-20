@@ -67,7 +67,7 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
 /// such a bit grants nothing and asks for nothing.
 #[test]
 fn permission_mask_keeps_unknown_bits_which_grant_nothing() {
-    for bit in [22, 40, 63] {
+    for bit in [23, 40, 63] {
         for known in [0, RoomPermissions::ALL_ASSIGNABLE.bits()] {
             let bits = (1_u64 << bit) | known;
             let mask = RoomPermissions::from_bits(bits);
