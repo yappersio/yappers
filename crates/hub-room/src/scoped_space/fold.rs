@@ -3872,23 +3872,14 @@ fn authorize_channel_created(
     if !marks_expressions || created != ScopedAuthorization::Admit {
         return created;
     }
-    // Review M2: the expressions channel also takes manage_expressions, and
-    // the Space holds one. Channel creations name no causal parent, so this
-    // fold admits them in operation-id order: the lowest marked id wins, as
+    // Review M2: the expressions channel also takes manage_expressions, as
     // the evaluator's rule does.
-    let expressions = require_permission(
+    require_permission(
         state,
         operation,
         RoomPermissions::MANAGE_EXPRESSIONS,
         ScopedRejectReason::ExpressionsChannelCreatePermissionDenied,
-    );
-    if expressions != ScopedAuthorization::Admit {
-        return expressions;
-    }
-    if state.channels.values().any(|channel| channel.expressions) {
-        return ScopedAuthorization::Reject(ScopedRejectReason::ExpressionsChannelExists);
-    }
-    ScopedAuthorization::Admit
+    )
 }
 
 // Approval is read only in the issuance causal past; concurrent and future

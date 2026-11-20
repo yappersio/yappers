@@ -32,7 +32,7 @@ use super::{
     stub::Stub,
     subject::{self, SubjectId},
 };
-use crate::{ScopedRejectReason, scoped_space::marks_expressions_channel};
+use crate::ScopedRejectReason;
 
 /// A record's dense number: its place in arrival order, among the records
 /// a compaction kept ([`Graph::compact`]).
@@ -67,9 +67,6 @@ pub(super) enum Watch {
     /// Every record this build cannot apply whose unknown part is critical
     /// (P-FORWARD-COMPAT slice 4).
     CriticalUnknown,
-    /// Every text channel creation marked as the Space's expressions channel
-    /// (review M2): its rivals for the one pack channel.
-    ExpressionsChannels,
 }
 
 /// Whether a stored record is present (see the parent module's
@@ -2589,11 +2586,6 @@ impl Graph {
                 if denial.subject_account_id != record.author() =>
             {
                 touched.push(Watch::ForeignDenial(denial.subject_account_id));
-            }
-            DecodedRoomScopedControlAction::ChannelCreated(created)
-                if marks_expressions_channel(created) =>
-            {
-                touched.push(Watch::ExpressionsChannels);
             }
             _ => {}
         }

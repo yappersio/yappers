@@ -1495,9 +1495,11 @@ impl ScopedRoomUseCases {
     ) -> Result<Option<RoomChannelId>, ScopedProjectionError> {
         let local = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
+        // Review M2: of the marked channels that can hold the pack, the
+        // lowest channel id, so every reader of the same state picks one.
         Ok(state
             .channels()
-            .find(|(channel_id, channel)| {
+            .filter(|(channel_id, channel)| {
                 channel.expressions
                     && channel.archived.is_none()
                     && channel.channel_type == RoomChannelType::TEXT
@@ -1507,7 +1509,8 @@ impl ScopedRoomUseCases {
                         .any(|(grantee, _)| *grantee == RoomChannelAccessGrantee::Everyone)
                     && state.channel_access(local, *channel_id).is_some()
             })
-            .map(|(channel_id, _)| channel_id))
+            .map(|(channel_id, _)| channel_id)
+            .min())
     }
 
     /// The live items of `room_id`'s Space sticker pack, newest first
