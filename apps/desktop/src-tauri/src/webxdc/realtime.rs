@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hub_core::{ids::AccountId, webxdc::WebxdcInstanceId};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::sync::mpsc;
 
 use crate::{account_host, state::DesktopState};
@@ -130,7 +130,7 @@ impl RealtimeLink {
                     }
                 }
             });
-            announce(app, instance_hex, true);
+            announce(app, state, instance_hex, true);
         }
         *live = Some(Live {
             account,
@@ -165,13 +165,17 @@ impl RealtimeLink {
         live.state
             .webxdc_realtime_leave(live.account, live.instance);
         if let Some(app) = &live.app {
-            announce(app, &live.instance_hex, false);
+            announce(app, &live.state, &live.instance_hex, false);
         }
     }
 }
 
-fn announce(app: &AppHandle, instance: &str, live: bool) {
-    let _ = app.emit(
+/// Tells the page of the account that owns the view; a page bound to another
+/// account hears nothing.
+fn announce(app: &AppHandle, state: &DesktopState, instance: &str, live: bool) {
+    crate::account_events::emit_account(
+        app,
+        state.event_session_id(),
         REALTIME_EVENT,
         RealtimeChanged {
             instance: instance.to_owned(),

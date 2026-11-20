@@ -287,7 +287,8 @@ fn gif_and_sticker_markers_round_trip_in_their_even_fields() {
 fn an_unknown_even_field_is_kept_and_an_unknown_odd_field_is_unknown() {
     let mut value = payload(Some("GIF"), vec![]);
     value.ext.gif = Some(gif());
-    value.ext.unknown = postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[2, 14, 0])
+    // Field 16: 8 poll, 10 GIF, 12 sticker and 14 the mini app are known.
+    value.ext.unknown = postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[2, 16, 0])
         .unwrap()
         .unknown;
     let encoded = encode_canonical_body(&value).unwrap();
