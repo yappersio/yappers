@@ -80,12 +80,18 @@ fn rankable(graph: &Graph, node: NodeId) -> bool {
 
 /// The key of a self-loss (OWN-7): one subject's leave of itself, or one of
 /// its cutoffs naming that same leave. Many forks of one chain share it.
-fn self_loss_key(
-    graph: &Graph,
-    node: NodeId,
-) -> Option<(u8, AccountId, RoomOperationId, RoomScopeId)> {
+fn self_loss_key(graph: &Graph, node: NodeId) -> Option<GroupKey> {
     graph.self_loss_key(node)
 }
+
+/// A self-loss group's key: one subject's leaves of one incarnation, or its
+/// cutoffs naming one leave.
+type GroupKey = (u8, AccountId, RoomOperationId, RoomScopeId);
+
+/// The losses on one source key, by self-loss group (`None` for a loss in
+/// none), so a new loss passes over its own group's members, which never cut
+/// it, without visiting them one by one (round 9, OWN-7).
+type ByGroup = BTreeMap<Option<GroupKey>, BTreeSet<NodeId>>;
 
 /// Whom an ownership record makes the owner, and under which membership
 /// incarnation: the genesis its founder, under the genesis itself; an
@@ -145,16 +151,18 @@ pub(super) struct Cuts {
     components: BTreeMap<usize, Vec<NodeId>>,
     suppressed: BTreeMap<NodeId, ScopedRejectReason>,
     next_component: usize,
-    /// Each source key to the losses that take it (see [`taken_keys`]).
-    takers: BTreeMap<SourceKey, BTreeSet<NodeId>>,
-    /// Each source key to the losses that stand on it (see [`offered_keys`]).
-    standers: BTreeMap<SourceKey, BTreeSet<NodeId>>,
+    /// Each source key to the losses that take it (see [`taken_keys`]), by
+    /// self-loss group.
+    takers: BTreeMap<SourceKey, ByGroup>,
+    /// Each source key to the losses that stand on it (see [`offered_keys`]),
+    /// by self-loss group.
+    standers: BTreeMap<SourceKey, ByGroup>,
     /// Each loss's keys in `takers` and `standers`, to take it out again.
     keys: BTreeMap<NodeId, (Vec<SourceKey>, Vec<SourceKey>)>,
     /// Each self-loss to its group key: one subject's leaves of one
     /// incarnation, or its cutoffs naming one leave. No edge is ever added
     /// between two members.
-    self_group_of: BTreeMap<NodeId, (u8, AccountId, RoomOperationId, RoomScopeId)>,
+    self_group_of: BTreeMap<NodeId, GroupKey>,
     /// Every pair of losses checked for a cut, for tests that bound the work.
     #[cfg(test)]
     pub(super) checks: u64,
@@ -283,11 +291,22 @@ impl Cuts {
         for node in &new {
             let taken = taken_keys(graph, *node);
             let offered = offered_keys(graph, *node);
+            let group = self.self_group_of.get(node).copied();
             for key in &taken {
-                self.takers.entry(*key).or_default().insert(*node);
+                self.takers
+                    .entry(*key)
+                    .or_default()
+                    .entry(group)
+                    .or_default()
+                    .insert(*node);
             }
             for key in &offered {
-                self.standers.entry(*key).or_default().insert(*node);
+                self.standers
+                    .entry(*key)
+                    .or_default()
+                    .entry(group)
+                    .or_default()
+                    .insert(*node);
             }
             self.keys.insert(*node, (taken, offered));
         }
@@ -298,23 +317,26 @@ impl Cuts {
                 // Only a loss standing on a key this one takes, or taking a key
                 // it stands on, can share an edge with it.
                 let (taken, offered) = self.keys.get(node).cloned().unwrap_or_default();
+                // One subject's self-losses of one incarnation never cut each
+                // other (ADR 0063 R2), so its own group's members are passed
+                // over whole.
+                let ours = self.self_group_of.get(node).copied();
+                let outside = |by_group: &ByGroup| -> Vec<NodeId> {
+                    by_group
+                        .iter()
+                        .filter(|(group, _)| ours.is_none() || **group != ours)
+                        .flat_map(|(_, losses)| losses.iter().copied())
+                        .collect()
+                };
                 let mut others = BTreeSet::new();
                 for key in &taken {
-                    others.extend(self.standers.get(key).into_iter().flatten().copied());
+                    others.extend(self.standers.get(key).map(outside).unwrap_or_default());
                 }
                 for key in &offered {
-                    others.extend(self.takers.get(key).into_iter().flatten().copied());
+                    others.extend(self.takers.get(key).map(outside).unwrap_or_default());
                 }
                 for other in others {
                     if other == *node || (touched.contains(&other) && other < *node) {
-                        continue;
-                    }
-                    // One subject's self-losses of one incarnation never cut
-                    // each other (ADR 0063 R2).
-                    if let (Some(ours), Some(theirs)) =
-                        (self.self_group_of.get(node), self.self_group_of.get(&other))
-                        && ours == theirs
-                    {
                         continue;
                     }
                     #[cfg(test)]
@@ -397,15 +419,23 @@ impl Cuts {
                 continue;
             }
             self.rankable.remove(node);
-            self.self_group_of.remove(node);
+            let group = self.self_group_of.remove(node);
             if let Some((taken, offered)) = self.keys.remove(node) {
                 for key in taken {
-                    if let Some(losses) = self.takers.get_mut(&key) {
+                    if let Some(losses) = self
+                        .takers
+                        .get_mut(&key)
+                        .and_then(|by_group| by_group.get_mut(&group))
+                    {
                         losses.remove(node);
                     }
                 }
                 for key in offered {
-                    if let Some(losses) = self.standers.get_mut(&key) {
+                    if let Some(losses) = self
+                        .standers
+                        .get_mut(&key)
+                        .and_then(|by_group| by_group.get_mut(&group))
+                    {
                         losses.remove(node);
                     }
                 }
@@ -477,7 +507,7 @@ impl Cuts {
             .filter_map(|(node, reason)| Some((new(node)?, *reason)))
             .collect();
         for index in [&mut self.takers, &mut self.standers] {
-            for losses in index.values_mut() {
+            for losses in index.values_mut().flat_map(BTreeMap::values_mut) {
                 *losses = set(losses);
             }
         }

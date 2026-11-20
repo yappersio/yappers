@@ -82,6 +82,8 @@ use crate::{
 
 mod lines;
 mod tracker;
+#[cfg(test)]
+pub(crate) use tracker::{without_incarnation_parts, without_kept_space_rows};
 
 pub use lines::BundleEpochStanding;
 pub(super) use tracker::StateTracker;
@@ -400,10 +402,23 @@ pub struct GovernanceState {
     /// Each account to the effective invites to it, neither accepted nor
     /// cancelled, a join through which stands against its denials.
     open_invites: Sharded<AccountId, BTreeSet<RoomOperationId>>,
+    /// The count and root of the Space's current-state rows
+    /// ([`Self::space_checkpoint_entries`]), as the tracker that built this
+    /// state kept them one key at a time (round 11); `None` when no tracker
+    /// did, and the rows are then committed whole.
+    space_rows: KeptRowsCommitment,
     /// Each effective channel access revocation, to the channel and grantee
     /// of the grant it revoked: one descriptor per revocation, never one
     /// take per member it reaches (rules lane R2, D1).
     access_revocations: Sharded<RoomOperationId, (RoomChannelId, RoomChannelAccessGrantee)>,
+    /// Each channel to its access revocations of one member grant, by
+    /// account: the index `unrecorded_losses_among` reads instead of every
+    /// revocation once per candidate.
+    access_by_member: Sharded<RoomChannelId, BTreeMap<AccountId, BTreeSet<RoomOperationId>>>,
+    /// Each channel to its access revocations of one role grant, by role.
+    access_by_role: Sharded<RoomChannelId, BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>>,
+    /// Each channel to its access revocations of an everyone grant.
+    access_by_everyone: Sharded<RoomChannelId, BTreeSet<RoomOperationId>>,
     /// Each effective role reduction or deletion that reaches a channel, to
     /// its role: one descriptor per loss, never one take per holder (rules
     /// lane R2, D2).
@@ -476,11 +491,15 @@ impl GovernanceState {
             permission_syncs: Sharded::default(),
             incarnations: Sharded::default(),
             members: Sharded::default(),
+            space_rows: KeptRowsCommitment(None),
             role_member_counts: Sharded::default(),
             report_moderators: 0,
             bans: Sharded::default(),
             open_invites: Sharded::default(),
             access_revocations: Sharded::default(),
+            access_by_member: Sharded::default(),
+            access_by_role: Sharded::default(),
+            access_by_everyone: Sharded::default(),
             role_losses: Sharded::default(),
             role_channels: Sharded::default(),
             takes: Sharded::default(),
@@ -588,6 +607,9 @@ impl GovernanceState {
             bans,
             open_invites,
             access_revocations,
+            access_by_member,
+            access_by_role,
+            access_by_everyone,
             role_losses,
             role_channels,
             takes,
@@ -658,6 +680,42 @@ fn grantee_entry(entry: CheckpointEntry, grantee: RoomChannelAccessGrantee) -> C
     }
 }
 
+/// The count and root of the Space's current-state rows as a tracker kept
+/// them (round 11). It is a cache of what the rows commit to, so it compares
+/// equal to any other: two states are equal when their rows are, and those
+/// are compared field by field.
+#[derive(Clone, Copy, Debug)]
+struct KeptRowsCommitment(Option<(u32, [u8; 32])>);
+
+impl PartialEq for KeptRowsCommitment {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for KeptRowsCommitment {}
+
+/// What one group of the Space's current-state rows is keyed by (round 11):
+/// the settings, or one member, account, denial, role, category or join
+/// link. A change to the state reaches the rows of the keys it touched only,
+/// so the Space's row set is kept one key at a time
+/// ([`super::state::tracker`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum SpaceRowKey {
+    /// The genesis, the Everyone mask, the owner and the Space's settings.
+    Settings,
+    Member(AccountId),
+    Incarnations(AccountId),
+    Bans(AccountId),
+    Denial(RoomOperationId),
+    DeviceFixes(AccountId),
+    Role(RoomOperationId),
+    OpenInvites(AccountId),
+    Category(RoomCategoryId),
+    CategoryOverrides(RoomCategoryId),
+    JoinLink(RoomOperationId),
+}
+
 impl GovernanceState {
     /// Narrow test oracle available to the reused fold test module.
     #[cfg(test)]
@@ -671,6 +729,18 @@ impl GovernanceState {
         }
     }
 
+    /// The count and root the Space's current-state rows commit to: the
+    /// kept ones when this state's tracker kept them (round 11), else every
+    /// row committed afresh. Both are the same set root.
+    pub(super) fn space_rows_commitment(&self) -> (u32, [u8; 32]) {
+        self.space_rows.0.unwrap_or_else(|| {
+            hub_core::governance_checkpoint::checkpoint_set_root(
+                hub_core::governance_checkpoint::CheckpointList::State,
+                self.space_checkpoint_entries().iter().map(Vec::as_slice),
+            )
+        })
+    }
+
     /// The Space's current-state rows a Space checkpoint commits to
     /// (P-SPACE-CHECKPOINTS section 2): one per subject -- the genesis,
     /// owner and settings, each member, each account's incarnations and
@@ -679,191 +749,271 @@ impl GovernanceState {
     /// order. Nothing per record: the rows grow with the Space's subjects,
     /// never its history.
     pub(super) fn space_checkpoint_entries(&self) -> Vec<Vec<u8>> {
+        self.space_row_keys()
+            .flat_map(|key| self.space_rows_of(key))
+            .collect()
+    }
+
+    /// Every key of the Space's current-state rows ([`SpaceRowKey`]).
+    pub(super) fn space_row_keys(&self) -> impl Iterator<Item = SpaceRowKey> + '_ {
+        std::iter::once(SpaceRowKey::Settings)
+            .chain(
+                self.members
+                    .keys()
+                    .map(|account| SpaceRowKey::Member(*account)),
+            )
+            .chain(
+                self.incarnations
+                    .keys()
+                    .map(|account| SpaceRowKey::Incarnations(*account)),
+            )
+            .chain(self.bans.keys().map(|account| SpaceRowKey::Bans(*account)))
+            .chain(
+                self.denials
+                    .keys()
+                    .map(|denial| SpaceRowKey::Denial(*denial)),
+            )
+            .chain(
+                self.device_fixes
+                    .keys()
+                    .map(|account| SpaceRowKey::DeviceFixes(*account)),
+            )
+            .chain(self.roles.keys().map(|role| SpaceRowKey::Role(*role)))
+            .chain(
+                self.open_invites
+                    .keys()
+                    .map(|account| SpaceRowKey::OpenInvites(*account)),
+            )
+            .chain(
+                self.categories
+                    .keys()
+                    .map(|category| SpaceRowKey::Category(*category)),
+            )
+            .chain(
+                self.category_overrides
+                    .keys()
+                    .map(|category| SpaceRowKey::CategoryOverrides(*category)),
+            )
+            .chain(
+                self.join_links
+                    .keys()
+                    .map(|link| SpaceRowKey::JoinLink(*link)),
+            )
+    }
+
+    /// The Space's current-state rows under one key: none when the state
+    /// holds nothing there.
+    pub(super) fn space_rows_of(&self, key: SpaceRowKey) -> Vec<Vec<u8>> {
         let mut rows: Vec<Vec<u8>> = Vec::new();
         let mut push = |entry: CheckpointEntry| rows.push(entry.into_bytes());
-        if let Some(genesis) = &self.genesis {
-            push(
-                CheckpointEntry::new(row::GENESIS)
-                    .id(genesis.operation_id.as_bytes())
-                    .id(genesis.founder_account_id.as_bytes())
-                    .u64(genesis.default_member_permissions.bits())
-                    .bytes(
-                        &hub_core::codec::encode_canonical_body(&genesis.identity)
-                            .expect("validated genesis"),
-                    ),
-            );
-        }
-        // The everyone row is needed only when an effective update changes the founding mask.
-        if self
-            .genesis
-            .as_ref()
-            .is_some_and(|genesis| genesis.default_member_permissions != self.view.default_mask)
-        {
-            push(CheckpointEntry::new(row::EVERYONE).u64(self.view.default_mask.bits()));
-        }
-        if let Some(owner) = self.owner {
-            push(CheckpointEntry::new(row::OWNER).id(owner.as_bytes()));
-        }
-        if let Some(name) = &self.name {
-            push(CheckpointEntry::new(row::NAME).bytes(name.as_str().as_bytes()));
-        }
-        if let Some(description) = &self.description {
-            push(CheckpointEntry::new(row::DESCRIPTION).bytes(description.as_str().as_bytes()));
-        }
-        if self.archived {
-            push(CheckpointEntry::new(row::ARCHIVED));
-        }
-        if let Some(avatar) = &self.avatar {
-            push(CheckpointEntry::new(row::AVATAR).id(avatar.operation_id.as_bytes()));
-        }
-        if let Some((operation_id, policy)) = self.join_policy {
-            push(
-                CheckpointEntry::new(row::JOIN_POLICY)
-                    .id(operation_id.as_bytes())
-                    .u32(u32::from(policy.code())),
-            );
-        }
-        if let Some((operation_id, _)) = &self.infrastructure {
-            push(CheckpointEntry::new(row::INFRASTRUCTURE).id(operation_id.as_bytes()));
-        }
-        if let Some((operation_id, history)) = self.history_policy {
-            push(
-                CheckpointEntry::new(row::HISTORY_POLICY)
-                    .id(operation_id.as_bytes())
-                    .u32(u32::from(history.code())),
-            );
-        }
-        if let Some(settings) = &self.word_filter_settings {
-            push(CheckpointEntry::new(row::WORD_FILTER).id(settings.operation_id.as_bytes()));
-        }
-        for (page, version) in &self.word_filter_pages {
-            push(
-                CheckpointEntry::new(row::WORD_FILTER_PAGE)
-                    .u32(u32::from(*page))
-                    .id(version.operation_id.as_bytes()),
-            );
-        }
-        for (account, member) in self.members.iter() {
-            let mut entry = CheckpointEntry::new(row::MEMBER)
-                .id(account.as_bytes())
-                .id(member.membership.as_bytes())
-                .u64(
-                    self.permission_of(*account)
-                        .unwrap_or(RoomPermissions::NONE)
-                        .bits(),
-                )
-                .flag(member.admin)
-                .ids(member.appointments.iter())
-                .u32(u32::try_from(member.roles.len()).unwrap_or(u32::MAX));
-            for (role, assignments) in &member.roles {
-                entry = entry.id(role.as_bytes()).ids(assignments.iter());
-            }
-            push(entry);
-        }
-        for (account, incarnations) in self.incarnations.iter() {
-            push(
-                CheckpointEntry::new(row::INCARNATIONS)
-                    .id(account.as_bytes())
-                    .ids(incarnations.iter()),
-            );
-        }
-        for (account, bans) in self.bans.iter() {
-            push(
-                CheckpointEntry::new(row::BAN)
-                    .id(account.as_bytes())
-                    .ids(bans.iter()),
-            );
-        }
-        for (denial_id, denial) in self.denials.iter() {
-            push(
-                CheckpointEntry::new(row::DENIAL)
-                    .id(denial_id.as_bytes())
-                    .u32(u32::from(denial.kind.code()))
-                    .id(denial.subject_account_id.as_bytes())
-                    .ids(denial.ended.iter()),
-            );
-        }
-        for (account_id, fixes) in self.device_fixes.iter() {
-            for ((device_id, generation, fix_id), fix) in fixes {
-                let mut entry = CheckpointEntry::new(row::DEVICE_FIX)
-                    .id(fix_id.as_bytes())
-                    .id(account_id.as_bytes())
-                    .id(device_id.as_bytes())
-                    .u32(*generation)
-                    .id(fix.author.0.as_bytes())
-                    .u32(fix.author.1)
-                    .u32(u32::from(fix.first));
-                for (scope_id, (seq, top)) in &fix.tops {
-                    entry = entry
-                        .bytes(scope_id.as_bytes())
-                        .u64(*seq)
-                        .id(top.as_bytes());
+        match key {
+            SpaceRowKey::Settings => {
+                if let Some(genesis) = &self.genesis {
+                    push(
+                        CheckpointEntry::new(row::GENESIS)
+                            .id(genesis.operation_id.as_bytes())
+                            .id(genesis.founder_account_id.as_bytes())
+                            .u64(genesis.default_member_permissions.bits())
+                            .bytes(
+                                &hub_core::codec::encode_canonical_body(&genesis.identity)
+                                    .expect("validated genesis"),
+                            ),
+                    );
                 }
-                push(entry);
+                // The everyone row is needed only when an effective update changes the founding mask.
+                if self.genesis.as_ref().is_some_and(|genesis| {
+                    genesis.default_member_permissions != self.view.default_mask
+                }) {
+                    push(CheckpointEntry::new(row::EVERYONE).u64(self.view.default_mask.bits()));
+                }
+                if let Some(owner) = self.owner {
+                    push(CheckpointEntry::new(row::OWNER).id(owner.as_bytes()));
+                }
+                if let Some(name) = &self.name {
+                    push(CheckpointEntry::new(row::NAME).bytes(name.as_str().as_bytes()));
+                }
+                if let Some(description) = &self.description {
+                    push(
+                        CheckpointEntry::new(row::DESCRIPTION)
+                            .bytes(description.as_str().as_bytes()),
+                    );
+                }
+                if self.archived {
+                    push(CheckpointEntry::new(row::ARCHIVED));
+                }
+                if let Some(avatar) = &self.avatar {
+                    push(CheckpointEntry::new(row::AVATAR).id(avatar.operation_id.as_bytes()));
+                }
+                if let Some((operation_id, policy)) = self.join_policy {
+                    push(
+                        CheckpointEntry::new(row::JOIN_POLICY)
+                            .id(operation_id.as_bytes())
+                            .u32(u32::from(policy.code())),
+                    );
+                }
+                if let Some((operation_id, _)) = &self.infrastructure {
+                    push(CheckpointEntry::new(row::INFRASTRUCTURE).id(operation_id.as_bytes()));
+                }
+                if let Some((operation_id, history)) = self.history_policy {
+                    push(
+                        CheckpointEntry::new(row::HISTORY_POLICY)
+                            .id(operation_id.as_bytes())
+                            .u32(u32::from(history.code())),
+                    );
+                }
+                if let Some(settings) = &self.word_filter_settings {
+                    push(
+                        CheckpointEntry::new(row::WORD_FILTER).id(settings.operation_id.as_bytes()),
+                    );
+                }
+                for (page, version) in &self.word_filter_pages {
+                    push(
+                        CheckpointEntry::new(row::WORD_FILTER_PAGE)
+                            .u32(u32::from(*page))
+                            .id(version.operation_id.as_bytes()),
+                    );
+                }
             }
-        }
-        for (role_id, role) in self.roles.iter() {
-            push(
-                CheckpointEntry::new(row::ROLE)
-                    .id(role_id.as_bytes())
-                    .u64(role.permissions.bits())
-                    .bytes(role.name.as_str().as_bytes())
-                    .flag(role.hoist),
-            );
-        }
-        for (account, invites) in self.open_invites.iter() {
-            for invite_id in invites {
-                let Some(invite) = self.invites.get(invite_id) else {
-                    continue;
-                };
-                push(
-                    CheckpointEntry::new(row::OPEN_INVITE)
-                        .id(invite_id.as_bytes())
+            SpaceRowKey::Member(account) => {
+                if let Some(member) = self.members.get(&account) {
+                    let mut entry = CheckpointEntry::new(row::MEMBER)
                         .id(account.as_bytes())
-                        .id(invite.issuer_account_id.as_bytes())
-                        .u64(invite.expires_at_ms),
-                );
-            }
-        }
-        for (category_id, category) in self.categories.iter() {
-            push(
-                CheckpointEntry::new(row::CATEGORY)
-                    .id(category_id.as_bytes())
-                    .id(category.operation_id.as_bytes())
-                    .bytes(category.name.as_str().as_bytes())
-                    .bytes(category.order_key.as_bytes())
-                    .flag(category.archived),
-            );
-        }
-        // ADR 0061: each category's overrides.
-        for (category_id, overrides) in self.category_overrides.iter() {
-            use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
-            for (target, layer) in overrides {
-                if !layer.active {
-                    continue;
+                        .id(member.membership.as_bytes())
+                        .u64(
+                            self.permission_of(account)
+                                .unwrap_or(RoomPermissions::NONE)
+                                .bits(),
+                        )
+                        .flag(member.admin)
+                        .ids(member.appointments.iter())
+                        .u32(u32::try_from(member.roles.len()).unwrap_or(u32::MAX));
+                    for (role, assignments) in &member.roles {
+                        entry = entry.id(role.as_bytes()).ids(assignments.iter());
+                    }
+                    push(entry);
                 }
-                let entry = CheckpointEntry::new(row::CATEGORY_OVERRIDE).id(category_id.as_bytes());
-                let entry = match target {
-                    Target::Everyone => entry.u32(1),
-                    Target::Role { role_id } => entry.u32(2).id(role_id.as_bytes()),
-                    Target::Unknown { .. } => continue,
-                };
-                push(entry.u64(layer.allow.bits()).u64(layer.deny.bits()));
             }
-        }
-        // 6e E1: each link's creation, policy and what has named it.
-        for (link_id, link) in self.join_links.iter() {
-            push(
-                CheckpointEntry::new(row::JOIN_LINK)
-                    .id(link_id.as_bytes())
-                    .id(link.creator_account_id.as_bytes())
-                    .id(link.link_key.as_bytes())
-                    .u64(link.expires_at_ms.unwrap_or(0))
-                    .u32(u32::from(link.max_uses.unwrap_or(0)))
-                    .flag(link.requires_approval)
-                    .flag(self.join_link_revoked(*link_id))
-                    .u32(self.join_link_uses(*link_id)),
-            );
+            SpaceRowKey::Incarnations(account) => {
+                if let Some(incarnations) = self.incarnations.get(&account) {
+                    push(
+                        CheckpointEntry::new(row::INCARNATIONS)
+                            .id(account.as_bytes())
+                            .ids(incarnations.iter()),
+                    );
+                }
+            }
+            SpaceRowKey::Bans(account) => {
+                if let Some(bans) = self.bans.get(&account) {
+                    push(
+                        CheckpointEntry::new(row::BAN)
+                            .id(account.as_bytes())
+                            .ids(bans.iter()),
+                    );
+                }
+            }
+            SpaceRowKey::Denial(denial_id) => {
+                if let Some(denial) = self.denials.get(&denial_id) {
+                    push(
+                        CheckpointEntry::new(row::DENIAL)
+                            .id(denial_id.as_bytes())
+                            .u32(u32::from(denial.kind.code()))
+                            .id(denial.subject_account_id.as_bytes())
+                            .ids(denial.ended.iter()),
+                    );
+                }
+            }
+            SpaceRowKey::DeviceFixes(account_id) => {
+                let account_id = &account_id;
+                if let Some(fixes) = self.device_fixes.get(account_id) {
+                    for ((device_id, generation, fix_id), fix) in fixes {
+                        let mut entry = CheckpointEntry::new(row::DEVICE_FIX)
+                            .id(fix_id.as_bytes())
+                            .id(account_id.as_bytes())
+                            .id(device_id.as_bytes())
+                            .u32(*generation)
+                            .id(fix.author.0.as_bytes())
+                            .u32(fix.author.1)
+                            .u32(u32::from(fix.first));
+                        for (scope_id, (seq, top)) in &fix.tops {
+                            entry = entry
+                                .bytes(scope_id.as_bytes())
+                                .u64(*seq)
+                                .id(top.as_bytes());
+                        }
+                        push(entry);
+                    }
+                }
+            }
+            SpaceRowKey::Role(role_id) => {
+                if let Some(role) = self.roles.get(&role_id) {
+                    push(
+                        CheckpointEntry::new(row::ROLE)
+                            .id(role_id.as_bytes())
+                            .u64(role.permissions.bits())
+                            .bytes(role.name.as_str().as_bytes())
+                            .flag(role.hoist),
+                    );
+                }
+            }
+            SpaceRowKey::OpenInvites(account) => {
+                for invite_id in self.open_invites.get(&account).into_iter().flatten() {
+                    let Some(invite) = self.invites.get(invite_id) else {
+                        continue;
+                    };
+                    push(
+                        CheckpointEntry::new(row::OPEN_INVITE)
+                            .id(invite_id.as_bytes())
+                            .id(account.as_bytes())
+                            .id(invite.issuer_account_id.as_bytes())
+                            .u64(invite.expires_at_ms),
+                    );
+                }
+            }
+            SpaceRowKey::Category(category_id) => {
+                if let Some(category) = self.categories.get(&category_id) {
+                    push(
+                        CheckpointEntry::new(row::CATEGORY)
+                            .id(category_id.as_bytes())
+                            .id(category.operation_id.as_bytes())
+                            .bytes(category.name.as_str().as_bytes())
+                            .bytes(category.order_key.as_bytes())
+                            .flag(category.archived),
+                    );
+                }
+            }
+            SpaceRowKey::CategoryOverrides(category_id) => {
+                if let Some(overrides) = self.category_overrides.get(&category_id) {
+                    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+                    for (target, layer) in overrides {
+                        if !layer.active {
+                            continue;
+                        }
+                        let entry =
+                            CheckpointEntry::new(row::CATEGORY_OVERRIDE).id(category_id.as_bytes());
+                        let entry = match target {
+                            Target::Everyone => entry.u32(1),
+                            Target::Role { role_id } => entry.u32(2).id(role_id.as_bytes()),
+                            Target::Unknown { .. } => continue,
+                        };
+                        push(entry.u64(layer.allow.bits()).u64(layer.deny.bits()));
+                    }
+                }
+            }
+            SpaceRowKey::JoinLink(link_id) => {
+                if let Some(link) = self.join_links.get(&link_id) {
+                    push(
+                        CheckpointEntry::new(row::JOIN_LINK)
+                            .id(link_id.as_bytes())
+                            .id(link.creator_account_id.as_bytes())
+                            .id(link.link_key.as_bytes())
+                            .u64(link.expires_at_ms.unwrap_or(0))
+                            .u32(u32::from(link.max_uses.unwrap_or(0)))
+                            .flag(link.requires_approval)
+                            .flag(self.join_link_revoked(link_id))
+                            .u32(self.join_link_uses(link_id)),
+                    );
+                }
+            }
         }
         rows
     }
@@ -1750,18 +1900,50 @@ impl GovernanceState {
                     unrecorded.insert((loss, account));
                 }
             }
-            for (loss, (channel, _)) in self.access_revocations.iter() {
-                let incarnations = self.access_loss_incarnations(*loss, account);
-                if *channel == channel_id
-                    && !self.view.statement_free(*loss)
-                    && !self.records.contains_key(&(*loss, channel_id, account))
+            // Only this channel's revocations that reach the account: its
+            // member grants, the grants of its roles and everyone's, never
+            // every revocation once per candidate.
+            let mut reaching: BTreeSet<RoomOperationId> = self
+                .access_by_member
+                .get(&channel_id)
+                .and_then(|by_account| by_account.get(&account))
+                .into_iter()
+                .flatten()
+                .copied()
+                .collect();
+            for role in self
+                .members
+                .get(&account)
+                .into_iter()
+                .flat_map(|member| member.roles.keys())
+            {
+                reaching.extend(
+                    self.access_by_role
+                        .get(&channel_id)
+                        .and_then(|by_role| by_role.get(role))
+                        .into_iter()
+                        .flatten()
+                        .copied(),
+                );
+            }
+            reaching.extend(
+                self.access_by_everyone
+                    .get(&channel_id)
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            );
+            for loss in reaching {
+                let incarnations = self.access_loss_incarnations(loss, account);
+                if !self.view.statement_free(loss)
+                    && !self.records.contains_key(&(loss, channel_id, account))
                     && !incarnations.is_empty()
                     && (authors
                         || incarnations
                             .iter()
                             .any(|incarnation| cuts_lane(*incarnation)))
                 {
-                    unrecorded.insert((*loss, account));
+                    unrecorded.insert((loss, account));
                 }
             }
             for grant in self.view.grants.get(&account).into_iter().flatten() {
@@ -1876,6 +2058,59 @@ impl GovernanceState {
                 })
                 .collect(),
             _ => BTreeSet::new(),
+        }
+    }
+
+    /// Adds or removes one access revocation from the per-grantee index.
+    pub(super) fn index_access_revocation(
+        &mut self,
+        loss: RoomOperationId,
+        channel: RoomChannelId,
+        grantee: RoomChannelAccessGrantee,
+        add: bool,
+    ) {
+        fn update_key<K: Ord + Clone>(
+            index: &mut Sharded<RoomChannelId, BTreeMap<K, BTreeSet<RoomOperationId>>>,
+            channel: RoomChannelId,
+            key: K,
+            loss: RoomOperationId,
+            add: bool,
+        ) {
+            index.update(
+                channel,
+                |by_key| {
+                    if add {
+                        by_key.entry(key.clone()).or_default().insert(loss);
+                    } else if let Some(losses) = by_key.get_mut(&key) {
+                        losses.remove(&loss);
+                        if losses.is_empty() {
+                            by_key.remove(&key);
+                        }
+                    }
+                },
+                BTreeMap::is_empty,
+            );
+        }
+        match grantee {
+            RoomChannelAccessGrantee::Member { account_id, .. } => {
+                update_key(&mut self.access_by_member, channel, account_id, loss, add);
+            }
+            RoomChannelAccessGrantee::Role { role_id } => {
+                update_key(&mut self.access_by_role, channel, role_id, loss, add);
+            }
+            RoomChannelAccessGrantee::Everyone => {
+                self.access_by_everyone.update(
+                    channel,
+                    |losses| {
+                        if add {
+                            losses.insert(loss);
+                        } else {
+                            losses.remove(&loss);
+                        }
+                    },
+                    BTreeSet::is_empty,
+                );
+            }
         }
     }
 

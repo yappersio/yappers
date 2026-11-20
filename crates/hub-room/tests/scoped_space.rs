@@ -7109,15 +7109,13 @@ fn concurrent_cutoffs_intersect() {
 
 /// A denied member's governance after its cutoff has no effect (ADR 0055
 /// owner decision 28): MEMBER's invite, concurrent with MEMBER's kick, is
-/// admitted without effect, however canonical order folds them. The loss
-/// stops there (decision 92 as amended 2026-11-12, adversarial review G2): a
-/// loss counts at an acceptance only in the acceptance's causal past, so
-/// the join through the invite, which had not seen the kick, keeps its
-/// effect, and so does what the joiner builds on it -- whether or not the
-/// kicker had admitted the invite, and whether or not it had admitted the
-/// join.
+/// admitted without effect, however canonical order folds them. Since the
+/// owner decision of 2026-11-20 a kicked member's earlier invites stop
+/// working: the join through the invite has no effect unless the kick had
+/// seen it, whether or not the kicker had admitted the invite, and nothing
+/// the joiner builds on it stands. A join the kick had seen keeps its effect.
 #[test]
-fn a_kicked_members_invite_after_its_cutoff_has_no_effect_but_a_join_through_it_keeps_its() {
+fn a_kicked_members_invite_stops_working_for_a_join_the_kick_had_not_seen() {
     let space = build_small_space(member_permissions(RoomPermissions::INVITE.bits()));
     let outsider_key = device(3);
     let member_accept_id = space.member_accept_op.unsigned.operation_id;
@@ -7196,13 +7194,17 @@ fn a_kicked_members_invite_after_its_cutoff_has_no_effect_but_a_join_through_it_
         state.ineffective_reason(invite_id),
         Some(&ScopedRejectReason::AfterDenialCutoff)
     );
-    assert_eq!(state.membership(OUTSIDER), Some(join_id));
-    assert!(state.is_effective(outsider_invite_id));
+    assert_eq!(
+        state.ineffective_reason(join_id),
+        Some(&ScopedRejectReason::InviteIssuerLostRight)
+    );
+    assert!(!state.is_member(OUTSIDER));
+    assert!(!state.is_effective(outsider_invite_id));
     assert!(state.is_member(THIRD));
 
     // Had the kicker admitted MEMBER's invite, the kick would cut MEMBER's
-    // Space chain after it, and the join, which the kick had not seen nor
-    // had seen the kick, would keep its effect though signed after it.
+    // Space chain after it, and the invite would keep its effect, but the
+    // join, which the kick had not seen, still has none.
     let seeing_kick = kick(2, vec![invite_id, third_accept_id]);
     let mut ops = space.operations();
     ops.extend([invite.clone(), join.clone(), outsider_invite.clone()]);
@@ -7210,8 +7212,12 @@ fn a_kicked_members_invite_after_its_cutoff_has_no_effect_but_a_join_through_it_
     let state = reduce_scoped_space(space.room, &ops).unwrap();
     assert!(!state.is_member(MEMBER));
     assert!(state.is_effective(invite_id));
-    assert_eq!(state.membership(OUTSIDER), Some(join_id));
-    assert!(state.is_effective(outsider_invite_id));
+    assert_eq!(
+        state.ineffective_reason(join_id),
+        Some(&ScopedRejectReason::InviteIssuerLostRight)
+    );
+    assert!(!state.is_member(OUTSIDER));
+    assert!(!state.is_effective(outsider_invite_id));
 
     // Had it admitted the join too, all three would keep their effect.
     let later_kick = kick(2, vec![join_id, third_accept_id]);

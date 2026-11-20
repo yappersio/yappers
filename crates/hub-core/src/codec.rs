@@ -446,6 +446,19 @@ fn encode_canonical_body_with_limit<T: CanonicalBody>(
     Ok(encoded)
 }
 
+/// [`encode_canonical_body`] keeping a critical unknown nested region as data:
+/// the caller reports it as an opaque record (P-FORWARD-COMPAT slice 4). The
+/// body and its nested regions are still held to their shapes and caps.
+pub(crate) fn encode_canonical_body_opaque<T: CanonicalBody>(
+    value: &T,
+) -> Result<Vec<u8>, CanonicalWireError> {
+    value.validate_shape().map_err(shape_error::<T>)?;
+    validate_extensions(value)?;
+    let encoded = serialize_canonical(value, T::MAX_BODY_BYTES)?;
+    validate_canonical_body_len_with_limit::<T>(encoded.len(), T::MAX_BODY_BYTES)?;
+    Ok(encoded)
+}
+
 /// Serializes `value` with an empty extension region left off the end. A body longer than
 /// `max_body_bytes` even without the region is refused before it is written.
 fn serialize_canonical<T: CanonicalBody>(
@@ -517,6 +530,19 @@ pub(crate) fn validate_nested_body<T: CanonicalBody>(body: &T) -> Result<(), Can
     body.validate_nested_regions()?;
     if let Some(region) = body.extensions() {
         validate_nested_region(region, T::MAX_EXTENSION_BYTES, T::BODY_NAME)?;
+    }
+    Ok(())
+}
+
+/// [`validate_nested_body`] for a body whose critical unknown region is
+/// reported separately instead of refused: its size is still held to its cap
+/// (P-FORWARD-COMPAT D2).
+pub(crate) fn validate_nested_body_size<T: CanonicalBody>(
+    body: &T,
+) -> Result<(), CanonicalWireError> {
+    body.validate_nested_regions()?;
+    if let Some(region) = body.extensions() {
+        validate_region_size(region, T::MAX_EXTENSION_BYTES, T::BODY_NAME)?;
     }
     Ok(())
 }

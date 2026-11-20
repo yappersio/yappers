@@ -807,7 +807,10 @@ fn t14b_a_distinct_heirs_dispute_of_an_earlier_link_leaves_the_space_without_own
 
 /// OWN-4: a chain of handovers, about 1,000 offer and acceptance records,
 /// evaluates near-linearly: the owner queries index title records by link and
-/// offer instead of scanning every ownership record per judgment.
+/// offer, and each logical link's class is kept as it becomes present, so no
+/// judgment walks the handover chain (round 8). The timed evaluations run
+/// without the whole-past oracles; the smaller history is also evaluated with
+/// every oracle on and must judge alike.
 #[test]
 fn own4_a_thousand_title_records_stay_near_linear() {
     let cast = cast();
@@ -825,9 +828,33 @@ fn own4_a_thousand_title_records_stay_near_linear() {
             };
         }
         let inputs = story.inputs();
-        let started = std::time::Instant::now();
-        let evaluator = evaluate(&inputs);
-        timings.push(started.elapsed());
+        let checked = (handovers == 125).then(|| verdicts(&evaluate(&inputs)));
+        let (evaluator, elapsed) = {
+            let _no_oracles = without_oracles();
+            let started = std::time::Instant::now();
+            let evaluator = evaluate(&inputs);
+            (evaluator, started.elapsed())
+        };
+        if let Some(checked) = checked {
+            assert_eq!(
+                verdicts(&evaluator),
+                checked,
+                "the oracles judged otherwise"
+            );
+        }
+        // The same evaluation walking the handover chain per judgment, as
+        // before round 8: the before number of the measurement.
+        let walked = {
+            let _no_oracles = without_oracles();
+            let _no_index = crate::governance::without_link_class_index();
+            let started = std::time::Instant::now();
+            let walked = evaluate(&inputs);
+            let elapsed = started.elapsed();
+            assert_eq!(verdicts(&walked), verdicts(&evaluator));
+            elapsed
+        };
+        eprintln!("OWN-4 {handovers} handovers walking the chain per judgment: {walked:?}");
+        timings.push(elapsed);
         judged.push(evaluator.judgments());
         assert!(
             verdict(&evaluator, last).is_effective(),
@@ -837,20 +864,128 @@ fn own4_a_thousand_title_records_stay_near_linear() {
             evaluator.owner(),
             Some(if handovers % 2 == 1 { MEMBER } else { OWNER })
         );
+        let measured = evaluator.measurements();
         eprintln!(
-            "OWN-4 {handovers} handovers ({} title records): {:?}, judgments {}",
+            "OWN-4 {handovers} handovers ({} title records): {elapsed:?}, judgments {}; \
+             judgment {:.1} ms, settle {:.1} ms; by kind {:?}",
             handovers * 2,
-            timings.last(),
-            judged.last().unwrap_or(&0)
+            evaluator.judgments(),
+            measured.judgment_nanos as f64 / 1e6,
+            measured.settle_nanos as f64 / 1e6,
+            evaluator.judgment_kinds()
         );
     }
     assert!(
-        judged[1] < judged[0] * 8,
+        judged[1] < judged[0] * 5,
         "title-record judgments grew superlinearly: {judged:?}"
     );
+    // Four times the title records: about four times the time.
     assert!(
-        timings[1] < timings[0] * 12,
+        timings[1] < timings[0] * 6,
         "title-record evaluation grew superlinearly: {timings:?}"
+    );
+}
+
+/// Round 9: after `handovers` handovers ending at MEMBER, THIRD leaves, and
+/// then joins again through MEMBER's invite and leaves `handovers` times.
+/// Each leave reads the ownership chain (`owner_facing`).
+fn chain_readers(cast: &[Author], handovers: usize) -> Vec<GovernanceInput> {
+    let mut story = Story::new(cast, 6350, member_bits());
+    let (member, third) = join_both(&mut story);
+    let mut last = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
+    for hop in 0..handovers - 1 {
+        last = if hop % 2 == 0 {
+            story.hand_over(2, 0, OWNER, story.genesis, vec![last])
+        } else {
+            story.hand_over(0, 2, MEMBER, member, vec![last])
+        };
+    }
+    let mut previous = story.deny(
+        4,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        THIRD,
+        Some(third),
+        vec![last],
+    );
+    for _ in 0..handovers {
+        let invite = story.invite(2, THIRD, vec![previous]);
+        let rejoin = story.accept(4, invite, vec![invite]);
+        previous = story.deny(
+            4,
+            RoomScopedDenialKind::MEMBER_LEFT,
+            THIRD,
+            Some(rejoin),
+            vec![rejoin],
+        );
+    }
+    story.inputs()
+}
+
+/// Round 9: denials, purges and role changes read the ownership chain. It is
+/// kept in the rules memo with a wake-up from `propagate`, so twice the
+/// handovers and twice the readers cost about twice, and the chain is walked
+/// a bounded number of times rather than once per reader. Round 10: each
+/// rejoin weighs only the denials its invite had not seen, so acceptance
+/// judgments cost about twice too. The timed runs
+/// have the whole-past oracles off; the smaller history is also judged with
+/// every oracle on, the kept chain checked against a fresh walk at every
+/// read, and the same build without the memo gives the before numbers.
+#[test]
+fn ownership_chain_readers_stay_near_linear() {
+    let cast = cast();
+    let mut timings = Vec::new();
+    let mut walks = Vec::new();
+    let mut accepted = Vec::new();
+    for handovers in [61_usize, 121] {
+        let inputs = chain_readers(&cast, handovers);
+        let checked = (handovers == 61).then(|| verdicts(&evaluate(&inputs)));
+        // As of round 8 (every reader walks the chain), round 9 (the kept
+        // chain), round 10 (the kept enders and the join denial index) and
+        // round 11 (the live-incarnation index).
+        for round in [8, 9, 10, 11] {
+            let _walk = (round < 9).then(crate::governance::without_ownership_chain_memo);
+            let _enders = (round < 10).then(crate::governance::without_enders_memo);
+            let _scan = (round < 10).then(crate::governance::without_join_denial_index);
+            let _live = (round < 11).then(crate::governance::without_live_incarnation_index);
+            let _no_oracles = without_oracles();
+            let started = std::time::Instant::now();
+            let evaluator = evaluate(&inputs);
+            let elapsed = started.elapsed();
+            if let Some(checked) = &checked {
+                assert_eq!(&verdicts(&evaluator), checked, "round {round}");
+            }
+            assert_eq!(evaluator.owner(), Some(MEMBER));
+            assert!(!evaluator.state().is_member(THIRD));
+            let kinds = evaluator.judgment_kinds();
+            let acceptance_nanos = kinds
+                .get("TargetInviteAccepted")
+                .map_or(0, |(_, nanos)| *nanos);
+            eprintln!(
+                "chain readers, {handovers} handovers, round {round}: {elapsed:?}, judgments {}, \
+                 chain walks {}, acceptance judgment {:.1} ms; settle {:.1} ms; kinds {kinds:?}",
+                evaluator.judgments(),
+                evaluator.ownership_chain_walks(),
+                acceptance_nanos as f64 / 1e6,
+                evaluator.measurements().settle_nanos as f64 / 1e6,
+            );
+            if round == 11 {
+                timings.push(elapsed);
+                walks.push(evaluator.ownership_chain_walks());
+                accepted.push(acceptance_nanos);
+            }
+        }
+    }
+    assert!(
+        walks[1] <= walks[0] * 5 / 2,
+        "the ownership chain was walked per reader: {walks:?}"
+    );
+    assert!(
+        timings[1] <= timings[0] * 3,
+        "ownership chain readers grew superlinearly: {timings:?}"
+    );
+    assert!(
+        accepted[1] <= accepted[0] * 5 / 2,
+        "acceptance judgments grew superlinearly: {accepted:?}"
     );
 }
 
