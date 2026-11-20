@@ -19,6 +19,7 @@ import {
   useScopedVoiceDeviceFeedback,
 } from "./useScopedVoiceDeviceFeedback";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { CameraDeviceSelect } from "../calls/CameraDeviceSelect";
 
 import {
   loadScopedVoiceDevices,
@@ -48,7 +49,7 @@ const PUSH_TO_TALK = "push_to_talk";
  * The voice settings (design-system 10.3, 10.12.5), shared by the settings
  * popover of the voice panel and the stage bar and by the settings page's
  * voice section: the input and output device (a device that disappeared stays
- * shown as unavailable, never switched silently), voice activity or push to
+ * shown as unavailable, never switched silently), the camera on a desktop, voice activity or push to
  * talk, push to talk's key in a row that is disabled rather than removed
  * under voice activity, and whether the key also works while another app is
  * focused, with the global shortcut's standing in the switch's message line.
@@ -89,6 +90,7 @@ export function ScopedVoiceSettings() {
       }
       onPushToTalkChange={(enabled) => void setScopedVoicePushToTalk(scopedVoiceStore, enabled)}
       onShortcutChange={(next) => setScopedVoiceShortcut(scopedVoiceStore, next)}
+      camera={isMobileRuntime() ? undefined : <CameraDeviceSelect />}
     />
   );
 }
@@ -107,6 +109,7 @@ export function ScopedVoiceSettingsControls({
   onPushToTalkChange,
   onShortcutChange,
   rootRef,
+  camera,
 }: {
   devices: ScopedVoiceDevicesResponse | null;
   devicesStatus: ScopedVoiceDevicesStatus;
@@ -121,6 +124,8 @@ export function ScopedVoiceSettingsControls({
   onPushToTalkChange(enabled: boolean): void;
   onShortcutChange(shortcut: ScopedVoiceShortcutPreference): void;
   rootRef?: RefObject<HTMLDivElement | null>;
+  /** The camera picker, under the audio devices; a phone flips its cameras instead. */
+  camera?: ReactNode;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
@@ -215,6 +220,7 @@ export function ScopedVoiceSettingsControls({
       {deviceSelect(text.outputDevice, devices?.outputs ?? [], output, false, (deviceId) =>
         onSelectDevices(input, deviceId),
       )}
+      {camera}
       {/* A phone holds its on-screen button instead of a key (#30); the key row stays desktop's. */}
       <HubField label={text.inputMode} layout="row">
         <HubSegmented

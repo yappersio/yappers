@@ -11,13 +11,26 @@ import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/Hu
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubChoiceCards } from "../../shared/ui/primitive/HubChoiceCards";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
+import { HubSelect } from "../../shared/ui/overlay/HubSelect";
+import { canOpenAppSettings, openAppSettings } from "../../shared/platform/appSettings";
+import {
+  cameraChoiceStore,
+  namesHidden,
+  useVideoInputs,
+  videoInputName,
+  videoInputStore,
+  type VideoInput,
+} from "../calls/videoDevices";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 
 import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
 import {
   bestForForFrameRate,
+  deviceToStream,
   initialChoice,
+  nearestQuality,
   offeredPresets,
+  offersVideoDevice,
   presetFor,
   readGoLiveChoice,
   withHostEstimates,
@@ -41,7 +54,28 @@ function SurfaceArt({ surface }: { surface: ShareSurface }) {
       aria-hidden="true"
       className="hub-has-scope hub-scope-go-live hub-has-part hub-part-art"
     >
-      {surface === "monitor" ? (
+      {surface === "device" ? (
+        <>
+          <rect data-part="backdrop" x="22" y="12" width="116" height="66" rx="5"
+            className="hub-has-part hub-part-backdrop"
+          />
+          <rect data-part="frame" x="44" y="28" width="58" height="36" rx="6"
+            className="hub-has-part hub-part-frame"
+          />
+          <path data-part="bar" d="M102 40l16-9v30l-16-9z"
+            className="hub-has-part hub-part-bar"
+          />
+          <circle data-part="dot" cx="54" cy="37" r="3"
+            className="hub-has-part hub-part-dot"
+          />
+          <rect data-part="ink" x="52" y="48" width="30" height="5" rx="1.5"
+            className="hub-has-part hub-part-ink"
+          />
+          <rect data-part="accent" x="52" y="56" width="18" height="4" rx="1.5"
+            className="hub-has-part hub-part-accent"
+          />
+        </>
+      ) : surface === "monitor" ? (
         <>
           <rect data-part="frame" x="24" y="10" width="112" height="62" rx="5"
             className="hub-has-part hub-part-frame"
@@ -102,6 +136,8 @@ function SurfaceArt({ surface }: { surface: ShareSurface }) {
 
 export interface GoLiveChoiceState {
   surface: ShareSurface;
+  /** The video device a `device` surface streams; `null` when none is listed. */
+  deviceId: string | null;
   /** `null` when this device offers no quality at all. */
   quality: ShareQuality | null;
   bestFor: BestFor;
@@ -120,12 +156,18 @@ export interface GoLiveDialogViewProps {
   privacyMode: boolean;
   /** The host captures the system's sound: "Include sound" is offered. */
   soundAvailable: boolean;
+  /** This device streams a video device: the third card is offered. */
+  offersDevice?: boolean;
+  /** The video devices to choose from; `null` while they are listed. */
+  devices?: readonly VideoInput[] | null;
+  /** The device list opened: names may need the camera allowed first. */
+  onDevicesOpen?(): void;
   /** `false` where the host cannot take "Best for" yet (the native screen capture). */
   /** What this device can share is still being read. */
   loading: boolean;
   /** Going live is under way: the source picker is open. */
   working: boolean;
-  /** macOS refused the capture: where to allow it shows, with a way there. */
+  /** The system refused the capture (screen recording, or the camera): where to allow it shows. */
   denied?: boolean;
   onOpenSettings?(): void;
   onChange(choice: GoLiveChoiceState): void;
@@ -149,6 +191,9 @@ export function GoLiveDialogView({
   offered,
   privacyMode,
   soundAvailable,
+  offersDevice = false,
+  devices = null,
+  onDevicesOpen,
   loading,
   working,
   denied = false,
@@ -160,7 +205,33 @@ export function GoLiveDialogView({
   const { messages } = useI18n();
   const text = messages.screenShare;
   const preset = choice.quality === null ? undefined : presetFor(offered, choice.quality);
-  const ready = !loading && choice.quality !== null;
+  const device = choice.surface === "device";
+  const ready =
+    !loading && choice.quality !== null && (!device || choice.deviceId !== null);
+  const surfaces = [
+    {
+      value: "monitor",
+      label: text.screen,
+      description: text.screenDescription,
+      preview: <SurfaceArt surface="monitor" />,
+    },
+    {
+      value: "window",
+      label: text.window,
+      description: text.windowDescription,
+      preview: <SurfaceArt surface="window" />,
+    },
+    ...(offersDevice
+      ? [
+        {
+          value: "device",
+          label: text.videoDevice,
+          description: text.videoDeviceDescription,
+          preview: <SurfaceArt surface="device" />,
+        },
+      ]
+      : []),
+  ];
   return (
     <HubFormDialog
       open={open}
@@ -183,11 +254,13 @@ export function GoLiveDialogView({
         ) : denied ? (
           <div data-scope="go-live" data-part="denied" role="alert" className="hub-has-scope hub-scope-go-live hub-has-part hub-part-denied">
             <p data-scope="go-live" data-part="denied-text" className="hub-has-scope hub-scope-go-live hub-has-part hub-part-denied-text">
-              {text.captureDenied}
+              {device ? text.deviceDenied : text.captureDenied}
             </p>
-            <HubButton type="button" variant="secondary" size="sm" onClick={onOpenSettings}>
-              {text.openSettings}
-            </HubButton>
+            {onOpenSettings !== undefined && (
+              <HubButton type="button" variant="secondary" size="sm" onClick={onOpenSettings}>
+                {text.openSettings}
+              </HubButton>
+            )}
           </div>
         ) : null
       }
@@ -201,20 +274,7 @@ export function GoLiveDialogView({
           disabled={working}
           value={choice.surface}
           onValueChange={(value) => onChange({ ...choice, surface: value as ShareSurface })}
-          options={[
-            {
-              value: "monitor",
-              label: text.screen,
-              description: text.screenDescription,
-              preview: <SurfaceArt surface="monitor" />,
-            },
-            {
-              value: "window",
-              label: text.window,
-              description: text.windowDescription,
-              preview: <SurfaceArt surface="window" />,
-            },
-          ]}
+          options={surfaces}
         />
         {choice.surface === "window" && (
           <div data-scope="go-live" data-part="window-tip"
@@ -226,6 +286,42 @@ export function GoLiveDialogView({
               {text.windowTipLead}
             </span>
             <HubInfoTip label={text.windowTipLabel}>{text.windowTip}</HubInfoTip>
+          </div>
+        )}
+        {device && (
+          <div data-scope="go-live" data-part="device"
+            className="hub-has-scope hub-scope-go-live hub-has-part hub-part-device"
+          >
+            <div data-scope="go-live" data-part="device-tip"
+              className="hub-has-scope hub-scope-go-live hub-has-part hub-part-device-tip"
+            >
+              <span data-scope="go-live" data-part="device-tip-label"
+                className="hub-has-scope hub-scope-go-live hub-has-part hub-part-device-tip-label"
+              >
+                {text.videoDeviceTipLead}
+              </span>
+              <HubInfoTip label={text.videoDeviceTipLabel}>{text.videoDeviceTip}</HubInfoTip>
+            </div>
+            <HubSelect
+              label={text.deviceLabel}
+              labelVisibility="hidden"
+              value={choice.deviceId}
+              options={(devices ?? []).map((input, index) => ({
+                value: input.deviceId,
+                label: videoInputName(input, index, text.deviceUnnamed),
+              }))}
+              placeholder={text.noVideoDevice}
+              emptyLabel={text.noVideoDevice}
+              size="sm"
+              width="match"
+              loading={devices === null}
+              loadingLabel={text.loadingSettings}
+              disabled={working}
+              onOpenChange={(open) => {
+                if (open) onDevicesOpen?.();
+              }}
+              onValueChange={(deviceId) => onChange({ ...choice, deviceId })}
+            />
           </div>
         )}
         {loading ? (
@@ -339,12 +435,15 @@ export function GoLiveDialog({
   const [host, setHost] = useState<HostView | null>(null);
   const [choice, setChoice] = useState<GoLiveChoiceState>({
     surface: "monitor",
+    deviceId: null,
     quality: null,
     bestFor: "motion",
     sound: true,
   });
   const [working, setWorking] = useState(false);
   const [denied, setDenied] = useState(false);
+  const videoInputs = useVideoInputs();
+  const offersDevice = offersVideoDevice(capabilities);
 
   useEffect(() => {
     if (!open) return;
@@ -353,9 +452,17 @@ export function GoLiveDialog({
     setDenied(false);
     const settle = (view: HostView) => {
       if (!current) return;
-      const offered = offeredPresets(view.capabilities, view.privacyMode);
+      const saved = readGoLiveChoice(accountStorage);
+      // A video device this device no longer streams starts at the screen.
+      const surface =
+        saved?.surface === "device" && !offersVideoDevice(view.capabilities)
+          ? "monitor"
+          : (saved?.surface ?? "monitor");
+      const offered = offeredPresets(view.capabilities, view.privacyMode, surface);
       setHost(view);
-      setChoice(initialChoice(readGoLiveChoice(accountStorage), offered, view.privacyMode));
+      setChoice(
+        initialChoice(saved === null ? null : { ...saved, surface }, offered, view.privacyMode),
+      );
     };
     getScreenShareSettings().then(
       (settings) =>
@@ -372,17 +479,41 @@ export function GoLiveDialog({
   }, [open, capabilities]);
 
   const offered = useMemo(
-    () => (host === null ? [] : offeredPresets(host.capabilities, host.privacyMode)),
-    [host],
+    () =>
+      host === null ? [] : offeredPresets(host.capabilities, host.privacyMode, choice.surface),
+    [host, choice.surface],
   );
+  const devices = videoInputs.inputs;
+  const deviceId = devices === null
+    ? choice.deviceId
+    : deviceToStream(devices, choice.deviceId, cameraChoiceStore.get());
+
+  const unlockNames = () => {
+    if (namesHidden(videoInputStore.getSnapshot())) void videoInputStore.unlockNames();
+  };
+
+  /** A change of source keeps the quality as far as the new source's presets offer it. */
+  const change = (next: GoLiveChoiceState) => {
+    if (next.surface === choice.surface || host === null) {
+      setChoice(next);
+      return;
+    }
+    if (next.surface === "device") unlockNames();
+    const presets = offeredPresets(host.capabilities, host.privacyMode, next.surface);
+    const wanted = next.quality ?? choice.quality;
+    setChoice({ ...next, quality: wanted === null ? null : nearestQuality(presets, wanted) });
+  };
 
   async function submit(): Promise<FormSubmitResult> {
     if (host === null || choice.quality === null) {
       return { ok: false, message: text.noQualityOffered };
     }
+    const device = choice.surface === "device";
+    if (device && deviceId === null) return { ok: false, message: text.noVideoDevice };
     const quality = choice.quality;
     writeGoLiveChoice(accountStorage, {
       surface: choice.surface,
+      deviceId: device ? deviceId : choice.deviceId,
       quality,
       bestFor: choice.bestFor,
       sound: choice.sound,
@@ -392,6 +523,7 @@ export function GoLiveDialog({
     try {
       const result = await screenPublisher.start({
         surface: choice.surface,
+        ...(device && deviceId !== null ? { deviceId } : {}),
         quality,
         bestFor: choice.bestFor,
         capabilities: host.capabilities,
@@ -406,6 +538,7 @@ export function GoLiveDialog({
         setDenied(true);
         return undefined;
       }
+      if (device && result.reason === "capture_failed") return { ok: false, message: text.deviceFailed };
       const message = shareFailureText(text, result);
       return message === null ? undefined : { ok: false, message };
     } finally {
@@ -413,19 +546,29 @@ export function GoLiveDialog({
     }
   }
 
+  const device = choice.surface === "device";
   return (
     <GoLiveDialogView
       open={open}
       description={description}
-      choice={choice}
+      choice={{ ...choice, deviceId }}
       offered={offered}
       privacyMode={host?.privacyMode ?? false}
       soundAvailable={host?.streamAudio ?? false}
+      offersDevice={offersDevice}
+      devices={devices}
+      onDevicesOpen={unlockNames}
       loading={host === null}
       working={working}
       denied={denied}
-      onOpenSettings={() => void openScreenRecordingSettings().catch(() => undefined)}
-      onChange={setChoice}
+      onOpenSettings={
+        !device
+          ? () => void openScreenRecordingSettings().catch(() => undefined)
+          : canOpenAppSettings()
+            ? () => openAppSettings("camera")
+            : undefined
+      }
+      onChange={change}
       onSubmit={submit}
       onClose={onClose}
     />

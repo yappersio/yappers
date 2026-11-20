@@ -425,4 +425,16 @@ describe("the routed controller", () => {
     expect(webview.controller.start).toHaveBeenCalledOnce();
     expect(heard).toHaveBeenCalled();
   });
+
+  it("sends a video device to the page's own capture on a Mac", async () => {
+    const webview = stub();
+    const native = stub();
+    const routed = createRoutedShareController(webview.controller, native.controller);
+    await routed.start(request({ surface: "device", deviceId: "obs" }));
+    expect(webview.controller.start).toHaveBeenCalledOnce();
+    expect(native.controller.start).not.toHaveBeenCalled();
+    webview.set("live");
+    await routed.stop();
+    expect(webview.controller.stop).toHaveBeenCalledOnce();
+  });
 });

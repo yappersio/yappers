@@ -144,6 +144,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   // Devices and push-to-talk (settings popover and settings section).
   inputDevice: "Giriş cihazı",
   outputDevice: "Çıkış cihazı",
+  cameraDevice: "Kamera",
   systemDefault: "Sistem varsayılanı",
   systemDefaultIs: (name: string) => `Sistem varsayılanı · ${name}`,
   systemDefaultNoMicrophone: "Sistem varsayılanı · mikrofon yok",

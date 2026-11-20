@@ -5,12 +5,15 @@ import {
   DEFAULT_QUALITY,
   GO_LIVE_STORAGE_KEY,
   PRIVACY_DEFAULT_QUALITY,
+  SHARE_SURFACES,
   bestForForFrameRate,
+  deviceToStream,
   initialChoice,
   nearestQuality,
   offeredFrameRates,
   offeredPresets,
   offeredResolutions,
+  offersVideoDevice,
   presetFor,
   readGoLiveChoice,
   withHostEstimates,
@@ -196,6 +199,7 @@ describe("what the modal starts with", () => {
     const offered = offeredPresets(capabilities(), false);
     expect(initialChoice(null, offered, false)).toEqual({
       surface: "monitor",
+      deviceId: null,
       quality: DEFAULT_QUALITY,
       bestFor: "motion",
       sound: true,
@@ -211,6 +215,7 @@ describe("what the modal starts with", () => {
     const offered = offeredPresets(capabilities(), false);
     const saved = {
       surface: "window" as const,
+      deviceId: null,
       quality: { resolution: "p1440", frameRate: 60, bestFor: "motion" } as const,
       bestFor: "motion" as const,
       sound: false,
@@ -222,6 +227,7 @@ describe("what the modal starts with", () => {
     const privacy = offeredPresets(capabilities(), true);
     const saved = {
       surface: "window" as const,
+      deviceId: null,
       quality: { resolution: "p1440", frameRate: 60, bestFor: "motion" } as const,
       bestFor: "motion" as const,
       sound: true,
@@ -229,12 +235,14 @@ describe("what the modal starts with", () => {
     // 1440p60 is not offered in privacy mode: 1080p30 is the nearest that is.
     expect(initialChoice(saved, privacy, true)).toEqual({
       surface: "window",
+      deviceId: null,
       quality: { resolution: "p1080", frameRate: 30, bestFor: "motion" },
       bestFor: "motion",
       sound: true,
     });
     expect(initialChoice(saved, [], false)).toEqual({
       surface: "window",
+      deviceId: null,
       quality: null,
       bestFor: "motion",
       sound: true,
@@ -260,12 +268,14 @@ describe("the last choice, kept per device", () => {
     const storage = memoryStorage();
     writeGoLiveChoice(storage, {
       surface: "window",
+      deviceId: null,
       quality: { resolution: "p720", frameRate: 15, bestFor: "text" },
       bestFor: "text",
       sound: false,
     });
     expect(JSON.parse(storage.values.get(GO_LIVE_STORAGE_KEY) ?? "null")).toEqual({
       surface: "window",
+      deviceId: null,
       resolution: "p720",
       frameRate: 15,
       bestFor: "text",
@@ -273,6 +283,7 @@ describe("the last choice, kept per device", () => {
     });
     expect(readGoLiveChoice(storage)).toEqual({
       surface: "window",
+      deviceId: null,
       quality: { resolution: "p720", frameRate: 15, bestFor: "text" },
       bestFor: "text",
       sound: false,
@@ -338,6 +349,7 @@ describe("the last choice, kept per device", () => {
     expect(() =>
       writeGoLiveChoice(refusing, {
         surface: "monitor",
+        deviceId: null,
         quality: DEFAULT_QUALITY,
         bestFor: "motion",
         sound: true,
@@ -346,10 +358,53 @@ describe("the last choice, kept per device", () => {
     expect(() =>
       writeGoLiveChoice(null, {
         surface: "monitor",
+        deviceId: null,
         quality: DEFAULT_QUALITY,
         bestFor: "motion",
         sound: true,
       }),
     ).not.toThrow();
+  });
+});
+
+describe("a video device", () => {
+  it("is offered at the page encoder's presets, apart from the screen's", () => {
+    const caps = capabilities();
+    const device = { ...caps, devicePresets: caps.presets.filter((each) => each.frameRate === 30) };
+    expect(offersVideoDevice(caps)).toBe(false);
+    expect(offersVideoDevice(device)).toBe(true);
+    expect(offeredPresets(device, false, "device").every((each) => each.frameRate === 30)).toBe(true);
+    expect(offeredPresets(device, false, "monitor")).toEqual(offeredPresets(caps, false));
+    expect(offeredPresets(caps, false, "device")).toEqual([]);
+  });
+
+  it("carries the host's estimate into the device presets too", () => {
+    const caps = capabilities();
+    const device = { ...caps, devicePresets: caps.presets };
+    const estimated = withHostEstimates(device, {
+      presets: caps.presets.map((preset) => ({ ...preset, directViewers: 9 })),
+    });
+    expect(estimated.devicePresets?.every((each) => each.directViewers === 9)).toBe(true);
+  });
+
+  it("shows the device last streamed while listed, else the call's camera, else the first", () => {
+    const listed = [{ deviceId: "webcam" }, { deviceId: "obs" }];
+    expect(deviceToStream(listed, "obs", "webcam")).toBe("obs");
+    expect(deviceToStream(listed, "gone", "obs")).toBe("obs");
+    expect(deviceToStream(listed, "gone", "gone-too")).toBe("webcam");
+    expect(deviceToStream([], "obs", null)).toBeNull();
+  });
+
+  it("keeps the device with the last choice", () => {
+    const storage = memoryStorage();
+    writeGoLiveChoice(storage, {
+      surface: "device",
+      deviceId: "obs",
+      quality: DEFAULT_QUALITY,
+      bestFor: "motion",
+      sound: true,
+    });
+    expect(readGoLiveChoice(storage)).toMatchObject({ surface: "device", deviceId: "obs" });
+    expect(SHARE_SURFACES).toContain("device");
   });
 });

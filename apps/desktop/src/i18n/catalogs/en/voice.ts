@@ -163,6 +163,7 @@ export const voiceMessages = {
   // Devices and push-to-talk (settings popover and settings section).
   inputDevice: "Input device",
   outputDevice: "Output device",
+  cameraDevice: "Camera",
   systemDefault: "System default",
   systemDefaultIs: (name: string) => `System default · ${name}`,
   systemDefaultNoMicrophone: "System default · no microphone",

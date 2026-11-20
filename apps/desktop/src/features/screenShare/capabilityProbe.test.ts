@@ -416,3 +416,41 @@ describe("the loader", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("a video device", () => {
+  it("takes the screen's own encoders in the webview, without asking again", async () => {
+    const { env, asked } = environment((config) => isH264(config) && isHardware(config));
+    const capabilities = await probeScreenShareCapabilities(presets(), "webview", env, true, [], true);
+    const screenAsks = asked.length;
+    expect(capabilities.devicePresets).toEqual(capabilities.presets);
+    expect(presetOf(capabilities, "p1080", 30, "device")?.encoder?.codec).toBe("h264_annexb");
+    // Asked once per preset, for the screen: the device reuses the answers.
+    const again = environment((config) => isH264(config) && isHardware(config));
+    await probeScreenShareCapabilities(presets(), "webview", again.env, true, [], false);
+    expect(again.asked.length).toBe(screenAsks);
+  });
+
+  it("probes the page's encoders on a Mac, whose screen is native", async () => {
+    const { env } = environment((config) => isH264(config) && !isHardware(config), {
+      hasCapture: false,
+    });
+    const capabilities = await probeScreenShareCapabilities(presets(), "native", env, true, [], true);
+    expect(presetOf(capabilities, "p1080", 30)?.encoder?.hardwareAcceleration).toBe(
+      "prefer-hardware",
+    );
+    expect(presetOf(capabilities, "p1080", 30, "device")?.encoder?.hardwareAcceleration).toBe(
+      "no-preference",
+    );
+  });
+
+  it("is not offered on a phone, where the host allows no camera, or without the camera's tools", async () => {
+    const { env } = environment(() => true);
+    expect((await probeScreenShareCapabilities(presets(), "webview", env, true, [], false))
+      .devicePresets).toEqual([]);
+    expect((await probeScreenShareCapabilities(presets(), "webview", env, false, [], true))
+      .devicePresets).toEqual([]);
+    const noCamera = environment(() => true, { hasCamera: false });
+    expect((await probeScreenShareCapabilities(presets(), "webview", noCamera.env, true, [], true))
+      .devicePresets).toEqual([]);
+  });
+});
