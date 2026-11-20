@@ -358,7 +358,7 @@ mod screen_share;
 pub(crate) mod settings_file;
 mod webxdc_catalog;
 use webxdc_catalog::DesktopWebxdcCatalog;
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) mod webxdc;
 use push_settings::DesktopPushSettings;
 pub use push_settings::{PushSettingsResponse, PushWakeResponse};
