@@ -870,8 +870,6 @@ pub(super) struct Graph {
     /// Each channel to its present heads, as `space_heads` for the Space: the
     /// records a checkpoint written now names as its parents.
     pub(super) channel_heads: BTreeMap<RoomChannelId, BTreeSet<NodeId>>,
-    /// Each account's device chains, by index (P1's subject chains).
-    pub(super) chains_by_account: BTreeMap<AccountId, BTreeSet<usize>>,
     chain_by_ref: BTreeMap<ChainRef, usize>,
     /// Each record id to the stored records waiting for it to be present.
     waiting: BTreeMap<RoomOperationId, Vec<NodeId>>,
@@ -904,9 +902,12 @@ pub(super) struct Graph {
     /// filtered from by its author, instead of carrying every author's list
     /// (A3).
     pub(super) self_denials_by_author: BTreeMap<AccountId, Vec<NodeId>>,
-    /// Each account to the present records founding or denying one of its
-    /// incarnations: the chains a loss's reduced frontier keeps (P1).
-    pub(super) incarnation_records: BTreeMap<AccountId, Vec<NodeId>>,
+    /// Each account and device chain to the present records of that chain
+    /// founding or denying one of the account's incarnations: the chains a
+    /// loss's reduced frontier keeps (P1), read per chain of the frontier so
+    /// an account's many devices cost no loss a scan of them all (round 8,
+    /// OWN-7).
+    pub(super) incarnation_records: BTreeMap<(AccountId, usize), Vec<NodeId>>,
     /// Each bucket to its present records, in arrival order.
     buckets: BTreeMap<Watch, Vec<NodeId>>,
     /// Whether this graph is a checkpoint's recomputation: the checkpoints it
@@ -1300,10 +1301,6 @@ impl Graph {
             roots: BTreeSet::new(),
         });
         let chain = self.chains.len() - 1;
-        self.chains_by_account
-            .entry(account)
-            .or_default()
-            .insert(chain);
         self.chain_by_ref.insert(chain_ref, chain);
         Some(chain)
     }
@@ -1489,12 +1486,13 @@ impl Graph {
                 self.self_denials_by_author.remove(&author);
             }
         }
-        if let Some(account) = incarnation
-            && let Some(nodes) = self.incarnation_records.get_mut(&account)
-        {
-            nodes.retain(|other| *other != node);
-            if nodes.is_empty() {
-                self.incarnation_records.remove(&account);
+        if let Some(account) = incarnation {
+            let key = (account, self.nodes[node].chain);
+            if let Some(nodes) = self.incarnation_records.get_mut(&key) {
+                nodes.retain(|other| *other != node);
+                if nodes.is_empty() {
+                    self.incarnation_records.remove(&key);
+                }
             }
         }
         self.by_id.remove(&operation_id);
@@ -2494,7 +2492,7 @@ impl Graph {
         }
         if let Some(account) = incarnation {
             self.incarnation_records
-                .entry(account)
+                .entry((account, chain))
                 .or_default()
                 .push(node);
         }
@@ -2857,28 +2855,28 @@ impl Graph {
         #[cfg(test)]
         let oracle = cross_check_reduced_frontiers()
             .then(|| self.reduce_frontier_walk(node, subject, derived.clone()));
+        // Only a chain of the whole frontier can be kept, so each is weighed
+        // once and no index of the subject is scanned whole (round 8, OWN-7):
+        // - the subject's own chains: one in the frontier has a record in the
+        //   past, and the past is closed under `previous`;
+        // - a chain holding a record in the past founding or denying one of
+        //   the subject's incarnations;
+        // - a chain whose frontier maximum saw a loss (the boolean is
+        //   inherited from the previous operation at `make_present`).
         let mut kept: BTreeSet<usize> = BTreeSet::new();
-        // The subject's own chains: the past is closed under `previous`, so
-        // its seq-1 record decides whether any record of the chain is in it.
-        for chain in self.chains_by_account.get(&subject).into_iter().flatten() {
-            if self.chains[*chain]
-                .roots
-                .iter()
-                .any(|root| self.contains(&derived, *root))
-            {
-                kept.insert(*chain);
-            }
-        }
-        // Records founding or denying one of the subject's incarnations.
-        for record in self.incarnation_records.get(&subject).into_iter().flatten() {
-            if self.nodes[*record].is_present() && self.contains(&derived, *record) {
-                kept.insert(self.nodes[*record].chain);
-            }
-        }
-        // A chain whose frontier maximum saw a loss keeps it too: the
-        // boolean is inherited from the previous operation at `make_present`.
         for (chain, maxima) in &derived.maxima {
-            if maxima.iter().any(|maximum| self.nodes[*maximum].saw_loss) {
+            let own = self.chains[*chain].account == subject;
+            let incarnation = || {
+                self.incarnation_records
+                    .get(&(subject, *chain))
+                    .into_iter()
+                    .flatten()
+                    .any(|record| {
+                        self.nodes[*record].is_present() && self.contains(&derived, *record)
+                    })
+            };
+            let saw_loss = || maxima.iter().any(|maximum| self.nodes[*maximum].saw_loss);
+            if own || incarnation() || saw_loss() {
                 kept.insert(*chain);
             }
         }
@@ -3408,8 +3406,12 @@ impl Graph {
             .flatten()
             .copied()
             .filter(|denial| {
+                // A record's past holds only shallower records: a denial at
+                // its depth or deeper, such as a concurrent fork's, is
+                // skipped without a frontier test (round 8, OWN-7).
                 let earlier = &self.nodes[*denial];
                 earlier.is_present()
+                    && (*denial == node || earlier.depth < record.depth)
                     && earlier.body().scope == scope
                     && self.self_denial_in_past(node, *denial)
             })

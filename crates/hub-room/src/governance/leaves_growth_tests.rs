@@ -193,5 +193,21 @@ fn measure_checkpoint_life_with_leaves() {
                 .collect::<Vec<_>>(),
             fixture_elapsed
         );
+        eprintln!(
+            "P1 profile {checkpoints}: judgments {}, judgment {:.1} ms (checkpoint {:.1}, invite \
+             {:.1}), cut refresh {:.1} ms, digest replay {:.1} ms, digest stubs {:.1} ms, \
+             coverage {:.1} ms, checkpoints seen {:.1} ms; steps {:?}; kinds {:?}",
+            evaluator.judgments(),
+            millis(measured.judgment_nanos),
+            millis(measured.checkpoint_judgment_nanos),
+            millis(measured.invite_judgment_nanos),
+            millis(measured.cut_refresh_nanos),
+            millis(measured.digest_replay_nanos),
+            millis(measured.digest_stubs_nanos),
+            millis(measured.coverage_nanos),
+            millis(measured.checkpoints_seen_nanos),
+            evaluator.make_present_nanos_by_step(),
+            evaluator.judgment_kinds()
+        );
     }
 }

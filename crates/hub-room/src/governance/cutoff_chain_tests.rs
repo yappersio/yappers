@@ -193,6 +193,7 @@ fn forked_leaves_arriving_one_at_a_time_stay_near_linear() {
         }
         let mut inputs = story.inputs();
         let late = inputs.split_off(base);
+        let _no_oracles = super::without_oracles();
         let mut evaluator = evaluate(&inputs);
         let started = std::time::Instant::now();
         for input in late {
@@ -202,6 +203,17 @@ fn forked_leaves_arriving_one_at_a_time_stay_near_linear() {
         timings.push(started.elapsed());
         checks.push(evaluator.cut_checks());
         assert!(!evaluator.state().is_member(MEMBER));
+        let measured = evaluator.measurements();
+        eprintln!(
+            "OWN-7 {leaves} one at a time: judgments {}, judgment {:.1} ms, settle {:.1} ms, cut \
+             refresh {:.1} ms; steps {:?}; kinds {:?}",
+            evaluator.judgments(),
+            measured.judgment_nanos as f64 / 1e6,
+            measured.settle_nanos as f64 / 1e6,
+            measured.cut_refresh_nanos as f64 / 1e6,
+            evaluator.make_present_nanos_by_step(),
+            evaluator.judgment_kinds()
+        );
     }
     eprintln!("OWN-7 forked leaves one at a time, 300 and 600: {timings:?}, cut checks {checks:?}");
     assert!(
