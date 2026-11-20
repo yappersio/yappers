@@ -11,18 +11,30 @@ import type { DmAttachmentSnapshot } from "../../bridge/backend";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import type { ChatKey } from "../groups/chatModel";
 import {
+  webxdcAppRoom,
   webxdcChannelInstance,
   webxdcInstances,
   webxdcPlatformStatus,
   type WebxdcAnyInstance,
+  type WebxdcAppRoom,
   type WebxdcChannelInstance,
   type WebxdcInstance,
 } from "../../bridge/webxdcBridge";
 
-/** The conversation an instance lives in, as the chrome names it: a DM, or a group or Space text channel (S5). */
+/**
+ * The conversation an instance lives in, as the chrome names it: a DM, a group or Space text channel
+ * (S5), or a Space app room (S6).
+ */
 export type WebxdcChat =
   | { kind: "dm"; peerAccountId: string; name: string }
-  | { kind: "channel"; roomId: string; channelId: string; name: string };
+  | { kind: "channel"; roomId: string; channelId: string; name: string }
+  | { kind: "room"; roomId: string; channelId: string; name: string };
+
+/** S6: how "Set app / Change app" pins into an app room: keep its data or start fresh, ledger or not. */
+export interface WebxdcPinOptions {
+  resetState: boolean;
+  ledger: boolean;
+}
 
 /** The chat-lock key of `chat` (`chatLockStore`): the DM, or the channel's Space or group. */
 export function webxdcChatLockKey(chat: WebxdcChat): ChatKey {
@@ -53,19 +65,30 @@ export interface WebxdcState {
   instances: ReadonlyMap<string, readonly WebxdcInstance[]>;
   /** Channel apps by their message's create operation; `null`: the `.xdc` is a plain file. */
   channelApps: ReadonlyMap<string, WebxdcChannelInstance | null>;
+  /** S6: app rooms by `appRoomKey`, as the host last answered. */
+  appRooms: ReadonlyMap<string, WebxdcAppRoom>;
   runner: WebxdcRunner | null;
   info: { instance: string; chat: WebxdcChat; addedBy: string } | null;
   addTo: WebxdcChat | null;
+  /** S6: how Add app pins when `addTo` is an app room. */
+  addPin: WebxdcPinOptions;
 }
 
 const EMPTY: Omit<WebxdcState, "accountId"> = {
   available: null,
   instances: new Map(),
   channelApps: new Map(),
+  appRooms: new Map(),
   runner: null,
   info: null,
   addTo: null,
+  addPin: { resetState: false, ledger: false },
 };
+
+/** S6: the key of one app room in `appRooms`. */
+export function appRoomKey(roomId: string, channelId: string): string {
+  return `${roomId}:${channelId}`;
+}
 
 export const webxdcStore = createStore<WebxdcState>()(() => ({ accountId: null, ...EMPTY }));
 
@@ -76,7 +99,7 @@ export function useWebxdcStore<Selected>(selector: (state: WebxdcState) => Selec
 /** A new account starts with nothing of the last one's (the host closed its view already). */
 export function activateWebxdcAccount(accountId: string | null): void {
   if (webxdcStore.getState().accountId === accountId) return;
-  webxdcStore.setState({ accountId, ...EMPTY, instances: new Map(), channelApps: new Map() });
+  webxdcStore.setState({ accountId, ...EMPTY, instances: new Map(), channelApps: new Map(), appRooms: new Map() });
   if (accountId === null) return;
   void webxdcPlatformStatus().then(
     (status) => {
@@ -143,6 +166,7 @@ export function useChannelApp(roomId: string, channelId: string, operationId: st
 /** Read the chat's instances again, whichever kind of chat it is. */
 export async function refreshWebxdcChat(chat: WebxdcChat, instance: WebxdcAnyInstance): Promise<void> {
   if (chat.kind === "dm") return refreshWebxdcInstances(chat.peerAccountId);
+  if (chat.kind === "room") return refreshAppRoom(chat.roomId, chat.channelId);
   if ("operationId" in instance) return refreshChannelApp(chat.roomId, chat.channelId, instance.operationId);
 }
 
@@ -177,6 +201,61 @@ export function useWebxdcConversation(
   useEffect(() => {
     if (accountId !== null) void refreshWebxdcInstances(peerAccountId);
   }, [accountId, peerAccountId, key]);
+}
+
+/**
+ * S6: read one app room again: its pin, and the instance the host writes the first time it sees
+ * the pin with its bundle's message. A failed read keeps what was shown.
+ */
+export async function refreshAppRoom(roomId: string, channelId: string): Promise<void> {
+  const accountId = webxdcStore.getState().accountId;
+  if (accountId === null) return;
+  try {
+    const room = await webxdcAppRoom(roomId, channelId);
+    if (webxdcStore.getState().accountId !== accountId) return;
+    const appRooms = new Map(webxdcStore.getState().appRooms);
+    appRooms.set(appRoomKey(roomId, channelId), room);
+    webxdcStore.setState({ appRooms });
+  } catch {
+    // A locked Space or a busy store answers later; the room keeps its last state.
+  }
+}
+
+/** S6: keep one app room in step: read when it shows and whenever `version` (the channel's state) moves. */
+export function useAppRoom(roomId: string, channelId: string, version: unknown): WebxdcAppRoom | undefined {
+  const accountId = useWebxdcStore((state) => state.accountId);
+  const room = useWebxdcStore((state) => state.appRooms.get(appRoomKey(roomId, channelId)));
+  useEffect(() => {
+    if (accountId !== null) void refreshAppRoom(roomId, channelId);
+  }, [accountId, roomId, channelId, version]);
+  return room;
+}
+
+/**
+ * S6: the app room's instance in the shape the runner, pane and App info read (a channel app's,
+ * context "room"), once the pinned bundle's message is on this device; `null` before.
+ */
+export function appRoomInstance(roomId: string, channelId: string, room: WebxdcAppRoom): WebxdcChannelInstance | null {
+  const pin = room.pin;
+  if (pin === null || pin.instance === null || pin.bundleOperationId === null || pin.bundleOriginId === null) return null;
+  return {
+    instance: pin.instance,
+    roomId,
+    channelId,
+    operationId: pin.bundleOperationId,
+    createdBy: pin.pinnedBy,
+    context: "room",
+    manifestName: pin.name,
+    iconHash: null,
+    bundleOriginId: pin.bundleOriginId,
+    bundleFileName: pin.bundleFileName ?? "",
+    bundleBytes: pin.bundleBytes,
+    storedUpdates: 0,
+    storedBytes: 0,
+    lastSerial: 0,
+    lastSeenSerial: 0,
+    summary: null,
+  };
 }
 
 /** The instance a DM message carries, when the host holds one for it. */
@@ -220,8 +299,8 @@ export function closeWebxdcInfo(): void {
   webxdcStore.setState({ info: null });
 }
 
-export function openWebxdcAdd(chat: WebxdcChat): void {
-  webxdcStore.setState({ addTo: chat });
+export function openWebxdcAdd(chat: WebxdcChat, pin: WebxdcPinOptions = { resetState: false, ledger: false }): void {
+  webxdcStore.setState({ addTo: chat, addPin: pin });
 }
 
 export function closeWebxdcAdd(): void {

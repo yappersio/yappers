@@ -732,8 +732,6 @@ export const scopedSpacesMessages = {
   noChannelsTitle: "No channels yet",
   channelMissingTitle: "This channel isn't here",
   channelMissingDescription: "It was deleted, or you no longer have access to it.",
-  channelAppUpdateTitle: "This app room needs a newer Yappers",
-  channelAppUpdateDescription: "An app room is a mini app. Update Yappers to open it.",
   spaceDepartedTitle: "No longer a member",
   invitePeople: "Invite people",
   markAllRead: "Mark all as read",

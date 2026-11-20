@@ -156,8 +156,8 @@ describe("the form's steps", () => {
   });
 
   it("offers a text, a voice and an announcement channel, in that order", () => {
-    expect(SCOPED_CHANNEL_KINDS).toEqual(["text", "voice", "announcement"]);
-    expect(SCOPED_CHANNEL_KINDS.map(scopedChannelTypeOf)).toEqual(["text", "voice", "text"]);
+    expect(SCOPED_CHANNEL_KINDS).toEqual(["text", "voice", "announcement", "app"]);
+    expect(SCOPED_CHANNEL_KINDS.map(scopedChannelTypeOf)).toEqual(["text", "voice", "text", "app"]);
   });
 
   it("sets, changes and clears the icon", () => {

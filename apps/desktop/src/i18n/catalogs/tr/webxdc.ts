@@ -62,4 +62,28 @@ export const webxdcMessages = {
     "Uygulama ve kaydettiği her şey bu cihazdan silinir. Mesaj kalır; bu sohbetteki diğer kişiler kendi kopyalarını tutar.",
   removeConfirm: "Kaldır",
   toastRemoved: "Uygulama kaldırıldı",
+  // S6: uygulama odaları (içindeki herkes için tek bir uygulama çalıştıran Alan kanalı).
+  roomSetTitle: (room: string) => `${room} için uygulama seç`,
+  roomEmptyTitle: "Bu odada henüz uygulama yok",
+  roomEmptyLine: "Uygulama kurabilen biri, buradaki herkesin çalıştıracağı uygulamayı seçer.",
+  roomEmptyInstallerLine: "Bu odadaki herkesin çalıştıracağı uygulamayı seç.",
+  roomWaitingTitle: "Uygulama geliyor",
+  roomWaitingLine: "Uygulamanın dosyası henüz bu cihaza ulaşmadı. Odayla birlikte gelir.",
+  roomStart: "Başlat",
+  roomVersion: (version: string) => `Sürüm ${version}`,
+  roomSetBy: (name: string, date: string) => `${name} ayarladı · ${date}`,
+  roomLedger: "Defter",
+  roomLedgerTipLabel: "Defter odası nedir?",
+  roomLedgerTip:
+    "Her güncelleme, kimin ne zaman gönderdiğiyle birlikte saklanır. Kimse geçmiş güncellemeleri silemez ya da uygulamayı baştan başlatamaz.",
+  roomSet: "Uygulama seç",
+  roomSetLedger: "Defter olarak uygulama seç",
+  roomChange: "Uygulamayı değiştir",
+  roomUpdate: "Uygulamayı güncelle, verisi kalsın",
+  roomReplace: "Uygulamayı değiştir, sıfırdan başlat",
+  roomReplaceTitle: "Bu oda sıfırdan başlasın mı?",
+  roomReplaceText:
+    "Yeni uygulama boş veriyle başlar. Herkesin şimdiki uygulamada yaptıkları artık gösterilmez.",
+  roomReplaceConfirm: "Sıfırdan başlat",
+  toastRoomSet: (name: string) => `${name} artık bu odanın uygulaması`,
 } as const;

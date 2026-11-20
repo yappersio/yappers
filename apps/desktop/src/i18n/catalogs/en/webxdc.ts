@@ -63,4 +63,28 @@ export const webxdcMessages = {
     "The app and everything it saved are deleted on this device. The message stays, and the others in this chat keep their copy.",
   removeConfirm: "Remove",
   toastRemoved: "App removed",
+  // S6: app rooms (a Space channel that runs one app for everyone in it).
+  roomSetTitle: (room: string) => `Set the app for ${room}`,
+  roomEmptyTitle: "No app in this room yet",
+  roomEmptyLine: "Someone who can install apps chooses the app everyone here runs.",
+  roomEmptyInstallerLine: "Choose the app everyone in this room runs.",
+  roomWaitingTitle: "Getting the app",
+  roomWaitingLine: "The app's file hasn't reached this device yet. It arrives with the room.",
+  roomStart: "Start",
+  roomVersion: (version: string) => `Version ${version}`,
+  roomSetBy: (name: string, date: string) => `Set by ${name} · ${date}`,
+  roomLedger: "Ledger",
+  roomLedgerTipLabel: "What is a ledger room?",
+  roomLedgerTip:
+    "Every update is kept with who sent it and when. Nobody can remove past updates or start the app over.",
+  roomSet: "Set app",
+  roomSetLedger: "Set app as a ledger",
+  roomChange: "Change app",
+  roomUpdate: "Update app, keep its data",
+  roomReplace: "Replace app, start fresh",
+  roomReplaceTitle: "Start this room fresh?",
+  roomReplaceText:
+    "The new app starts with empty data. What everyone did in the current app is no longer shown.",
+  roomReplaceConfirm: "Start fresh",
+  toastRoomSet: (name: string) => `${name} is this room's app`,
 } as const;

@@ -42,7 +42,8 @@ export interface WebxdcChannelInstance {
   channelId: string;
   operationId: string;
   createdBy: string;
-  context: "group";
+  /** "group" for a text channel's app (the host's DTO); "room" for an app room's (built by the UI, S6). */
+  context: "group" | "room";
   manifestName: string;
   iconHash: string | null;
   bundleOriginId: string;
@@ -57,6 +58,68 @@ export interface WebxdcChannelInstance {
 
 /** A DM's or a channel's instance: what the card, the pane and App info show. */
 export type WebxdcAnyInstance = WebxdcInstance | WebxdcChannelInstance;
+
+/**
+ * Webxdc S6: an app room's current pin (`WebxdcAppRoomPinDto`): the app, its version (the bundle
+ * hash), who set it when, and -- once the pinned bundle's message is on this device -- the instance
+ * the runner opens and the bundle file it fetches. The instance fields are all set or all null.
+ */
+export interface WebxdcAppRoomPin {
+  name: string;
+  bundleHash: string;
+  bundleBytes: number;
+  stateEpoch: number;
+  ledger: boolean;
+  pinnedBy: string;
+  pinnedAtMs: number;
+  instance: string | null;
+  bundleOperationId: string | null;
+  bundleOriginId: string | null;
+  bundleFileName: string | null;
+  bundleMediaType: string | null;
+  bundleCiphertextBytes: number | null;
+}
+
+/** Webxdc S6: what an app room shows (`WebxdcAppRoomDto`). */
+export interface WebxdcAppRoom {
+  canInstall: boolean;
+  pin: WebxdcAppRoomPin | null;
+}
+
+const APP_ROOM_PIN_KEYS = [
+  "name", "bundleHash", "bundleBytes", "stateEpoch", "ledger", "pinnedBy", "pinnedAtMs", "instance",
+  "bundleOperationId", "bundleOriginId", "bundleFileName", "bundleMediaType", "bundleCiphertextBytes",
+] as const;
+
+export function parseWebxdcAppRoom(value: unknown): WebxdcAppRoom {
+  const dto = record(value, "App room");
+  exactKeys(dto, ["canInstall", "pin"], "App room");
+  assertBoolean(dto.canInstall, "App room canInstall");
+  if (dto.pin === null) return { canInstall: dto.canInstall, pin: null };
+  const pin = record(dto.pin, "App room pin");
+  exactKeys(pin, APP_ROOM_PIN_KEYS, "App room pin");
+  assertText(pin.name, "App room app name");
+  if (typeof pin.bundleHash !== "string" || !SHA256.test(pin.bundleHash)) {
+    throw new BridgeValidationError("App room bundle hash is invalid");
+  }
+  for (const field of ["bundleBytes", "stateEpoch", "pinnedAtMs"] as const) assertSafeCount(pin[field], `App room ${field}`);
+  assertBoolean(pin.ledger, "App room ledger");
+  assertScopedId(pin.pinnedBy, "App room pinnedBy");
+  const resolved = pin.instance !== null;
+  if (resolved) {
+    assertHexId(pin.instance, "App room instance");
+    assertScopedId(pin.bundleOperationId, "App room bundleOperationId");
+    assertScopedId(pin.bundleOriginId, "App room bundleOriginId");
+    assertText(pin.bundleFileName, "App room bundleFileName");
+    assertText(pin.bundleMediaType, "App room bundleMediaType");
+    assertSafeCount(pin.bundleCiphertextBytes, "App room bundleCiphertextBytes");
+  } else {
+    for (const field of ["bundleOperationId", "bundleOriginId", "bundleFileName", "bundleMediaType", "bundleCiphertextBytes"] as const) {
+      if (pin[field] !== null) throw new BridgeValidationError(`App room ${field} is invalid`);
+    }
+  }
+  return { canInstall: dto.canInstall, pin: pin as unknown as WebxdcAppRoomPin };
+}
 
 /** What the pane reads of the host's one runner (`WebxdcStatus`, the fields the UI uses). */
 export interface WebxdcStatus {
@@ -191,6 +254,33 @@ export async function webxdcChannelInstance(
   assertScopedId(operationId, "operationId");
   const value = await invoke<unknown>("webxdc_channel_instance", { request: { roomId, channelId, operationId } });
   return value === null ? null : parseWebxdcChannelInstance(value);
+}
+
+/** Webxdc S6: an app room's pin and instance; the host writes the instance the first time it sees the pin. */
+export async function webxdcAppRoom(roomId: string, channelId: string): Promise<WebxdcAppRoom> {
+  assertScopedId(roomId, "roomId");
+  assertScopedId(channelId, "channelId");
+  return parseWebxdcAppRoom(await invoke<unknown>("webxdc_app_room", { request: { roomId, channelId } }));
+}
+
+/**
+ * Webxdc S6: set or change an app room's app: the host verifies the bundle, publishes it as a file in
+ * the room and pins it. `resetState` starts empty state; answers the pin's operation id.
+ */
+export async function webxdcSetChannelApp(
+  roomId: string,
+  channelId: string,
+  fileName: string,
+  bundle: Uint8Array,
+  options: { resetState: boolean; ledger: boolean },
+): Promise<string> {
+  assertScopedId(roomId, "roomId");
+  assertScopedId(channelId, "channelId");
+  const operation = await invoke<unknown>("webxdc_set_channel_app", {
+    request: { roomId, channelId, fileName, bundle: Array.from(bundle), resetState: options.resetState, ledger: options.ledger },
+  });
+  assertScopedId(operation, "App room pin operation");
+  return operation;
 }
 
 /** Webxdc S5: send one verified `.xdc` into a group or Space text channel; answers the message's create. */

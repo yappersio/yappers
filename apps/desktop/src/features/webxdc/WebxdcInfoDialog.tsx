@@ -66,9 +66,12 @@ export function WebxdcInfoDialog({ accountId, selfName }: { accountId: string; s
   return (
     <HubDialog open onClose={closeWebxdcInfo} size="sm" title={text.infoTitle} closeLabel={messages.common.close}
       footer={
-        <HubButton variant="danger" icon={<Trash2 aria-hidden="true" />} onClick={() => void remove()}>
-          {text.infoRemove}
-        </HubButton>
+        // An app room's app follows its pin (S6): it is changed there, never removed from one device.
+        info.chat.kind === "room" ? undefined : (
+          <HubButton variant="danger" icon={<Trash2 aria-hidden="true" />} onClick={() => void remove()}>
+            {text.infoRemove}
+          </HubButton>
+        )
       }
     >
       <dl data-scope="message-info" data-part="list" data-webxdc="" className="hub-has-scope hub-scope-message-info hub-has-part hub-part-list">

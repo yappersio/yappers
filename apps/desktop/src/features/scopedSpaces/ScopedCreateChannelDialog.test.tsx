@@ -176,10 +176,11 @@ describe("ScopedCreateChannelFields", () => {
     expect(html).not.toContain('role="alert"');
   });
 
-  it("offers the third type card, Announcement, beside Text and Voice", () => {
+  it("offers Announcement and, since webxdc S6, App room beside Text and Voice", () => {
     const html = renderFields();
-    expect(countRole(html, "radio")).toBe(3);
+    expect(countRole(html, "radio")).toBe(4);
     expect(byRole(html, "radio", "Announcement channel")).not.toBeNull();
+    expect(describedBy(html, "radio", "App room")).toBe("One mini app for everyone here");
   });
 
   it("shows the type, name and private choices made", () => {
@@ -301,7 +302,8 @@ describe("ScopedCreateChannelFields", () => {
     expect(byRole(html, "textbox", "Konu")).not.toBeNull();
     expect(byRole(html, "combobox", "Yavaş mod")).not.toBeNull();
     expect(html).not.toContain("Channel settings");
-    expect(countRole(html, "radio")).toBe(3);
+    expect(byRole(html, "radio", "Uygulama odası")).not.toBeNull();
+    expect(countRole(html, "radio")).toBe(4);
   });
 });
 

@@ -2,11 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  parseWebxdcAppRoom,
   parseWebxdcChannelInstance,
   parseWebxdcInstance,
   parseWebxdcStatus,
+  webxdcAppRoom,
   webxdcChannelInstance,
   webxdcSendChannelInstance,
+  webxdcSetChannelApp,
 } from "./webxdcBridge";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -100,5 +103,61 @@ describe("mini app bridge in channels (S5)", () => {
     vi.mocked(invoke).mockResolvedValueOnce({ messageId: "5".repeat(64), operationId: "6".repeat(64), extra: 1 });
     await expect(webxdcSendChannelInstance("1".repeat(64), "2".repeat(64), "app.xdc", new Uint8Array([1])))
       .rejects.toThrow();
+  });
+});
+
+describe("mini app bridge in app rooms (S6)", () => {
+  const pin = {
+    name: "Chess",
+    bundleHash: "a".repeat(64),
+    bundleBytes: 48_211,
+    stateEpoch: 1,
+    ledger: false,
+    pinnedBy: "1".repeat(64),
+    pinnedAtMs: 1_700_000_000_000,
+    instance: "b".repeat(32),
+    bundleOperationId: "2".repeat(64),
+    bundleOriginId: "3".repeat(64),
+    bundleFileName: "chess.xdc",
+    bundleMediaType: "application/zip",
+    bundleCiphertextBytes: 48_299,
+  };
+  const waiting = {
+    ...pin,
+    instance: null,
+    bundleOperationId: null,
+    bundleOriginId: null,
+    bundleFileName: null,
+    bundleMediaType: null,
+    bundleCiphertextBytes: null,
+  };
+
+  it("parses a room with its pin, one still waiting for its bundle, and one without an app", () => {
+    expect(parseWebxdcAppRoom({ canInstall: true, pin })).toEqual({ canInstall: true, pin });
+    expect(parseWebxdcAppRoom({ canInstall: false, pin: waiting })).toEqual({ canInstall: false, pin: waiting });
+    expect(parseWebxdcAppRoom({ canInstall: false, pin: null })).toEqual({ canInstall: false, pin: null });
+  });
+
+  it("refuses an extra field, a bad hash and a half-resolved instance", () => {
+    expect(() => parseWebxdcAppRoom({ canInstall: true, pin, extra: 1 })).toThrow();
+    expect(() => parseWebxdcAppRoom({ canInstall: true, pin: { ...pin, bundleHash: "xyz" } })).toThrow();
+    expect(() => parseWebxdcAppRoom({ canInstall: true, pin: { ...pin, bundleOriginId: null } })).toThrow();
+    expect(() => parseWebxdcAppRoom({ canInstall: true, pin: { ...waiting, bundleFileName: "x.xdc" } })).toThrow();
+  });
+
+  it("sets a room's app with its pin options and answers the pin", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce("4".repeat(64));
+    await expect(webxdcSetChannelApp("1".repeat(64), "2".repeat(64), "chess.xdc", new Uint8Array([7]), {
+      resetState: true,
+      ledger: false,
+    })).resolves.toBe("4".repeat(64));
+    expect(invoke).toHaveBeenCalledWith("webxdc_set_channel_app", {
+      request: {
+        roomId: "1".repeat(64), channelId: "2".repeat(64), fileName: "chess.xdc", bundle: [7], resetState: true, ledger: false,
+      },
+    });
+    vi.mocked(invoke).mockResolvedValueOnce({ canInstall: true, pin: null });
+    await expect(webxdcAppRoom("1".repeat(64), "2".repeat(64))).resolves.toEqual({ canInstall: true, pin: null });
+    expect(invoke).toHaveBeenLastCalledWith("webxdc_app_room", { request: { roomId: "1".repeat(64), channelId: "2".repeat(64) } });
   });
 });

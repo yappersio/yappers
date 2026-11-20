@@ -95,6 +95,7 @@ import { SpaceRelaysTip } from "./ScopedSpaceRelayControls";
 import { scopedSpaceRelays } from "../../bridge/scopedRelayBridge";
 import { canOpenSpaceSettings } from "./ScopedSpaceSettingsSections";
 import { ScopedSceneEmpty } from "./ScopedSpacesEmpty";
+import { WebxdcAppRoom } from "../webxdc/WebxdcAppRoom";
 import { HubStatusStage } from "../../shared/ui/overlay/HubStatusDialog";
 import { SyncingSpaceActions } from "../../app/shell/SyncingSpaceDialog";
 import { readSpaceAction } from "../../app/shell/spaceIntents";
@@ -962,9 +963,18 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       />
     );
   } else if (channel !== null && channel.channelType === "app") {
-    // Plan slice S1 reserves app rooms for a later build: gen1 lists the
-    // channel and says what it needs instead of rendering the mini app.
-    stage = <ScopedSceneEmpty kind="channel-update" spaceId={spaceId} errorCode={null} onCreateChannel={null} />;
+    // Webxdc S6: an app room opens straight into its app.
+    stage = (
+      <WebxdcAppRoom
+        key={channel.channelId}
+        roomId={spaceId}
+        channelId={channel.channelId}
+        channelName={channel.name}
+        selfName={scopedAuthor(accountId, naming).name}
+        nameOf={(member) => scopedAuthor(member, naming).name}
+        version={messagesEntry}
+      />
+    );
   } else if (channel !== null && channel.channelType === "voice") {
     // The stage stays across a join (focus, Invite and Chat with it); in the call it shows the
     // call and its chat.

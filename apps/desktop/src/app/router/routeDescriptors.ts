@@ -76,6 +76,11 @@ export function buildMessagesClassicRoute(
     : `${productRoutePaths.messages}/classic/${encodeURIComponent(peerAccountId)}`;
 }
 
+/** A group chat's page (a group is a Space whose one channel is its chat). */
+export function buildGroupRoute(groupId: string): string {
+  return `${productRoutePaths.messages}/groups/${encodeURIComponent(groupId)}`;
+}
+
 export function buildWorkspaceRoute(workspaceId?: string): string {
   return workspaceId ? `${productRoutePaths.workspaces}/${encodeURIComponent(workspaceId)}` : productRoutePaths.workspaces;
 }

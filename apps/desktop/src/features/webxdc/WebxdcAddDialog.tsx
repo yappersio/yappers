@@ -14,6 +14,7 @@ import {
   webxdcCatalogFetch,
   webxdcSendChannelInstance,
   webxdcSendInstance,
+  webxdcSetChannelApp,
   type WebxdcCatalog,
   type WebxdcCatalogApp,
 } from "../../bridge/webxdcBridge";
@@ -26,18 +27,31 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { rememberCatalogSource } from "./catalogSources";
 import { WebxdcAppIcon } from "./WebxdcCard";
-import { closeWebxdcAdd, refreshChannelApp, refreshWebxdcInstances, useWebxdcStore, type WebxdcChat } from "./webxdcStore";
+import {
+  closeWebxdcAdd,
+  refreshAppRoom,
+  refreshChannelApp,
+  refreshWebxdcInstances,
+  useWebxdcStore,
+  type WebxdcChat,
+  type WebxdcPinOptions,
+} from "./webxdcStore";
 
 /**
- * Send `bundle` into `chat` as a new app: a DM instance, or a channel message that starts one
- * (S5). Answers the instance's catalog key: the DM instance id, or the channel message's create
- * (its card resolves the instance from it).
+ * Send `bundle` into `chat` as a new app: a DM instance, a channel message that starts one (S5),
+ * or an app room's pinned app (S6; `pin` says whether it keeps the room's data). Answers the
+ * instance's catalog key: the DM instance id, or null where the instance is resolved later.
  */
-async function sendApp(chat: WebxdcChat, fileName: string, bundle: Uint8Array): Promise<string | null> {
+async function sendApp(chat: WebxdcChat, fileName: string, bundle: Uint8Array, pin: WebxdcPinOptions): Promise<string | null> {
   if (chat.kind === "dm") {
     const instance = await webxdcSendInstance(chat.peerAccountId, fileName, bundle);
     await refreshWebxdcInstances(chat.peerAccountId);
     return instance;
+  }
+  if (chat.kind === "room") {
+    await webxdcSetChannelApp(chat.roomId, chat.channelId, fileName, bundle, pin);
+    await refreshAppRoom(chat.roomId, chat.channelId);
+    return null;
   }
   const operationId = await webxdcSendChannelInstance(chat.roomId, chat.channelId, fileName, bundle);
   await refreshChannelApp(chat.roomId, chat.channelId, operationId);
@@ -65,6 +79,7 @@ export function WebxdcAddDialog() {
   const { messages, locale, localeTag } = useI18n();
   const text = messages.webxdc;
   const chat = useWebxdcStore((state) => state.addTo);
+  const pin = useWebxdcStore((state) => state.addPin);
   const [step, setStep] = useState<Step>({ kind: "choose" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -96,7 +111,7 @@ export function WebxdcAddDialog() {
       const bundle = new Uint8Array(await picked.arrayBuffer().catch(() => {
         throw { code: "webxdc_invalid_bundle" };
       }));
-      await sendApp(target, picked.name, bundle);
+      await sendApp(target, picked.name, bundle, pin);
       await sent(picked.name.replace(/\.xdc$/iu, ""));
     } catch (failure) {
       setError(commandErrorMessage(locale, commandErrorCode(failure)));
@@ -126,7 +141,7 @@ export function WebxdcAddDialog() {
     setError(null);
     try {
       const bundle = await webxdcCatalogDownload(app.id);
-      const instance = await sendApp(target, `${app.id}.xdc`, bundle.bytes);
+      const instance = await sendApp(target, `${app.id}.xdc`, bundle.bytes, pin);
       if (instance !== null) rememberCatalogSource(instance, {
         appId: app.id,
         version: bundle.version,
@@ -149,7 +164,7 @@ export function WebxdcAddDialog() {
     </p>
   );
 
-  let title: string = text.addTitle;
+  let title: string = target.kind === "room" ? text.roomSetTitle(target.name) : text.addTitle;
   let body;
   let footer = null;
   switch (step.kind) {

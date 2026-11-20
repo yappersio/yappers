@@ -8,6 +8,9 @@ import { accountId, channelId, spaceId } from "../ids.mjs";
 
 const KENJI_ROUTE = `/messages/classic/${accountId("kenji")}`;
 const TOKYO_GENERAL_ROUTE = `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`;
+// S6: Tokyo's app room (seeded by `webxdc-backend.mjs`).
+const TOKYO_ROOM_ROUTE = `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "chess-club")}`;
+const SHOW_ROOM = [{ kind: "wait-for", selector: "[data-scope=webxdc-room][data-part=root][data-state]" }, { kind: "wait", ms: 400 }];
 const click = (role, nameKey) => ({ kind: "click", role, nameKey });
 
 const SHOW_CARDS = [
@@ -57,6 +60,49 @@ export const WEBXDC_SCENARIOS = [
     // The lock shortcut, as the full-height phone sheet covers the lock button.
     { kind: "key", key: "l", ctrl: true },
     { kind: "wait", ms: 900 },
+  ] },
+  // S6: an app room opens straight into its app; empty, as a ledger, for a member who cannot set apps,
+  // running in the pane, Change app (Update, through Add app), Replace's confirmation, and App info.
+  { id: "webxdc-room", world: "default", route: TOKYO_ROOM_ROUTE, steps: SHOW_ROOM },
+  { id: "webxdc-room-empty", world: "default", route: TOKYO_ROOM_ROUTE, params: { approom: "empty" }, steps: SHOW_ROOM },
+  { id: "webxdc-room-ledger", world: "default", route: TOKYO_ROOM_ROUTE, params: { approom: "ledger" }, steps: SHOW_ROOM },
+  { id: "webxdc-room-member", world: "default", route: TOKYO_ROOM_ROUTE, params: { approom: "member" }, steps: SHOW_ROOM },
+  { id: "webxdc-room-running", world: "default", route: TOKYO_ROOM_ROUTE, steps: [
+    ...SHOW_ROOM,
+    { kind: "click-target", selector: "[data-scope=webxdc-room][data-part=start] button" },
+    { kind: "wait-for", selector: "[data-scope=webxdc-pane][data-phase=open]" },
+    { kind: "wait", ms: 500 },
+  ] },
+  { id: "webxdc-room-update", world: "default", route: TOKYO_ROOM_ROUTE, steps: [
+    ...SHOW_ROOM,
+    click("button", "webxdc.roomUpdate"),
+    { kind: "wait-for", selector: "[data-scope=webxdc-add][data-part=choices]" },
+    { kind: "wait", ms: 400 },
+  ] },
+  { id: "webxdc-room-replace", world: "default", route: TOKYO_ROOM_ROUTE, steps: [
+    ...SHOW_ROOM,
+    click("button", "webxdc.roomReplace"),
+    { kind: "wait", ms: 600 },
+  ] },
+  { id: "webxdc-room-info", world: "default", route: TOKYO_ROOM_ROUTE, steps: [
+    ...SHOW_ROOM,
+    { kind: "click-target", selector: "[data-scope=webxdc-room][data-part=start] button" },
+    { kind: "wait-for", selector: "[data-scope=webxdc-pane][data-phase=open]" },
+    click("button", "webxdc.paneInfo"),
+    { kind: "wait", ms: 500 },
+  ] },
+  // S5 leftovers: Add app and App info for a channel's app.
+  { id: "webxdc-add-channel", world: "default", route: TOKYO_GENERAL_ROUTE, steps: [
+    ...SHOW_CARDS,
+    { kind: "click-target", selector: "[data-scope=composer][data-part=leading] button" },
+    click("menuitem", "webxdc.addApp"),
+    { kind: "wait-for", selector: "[data-scope=webxdc-add][data-part=choices]" },
+    { kind: "wait", ms: 400 },
+  ] },
+  { id: "webxdc-info-channel", world: "default", route: TOKYO_GENERAL_ROUTE, steps: [
+    ...OPEN_APP,
+    click("button", "webxdc.paneInfo"),
+    { kind: "wait", ms: 500 },
   ] },
   { id: "webxdc-info", world: "default", route: KENJI_ROUTE, steps: [
     ...OPEN_APP,

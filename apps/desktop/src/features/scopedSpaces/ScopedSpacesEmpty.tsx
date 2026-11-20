@@ -167,9 +167,7 @@ export type ScopedSceneEdge =
   | "no-channels"
   | "pick-channel"
   | "channel-missing"
-  | "channels-error"
-  /** Plan slice S1: an app room, which this build does not render. */
-  | "channel-update";
+  | "channels-error";
 
 export function ScopedSceneEmpty({
   kind,
@@ -230,19 +228,6 @@ export function ScopedSceneEmpty({
             size="page"
             title={text.channelMissingTitle}
             description={text.channelMissingDescription}
-          />
-        </section>
-      );
-    case "channel-update":
-      return (
-        <section data-scope="space-edge" data-part="root" data-kind="channel-update"
-          className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-root"
-        >
-          <HubEmptyState
-            kind="not-found"
-            size="page"
-            title={text.channelAppUpdateTitle}
-            description={text.channelAppUpdateDescription}
           />
         </section>
       );

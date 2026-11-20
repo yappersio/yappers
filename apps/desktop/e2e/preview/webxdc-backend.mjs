@@ -6,23 +6,40 @@
 // own neutral colours: the app's pixels, not the look's.
 //
 // URL parameters: `webxdc=unavailable` (a platform that cannot run apps), `catalog=confirmed`
-// (the account already answered the GitHub notice).
+// (the account already answered the GitHub notice), `approom=empty` (S6: Tokyo's app room has no
+// app yet), `approom=ledger` (its app is a ledger), `approom=member` (the reader cannot set apps).
 
 import { dmContentId } from "./dm-files-backend.mjs";
-import { accountId, channelId, hexId, spaceId } from "./ids.mjs";
+import { accountId, categoryId, channelId, hexId, spaceId } from "./ids.mjs";
 import { messageRecord } from "./scoped-state.mjs";
 
 const KENJI = accountId("kenji");
 const VIEW_ID = "hub-preview-webxdc-view";
 
+/** S6: Tokyo's app room, as its route names it. */
+export const TOKYO_APP_ROOM = "chess-club";
+
 /**
- * Adds the two app messages to Kenji's conversation (they land after his last message), and one
- * to Tokyo's #general (S5: a channel's app).
+ * Adds the two app messages to Kenji's conversation (they land after his last message), one to
+ * Tokyo's #general (S5: a channel's app), and Tokyo's app room #chess-club (S6).
  */
 export function seedWebxdcMessages(world) {
-  const general = world.spaces
-    ?.find((space) => space.spaceId === spaceId("tokyo"))
-    ?.channels.find((channel) => channel.channelId === channelId("tokyo", "general"));
+  const tokyo = world.spaces?.find((space) => space.spaceId === spaceId("tokyo"));
+  const general = tokyo?.channels.find((channel) => channel.channelId === channelId("tokyo", "general"));
+  if (tokyo !== undefined && general !== undefined) {
+    tokyo.channels.push({
+      ...general,
+      channelId: channelId("tokyo", TOKYO_APP_ROOM),
+      name: TOKYO_APP_ROOM,
+      channelType: "app",
+      categoryId: categoryId("tokyo", "chat"),
+      topic: null,
+      unreadCount: 0,
+      removedMemberMayRead: false,
+      messages: [],
+      participants: [],
+    });
+  }
   if (general !== undefined) {
     general.messages.push(messageRecord("tokyo", "general", world.localKey, general.messages.length, [
       "aiko", 10, "Checklist for Saturday", {
@@ -250,9 +267,49 @@ export function createWebxdcBackend({ world, localAccountId, params }) {
     return channelApps.get(operationId);
   }
 
+  // S6: Tokyo's app room #chess-club: its pin (set by Aiko two days ago), or none.
+  const appRoom = params.get("approom");
+  let roomPin = appRoom === "empty" ? null : {
+    name: "Chess",
+    bundleHash: hexId("bundle:chess"),
+    bundleBytes: 48_211,
+    stateEpoch: 1,
+    ledger: appRoom === "ledger",
+    pinnedBy: accountId("aiko"),
+    pinnedAtMs: Date.now() - 2 * 24 * 60 * 60 * 1000,
+    instance: hexId("webxdc:room:chess").slice(0, 32),
+    bundleOperationId: hexId("webxdc:room:bundle"),
+    bundleOriginId: hexId("webxdc:room:origin"),
+    bundleFileName: "chess.xdc",
+    bundleMediaType: "application/zip",
+    bundleCiphertextBytes: 48_299,
+  };
+
+  function roomInstance() {
+    return roomPin === null || roomPin.instance === null ? undefined : {
+      instance: roomPin.instance,
+      roomId: spaceId("tokyo"),
+      channelId: channelId("tokyo", TOKYO_APP_ROOM),
+      operationId: roomPin.bundleOperationId,
+      createdBy: roomPin.pinnedBy,
+      context: "room",
+      manifestName: roomPin.name,
+      iconHash: null,
+      bundleOriginId: roomPin.bundleOriginId,
+      bundleFileName: roomPin.bundleFileName,
+      bundleBytes: roomPin.bundleBytes,
+      storedUpdates: 0,
+      storedBytes: 0,
+      lastSerial: 0,
+      lastSeenSerial: 0,
+      summary: null,
+    };
+  }
+
   function find(instance) {
     return instances.find((item) => item.instance === instance)
       ?? [...channelApps.values()].find((item) => item.instance === instance)
+      ?? (roomInstance()?.instance === instance ? roomInstance() : undefined)
       ?? refuse("webxdc_instance_missing");
   }
 
@@ -301,6 +358,31 @@ export function createWebxdcBackend({ world, localAccountId, params }) {
       const operationId = hexId(`webxdc:channel-sent:${channelApps.size}`);
       channelApp({ roomId: request.roomId, channelId: request.channelId, operationId });
       return { messageId: hexId(`message:${operationId}`), operationId };
+    },
+    webxdc_app_room: ({ request }) => {
+      if (request.channelId !== channelId("tokyo", TOKYO_APP_ROOM)) return { canInstall: false, pin: null };
+      return { canInstall: appRoom !== "member", pin: roomPin === null ? null : { ...roomPin } };
+    },
+    webxdc_set_channel_app: ({ request }) => {
+      if (roomPin?.ledger === true && request.resetState) refuse("scoped_rejected");
+      const name = request.fileName.replace(/\.xdc$/iu, "");
+      roomPin = {
+        ...(roomPin ?? {}),
+        name,
+        bundleHash: hexId(`bundle:${name}:${Date.now()}`),
+        bundleBytes: request.bundle.length,
+        stateEpoch: (roomPin?.stateEpoch ?? 0) + (request.resetState || roomPin === null ? 1 : 0),
+        ledger: request.ledger,
+        pinnedBy: localAccountId,
+        pinnedAtMs: Date.now(),
+        instance: hexId(`webxdc:room:${name}`).slice(0, 32),
+        bundleOperationId: hexId(`webxdc:room:bundle:${name}`),
+        bundleOriginId: hexId(`webxdc:room:origin:${name}`),
+        bundleFileName: request.fileName,
+        bundleMediaType: "application/zip",
+        bundleCiphertextBytes: request.bundle.length + 88,
+      };
+      return hexId(`webxdc:room:pin:${Date.now()}`);
     },
     webxdc_send_instance: ({ request }) => {
       const instance = hexId(`webxdc:sent:${instances.length}`).slice(0, 32);

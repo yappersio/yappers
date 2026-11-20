@@ -25,9 +25,10 @@ export function viewRect(box: { left: number; top: number; width: number; height
 async function ensureBundle(runner: WebxdcRunner): Promise<void> {
   const accountId = webxdcStore.getState().accountId;
   if (accountId === null) throw { code: "account_switching" };
-  if (runner.chat.kind === "channel" || !("deliveryId" in runner.instance)) {
-    // A channel's bundle is its message's file, fetched as any Space file (S5).
-    if (runner.chat.kind !== "channel" || !("operationId" in runner.instance)) throw { code: "webxdc_instance_missing" };
+  if (runner.chat.kind !== "dm" || !("deliveryId" in runner.instance)) {
+    // A channel's bundle is its message's file, fetched as any Space file (S5); an app room's is the
+    // file its pin names (S6), checked against the pin's hash by the host before it runs.
+    if (runner.chat.kind === "dm" || !("operationId" in runner.instance)) throw { code: "webxdc_instance_missing" };
     const fetched = await downloadScopedAttachment(
       runner.chat.roomId,
       runner.chat.channelId,

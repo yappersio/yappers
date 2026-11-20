@@ -1,0 +1,171 @@
+// A Space app room (note 33 section 2.1, S6): the channel opens straight into its app. The stage
+// shows the app the room's pin names -- its version (the bundle hash) and who set it when -- with
+// Start, which opens the runner pane as any app does (nothing starts on its own). An install_app
+// holder sets the room's app, updates it keeping its data, or replaces it starting fresh (asked
+// first); in a ledger room nothing starts over, so Replace is not offered.
+
+import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
+import { formatDateTime } from "../../i18n/format";
+import { useI18n } from "../../i18n/I18nProvider";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { HubBadge } from "../../shared/ui/primitive/HubBadge";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
+import { HubLoading } from "../../shared/ui/primitive/HubLoading";
+import { WebxdcAppIcon } from "./WebxdcCard";
+import { closeWebxdcRunner } from "./webxdcRunner";
+import {
+  appRoomInstance,
+  openWebxdcAdd,
+  requestWebxdcOpen,
+  useAppRoom,
+  useWebxdcStore,
+  type WebxdcChat,
+} from "./webxdcStore";
+
+function scope(part: string) {
+  return {
+    "data-scope": "webxdc-room",
+    "data-part": part,
+    className: `hub-has-scope hub-scope-webxdc-room hub-has-part hub-part-${part}`,
+  } as const;
+}
+
+/** The version the room shows: the first eight hex digits of the pinned bundle's hash. */
+export function appRoomVersion(bundleHash: string): string {
+  return bundleHash.slice(0, 8);
+}
+
+export function WebxdcAppRoom({
+  roomId,
+  channelId,
+  channelName,
+  selfName,
+  nameOf,
+  version,
+}: {
+  roomId: string;
+  channelId: string;
+  channelName: string;
+  selfName: string;
+  /** The display name of a member account, as the Space shows it. */
+  nameOf(accountId: string): string;
+  /** Moves whenever the channel's state does, so the room reads its pin again. */
+  version: unknown;
+}) {
+  const { messages, localeTag } = useI18n();
+  const text = messages.webxdc;
+  const confirm = useConfirm();
+  const room = useAppRoom(roomId, channelId, version);
+  const available = useWebxdcStore((state) => state.available);
+  const runner = useWebxdcStore((state) => state.runner);
+  const chat: WebxdcChat = { kind: "room", roomId, channelId, name: channelName };
+
+  if (room === undefined) {
+    return <section {...scope("root")}><HubLoading size="panel" label={messages.common.loading} /></section>;
+  }
+
+  const pin = room.pin;
+  const install = (ledger: boolean, resetState: boolean) => openWebxdcAdd(chat, { resetState, ledger });
+
+  if (pin === null) {
+    return (
+      <section {...scope("root")} data-state="empty">
+        <HubEmptyState
+          icon={<WebxdcAppIcon />}
+          size="page"
+          title={text.roomEmptyTitle}
+          description={room.canInstall ? text.roomEmptyInstallerLine : text.roomEmptyLine}
+          actions={room.canInstall ? (
+            <>
+              <HubButton variant="primary" disabled={available !== true} onClick={() => install(false, false)}>
+                {text.roomSet}
+              </HubButton>
+              <HubButton variant="secondary" disabled={available !== true} onClick={() => install(true, false)}>
+                {text.roomSetLedger}
+              </HubButton>
+            </>
+          ) : undefined}
+        />
+      </section>
+    );
+  }
+
+  const instance = appRoomInstance(roomId, channelId, room);
+  const pinnedBy = nameOf(pin.pinnedBy);
+  const running = instance !== null && runner?.instance.instance === instance.instance;
+  const bundle: ScopedMessageAttachment | null = instance === null ? null : {
+    originOperationId: instance.bundleOriginId,
+    fileName: instance.bundleFileName,
+    mediaType: pin.bundleMediaType ?? "application/zip",
+    ciphertextBytes: pin.bundleCiphertextBytes ?? 0,
+    plaintextBytes: pin.bundleBytes,
+    // The host answers whether the file is here; a missing one is fetched, then opened.
+    state: "available",
+  };
+
+  async function replace() {
+    const result = await confirm({
+      title: text.roomReplaceTitle,
+      titleWrap: true,
+      description: text.roomReplaceText,
+      confirmLabel: text.roomReplaceConfirm,
+      tone: "danger",
+    });
+    if (result.status === "confirmed") install(false, true);
+  }
+
+  return (
+    <section {...scope("root")} data-state={running ? "running" : "idle"}>
+      <div {...scope("app")}>
+        <WebxdcAppIcon />
+        <div {...scope("titles")}>
+          <h2 {...scope("name")} data-type="title">{pin.name}</h2>
+          <span {...scope("version")} data-type="caption" data-numeric="">{text.roomVersion(appRoomVersion(pin.bundleHash))}</span>
+          <span {...scope("set-by")} data-type="caption">
+            {text.roomSetBy(pinnedBy, formatDateTime(pin.pinnedAtMs, localeTag))}
+          </span>
+        </div>
+        {pin.ledger && (
+          <span {...scope("ledger")}>
+            <HubBadge kind="label" tone="neutral" value={text.roomLedger} />
+            <HubInfoTip label={text.roomLedgerTipLabel}>{text.roomLedgerTip}</HubInfoTip>
+          </span>
+        )}
+      </div>
+      {instance === null || bundle === null ? (
+        <HubEmptyState size="panel" title={text.roomWaitingTitle} description={text.roomWaitingLine} />
+      ) : available === false ? (
+        <p {...scope("unavailable")} data-type="body">
+          {text.unavailableLine} <HubInfoTip label={text.unavailableTipLabel}>{text.unavailableTip}</HubInfoTip>
+        </p>
+      ) : (
+        <div {...scope("start")}>
+          {running ? (
+            <HubButton variant="secondary" onClick={() => void closeWebxdcRunner()}>{text.cardClose}</HubButton>
+          ) : (
+            <HubButton variant="primary" disabled={available !== true}
+              onClick={() => requestWebxdcOpen({ instance, chat, selfName, senderName: pinnedBy, bundle })}
+            >
+              {text.roomStart}
+            </HubButton>
+          )}
+          <p {...scope("warning")} data-type="caption">{text.paneWarning}</p>
+        </div>
+      )}
+      {room.canInstall && (
+        <div {...scope("manage")}>
+          <HubButton variant="secondary" size="sm" disabled={available !== true} onClick={() => install(pin.ledger, false)}>
+            {text.roomUpdate}
+          </HubButton>
+          {!pin.ledger && (
+            <HubButton variant="secondary" size="sm" disabled={available !== true} onClick={() => void replace()}>
+              {text.roomReplace}
+            </HubButton>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

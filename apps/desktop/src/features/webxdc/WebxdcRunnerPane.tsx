@@ -10,7 +10,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
-import { buildConversationRoute, buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
+import { productLocationState } from "../../app/router/routeDescriptors";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { webxdcSetBounds, webxdcSetVisible } from "../../bridge/webxdcBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
@@ -29,6 +29,7 @@ import {
   setWebxdcRunnerPhase,
   type WebxdcRunner,
 } from "./webxdcStore";
+import { webxdcChatRoute } from "./webxdcChatRoute";
 
 const STAGE = '[data-scope="shell"][data-region="stage"]';
 const TOASTS = '[data-scope="toast"][data-part="root"]';
@@ -183,12 +184,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
           </span>
         </div>
         <HubIconButton label={chatLabel} icon={<MessageCircle aria-hidden="true" />} size="sm"
-          onClick={() => void navigate(
-            runner.chat.kind === "dm"
-              ? buildConversationRoute(runner.chat.peerAccountId)
-              : buildSpaceChannelRoute(runner.chat.roomId, runner.chat.channelId),
-            { state: productLocationState(accountId) },
-          )}
+          onClick={() => void navigate(webxdcChatRoute(runner.chat), { state: productLocationState(accountId) })}
         />
         <HubIconButton label={text.paneInfo} icon={<Info aria-hidden="true" />} size="sm"
           onClick={() => openWebxdcInfo(instance.instance, runner.chat, senderName)}
