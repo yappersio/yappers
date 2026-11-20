@@ -1178,6 +1178,15 @@ fn measure_stub_delta_growth() {
             measured.digest_replays,
             measured.digest_fresh_builds
         );
+        // Round 8: each checkpoint weighs its previous one's unpruned set and
+        // what it newly covers, on the outer graph, so twice the checkpoints
+        // cost about twice the stub term (it was 4.2-4.4x).
+        if checkpoints == 16 {
+            assert!(
+                stub_growth < 3.0,
+                "the stub term grew {stub_growth:.2}x for twice the checkpoints"
+            );
+        }
         previous = Some((entries, millis(stub_nanos), millis(stub_nanos)));
     }
 }

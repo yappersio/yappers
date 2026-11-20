@@ -165,6 +165,11 @@ pub(super) struct Node {
     /// locally: what a later checkpoint's delta subtracts, since the set
     /// eligible when it was written is not the set eligible on a later graph.
     pub(super) stub_delta: OnceLock<Vec<Vec<u8>>>,
+    /// The covered replaceable records of this checkpoint's scope that its
+    /// previous chain and its own delta left unpruned, set with
+    /// `stub_delta`: the next checkpoint's delta weighs these and what it
+    /// newly covers, not the whole history (round 8, W1b).
+    pub(super) stub_open: OnceLock<Vec<RoomOperationId>>,
     /// What a checkpoint's own causal past covers and the checkpoints in it,
     /// measured by its judgment even when it has no effect: what a later
     /// checkpoint's due check subtracts and its "had seen" answers read.
@@ -879,6 +884,12 @@ pub(super) struct Graph {
     pub(super) acceptances_by_offer: BTreeMap<RoomOperationId, Vec<NodeId>>,
     /// Each ownership offer to its closes.
     pub(super) closes_by_offer: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each device chain's stored replaceable records by sequence: what a
+    /// checkpoint newly covers there (round 8, W1b).
+    pub(super) replaceable_by_chain: BTreeMap<usize, BTreeMap<u64, Vec<NodeId>>>,
+    /// Each subject's stored writers of a kind a checkpoint never prunes: the
+    /// dominators a stub delta weighs beside the unpruned replaceable ones.
+    pub(super) kept_writers: BTreeMap<SubjectId, Vec<NodeId>>,
     /// Each present ownership acceptance's logical link (ADR 0063 R1), kept
     /// as it becomes present, so a judgment reads its group at once rather
     /// than walking every handover down to the genesis (round 8, own4).
@@ -1143,6 +1154,7 @@ impl Graph {
             removed: false,
             digest: seeded_digest.map_or_else(OnceLock::new, OnceLock::from),
             stub_delta: OnceLock::new(),
+            stub_open: OnceLock::new(),
             coverage: OnceLock::new(),
         });
         self.by_id.insert(operation_id, node);
@@ -1196,7 +1208,63 @@ impl Graph {
         for id in self.references(node) {
             self.namers.entry(id).or_default().push(node);
         }
+        self.index_stub_writers(node, true);
         Some(node)
+    }
+
+    /// The graph's index of the chain `chain`.
+    pub(super) fn chain_index(&self, chain: &ChainRef) -> Option<usize> {
+        self.chain_by_ref.get(chain).copied()
+    }
+
+    /// Keeps `node`'s place in the stub delta's indexes as it is stored
+    /// (`add`) or leaves: a replaceable record by its chain and sequence, any
+    /// other record under each subject it writes.
+    fn index_stub_writers(&mut self, node: NodeId, add: bool) {
+        let record = &self.nodes[node];
+        if super::checkpoint::replaceable(&record.action) {
+            let (chain, seq) = (record.chain, record.seq());
+            let by_seq = self.replaceable_by_chain.entry(chain).or_default();
+            let nodes = by_seq.entry(seq).or_default();
+            if add {
+                nodes.push(node);
+            } else {
+                nodes.retain(|other| *other != node);
+                if nodes.is_empty() {
+                    by_seq.remove(&seq);
+                }
+            }
+            return;
+        }
+        let subjects: Vec<SubjectId> = record
+            .header
+            .writes
+            .as_slice()
+            .iter()
+            .map(|write| SubjectId::of(&write.subject))
+            .collect();
+        for subject in subjects {
+            let kept = self.kept_writers.entry(subject).or_default();
+            if add {
+                kept.push(node);
+            } else {
+                kept.retain(|other| *other != node);
+                if kept.is_empty() {
+                    self.kept_writers.remove(&subject);
+                }
+            }
+        }
+    }
+
+    /// Builds the stub delta's indexes again from the stored records.
+    fn rebuild_stub_writers(&mut self) {
+        self.replaceable_by_chain.clear();
+        self.kept_writers.clear();
+        for node in 0..self.nodes.len() {
+            if !self.nodes[node].removed {
+                self.index_stub_writers(node, true);
+            }
+        }
     }
 
     /// The device chain of `account`'s `device` at `generation` in `scope`,
@@ -1330,6 +1398,7 @@ impl Graph {
 
     /// One node's part of [`Graph::remove`], returning its operation id.
     fn remove_one(&mut self, node: NodeId) -> RoomOperationId {
+        self.index_stub_writers(node, false);
         let operation_id = self.nodes[node].id();
         let was_present = self.nodes[node].is_present();
         let offered_link = match &self.nodes[node].action {
@@ -1477,6 +1546,7 @@ impl Graph {
         record.checkpoint_frontier = OnceLock::new();
         record.coverage = OnceLock::new();
         record.stub_delta = OnceLock::new();
+        record.stub_open = OnceLock::new();
         record.restored_checkpoint_frontier = false;
         record.newest_losses = Arc::new(Vec::new());
         record.self_leaves_seen = Vec::new();
@@ -1703,6 +1773,7 @@ impl Graph {
             .unwrap_or_else(|poison| poison.into_inner())
             .clear();
         self.rebuild_link_classes();
+        self.rebuild_stub_writers();
         map
     }
 

@@ -1138,9 +1138,11 @@ fn digest_of_checkpoint(
         _ => None,
     };
     let scope = graph.nodes[node].body().scope;
-    graph.nodes[node]
-        .stub_delta
-        .get_or_init(|| stubs(graph, scope, graph_is_group(graph), coverage, previous));
+    graph.nodes[node].stub_delta.get_or_init(|| {
+        let (entries, open) = stubs(graph, scope, graph_is_group(graph), coverage, previous);
+        let _ = graph.nodes[node].stub_open.set(open);
+        entries
+    });
     if let Some(digest) = cached_digest(graph, coverage, previous) {
         return digest;
     }
@@ -1448,10 +1450,15 @@ fn digest_of_evaluator(
         started.elapsed().as_nanos() as u64,
         std::sync::atomic::Ordering::Relaxed,
     );
-    digest_from_state(&evaluator.graph, graph, scope, coverage, &state, previous)
+    // The stubs are weighed on the outer graph, which keeps each previous
+    // checkpoint's unpruned set: the nested one judges no checkpoint digest
+    // and would weigh the whole covered history again (round 8, W1b).
+    digest_from_state(graph, graph, scope, coverage, &state, previous)
 }
 
-/// The digest of `stub_graph`'s evaluator state, with the counters on `graph`.
+/// The digest of an evaluator's `state`, its stubs weighed on `stub_graph`
+/// (the oracle passes the nested replay's graph), with the counters on
+/// `graph`.
 fn digest_from_state(
     stub_graph: &Graph,
     graph: &Graph,
@@ -1476,7 +1483,7 @@ fn digest_from_state(
     #[cfg(test)]
     let stubs_started = std::time::Instant::now();
     let group = state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP);
-    let stub_entries = stubs(stub_graph, scope, group, coverage, previous);
+    let (stub_entries, _) = stubs(stub_graph, scope, group, coverage, previous);
     #[cfg(test)]
     graph.digest_stubs_nanos.fetch_add(
         stubs_started.elapsed().as_nanos() as u64,
@@ -1898,15 +1905,60 @@ fn committed_stub_union(
 /// chain already includes. Every covered replaceable record is weighed, not
 /// only the newly covered ones: a record already covered can become
 /// dominated when a missing record arrives. Each entry keeps its id, chain,
-/// sequence, newest losses and causal frontier.
+/// sequence, newest losses and causal frontier. Also returns the covered
+/// replaceable records left unpruned, which the next checkpoint weighs.
+///
+/// When `previous` kept its unpruned set (`stub_open`), only that set and
+/// what this checkpoint newly covers are weighed (round 8, W1b): the records
+/// the previous chain committed are exactly the covered ones outside it, so
+/// the cost follows the new records and the current heads, not the history.
 fn stubs(
     graph: &Graph,
     scope: RoomScopeIdBody,
     group: bool,
     coverage: &Coverage,
     previous: Option<RoomOperationId>,
-) -> Vec<Vec<u8>> {
-    let previous_entries: BTreeSet<Vec<u8>> = match committed_stub_union(graph, previous) {
+) -> (Vec<Vec<u8>>, Vec<RoomOperationId>) {
+    let kept = match previous.map(|id| graph.get(id)) {
+        None => Some((Vec::new(), BTreeMap::new())),
+        Some(Some(node)) => graph.nodes[node]
+            .stub_open
+            .get()
+            .map(|open| (open.clone(), checkpoint_tops(graph, node))),
+        Some(None) => None,
+    };
+    let result = match kept {
+        Some((open, previous_tops)) => {
+            stubs_since(graph, scope, group, coverage, &open, &previous_tops)
+        }
+        None => stubs_over_history(graph, scope, group, coverage, previous),
+    };
+    #[cfg(test)]
+    if cross_check_stub_delta() {
+        let previous_entries = previous_stub_entries(graph, scope, group, previous);
+        let oracle = stubs_oracle(graph, scope, group, &coverage.tops);
+        let expected: BTreeSet<Vec<u8>> = oracle
+            .into_iter()
+            .filter(|entry| !previous_entries.contains(entry))
+            .collect();
+        let actual: BTreeSet<Vec<u8>> = result.0.iter().cloned().collect();
+        assert_eq!(
+            actual, expected,
+            "the stub delta differs from the cumulative list less the previous checkpoint's"
+        );
+    }
+    result
+}
+
+/// The entries the `previous` checkpoint's delta chain committed, or its
+/// cumulative list when a delta along it was not computed here.
+fn previous_stub_entries(
+    graph: &Graph,
+    scope: RoomScopeIdBody,
+    group: bool,
+    previous: Option<RoomOperationId>,
+) -> BTreeSet<Vec<u8>> {
+    match committed_stub_union(graph, previous) {
         Some(entries) => entries,
         None => previous
             .and_then(|id| graph.get(id))
@@ -1914,7 +1966,94 @@ fn stubs(
             .unwrap_or_default()
             .into_iter()
             .collect(),
-    };
+    }
+}
+
+/// [`stubs`] from the previous checkpoint's unpruned set `open` and covered
+/// `previous_tops`: those records and the replaceable ones each chain holds
+/// above its previous top are the candidates, and they with the kept
+/// writers of their subjects are the present writes.
+fn stubs_since(
+    graph: &Graph,
+    scope: RoomScopeIdBody,
+    group: bool,
+    coverage: &Coverage,
+    open: &[RoomOperationId],
+    previous_tops: &BTreeMap<ChainRef, u64>,
+) -> (Vec<Vec<u8>>, Vec<RoomOperationId>) {
+    let mut unpruned: BTreeSet<NodeId> = open
+        .iter()
+        .filter_map(|id| graph.get(*id))
+        .filter(|node| !graph.nodes[*node].removed)
+        .collect();
+    for (chain_ref, top) in &coverage.tops {
+        let Some(chain) = graph.chain_index(chain_ref) else {
+            continue;
+        };
+        let Some(by_seq) = graph.replaceable_by_chain.get(&chain) else {
+            continue;
+        };
+        let floor = previous_tops.get(chain_ref).copied().unwrap_or(0);
+        if floor >= *top {
+            continue;
+        }
+        for nodes in by_seq.range(floor + 1..=*top).map(|(_, nodes)| nodes) {
+            unpruned.extend(nodes.iter().copied().filter(|node| {
+                !graph.nodes[*node].removed && graph.nodes[*node].body().scope == scope
+            }));
+        }
+    }
+    let mut present: BTreeMap<SubjectId, Vec<NodeId>> = BTreeMap::new();
+    for node in &unpruned {
+        for write in graph.nodes[*node].header.writes.as_slice() {
+            present
+                .entry(SubjectId::of(&write.subject))
+                .or_default()
+                .push(*node);
+        }
+    }
+    let subjects: Vec<SubjectId> = present.keys().copied().collect();
+    for subject in subjects {
+        let kept = graph
+            .kept_writers
+            .get(&subject)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|node| {
+                let record = &graph.nodes[*node];
+                !record.removed
+                    && record.body().scope == scope
+                    && covered_by(graph, *node, &coverage.tops)
+            });
+        present.entry(subject).or_default().extend(kept);
+    }
+    let candidates: BTreeSet<NodeId> = unpruned
+        .iter()
+        .copied()
+        .filter(|node| {
+            !(group && matches!(graph.nodes[*node].action, Action::SpaceJoinPolicySet(_)))
+        })
+        .collect();
+    let (entries, pruned) = stub_entries(graph, &candidates, &present, &BTreeSet::new());
+    let open = unpruned
+        .into_iter()
+        .filter(|node| !pruned.contains(node))
+        .map(|node| graph.nodes[node].id())
+        .collect();
+    (entries, open)
+}
+
+/// [`stubs`] by scanning every stored record: when the previous checkpoint
+/// kept no unpruned set (a restored boundary, or a delta not computed here).
+fn stubs_over_history(
+    graph: &Graph,
+    scope: RoomScopeIdBody,
+    group: bool,
+    coverage: &Coverage,
+    previous: Option<RoomOperationId>,
+) -> (Vec<Vec<u8>>, Vec<RoomOperationId>) {
+    let previous_entries = previous_stub_entries(graph, scope, group, previous);
     // A record the previous checkpoint already committed cannot change its
     // own eligibility, and an older record cannot see a newer dot: only the
     // records since that checkpoint can be new stubs or new dominators.
@@ -1928,7 +2067,7 @@ fn stubs(
                 .map(RoomOperationId::from_bytes)
         })
         .collect();
-    let mut candidates: BTreeSet<NodeId> = BTreeSet::new();
+    let mut unpruned: BTreeSet<NodeId> = BTreeSet::new();
     let mut present: BTreeMap<SubjectId, Vec<NodeId>> = BTreeMap::new();
     for (node, record) in graph.nodes.iter().enumerate() {
         if record.removed
@@ -1945,17 +2084,38 @@ fn stubs(
                 .push(node);
         }
         if replaceable(&record.action) {
-            // GROUP invitations bind policy at issuance, including policies
-            // later dominated by another write. A stub cannot preserve that
-            // policy value.
-            if group && matches!(record.action, Action::SpaceJoinPolicySet(_)) {
-                continue;
-            }
-            candidates.insert(node);
+            unpruned.insert(node);
         }
     }
+    // GROUP invitations bind policy at issuance, including policies later
+    // dominated by another write. A stub cannot preserve that policy value.
+    let candidates: BTreeSet<NodeId> = unpruned
+        .iter()
+        .copied()
+        .filter(|node| {
+            !(group && matches!(graph.nodes[*node].action, Action::SpaceJoinPolicySet(_)))
+        })
+        .collect();
+    let (entries, pruned) = stub_entries(graph, &candidates, &present, &previous_entries);
+    let open = unpruned
+        .into_iter()
+        .filter(|node| !pruned.contains(node))
+        .map(|node| graph.nodes[node].id())
+        .collect();
+    (entries, open)
+}
+
+/// The entries of the `candidates` every subject they write has seen
+/// superseded among `present`, less those `previous_entries` holds, and the
+/// candidates pruned.
+fn stub_entries(
+    graph: &Graph,
+    candidates: &BTreeSet<NodeId>,
+    present: &BTreeMap<SubjectId, Vec<NodeId>>,
+    previous_entries: &BTreeSet<Vec<u8>>,
+) -> (Vec<Vec<u8>>, BTreeSet<NodeId>) {
     let mut writes: BTreeMap<SubjectId, BTreeSet<NodeId>> = BTreeMap::new();
-    for candidate in &candidates {
+    for candidate in candidates {
         for write in graph.nodes[*candidate].header.writes.as_slice() {
             writes
                 .entry(SubjectId::of(&write.subject))
@@ -1976,7 +2136,8 @@ fn stubs(
         );
     }
     let mut entries = Vec::new();
-    for candidate in &candidates {
+    let mut pruned = BTreeSet::new();
+    for candidate in candidates {
         let record = &graph.nodes[*candidate];
         let superseded = record.header.writes.as_slice().iter().all(|write| {
             let subject = SubjectId::of(&write.subject);
@@ -2003,24 +2164,12 @@ fn stubs(
             write_clocks: stored.write_clocks_digest(),
         };
         let entry = committed.to_entry();
+        pruned.insert(*candidate);
         if !previous_entries.contains(&entry) {
             entries.push(entry);
         }
     }
-    #[cfg(test)]
-    if cross_check_stub_delta() {
-        let oracle = stubs_oracle(graph, scope, group, &coverage.tops);
-        let expected: BTreeSet<Vec<u8>> = oracle
-            .into_iter()
-            .filter(|entry| !previous_entries.contains(entry))
-            .collect();
-        let actual: BTreeSet<Vec<u8>> = entries.iter().cloned().collect();
-        assert_eq!(
-            actual, expected,
-            "the stub delta differs from the cumulative list less the previous checkpoint's"
-        );
-    }
-    entries
+    (entries, pruned)
 }
 
 /// The old cumulative stub list over the records `tops` covers, kept as the
