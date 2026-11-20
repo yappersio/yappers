@@ -4462,13 +4462,58 @@ impl<'a> Ctx<'a> {
         if !approval.is_effective() {
             return Ok(approval);
         }
-        if !self
-            .standing_at(invite, node)?
-            .holds(RoomPermissions::INVITE)
+        if self.issuer_removed_unseen(invite, node)
+            || !self
+                .standing_at(invite, node)?
+                .holds(RoomPermissions::INVITE)
         {
             return Ok(no_effect(Reason::InviteIssuerLostRight));
         }
         Ok(GovernanceVerdict::Effective)
+    }
+
+    /// The incarnation `invite`'s author issued it under (a join link's
+    /// creator, the link): the one its
+    /// authority names first, or the membership under the ownership it names
+    /// there (the genesis for a founder). `None` when it names neither.
+    fn issued_under(&self, invite: NodeId) -> Option<NodeId> {
+        let record = self.record(invite);
+        let author = record.author();
+        let named = self.lookup(*record.header.authority.as_slice().first()?)?;
+        match ownership_of(self.graph, named) {
+            Some((owner, membership)) if owner == author => self.lookup(membership),
+            _ if self.is_acceptance_of(named, author) => Some(named),
+            _ => None,
+        }
+    }
+
+    /// Whether a kick or ban of `invite`'s issuer that ends the incarnation
+    /// the invite was issued under had not seen the acceptance `acceptance`
+    /// (owner decision 2026-11-20); for a join link, its creator and an
+    /// invite minted through it: a removed member's earlier invites stop
+    /// working, whatever the acceptance names or however it is dated, so an
+    /// accomplice account never joins through them after the removal. A join
+    /// the removal had seen keeps its effect, and a leave ends no invite.
+    /// Read from the present records alone, so every peer holding them gives
+    /// the same answer.
+    fn issuer_removed_unseen(&self, invite: NodeId, acceptance: NodeId) -> bool {
+        let issuer = self.record(invite).author();
+        let denials = self.denials_of(issuer);
+        if denials.is_empty() {
+            return false;
+        }
+        let Some(incarnation) = self.issued_under(invite) else {
+            return false;
+        };
+        denials.into_iter().any(|denial| {
+            matches!(
+                &self.record(denial).action,
+                Action::Denial(removal)
+                    if removal.kind == RoomScopedDenialKind::GRANT_REVOKED
+                        || removal.kind == RoomScopedDenialKind::ACCOUNT_BANNED
+            ) && !self.frontier_contains(denial, acceptance)
+                && self.ends(denial, incarnation)
+        })
     }
 
     /// The join link `link_id` a link invite names (6e E1): a link of this
@@ -4537,7 +4582,9 @@ impl<'a> Ctx<'a> {
         if max_uses.is_some_and(|max_uses| uses >= max_uses) {
             return Ok(no_effect(Reason::JoinLinkUsedUp));
         }
-        if !self.standing_at(link, node)?.holds(RoomPermissions::INVITE) {
+        if self.issuer_removed_unseen(link, node)
+            || !self.standing_at(link, node)?.holds(RoomPermissions::INVITE)
+        {
             return Ok(no_effect(Reason::JoinLinkCreatorLostRight));
         }
         Ok(GovernanceVerdict::Effective)

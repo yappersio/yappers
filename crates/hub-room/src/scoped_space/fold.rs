@@ -4031,6 +4031,9 @@ fn issuer_invites_at(
     invitation: &SignedRoomScopedOperation,
     acceptance: &SignedRoomScopedOperation,
 ) -> bool {
+    if issuer_removed_unseen(state, invitation, acceptance) {
+        return false;
+    }
     let invite = &invitation.unsigned.id_body;
     let view = RoleView::at_acceptance(state, acceptance);
     if let Ok(link) = state.owned_link(invitation) {
@@ -4070,6 +4073,34 @@ fn issuer_invites_at(
     granted_at(state, invite.author_account_id, &view, &ended)
         .kept
         .contains(RoomPermissions::INVITE)
+}
+
+/// Whether a kick or ban of `invitation`'s issuer that ends the incarnation
+/// it was issued under (see [`route_incarnation`]) had not seen `acceptance`
+/// (owner decision 2026-11-20), as the evaluator's
+/// `Ctx::issuer_removed_unseen` reads it: a removed member's earlier invites
+/// and join links stop working, and a join the removal had seen keeps its
+/// effect. A leave ends no invite.
+fn issuer_removed_unseen(
+    state: &ScopedSpaceState,
+    invitation: &SignedRoomScopedOperation,
+    acceptance: &SignedRoomScopedOperation,
+) -> bool {
+    let denials = state.denials_of(invitation.unsigned.id_body.author_account_id);
+    if denials.is_empty() {
+        return false;
+    }
+    let Some(incarnation) = route_incarnation(state, invitation) else {
+        return false;
+    };
+    denials.iter().any(|(_, denial)| {
+        (denial.kind == RoomScopedDenialKind::GRANT_REVOKED
+            || denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED)
+            && !denial
+                .place
+                .has_seen_operation(&acceptance.unsigned.id_body)
+            && denial.ended.contains(&incarnation)
+    })
 }
 
 /// Whether a join may found a membership despite denials of the joining

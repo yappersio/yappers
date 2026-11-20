@@ -4805,21 +4805,21 @@ fn a_backdated_lagging_kick_cannot_undo_a_settled_transfer() {
 /// Security hunt 2026-11-12, #2: FOURTH, holding `ban` through a role from
 /// before MEMBER joined, bans MEMBER from a chain that lags behind MEMBER's
 /// join. The ban removes MEMBER from then on, and MEMBER's join keeps its
-/// effect: no join is voided after the fact. MEMBER's invite of THIRD, signed
-/// after the ban's frontier, loses its effect (a revocation beats a
-/// concurrent grant, ADR 0055 decision 28), but the cascade stops at that
-/// first hop (adversarial review G2, decision 92 as amended 2026-11-12):
-/// THIRD's join, which had not seen the ban, keeps its effect and so does
-/// the role THIRD got, since a loss counts at an acceptance only in the
-/// acceptance's causal past. This replaces ADR 0062's residual risk 13. The
-/// fold agrees, in every order.
+/// effect: no join of the banned account is voided after the fact. MEMBER's
+/// invite of THIRD, signed after the ban's frontier, loses its effect (a
+/// revocation beats a concurrent grant, ADR 0055 decision 28), and since the
+/// owner decision of 2026-11-20 so does THIRD's join through it, which the
+/// ban had not seen: a banned member's earlier invites stop working, so a
+/// ban cannot be evaded through an accomplice account. The role THIRD got
+/// rests on that join and has no effect either. The fold agrees, in every
+/// order.
 #[test]
-fn a_lagging_ban_removes_the_victim_and_keeps_its_earlier_join() {
+fn a_lagging_ban_removes_the_victim_and_the_join_it_had_not_seen() {
     let cast = cast_with_fourth();
     let (story, [moderator, member, invite_third, third, third_role, ban]) = lagging_ban(&cast);
     let evaluator = assert_order_independent(&story, 9201);
     let state = fold(&story);
-    for effective in [moderator, member, ban, third, third_role] {
+    for effective in [moderator, member, ban] {
         assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
     }
     assert_eq!(evaluator.membership(MEMBER), None);
@@ -4830,11 +4830,19 @@ fn a_lagging_ban_removes_the_victim_and_keeps_its_earlier_join() {
         invite_third,
         no_effect(ScopedRejectReason::AfterDenialCutoff),
     );
-    assert_eq!(evaluator.membership(THIRD), Some(third));
-    assert_eq!(state.membership(THIRD), Some(third));
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        third,
+        no_effect(ScopedRejectReason::InviteIssuerLostRight),
+    );
+    assert!(!verdict(&evaluator, third_role).is_effective());
+    assert!(!state.is_effective(third_role));
+    assert_eq!(evaluator.membership(THIRD), None);
+    assert!(!state.is_member(THIRD));
 }
 
-/// The story of [`a_lagging_ban_removes_the_victim_and_keeps_its_earlier_join`]:
+/// The story of [`a_lagging_ban_removes_the_victim_and_the_join_it_had_not_seen`]:
 /// returns FOURTH's role assignment, MEMBER's join, its invite of THIRD,
 /// THIRD's join and role assignment, and the ban.
 fn lagging_ban(cast: &[Author]) -> (Story<'_>, [RoomOperationId; 6]) {
@@ -5334,23 +5342,26 @@ fn refused_ownership_claim_suppresses_no_loss() {
 }
 
 /// Plan slice S39, as amended by ADR 0055 decision 92 (2026-11-12,
-/// adversarial review G2, deep audit M3): an issuer's loss counts against an
-/// acceptance of its invite only in the acceptance's causal past. The
-/// owner's kick of MEMBER, and MEMBER's own leave from its other, stale
-/// device, void an acceptance that had seen them, and keep one concurrent
-/// with them however the two are dated -- signed before or after the loss.
-/// The fold agrees.
+/// adversarial review G2, deep audit M3) and the owner decision of
+/// 2026-11-20: MEMBER's own leave from its other, stale device voids an
+/// acceptance of its invite only in the acceptance's causal past, and keeps
+/// one concurrent with it however the two are dated. The owner's kick of
+/// MEMBER voids every acceptance the kick had not seen, concurrent or not,
+/// signed before or after it: a kicked member's earlier invites stop
+/// working. One the kick had seen keeps its effect. The fold agrees.
 #[test]
 fn issuer_loss_voids_only_acceptances_that_had_seen_it() {
     let cast = cast();
-    // (seed, leave, loss signed first, acceptance had seen the loss)
-    for (seed, leave, loss_first, seen) in [
-        (56, false, true, false),
-        (57, false, false, false),
-        (58, true, true, false),
-        (59, true, false, false),
-        (61, false, true, true),
-        (62, true, true, true),
+    // (seed, leave, loss signed first, acceptance had seen the loss, the
+    // loss had seen the acceptance)
+    for (seed, leave, loss_first, seen, loss_saw) in [
+        (56, false, true, false, false),
+        (57, false, false, false, false),
+        (58, true, true, false, false),
+        (59, true, false, false, false),
+        (61, false, true, true, false),
+        (62, true, true, true, false),
+        (63, false, false, false, true),
     ] {
         let mut story = Story::new(&cast, seed, member_bits());
         let (member, invite) = member_invites_third(&mut story);
@@ -5369,8 +5380,9 @@ fn issuer_loss_voids_only_acceptances_that_had_seen_it() {
             (loss, story.accept(4, invite, parents))
         } else {
             let used = story.accept(4, invite, vec![invite]);
+            let parents = if loss_saw { vec![used] } else { vec![invite] };
             (
-                story.deny(author, kind, MEMBER, Some(member), vec![invite]),
+                story.deny(author, kind, MEMBER, Some(member), parents),
                 used,
             )
         };
@@ -5383,7 +5395,7 @@ fn issuer_loss_voids_only_acceptances_that_had_seen_it() {
         );
         let state = fold(&story);
         assert!(state.is_effective(loss), "seed {seed}");
-        if seen {
+        if seen || (!leave && !loss_saw) {
             assert_eq!(
                 verdict(&evaluator, used),
                 no_effect(ScopedRejectReason::InviteIssuerLostRight),
@@ -5421,11 +5433,13 @@ fn cast_with_fourth() -> Vec<Author> {
     cast
 }
 
-/// Plan slice S39 (wave-2 review M2): an Admin's kick of an invite's issuer
-/// from a lagging chain, signed after an acceptance of the invite it never
-/// saw, leaves that older join standing. The fold agrees.
+/// Owner decision 2026-11-20 (replacing the wave-2 review M2 behaviour): an
+/// Admin's kick of an invite's issuer from a lagging chain, signed after an
+/// acceptance of the invite it never saw, voids that join: a kicked member's
+/// earlier invites stop working unless the kick had seen them used. The fold
+/// agrees.
 #[test]
-fn lagging_admins_kick_does_not_void_an_older_join() {
+fn a_lagging_admins_kick_voids_a_join_it_had_not_seen() {
     let cast = cast_with_fourth();
     let mut story = Story::new(&cast, 60, member_bits());
     let (member, third) = join_both(&mut story);
@@ -5445,13 +5459,17 @@ fn lagging_admins_kick_does_not_void_an_older_join() {
         GovernanceVerdict::Effective
     );
     assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
-    assert_eq!(verdict(&evaluator, used), GovernanceVerdict::Effective);
-    assert_eq!(evaluator.membership(FOURTH), Some(used));
     assert_eq!(evaluator.membership(MEMBER), None);
     let state = fold(&story);
     assert!(state.is_effective(kick));
-    assert!(state.is_effective(used));
-    assert_eq!(state.membership(FOURTH), Some(used));
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        used,
+        no_effect(ScopedRejectReason::InviteIssuerLostRight),
+    );
+    assert_eq!(evaluator.membership(FOURTH), None);
+    assert!(!state.is_member(FOURTH));
 }
 
 /// A governance action of `code`, a kind this build does not know
@@ -12239,6 +12257,8 @@ mod incarnation_tests;
 #[path = "cutoff_chain_tests.rs"]
 mod cutoff_chain_tests;
 
+#[path = "ban_invite_tests.rs"]
+mod ban_invite_tests;
 #[path = "checkpoint_fork_tests.rs"]
 mod checkpoint_fork_tests;
 #[path = "ownership_handover_tests.rs"]

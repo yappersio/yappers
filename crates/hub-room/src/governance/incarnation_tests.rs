@@ -548,9 +548,11 @@ fn a_leave_the_acceptance_had_not_seen_meets_the_new_owner() {
 /// time decides a loss at an acceptance. MEMBER invites THIRD and the
 /// owner's other device bans MEMBER; THIRD accepts concurrently with the
 /// ban, once dated after it and once backdated before it. Both are judged
-/// alike and stand: a backdated acceptance gains nothing over an honest
-/// concurrent one (before, only the backdated one stood). An acceptance that
-/// had seen the ban has no effect. The fold agrees, in every order.
+/// alike: a backdated acceptance gains nothing over an honest concurrent
+/// one. Since the owner decision of 2026-11-20 neither stands, since the ban
+/// had not seen it (a banned member's earlier invites stop working), and an
+/// acceptance that had seen the ban has no effect either. The fold agrees,
+/// in every order.
 #[test]
 fn a_backdated_acceptance_gains_nothing_over_a_concurrent_one() {
     let cast = cast();
@@ -583,13 +585,13 @@ fn a_backdated_acceptance_gains_nothing_over_a_concurrent_one() {
             "dated after the ban",
             300,
             false,
-            GovernanceVerdict::Effective,
+            no_effect(ScopedRejectReason::InviteIssuerLostRight),
         ),
         (
             "backdated before the ban",
             120,
             false,
-            GovernanceVerdict::Effective,
+            no_effect(ScopedRejectReason::InviteIssuerLostRight),
         ),
         (
             "having seen the ban",
