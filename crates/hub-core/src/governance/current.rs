@@ -85,9 +85,9 @@ pub struct GovernanceEnvelope {
 pub enum GovernanceSemantics {
     /// A kind, schema and signer this build reads.
     Known,
-    /// An unknown even kind, or an even kind at an unknown schema, with a known signer: its
-    /// signature is checked by the signer it names and it is accepted as a link that changes no
-    /// device state.
+    /// An unknown even kind with a known signer: its signature is checked by the signer it
+    /// names and it is accepted as a link that changes no device state. A kind this build knows
+    /// at a schema it does not read is never ignorable.
     Ignorable,
     /// An unknown odd kind or schema, a critical payload field this build does not know, or an
     /// unknown signer: this account needs a newer app. The operation is never accepted.
@@ -98,24 +98,25 @@ impl GovernanceOpIdBody {
     /// Whether this build reads the action's kind and schema; the payload is not consulted.
     #[must_use]
     pub fn action_semantics(&self) -> GovernanceSemantics {
+        // A known kind at an unsupported schema is a newer app's action, never a link this
+        // build may skip. Only an unknown kind follows the even/odd allocation rule.
         let supported = match self.action_kind {
-            GovernanceActionKind::AUTHORIZE => matches!(self.action_schema_version, 1 | 2),
+            GovernanceActionKind::AUTHORIZE => Some(matches!(self.action_schema_version, 1 | 2)),
             GovernanceActionKind::REVOKE_WITH_LANES | GovernanceActionKind::DEVICE_ACTIVATED => {
-                self.action_schema_version == 1
+                Some(self.action_schema_version == 1)
             }
-            _ => false,
+            _ => None,
         };
-        if supported {
-            GovernanceSemantics::Known
-        } else if self.action_kind.code().is_multiple_of(2) {
-            GovernanceSemantics::Ignorable
-        } else {
-            GovernanceSemantics::NeedsNewerApp
+        match supported {
+            Some(true) => GovernanceSemantics::Known,
+            Some(false) => GovernanceSemantics::NeedsNewerApp,
+            None if self.action_kind.code().is_multiple_of(2) => GovernanceSemantics::Ignorable,
+            None => GovernanceSemantics::NeedsNewerApp,
         }
     }
 
-    /// Whether this is `kind` at a schema this build reads. An even kind at an unknown schema
-    /// is ignorable, never the known action.
+    /// Whether this is `kind` at a schema this build reads. A known kind at an unknown schema
+    /// needs a newer app, so it is never the known action.
     #[must_use]
     pub fn is_known_action(&self, kind: GovernanceActionKind) -> bool {
         self.action_kind == kind && self.action_semantics() == GovernanceSemantics::Known

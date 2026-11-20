@@ -28,7 +28,10 @@ impl PushSettingsStorage for Settings {
 fn tokens(value: u8) -> PushRegistrationPlain {
     tagged_tokens(value, None)
 }
-fn tagged_tokens(value: u8, route: Option<[u8; 8]>) -> PushRegistrationPlain {
+fn tagged_tokens(
+    value: u8,
+    route_key: Option<[u8; hub_core::push::PUSH_ROUTE_KEY_BYTES]>,
+) -> PushRegistrationPlain {
     PushRegistrationPlain {
         version: WireVersion::new(),
         platform: PushPlatform::FCM,
@@ -37,7 +40,7 @@ fn tagged_tokens(value: u8, route: Option<[u8; 8]>) -> PushRegistrationPlain {
         voip_token: None,
         created_at_ms: 1,
         ext: PushRegistrationPlainExt {
-            route,
+            route_key,
             ..Default::default()
         },
     }
@@ -120,15 +123,16 @@ fn every_durable_state_round_trips_with_tokens_and_registration_metadata() {
     }
 }
 
-/// B2: the route tag is part of the saved tokens and reaches registration.
+/// B2: the route key is part of the saved tokens and reaches registration.
 #[test]
-fn a_route_tag_survives_the_saved_record_and_reaches_registration() {
+fn a_route_key_survives_the_saved_record_and_reaches_registration() {
     let (settings, push) = fixture(true, false);
-    let route = [0x5a; 8];
-    push.token_updated(tagged_tokens(1, Some(route))).unwrap();
+    let route_key = [0x5a; hub_core::push::PUSH_ROUTE_KEY_BYTES];
+    push.token_updated(tagged_tokens(1, Some(route_key)))
+        .unwrap();
     assert_eq!(
-        record(&settings).platform_tokens.unwrap().ext.route,
-        Some(route)
+        record(&settings).platform_tokens.unwrap().ext.route_key,
+        Some(route_key)
     );
 
     let reopened = PushRegistration::open(settings, true, false, Some(true)).unwrap();
@@ -140,12 +144,12 @@ fn a_route_tag_survives_the_saved_record_and_reaches_registration() {
         .native_completed(generation, true, Ok(()), Instant::now())
         .unwrap();
     reopened
-        .token_updated(tagged_tokens(1, Some(route)))
+        .token_updated(tagged_tokens(1, Some(route_key)))
         .unwrap();
     let (_, Action::Register(Some(tokens), _)) = next(&reopened, Instant::now()).unwrap() else {
         panic!("register the tagged tokens")
     };
-    assert_eq!(tokens.ext.route, Some(route));
+    assert_eq!(tokens.ext.route_key, Some(route_key));
 }
 
 #[test]

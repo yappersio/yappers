@@ -1775,7 +1775,14 @@ impl AccountHost {
                 WakeRoute::ColdNotice
             };
         };
-        if runtime.is_some() && active_route.as_deref() == Some(tag) {
+        let Some((nonce, wanted)) = hub_core::push::parse_push_wake_tag(tag) else {
+            return WakeRoute::Dropped;
+        };
+        if runtime.is_some()
+            && active_route
+                .as_deref()
+                .is_some_and(|route| route_tag_matches(route, &nonce, &wanted))
+        {
             return WakeRoute::Handled;
         }
         let routed = {
@@ -1786,7 +1793,7 @@ impl AccountHost {
             let target = slots
                 .accounts()
                 .iter()
-                .find(|entry| entry.push_route == tag)
+                .find(|entry| route_tag_matches(&entry.push_route, &nonce, &wanted))
                 .map(|entry| (entry.slot.clone(), entry.label.clone()));
             let Some((slot, label)) = target else {
                 return WakeRoute::Dropped;
@@ -2818,6 +2825,17 @@ fn route_bytes(route: &str) -> Option<[u8; 8]> {
     bytes.try_into().ok()
 }
 
+/// Whether one slot's stable route produced `tag` for this wake's `nonce`.
+fn route_tag_matches(
+    route: &str,
+    nonce: &[u8; hub_core::push::PUSH_WAKE_NONCE_BYTES],
+    tag: &[u8; hub_core::push::PUSH_WAKE_TAG_BYTES],
+) -> bool {
+    route_bytes(route).is_some_and(|route| {
+        hub_core::push::push_wake_tag(&hub_core::push::push_route_key(route), nonce) == *tag
+    })
+}
+
 /// One swap's result, for the leak tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SwapReport {
@@ -2970,6 +2988,12 @@ impl SwapPlatform for AppPlatform<'_> {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    /// One wake's provider tag for a slot's stable route.
+    fn wake_tag(route: &str, nonce: [u8; hub_core::push::PUSH_WAKE_NONCE_BYTES]) -> String {
+        let route = route_bytes(route).expect("a test slot route");
+        hub_core::push::push_wake_tag_hex(&hub_core::push::push_route_key(route), &nonce)
+    }
 
     struct TestPlatform {
         log: Arc<Mutex<Vec<String>>>,
@@ -3489,7 +3513,7 @@ mod tests {
         host.rename(&b, "Bea").unwrap();
         let route = host.entry_for_test(&b).unwrap().push_route;
         let before = directory_listing(&host.slot_dir(&b).unwrap());
-        let routed = host.route_wake_for_test(Some(&route));
+        let routed = host.route_wake_for_test(Some(&wake_tag(&route, [0x11; 16])));
         let label = host.entry_for_test(&b).unwrap().label.clone();
         assert_eq!(
             routed,
@@ -3519,7 +3543,7 @@ mod tests {
         assert!(!file.contains("Bea Display"));
         assert!(file.contains("\"label\":\"\""));
         assert_eq!(
-            host.route_wake_for_test(Some(&route)),
+            host.route_wake_for_test(Some(&wake_tag(&route, [0x11; 16]))),
             WakeRoute::Routed {
                 label: String::new(),
                 slot: b.clone(),
@@ -3975,7 +3999,7 @@ mod tests {
         tauri::async_runtime::block_on(host.prepare_startup_for_test(0)).unwrap();
         let route = host.entry_for_test(&b).unwrap().push_route;
         assert_eq!(
-            host.route_wake_for_test(Some(&route)),
+            host.route_wake_for_test(Some(&wake_tag(&route, [0x11; 16]))),
             WakeRoute::Routed {
                 label: String::new(),
                 slot: b.clone(),
@@ -3987,7 +4011,7 @@ mod tests {
         // A failed root or a swap is no picker: the cold notice stands in.
         host.fail(None, DesktopStartupFailure::StoreIo);
         assert_eq!(
-            host.route_wake_for_test(Some(&route)),
+            host.route_wake_for_test(Some(&wake_tag(&route, [0x11; 16]))),
             WakeRoute::ColdNotice
         );
     }

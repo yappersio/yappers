@@ -322,6 +322,11 @@ impl Store {
                 limited = true;
                 continue;
             }
+            // The grant names the one member slot that installed it; any other
+            // slot in the frame is not this waker's to wake.
+            if grant.slot != slot {
+                continue;
+            }
             let active = match slots.get(&allocation) {
                 Some(Some(active)) => active,
                 Some(None) => continue,

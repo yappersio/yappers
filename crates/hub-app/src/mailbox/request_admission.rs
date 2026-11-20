@@ -60,13 +60,14 @@ pub async fn admit_verified_request(
 
 /// Test 0.0.1 #62: each admission outcome shows in the log, with the contact it left, so a
 /// request that never showed can be traced (admitted, ignored sender, dropped, deferred).
+/// Only the outcome and reason are logged: the peer's account prefix would tell anyone
+/// reading a shared log whom the user blocked or ignored.
 fn log_admission(
     app: &HubApp,
     account: hub_core::ids::AccountId,
     peer: hub_core::ids::AccountId,
     result: &Result<RequestAdmission, RequestAdmissionError>,
 ) {
-    let peer_short = crate::latency_trace::Short(peer.as_bytes());
     match result {
         Ok(RequestAdmission::Published { .. }) => {
             let contact = app
@@ -88,21 +89,25 @@ fn log_admission(
                 Some(hub_core::wire::ContactState::PENDING) => "admitted",
                 _ => "admitted_without_contact",
             };
-            tracing::info!(peer = %peer_short, outcome, "friend request: admission");
+            tracing::info!(outcome, "friend request: admission");
         }
         Ok(RequestAdmission::Blocked) => tracing::info!(
-            peer = %peer_short, outcome = "dropped", reason = "blocked", "friend request: admission"
+            outcome = "dropped",
+            reason = "blocked",
+            "friend request: admission"
         ),
         Ok(RequestAdmission::Rejected) => tracing::info!(
-            peer = %peer_short, outcome = "dropped", reason = "expired_or_rejected",
+            outcome = "dropped",
+            reason = "expired_or_rejected",
             "friend request: admission"
         ),
         Ok(RequestAdmission::Deferred) => tracing::info!(
-            peer = %peer_short, outcome = "deferred", reason = "unchanged_inputs",
+            outcome = "deferred",
+            reason = "unchanged_inputs",
             "friend request: admission"
         ),
         Err(error) => tracing::info!(
-            peer = %peer_short, outcome = "deferred", reason = %error, "friend request: admission"
+            outcome = "deferred", reason = %error, "friend request: admission"
         ),
     }
 }

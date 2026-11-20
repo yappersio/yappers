@@ -4,13 +4,25 @@
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use hub_core::push::{
-    PushEnvironment, PushPlatform, PushRegistrationPlain, PushWakeClass, PushWakeResult,
+    PUSH_WAKE_NONCE_BYTES, PushEnvironment, PushPlatform, PushRegistrationPlain, PushWakeClass,
+    PushWakeResult,
 };
+use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::{apns::Apns, fcm::Fcm};
 
 /// How long one provider request may take.
 pub const PROVIDER_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// A fresh nonce for one wake's route tag. Freshness is what keeps two wakes
+/// of one registration unlinkable at the provider.
+pub fn wake_nonce() -> [u8; PUSH_WAKE_NONCE_BYTES] {
+    let mut nonce = [0_u8; PUSH_WAKE_NONCE_BYTES];
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .expect("the OS entropy source answers");
+    nonce
+}
 
 pub type PushFuture<'a> = Pin<Box<dyn Future<Output = PushWakeResult> + Send + 'a>>;
 
@@ -179,9 +191,10 @@ mod tests {
         let sandbox = registration(PushPlatform::FCM, PushEnvironment::SANDBOX);
         production.validate_shape().unwrap();
         sandbox.validate_shape().unwrap();
+        let nonce = [0x11; PUSH_WAKE_NONCE_BYTES];
         assert_eq!(
-            fcm::message(&production, PushWakeClass::MESSAGE),
-            fcm::message(&sandbox, PushWakeClass::MESSAGE)
+            fcm::message(&production, PushWakeClass::MESSAGE, &nonce),
+            fcm::message(&sandbox, PushWakeClass::MESSAGE, &nonce)
         );
         assert!(
             second_wake_is_spaced(&production, &sandbox),
@@ -202,9 +215,16 @@ mod tests {
             bundle_id: "io.yappers.app".into(),
             base_url: None,
         };
+        let nonce = [0x11; PUSH_WAKE_NONCE_BYTES];
         assert_eq!(
-            apns::build_request(&config, &production, PushWakeClass::MESSAGE, UNIX_EPOCH),
-            apns::build_request(&config, &other, PushWakeClass::MESSAGE, UNIX_EPOCH)
+            apns::build_request(
+                &config,
+                &production,
+                PushWakeClass::MESSAGE,
+                UNIX_EPOCH,
+                &nonce
+            ),
+            apns::build_request(&config, &other, PushWakeClass::MESSAGE, UNIX_EPOCH, &nonce)
         );
         assert!(
             second_wake_is_spaced(&production, &other),

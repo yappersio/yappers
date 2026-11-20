@@ -5,9 +5,30 @@ use crate::friend_test_support::account::Account;
 use hub_core::{codec::CanonicalBytes, friend::FriendDisplayName, governance::GovernanceRefs};
 use hub_crypto::{DeviceKeyBundle, IrohEndpointSecret};
 use hub_store::mailbox::test_support::{Entropy, owner_service};
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, atomic::Ordering};
 mod fixture;
 use fixture::{Case, Scene};
+
+/// A writer that keeps everything the subscriber emits.
+#[derive(Clone, Default)]
+struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLog {
+    type Writer = Self;
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
 
 #[tokio::test]
 async fn one_hundred_unchanged_foreground_turns_do_not_repeat_buffered_admission() {
@@ -149,5 +170,35 @@ async fn unknown_request_semantics_are_handled_once_with_the_exact_opaque_body_r
         0
     );
     assert_eq!(scene.bob.state(scene.alice.id), None);
+    scene.endpoint.close().await;
+}
+
+/// Wake finding 3: an admission line says what happened, never who the user
+/// blocked or ignored, so a shared log cannot link an account prefix to it.
+#[tokio::test]
+async fn admission_logging_never_names_the_peer() {
+    let scene = Scene::new(Case::Normal).await;
+    let log = CapturedLog::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_writer(log.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        log_admission(
+            &scene.bob.app,
+            scene.bob.id,
+            scene.alice.id,
+            &Ok(RequestAdmission::Blocked),
+        );
+    });
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("friend request: admission"), "{text}");
+    assert!(
+        text.contains("dropped") && text.contains("blocked"),
+        "{text}"
+    );
+    let peer = format!("{}", crate::latency_trace::Short(scene.alice.id.as_bytes()));
+    assert!(!text.contains(&peer), "the peer prefix leaked: {text}");
     scene.endpoint.close().await;
 }

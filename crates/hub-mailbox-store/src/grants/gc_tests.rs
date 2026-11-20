@@ -63,6 +63,7 @@ fn wake(
     let id = hub_core::mailbox::allocation_binding::grant_id(f.allocation, &tag).unwrap();
     let grant = WakeGrant {
         id,
+        slot: f.slots[0],
         waker_endpoint: [205; 32],
         revision,
         wakes_per_hour: 30,

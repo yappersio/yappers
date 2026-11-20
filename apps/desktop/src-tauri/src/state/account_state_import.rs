@@ -424,7 +424,8 @@ pub(super) fn map_import_error(error_value: hub_app::AccountBackupImportError) -
         E::Changed => "account_import_file_changed",
         E::Conflict => "account_import_conflict",
         E::Crypto(hub_crypto::account_backup::AccountBackupCryptoError::Format(
-            hub_core::account_backup::AccountBackupFormatError::NeedsNewerApp,
+            hub_core::account_backup::AccountBackupFormatError::NeedsNewerApp
+            | hub_core::account_backup::AccountBackupFormatError::OlderFormat,
         )) => "account_import_unsupported",
         E::Malformed | E::Crypto(_) => "account_import_invalid",
         _ => "account_import_failed",

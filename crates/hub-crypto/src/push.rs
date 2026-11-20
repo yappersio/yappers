@@ -195,7 +195,11 @@ mod tests {
         tagged_plain(token_len, voip, None)
     }
 
-    fn tagged_plain(token_len: usize, voip: bool, route: Option<[u8; 8]>) -> PushRegistrationPlain {
+    fn tagged_plain(
+        token_len: usize,
+        voip: bool,
+        route_key: Option<[u8; hub_core::push::PUSH_ROUTE_KEY_BYTES]>,
+    ) -> PushRegistrationPlain {
         PushRegistrationPlain {
             version: WireVersion::new(),
             platform: if voip {
@@ -208,7 +212,7 @@ mod tests {
             voip_token: voip.then(|| BoundedBytes::new(vec![0x42; 32]).unwrap()),
             created_at_ms: 1_700_000_000_000,
             ext: PushRegistrationPlainExt {
-                route,
+                route_key,
                 ..Default::default()
             },
         }
@@ -304,13 +308,13 @@ mod tests {
         );
     }
 
-    /// P12: the route tag is inside the plaintext, so the padded ciphertext
-    /// keeps one length and the opened registration carries the tag back.
+    /// P12: the route key is inside the plaintext, so the padded ciphertext
+    /// keeps one length and the opened registration carries the key back.
     #[test]
-    fn a_route_tag_keeps_the_sealed_length_and_opens() {
+    fn a_route_key_keeps_the_sealed_length_and_opens() {
         let gateway = PushGatewaySecret::generate(&mut Counter(1)).unwrap();
         let mailbox = IrohEndpointId::from_bytes([7; 32]);
-        let route = [0x12; 8];
+        let route_key = [0x12; hub_core::push::PUSH_ROUTE_KEY_BYTES];
         let without = seal_push_registration(
             gateway.public_key(),
             mailbox,
@@ -321,7 +325,7 @@ mod tests {
         let tagged = seal_push_registration(
             gateway.public_key(),
             mailbox,
-            &tagged_plain(200, false, Some(route)),
+            &tagged_plain(200, false, Some(route_key)),
             &mut Counter(9),
         )
         .unwrap();
@@ -330,8 +334,8 @@ mod tests {
             open_push_registration(&gateway, mailbox, &tagged)
                 .unwrap()
                 .ext
-                .route,
-            Some(route)
+                .route_key,
+            Some(route_key)
         );
     }
 

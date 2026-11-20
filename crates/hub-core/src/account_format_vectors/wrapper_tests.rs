@@ -305,12 +305,27 @@ fn with_action(kind: u16, schema: u16) -> GovernanceEnvelope {
     envelope
 }
 
+/// Wire finding 1: only an unknown kind follows the even/odd rule. A known kind at a schema
+/// this build does not read is a newer app's action, never an ignorable link.
+#[test]
+fn a_known_action_at_an_unknown_schema_needs_a_newer_app() {
+    use crate::governance::GovernanceSemantics;
+    // DEVICE_ACTIVATED is even, but it is a kind this build knows, so schema 2 is not a link
+    // this build may skip: it is an activation whose semantics this build cannot read.
+    let envelope = with_action(4, 2);
+    assert_eq!(envelope.semantics(), GovernanceSemantics::NeedsNewerApp);
+    assert!(matches!(
+        encode_canonical_body(&envelope),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(4)))
+    ));
+}
+
 #[test]
 fn governance_actions_follow_the_even_odd_rule() {
     use crate::governance::GovernanceSemantics;
-    // An even unknown kind, or an even kind at an unknown schema, is ignorable: it decodes with
-    // its payload opaque, under either known signer.
-    for (kind, schema) in [(6, 1), (0x1000, 3), (4, 2)] {
+    // An unknown even kind is ignorable: it decodes with its payload opaque, under either known
+    // signer.
+    for (kind, schema) in [(6, 1), (0x1000, 3)] {
         let mut envelope = with_action(kind, schema);
         for signer in [
             GovernanceSigner::Root,
