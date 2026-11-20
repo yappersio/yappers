@@ -28,8 +28,8 @@
 //!   its read names as seen: their pointwise maximum, plus a write's own dot.
 //!   A named head must write the subject, and a write whose join already
 //!   holds its own chain at or past its dot is refused. A head pruned to a
-//!   stub contributes nothing, and a chain the clock then omits falls back to
-//!   the causal past.
+//!   stub contributes the write clock the stub kept for that subject, so a
+//!   pruned head never makes the clock fall back to the causal past.
 //!
 //! `Reject` is only ever self-contained invalidity -- shape, clocks, chain
 //! continuity, a record the action names being of the wrong kind or for

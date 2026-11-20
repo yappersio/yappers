@@ -935,8 +935,9 @@ pub(super) fn derived_clock(
 /// Whether `node` had seen `other` (ADR 0055 design section 3.1.3): its
 /// derived clock for `subject` holds `other`'s dot, and `other`'s does not
 /// hold its own -- two records each holding the other's dot, as two forks of
-/// one chain at one position do, are concurrent. A clock naming a stub falls
-/// back to the causal past for a chain it does not list.
+/// one chain at one position do, are concurrent. A clock naming a stub has
+/// joined the write clock the stub kept, so it lists every chain the pruned
+/// head had seen.
 pub(super) fn dominates(graph: &Graph, node: NodeId, subject: SubjectId, other: NodeId) -> bool {
     if node == other {
         return false;

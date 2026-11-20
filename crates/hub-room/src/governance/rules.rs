@@ -3937,9 +3937,8 @@ impl<'a> Ctx<'a> {
     fn rule(&self, node: NodeId) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
-        // OWN-7: one subject's self-losses are one contender, the least
-        // operation id; a fork of it has no effect without reading or
-        // re-judging the whole subject bucket.
+        // A GROUP Space's genesis restricts some kinds (`group_restriction`):
+        // such a record by an author with standing has no effect.
         if !matches!(record.action, Action::SpaceCreated(_)) {
             let (genesis, _, _) = self.space()?;
             if let Action::SpaceCreated(created) = &self.record(genesis).action
