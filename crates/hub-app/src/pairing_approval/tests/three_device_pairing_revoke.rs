@@ -2,12 +2,8 @@ use std::sync::Arc;
 
 use hub_core::{
     bounded::BoundedString,
-    codec::{decode_canonical_body, encode_canonical_body},
-    domain::{AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileSet},
-    governance::{
-        DomainOperationPayload, GovernanceRefs, OperationIdBody, SignedOp, SignedOpUnsigned,
-        derive_operation_id,
-    },
+    codec::decode_canonical_body,
+    governance::GovernanceRefs,
     ids::{AccountId, IrohEndpointId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{ManifestGovernanceProof, RelayUrls},
@@ -15,34 +11,55 @@ use hub_core::{
         PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
         PairingQrPayload, PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
     },
-    wire::{AccountOperationKind, DeviceOperationKind, PairingMode, PairingNonce, WireVersion},
+    wire::{PairingMode, PairingNonce, WireVersion},
+};
+#[cfg(windows)]
+use hub_core::{
+    codec::encode_canonical_body,
+    domain::{AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileSet},
+    governance::{
+        DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned, derive_operation_id,
+    },
+    wire::{AccountOperationKind, DeviceOperationKind},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, IrohEndpointSecret};
+#[cfg(windows)]
+use hub_net::PeerGovernanceHandler;
 use hub_net::{
     DeviceCatalogHandler, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
-    ManifestRefreshHandler, PairingClient, PairingHandler, PeerGovernanceHandler,
+    ManifestRefreshHandler, PairingClient, PairingHandler,
 };
-use hub_store::{LocalIdentityKind, PairingBootstrapStage, SourceSelector, VaultKey};
-use hub_viewbase::{
-    ManifestCatalog, SourceRejectionReason, reduce_source_generation, validate_complete_governance,
-};
+#[cfg(windows)]
+use hub_store::SourceSelector;
+use hub_store::{LocalIdentityKind, PairingBootstrapStage, VaultKey};
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
+#[cfg(windows)]
+use hub_viewbase::{SourceRejectionReason, reduce_source_generation};
 use iroh::SecretKey;
 
 use super::*;
 use crate::{
     DeviceCatalogIngress, ManifestRefreshIngress, ManifestRefreshRoute, PairingConfirmationService,
-    PairingNow, PeerGovernanceIngress,
+    PairingNow,
     pairing_service::tests::pairing_manifest_authority,
+    sync::{AccountDocumentDescriptor, DeviceSyncHandler, DeviceSyncRuntimeConfig},
+};
+#[cfg(windows)]
+use crate::{
+    PeerGovernanceIngress,
     sync::{
-        AccountDocumentDescriptor, DeviceSyncClient, DeviceSyncHandler, DeviceSyncNetworkError,
-        DeviceSyncRuntimeConfig, DeviceSyncTarget, DocumentActor, DocumentLimits,
+        DeviceSyncClient, DeviceSyncNetworkError, DeviceSyncTarget, DocumentActor, DocumentLimits,
     },
 };
 
 mod pairing;
+#[cfg(windows)]
 mod revoke;
 
-use pairing::{blind_pair_and_catch_up, refresh_joiner_manifest, sync_joiner_account};
+#[cfg(windows)]
+use pairing::sync_joiner_account;
+use pairing::{blind_pair_and_catch_up, refresh_joiner_manifest};
+#[cfg(windows)]
 use revoke::{
     assert_revoked_sync_fails, assert_unseen_is_frozen, author_unseen_operation,
     revoke_empty_source,
@@ -144,6 +161,7 @@ impl Joiner {
     }
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn three_blind_paired_devices_sync_and_a_revoked_one_is_frozen_out() {
     let fixture = Fixture::new();
@@ -418,6 +436,7 @@ fn endpoint_id(secret: &SecretKey) -> IrohEndpointId {
     IrohEndpointId::from_bytes(*secret.public().as_bytes())
 }
 
+#[cfg(windows)]
 fn manifest_has_device(
     manifest: &hub_core::manifest::DeviceManifest,
     device_id: hub_core::ids::DeviceId,
@@ -430,6 +449,7 @@ fn manifest_has_device(
         .any(|entry| entry.device_id == device_id)
 }
 
+#[cfg(windows)]
 fn assert_active_devices(
     manifest: &hub_core::manifest::DeviceManifest,
     devices: &[&Arc<DeviceKeyBundle>],

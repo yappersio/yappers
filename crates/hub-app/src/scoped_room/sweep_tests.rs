@@ -615,6 +615,15 @@ async fn advance_until_watcher(mut condition: impl FnMut() -> bool) {
             tokio::task::yield_now().await;
         }
     }
+    // The pass runs on a blocking thread the paused clock does not wait for: a fast machine
+    // can spend the yields above before it ends, so give it real time without advancing.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if condition() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
     panic!("the watcher never paid the owed rotation");
 }
 
