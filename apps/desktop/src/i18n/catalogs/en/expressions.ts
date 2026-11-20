@@ -50,6 +50,7 @@ export const expressionsMessages = {
       enable: "Enable stickers",
       notEnabled: "This Space hasn't enabled stickers yet.",
       pack: "Space pack",
+      addToPack: "Add to Space pack",
       full: "This Space's sticker pack is full.",
       remove: "Remove from Space",
       removeConfirm: "Remove this sticker from the Space?",

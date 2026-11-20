@@ -329,8 +329,10 @@ function useStickerUrl(
   return url;
 }
 
-function StickerManagerDialog({
+/** The Manage stickers dialog; `portal={false}` renders it in place (tests). */
+export function StickerManagerDialog({
   open,
+  portal,
   onClose,
   personal,
   favourites,
@@ -344,6 +346,7 @@ function StickerManagerDialog({
   onRemoveFromSpace,
 }: {
   open: boolean;
+  portal?: boolean;
   onClose(): void;
   personal: readonly PersonalSticker[];
   favourites: readonly string[];
@@ -376,6 +379,7 @@ function StickerManagerDialog({
   return (
     <HubDialog
       open={open}
+      portal={portal}
       onClose={onClose}
       title={text.sticker.manage}
       closeLabel={messages.common.close}
@@ -391,31 +395,33 @@ function StickerManagerDialog({
           <h3>{text.sticker.mine}</h3>
           <div className="hub-expression-sticker-grid">
             {personal.map((sticker) => (
-              <div key={sticker.id} className="hub-expression-sticker-tile">
-                <StickerTile
-                  title={sticker.title}
-                  source={{ kind: "personal", stickerId: sticker.id }}
-                  favourite={favourites.includes(sticker.id)}
-                  onFavourite={() => onFavourite(sticker.id)}
-                  onPick={() => onFavourite(sticker.id)}
-                />
-                <button
-                  type="button"
-                  className="hub-expression-sticker-remove"
-                  aria-label={`${text.sticker.delete}: ${sticker.title}`}
-                  onClick={() => {
-                    void confirm({
-                      title: text.sticker.deleteConfirm,
-                      description: `${text.sticker.delete}: ${sticker.title}`,
-                      confirmLabel: text.sticker.delete,
-                      tone: "danger",
-                    }).then((answer) => {
-                      if (answer.status === "confirmed") onDelete(sticker.id);
-                    });
-                  }}
-                >
-                  ×
-                </button>
+              <div key={sticker.id} className="hub-expression-sticker-entry">
+                <div className="hub-expression-sticker-tile">
+                  <StickerTile
+                    title={sticker.title}
+                    source={{ kind: "personal", stickerId: sticker.id }}
+                    favourite={favourites.includes(sticker.id)}
+                    onFavourite={() => onFavourite(sticker.id)}
+                    onPick={() => onFavourite(sticker.id)}
+                  />
+                  <button
+                    type="button"
+                    className="hub-expression-sticker-remove"
+                    aria-label={`${text.sticker.delete}: ${sticker.title}`}
+                    onClick={() => {
+                      void confirm({
+                        title: text.sticker.deleteConfirm,
+                        description: `${text.sticker.delete}: ${sticker.title}`,
+                        confirmLabel: text.sticker.delete,
+                        tone: "danger",
+                      }).then((answer) => {
+                        if (answer.status === "confirmed") onDelete(sticker.id);
+                      });
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
                 {/* Review M10: the name every send carries is the person's own, empty by default. */}
                 <HubTextField
                   size="sm"
@@ -430,7 +436,7 @@ function StickerManagerDialog({
                     className="hub-expression-sticker-space-add"
                     onClick={() => onAddToSpace(sticker)}
                   >
-                    {text.sticker.space.pack}
+                    {text.sticker.space.addToPack}
                   </button>
                 )}
               </div>

@@ -52,6 +52,7 @@ export const expressionsMessages: MessageCatalog["expressions"] = {
       enable: "Çıkartmaları etkinleştir",
       notEnabled: "Bu alan henüz çıkartmaları etkinleştirmedi.",
       pack: "Alan paketi",
+      addToPack: "Alan paketine ekle",
       full: "Bu alanın çıkartma paketi dolu.",
       remove: "Alandan çıkar",
       removeConfirm: "Bu çıkartma alandan çıkarılsın mı?",
