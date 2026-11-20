@@ -44,10 +44,18 @@ fn complete(
     app.store()
         .mailbox()
         .check_store_enrollment_limit(account, store)?;
-    let pending = app
+    // Installing an image that names every checked store completes each matching advisory
+    // enrollment in the same write. A later pass over the stale pending list therefore finds no
+    // row: the roster is already installed, so this target has nothing left to do.
+    let pending = match app
         .store()
         .mailbox()
-        .store_enrollment_readiness(account, store)?;
+        .store_enrollment_readiness(account, store)
+    {
+        Ok(pending) => pending,
+        Err(MailboxError::NotFound) => return Ok(true),
+        Err(error) => return Err(error.into()),
+    };
     if !pending.missing.is_empty() {
         return Ok(false);
     }

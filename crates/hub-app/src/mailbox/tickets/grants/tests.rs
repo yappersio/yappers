@@ -123,16 +123,23 @@ fn existing_and_reactivated_grants_keep_the_exact_restricted_policy() {
         .mailbox()
         .own_control_revision(f.local.account())
         .unwrap();
+    let refused = prepare_reply_grants(
+        false,
+        &f.store,
+        f.local.account(),
+        f.peer.account(),
+        &f.local.device,
+        |_| Some(owner_service().public_key()),
+    )
+    .unwrap_err();
     assert!(
-        prepare_reply_grants(
-            false,
-            &f.store,
-            f.local.account(),
-            f.peer.account(),
-            &f.local.device,
-            |_| Some(owner_service().public_key())
-        )
-        .is_err()
+        matches!(
+            refused,
+            TicketIssueError::Repository(hub_store::mailbox::MailboxError::InvalidInput(
+                "reply grant is revoked"
+            ))
+        ),
+        "a revoked grant is permanent for this peer, not a pending authority: {refused:?}"
     );
     assert_eq!(
         f.store
