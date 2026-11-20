@@ -26,8 +26,8 @@ struct StoredStorage {
 }
 
 /// What opening a runner needs from the host: the bound account, the instance
-/// record, its decrypted bundle, the updates the app has not seen, and the
-/// persisted storage map.
+/// record, its decrypted bundle, every stored update (the page replays from
+/// the serial the app passes), and the persisted storage map.
 pub(crate) struct WebxdcPreparedStorage {
     pub(crate) account: AccountId,
     pub(crate) key: WebxdcStorageKey,
@@ -58,7 +58,7 @@ pub(crate) enum WebxdcHostError {
 
 impl DesktopState {
     /// Open the persisted storage for `instance`, its record and bundle, and
-    /// the updates since the app's last seen serial. The device is unlocked
+    /// every stored update. The device is unlocked
     /// outside every lock, then revalidated under the read lock that serves the
     /// row.
     pub(crate) async fn webxdc_storage_open(

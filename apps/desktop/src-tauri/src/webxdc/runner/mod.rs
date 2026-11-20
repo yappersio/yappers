@@ -161,7 +161,8 @@ struct OpenMeta {
     refused_navigations: Vec<String>,
     refused_new_windows: Vec<String>,
     refused_downloads: Vec<String>,
-    /// The newest local serial delivered to the app view.
+    /// The newest local serial delivered to the app view. Persisted on close
+    /// as the instance's unread mark only; the next open replays from 0.
     last_serial: u64,
 }
 
@@ -292,13 +293,14 @@ impl RunnerSlot {
             .map(serde_json::to_value)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| CommandError::from_code("webxdc_invalid_update"))?;
+        // The snapshot is every stored update from serial 0 (the page replays from
+        // the serial the app passes); live delivery continues after its newest row.
         let initial_serials = prepared
             .updates
             .iter()
             .map(|update| update.serial)
             .max()
-            .unwrap_or(prepared.record.last_seen_serial)
-            .max(prepared.record.last_seen_serial);
+            .unwrap_or(0);
         let archive = XdcArchive::load(&prepared.bundle, initial).map_err(|error| {
             tracing::warn!(%error, "the mini app bundle was refused");
             CommandError::from_code("webxdc_invalid_bundle")

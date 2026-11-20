@@ -117,7 +117,6 @@
   installStorage("localStorage", localStorageShim);
   installStorage("sessionStorage", sessionStorageShim);
 
-  var listeners = [];
   // Every accepted update is a log entry, so a burst queues in order instead
   // of overwriting. The queue is bounded, and its pace matches the host's
   // token bucket (20 at once, then one a second) with a little timer headroom,
@@ -196,66 +195,75 @@
     if (timer === null) pump();
   }
 
-  // A live update can reach the page before the app calls setUpdateListener, or
-  // while the initial snapshot is still flushing. It waits here and is delivered
-  // after that snapshot instead of being dropped, in host serial order. The hard
-  // per-instance store bound is the most that can ever wait.
-  var MAX_PENDING_UPDATES = 2000;
-  var pendingUpdates = [];
-  var initialFlushes = 0;
-  var latestInitialSerial = 0;
+  // Every update this page has received, in host serial order: the open
+  // snapshot (every stored update, from serial 0) and each live delivery after
+  // it. `setUpdateListener(listener, serial)` replays the ones after `serial`
+  // (standard webxdc; 0, the default, is all), so an app that keeps no state of
+  // its own rebuilds it on every open. The host's per-instance store bound is
+  // the most it can hold; the cap only guards a host bug.
+  var MAX_KEPT_UPDATES = 4000;
+  var received = [];
+  var latestReceived = 0;
+  var listener = null;
+  var listenerGeneration = 0;
+  var flushing = false;
+  // The newest serial handed to the listener. A serial at or below it is never
+  // handed again, so a snapshot row and its live delivery apply once.
+  var highestDelivered = 0;
 
   function serialOf(update) {
     return update && typeof update.serial === "number" ? update.serial : 0;
   }
 
+  function remember(update) {
+    var serial = serialOf(update);
+    if (serial <= latestReceived) return false;
+    latestReceived = serial;
+    received.push(update);
+    if (received.length > MAX_KEPT_UPDATES) received.shift();
+    return true;
+  }
+
   function deliver(update) {
-    for (var index = 0; index < listeners.length; index += 1) {
-      try {
-        listeners[index](update);
-      } catch (_) {}
-    }
+    var serial = serialOf(update);
+    if (listener === null || serial <= highestDelivered) return;
+    highestDelivered = serial;
+    try {
+      listener(update);
+    } catch (_) {}
   }
 
-  function flushPendingUpdates() {
-    var queued = pendingUpdates;
-    pendingUpdates = [];
-    queued.sort(function (left, right) {
+  (Array.isArray(initial.updates) ? initial.updates.slice() : [])
+    .sort(function (left, right) {
       return serialOf(left) - serialOf(right);
-    });
-    for (var index = 0; index < queued.length; index += 1) {
-      if (serialOf(queued[index]) > latestInitialSerial) {
-        deliver(queued[index]);
-      }
-    }
-  }
+    })
+    .forEach(remember);
 
-  function setUpdateListener(callback, _serialize) {
+  function setUpdateListener(callback, serial) {
     if (typeof callback !== "function") {
       throw new TypeError("webxdc.setUpdateListener needs a function");
     }
-    listeners.push(callback);
-    var initialUpdates = Array.isArray(initial.updates) ? initial.updates.slice() : [];
-    initialFlushes += 1;
+    var start = Number(serial);
+    listener = callback;
+    highestDelivered = Number.isInteger(start) && start > 0 ? start : 0;
+    listenerGeneration += 1;
+    var generation = listenerGeneration;
+    flushing = true;
     setTimeout(function () {
-      for (var index = 0; index < initialUpdates.length; index += 1) {
-        latestInitialSerial = Math.max(latestInitialSerial, serialOf(initialUpdates[index]));
-        try {
-          callback(initialUpdates[index]);
-        } catch (_) {}
+      if (generation !== listenerGeneration) return;
+      // A live update that arrives before this runs is remembered and handed
+      // here, after every older one.
+      for (var index = 0; index < received.length; index += 1) {
+        deliver(received[index]);
       }
-      initialFlushes -= 1;
-      if (initialFlushes === 0) flushPendingUpdates();
+      flushing = false;
     }, 0);
     return Promise.resolve();
   }
 
   function receiveUpdate(update) {
-    if (listeners.length === 0 || initialFlushes > 0) {
-      if (pendingUpdates.length < MAX_PENDING_UPDATES) pendingUpdates.push(update);
-      return;
-    }
-    deliver(update);
+    if (!remember(update)) return;
+    if (!flushing) deliver(update);
   }
 
   var api = {

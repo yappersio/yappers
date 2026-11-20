@@ -7,7 +7,7 @@ type Page = {
   webxdc: {
     setUpdateListener: (
       callback: (update: Delivered) => void,
-      serialize?: boolean,
+      serial?: number,
     ) => Promise<void>;
   };
   __webxdcReceiveUpdate: (update: Delivered) => void;
@@ -51,6 +51,49 @@ describe("webxdc update delivery", () => {
     const seen: Delivered[] = [];
     await page.webxdc.setUpdateListener((update) => seen.push(update));
     page.__webxdcReceiveUpdate({ serial: 2 });
+    await settle();
+
+    expect(seen.map((update) => update.serial)).toEqual([1, 2]);
+  });
+
+  it("replays every stored update to a listener that passes no serial", async () => {
+    const page = load([{ serial: 3 }, { serial: 1 }, { serial: 2 }]);
+    const seen: Delivered[] = [];
+    await page.webxdc.setUpdateListener((update) => seen.push(update));
+    await settle();
+
+    expect(seen.map((update) => update.serial)).toEqual([1, 2, 3]);
+  });
+
+  it("hands an app that passes its saved serial only the newer updates", async () => {
+    const page = load([{ serial: 1 }, { serial: 2 }, { serial: 3 }]);
+    const seen: Delivered[] = [];
+    await page.webxdc.setUpdateListener((update) => seen.push(update), 2);
+    page.__webxdcReceiveUpdate({ serial: 4 });
+    await settle();
+
+    expect(seen.map((update) => update.serial)).toEqual([3, 4]);
+  });
+
+  it("delivers a live update the snapshot already holds once", async () => {
+    const page = load([{ serial: 1 }, { serial: 2 }]);
+    const seen: Delivered[] = [];
+    await page.webxdc.setUpdateListener((update) => seen.push(update));
+    await settle();
+    page.__webxdcReceiveUpdate({ serial: 2 });
+    page.__webxdcReceiveUpdate({ serial: 3 });
+    page.__webxdcReceiveUpdate({ serial: 3 });
+
+    expect(seen.map((update) => update.serial)).toEqual([1, 2, 3]);
+  });
+
+  it("replays from the log, live updates included, when the listener is set again", async () => {
+    const page = load([{ serial: 1 }]);
+    await page.webxdc.setUpdateListener(() => {});
+    await settle();
+    page.__webxdcReceiveUpdate({ serial: 2 });
+    const seen: Delivered[] = [];
+    await page.webxdc.setUpdateListener((update) => seen.push(update), 0);
     await settle();
 
     expect(seen.map((update) => update.serial)).toEqual([1, 2]);

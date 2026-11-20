@@ -524,6 +524,62 @@ async fn the_open_snapshot_pages_every_stored_update() {
     assert_eq!(snapshot.updates.last().unwrap().serial, 100);
 }
 
+/// Review H3: the seen mark is the card's unread state only. An app that keeps
+/// no state of its own rebuilds it from serial 0 on every open, so a reopen after
+/// the view marked every update seen still hands it every stored update.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reopen_after_the_seen_mark_still_delivers_every_update() {
+    let fixture = Fixture::new().await;
+    fixture
+        .receive(
+            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+            &fixture.instance_message(INSTANCE, SALT),
+            1,
+            1,
+            1_000,
+        )
+        .await
+        .unwrap();
+    for (marker, serial) in [(2_u8, 1_u64), (3, 2), (4, 3)] {
+        fixture
+            .receive(
+                WEBXDC_UPDATE_CONTENT_TYPE,
+                &fixture.update(INSTANCE, serial, r#"{"item":1}"#),
+                1,
+                marker,
+                1_000 + serial,
+            )
+            .await
+            .unwrap();
+    }
+    let first = fixture
+        .app
+        .webxdc()
+        .open_snapshot(fixture.local_account(), &INSTANCE, 64)
+        .unwrap();
+    assert_eq!(first.updates.len(), 3);
+    fixture
+        .app
+        .webxdc()
+        .mark_seen(fixture.local_account(), &INSTANCE, first.max_serial)
+        .unwrap();
+    let reopened = fixture
+        .app
+        .webxdc()
+        .open_snapshot(fixture.local_account(), &INSTANCE, 64)
+        .unwrap();
+    assert_eq!(
+        reopened
+            .updates
+            .iter()
+            .map(|update| update.serial)
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3],
+        "the reopen replays every stored update, whatever the seen mark"
+    );
+    assert_eq!(reopened.instance.last_seen_serial, 3);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_non_json_update_is_receipted_but_not_stored() {
     let fixture = Fixture::new().await;

@@ -58,8 +58,10 @@ pub struct WebxdcDeliveredUpdate {
     pub seen: Vec<WebxdcSeenUpdate>,
 }
 
-/// What opening an instance hands the runner: the instance record and the
-/// updates the app has not received yet.
+/// What opening an instance hands the runner: the instance record and every
+/// stored update. The page replays from the serial the app passes to
+/// `setUpdateListener` (standard webxdc, default 0); `last_seen_serial` is only
+/// the card's unread mark and never decides what an open delivers.
 pub struct WebxdcOpenSnapshot {
     pub instance: WebxdcInstance,
     pub updates: Vec<WebxdcDeliveredUpdate>,
@@ -157,8 +159,8 @@ impl<'app> WebxdcUseCases<'app> {
             .collect())
     }
 
-    /// The snapshot an open view starts from: the record, the updates since the
-    /// app's last seen serial, and the instance's newest local serial.
+    /// The snapshot an open view starts from: the record, every stored update
+    /// from serial 0, and the instance's newest local serial (review H3).
     pub fn open_snapshot(
         &self,
         account: AccountId,
@@ -171,7 +173,7 @@ impl<'app> WebxdcUseCases<'app> {
         // `limit` bounds one read, not the snapshot: an app opened after a long
         // absence must receive every stored update, not only the first page.
         let mut updates = Vec::new();
-        let mut after = record.last_seen_serial;
+        let mut after = 0;
         while updates.len() < hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT.updates {
             let page = self.updates(&record, after, limit)?;
             let Some(last) = page.last().map(|update| update.serial) else {
