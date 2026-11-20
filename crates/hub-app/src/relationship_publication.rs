@@ -534,7 +534,7 @@ impl<'app> RelationshipPublicationRecovery<'app> {
             Err(error) => return Err(error),
         };
         let publication = staged_document_publication(&candidate)?;
-        let growth = staged_growth_admission(store, &candidate)?;
+        let growth = staged_growth_admission(self.app, &candidate)?;
         #[cfg(test)]
         crate::friend_test_hooks::reached(
             crate::friend_test_hooks::Keyed::RecoveryAfterGrowthAdmission,
@@ -626,7 +626,7 @@ pub(crate) fn publish_staged_relationship(
         return Ok(Some(published));
     };
     let publication = staged_document_publication(&candidate)?;
-    let growth = staged_growth_admission(store, &candidate)?;
+    let growth = staged_growth_admission(app, &candidate)?;
     let published = repository
         .publish_staged_relationship_with_growth_admission(
             &candidate,
@@ -668,22 +668,27 @@ fn staged_document_publication(
     )?)
 }
 
-/// The growth admission publishing `candidate` needs, from the account's growth evidence.
+/// The growth admission publishing `candidate` needs, from the account's current rows.
 fn staged_growth_admission(
-    store: &Store,
+    app: &crate::HubApp,
     candidate: &StagedRelationshipPublication,
 ) -> Result<hub_store::PreparedRelationshipGrowthAdmission, RelationshipPublicationError> {
+    let store = app.store();
+    let local = candidate.marker.local_account;
     let peer = candidate.staging.relationship_descriptor.peer_account;
-    let growth_view = crate::account_view_publication::prepare_growth_account_view(
-        store,
-        candidate.marker.local_account,
-        Some(peer),
-    )?;
-    Ok(store.relationships().prepare_growth_admission(
-        &growth_view.evidence,
-        &growth_view.checkpoint,
-        peer,
-    )?)
+    // The account core carries the evidence revision the write checks; the current view's
+    // counters answer growth, so no relationship peer's rows are read.
+    // It holds its own gate here, so it reads past it.
+    let view = app.current_view_within_own_publication(local)?;
+    let evidence = store
+        .account_views()
+        .load_account_evidence_in_read(local)
+        .map_err(|error| {
+            RelationshipPublicationError::from(AccountViewPublicationError::Store(error))
+        })?;
+    Ok(store
+        .relationships()
+        .prepare_growth_admission(&evidence, Some(&view), peer)?)
 }
 
 /// A normal peer event pays one derived flag lookup. Full trusted evidence is
@@ -914,6 +919,8 @@ fn reconcile_rebuilt_checkpoint(
     let receipt = store
         .account_views()
         .publish_rebuilt_checkpoint_with_receipt(&prepared.evidence, &prepared.checkpoint)?;
+    #[cfg(test)]
+    crate::account_view_publication::assert_rows_match_oracle(store, local_account);
     Ok((prepared.checkpoint, receipt))
 }
 
@@ -944,6 +951,8 @@ fn finalize_account_view(
     let receipt = store
         .account_views()
         .publish_validated_checkpoint_with_receipt(&prepared.evidence, &prepared.checkpoint)?;
+    #[cfg(test)]
+    crate::account_view_publication::assert_rows_match_oracle(store, local_account);
     app.relationship_publication_settlement.notify();
     Ok(PublishedRouteProjection {
         receipt,
@@ -1001,6 +1010,16 @@ pub(crate) enum RelationshipPublicationError {
 impl From<AccountViewPublicationError> for RelationshipPublicationError {
     fn from(error: AccountViewPublicationError) -> Self {
         Self::AccountView(Box::new(error))
+    }
+}
+
+impl From<crate::RebuildAccountViewError> for RelationshipPublicationError {
+    fn from(error: crate::RebuildAccountViewError) -> Self {
+        match error {
+            crate::RebuildAccountViewError::Store(error) => Self::Checkpoint(error),
+            crate::RebuildAccountViewError::Prepare(error) => Self::AccountView(error),
+            crate::RebuildAccountViewError::Authority(_) => Self::PeerGovernanceUnavailable,
+        }
     }
 }
 

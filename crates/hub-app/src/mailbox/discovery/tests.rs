@@ -45,7 +45,7 @@ async fn complete_latest_authority_installs_a_compact_card_without_accepting_a_f
     // Discovery/card import supplies routing, not the user's relationship action.
     let checkpoint = store
         .account_views()
-        .load_current_checkpoint(local)
+        .materialize_current_checkpoint(local)
         .unwrap();
     assert!(checkpoint.is_none_or(|view| view.snapshot.id_body.contacts.as_slice().is_empty()));
 }

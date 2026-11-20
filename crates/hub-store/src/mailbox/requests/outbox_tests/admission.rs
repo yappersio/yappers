@@ -65,7 +65,7 @@ fn stale_or_wrong_peer_growth_cannot_publish_a_request_or_intent() {
             .with_growth_admission(growth);
         if stale {
             let tx = crate::durable_write(&f.store.database()).unwrap();
-            crate::account_evidence::touch_in_write(&tx, request.sender).unwrap();
+            crate::account_evidence::touch_account_in_write(&tx, request.sender).unwrap();
             tx.commit().unwrap();
         }
         let before = f.store.persisted_rows_fingerprint().unwrap();

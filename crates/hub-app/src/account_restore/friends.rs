@@ -511,28 +511,15 @@ pub(crate) fn accepted_contacts(
     app: &crate::HubApp,
     local: AccountId,
 ) -> Option<BTreeSet<AccountId>> {
-    let view = app.current_account_view(local).ok()?;
-    Some(
-        view.snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .filter(|contact| contact.state == ContactState::ACCEPTED)
-            .map(|contact| contact.peer_account)
-            .collect(),
-    )
+    let view = app.current_view(local).ok()?;
+    Some(view.accepted_contacts().collect())
 }
 
 /// Whether `peer` is an accepted, unblocked contact of `local`.
 fn is_accepted_friend(app: &crate::HubApp, local: AccountId, peer: AccountId) -> bool {
-    app.current_account_view(local).is_ok_and(|view| {
-        view.snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .any(|contact| contact.peer_account == peer && contact.state == ContactState::ACCEPTED)
+    app.current_view(local).is_ok_and(|view| {
+        view.contact(peer)
+            .is_some_and(|contact| contact.state == ContactState::ACCEPTED)
     }) && app
         .account_block(local, peer)
         .is_ok_and(|block| block.is_none())

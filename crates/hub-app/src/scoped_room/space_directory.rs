@@ -81,7 +81,7 @@ use hub_core::{
         SpaceDirectoryBootstrap, SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
     governance::{DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned},
-    ids::{AccountId, AccountViewCheckpointId, IrohEndpointId, RoomId, RoomOperationId},
+    ids::{AccountId, IrohEndpointId, RoomId, RoomOperationId},
     limits::SPACE_DIRECTORY_BOOTSTRAP_HINTS,
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomScopedDenialKind, decode_room_scoped_control_action,
@@ -126,7 +126,7 @@ thread_local! {
 /// the evidence revision it folded and the id of the account view current
 /// then, `None` while the account has none current.
 pub(super) struct CachedSpaceDirectory {
-    view_id: Option<AccountViewCheckpointId>,
+    view_id: Option<[u8; 32]>,
     evidence_revision: u64,
     directory: Arc<SpaceDirectoryReduction>,
 }
@@ -322,12 +322,12 @@ pub(super) fn read_directory_with_reclaimer(
     let evidence_revision = store.account_views().evidence_revision(account_id)?;
     let view_id = store
         .account_views()
-        .load_current_checkpoint(account_id)
+        .current_view(account_id)
         .map_err(|error| {
             tracing::warn!(?error, "scoped rooms: reading the account view failed");
             ScopedRoomError::SpaceDirectoryUnavailable
         })?
-        .map(|checkpoint| checkpoint.snapshot.view_id);
+        .map(|view| view.state().header_hash);
     let cache = app.scoped_room_runtime.space_directory_cache();
     {
         let cached = cache.lock().unwrap_or_else(PoisonError::into_inner);

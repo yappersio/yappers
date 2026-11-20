@@ -115,9 +115,10 @@ impl Device {
         self.app
             .store()
             .account_views()
-            .load_current_checkpoint(self.account())
+            .materialize_current_checkpoint(self.account())
             .ok()
             .flatten()
+            .map(|checkpoint| (*checkpoint).clone())
     }
 
     fn display_name(&self) -> Option<String> {

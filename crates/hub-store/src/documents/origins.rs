@@ -74,7 +74,7 @@ pub(super) fn retain_from_encoded_in_write(
     }
     origins.insert(key, bytes.as_slice())?;
     drop(origins);
-    crate::account_evidence::touch_in_write(write, account)?;
+    crate::account_evidence::touch_account_in_write(write, account)?;
     Ok(())
 }
 

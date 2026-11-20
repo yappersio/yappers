@@ -50,7 +50,9 @@ export function ProfileAvatar({ accountId, name, presence = null, size }: {
 function PhotoZoom({ src, label, from, opener, onClosed }: {
   src: string; label: string; from: DOMRect; opener: HTMLElement | null; onClosed(): void;
 }) {
-  const root = useLayerRoot("floating");
+  // The enlarged photo covers the whole window, so it sits above any popover or card it was
+  // opened from (the profile card is itself a floating popover).
+  const root = useLayerRoot("modal");
   const overlay = useRef<HTMLDivElement>(null);
   const [phase, setPhase] = useState<"from" | "open" | "closing">("from");
   const close = () => setPhase((current) => (current === "closing" ? current : "closing"));

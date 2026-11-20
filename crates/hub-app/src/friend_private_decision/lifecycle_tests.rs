@@ -36,8 +36,8 @@ use tokio::{sync::oneshot, task::JoinHandle};
 
 use crate::{
     DeliveryRetryError, DeliveryRetryReport, DeliveryRetryTarget, FriendPrivateDecisionError,
-    FriendPrivateDecisionWrite, HubApp, RelationshipDeliveryClosed, RelationshipDeliveryKey,
-    StateInvalidationScope,
+    FriendPrivateDecisionKind, FriendPrivateDecisionWrite, HubApp, RelationshipDeliveryClosed,
+    RelationshipDeliveryKey, StateInvalidationScope,
     scoped_room::test_support::blocked_accounts_for_tests,
     sync::{AccountDocumentDescriptor, DocumentActor, DocumentLimits},
 };
@@ -202,6 +202,55 @@ pub(crate) struct AcceptedFixture {
     pub(crate) peer: AccountFixture,
     pub(crate) descriptor: AccountDocumentDescriptor,
     _directory: tempfile::TempDir,
+}
+
+/// HIGH: a relationship publication in flight for the pair blocks a friend decision on that
+/// peer, instead of validating it against the pre-publication contact.
+#[test]
+fn a_friend_decision_waits_for_the_pairs_publication_gate() {
+    let fixture = AcceptedFixture::with_pending_request(true);
+    let account = fixture.local.account_id();
+    let peer = fixture.peer.account_id();
+    let (view, _) = fixture.app.action_projection(account).unwrap();
+    let request = view
+        .checkpoint()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == peer)
+        .unwrap()
+        .request_id
+        .unwrap();
+    hub_store::hold_relationship_publication_gate_for_test(fixture.app.store(), account, peer);
+
+    let result = fixture.app.friend_private_decisions().apply(
+        &fixture.local.device(0),
+        peer,
+        Some(request),
+        FriendPrivateDecisionKind::Ignored,
+        2_600,
+        crate::SettleWait::Skip,
+    );
+    assert!(
+        matches!(
+            &result,
+            Err(FriendPrivateDecisionError::Rebuild(error)) if error.publication_in_flight()
+        ),
+        "a gated pair refuses the decision: {result:?}"
+    );
+    let (after, _) = fixture.app.action_projection(account).unwrap();
+    let contact = after
+        .checkpoint()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == peer)
+        .unwrap();
+    assert_eq!(contact.state, ContactState::PENDING);
 }
 
 #[test]
@@ -752,7 +801,7 @@ async fn failed_block_publication_releases_intent_for_fresh_real_retry() {
 /// The local account's contact of `peer` in `app`'s current account view,
 /// `None` when it has none.
 fn contact_state(app: &HubApp, local: AccountId, peer: AccountId) -> Option<ContactState> {
-    app.current_account_view(local)
+    app.current_checkpoint(local)
         .unwrap()
         .snapshot
         .id_body
@@ -835,7 +884,7 @@ async fn an_unblocked_person_can_be_sent_a_friend_request_again() {
         )
         .unwrap();
     assert_eq!(contact_state(app, local, peer), Some(ContactState::PENDING));
-    let checkpoint = app.current_account_view(local).unwrap();
+    let checkpoint = app.current_checkpoint(local).unwrap();
     let contact = checkpoint
         .snapshot
         .id_body
@@ -1101,8 +1150,8 @@ async fn a_block_names_every_request_of_the_pair() {
         .unwrap()
         .node;
 
-    let checkpoint = app.rebuild_account_view(local).unwrap();
-    let named = super::pair_request_events(app, local, peer, &checkpoint, Some(renewed)).unwrap();
+    let view = app.current_view(local).unwrap();
+    let named = super::pair_request_events(app, local, peer, &view, Some(renewed)).unwrap();
     assert!(named.contains(&original), "the peer's request is not named");
     assert!(
         named.contains(&renewed),

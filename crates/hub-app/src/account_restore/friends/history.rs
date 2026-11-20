@@ -50,15 +50,10 @@ impl FriendRecoveryService for FriendHistoryService {
                         .ok_or(FriendRecoveryServiceError::Busy)?
                         .clone();
                     let accepted = request.unsigned.ext.friend_discovery == Some(true)
-                        && app.current_account_view(local).ok().is_some_and(|view| {
-                            view.snapshot
-                                .id_body
-                                .contacts
-                                .as_slice()
-                                .iter()
-                                .any(|contact| {
-                                    contact.peer_account == request.unsigned.account_id
-                                        && contact.state == hub_core::wire::ContactState::ACCEPTED
+                        && app.current_view(local).ok().is_some_and(|view| {
+                            view.contact(request.unsigned.account_id)
+                                .is_some_and(|contact| {
+                                    contact.state == hub_core::wire::ContactState::ACCEPTED
                                 })
                         });
                     if accepted

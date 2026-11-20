@@ -377,9 +377,9 @@ fn merge_operations(
     let projection_stale = app
         .store()
         .account_views()
-        .load_current_checkpoint(context.account_id)?
-        .is_none_or(|checkpoint| {
-            checkpoint.frontier.governance_heads.as_slice()
+        .current_header(context.account_id)?
+        .is_none_or(|header| {
+            header.governance_heads.as_slice()
                 != current.complete().reduction().governance_heads.as_slice()
         });
     if already_member {

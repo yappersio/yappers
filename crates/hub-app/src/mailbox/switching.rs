@@ -1160,22 +1160,18 @@ pub(in crate::mailbox) async fn resume(
         rosters.push(CanonicalBytes::from_value(&roster)?);
     }
     state.rosters = BoundedVec::new(rosters)?;
-    let checkpoint = app
+    let view = app
         .store()
         .account_views()
-        .load_current_checkpoint(account)
+        .current_view(account)
         .map_err(|_| MailboxError::PendingAuthority)?;
     let mut jobs = Vec::new();
-    if let Some(checkpoint) = checkpoint {
+    if let Some(view) = view {
         // MC-1: only a contact with a ticket this device can send through gets a job. MC-6: a
         // request this account sent and is still pending learns the new stores too; an
         // incoming request nobody answered gets no job and no grant (an acceptance issues it).
-        for contact in checkpoint
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
+        for contact in view
+            .contacts()
             .filter(|contact| switch_informs(contact, account))
         {
             if app

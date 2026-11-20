@@ -313,11 +313,11 @@ impl AccountSyncUseCases {
             .store()
             .account_views()
             .evidence_revision(identity.account_id())?;
-        let initial_checkpoint = self
+        let initial_view = self
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(identity.account_id())?;
+            .current_view(identity.account_id())?;
         let local_id = crate::run_store_work(|| {
             crate::device_catalog::local_catalog_id(&self.app, identity.account_id())
         })?;
@@ -460,22 +460,21 @@ impl AccountSyncUseCases {
         // refreshing those peers draws on the relationship budget, never the room one, and their
         // documents commit into the reservation. A relationship past a local limit stays
         // unreserved and is skipped like any other peer.
-        let growth_view = crate::run_store_work(|| {
-            crate::account_view_publication::prepare_growth_account_view(
-                self.app.store(),
-                identity.account_id(),
-                None,
-            )
+        let growth_evidence = crate::run_store_work(|| {
+            self.app
+                .store()
+                .account_views()
+                .load_checkpoint_candidate(identity.account_id())
         })
-        .map_err(RebuildAccountViewError::from)?;
+        .map_err(|error| {
+            RebuildAccountViewError::Prepare(Box::new(
+                crate::account_view_publication::AccountViewPublicationError::Store(error),
+            ))
+        })?;
         let reservations = self.app.store().relationships();
         let reserved = crate::run_store_work(|| {
             reservations
-                .prepare_catalog_growth_admission(
-                    &growth_view.evidence,
-                    &growth_view.checkpoint,
-                    fetched.entries(),
-                )
+                .prepare_catalog_growth_admission(&growth_evidence, fetched.entries())
                 .and_then(|proof| {
                     reservations.reserve_sibling_catalog_with_growth_admission(
                         identity.account_id(),
@@ -507,6 +506,9 @@ impl AccountSyncUseCases {
                 progress,
             )
             .await?;
+        let core_target_generation = self
+            .app
+            .account_core_target_generation(identity.account_id())?;
         let (reports, core_document_id, skipped_documents, refused_pushes) = self
             .sync_documents(
                 node,
@@ -515,7 +517,7 @@ impl AccountSyncUseCases {
                 peer_device_generation,
                 &authority,
                 &fetched,
-                growth_view.core_target_generation(),
+                core_target_generation,
                 progress,
             )
             .await?;
@@ -533,24 +535,24 @@ impl AccountSyncUseCases {
             self.app
                 .store()
                 .account_views()
-                .load_current_checkpoint(identity.account_id())?
+                .current_view(identity.account_id())?
         } else {
             None
         };
-        let final_checkpoint = match current {
-            Some(checkpoint) => checkpoint,
+        let final_view = match current {
+            Some(view) => view,
             None => crate::run_store_work(|| -> Result<_, AccountSyncError> {
-                let rebuilt = self.app.rebuild_account_view(identity.account_id())?;
-                if self
+                let rebuilt = self.app.current_view(identity.account_id())?;
+                let current = self
                     .app
                     .store()
                     .account_views()
-                    .load_current_checkpoint(identity.account_id())?
-                    != Some(rebuilt.clone())
-                {
+                    .current_view(identity.account_id())?
+                    .ok_or(AccountSyncError::FinalCheckpointNonCurrent { phase: "rebuild" })?;
+                if current.state().view_root != rebuilt.state().view_root {
                     return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "rebuild" });
                 }
-                Ok(rebuilt)
+                Ok(current)
             })?,
         };
         let adoption = self.adopt_catalog_once(
@@ -561,8 +563,8 @@ impl AccountSyncUseCases {
         )?;
         self.adopt_profile_cards(identity.account_id(), &fetched)?;
         let mut scopes = aggregate_sync_invalidation_scopes(
-            initial_checkpoint.as_ref(),
-            &final_checkpoint,
+            initial_view.as_ref(),
+            &final_view,
             manifest_refreshed,
             refreshed_peer_governance,
             adoption.governance_changed,
@@ -1019,16 +1021,16 @@ impl AccountSyncUseCases {
         let _timer = crate::scoped_room::metrics::Timer::start(
             crate::scoped_room::metrics::Phase::AccountSync,
         );
-        let Some(checkpoint) = self
+        let Some(view) = self
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(fetched.account_id())?
+            .current_view(fetched.account_id())?
         else {
             return Ok(BackgroundSyncPlan::Full);
         };
         let (_, local_governance) =
-            crate::device_catalog::manifest_and_summaries_from_checkpoint(&self.app, &checkpoint)?;
+            crate::device_catalog::manifest_and_summaries_from_view(&self.app, &view)?;
         let governance_delta = local_governance.as_slice() != fetched.peer_governance_summaries();
         let retired: BTreeSet<AccountId> = self
             .app
@@ -1038,11 +1040,16 @@ impl AccountSyncUseCases {
             .map_err(crate::device_catalog::DeviceCatalogError::from)?
             .into_iter()
             .collect();
-        let live_documents: Vec<_> = checkpoint
-            .frontier
+        let live_documents: Vec<_> = view
+            .header()
             .documents
             .as_slice()
             .iter()
+            .chain(
+                view.peers()
+                    .values()
+                    .filter_map(|row| row.document.as_ref()),
+            )
             .filter(|frontier| {
                 frontier
                     .descriptor
@@ -1063,8 +1070,9 @@ impl AccountSyncUseCases {
                 .app
                 .store()
                 .account_views()
-                .load_current_checkpoint(fetched.account_id())?
-                != Some(checkpoint)
+                .current_view(fetched.account_id())?
+                .map(|current| current.state().view_root)
+                != Some(view.state().view_root)
         {
             return Ok(BackgroundSyncPlan::Full);
         }
@@ -1150,20 +1158,16 @@ impl AccountSyncUseCases {
         local_account: AccountId,
         fetched: &FetchedDeviceCatalog,
     ) -> Result<CatalogAdoptionOutcome, AccountSyncError> {
-        let checkpoint = self
+        let view = self
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(local_account)?
+            .current_view(local_account)?
             .ok_or(AccountSyncError::FinalCheckpointNonCurrent {
                 phase: "catalog_artifacts",
             })?;
-        let accepted = checkpoint
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
+        let accepted = view
+            .contacts()
             .filter(|contact| {
                 contact.state == hub_core::wire::ContactState::ACCEPTED
                     || contact.is_pending_inbound()
@@ -1670,10 +1674,7 @@ fn is_local_adoption_failure(error: &AcceptedContactHubCardAdoptionError) -> boo
         | Adoption::CompleteGovernance(_)
         | Adoption::Manifest(_) => true,
         Adoption::Adoption(error) => match error.as_ref() {
-            Store::Store(_)
-            | Store::AccountViewUnavailable
-            | Store::InvalidAccountView
-            | Store::InjectedWriteFault => true,
+            Store::Store(_) | Store::AccountViewUnavailable | Store::InjectedWriteFault => true,
             Store::Manifest(error) => is_local_manifest_failure(error),
             Store::DeviceRoute(error) => is_local_route_failure(error),
             Store::PeerGovernance(error) => is_local_peer_governance_failure(error),
@@ -1785,7 +1786,6 @@ fn adoption_store_detail(error: &hub_store::AcceptedContactManifestAdoptionError
         Store::HubCard(error) => hub_card_detail(error),
         Store::Manifest(_) => "catalog_adoption_manifest_store",
         Store::AccountViewUnavailable => "catalog_adoption_account_view_unavailable",
-        Store::InvalidAccountView => "catalog_adoption_account_view_invalid",
         Store::ContactNotAccepted => "catalog_adoption_contact_not_accepted",
         Store::InvalidGovernance => "catalog_adoption_invalid_governance",
         Store::AuthorityMismatch => "catalog_adoption_authority_mismatch",
@@ -1915,14 +1915,15 @@ fn catalog_document_delta(
 }
 
 fn aggregate_sync_invalidation_scopes(
-    initial: Option<&hub_core::account_view::AccountViewCheckpoint>,
-    final_checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    initial: Option<&hub_store::CurrentAccountView>,
+    final_view: &hub_store::CurrentAccountView,
     manifest_refreshed: bool,
     refreshed_peer_governance: u32,
     catalog_governance_changed: bool,
     catalog_route_changed: bool,
 ) -> Vec<crate::StateInvalidationScope> {
-    let projection_changed = initial != Some(final_checkpoint)
+    let projection_changed = initial.map(|view| view.state().view_root)
+        != Some(final_view.state().view_root)
         || manifest_refreshed
         || refreshed_peer_governance != 0
         || catalog_governance_changed;
@@ -1933,9 +1934,8 @@ fn aggregate_sync_invalidation_scopes(
     if projection_changed {
         scopes.push(crate::StateInvalidationScope::AccountProjection);
     }
-    let contacts_changed = initial.is_none_or(|initial| {
-        initial.snapshot.id_body.contacts != final_checkpoint.snapshot.id_body.contacts
-    });
+    let contacts_changed =
+        initial.is_none_or(|initial| initial.contacts().ne(final_view.contacts()));
     if catalog_route_changed
         || route_authority_changed(
             contacts_changed,

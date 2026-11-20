@@ -256,9 +256,9 @@ impl DmAttachmentTransfers {
 pub struct DmAttachmentSelectionRef {
     selection_token: String,
     generation: u32,
-    /// The sender agreed to send photos whose metadata cannot be removed.
+    /// The sender agreed to send files whose metadata cannot be removed.
     #[serde(default)]
-    allow_unstripped_photos: bool,
+    allow_unstripped: bool,
 }
 
 /// One file a DM carries, as its conversation message and the shared
@@ -645,7 +645,7 @@ impl DesktopState {
                 &text,
                 reply_to,
                 &lease,
-                attachment_selection.allow_unstripped_photos,
+                attachment_selection.allow_unstripped,
                 now,
             )
             .await;
@@ -669,7 +669,7 @@ impl DesktopState {
         text: &str,
         reply_to: Option<DeliveryId>,
         lease: &AttachmentSelectionLease,
-        allow_unstripped_photos: bool,
+        allow_unstripped: bool,
         now: u64,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let _content_operation = self
@@ -696,7 +696,7 @@ impl DesktopState {
         let sources = super::outgoing_photos::outgoing_sources(
             &lease.files,
             &staging_directory,
-            allow_unstripped_photos,
+            allow_unstripped,
         )
         .await?;
         let outgoing = lease
@@ -1933,7 +1933,7 @@ mod tests {
             DmAttachmentSelectionRef {
                 selection_token: picked["selectionToken"].as_str().unwrap().to_owned(),
                 generation: u32::try_from(picked["generation"].as_u64().unwrap()).unwrap(),
-                allow_unstripped_photos: false,
+                allow_unstripped: false,
             }
         }
 

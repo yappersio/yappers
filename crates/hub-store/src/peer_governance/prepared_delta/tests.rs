@@ -260,9 +260,9 @@ fn usage_bytes(store: &Store, local: AccountId) -> (Option<Vec<u8>>, Option<Vec<
     (account, directory)
 }
 
-fn checkpoint_bytes(store: &Store, account: AccountId) -> Option<Vec<u8>> {
+fn header_bytes(store: &Store, account: AccountId) -> Option<Vec<u8>> {
     let read = store.database().begin_read().unwrap();
-    let table = read.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS).unwrap();
+    let table = read.open_table(schema::ACCOUNT_VIEW_HEADER).unwrap();
     table
         .get(account.as_bytes().as_slice())
         .unwrap()
@@ -698,10 +698,10 @@ fn exact_replay_preserves_current_checkpoint_but_advance_invalidates_it() {
     );
     install_current_checkpoint(&store, local, Some(fixture.peer_account()));
 
-    let checkpoint_before = checkpoint_bytes(&store, local).unwrap();
+    let header_before = header_bytes(&store, local).unwrap();
     let current_before = store
         .account_views()
-        .load_current_checkpoint(local)
+        .materialize_current_checkpoint(local)
         .unwrap()
         .unwrap();
     let exact = prepare(&store, local, fixture.peer_account(), Some(&base), &base).unwrap();
@@ -709,11 +709,11 @@ fn exact_replay_preserves_current_checkpoint_but_advance_invalidates_it() {
         store.peer_governance().apply_prepared(&exact).unwrap(),
         PeerGovernanceDeltaApplyOutcome::AlreadyCurrent
     );
-    assert_eq!(checkpoint_bytes(&store, local).unwrap(), checkpoint_before);
+    assert_eq!(header_bytes(&store, local).unwrap(), header_before);
     assert_eq!(
         store
             .account_views()
-            .load_current_checkpoint(local)
+            .materialize_current_checkpoint(local)
             .unwrap(),
         Some(current_before)
     );
@@ -731,11 +731,18 @@ fn exact_replay_preserves_current_checkpoint_but_advance_invalidates_it() {
         store.peer_governance().apply_prepared(&advance).unwrap(),
         PeerGovernanceDeltaApplyOutcome::Applied
     );
-    assert_eq!(checkpoint_bytes(&store, local), None);
+    assert!(header_bytes(&store, local).is_some());
+    let read = store.database().begin_read().unwrap();
+    assert!(
+        crate::account_view::rows::read_dirty_mark(&read, local, fixture.peer_account())
+            .unwrap()
+            .is_some()
+    );
+    drop(read);
     assert_eq!(
         store
             .account_views()
-            .load_current_checkpoint(local)
+            .materialize_current_checkpoint(local)
             .unwrap(),
         None
     );
@@ -803,7 +810,7 @@ fn non_relationship_peer_advance_keeps_current_checkpoint() {
         .merge_verified_closure(local, fixture.peer_account(), &fixture.base())
         .unwrap();
     install_current_checkpoint(&store, local, None);
-    let checkpoint_before = checkpoint_bytes(&store, local).unwrap();
+    let header_before = header_bytes(&store, local).unwrap();
 
     assert_eq!(
         store
@@ -813,11 +820,11 @@ fn non_relationship_peer_advance_keeps_current_checkpoint() {
             .record_count,
         2
     );
-    assert_eq!(checkpoint_bytes(&store, local).unwrap(), checkpoint_before);
+    assert_eq!(header_bytes(&store, local).unwrap(), header_before);
     assert!(
         store
             .account_views()
-            .load_current_checkpoint(local)
+            .materialize_current_checkpoint(local)
             .unwrap()
             .is_some()
     );

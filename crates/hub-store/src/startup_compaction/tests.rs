@@ -93,6 +93,22 @@ fn free(database: &redb::Database, bytes: u64) -> u64 {
     free_bytes(bytes, &database.begin_write().unwrap().stats().unwrap())
 }
 
+/// A large file whose pages are almost all live: past the length gate, under the unused share.
+fn large_live_fixture() -> (tempfile::TempDir, redb::Database) {
+    let directory = tempfile::tempdir().unwrap();
+    drop(crate::Store::open(Some(directory.path())).unwrap());
+    let database = redb::Database::create(directory.path().join("hub.redb")).unwrap();
+    let write = database.begin_write().unwrap();
+    {
+        let mut rows = write.open_table(ROWS).unwrap();
+        for key in 0..LARGE_ROWS {
+            rows.insert(key, vec![key as u8; 8192].as_slice()).unwrap();
+        }
+    }
+    write.commit().unwrap();
+    (directory, database)
+}
+
 /// The large fixture, closed, with more unused space than the startup threshold asks.
 fn large_fixture() -> (tempfile::TempDir, Vec<(u64, Vec<u8>)>) {
     let (directory, database) = fixture_with(LARGE_ROWS);
@@ -133,6 +149,25 @@ fn the_threshold_is_sixty_percent_and_fifty_mib_of_unused_space() {
     assert!(!worth_compacting(0, 0, MIN_FREE_BYTES));
     // No overflow at the largest sizes.
     assert!(worth_compacting(u64::MAX, u64::MAX, MIN_FREE_BYTES));
+}
+
+/// M5: the weekly unused-space walk runs on the start path, which owns the file before the
+/// application's writers exist, and the deferred audit pass never takes the writer for it.
+#[test]
+fn the_weekly_walk_runs_at_start_not_on_the_deferred_audit_pass() {
+    let (directory, database) = large_live_fixture();
+    assert!(size(&directory) >= MIN_FREE_BYTES);
+    drop(database);
+
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    let at_open = get(&store.database(), ATTEMPT);
+    assert!(at_open.is_some(), "the start path records the weekly check");
+    store.run_deferred_audits();
+    assert_eq!(
+        get(&store.database(), ATTEMPT),
+        at_open,
+        "the deferred pass never walks the tables for the check"
+    );
 }
 
 #[test]

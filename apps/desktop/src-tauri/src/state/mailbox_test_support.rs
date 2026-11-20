@@ -101,7 +101,7 @@ pub(super) async fn wait_pending_request(state: &DesktopState) -> String {
                 .app
                 .store()
                 .account_views()
-                .load_current_checkpoint(account)
+                .materialize_current_checkpoint(account)
                 .unwrap()
                 && let Some(request) = checkpoint
                     .snapshot
@@ -136,7 +136,7 @@ pub(super) async fn wait_accepted(state: &DesktopState) {
                 .app
                 .store()
                 .account_views()
-                .load_current_checkpoint(account)
+                .materialize_current_checkpoint(account)
                 .unwrap()
                 .is_some_and(|checkpoint| {
                     checkpoint

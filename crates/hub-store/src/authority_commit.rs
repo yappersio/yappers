@@ -29,8 +29,8 @@ use crate::{
         prepare_governance_writer_manifest_transition_in_read,
     },
     relationship::{
-        apply_document_usage, keys, persist_usage, read_account_usage, read_directory_usage,
-        reservation,
+        apply_document_usage, keys, persist_account_usage, read_account_usage,
+        read_directory_usage, reservation,
     },
     schema,
 };
@@ -127,9 +127,9 @@ impl Store {
                 )?;
                 *offset += 1;
             }
-            persist_usage(&write, &account_usage, &directory_usage)?;
+            persist_account_usage(&write, &account_usage, &directory_usage)?;
         }
-        crate::account_evidence::touch_in_write(&write, account_id)?;
+        crate::account_evidence::touch_account_in_write(&write, account_id)?;
         write.commit()?;
         Ok(GovernanceManifestCommit {
             frontier,

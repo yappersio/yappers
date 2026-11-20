@@ -1389,9 +1389,7 @@ async fn restored_device_adopts_the_lost_devices_backup_without_new_authority() 
         );
         assert!(adoption.account_records_merged > 0);
         assert!(adoption.preferences.is_some());
-        let view = restored
-            .current_account_view(identity.account_id())
-            .unwrap();
+        let view = restored.current_checkpoint(identity.account_id()).unwrap();
         assert_eq!(
             view.snapshot.id_body.profile.unwrap().display_name.as_str(),
             "Restored from backup"
@@ -1590,9 +1588,7 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
             restored.restore_backup_search_status(),
             Some(crate::RestoreBackupSearchStatus::Installed { .. })
         ));
-        let view = restored
-            .current_account_view(identity.account_id())
-            .unwrap();
+        let view = restored.current_checkpoint(identity.account_id()).unwrap();
         assert_eq!(
             view.snapshot.id_body.profile.unwrap().display_name.as_str(),
             "Restored from backup"
@@ -2024,7 +2020,7 @@ async fn start_empty_finds_the_siblings_friend_and_space() {
     owner.rebuild_account_view(account).unwrap();
     assert!(
         owner
-            .current_account_view(account)
+            .current_checkpoint(account)
             .unwrap()
             .snapshot
             .id_body
@@ -2100,7 +2096,7 @@ async fn start_empty_finds_the_siblings_friend_and_space() {
                 let _ = owner_runtime.reconcile_routes().await;
             }
             tick += 1;
-            let view = restored.current_account_view(account).unwrap();
+            let view = restored.current_checkpoint(account).unwrap();
             let has_friend = view
                 .snapshot
                 .id_body
@@ -2155,7 +2151,7 @@ async fn start_empty_enters_at_once_and_the_old_devices_data_syncs_in_later() {
         assert!(
             fixture
                 .restored
-                .current_account_view(account)
+                .current_checkpoint(account)
                 .unwrap()
                 .snapshot
                 .id_body
@@ -2211,7 +2207,7 @@ async fn start_empty_enters_at_once_and_the_old_devices_data_syncs_in_later() {
         assert_eq!(
             fixture
                 .restored
-                .current_account_view(account)
+                .current_checkpoint(account)
                 .unwrap()
                 .snapshot
                 .id_body

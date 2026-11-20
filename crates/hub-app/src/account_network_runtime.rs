@@ -703,20 +703,10 @@ impl AccountNetworkRuntime {
     ) -> Result<AccountNetworkBackgrounds, AccountNetworkRuntimeError> {
         let identity = server.identity();
         let device = server.signing_device();
-        let authority = app.current_manifest_authority(identity.account_id())?;
-        let mut routes = build_routes_after_race(&app, identity, Arc::clone(&device), &authority)?;
-        let route_reconcile =
-            route_reconcile::RouteReconcileBook::seed(&app, identity.account_id(), &mut routes);
-        let authority_manifest_id = server.authority_manifest_id();
-        if routes.authority_manifest_id != authority_manifest_id {
-            return Err(AccountNetworkRuntimeError::AuthorityChanged {
-                started_manifest_id: authority_manifest_id,
-                current_manifest_id: routes.authority_manifest_id,
-            });
-        }
-        publish_known_peers(&app, &routes.known_endpoints);
         // P-ACCOUNT-LOG AL5, AL6: declare account-core rotation support, then checkpoint, rotate
-        // and prune; a failure leaves the work for the next start or account sync.
+        // and prune before the route plan reads the view. A failure leaves the work for the next
+        // start or account sync. The writes bump the account's evidence, so the plan built after
+        // them already reflects the rotated account core.
         match now_ms() {
             Ok(now) => {
                 match crate::run_store_work(|| {
@@ -739,6 +729,18 @@ impl AccountNetworkRuntime {
             }
             Err(error) => tracing::warn!(?error, "account checkpoint maintenance has no clock"),
         }
+        let authority = app.current_manifest_authority(identity.account_id())?;
+        let mut routes = build_routes_after_race(&app, identity, Arc::clone(&device), &authority)?;
+        let route_reconcile =
+            route_reconcile::RouteReconcileBook::seed(&app, identity.account_id(), &mut routes);
+        let authority_manifest_id = server.authority_manifest_id();
+        if routes.authority_manifest_id != authority_manifest_id {
+            return Err(AccountNetworkRuntimeError::AuthorityChanged {
+                started_manifest_id: authority_manifest_id,
+                current_manifest_id: routes.authority_manifest_id,
+            });
+        }
+        publish_known_peers(&app, &routes.known_endpoints);
         let delivery_peers = routes.delivery_peers.clone();
         let manifest_routes = routes.manifest_refresh.clone();
         let endpoint = server.endpoint().clone();

@@ -24,7 +24,7 @@ use std::{
 use hub_core::{
     ids::AccountId,
     profile_card::PROFILE_CARD_REQUEST_CONTENT_TYPE,
-    wire::{ContactState, ContentType, PayloadClass},
+    wire::{ContentType, PayloadClass},
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
@@ -379,16 +379,8 @@ fn card_need(app: &HubApp, local: AccountId, peer: AccountId) -> Result<CardNeed
 /// The accepted, unblocked friends of `local` whose card it holds none of, in one read of the
 /// cache; a stale card is left to the per-friend triggers.
 fn friends_without_card(app: &HubApp, local: AccountId) -> Result<Vec<AccountId>, AskError> {
-    let view = app.current_account_view(local)?;
-    let accepted: BTreeSet<_> = view
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .filter(|contact| contact.state == ContactState::ACCEPTED)
-        .map(|contact| contact.peer_account)
-        .collect();
+    let view = app.current_view(local)?;
+    let accepted: BTreeSet<_> = view.accepted_contacts().collect();
     let held = app
         .store()
         .profile_cache()

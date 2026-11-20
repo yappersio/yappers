@@ -1,5 +1,6 @@
 //! Bounded restart discovery exposes independent damaged/future rows without hiding later intents.
 use super::*;
+
 /// Opaque exclusive/inclusive position that can skip malformed key branches without skipping valid work.
 #[derive(Clone, Copy)]
 pub struct RequestOutboxCursor {
@@ -45,50 +46,59 @@ impl MailboxRepository<'_> {
         }
         let database = self.store.database();
         let read = database.begin_read()?;
-        let bytes = read
-            .open_table(crate::schema::ACCOUNT_VIEW_CHECKPOINTS)?
-            .get(account.as_bytes().as_slice())?
-            .map(|value| value.value().to_vec());
-        let Some(bytes) = bytes else {
+        let Some(_header) = crate::account_view::rows::read_header(&read, account)? else {
             return Ok(finished);
         };
-        let checkpoint =
-            decode_canonical_body::<hub_core::account_view::AccountViewCheckpoint>(&bytes)?;
-        if checkpoint.account_id != account {
-            return Err(MailboxError::Integrity(
-                "request completion checkpoint account",
-            ));
-        }
-        let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
         let mut candidates = Vec::new();
         for row in rows.iter().filter(|row| {
             row.account == account
                 && row.phase == RequestIntentPhase::OPEN
                 && row.destinations.is_empty()
         }) {
-            if let Some(contact) = contacts.iter().find(|contact| {
-                contact.peer_account == row.peer
-                    && contact.state == hub_core::wire::ContactState::ACCEPTED
-                    && contact.request_id.map(|id| id.into_bytes()) == Some(row.request_id)
-            }) && let Some(requested) = &contact.requested
+            if crate::account_view::rows::read_dirty_mark(&read, account, row.peer)?.is_some() {
+                continue;
+            }
+            let Some(peer_row) =
+                crate::account_view::rows::read_peer_row(&read, account, row.peer)?
+            else {
+                continue;
+            };
+            let Some(contact) = peer_row.contact.as_ref() else {
+                continue;
+            };
+            if contact.state == hub_core::wire::ContactState::ACCEPTED
+                && contact.request_id.map(|id| id.into_bytes()) == Some(row.request_id)
+                && let Some(requested) = &contact.requested
                 && requested.event_account == account
             {
-                candidates.push((row.request_id, row.peer, requested.event_id));
+                candidates.push((
+                    row.request_id,
+                    row.peer,
+                    requested.event_id,
+                    peer_row.row_hash,
+                ));
             }
         }
         if candidates.is_empty() {
             return Ok(finished);
         }
         drop(read);
+        #[cfg(test)]
+        super::super::test_hooks::run(self.store);
         let tx = crate::durable_write(&database)?;
-        let current = tx
-            .open_table(crate::schema::ACCOUNT_VIEW_CHECKPOINTS)?
-            .get(account.as_bytes().as_slice())?
-            .map(|value| value.value().to_vec());
-        if current.as_deref() != Some(bytes.as_slice()) {
-            return Err(MailboxError::StateChanged);
+        for (_, peer, _, row_hash) in &candidates {
+            let current = crate::account_view::rows::read_peer_row_in_write(&tx, account, *peer)?
+                .map(|row| row.row_hash);
+            // The header is part of the read's precondition: an account-wide touch between the
+            // read and this write drops it and must refuse the completion.
+            if current != Some(*row_hash)
+                || crate::account_evidence::accepted_status_in_write(&tx, account, *peer)?
+                    != Some(true)
+            {
+                return Err(MailboxError::StateChanged);
+            }
         }
-        for (id, peer, node) in candidates {
+        for (id, peer, node, _) in candidates {
             let Some(mut row) = load_write(&tx, account, id)? else {
                 continue;
             };

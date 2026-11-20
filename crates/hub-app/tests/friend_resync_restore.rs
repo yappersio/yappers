@@ -131,7 +131,7 @@ impl Device {
         self.app
             .store()
             .account_views()
-            .load_current_checkpoint(self.account())
+            .materialize_current_checkpoint(self.account())
             .ok()
             .flatten()?
             .snapshot
@@ -337,7 +337,7 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(friend_account)
+            .materialize_current_checkpoint(friend_account)
             .unwrap()
             .unwrap()
             .snapshot
@@ -610,7 +610,7 @@ async fn backup_list_only_friend_waits_for_real_resync_after_restart() {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(friend.account())
+            .materialize_current_checkpoint(friend.account())
             .unwrap()
             .unwrap()
             .snapshot

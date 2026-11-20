@@ -180,6 +180,6 @@ fn publish(
             reservation.is_retired() || growth.ended_pair,
         )?;
     }
-    repository::persist_usage(write, &account, &directory)?;
+    repository::persist_peer_usage(write, &account, &directory, peer)?;
     Ok(document)
 }

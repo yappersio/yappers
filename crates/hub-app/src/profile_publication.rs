@@ -23,7 +23,7 @@ use hub_core::{
     codec::encode_canonical_body,
     ids::{AccountId, ManifestId},
     profile_card::PROFILE_CARD_CONTENT_TYPE,
-    wire::{ContactState, ContentType, PayloadClass},
+    wire::{ContentType, PayloadClass},
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::FilesystemBlobStore;
@@ -104,16 +104,8 @@ impl<'app> ProfilePublication<'app> {
         {
             return Err(ProfilePublicationError::LocalDeviceMismatch);
         }
-        let checkpoint = self.app.current_account_view(identity.account_id())?;
-        let accepted: BTreeSet<_> = checkpoint
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .filter(|contact| contact.state == ContactState::ACCEPTED)
-            .map(|contact| contact.peer_account)
-            .collect();
+        let view = self.app.current_view(identity.account_id())?;
+        let accepted: BTreeSet<_> = view.accepted_contacts().collect();
         let published = self.app.store().profile_card_publications()?;
         let stale = published
             .keys()
@@ -132,13 +124,13 @@ impl<'app> ProfilePublication<'app> {
         for peer in owed.difference(&accepted) {
             asks.settle(*peer);
         }
-        let Some(profile) = checkpoint.snapshot.id_body.profile else {
+        let Some(profile) = view.profile() else {
             asks.settle_all();
             return Ok(plan);
         };
         let current = ProfileCardPublication {
             profile_revision: profile.revision,
-            manifest_id: checkpoint.snapshot.id_body.manifest.manifest_id,
+            manifest_id: view.manifest().manifest_id,
         };
         plan.report.card = Some(current);
         for peer in accepted
@@ -495,15 +487,10 @@ async fn keep_member_photo(app: &Arc<HubApp>, blobs: Option<&FilesystemBlobStore
 /// The local account's current profile revision and the manifest it was
 /// signed under; `None` without a profile.
 fn announced_card(app: &HubApp, account_id: AccountId) -> Option<(u64, ManifestId)> {
-    app.current_account_view(account_id)
-        .ok()
-        .and_then(|checkpoint| {
-            let profile = checkpoint.snapshot.id_body.profile?;
-            Some((
-                profile.revision,
-                checkpoint.snapshot.id_body.manifest.manifest_id,
-            ))
-        })
+    app.current_view(account_id).ok().and_then(|view| {
+        let profile = view.profile()?;
+        Some((profile.revision, view.manifest().manifest_id))
+    })
 }
 
 fn wall_clock_ms() -> Option<u64> {

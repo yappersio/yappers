@@ -15,11 +15,11 @@ pub(super) struct CatalogParts {
 
 pub(super) fn catalog_parts(
     app: &HubApp,
-    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    view: &hub_store::CurrentAccountView,
 ) -> Result<CatalogParts, DeviceCatalogError> {
-    let account_id = checkpoint.account_id;
-    let (current_manifest, summaries) = manifest_and_summaries_from_checkpoint(app, checkpoint)?;
-    let accepted_contacts = accepted_contacts(checkpoint);
+    let account_id = view.account_id();
+    let (current_manifest, summaries) = manifest_and_summaries_from_view(app, view)?;
+    let accepted_contacts = accepted_contacts(view);
     let mut entries = live_catalog_entries(app, account_id)?
         .into_iter()
         .map(|entry| {
@@ -52,7 +52,7 @@ pub(super) fn catalog_parts(
     }
     let historical_manifests =
         load_historical_manifests(app, account_id, current_manifest.manifest_id)?;
-    let pending = pending_inbound_contacts(checkpoint);
+    let pending = pending_inbound_contacts(view);
     let hub_cards = load_peer_hub_cards(app, summaries.as_slice(), &accepted_contacts, &pending)?;
     let catalog_body = CatalogIdBody {
         ext: Default::default(),

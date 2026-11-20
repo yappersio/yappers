@@ -213,7 +213,7 @@ fn footprint(account: &LocalAccount) -> Footprint {
         activity_rows: store.packet_activity().count(account.account_id).unwrap(),
         view_current: store
             .account_views()
-            .load_current_checkpoint(account.account_id)
+            .materialize_current_checkpoint(account.account_id)
             .unwrap()
             .is_some(),
         rebuilds: account.app.account_view_refreshes_for_test(),
@@ -448,7 +448,7 @@ async fn recent_activity_reads_one_page_without_a_rebuild() {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(alice.account_id)
+            .materialize_current_checkpoint(alice.account_id)
             .unwrap()
             .is_none()
     );

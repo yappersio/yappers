@@ -235,15 +235,16 @@ fn pending(output: OutputMode) -> Result<(), FriendCommandError> {
     let contacts = app
         .store()
         .account_views()
-        .load_current_checkpoint(identity.account_id())?
+        .materialize_current_checkpoint(identity.account_id())?
         .map(|checkpoint| {
             checkpoint
                 .snapshot
                 .id_body
                 .contacts
-                .into_inner()
-                .into_iter()
+                .as_slice()
+                .iter()
                 .filter(|contact| contact.state == hub_core::wire::ContactState::PENDING)
+                .cloned()
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();

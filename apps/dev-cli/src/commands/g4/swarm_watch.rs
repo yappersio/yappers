@@ -481,6 +481,8 @@ impl Recorder {
                     Some(ViewerEvent::Notice(ViewerNotice::CatchingUp)) => {
                         self.notices.catching_up += 1;
                     }
+                    // Which hub serves the bot is a route detail the watch report does not track.
+                    Some(ViewerEvent::Serving(_)) => {}
                     Some(ViewerEvent::Ended(end)) => break Some(end),
                 },
                 _ = tick.tick() => {

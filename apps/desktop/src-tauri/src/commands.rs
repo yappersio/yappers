@@ -306,7 +306,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAttachmentSelectionInvalid => {
                 "space_attachment_selection_invalid"
             }
-            DesktopStateError::PhotoMetadataUnremovable => "photo_metadata_unremovable",
+            DesktopStateError::AttachmentMetadataUnremovable => "attachment_metadata_unremovable",
             DesktopStateError::SpaceAttachmentSelectionExpired => {
                 "space_attachment_selection_expired"
             }
@@ -2648,8 +2648,8 @@ mod tests {
                 "space_attachment_selection_invalid",
             ),
             (
-                DesktopStateError::PhotoMetadataUnremovable,
-                "photo_metadata_unremovable",
+                DesktopStateError::AttachmentMetadataUnremovable,
+                "attachment_metadata_unremovable",
             ),
             (
                 DesktopStateError::SpaceAttachmentSelectionExpired,

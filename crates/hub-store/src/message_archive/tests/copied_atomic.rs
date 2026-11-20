@@ -89,6 +89,92 @@ fn copied_message_rolls_back_with_caller_and_live_retry_deduplicates() {
     );
 }
 
+/// C1: the same text arriving as an authoritative copy after a friend copy replaces the held
+/// record under the new packet id and admission time, so the record still opens.
+#[test]
+fn a_same_text_delivery_replacing_a_friend_copy_keeps_the_record_openable() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let device = test_device(61);
+    let account = test_account(61);
+    let peer = test_account(62);
+    let body = text_body("the same text");
+    let friend = CopiedArchiveMessage {
+        sibling_device_id: DeviceId::from_bytes([99; 32]),
+        sibling_device_generation: 1,
+        peer_account_id: peer,
+        direction: LocalMessageDirection::Outgoing,
+        delivery_id: DeliveryId::from_bytes([41; 16]),
+        packet_id: PacketId::from_bytes([41; 32]),
+        created_at_ms: 1000,
+        content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        body: &body,
+    };
+    store
+        .message_archive()
+        .admit_friend_copy(&device, account, friend, 3000, &mut TestEntropy(61))
+        .unwrap();
+    let real = CopiedArchiveMessage {
+        packet_id: PacketId::from_bytes([42; 32]),
+        ..friend
+    };
+    assert!(matches!(
+        store
+            .message_archive()
+            .admit_copied(&device, account, real, 3001, &mut TestEntropy(62))
+            .unwrap(),
+        MessageArchiveInsertOutcome::Inserted { .. }
+    ));
+    let message = store
+        .message_archive()
+        .message(account, friend.delivery_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        message.origin(),
+        crate::message_archive::model::ArchivedMessageOrigin::Delivered
+    );
+    assert_eq!(open(&device, &message), "the same text");
+}
+
+/// M1: a replacement that moves the newest admission forward raises the archive's
+/// `last_admitted_at_ms`, so the full archive audit stays valid.
+#[test]
+fn a_replacement_that_moves_admission_forward_passes_the_archive_audit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let device = test_device(63);
+    let account = test_account(63);
+    let peer = test_account(64);
+    let friend_body = text_body("friend copy");
+    let true_body = text_body("the true text");
+    let friend = CopiedArchiveMessage {
+        sibling_device_id: DeviceId::from_bytes([99; 32]),
+        sibling_device_generation: 1,
+        peer_account_id: peer,
+        direction: LocalMessageDirection::Outgoing,
+        delivery_id: DeliveryId::from_bytes([43; 16]),
+        packet_id: PacketId::from_bytes([43; 32]),
+        created_at_ms: 1000,
+        content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        body: &friend_body,
+    };
+    store
+        .message_archive()
+        .admit_friend_copy(&device, account, friend, 3000, &mut TestEntropy(63))
+        .unwrap();
+    let real = CopiedArchiveMessage {
+        packet_id: PacketId::from_bytes([44; 32]),
+        body: &true_body,
+        ..friend
+    };
+    store
+        .message_archive()
+        .admit_copied(&device, account, real, 3001, &mut TestEntropy(64))
+        .unwrap();
+    super::super::audit::audit(&store.database()).unwrap();
+}
+
 #[test]
 fn copied_edit_compares_replay_rows_before_shared_writer_effect() {
     let dir = tempfile::tempdir().unwrap();

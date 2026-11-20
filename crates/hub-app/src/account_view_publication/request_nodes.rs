@@ -30,7 +30,8 @@ pub(super) fn reduce(
     store: &Store,
     requests: Vec<RequestPlain>,
     freeze_openings: std::sync::Arc<[RelationshipLaneFreezeOpening]>,
-    evidence: &UntrustedAccountViewEvidence,
+    local_operations: &[hub_core::governance::GovernanceEnvelope],
+    peer_operations: &[hub_core::governance::GovernanceEnvelope],
     local_governance: &CompleteGovernance,
     local_manifests: &ManifestCatalog,
     peers: &BTreeMap<AccountId, std::sync::Arc<PeerContext>>,
@@ -65,13 +66,11 @@ pub(super) fn reduce(
             &mut peer_catalog
         };
         let operations = if local {
-            evidence.governance()
+            local_operations
+        } else if request.sender == descriptor.peer_account {
+            peer_operations
         } else {
-            evidence
-                .peer_governance()
-                .iter()
-                .find(|peer| peer.peer_account == request.sender)
-                .map_or(&[][..], |peer| peer.operations.as_slice())
+            &[]
         };
         let reduce = |manifests: &ManifestCatalog| {
             reduce_relationship_request(RelationshipRequestInput {

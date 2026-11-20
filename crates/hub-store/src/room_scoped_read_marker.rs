@@ -48,11 +48,11 @@ const VALUE_BYTES: usize = size_of::<u16>() + size_of::<u64>() + RoomOperationId
 pub const MAX_ROOM_SCOPED_READ_MARKERS: usize = 8_192;
 
 /// Cheap account metadata sampled before a verified read-hint decision.
-/// Checkpoint publication can change presence without changing revision.
+/// A view publication can change presence without changing the evidence revision.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RoomScopedReadHintEvidence {
     pub revision: u64,
-    pub checkpoint_present: bool,
+    pub header_present: bool,
 }
 
 impl Store {
@@ -63,8 +63,8 @@ impl Store {
         let read = self.database().begin_read()?;
         Ok(RoomScopedReadHintEvidence {
             revision: crate::account_evidence::revision_in_read(&read, account)?,
-            checkpoint_present: read
-                .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
+            header_present: read
+                .open_table(schema::ACCOUNT_VIEW_HEADER)?
                 .get(account.as_bytes().as_slice())?
                 .is_some(),
         })
@@ -79,10 +79,10 @@ pub(crate) fn read_hint_evidence_matches_in_write(
     Ok(
         crate::account_evidence::revision_in_write(write, account)? == evidence.revision
             && write
-                .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
+                .open_table(schema::ACCOUNT_VIEW_HEADER)?
                 .get(account.as_bytes().as_slice())?
                 .is_some()
-                == evidence.checkpoint_present,
+                == evidence.header_present,
     )
 }
 
@@ -654,7 +654,7 @@ mod tests {
 
         let stale = store.room_scoped_read_hint_evidence(account).unwrap();
         let write = store.database().begin_write().unwrap();
-        crate::account_evidence::touch_in_write(&write, account).unwrap();
+        crate::account_evidence::touch_account_in_write(&write, account).unwrap();
         write.commit().unwrap();
         assert_eq!(
             store

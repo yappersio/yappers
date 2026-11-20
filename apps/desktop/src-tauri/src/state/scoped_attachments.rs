@@ -116,9 +116,9 @@ const WINDOWS_RESERVED_DEVICE_NAMES: [&str; 32] = [
 pub struct ScopedAttachmentSelectionRef {
     selection_token: String,
     generation: u32,
-    /// The sender agreed to send photos whose metadata cannot be removed.
+    /// The sender agreed to send files whose metadata cannot be removed.
     #[serde(default)]
-    allow_unstripped_photos: bool,
+    allow_unstripped: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -675,7 +675,7 @@ impl DesktopState {
                 &refs,
                 reply_to,
                 &lease,
-                attachment_selection.allow_unstripped_photos,
+                attachment_selection.allow_unstripped,
                 now,
             )
             .await;
@@ -728,7 +728,7 @@ impl DesktopState {
         refs: &[hub_core::channel_message_payload::TextRef],
         reply_to: Option<RoomOperationId>,
         lease: &AttachmentSelectionLease,
-        allow_unstripped_photos: bool,
+        allow_unstripped: bool,
         now: u64,
     ) -> Result<ScopedMessageSent, DesktopStateError> {
         // Lease first, matching `scoped_set_space_avatar`'s own order
@@ -761,7 +761,7 @@ impl DesktopState {
         let sources = super::outgoing_photos::outgoing_sources(
             &lease.files,
             &staging_directory,
-            allow_unstripped_photos,
+            allow_unstripped,
         )
         .await?;
         let outgoing: Vec<ScopedOutgoingAttachment> = lease
@@ -2096,7 +2096,7 @@ mod tests {
         ScopedAttachmentSelectionRef {
             selection_token: picked["selectionToken"].as_str().unwrap().to_owned(),
             generation: u32::try_from(picked["generation"].as_u64().unwrap()).unwrap(),
-            allow_unstripped_photos: false,
+            allow_unstripped: false,
         }
     }
 
@@ -2272,7 +2272,7 @@ mod tests {
         let retry = ScopedAttachmentSelectionRef {
             selection_token: selection.selection_token.clone(),
             generation: selection.generation,
-            allow_unstripped_photos: false,
+            allow_unstripped: false,
         };
 
         // Four-byte characters: the byte bound holds 4,000 of them, so one more is over both
@@ -2346,7 +2346,7 @@ mod tests {
         let retry = ScopedAttachmentSelectionRef {
             selection_token: selection.selection_token.clone(),
             generation: selection.generation,
-            allow_unstripped_photos: false,
+            allow_unstripped: false,
         };
         let own_account = encode_id(state.event_account_id().unwrap().as_bytes());
 
@@ -2459,7 +2459,7 @@ mod tests {
             let retry = ScopedAttachmentSelectionRef {
                 selection_token: second.selection_token.clone(),
                 generation: second.generation,
-                allow_unstripped_photos: false,
+                allow_unstripped: false,
             };
             let gate = DesktopAsyncContentTestGate::default();
             state
@@ -3250,7 +3250,7 @@ mod tests {
         let bogus = ScopedAttachmentSelectionRef {
             selection_token: "not-a-real-token".to_owned(),
             generation: 0,
-            allow_unstripped_photos: false,
+            allow_unstripped: false,
         };
         assert!(matches!(
             state

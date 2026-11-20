@@ -31,7 +31,7 @@ import { useFileDrop } from "../composer/useFileDrop";
 import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
 import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
-import { askAboutUnstrippedPhotos } from "../composer/unstrippedPhotos";
+import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import { attachDiagnostics, isSendDiagnostics } from "../composer/sendDiagnostics";
 import { isPerfDiagnostics, startPerfDiagnostics, usePerfReportDelivery } from "../composer/perfDiagnostics";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -103,7 +103,7 @@ export function MessageComposer({
   const [notice, setNotice] = useState<string | null>(null);
   // FE-02: a text message is being kept on this device; another submit waits for it.
   const keeping = useRef(false);
-  // The question about a photo's location data is open; another submit waits for it.
+  // The question about a file's metadata is open; another submit waits for it.
   const asking = useRef(false);
   const confirm = useConfirm();
   const currentKey = useRef(key);
@@ -226,18 +226,18 @@ export function MessageComposer({
       const held = dmTray.store.getState().trays[dmTrayKey(target)]?.selection ?? null;
       const submitted = draft;
       asking.current = true;
-      // A photo whose location data cannot be removed goes only if the sender agrees.
+      // A file whose details cannot be removed goes only if the sender agrees.
       void (held === null ? Promise.resolve("send" as const)
-        : askAboutUnstrippedPhotos(confirm, composerText.unstrippedPhotos, { kind: "directMessage", peerAccountId }, held))
-        .then((photos) => {
-          if (photos === "cancel") return;
+        : askAboutUnstrippedAttachments(confirm, composerText.unstrippedAttachments, { kind: "directMessage", peerAccountId }, held))
+        .then((unstripped) => {
+          if (unstripped === "cancel") return;
           const queue = directSendQueue.store.getState();
           if (queue.rows[key]?.some(row => queue.status[row.localId]?.state === "failed")) {
             if (currentKey.current === key) setNotice(composerText.attachmentWaiting);
             return;
           }
           return dmTray.send(target, async files => {
-            if (photos === "sendAnyway") files = { ...files, selection: { ...files.selection, allowUnstrippedPhotos: true } };
+            if (unstripped === "sendAnyway") files = { ...files, selection: { ...files.selection, allowUnstripped: true } };
             await sendDirectFiles({ accountId, peerAccountId, files, ...answered }, submitted.trim());
             if (reply !== null) composerReplies.clear(key);
             clearSubmitted(generation);

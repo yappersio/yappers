@@ -54,16 +54,8 @@ impl Returning {
         owner: AccountId,
         snapshot: &AccountStateExport,
     ) -> Result<Self, AccountBackupImportError> {
-        let view = app.current_account_view(owner)?;
-        let friends_here: BTreeSet<_> = view
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .filter(|contact| contact.state == ContactState::ACCEPTED)
-            .map(|contact| contact.peer_account)
-            .collect();
+        let view = app.current_view(owner)?;
+        let friends_here: BTreeSet<_> = view.accepted_contacts().collect();
         let blocked = app.store().account_blocks(owner)?;
         let friends = snapshot
             .contacts
