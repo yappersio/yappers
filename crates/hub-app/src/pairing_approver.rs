@@ -30,6 +30,10 @@ impl PairingApproverServer {
         relays: &RelayChoice,
         gate: &dyn crate::PairingComparisonGate,
     ) -> Result<Self, PairingApproverError> {
+        // M21: an approval a previous run could not finish withdraws its device first.
+        if let Err(error) = app.finish_pairing_withdrawals().await {
+            tracing::warn!(?error, "pairing: an unfinished approval was not withdrawn");
+        }
         let node = app
             .unlock_local_device_platform_user()
             .await?
@@ -191,34 +195,53 @@ impl PairingApproverServer {
                     == Some(ApproverAuthorizationFailure::Authorize)
                 {
                     let _ = take_authorization_failure_for_test(test_session_id);
-                    return Err(PairingApproverError::Approval(Box::new(
-                        PairingApprovalError::Expired,
-                    )));
+                    return Err((
+                        PairingApproverError::Approval(Box::new(PairingApprovalError::Expired)),
+                        None,
+                    ));
                 }
                 let approval = authorizing_app.pairing_approval();
-                let (authorized, root) =
-                    approval.authorize_with_root(root, prepared_authorization)?;
+                let (authorized, root) = approval
+                    .authorize_with_root(root, prepared_authorization)
+                    .map_err(|error| (error.into(), None))?;
+                // M21: from here a stop leaves a pending device; the record lets the next
+                // start withdraw it if this approval cannot.
+                authorizing_app.record_pairing_withdrawal(&authorized);
                 #[cfg(test)]
                 match take_authorization_failure_for_test(test_session_id) {
                     Some(ApproverAuthorizationFailure::Activation) => {
-                        return Err(PairingApproverError::AccountNotInitialized);
+                        return Err((
+                            PairingApproverError::AccountNotInitialized,
+                            Some((authorized, root)),
+                        ));
                     }
                     Some(ApproverAuthorizationFailure::Panic) => {
                         panic!("pairing approval blocking task panic after authorization");
                     }
                     Some(ApproverAuthorizationFailure::Authorize) | None => {}
                 }
-                authorizing_app
-                    .activate_local_account()?
-                    .ok_or(PairingApproverError::AccountNotInitialized)?;
-                Ok::<_, PairingApproverError>((authorized, root))
+                match authorizing_app.activate_local_account() {
+                    Ok(Some(_)) => Ok((authorized, root)),
+                    Ok(None) => Err((
+                        PairingApproverError::AccountNotInitialized,
+                        Some((authorized, root)),
+                    )),
+                    Err(error) => Err((error.into(), Some((authorized, root)))),
+                }
             })
             .await;
             // The comparison is over even when this approval cannot go on: close code 3 ends
             // the joiner instead of leaving it to wait out its bootstrap window.
             let (authorized, root) = match joined {
                 Ok(Ok(value)) => value,
-                Ok(Err(error)) => {
+                Ok(Err((error, authorized))) => {
+                    // M21: a failure after the authorization withdraws the device it added.
+                    let error = match authorized {
+                        None => error,
+                        Some((authorized, root)) => {
+                            withdraw_after_failed_activation(&app, root, &authorized, error).await
+                        }
+                    };
                     crate::account_pairing_approval::end_joiner_comparison(
                         node.endpoint(),
                         destination.clone(),
@@ -227,15 +250,11 @@ impl PairingApproverServer {
                     .await;
                     return Err(error);
                 }
-                Err(_) => {
-                    crate::account_pairing_approval::end_joiner_comparison(
-                        node.endpoint(),
-                        destination.clone(),
-                        &transcript,
-                    )
-                    .await;
-                    return Err(PairingApproverError::BlockingTask);
-                }
+                // M21: a panic may have happened after the authorization committed, and the
+                // authorization went with it. The record it left lets the next start withdraw
+                // the device; the joiner is not ended, so pairing recovery may still finish it
+                // (as the account's own approval does, SW-17).
+                Err(_) => return Err(PairingApproverError::BlockingTask),
             };
             Ok::<_, PairingApproverError>((destination, authorized, root))
         };
@@ -318,6 +337,7 @@ impl PairingApproverServer {
             }
         };
         root.lock();
+        app.clear_pairing_withdrawal();
         Ok(Self { router, report })
     }
 
@@ -399,6 +419,30 @@ async fn build_pairing_approver_router(
     }
 }
 
+/// M21: the account could not be activated after the authorization: the device it added is
+/// withdrawn, and the error the approval reports says whether that worked too.
+async fn withdraw_after_failed_activation(
+    app: &HubApp,
+    root: hub_crypto::RootVaultSession,
+    authorized: &AuthorizedPairingDevice,
+    activation: PairingApproverError,
+) -> PairingApproverError {
+    match app
+        .pairing_approval()
+        .withdraw_abandoned_pairing(root, authorized)
+        .await
+    {
+        Ok(_) => {
+            app.clear_pairing_withdrawal();
+            activation
+        }
+        Err(withdrawal) => PairingApproverError::PairingAndWithdrawal {
+            pairing: Box::new(activation),
+            withdrawal: Box::new(withdrawal),
+        },
+    }
+}
+
 async fn withdraw_after_pairing_error(
     app: &HubApp,
     root: hub_crypto::RootVaultSession,
@@ -411,12 +455,16 @@ async fn withdraw_after_pairing_error(
         .await
     {
         Ok(crate::pairing_approval::AbandonedPairingWithdrawal::Activated) => {
+            app.clear_pairing_withdrawal();
             Ok(authorized.bootstrap_report())
         }
         Ok(
             crate::pairing_approval::AbandonedPairingWithdrawal::Withdrawn
             | crate::pairing_approval::AbandonedPairingWithdrawal::AlreadyRevoked,
-        ) => Err(pairing),
+        ) => {
+            app.clear_pairing_withdrawal();
+            Err(pairing)
+        }
         Err(withdrawal) => Err(PairingApproverError::PairingAndWithdrawal {
             pairing: Box::new(pairing),
             withdrawal: Box::new(withdrawal),
@@ -566,41 +614,71 @@ mod tests {
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
         abandon abandon abandon about";
 
+    /// An approver and a joiner whose approval fails at `failure`: the approver, the joiner's
+    /// task and the approval's result.
+    async fn approve_failing(
+        failure: ApproverAuthorizationFailure,
+    ) -> (
+        Arc<HubApp>,
+        tokio::task::JoinHandle<Result<crate::DevicePairingReport, DevicePairingError>>,
+        Result<PairingApproverServer, PairingApproverError>,
+        [tempfile::TempDir; 2],
+    ) {
+        let approver_directory = tempfile::tempdir().unwrap();
+        let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+        approver
+            .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let joiner_directory = tempfile::tempdir().unwrap();
+        let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+        let pending = PendingDevicePairing::start(
+            Arc::clone(&joiner),
+            EndpointMode::LocalOnly,
+            &RelayChoice::Default,
+        )
+        .await
+        .unwrap();
+        let qr = hub_core::pairing_code::decode_pairing_qr(
+            pending.pairing_code().expect("forward pairing code"),
+        )
+        .unwrap();
+        fail_approver_authorization_for_test(qr.offer.session_id, failure);
+        let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
+        let gate = crate::pairing_comparison::testing::RecordingGate::new(vec![
+            PairingComparisonDecision::Match,
+        ]);
+        let approved = PairingApproverServer::approve(
+            Arc::clone(&approver),
+            &qr,
+            EndpointMode::LocalOnly,
+            &RelayChoice::Default,
+            &gate,
+        )
+        .await;
+        (
+            approver,
+            joiner_task,
+            approved,
+            [approver_directory, joiner_directory],
+        )
+    }
+
+    /// Whether `app` lists a device still pending its activation.
+    fn has_pending_device(app: &HubApp) -> bool {
+        app.devices()
+            .list()
+            .unwrap()
+            .devices
+            .iter()
+            .any(|device| device.status == crate::DeviceAuthorityStatus::Pending)
+    }
+
     /// The standalone approver must close with code 3 on each failure after the comparison:
-    /// the joiner ends instead of waiting out its bootstrap window.
+    /// the joiner ends instead of waiting out its bootstrap window. A failure after the
+    /// authorization withdraws the device it added (M21).
     async fn failed_approval_closes_the_joiner(failure: ApproverAuthorizationFailure) {
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            let approver_directory = tempfile::tempdir().unwrap();
-            let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
-            approver
-                .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
-                .unwrap();
-            let joiner_directory = tempfile::tempdir().unwrap();
-            let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
-            let pending = PendingDevicePairing::start(
-                Arc::clone(&joiner),
-                EndpointMode::LocalOnly,
-                &RelayChoice::Default,
-            )
-            .await
-            .unwrap();
-            let qr = hub_core::pairing_code::decode_pairing_qr(
-                pending.pairing_code().expect("forward pairing code"),
-            )
-            .unwrap();
-            fail_approver_authorization_for_test(qr.offer.session_id, failure);
-            let joiner_task = tokio::spawn(pending.complete_with_match_for_test());
-            let gate = crate::pairing_comparison::testing::RecordingGate::new(vec![
-                PairingComparisonDecision::Match,
-            ]);
-            let approved = PairingApproverServer::approve(
-                Arc::clone(&approver),
-                &qr,
-                EndpointMode::LocalOnly,
-                &RelayChoice::Default,
-                &gate,
-            )
-            .await;
+            let (approver, joiner_task, approved, _directories) = approve_failing(failure).await;
             assert!(
                 approved.is_err(),
                 "the injected failure must fail the approval"
@@ -612,6 +690,10 @@ mod tests {
             assert!(
                 matches!(joined, Err(DevicePairingError::ComparisonRejected)),
                 "the joiner must learn the comparison ended: {joined:?}"
+            );
+            assert!(
+                !has_pending_device(&approver),
+                "a failed approval leaves no pending device behind"
             );
         })
         .await
@@ -628,8 +710,24 @@ mod tests {
         failed_approval_closes_the_joiner(ApproverAuthorizationFailure::Activation).await;
     }
 
+    /// M21: a panic after the authorization committed loses the authorization, so the
+    /// approval leaves a durable record instead of ending the joiner (which could still finish
+    /// through pairing recovery); the next start withdraws the device that never activated.
     #[tokio::test]
-    async fn blocking_task_failure_after_authorization_sends_the_comparison_ended_close() {
-        failed_approval_closes_the_joiner(ApproverAuthorizationFailure::Panic).await;
+    async fn a_panic_after_authorization_leaves_a_record_the_next_start_finishes() {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let (approver, joiner_task, approved, _directories) =
+                approve_failing(ApproverAuthorizationFailure::Panic).await;
+            assert!(matches!(approved, Err(PairingApproverError::BlockingTask)));
+            joiner_task.abort();
+            let _ = joiner_task.await;
+            assert!(approver.pairing_withdrawal_pending());
+            assert!(has_pending_device(&approver));
+            assert!(approver.finish_pairing_withdrawals().await.unwrap());
+            assert!(!approver.pairing_withdrawal_pending());
+            assert!(!has_pending_device(&approver));
+        })
+        .await
+        .unwrap();
     }
 }
