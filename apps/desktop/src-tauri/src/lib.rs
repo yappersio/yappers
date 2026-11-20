@@ -1,9 +1,6 @@
 // With `swarm-hooks` the test-only `swarm_hooks` module re-exports `DesktopState`, whose public
 // methods name crate-private types; only the harness sees them, through `Serialize`.
 #![cfg_attr(feature = "swarm-hooks", allow(private_interfaces))]
-// On Linux the `Send` proof for spawned command futures walks into iroh's netlink route types,
-// which nest past the default limit of 128.
-#![cfg_attr(target_os = "linux", recursion_limit = "256")]
 mod account_backup_commands;
 mod account_events;
 mod account_host;
