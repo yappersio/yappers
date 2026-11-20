@@ -523,6 +523,7 @@ mod tests {
             voice,
             mirror_revocations: super::super::mirror::Revocations::default(),
             seeders: super::super::seeder::Seeders::default(),
+            hosted: super::super::hosted::Hosted::default(),
             busy: super::super::busy::Busy::default(),
             startup: std::sync::OnceLock::new(),
         };
