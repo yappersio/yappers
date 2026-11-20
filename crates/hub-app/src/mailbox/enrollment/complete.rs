@@ -44,16 +44,18 @@ fn complete(
     app.store()
         .mailbox()
         .check_store_enrollment_limit(account, store)?;
-    // Installing an image that names every checked store completes each matching advisory
-    // enrollment in the same write. A later pass over the stale pending list therefore finds no
-    // row: the roster is already installed, so this target has nothing left to do.
+    // In a staged switch, installing an image that names every checked store completes each
+    // matching advisory enrollment in the same write. A later pass over the switch's stale pending
+    // list therefore finds no row: the roster is already installed, so that target is done. An
+    // attended completion has no such image: a missing row means the enrollment was abandoned
+    // (for example its source left the configuration), so it fails.
     let pending = match app
         .store()
         .mailbox()
         .store_enrollment_readiness(account, store)
     {
         Ok(pending) => pending,
-        Err(MailboxError::NotFound) => return Ok(true),
+        Err(MailboxError::NotFound) if !advertise => return Ok(true),
         Err(error) => return Err(error.into()),
     };
     if !pending.missing.is_empty() {
