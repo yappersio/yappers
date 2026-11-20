@@ -142,7 +142,7 @@ async fn account_core_receive_fences_real_retry_and_invalidates_checkpoint() {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(fixture.local.account_id())
+            .materialize_current_checkpoint(fixture.local.account_id())
             .unwrap()
             .is_none()
     );
@@ -241,7 +241,7 @@ async fn account_core_receive_fences_real_retry_and_invalidates_checkpoint() {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(fixture.local.account_id())
+            .materialize_current_checkpoint(fixture.local.account_id())
             .unwrap()
             .is_some()
     );

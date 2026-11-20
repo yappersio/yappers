@@ -27,8 +27,8 @@ pub(super) fn must_wait(
         store
             .mailbox()
             .receive_key_candidates(account, source, header.grant_id, header.epoch)?;
-    let checkpoint = match store.account_views().load_current_checkpoint(account) {
-        Ok(Some(checkpoint)) => checkpoint,
+    let view = match store.account_views().current_view(account) {
+        Ok(Some(view)) => view,
         // A missing/stale view establishes no terminal refusal. Keep the original
         // deadline and retry after the relationship publication, without an ACK.
         Ok(None) => return Ok(true),
@@ -37,16 +37,10 @@ pub(super) fn must_wait(
     };
     Ok(peers.is_empty()
         || peers.iter().any(|peer| {
-            checkpoint
-                .snapshot
-                .id_body
-                .contacts
-                .as_slice()
-                .iter()
-                .any(|contact| {
-                    contact.peer_account == peer.peer()
-                        && (contact.state == ContactState::PENDING
-                            || contact.state == ContactState::ACCEPTED)
-                })
+            view.contacts().any(|contact| {
+                contact.peer_account == peer.peer()
+                    && (contact.state == ContactState::PENDING
+                        || contact.state == ContactState::ACCEPTED)
+            })
         }))
 }

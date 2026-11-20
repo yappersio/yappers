@@ -213,14 +213,15 @@ impl<'store> RelationshipDocumentRegistry<'store> {
             .reservations()
             .iter()
             .find(|reservation| reservation.document_id == persisted.descriptor.document_id);
-        let growth_view = crate::account_view_publication::prepare_growth_account_view(
-            self.store,
-            persisted.descriptor.account_id(),
-            Some(persisted.descriptor.id_body.peer_account),
-        )?;
+        let view = self
+            .store
+            .account_views()
+            .current_view(persisted.descriptor.account_id())
+            .ok()
+            .flatten();
         let growth = self.store.relationships().prepare_growth_admission(
-            &growth_view.evidence,
-            &growth_view.checkpoint,
+            &evidence,
+            view.as_ref(),
             persisted.descriptor.id_body.peer_account,
         )?;
         let commit = self
@@ -357,13 +358,16 @@ impl HubApp {
             .reservations()
             .iter()
             .find(|reservation| reservation.document_id == descriptor.document_id);
-        let growth_view =
-            crate::account_view_publication::prepare_growth_account_view(store, local, Some(peer))?;
-        let growth = store.relationships().prepare_growth_admission(
-            &growth_view.evidence,
-            &growth_view.checkpoint,
-            peer,
-        )?;
+        let view = self
+            .store
+            .account_views()
+            .current_view(local)
+            .ok()
+            .flatten();
+        let growth =
+            store
+                .relationships()
+                .prepare_growth_admission(&evidence, view.as_ref(), peer)?;
         store.relationships().commit_adopted_history(
             &descriptor,
             snapshot.as_ref().map(|snapshot| snapshot.revision),

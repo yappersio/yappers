@@ -76,7 +76,7 @@ fn removed_peer_route_is_selected_only_by_its_owned_pending_removal_and_cancel_r
     let checkpoint = remover_app
         .store()
         .account_views()
-        .load_current_checkpoint(remover_account)
+        .materialize_current_checkpoint(remover_account)
         .unwrap()
         .unwrap();
     let contact = checkpoint

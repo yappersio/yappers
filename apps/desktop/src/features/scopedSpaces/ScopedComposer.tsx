@@ -23,7 +23,7 @@ import {
 } from "../../shared/ui/composite/HubComposer";
 import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { askAboutUnstrippedPhotos } from "../composer/unstrippedPhotos";
+import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
 import { isPerfDiagnostics, startPerfDiagnostics, usePerfReportDelivery } from "../composer/perfDiagnostics";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
@@ -664,10 +664,10 @@ export function ScopedComposer({
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "queued" });
       return;
     }
-    // A photo whose location data cannot be removed goes only if the sender agrees.
-    const photos = await askAboutUnstrippedPhotos(confirm, messages.composer.unstrippedPhotos,
+    // A file whose details cannot be removed goes only if the sender agrees.
+    const unstripped = await askAboutUnstrippedAttachments(confirm, messages.composer.unstrippedAttachments,
       { kind: "spaceChannel", spaceId, channelId }, selection);
-    if (photos === "cancel") return;
+    if (unstripped === "cancel") return;
     typing.stop();
     setSendState("sending");
     const result = await sendScopedAttachmentsAction(
@@ -679,7 +679,7 @@ export function ScopedComposer({
       answered?.targetId ?? null,
       mentions,
       references,
-      photos === "sendAnyway",
+      unstripped === "sendAnyway",
     );
     if (!result.ok) {
       setSendState("failed");

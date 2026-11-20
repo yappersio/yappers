@@ -60,6 +60,7 @@ mod archive_scan;
 mod attachment_downloads;
 mod attachment_fetch_deadline;
 mod attachment_fetch_intent;
+mod attachment_metadata;
 mod attachment_safety;
 mod attachment_swarm;
 mod attachment_thumbnail;
@@ -214,6 +215,9 @@ pub use attachment_fetch_deadline::AttachmentFetchPhase;
 pub use attachment_fetch_intent::{
     AUTO_ATTACHMENT_FETCH_BYTES, AttachmentFetchIntent, AttachmentFetchIntentError,
     AttachmentFetchMetadata, AttachmentFetchPurpose,
+};
+pub use attachment_metadata::{
+    AttachmentStrip, may_carry_metadata, strip_named_attachment_metadata,
 };
 pub use attachment_safety::{
     ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS, ATTACHMENT_SAFETY_PREFIX_BYTES,
@@ -1243,6 +1247,15 @@ impl HubApp {
             self.scoped_room_runtime.blocks().invalidate();
             // A sibling's interests may have changed; the wake runtime refolds only then.
             self.sibling_wake.changed.notify_one();
+        }
+        // A room's role holders or member list changed: its cached waker index
+        // still names the old roles, so drop it and rebuild from the store.
+        for room_id in scopes.iter().filter_map(|scope| match scope {
+            StateInvalidationScope::SpaceRoles { room_id }
+            | StateInvalidationScope::SpaceMember { room_id, .. } => Some(*room_id),
+            _ => None,
+        }) {
+            self.sibling_wake.space_wake_registration_rebuild(room_id);
         }
         if generic_routes {
             self.network_route_changes.unknown(account_id);

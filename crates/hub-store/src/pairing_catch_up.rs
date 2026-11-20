@@ -518,6 +518,7 @@ fn validate_ready_checkpoint(
     checkpoint: &AccountViewCheckpoint,
     manifest: &DeviceManifest,
     prepared: &PreparedEvidence,
+    view_root: [u8; 32],
 ) -> Result<PairingReadyState, PairingCatchUpStoreError> {
     let account_id = manifest.id_body.account_id;
     if checkpoint.account_id != account_id
@@ -561,7 +562,7 @@ fn validate_ready_checkpoint(
             .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?,
         ready_manifest_id: manifest.manifest_id,
         writer_authority: PairingWriterAuthority::Enabled(manifest.manifest_id),
-        checkpoint_id: checkpoint.snapshot.view_id,
+        view_root,
         writer_device_id: prepared.requester_device_id,
         writer_device_generation: prepared.requester_device_generation,
         responder_device_id: prepared.responder_device_id,

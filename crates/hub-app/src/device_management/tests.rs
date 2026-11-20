@@ -416,7 +416,7 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
     let checkpoint_before_reopen = app
         .store()
         .account_views()
-        .load_current_checkpoint(account_id)
+        .materialize_current_checkpoint(account_id)
         .unwrap();
     let document_before_reopen = app
         .store()
@@ -452,7 +452,7 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
     assert_eq!(
         app.store()
             .account_views()
-            .load_current_checkpoint(account_id)
+            .materialize_current_checkpoint(account_id)
             .unwrap(),
         checkpoint_before_reopen
     );

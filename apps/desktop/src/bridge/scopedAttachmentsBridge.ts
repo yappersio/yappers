@@ -47,8 +47,8 @@ import {
 export interface ScopedAttachmentSelectionRef {
   selectionToken: string;
   generation: number;
-  /** The sender agreed to send photos whose metadata cannot be removed. */
-  allowUnstrippedPhotos?: true;
+  /** The sender agreed to send files whose metadata cannot be removed. */
+  allowUnstripped?: true;
 }
 
 /** Distinct from `ScopedMessageSentResponse` even though the shape is identical -- the Rust response type is its own from-scratch struct, not a reuse of that sibling type, so this mirrors that choice rather than importing across bridge modules. */
@@ -211,7 +211,7 @@ export async function scopedSendAttachments(
     attachmentSelection: {
       selectionToken: attachmentSelection.selectionToken,
       generation: attachmentSelection.generation,
-      ...(attachmentSelection.allowUnstrippedPhotos === true ? { allowUnstrippedPhotos: true } : {}),
+      ...(attachmentSelection.allowUnstripped === true ? { allowUnstripped: true } : {}),
     },
     ...(mentions.length === 0 ? {} : { mentions: [...mentions] }),
     ...(references.length === 0 ? {} : { references: [...references] }),

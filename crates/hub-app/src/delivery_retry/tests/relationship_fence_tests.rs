@@ -1002,7 +1002,7 @@ fn space_member_closure_keeps_friend_accepted() {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(fixture.local_account)
+            .materialize_current_checkpoint(fixture.local_account)
             .unwrap()
             .is_some()
     );

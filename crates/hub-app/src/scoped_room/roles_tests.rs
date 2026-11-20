@@ -44,7 +44,10 @@ use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocal
 use super::{
     ScopedAdmissionReport, ScopedChannelNeighbors, ScopedMessageContent, ScopedMessagePageRequest,
     ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary,
-    authoring, denial::LOSS_BATCH_LIMIT, governance,
+    authoring,
+    denial::LOSS_BATCH_LIMIT,
+    governance,
+    registry::{ScopedAdmissionPath, ScopedLiveAdmission, ScopedLiveOperation},
 };
 
 /// One locally created account plus its data directory, closed over its own
@@ -2820,4 +2823,249 @@ fn on_demand_cut_overrides_a_stale_anchor() {
         channel_contents(&owner, room_id, general),
         vec![available("keep me")]
     );
+}
+
+/// Review scoped-room-rest (HIGH): a manager's sync to a category commits as
+/// a loss batch, so a line epoch inside the ten-minute window owes the
+/// channel's rotation instead of waiting for an unrelated send.
+#[test]
+fn a_manager_sync_to_a_category_owes_its_channel_rotation() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget;
+    let owner = TestAccount::create("61-sync-owed-owner");
+    let carol = TestAccount::create("61-sync-owed-carol");
+    let (room_id, general) = room_with_members(&owner, &[&carol], 1_000);
+    send(&owner, room_id, general, "before", 1_050);
+    let rooms = owner.app.scoped_rooms();
+    let category = rooms
+        .create_category(owner.device(), room_id, "quiet", 1_100)
+        .expect("create a category");
+    rooms
+        .set_category_permission_override(
+            owner.device(),
+            room_id,
+            category,
+            RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::NONE,
+            RoomPermissions::ADD_REACTIONS,
+            1_200,
+        )
+        .expect("deny reactions in the category");
+    rooms
+        .move_channel(
+            owner.device(),
+            room_id,
+            general,
+            Some(category),
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_300,
+        )
+        .expect("move the channel into the category");
+    rooms
+        .sync_channel_permissions(owner.device(), room_id, general, 1_400)
+        .expect("sync the channel to the category");
+    let line = space_state(&owner, room_id)
+        .channel_line(general)
+        .expect("the channel's line");
+    let due = owner
+        .app
+        .store()
+        .room_scoped_owed_rotations_due(room_id, u64::MAX)
+        .expect("read the owed rotations");
+    assert!(
+        due.iter().any(|(held, _)| *held == line),
+        "the sync owes the channel's rotation: {due:?}"
+    );
+}
+
+/// Review scoped-room-rest (HIGH): a non-manager's sync records the category
+/// loss it applies in the channel, and a manager's watcher is asked to sweep
+/// that channel for anything the sync could not state.
+#[test]
+fn a_non_managers_sync_records_the_category_loss_and_asks_for_a_sweep() {
+    use super::sweep::{SweptChannels, sweep_trigger};
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget;
+    let owner = TestAccount::create("61-sync-loss-owner");
+    let moderator = TestAccount::create("61-sync-loss-mod");
+    let carol = TestAccount::create("61-sync-loss-carol");
+    let (room_id, general) = room_with_members(&owner, &[&moderator, &carol], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let managers = rooms
+        .define_role(
+            owner.device(),
+            room_id,
+            "Managers",
+            RoomPermissions::MANAGE_ROLES.union(RoomPermissions::ADD_REACTIONS),
+            ScopedRoleLook::default(),
+            1_200,
+        )
+        .expect("define the managers' role");
+    rooms
+        .assign_role(
+            owner.device(),
+            room_id,
+            managers,
+            moderator.account_id(),
+            1_210,
+        )
+        .expect("give the moderator manage_roles");
+    let category = rooms
+        .create_category(owner.device(), room_id, "quiet", 1_220)
+        .expect("create a category");
+    let category_loss = rooms
+        .set_category_permission_override(
+            owner.device(),
+            room_id,
+            category,
+            RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::NONE,
+            RoomPermissions::ADD_REACTIONS,
+            1_230,
+        )
+        .expect("deny reactions in the category");
+    rooms
+        .move_channel(
+            owner.device(),
+            room_id,
+            general,
+            Some(category),
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_240,
+        )
+        .expect("move the channel into the category");
+    import_space(&owner, &moderator, room_id);
+    import_scope(
+        &owner,
+        &moderator,
+        room_id,
+        authoring::channel_scope(room_id, general),
+    );
+    let sync = moderator
+        .app
+        .scoped_rooms()
+        .sync_channel_permissions(moderator.device(), room_id, general, 1_300)
+        .expect("the moderator syncs the channel");
+    assert_eq!(
+        space_state(&moderator, room_id)
+            .channel_permissions(carol.account_id(), general)
+            .map(|mask| mask.contains(RoomPermissions::ADD_REACTIONS)),
+        Some(false),
+        "the sync applies the category's deny"
+    );
+    assert!(
+        unrecorded_losses(&moderator, room_id, general).is_empty(),
+        "the sync states the loss it applies"
+    );
+
+    let operation = authoring::fetch_scope_operations(
+        moderator.app.store(),
+        authoring::channel_scope(room_id, general),
+    )
+    .expect("read the moderator's channel scope")
+    .into_iter()
+    .find(|operation| operation.unsigned.operation_id == sync)
+    .expect("the moderator holds its sync");
+    let admission = ScopedLiveAdmission {
+        operations: vec![ScopedLiveOperation {
+            operation,
+            path: ScopedAdmissionPath::Pulled,
+        }],
+        origin: None,
+    };
+    let (target, _, _) = sweep_trigger(&admission).expect("a sync asks for a sweep");
+    assert_eq!(
+        target.channels,
+        SweptChannels::Only(BTreeSet::from([general]))
+    );
+    assert_eq!(
+        target.losses, None,
+        "a sync lets the sweep record every unrecorded loss in its channel"
+    );
+
+    let other = rooms
+        .create_channel(owner.device(), room_id, "other", 1_350)
+        .expect("create another channel");
+    let channel_loss = rooms
+        .set_channel_permission_override(
+            owner.device(),
+            room_id,
+            other,
+            RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::NONE,
+            RoomPermissions::ADD_REACTIONS,
+            1_360,
+        )
+        .expect("deny reactions in the other channel");
+    let operation = authoring::fetch_scope_operations(
+        owner.app.store(),
+        authoring::channel_scope(room_id, other),
+    )
+    .expect("read the other channel's scope")
+    .into_iter()
+    .find(|operation| operation.unsigned.operation_id == channel_loss)
+    .expect("the owner holds its channel override");
+    let admission = ScopedLiveAdmission {
+        operations: vec![ScopedLiveOperation {
+            operation,
+            path: ScopedAdmissionPath::Pulled,
+        }],
+        origin: None,
+    };
+    let (target, _, _) =
+        sweep_trigger(&admission).expect("a channel override reduction asks for a sweep");
+    assert_eq!(
+        target.channels,
+        SweptChannels::Only(BTreeSet::from([other]))
+    );
+    assert_eq!(target.losses, Some(BTreeSet::from([channel_loss])));
+
+    let operation =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+            .expect("read the owner's Space scope")
+            .into_iter()
+            .find(|operation| operation.unsigned.operation_id == category_loss)
+            .expect("the owner holds its category override");
+    let admission = ScopedLiveAdmission {
+        operations: vec![ScopedLiveOperation {
+            operation,
+            path: ScopedAdmissionPath::Pulled,
+        }],
+        origin: None,
+    };
+    let (target, _, _) =
+        sweep_trigger(&admission).expect("a category override reduction asks for a sweep");
+    assert_eq!(target.channels, SweptChannels::Every);
+    assert_eq!(target.losses, Some(BTreeSet::from([category_loss])));
+}
+
+/// Opus M2: an offer whose own title signature is refused appoints nobody;
+/// the heir's Admin appointment and its keys commit only with the offer.
+#[test]
+fn a_refused_offer_does_not_appoint_the_heir() {
+    let owner = TestAccount::create("m2-offer-owner");
+    let heir = TestAccount::create("m2-offer-heir");
+    let (room_id, _) = room_with_members(&owner, &[&heir], 1_000);
+    let heir_root = heir.root();
+    let refused = owner.app.scoped_rooms().offer_ownership(
+        owner.device(),
+        heir_root.root(),
+        room_id,
+        heir.account_id(),
+        2_000,
+    );
+    assert!(
+        refused.is_err(),
+        "the owner cannot sign with the heir's root"
+    );
+    let state = space_state(&owner, room_id);
+    assert!(
+        !state.is_admin(heir.account_id()),
+        "a refused offer must not leave the heir an Admin"
+    );
+    assert!(state.ownership_offers().is_empty());
 }

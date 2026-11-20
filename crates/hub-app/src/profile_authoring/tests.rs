@@ -514,7 +514,7 @@ fn profile_banner_is_set_kept_signed_removed_and_read_after_reopening() {
     drop(app);
     let reopened = HubApp::open(Some(directory.path())).unwrap();
     let profile = reopened
-        .current_account_view(account)
+        .current_checkpoint(account)
         .unwrap()
         .snapshot
         .id_body

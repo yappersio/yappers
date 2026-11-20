@@ -541,6 +541,7 @@ impl<'store> DocumentRepository<'store> {
             descriptor.account_id,
             key.as_slice(),
             encoded.as_slice(),
+            None,
         )?;
         write
             .open_table(schema::CHECKPOINTS)?
@@ -835,6 +836,7 @@ impl<'store> DocumentRepository<'store> {
             descriptor.account_id,
             key.as_slice(),
             encoded.as_slice(),
+            None,
         )?;
         write
             .open_table(schema::CHECKPOINTS)?
@@ -1154,7 +1156,7 @@ impl<'store> DocumentRepository<'store> {
                 });
             }
             drop(documents);
-            if !account_state::remove_in_write(&write, account_id, key.as_slice())? {
+            if !account_state::remove_in_write(&write, account_id, key.as_slice(), None)? {
                 return Err(DocumentStoreError::DocumentNotFound);
             }
             snapshot
@@ -1251,6 +1253,7 @@ pub(crate) fn replace_document_in_transaction(
         descriptor.account_id,
         key.as_slice(),
         encoded.as_slice(),
+        None,
     )?;
     write
         .open_table(schema::CHECKPOINTS)?
@@ -1292,7 +1295,7 @@ pub(crate) fn create_document_in_transaction(
     let revision = 1;
     let encoded = encode_document(descriptor, revision, heads, bytes)?;
     drop(documents);
-    account_state::upsert_in_write(write, descriptor.account_id, key.as_slice(), &encoded)?;
+    account_state::upsert_in_write(write, descriptor.account_id, key.as_slice(), &encoded, None)?;
     Ok(DocumentSnapshot {
         descriptor: descriptor.clone(),
         revision,
@@ -1353,7 +1356,13 @@ pub(crate) fn replace_relationship_document_in_transaction(
         bytes,
     )?;
     drop(documents);
-    account_state::upsert_in_write(write, account_id, key.as_slice(), &encoded)?;
+    account_state::upsert_in_write(
+        write,
+        account_id,
+        key.as_slice(),
+        &encoded,
+        Some(descriptor.id_body.peer_account),
+    )?;
     Ok(RelationshipDocumentSnapshot {
         descriptor: descriptor.clone(),
         revision,
@@ -1472,6 +1481,79 @@ pub(crate) fn account_view_documents_in_read(
         }
     }
     Ok(snapshots)
+}
+
+/// Every account document of `account_id` (P-2), in document order: the account-document index
+/// names them, so no relationship document is examined at all.
+pub(crate) fn account_documents_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError> {
+    let index = read.open_table(schema::DOCUMENT_ACCOUNT_INDEX)?;
+    let documents = read.open_table(schema::DOCUMENTS)?;
+    let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
+    let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
+    let mut snapshots = Vec::new();
+    for entry in index.range(start.as_slice()..=end.as_slice())? {
+        let (key, _) = entry?;
+        let (_, document_id) = decode_document_key(key.value())?;
+        let value = documents
+            .get(key.value())?
+            .ok_or(DocumentStoreError::Corrupt(
+                "account-document index names a missing document",
+            ))?;
+        let stored = decode_stored_document(account_id, document_id, value.value())?;
+        let descriptor = SyncDocumentDescriptor::account(stored.descriptor.account.ok_or(
+            DocumentStoreError::Corrupt("stored document descriptor has no selected body"),
+        )?);
+        snapshots.push(AccountViewDocumentReadSnapshot {
+            document_id,
+            descriptor,
+            revision: stored.revision,
+            heads: stored.heads,
+            bytes: stored.bytes,
+        });
+        if snapshots.len() > hub_core::limits::ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS {
+            return Err(DocumentStoreError::AccountDocumentQuotaExceeded);
+        }
+    }
+    Ok(snapshots)
+}
+
+/// Builds the account-document index for a store that predates it: one scan of the stored
+/// document rows, once, before any account-view read. A fresh store creates the table empty in
+/// `open_current_tables`, and every later document write keeps it current.
+pub(crate) fn ensure_account_document_index(
+    database: &redb::Database,
+) -> Result<(), DocumentStoreError> {
+    {
+        let read = database.begin_read()?;
+        if read.open_table(schema::DOCUMENT_ACCOUNT_INDEX).is_ok() {
+            return Ok(());
+        }
+    }
+    let write = crate::durable_write(database)?;
+    let keys = {
+        let documents = write.open_table(schema::DOCUMENTS)?;
+        let mut keys = Vec::new();
+        for entry in documents.iter()? {
+            let (key, value) = entry?;
+            let (account_id, document_id) = decode_document_key(key.value())?;
+            let metadata = decode_stored_document_metadata(account_id, document_id, value.value())?;
+            if metadata.descriptor.account.is_some() {
+                keys.push(key.value().to_vec());
+            }
+        }
+        keys
+    };
+    {
+        let mut index = write.open_table(schema::DOCUMENT_ACCOUNT_INDEX)?;
+        for key in keys {
+            index.insert(key.as_slice(), b"".as_slice())?;
+        }
+    }
+    write.commit()?;
+    Ok(())
 }
 
 pub(crate) fn account_document_count<T>(
@@ -2296,19 +2378,32 @@ store_error_from_redb!(DocumentStoreError);
 mod tests {
     use super::*;
 
-    fn raw_checkpoint_exists(store: &Store, account_id: AccountId) -> bool {
+    fn raw_header_exists(store: &Store, account_id: AccountId) -> bool {
         let read = store.database().begin_read().unwrap();
-        read.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        read.open_table(schema::ACCOUNT_VIEW_HEADER)
             .unwrap()
             .get(account_id.as_bytes().as_slice())
             .unwrap()
             .is_some()
     }
 
-    fn insert_raw_checkpoint(store: &Store, account_id: AccountId) {
+    fn dirty_mark_exists(store: &Store, account_id: AccountId, peer: AccountId) -> bool {
+        let read = store.database().begin_read().unwrap();
+        crate::account_view::rows::read_dirty_mark(&read, account_id, peer)
+            .unwrap()
+            .is_some()
+    }
+
+    fn clear_dirty_mark(store: &Store, account_id: AccountId, peer: AccountId) {
+        let write = store.database().begin_write().unwrap();
+        crate::account_view::rows::clear_dirty(&write, account_id, peer).unwrap();
+        write.commit().unwrap();
+    }
+
+    fn insert_raw_header(store: &Store, account_id: AccountId) {
         let write = store.database().begin_write().unwrap();
         write
-            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+            .open_table(schema::ACCOUNT_VIEW_HEADER)
             .unwrap()
             .insert(
                 account_id.as_bytes().as_slice(),
@@ -2624,27 +2719,27 @@ mod tests {
         let core = account_descriptor(account, DocumentKind::ACCOUNT_CORE);
         let note = account_descriptor(account, DocumentKind::NOTE);
 
-        insert_raw_checkpoint(&store, account);
+        insert_raw_header(&store, account);
         store
             .documents()
             .compare_and_replace(&note, None, &[], b"note")
             .unwrap();
-        assert!(!raw_checkpoint_exists(&store, account));
+        assert!(!raw_header_exists(&store, account));
 
-        insert_raw_checkpoint(&store, account);
+        insert_raw_header(&store, account);
         assert!(matches!(
             store
                 .documents()
                 .compare_and_replace(&core, Some(1), &[], b"unchanged"),
             Err(DocumentStoreError::DocumentConflict { .. })
         ));
-        assert!(raw_checkpoint_exists(&store, account));
+        assert!(raw_header_exists(&store, account));
 
         store
             .documents()
             .compare_and_replace(&core, None, &[], b"changed-core")
             .unwrap();
-        assert!(!raw_checkpoint_exists(&store, account));
+        assert!(!raw_header_exists(&store, account));
     }
 
     #[test]
@@ -2703,6 +2798,103 @@ mod tests {
         drop(read);
         drop(store);
         Store::open(Some(temp.path())).unwrap();
+    }
+
+    #[test]
+    fn account_documents_in_read_does_not_scan_relationship_documents() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([74; 32]);
+        let note = DocumentDescriptor::new(
+            account,
+            DocumentIdBody {
+                version: WireVersion::new(),
+                scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
+                document_kind: DocumentKind::NOTE,
+                partition: 1,
+                generation: 1,
+            },
+        )
+        .unwrap();
+        store
+            .documents()
+            .compare_and_replace(&note, None, &[], b"note")
+            .unwrap();
+        for marker in 0..3u8 {
+            let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
+                version: WireVersion::new(),
+                owner_account: account,
+                peer_account: AccountId::from_bytes([marker + 80; 32]),
+                generation: 1,
+            })
+            .unwrap();
+            let write = store.database().begin_write().unwrap();
+            replace_relationship_document_in_transaction(&write, &descriptor, None, &[], b"rel")
+                .unwrap();
+            write.commit().unwrap();
+        }
+
+        // A relationship row this read must not examine may be unreadable to it: the index
+        // names the account's own rows only.
+        let corrupt = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
+            version: WireVersion::new(),
+            owner_account: account,
+            peer_account: AccountId::from_bytes([90; 32]),
+            generation: 1,
+        })
+        .unwrap();
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::DOCUMENTS)
+            .unwrap()
+            .insert(
+                document_key(account, corrupt.document_id).as_slice(),
+                b"invalid".as_slice(),
+            )
+            .unwrap();
+        write.commit().unwrap();
+
+        let read = store.database().begin_read().unwrap();
+        let documents = account_documents_in_read(&read, account).unwrap();
+        assert_eq!(
+            documents.len(),
+            1,
+            "only the account's own document is read"
+        );
+    }
+
+    /// A store written before the account-document index existed gets it built once on open,
+    /// so opening it loses no account document.
+    #[test]
+    fn opening_a_store_predating_the_account_document_index_backfills_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let account = AccountId::from_bytes([74; 32]);
+        let note = DocumentDescriptor::new(
+            account,
+            DocumentIdBody {
+                version: WireVersion::new(),
+                scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
+                document_kind: DocumentKind::NOTE,
+                partition: 1,
+                generation: 1,
+            },
+        )
+        .unwrap();
+        store
+            .documents()
+            .compare_and_replace(&note, None, &[], b"note")
+            .unwrap();
+        let write = store.database().begin_write().unwrap();
+        write.delete_table(schema::DOCUMENT_ACCOUNT_INDEX).unwrap();
+        write.commit().unwrap();
+        drop(store);
+
+        let store = Store::open(Some(temp.path())).unwrap();
+        let read = store.database().begin_read().unwrap();
+        let documents = account_documents_in_read(&read, account).unwrap();
+        assert_eq!(documents.len(), 1);
+        assert_eq!(documents[0].document_id, note.document_id);
     }
 
     #[test]
@@ -3143,7 +3335,7 @@ mod tests {
         );
         write.commit().unwrap();
 
-        insert_raw_checkpoint(&store, account);
+        insert_raw_header(&store, account);
         store
             .documents()
             .compare_and_replace_relationship_peer_states(
@@ -3154,9 +3346,15 @@ mod tests {
                 PeerStateWrite::Replace(&[]),
             )
             .unwrap();
-        assert!(!raw_checkpoint_exists(&store, account));
+        assert!(raw_header_exists(&store, account));
+        assert!(dirty_mark_exists(
+            &store,
+            account,
+            descriptor.id_body.peer_account
+        ));
 
-        insert_raw_checkpoint(&store, account);
+        clear_dirty_mark(&store, account, descriptor.id_body.peer_account);
+        insert_raw_header(&store, account);
         assert!(matches!(
             store
                 .documents()
@@ -3169,6 +3367,11 @@ mod tests {
                 ),
             Err(DocumentStoreError::DocumentConflict { .. })
         ));
-        assert!(raw_checkpoint_exists(&store, account));
+        assert!(raw_header_exists(&store, account));
+        assert!(!dirty_mark_exists(
+            &store,
+            account,
+            descriptor.id_body.peer_account
+        ));
     }
 }

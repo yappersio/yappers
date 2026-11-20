@@ -1350,7 +1350,7 @@ mod tests {
         let mut clear = RoomScopedIndexDelta::for_room(ROOM);
         clear.delete(RoomScopedIndexTable::LateUnread, &key);
         let write = store.database().begin_write().unwrap();
-        crate::account_evidence::touch_in_write(&write, ACCOUNT).unwrap();
+        crate::account_evidence::touch_account_in_write(&write, ACCOUNT).unwrap();
         write.commit().unwrap();
         assert!(
             !store

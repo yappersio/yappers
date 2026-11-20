@@ -327,6 +327,12 @@ impl FriendPacketIngress {
                 .decode_profile_card_carrier(&verified_packet)?;
             self.cache_profile_card(envelope.to_account, &card, now_ms)?;
         }
+        #[cfg(test)]
+        crate::friend_test_hooks::reached(
+            crate::friend_test_hooks::Keyed::BeforeStoreReceive,
+            crate::friend_test_hooks::app(&self.app),
+            &self.app,
+        );
         // A message its sender wrote while the receiving account blocked it is never shown, not
         // even after the unblock (swarm finding, 2026-10-11): receipted and dropped, so neither
         // the sender's outbox nor a mailbox offers it again. The time is the sender's signed one.
@@ -1193,6 +1199,10 @@ const fn friend_ingress_diagnostic_failure(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "friend_packet_ingress/revoke_race_tests.rs"]
+mod revoke_race_tests;
 
 #[cfg(test)]
 mod diagnostic_tests {

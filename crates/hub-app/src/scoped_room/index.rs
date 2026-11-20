@@ -396,6 +396,10 @@ impl<'a> RowReader<'a> {
 /// The reasons a stored row or a profile verdict can carry, by code: what
 /// the content judge, an epoch and a fork give. Any other reason, which none
 /// of them gives, encodes as code 0 and reads back as `InvalidPayload`.
+///
+/// Stored rows keep these codes: after the 0.0.2 tag this table and the
+/// overlay codes ([`overlay_code`]) are only ever appended to, never
+/// reordered or shortened (`code_table_tests` pins them).
 const REASONS: [ScopedRejectReason; 20] = [
     ScopedRejectReason::IneffectiveReference,
     ScopedRejectReason::AfterDenialCutoff,
@@ -8217,6 +8221,10 @@ pub(super) struct HistoryChain {
     pub(super) device_generation: u32,
 }
 
+/// A chain and the position of its tip, for a caller that must name a chain
+/// it did not serve as its page's continuation.
+pub(super) type HistoryChainTip = (HistoryChain, (u64, RoomOperationId));
+
 impl HistoryChain {
     /// The chain the stored writer-lane operation at `place` lies in.
     pub(super) fn of(place: &ContentPlace) -> Self {
@@ -8249,15 +8257,6 @@ pub(super) struct HistoryChainRef {
 }
 
 impl HistoryChainRef {
-    /// The chain the stored writer-lane operation at `place` lies in.
-    pub(super) fn of(place: &ContentPlace) -> Self {
-        Self {
-            lane_scope: place.lane_scope,
-            device_id: place.device_id,
-            device_generation: place.device_generation,
-        }
-    }
-
     fn position_key(&self, seq: u64, operation_id: RoomOperationId) -> [u8; 108] {
         chain_positions_key(
             self.lane_scope,
@@ -8290,6 +8289,21 @@ pub(super) fn history_next_chain(
     after_chain: Option<HistoryChain>,
     work: &mut usize,
 ) -> Result<Option<HistoryChain>, ScopedRoomError> {
+    Ok(
+        history_next_chain_with_tip(store, room_id, channel_id, after_chain, work)?
+            .map(|(chain, _)| chain),
+    )
+}
+
+/// [`history_next_chain`] with the chain's tip position, for a caller that
+/// must name a chain it did not serve as its page's continuation.
+pub(super) fn history_next_chain_with_tip(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    after_chain: Option<HistoryChain>,
+    work: &mut usize,
+) -> Result<Option<HistoryChainTip>, ScopedRoomError> {
     let topic = channel_topic(room_id, channel_id)?;
     let budget = hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES;
     let mut lane = after_chain.map(|chain| (chain.account_id, chain.membership, chain.lane_scope));
@@ -8310,14 +8324,17 @@ pub(super) fn history_next_chain(
                 .next();
             if let Some((key, value)) = row {
                 let (chain, state) = ChainState::decode(&key, &value)?;
-                if state.tip.is_some() {
-                    return Ok(Some(HistoryChain {
-                        account_id,
-                        membership,
-                        lane_scope,
-                        device_id: chain.lane.device_id,
-                        device_generation: chain.lane.device_generation,
-                    }));
+                if let Some(tip) = state.tip {
+                    return Ok(Some((
+                        HistoryChain {
+                            account_id,
+                            membership,
+                            lane_scope,
+                            device_id: chain.lane.device_id,
+                            device_generation: chain.lane.device_generation,
+                        },
+                        tip,
+                    )));
                 }
                 from = Some(after(&key));
                 continue;
@@ -11042,5 +11059,58 @@ mod anchor_overlay_tests {
             Some((vec![1], vec![1]))
         );
         assert!(rows.last(Table::LaneAnchors, &[5], &[4]).unwrap().is_none());
+    }
+}
+
+/// After-tag rule: the persisted reason and overlay codes never change; a
+/// new reason or overlay takes the next free code.
+#[cfg(test)]
+mod code_table_tests {
+    use super::*;
+
+    #[test]
+    fn stored_reason_codes_never_change() {
+        let pinned = [
+            (ScopedRejectReason::IneffectiveReference, 1),
+            (ScopedRejectReason::AfterDenialCutoff, 2),
+            (ScopedRejectReason::PermissionRevoked, 3),
+            (ScopedRejectReason::ChannelAccessRevoked, 4),
+            (ScopedRejectReason::ChannelAccessDenied, 5),
+            (ScopedRejectReason::SendMessagePermissionDenied, 6),
+            (ScopedRejectReason::ChannelReadOnly, 7),
+            (ScopedRejectReason::ReactionPermissionDenied, 8),
+            (ScopedRejectReason::MessageDeletePermissionDenied, 9),
+            (ScopedRejectReason::VoiceChannelContent, 10),
+            (ScopedRejectReason::ChannelKeyEpochMismatch, 11),
+            (ScopedRejectReason::Equivocation, 12),
+            (ScopedRejectReason::AnchorBehindEpoch, 13),
+            (ScopedRejectReason::AttachPermissionDenied, 14),
+            (ScopedRejectReason::GroupStructureFixed, 15),
+            (ScopedRejectReason::GroupRolesFixed, 16),
+            (ScopedRejectReason::GroupSettingsInvalid, 17),
+            (ScopedRejectReason::GroupInviteRequired, 18),
+            (ScopedRejectReason::GroupApprovalRequired, 19),
+            (ScopedRejectReason::Unanchored, 20),
+        ];
+        assert!(REASONS.len() >= pinned.len(), "a stored reason was removed");
+        for (reason, code) in pinned {
+            assert_eq!(reason_code(reason), code, "{reason:?} changed its code");
+            assert_eq!(reason_of(code), reason, "code {code} reads another reason");
+        }
+        assert_eq!(reason_code(ScopedRejectReason::InvalidPayload), 0);
+        assert_eq!(reason_of(0), ScopedRejectReason::InvalidPayload);
+    }
+
+    #[test]
+    fn stored_overlay_codes_never_change() {
+        let pinned = [
+            (None, 0),
+            (Some(LaneOverlay::StatementMissing), 1),
+            (Some(LaneOverlay::TipMissing), 3),
+        ];
+        for (overlay, code) in pinned {
+            assert_eq!(overlay_code(overlay), code, "{overlay:?} changed its code");
+            assert_eq!(overlay_of(code).unwrap(), overlay, "code {code}");
+        }
     }
 }

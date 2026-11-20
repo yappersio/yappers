@@ -20,8 +20,8 @@ use std::{
 use clap::{Args, ValueEnum};
 use hub_app::{
     EncodedVideoFrame, EncoderTargets, LiveAudioMediaHandle, LiveViewer, PushOutcome,
-    ScreenShareUseCases, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings,
-    SharerEvent, SharerNotice, StreamSettings, TrackKind,
+    ScreenShareUseCases, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution,
+    ShareSettings, SharerEvent, SharerNotice, StreamSettings, TrackKind,
 };
 use hub_core::{limits::VIDEO_FRAME_PAYLOAD_MAX_BYTES, wire::AudioCodecProfile};
 use serde::{Deserialize, Serialize};
@@ -85,12 +85,14 @@ impl QualityArg {
         ShareQuality {
             resolution,
             frame_rate,
+            best_for: ShareBestFor::Motion,
         }
     }
 }
 
 const fn resolution_name(resolution: ShareResolution) -> &'static str {
     match resolution {
+        ShareResolution::P360 => "360p",
         ShareResolution::P720 => "720p",
         ShareResolution::P1080 => "1080p",
         ShareResolution::P1440 => "1440p",

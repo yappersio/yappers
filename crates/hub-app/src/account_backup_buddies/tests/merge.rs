@@ -26,7 +26,7 @@ fn listed_spaces(app: &HubApp) -> BTreeSet<RoomId> {
 }
 
 fn friends_of(app: &HubApp, account: AccountId) -> BTreeSet<AccountId> {
-    app.current_account_view(account)
+    app.current_checkpoint(account)
         .unwrap()
         .snapshot
         .id_body
@@ -174,6 +174,77 @@ async fn a_friend_removed_after_the_copy_stays_removed_and_is_not_listed() {
     bounded(owner_server.shutdown()).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_friend_stays_removed_when_the_copy_carries_an_unheld_event() {
+    use hub_core::{
+        codec::decode_canonical_body, relationship::SignedRelationshipEvent,
+        relationship_publication::RelationshipDocumentRecordKind, wire::RelationshipEventKind,
+    };
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let owner_root = root(&owner);
+    let copy = owner
+        .export_account_state(Some(&owner_root), preferences(), &mut OsEntropy)
+        .unwrap();
+    let plaintext = owner_root.open_account_backup(copy.bytes()).unwrap();
+    let snapshot: hub_core::account_state_export::AccountStateExport =
+        decode_canonical_body(&plaintext).unwrap();
+    let acceptance = snapshot
+        .relationships
+        .as_slice()
+        .iter()
+        .flat_map(|relationship| relationship.records.as_slice())
+        .filter(|record| record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT)
+        .filter_map(|record| {
+            decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice()).ok()
+        })
+        .find(|event| event.unsigned.id_body.event_kind == RelationshipEventKind::CONTACT_ACCEPTED)
+        .expect("the copy holds the acceptance")
+        .unsigned
+        .event_id;
+
+    owner
+        .friend_private_decisions()
+        .remove_friend(
+            owner_server.node.signing_device(),
+            friend_server.account(),
+            now_ms(),
+        )
+        .unwrap();
+    assert!(!friends_of(&owner, local).contains(&friend_server.account()));
+    // The copy carries one lane this device no longer holds; the removal is still newer.
+    owner
+        .store()
+        .relationships()
+        .remove_event_for_test(local, acceptance)
+        .unwrap();
+    let preview = owner
+        .preview_account_backup_merge(&owner_root, copy.bytes())
+        .unwrap();
+    assert!(
+        preview.friends.is_empty(),
+        "the removal is newer than the copy's acceptance"
+    );
+    let merged = owner
+        .merge_account_backup(&owner_root, copy.bytes())
+        .unwrap();
+    assert_eq!(merged.contacts, 0);
+    assert!(
+        owner
+            .store()
+            .pending_backup_friends(local, None, 16)
+            .unwrap()
+            .is_empty(),
+        "a removed friend gets no recovery request from an older copy"
+    );
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
 /// A peer this device blocked since the copy was made takes nothing from it: no friend comes
 /// back and no relationship record of the pair is written, though this device holds none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -213,6 +284,16 @@ async fn a_peer_blocked_after_the_copy_gets_no_relationship_records() {
         "the blocked peer's pair takes no record from the copy"
     );
     assert!(!friends_of(&target, local).contains(&friend_server.account()));
+    assert!(
+        target
+            .store()
+            .own_account_backup_versions()
+            .state(local)
+            .unwrap()
+            .adopted_floor
+            .is_none(),
+        "a merge that left the blocked pair alone is not a descendant of the copy"
+    );
     bounded(target_server.shutdown()).await;
     bounded(friend_server.shutdown()).await;
     bounded(owner_server.shutdown()).await;
@@ -286,6 +367,59 @@ async fn an_older_copy_adds_only_its_subset_and_never_lowers_the_lineage() {
     assert!(!crate::account_restore::backup_search::chose_fresh_start(
         &target
     ));
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
+/// R-M3: a friend's last known name this device learned stays: a merge never replaces it with
+/// the copy's older one, and a restore-mode adoption keeps names the copy does not carry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn adopting_a_copy_keeps_the_names_this_device_learned() {
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let copy = owner
+        .export_account_state(Some(&root(&owner)), preferences(), &mut OsEntropy)
+        .unwrap();
+    let (target, _target_dir) = fresh_sibling(&owner);
+    let target_server = bounded(BuddyServer::start(target.clone())).await;
+    let target_root = root(&target);
+    let later_friend = AccountId::from_bytes([0x5e; 32]);
+    target
+        .store()
+        .remember_contact_last_known_name(local, friend_server.account(), "Newer name")
+        .unwrap();
+    target
+        .store()
+        .remember_contact_last_known_name(local, later_friend, "Added later")
+        .unwrap();
+
+    target
+        .merge_account_backup(&target_root, copy.bytes())
+        .unwrap();
+    let names = target.store().contact_last_known_names(local).unwrap();
+    assert_eq!(
+        names.get(&friend_server.account()).map(String::as_str),
+        Some("Newer name"),
+        "the copy's older name never replaces the newer local one"
+    );
+    target
+        .adopt_account_backup(Some(&target_root), copy.bytes())
+        .unwrap();
+    let names = target.store().contact_last_known_names(local).unwrap();
+    assert_eq!(
+        names.get(&later_friend).map(String::as_str),
+        Some("Added later"),
+        "a restore keeps a name the copy does not carry"
+    );
+    assert_eq!(
+        names.get(&friend_server.account()).map(String::as_str),
+        Some("Newer name")
+    );
+    bounded(target_server.shutdown()).await;
     bounded(friend_server.shutdown()).await;
     bounded(owner_server.shutdown()).await;
 }

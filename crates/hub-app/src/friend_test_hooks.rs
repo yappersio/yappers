@@ -47,6 +47,8 @@ pub(crate) enum Keyed {
     BeforeDecisionEnqueue,
     /// A friend request/decision growth proof is ready, before its writer (keyed by app).
     BeforeFriendControlCommit,
+    /// A friend packet ingress is about to hand the packet to the store (keyed by app).
+    BeforeStoreReceive,
 }
 
 type HereHook = Box<dyn FnOnce()>;
@@ -132,6 +134,18 @@ pub(crate) fn fail_next_store_recovery_page(local_account: AccountId) {
 /// Runs `hook` once, before `app`'s next generic friend packet is enqueued.
 pub(crate) fn set_before_generic_enqueue_hook(app_ref: &HubApp, hook: KeyedHook) {
     arm(Keyed::BeforeGenericEnqueue, app(app_ref), hook);
+}
+
+/// Runs `hook` once, before `app`'s next friend packet reaches the store.
+pub(crate) fn set_before_store_receive_hook(
+    app_ref: &HubApp,
+    hook: impl FnOnce() + Send + 'static,
+) {
+    arm(
+        Keyed::BeforeStoreReceive,
+        app(app_ref),
+        Box::new(move |_| hook()),
+    );
 }
 
 /// Runs `hook` once at `point` of `packet_id`'s staged recovery.

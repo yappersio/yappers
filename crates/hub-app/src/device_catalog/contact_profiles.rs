@@ -13,7 +13,6 @@ use hub_core::{
     ids::AccountId,
     limits::PROFILE_CARD_BYTES,
     profile_card::ProfileCard,
-    wire::ContactState,
 };
 use hub_store::ProfileCachePutOutcome;
 
@@ -24,15 +23,8 @@ fn cached_cards(
     app: &HubApp,
     local: AccountId,
 ) -> Result<BTreeMap<AccountId, ProfileCard>, crate::DeviceCatalogError> {
-    let view = app.current_account_view(local)?;
-    let accounts = view
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .filter(|contact| contact.state == ContactState::ACCEPTED)
-        .map(|contact| contact.peer_account);
+    let view = app.current_view(local)?;
+    let accounts = view.accepted_contacts();
     // Capture visibility once for the entire catalog, including when no cards are cached.
     Ok(app
         .store()
@@ -236,7 +228,7 @@ mod tests {
     #[test]
     fn catalog_at_three_thousand_friends_reads_visibility_once() {
         let (_dir, app, local) = crate::limits_test_support::contacts(3_000);
-        let view = app.current_account_view(local).unwrap();
+        let view = app.current_checkpoint(local).unwrap();
         hub_store::take_profile_cache_visibility_reads_for_test();
         // The measured former path takes minutes at this population. Keep it opt-in;
         // every ordinary run still asserts one actual visibility read at 3,000 friends.

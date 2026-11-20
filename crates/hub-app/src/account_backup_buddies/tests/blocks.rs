@@ -316,7 +316,7 @@ async fn blocks_an_ignore_and_two_buddies_survive_a_buddy_restore() {
             .any(|contact| contact.state == AccountContactState::Pending && contact.can_accept),
         "no friend request notice before the settle"
     );
-    let view = target.current_account_view(local).unwrap();
+    let view = target.current_checkpoint(local).unwrap();
     crate::friend_resync::settle_restored_ignores(
         &target,
         target_server.node.signing_device(),
@@ -326,7 +326,7 @@ async fn blocks_an_ignore_and_two_buddies_survive_a_buddy_restore() {
     );
     target.rebuild_account_view(local).unwrap();
     assert!(target.store().restored_ignores(local).unwrap().is_empty());
-    let view = target.current_account_view(local).unwrap();
+    let view = target.current_checkpoint(local).unwrap();
     assert!(
         view.snapshot
             .id_body

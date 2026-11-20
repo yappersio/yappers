@@ -253,12 +253,13 @@ fn restore_profile(profile_before_roster_change: bool) {
     let profile = target
         .store()
         .account_views()
-        .load_current_checkpoint(account)
+        .materialize_current_checkpoint(account)
         .unwrap()
         .unwrap()
         .snapshot
         .id_body
-        .profile;
+        .profile
+        .clone();
     assert_eq!(
         profile
             .as_ref()

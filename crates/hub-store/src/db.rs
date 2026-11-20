@@ -50,6 +50,8 @@ pub struct Store {
         Mutex<crate::account_view::publication_receipt::PublicationRegistry>,
     /// H8: each peer's validated governance context while its evidence is unchanged.
     pub(crate) peer_context_cache: crate::PeerContextCache,
+    /// P-2: the published header, per-peer rows and state, per account.
+    pub(crate) account_view_fold: crate::account_view::AccountViewFold,
     pub(crate) pairing_publications:
         Mutex<std::collections::BTreeSet<hub_core::ids::PairingSessionId>>,
     /// ADR 0055 plan slice PB-B: which relayed admissions have not reached
@@ -80,6 +82,11 @@ pub struct Store {
 }
 
 impl Store {
+    /// P-2: the process-local account-view fold, patched by every row publication.
+    pub fn account_view_fold(&self) -> &crate::account_view::AccountViewFold {
+        &self.account_view_fold
+    }
+
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
         Self::open_with_compaction(data_dir, None)
     }
@@ -154,6 +161,7 @@ impl Store {
             mirror_source_observer: Mutex::new(None),
             account_view_publications: Mutex::new(Default::default()),
             peer_context_cache: crate::PeerContextCache::default(),
+            account_view_fold: crate::account_view::AccountViewFold::default(),
             pairing_publications: Mutex::new(std::collections::BTreeSet::new()),
             relayed_durability: RelayedDurability::default(),
             room_scoped_delivery_buffer: Default::default(),
@@ -166,6 +174,14 @@ impl Store {
             outbox_sender_locks: Mutex::new(Vec::new()),
             _lock: instance_lock,
         };
+        // Build the derived account-document index of a store that predates it before any
+        // account-view read; a fresh store already has the empty table.
+        crate::documents::ensure_account_document_index(&store.database()).map_err(|error| {
+            match error {
+                crate::DocumentStoreError::Store(error) => error,
+                _ => crate::StoreError::Corrupt("account-document index is unreadable"),
+            }
+        })?;
         // Identity and key material: without them the account cannot exist, so these stay fatal.
         crate::identity_init::recover_pending(&store)?;
         crate::account_restore::recover_pending(&store)?;

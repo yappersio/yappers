@@ -798,21 +798,9 @@ async fn refresh_route(
             .map(|refreshed| (refreshed.durable.manifest_id, false))
             .map_err(RefreshRouteError::from);
     }
-    let checkpoint = match app
-        .store()
-        .account_views()
-        .load_current_checkpoint(route.local_account)?
-    {
-        Some(checkpoint) => checkpoint,
-        None => app.rebuild_account_view(route.local_account)?,
-    };
-    let contact = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .find(|contact| contact.peer_account == route.account_id)
+    let view = app.current_view(route.local_account)?;
+    let contact = view
+        .contact(route.account_id)
         .ok_or(RefreshRouteError::ContactUnavailable)?;
     if contact.state == ContactState::ACCEPTED {
         let refreshed = app

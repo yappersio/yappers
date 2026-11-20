@@ -75,6 +75,14 @@ impl AccountNetworkSupervisor {
         };
         let runtime = supervisor.start_stable_runtime().await?;
         supervisor.runtime = Some(runtime);
+        // M21: a pairing approval a previous run could not finish withdraws the device it
+        // added, if that device never activated.
+        if let Err(error) = supervisor.app.finish_pairing_withdrawals().await {
+            tracing::warn!(
+                ?error,
+                "account network: an unfinished pairing was not withdrawn"
+            );
+        }
         supervisor.start_pending_cleanup();
         supervisor.schedule_refresh_retry();
         // Plan slice FF1: codes kept from an earlier run are republished,

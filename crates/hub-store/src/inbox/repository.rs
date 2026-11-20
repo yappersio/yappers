@@ -1,11 +1,9 @@
 use hub_core::{
-    account_view::AccountViewCheckpoint,
     audio::{AudioAccept, AudioOffer, AudioReject, AudioStop},
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId},
     packet::PacketEnvelope,
     receipt::Receipt,
-    wire::ContactState,
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropySource, LocalMessageDirection, VerifiedPacket,
@@ -232,32 +230,11 @@ pub(crate) fn require_accepted_contact_only(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<(), InboxStoreError> {
-    let checkpoints = write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?;
-    let checkpoint = checkpoints
-        .get(local_account.as_bytes().as_slice())?
-        .ok_or(InboxStoreError::AccountViewUnavailable)?;
-    let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
-        .map_err(|_| InboxStoreError::InvalidAccountView)?;
-    checkpoint
-        .validate_integrity()
-        .map_err(|_| InboxStoreError::InvalidAccountView)?;
-    if checkpoint.account_id != local_account {
-        return Err(InboxStoreError::InvalidAccountView);
+    match crate::account_evidence::accepted_status_in_write(write, local_account, peer_account)? {
+        Some(true) => Ok(()),
+        Some(false) => Err(InboxStoreError::ContactNotAccepted),
+        None => Err(InboxStoreError::AccountViewUnavailable),
     }
-    let accepted = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
-        .ok()
-        .is_some_and(|index| {
-            checkpoint.snapshot.id_body.contacts.as_slice()[index].state == ContactState::ACCEPTED
-        });
-    if !accepted {
-        return Err(InboxStoreError::ContactNotAccepted);
-    }
-    Ok(())
 }
 
 fn validate_prepared_sender_authority(
@@ -1887,8 +1864,6 @@ pub enum InboxStoreError {
     Corrupt(&'static str),
     #[error("current account view is unavailable for friend packet admission")]
     AccountViewUnavailable,
-    #[error("current account view is invalid for friend packet admission")]
-    InvalidAccountView,
     #[error("generic friend packet sender is not an Accepted contact")]
     ContactNotAccepted,
     #[error("current sender authority is unavailable for friend packet admission")]

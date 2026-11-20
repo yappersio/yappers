@@ -678,7 +678,7 @@ async fn a_space_member_who_is_no_contact_can_be_blocked_and_unblocked() {
     assert!(contact.profile.is_none());
     assert!(blocked_accounts_for_tests(&alice.app).contains(&carol.account_id));
     // P-NO-CAPS D2: the block takes no contact entry, only its row of the block index.
-    let view = alice.app.current_account_view(alice.account_id).unwrap();
+    let view = alice.app.current_checkpoint(alice.account_id).unwrap();
     assert!(
         view.snapshot
             .id_body
@@ -1257,7 +1257,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(alice.account_id)
+            .materialize_current_checkpoint(alice.account_id)
             .unwrap()
             .is_some()
     );
@@ -1290,7 +1290,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(alice.account_id)
+            .materialize_current_checkpoint(alice.account_id)
             .unwrap()
             .is_none(),
         "durable evidence invalidation fails closed; the nudge never publishes a permission checkpoint"
@@ -1363,7 +1363,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(alice.account_id)
+            .materialize_current_checkpoint(alice.account_id)
             .unwrap()
             .is_none()
     );
@@ -2280,7 +2280,7 @@ async fn a_published_friend_stands_through_other_peers_evidence_until_removed() 
                 .app
                 .store()
                 .account_views()
-                .load_current_checkpoint(alice.account_id)
+                .materialize_current_checkpoint(alice.account_id)
                 .unwrap()
                 .is_none(),
             "Carol's evidence left the view stale"
@@ -2406,11 +2406,12 @@ fn send_dm(
 }
 
 /// MEDIUM-4: Alice is friends with Bob and Carol. A burst of Carol's evidence writes on Alice's
-/// device keeps every view from publishing past the send's whole deadline
-/// ([`crate::ACCOUNT_VIEW_WAIT`]): the desktop's wait for a current view gives up. A DM to Bob
-/// is still sent, the stored-view send and the waiting one alike, against the view last
-/// published. Bob's removal reaches Alice during the burst, its publication still in flight: a
-/// DM to Bob is refused from then on, and nothing is queued.
+/// device meets every view refresh about to run. The per-peer refresh reads Carol's row after
+/// each write, so the burst no longer keeps the view from publishing (the whole-view rebuild it
+/// was written against lost every compare-and-swap); a DM to Bob is sent through it, the
+/// stored-view send and the waiting one alike. Bob's removal reaches Alice during the burst, its
+/// publication still in flight: the view refuses until it publishes (SW-23), a DM to Bob is
+/// refused from then on, and nothing is queued.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dm_to_a_friend_is_sent_through_a_burst_of_other_peers_evidence() {
     let alice = local_account(ALICE_WORDS, "burst-alice", 33).await;
@@ -2421,27 +2422,17 @@ async fn a_dm_to_a_friend_is_sent_through_a_burst_of_other_peers_evidence() {
 
     let burst = EvidenceBurst::start(&alice, &carol);
     assert!(
-        !alice.app.await_current_account_view(
+        alice.app.await_current_account_view(
             alice.account_id,
             std::time::Instant::now() + crate::ACCOUNT_VIEW_WAIT
         ),
-        "no view publishes within the send's deadline"
+        "another peer's burst does not keep the per-peer view from publishing"
     );
     let defeated = burst.writes();
     assert!(defeated >= 2, "the burst met a rebuild about to publish");
     for (at_ms, stored) in [(4_000, true), (4_100, false)] {
         send_dm(&alice, &bob, at_ms, stored).expect("the DM to Bob is sent");
     }
-    assert!(
-        alice
-            .app
-            .store()
-            .account_views()
-            .load_current_checkpoint(alice.account_id)
-            .unwrap()
-            .is_none(),
-        "the burst still keeps any view from publishing"
-    );
 
     let removal = bob
         .app

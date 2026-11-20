@@ -1012,6 +1012,41 @@ pub(crate) fn salvage_fixture(store: &Store, seed: u8) -> (DeviceKeyBundle, Acco
     (device, account, peer)
 }
 
+/// Test-only bridge for the salvage tests: writes one friend's shared copy into `store` and
+/// answers the device, accounts and delivery it uses.
+#[cfg(test)]
+pub(crate) fn salvage_friend_copy_fixture(
+    store: &Store,
+    seed: u8,
+) -> (DeviceKeyBundle, AccountId, AccountId, DeliveryId) {
+    let device = test_device(seed);
+    let account = test_account(seed);
+    let peer = test_account(seed.wrapping_add(1));
+    let delivery_id = DeliveryId::from_bytes([seed; 16]);
+    let body = text_body("salvaged friend copy");
+    store
+        .message_archive()
+        .admit_friend_copy(
+            &device,
+            account,
+            crate::CopiedArchiveMessage {
+                sibling_device_id: DeviceId::from_bytes([0x6f; 32]),
+                sibling_device_generation: 1,
+                peer_account_id: peer,
+                direction: LocalMessageDirection::Outgoing,
+                delivery_id,
+                packet_id: PacketId::from_bytes([seed; 32]),
+                created_at_ms: 1_000,
+                content_type: DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &body,
+            },
+            2_000,
+            &mut TestEntropy(seed),
+        )
+        .unwrap();
+    (device, account, peer, delivery_id)
+}
+
 /// Test-only bridge for a large salvage import: writes `count` distinct outgoing DMs in one
 /// transaction and answers the device and accounts they use.
 #[cfg(test)]
@@ -1062,6 +1097,55 @@ pub(crate) fn salvage_messages_fixture(
 #[cfg(test)]
 pub(crate) fn salvage_device(seed: u8) -> DeviceKeyBundle {
     test_device(seed)
+}
+
+/// #182: a share serves nothing "clear chat" removed, while the reclaim job still holds the
+/// sealed records, and the grant's estimate counts none of them.
+#[test]
+fn a_share_page_and_its_estimate_skip_a_locally_cleared_conversation() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(63);
+    let account = test_account(63);
+    let peer = test_account(64);
+    // More than one reclaim batch, so records remain after the clear returns.
+    for marker in 1..=80 {
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &envelope(
+                &device,
+                account,
+                peer,
+                LocalMessageDirection::Outgoing,
+                marker,
+            ),
+            &text_body("cleared share message"),
+            20_000,
+        )
+        .unwrap();
+    }
+    let archive = store.message_archive();
+    assert_eq!(
+        archive
+            .count_messages_between(account, peer, 0, u64::MAX)
+            .unwrap(),
+        80
+    );
+    archive.clear_conversation(account, peer).unwrap();
+    let page = archive
+        .timeline_history_entries(account, peer, 0, u64::MAX, None, 64)
+        .unwrap();
+    assert!(page.entries.is_empty(), "{} entries", page.entries.len());
+    assert!(page.exhausted);
+    assert_eq!(
+        archive
+            .count_messages_between(account, peer, 0, u64::MAX)
+            .unwrap(),
+        0
+    );
 }
 
 /// #182: a switched-device resume sends `seq = u64::MAX`; the grant's `until_ms` still caps the

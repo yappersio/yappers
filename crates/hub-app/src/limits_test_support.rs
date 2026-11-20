@@ -4,7 +4,6 @@ use crate::{AccountInitializationOutcome, HubApp, InitialVaultProtector};
 use hub_core::{
     account_view::derive_account_view_id,
     bounded::BoundedVec,
-    codec::encode_canonical_body,
     ids::{AccountId, FriendRequestId, ManifestId, RelationshipEventId},
     view::{ContactView, RelationshipEventProvenance},
     wire::{ContactState, WireVersion},
@@ -80,8 +79,10 @@ fn contacts_inner(
     let mut checkpoint = app
         .store()
         .account_views()
-        .load_current_checkpoint(local)
+        .current_view(local)
         .unwrap()
+        .unwrap()
+        .materialize_checkpoint()
         .unwrap();
     checkpoint.snapshot.id_body.contacts = BoundedVec::new(
         peer_accounts
@@ -142,49 +143,7 @@ fn contacts_inner(
     checkpoint.frontier.documents = BoundedVec::new(documents).unwrap();
     checkpoint.frontier.peer_governance = BoundedVec::new(peers).unwrap();
     checkpoint.validate_integrity().unwrap();
-    let path = app.store().database_path();
     drop(initialized);
-    drop(app);
-    let db = redb::Database::open(path).unwrap();
-    let write = db.begin_write().unwrap();
-    write
-        .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(
-            "account_view_checkpoints",
-        ))
-        .unwrap()
-        .insert(
-            local.as_bytes().as_slice(),
-            encode_canonical_body(&checkpoint).unwrap().as_slice(),
-        )
-        .unwrap();
-    let accepted: Vec<u8> = peer_accounts
-        .iter()
-        .flat_map(|peer| peer.as_bytes().iter().copied())
-        .collect();
-    write
-        .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(
-            "account_view_accepted_contacts",
-        ))
-        .unwrap()
-        .insert(local.as_bytes().as_slice(), accepted.as_slice())
-        .unwrap();
-    {
-        let mut table = write
-            .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(
-                "account_view_accepted_peers",
-            ))
-            .unwrap();
-        table
-            .insert(local.as_bytes().as_slice(), [1].as_slice())
-            .unwrap();
-        for peer in &peer_accounts {
-            let mut key = local.as_bytes().to_vec();
-            key.extend_from_slice(peer.as_bytes());
-            table.insert(key.as_slice(), [].as_slice()).unwrap();
-        }
-    }
-    write.commit().unwrap();
-    drop(db);
-    let app = HubApp::open(Some(dir.path())).unwrap();
+    hub_store::install_account_checkpoint_for_test(app.store(), &checkpoint);
     (dir, app, local)
 }

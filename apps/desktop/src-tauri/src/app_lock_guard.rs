@@ -203,7 +203,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "attachment_reveal_saved",
     "attachment_selection_image_preview",
     "attachment_selection_thumbnail",
-    "attachment_selection_unstrippable_photos",
+    "attachment_selection_unstrippable",
     "attachment_stored_image_preview",
     "attachment_stored_thumbnail",
     "back_up_to_buddies",

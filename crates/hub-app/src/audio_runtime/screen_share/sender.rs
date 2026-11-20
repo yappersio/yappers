@@ -251,6 +251,13 @@ struct QueueState {
     pending: BTreeMap<LaneKey, u32>,
 }
 
+impl QueueState {
+    /// Whether no lane on the link sends video now.
+    fn all_paused(&self) -> bool {
+        self.lanes.values().all(|lane| lane.paused)
+    }
+}
+
 impl SendQueue {
     fn state(&self) -> MutexGuard<'_, QueueState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -284,7 +291,8 @@ impl LinkMux {
         Self { queue, task }
     }
 
-    /// Hands `frame` to `lane`, the queue bounded to `bound` bytes.
+    /// Hands `frame` to `lane`, the queue bounded to `bound` bytes. A lane
+    /// that was never started (or was stopped) takes nothing.
     pub(super) fn push(&self, lane: LaneKey, frame: &Arc<ShareFrame>, bound: usize) -> Pushed {
         let pushed = {
             let mut state = self.queue.state();
@@ -293,7 +301,9 @@ impl LinkMux {
             }
             let margin = frame.len();
             let (pushed, offered, retired, congested) = {
-                let lane_state = state.lanes.entry(lane).or_insert_with(LaneState::new);
+                let Some(lane_state) = state.lanes.get_mut(&lane) else {
+                    return Pushed::Dropped;
+                };
                 lane_state.bound = bound;
                 if lane_state.paused {
                     lane_state.skipping = true;
@@ -369,11 +379,12 @@ impl LinkMux {
     }
 
     /// Hands a frame of a screen's sound to the link; the oldest waiting
-    /// gives way when the lane is full.
+    /// gives way when the lane is full. A lane that was never started (or
+    /// was stopped) takes nothing.
     pub(super) fn push_audio(&self, lane: LaneKey, frame: &Arc<ShareFrame>) {
         {
             let mut state = self.queue.state();
-            if state.closed {
+            if state.closed || !state.lanes.contains_key(&lane) {
                 return;
             }
             if state.sound.len() == SOUND_QUEUE_FRAMES {
@@ -386,17 +397,23 @@ impl LinkMux {
 
     /// Pauses one lane's video (its receiver's stage is hidden, or it asked
     /// for no video), or resumes it from the next keyframe.
+    ///
+    /// The link's upload accounting starts again only when the link as a
+    /// whole pauses or resumes; another lane's writes keep counting.
     pub(super) fn set_paused(&self, lane: LaneKey, paused: bool) {
         let mut state = self.queue.state();
-        state.activity = Arc::new(());
-        state.activity_start = state.upload;
-        state.pending.clear();
+        let link_was_paused = state.all_paused();
         let lane_state = state.lanes.entry(lane).or_insert_with(LaneState::new);
         if lane_state.paused != paused || lane_state.skipping {
             lane_state.clear();
         }
         lane_state.paused = paused;
         lane_state.skipping = true;
+        if state.all_paused() != link_was_paused {
+            state.activity = Arc::new(());
+            state.activity_start = state.upload;
+            state.pending.clear();
+        }
     }
 
     pub(super) fn is_paused(&self, lane: LaneKey) -> bool {
@@ -429,12 +446,17 @@ impl LinkMux {
     pub(super) fn upload_snapshot(&self, now: Instant) -> UploadSnapshot {
         let state = self.queue.state();
         let queued_bytes = state.lanes.values().map(|lane| lane.bytes).sum::<usize>();
-        let bound = state.lanes.values().map(|lane| lane.bound).sum::<usize>();
+        // A lane that took no frame yet has no bound: the sum saturates.
+        let bound = state
+            .lanes
+            .values()
+            .map(|lane| lane.bound)
+            .fold(0, usize::saturating_add);
         UploadSnapshot {
             sender: Arc::clone(&self.queue.identity),
             activity: Arc::clone(&state.activity),
             counters: state.upload.since(state.activity_start),
-            paused: state.lanes.is_empty() || state.lanes.values().all(|lane| lane.paused),
+            paused: state.all_paused(),
             queued_bytes,
             bound,
             pending_video: state.pending.values().copied().sum(),
@@ -947,5 +969,40 @@ mod tests {
         assert_eq!(mux.video_waiting(lane), [5]);
         assert_eq!(mux.push(lane, &frame(4, false), 1 << 20), Pushed::Dropped);
         let _ = Instant::now();
+    }
+
+    /// A lane exists only once it was started: a frame for any other is
+    /// dropped and leaves no lane behind.
+    #[tokio::test]
+    async fn a_frame_for_a_lane_never_started_is_dropped_and_makes_no_lane() {
+        let mux = mux();
+        let lane = LaneKey::own(TrackKind::SCREEN, 0);
+        assert_eq!(mux.push(lane, &frame(0, true), 1 << 20), Pushed::Dropped);
+        mux.push_audio(lane, &frame(1, false));
+        assert!(!mux.has_lane(lane));
+        assert!(mux.sound_waiting(lane).is_empty());
+        assert!(mux.is_empty());
+    }
+
+    /// Starting or pausing one lane leaves the link's upload accounting alone
+    /// while another lane keeps sending; it starts again only when the whole
+    /// link pauses or resumes.
+    #[tokio::test]
+    async fn one_lanes_pause_keeps_the_links_upload_accounting() {
+        let mux = mux();
+        let screen = LaneKey::own(TrackKind::SCREEN, 0);
+        let camera = LaneKey::own(TrackKind::CAMERA, 0);
+        mux.set_paused(screen, false);
+        let active = mux.upload_snapshot(Instant::now()).activity;
+        mux.set_paused(camera, false);
+        mux.set_paused(screen, false);
+        mux.set_paused(camera, true);
+        let after = mux.upload_snapshot(Instant::now());
+        assert!(Arc::ptr_eq(&active, &after.activity));
+        assert!(!after.paused);
+        mux.set_paused(screen, true);
+        let paused = mux.upload_snapshot(Instant::now());
+        assert!(paused.paused);
+        assert!(!Arc::ptr_eq(&active, &paused.activity));
     }
 }

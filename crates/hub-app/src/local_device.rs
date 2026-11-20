@@ -25,7 +25,9 @@ use hub_net::{
 };
 use hub_store::{DeviceRouteSelector, LocalIdentity, StoreError, VaultAccessError, VaultKey};
 
-use crate::{HubApp, LocalAccountActivationError, ManifestAuthorityError, deadhand};
+use crate::{
+    AppPasswordError, HubApp, LocalAccountActivationError, ManifestAuthorityError, deadhand,
+};
 
 const DEVICE_ROUTE_LIFETIME_MS: u64 = 600_000;
 
@@ -495,9 +497,8 @@ impl HubApp {
                 let root_key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
                 let root = match &root_password {
                     Some(password) => self
-                        .store()
-                        .vault()
-                        .unlock_root_password(root_key, password, now_ms)
+                        .unlock_root_password_blocking(root_key, password, now_ms)
+                        .await
                         .ok(),
                     None => self.unlock_local_root_platform_user().await.ok(),
                 };
@@ -645,7 +646,7 @@ impl HubApp {
 
     /// Opens a password-sealed root with the app password, recording the
     /// attempt in both vaults' existing throttles. The duress password is a
-    /// wrong one here.
+    /// wrong one here, even when a copy is already open.
     pub async fn unlock_local_root_with_password(
         &self,
         password: VaultPassword,
@@ -655,17 +656,8 @@ impl HubApp {
             .activate_local_account()?
             .ok_or(LocalRootUnlockError::AccountNotInitialized)?;
         let _operation = self.app_password.operations.lock().await;
-        if let Some(root) = self.app_password_open_root(identity.account_id())? {
-            return Ok(root);
-        }
         let key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
-        if self.store().vault().load(key)?.protector_kind() != VaultProtectorKind::PasswordArgon2id
-        {
-            return self.unlock_local_root_platform_user().await;
-        }
-        // The root's own password is what opens it, so a root whose password
-        // differs from the device's (a journal lost after the device swap)
-        // still recovers with the old one. The duress password opens nothing.
+        // The duress password opens nothing here, cached copy or not.
         if deadhand::duress_matches(self.store().data_dir(), &password) {
             return Err(LocalRootUnlockError::AppPassword(
                 self.password_unlock_error(
@@ -675,10 +667,51 @@ impl HubApp {
                 ),
             ));
         }
+        let sealed = self.store().vault().load(key)?;
+        if sealed.protector_kind() != VaultProtectorKind::PasswordArgon2id {
+            // The root stays with the OS keystore, but the app password still
+            // gates the action that asked for it.
+            match self
+                .unlock_with_app_password(identity, password, now_ms)
+                .await
+            {
+                Ok(device) => device.lock(),
+                Err(AppPasswordError::NotSet) => {}
+                Err(error) => return Err(error.into()),
+            }
+            if let Some(root) = self.app_password_open_root(identity.account_id())? {
+                return Ok(root);
+            }
+            return self.unlock_local_root_platform_user().await;
+        }
+        if let Some(root) = self.app_password_open_root(identity.account_id())? {
+            // Never hand out the open copy without checking the entry. The
+            // root's own password is what opens it, so a root whose password
+            // differs from the device's (a journal lost after the device swap)
+            // still verifies against the sealed record.
+            let device_checked = match self
+                .unlock_with_app_password(identity, password.clone(), now_ms)
+                .await
+            {
+                Ok(device) => {
+                    device.lock();
+                    true
+                }
+                Err(AppPasswordError::Wrong { .. } | AppPasswordError::NotSet) => false,
+                Err(error) => return Err(error.into()),
+            };
+            if !device_checked {
+                let verified = self
+                    .unlock_root_password_blocking(key, &password, now_ms)
+                    .await
+                    .map_err(|error| self.password_unlock_error(key, error, now_ms))?;
+                verified.lock();
+            }
+            return Ok(root);
+        }
         let root = self
-            .store()
-            .vault()
-            .unlock_root_password(key, &password, now_ms)
+            .unlock_root_password_blocking(key, &password, now_ms)
+            .await
             .map_err(|error| self.password_unlock_error(key, error, now_ms))?;
         if root.root().account_id() != identity.account_id() {
             root.lock();
@@ -930,11 +963,19 @@ async fn seal_imported_root(
     password: Option<&VaultPassword>,
 ) -> Result<ImportedRoot, LocalRootImportError> {
     Ok(match password {
-        Some(password) => ImportedRoot::Password(VaultRecord::seal_root_password(
-            mnemonic,
-            password,
-            &mut OsEntropy,
-        )?),
+        // The Argon2 sealing runs on the blocking pool, never on a runtime worker.
+        Some(password) => {
+            let words = mnemonic.expose_words();
+            let password = password.clone();
+            let sealed = tokio::task::spawn_blocking(move || {
+                let mnemonic = AccountMnemonic::import(words.as_str())
+                    .map_err(|_| VaultError::InvalidPayload)?;
+                VaultRecord::seal_root_password(&mnemonic, &password, &mut OsEntropy)
+            })
+            .await
+            .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))?;
+            ImportedRoot::Password(sealed)
+        }
         None => ImportedRoot::Platform(
             VaultRecord::seal_root_platform_user(mnemonic, &mut OsEntropy).await?,
         ),

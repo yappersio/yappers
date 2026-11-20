@@ -1,14 +1,16 @@
 //! FCM's HTTP v1 API with a service account: a high-priority data message,
-//! `{"w": "1"}` for a message and `{"w": "2"}` for a call. A registration's
-//! route tag rides along as `t` and in the message collapse key.
+//! `{"w": "1"}` for a message and `{"w": "2"}` for a call. A per-wake route
+//! tag rides along as `t`; the message collapse key is constant, so Google
+//! cannot link a device's accounts by their wakes.
 
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use data_encoding::HEXLOWER;
-use hub_core::push::{PushRegistrationPlain, PushWakeClass, PushWakeResult};
+use hub_core::push::{
+    PUSH_WAKE_NONCE_BYTES, PushRegistrationPlain, PushWakeClass, PushWakeResult, push_wake_tag_hex,
+};
 use serde::Deserialize;
 use tokio::{sync::watch, time::Instant};
 
@@ -46,13 +48,17 @@ struct TokenState {
 }
 
 /// The message waking `registration` for `class`.
-pub fn message(registration: &PushRegistrationPlain, class: PushWakeClass) -> serde_json::Value {
+pub fn message(
+    registration: &PushRegistrationPlain,
+    class: PushWakeClass,
+    nonce: &[u8; PUSH_WAKE_NONCE_BYTES],
+) -> serde_json::Value {
     let token = String::from_utf8_lossy(registration.token.as_slice()).into_owned();
-    let route = registration
+    let route_tag = registration
         .ext
-        .route
+        .route_key
         .as_ref()
-        .map(|route| HEXLOWER.encode(route));
+        .map(|key| push_wake_tag_hex(key, nonce));
     let (wake, ttl) = if class == PushWakeClass::CALL {
         ("2", "30s")
     } else {
@@ -60,15 +66,13 @@ pub fn message(registration: &PushRegistrationPlain, class: PushWakeClass) -> se
     };
     let mut android = serde_json::json!({ "priority": "HIGH", "ttl": ttl });
     if class != PushWakeClass::CALL {
-        android["collapse_key"] = route
-            .as_ref()
-            .map_or_else(|| "wake".into(), |route| format!("wake-{route}").into());
+        android["collapse_key"] = "wake".into();
     }
     let mut body = serde_json::json!({
         "message": { "token": token, "data": { "w": wake }, "android": android }
     });
-    if let Some(route) = route {
-        body["message"]["data"]["t"] = route.into();
+    if let Some(route_tag) = route_tag {
+        body["message"]["data"]["t"] = route_tag.into();
     }
     body
 }
@@ -223,7 +227,7 @@ impl Fcm {
             "{}/v1/projects/{}/messages:send",
             self.send_url, self.project_id
         );
-        let body = message(registration, class);
+        let body = message(registration, class, &crate::providers::wake_nonce());
         // A refused access token is renewed once.
         let mut rejected = None;
         for renew in [false, true] {
@@ -293,8 +297,9 @@ mod tests {
 
     #[test]
     fn a_wake_is_a_high_priority_data_message() {
+        let nonce = [0x11; PUSH_WAKE_NONCE_BYTES];
         assert_eq!(
-            message(&registration(), PushWakeClass::MESSAGE),
+            message(&registration(), PushWakeClass::MESSAGE, &nonce),
             serde_json::json!({ "message": {
                 "token": "fcm-token",
                 "data": { "w": "1" },
@@ -302,36 +307,40 @@ mod tests {
             }})
         );
         assert_eq!(
-            message(&registration(), PushWakeClass::CALL)["message"]["android"],
+            message(&registration(), PushWakeClass::CALL, &nonce)["message"]["android"],
             serde_json::json!({ "priority": "HIGH", "ttl": "30s" })
         );
     }
 
-    /// B2: a tagged registration echoes its route in `data.t`, and a
-    /// message's collapse key carries the same tag.
+    /// A per-wake tag names one registration without repeating itself at the
+    /// provider, and the message collapse key stays constant.
     #[test]
-    fn a_route_tag_is_echoed_in_the_data_and_the_message_collapse_key() {
+    fn a_per_wake_tag_changes_every_time_and_the_collapse_key_is_constant() {
         let mut tagged = registration();
-        tagged.ext.route = Some([0xab; 8]);
+        let route_key = [0xab; hub_core::push::PUSH_ROUTE_KEY_BYTES];
+        tagged.ext.route_key = Some(route_key);
+        let first_nonce = [0x11; PUSH_WAKE_NONCE_BYTES];
+        let second_nonce = [0x22; PUSH_WAKE_NONCE_BYTES];
+        let first = message(&tagged, PushWakeClass::MESSAGE, &first_nonce);
+        let second = message(&tagged, PushWakeClass::MESSAGE, &second_nonce);
         assert_eq!(
-            message(&tagged, PushWakeClass::MESSAGE),
-            serde_json::json!({ "message": {
-                "token": "fcm-token",
-                "data": { "w": "1", "t": "abababababababab" },
-                "android": {
-                    "priority": "HIGH",
-                    "ttl": "3600s",
-                    "collapse_key": "wake-abababababababab",
-                },
-            }})
+            first["message"]["data"]["t"],
+            hub_core::push::push_wake_tag_hex(&route_key, &first_nonce)
         );
+        let first_tag =
+            hub_core::push::parse_push_wake_tag(first["message"]["data"]["t"].as_str().unwrap())
+                .unwrap()
+                .1;
+        let second_tag =
+            hub_core::push::parse_push_wake_tag(second["message"]["data"]["t"].as_str().unwrap())
+                .unwrap()
+                .1;
+        assert_ne!(first_tag, second_tag, "a stable tag would link the wakes");
+        assert_eq!(first["message"]["android"]["collapse_key"], "wake");
+        assert_eq!(second["message"]["android"]["collapse_key"], "wake");
         assert_eq!(
-            message(&tagged, PushWakeClass::CALL),
-            serde_json::json!({ "message": {
-                "token": "fcm-token",
-                "data": { "w": "2", "t": "abababababababab" },
-                "android": { "priority": "HIGH", "ttl": "30s" },
-            }})
+            message(&tagged, PushWakeClass::CALL, &first_nonce)["message"]["data"]["t"],
+            hub_core::push::push_wake_tag_hex(&route_key, &first_nonce)
         );
     }
 

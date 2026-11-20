@@ -49,11 +49,11 @@ export const composerMessages = {
   // Files that are pasted or dropped (X4, B4).
   attachmentWaiting: "Retry or discard the earlier failed message first. Your files and caption are still here.",
   filesBusy: "Another file action is still running. Try again in a moment.",
-  // A photo whose location data could not be removed before sending.
-  unstrippedPhotos: {
-    title: "Couldn't remove this photo's location data. Send anyway?",
-    description: (names: string) => `${names} may still show where and when it was taken.`,
-    confirmLabel: "Send anyway",
+  // A file whose author, location or dates could not be removed before sending.
+  unstrippedAttachments: {
+    title: "This file's details can't be removed. Send it as it is?",
+    description: (names: string) => `${names} may still show who made it, where it came from and when.`,
+    confirmLabel: "Send as it is",
   },
   // The hidden "/send-diags" (test 0.0.1 #68): the diagnostics and the log as one file in the tray.
   sendDiagnostics: {

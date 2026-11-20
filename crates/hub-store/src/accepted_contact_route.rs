@@ -300,7 +300,6 @@ fn map_contact_error(
             AcceptedContactRouteAuthorityError::PreparedStateChanged
         }
         PreparedCurrentAcceptedContactError::AccountViewUnavailable
-        | PreparedCurrentAcceptedContactError::InvalidAccountView
         | PreparedCurrentAcceptedContactError::InvalidPrepared => {
             AcceptedContactRouteAuthorityError::CurrentAuthorityUnavailable
         }

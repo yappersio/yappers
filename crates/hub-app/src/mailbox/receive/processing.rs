@@ -271,16 +271,15 @@ fn accepted_contact(
         .map_err(MailboxError::Store)?
     {
         Some(value) => Ok(value),
+        // Not decidable from the published rows: read the current view. A view that is not
+        // current yet (missing header or a dirty peer) defers instead of rejecting.
         None => {
-            let checkpoint = views
-                .load_current_checkpoint(account)
+            let view = views
+                .current_view(account)
                 .map_err(|_| MailboxError::PendingAuthority)?
                 .ok_or(MailboxError::PendingAuthority)?;
-            let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
-            Ok(contacts
-                .binary_search_by_key(&peer, |contact| contact.peer_account)
-                .ok()
-                .and_then(|index| contacts.get(index))
+            Ok(view
+                .contact(peer)
                 .is_some_and(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED))
         }
     }

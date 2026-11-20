@@ -1,29 +1,29 @@
-//! The account-view evidence revision (P-ACCOUNT-LOG AL1).
+//! The account-view evidence revision and the two per-account touches (P-2).
 //!
-//! Every write that changes a row the account-view evidence loader reads calls
-//! [`touch_in_write`] in its own transaction: the account's revision moves on and its stored
-//! checkpoint goes. A stored checkpoint is therefore current exactly while its row exists, which
-//! a read checks with one point read instead of loading and hashing the evidence. A publication
-//! carries the revision its candidate was loaded at and commits only while that revision is
-//! unchanged; it writes its checkpoint after its own evidence writes, so they never make the
-//! view it publishes stale.
+//! Every write that changes a row the account-view evidence loader reads calls one of two
+//! touches in its own transaction:
 //!
-//! MEDIUM-4: a relationship peer's governance and manifests are the evidence of that one pair's
-//! contact alone. Each published view records the peers it shows Accepted
-//! ([`record_accepted_contacts_in_write`]); a write of one relationship peer's evidence keeps that
-//! record and marks the pair touched ([`touch_for_pair_in_write`]), and every other evidence write
-//! drops it ([`touch_in_write`]). A contact the record holds whose pair is untouched is therefore
-//! Accepted in the current evidence too, while a burst of other peers' evidence writes leaves no
-//! view current and no rebuild able to publish ([`accepted_since_published_in_write`]). A removal,
-//! a block or an unblock is a write of the account's own evidence -- its relationship documents
-//! or its account core -- and so drops the record.
+//! - [`touch_account_in_write`] for the account's own evidence -- governance, manifests, account
+//!   documents, the source log. It bumps the account's revision and its account-wide touch
+//!   counter, and removes the header row: the next refresh runs the account part and widens the
+//!   dirty set when the local dependency moved.
+//! - [`touch_peer_in_write`] for one relationship peer's evidence -- its governance, manifests,
+//!   relationship document, reservation, publication markers and request anchors. It bumps the
+//!   revision and inserts a dirty mark holding it. The header and every other peer row stay.
+//!
+//! A peer row is current exactly while the header exists and the peer has no dirty mark. A
+//! publication removes the mark it published while the mark still holds the revision it saw, so
+//! another peer's write no longer defeats it (P-2).
+//!
+//! MEDIUM-4's account-wide accepted-contact record and touched-pair marks are gone: the peer row
+//! itself answers a contact check, and the dirty mark says whether it is current.
 
-mod accepted_index;
-
-use hub_core::{account_view::AccountViewCheckpoint, ids::AccountId, wire::ContactState};
+use hub_core::{account_view::AccountViewPeerRow, ids::AccountId, wire::ContactState};
 use redb::{ReadTransaction, ReadableTable, WriteTransaction};
 
 use crate::{StoreError, relationship::reservation, schema};
+
+use crate::account_view::rows;
 
 /// `account_id`'s revision. An account no write has touched yet is at zero.
 pub(crate) fn revision_in_read(
@@ -47,26 +47,44 @@ pub(crate) fn revision_in_write(
         .map_or(0, |revision| revision.value()))
 }
 
-/// Records that `account_id`'s account-view evidence changed in this transaction: bumps its
-/// revision and drops its stored checkpoint, which the next read of the view rebuilds, and the
-/// Accepted contacts its last published view recorded.
-pub(crate) fn touch_in_write(
+/// Records that `account_id`'s own evidence changed in this transaction: bumps its revision and
+/// account-wide touch counter, and drops its header, which the next refresh rebuilds. Peer rows
+/// stay; the refresh widens the dirty set when the local dependency moved.
+pub(crate) fn touch_account_in_write(
     write: &WriteTransaction,
     account_id: AccountId,
 ) -> Result<(), StoreError> {
-    advance_in_write(write, account_id)?;
-    accepted_index::invalidate(write, account_id)?;
-    write
-        .open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?
-        .remove(account_id.as_bytes().as_slice())?;
+    let revision = advance_in_write(write, account_id)?;
+    rows::change_state_in_write(write, account_id, |state| {
+        state.account_touch = state.account_touch.saturating_add(1);
+    })?;
+    rows::remove_header(write, account_id)?;
+    let _ = revision;
     Ok(())
 }
 
-/// [`touch_in_write`] for `local_account` when `peer_account`'s governance and manifests are
-/// its evidence: it holds a relationship reservation for the peer. A Space member's or a
-/// stranger's write leaves the view current (R-SYNC-4). That evidence is the pair's alone, so
-/// the Accepted contacts the last published view recorded stand for every other peer: the pair
-/// is marked touched instead (MEDIUM-4).
+/// Records that `local_account`'s evidence of `peer_account` changed in this transaction: bumps
+/// the account's revision and dirty sequence and marks the peer dirty at that revision. A write
+/// of the account itself is not a peer touch.
+pub(crate) fn touch_peer_in_write(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<(), StoreError> {
+    if local_account == peer_account {
+        return Ok(());
+    }
+    let revision = advance_in_write(write, local_account)?;
+    rows::change_state_in_write(write, local_account, |state| {
+        state.dirty_sequence = state.dirty_sequence.saturating_add(1);
+    })?;
+    rows::mark_dirty(write, local_account, peer_account, revision)?;
+    Ok(())
+}
+
+/// [`touch_peer_in_write`] for a peer-governance write: only a peer the account reserves is
+/// account-view evidence at all (R-SYNC-4), so a Space member's or stranger's closure leaves
+/// the view current.
 pub(crate) fn touch_for_pair_in_write(
     write: &WriteTransaction,
     local_account: AccountId,
@@ -75,109 +93,65 @@ pub(crate) fn touch_for_pair_in_write(
     if local_account != peer_account
         && reservation::peer_reserved_in_write(write, local_account, peer_account)?
     {
-        advance_in_write(write, local_account)?;
-        if write
-            .open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?
-            .get(local_account.as_bytes().as_slice())?
-            .is_some()
-        {
-            write
-                .open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?
-                .insert(
-                    pair_key(local_account, peer_account).as_slice(),
-                    [].as_slice(),
-                )?;
-        }
+        touch_peer_in_write(write, local_account, peer_account)?;
     }
     Ok(())
 }
 
-/// Bumps `account_id`'s revision and drops its stored checkpoint.
-fn advance_in_write(write: &WriteTransaction, account_id: AccountId) -> Result<(), StoreError> {
+/// Bumps `account_id`'s revision. The row writes that follow decide which rows are stale.
+fn advance_in_write(write: &WriteTransaction, account_id: AccountId) -> Result<u64, StoreError> {
     let key = account_id.as_bytes();
-    {
-        let mut revisions = write.open_table(schema::ACCOUNT_EVIDENCE_REVISION)?;
-        let current = revisions
-            .get(key.as_slice())?
-            .map_or(0, |revision| revision.value());
-        let next = current.checked_add(1).ok_or(StoreError::Corrupt(
-            "account evidence revision is exhausted",
-        ))?;
-        revisions.insert(key.as_slice(), next)?;
-    }
-    write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
-        .remove(key.as_slice())?;
-    Ok(())
+    let mut revisions = write.open_table(schema::ACCOUNT_EVIDENCE_REVISION)?;
+    let current = revisions
+        .get(key.as_slice())?
+        .map_or(0, |revision| revision.value());
+    let next = current.checked_add(1).ok_or(StoreError::Corrupt(
+        "account evidence revision is exhausted",
+    ))?;
+    revisions.insert(key.as_slice(), next)?;
+    Ok(next)
 }
 
-/// MEDIUM-4: `checkpoint` is published in this transaction as `account_id`'s current view, after
-/// every evidence write the transaction makes. Records the peers it shows Accepted, sorted, and
-/// forgets the pairs touched before it.
-pub(crate) fn record_accepted_contacts_in_write(
-    write: &WriteTransaction,
-    account_id: AccountId,
-    checkpoint: &AccountViewCheckpoint,
-) -> Result<(), StoreError> {
-    let mut accepted = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .filter(|contact| contact.state == ContactState::ACCEPTED)
-        .map(|contact| *contact.peer_account.as_bytes())
-        .collect::<Vec<_>>();
-    accepted.sort_unstable();
-    accepted.dedup();
-    accepted_index::publish(write, account_id, &accepted)?;
-    let accepted_accounts = accepted
-        .iter()
-        .copied()
-        .map(AccountId::from_bytes)
-        .collect();
-    crate::profile_cache::reclaim_in_write(write, account_id, &accepted_accounts)?;
-    // Review H2: a friend blocked or removed loses its waiting mini app updates here.
-    crate::webxdc_state::reclaim_pending_in_write(
-        write,
-        account_id,
-        &accepted_accounts,
-        hub_core::time::unix_now_ms_saturating(),
-    )?;
-    write
-        .open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?
-        .insert(account_id.as_bytes().as_slice(), accepted.as_flattened())?;
-    let mut touched = write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?;
-    let start = pair_key(account_id, AccountId::from_bytes([0; AccountId::BYTE_LEN]));
-    let end = pair_key(
-        account_id,
-        AccountId::from_bytes([u8::MAX; AccountId::BYTE_LEN]),
-    );
-    let keys = touched
-        .range(start.as_slice()..=end.as_slice())?
-        .map(|entry| entry.map(|(key, _)| key.value().to_vec()))
-        .collect::<Result<Vec<_>, _>>()?;
-    for key in keys {
-        touched.remove(key.as_slice())?;
-    }
-    Ok(())
+/// Whether the last published row for `peer_account` is current and shows it Accepted:
+/// `Some(true)` or `Some(false)` is definite, `None` says the row must be rebuilt first.
+pub(crate) fn accepted_status_in_read(
+    read: &ReadTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<Option<bool>, StoreError> {
+    accepted_status(read, local_account, peer_account)
 }
 
-/// MEDIUM-4: whether the last view published for `local_account` shows `peer_account` Accepted
-/// and neither the account's own evidence nor the pair's has changed since: then the current
-/// evidence, which only other relationship peers' writes moved, shows it Accepted too.
-pub(crate) fn accepted_since_published_in_write(
+/// [`accepted_status_in_read`] inside a write transaction.
+pub(crate) fn accepted_status_in_write(
     write: &WriteTransaction,
     local_account: AccountId,
     peer_account: AccountId,
-) -> Result<bool, StoreError> {
-    accepted_status(
-        &write.open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?,
-        &write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?,
-        local_account,
-        peer_account,
-    )
-    .map(|status| status == Some(true))
+) -> Result<Option<bool>, StoreError> {
+    accepted_status(write, local_account, peer_account)
+}
+
+fn accepted_status(
+    database: &impl ReadView,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<Option<bool>, StoreError> {
+    if local_account == peer_account {
+        return Ok(Some(false));
+    }
+    if database.header(local_account)?.is_none()
+        || database.dirty_mark(local_account, peer_account)?.is_some()
+        || database.publication_gate(local_account, peer_account)? != 0
+    {
+        return Ok(None);
+    }
+    let Some(row) = database.peer_row(local_account, peer_account)? else {
+        // The header is current and the peer has no row: no relationship stands.
+        return Ok(Some(false));
+    };
+    Ok(Some(row.contact.as_ref().is_some_and(|contact| {
+        contact.state == ContactState::ACCEPTED
+    })))
 }
 
 /// [`accepted_since_published_in_write`] in a read transaction.
@@ -186,75 +160,122 @@ pub(crate) fn accepted_since_published_in_read(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<bool, StoreError> {
-    accepted_status(
-        &read.open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?,
-        &read.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?,
-        local_account,
-        peer_account,
-    )
-    .map(|status| status == Some(true))
+    Ok(accepted_status(read, local_account, peer_account)? == Some(true))
 }
 
-pub(crate) fn accepted_status_in_read(
-    read: &ReadTransaction,
-    local: AccountId,
-    peer: AccountId,
-) -> Result<Option<bool>, StoreError> {
-    accepted_status(
-        &read.open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?,
-        &read.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?,
-        local,
-        peer,
-    )
-}
-pub(crate) fn accepted_status_in_write(
-    write: &WriteTransaction,
-    local: AccountId,
-    peer: AccountId,
-) -> Result<Option<bool>, StoreError> {
-    accepted_status(
-        &write.open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?,
-        &write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?,
-        local,
-        peer,
-    )
+/// The row reads an accepted-contact check makes, shared by read and write transactions.
+trait ReadView {
+    fn header(&self, account_id: AccountId) -> Result<Option<()>, StoreError>;
+    fn dirty_mark(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<Option<u64>, StoreError>;
+    fn peer_row(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<Option<AccountViewPeerRow>, StoreError>;
+    /// The pair's durable relationship publication gate count.
+    fn publication_gate(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<u32, StoreError>;
 }
 
-fn accepted_status(
-    accepted: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    touched: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    local_account: AccountId,
-    peer_account: AccountId,
-) -> Result<Option<bool>, StoreError> {
-    if touched
-        .get(pair_key(local_account, peer_account).as_slice())?
-        .is_some()
-    {
-        return Ok(None);
+impl ReadView for ReadTransaction {
+    fn header(&self, account_id: AccountId) -> Result<Option<()>, StoreError> {
+        Ok(rows::read_header(self, account_id)?.map(|_| ()))
     }
-    accepted_index::contains(accepted, local_account, peer_account)
+
+    fn dirty_mark(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<Option<u64>, StoreError> {
+        rows::read_dirty_mark(self, account_id, peer_account)
+    }
+
+    fn peer_row(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<Option<AccountViewPeerRow>, StoreError> {
+        rows::read_peer_row(self, account_id, peer_account)
+    }
+
+    fn publication_gate(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<u32, StoreError> {
+        reservation::publication_gate_in_read(self, account_id, peer_account).map_err(|error| {
+            match error {
+                crate::RelationshipStoreError::Store(error) => error,
+                _ => StoreError::Corrupt("relationship reservation gate is unreadable"),
+            }
+        })
+    }
 }
 
-pub(crate) fn valid_accepted_peer_row(key: &[u8], value: &[u8]) -> bool {
-    (key.len() == 32 && value == [1]) || (key.len() == 64 && value.is_empty())
+impl ReadView for WriteTransaction {
+    fn header(&self, account_id: AccountId) -> Result<Option<()>, StoreError> {
+        let key = account_id.as_bytes();
+        Ok(self
+            .open_table(schema::ACCOUNT_VIEW_HEADER)?
+            .get(key.as_slice())?
+            .map(|_| ()))
+    }
+
+    fn dirty_mark(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<Option<u64>, StoreError> {
+        self.open_table(schema::ACCOUNT_VIEW_DIRTY_PEERS)?
+            .get(rows::peer_key(account_id, peer_account).as_slice())?
+            .map(|value| {
+                <[u8; 8]>::try_from(value.value())
+                    .map(u64::from_be_bytes)
+                    .map_err(|_| StoreError::Corrupt("account-view dirty mark is invalid"))
+            })
+            .transpose()
+    }
+
+    fn peer_row(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<Option<AccountViewPeerRow>, StoreError> {
+        let value = self
+            .open_table(schema::ACCOUNT_VIEW_PEERS)?
+            .get(rows::peer_key(account_id, peer_account).as_slice())?
+            .map(|value| value.value().to_vec());
+        value
+            .map(|bytes| {
+                hub_core::codec::decode_canonical_body(&bytes)
+                    .map_err(|_| StoreError::Corrupt("account-view peer row is invalid"))
+            })
+            .transpose()
+    }
+
+    fn publication_gate(
+        &self,
+        account_id: AccountId,
+        peer_account: AccountId,
+    ) -> Result<u32, StoreError> {
+        reservation::publication_gate_in_write(self, account_id, peer_account).map_err(|error| {
+            match error {
+                crate::RelationshipStoreError::Store(error) => error,
+                _ => StoreError::Corrupt("relationship reservation gate is unreadable"),
+            }
+        })
+    }
 }
 
-/// Whether `value` is a valid accepted-contact record: whole account ids, strictly ascending.
-pub(crate) fn valid_accepted_contacts(value: &[u8]) -> bool {
-    let (peers, rest) = value.as_chunks::<{ AccountId::BYTE_LEN }>();
-    rest.is_empty() && peers.windows(2).all(|pair| pair[0] < pair[1])
-}
-
-/// The touched-pair key: the local account, then the peer.
-fn pair_key(local_account: AccountId, peer_account: AccountId) -> [u8; 2 * AccountId::BYTE_LEN] {
-    let mut key = [0; 2 * AccountId::BYTE_LEN];
-    key[..AccountId::BYTE_LEN].copy_from_slice(local_account.as_bytes());
-    key[AccountId::BYTE_LEN..].copy_from_slice(peer_account.as_bytes());
-    key
-}
-
-/// [`touch_for_pair_in_write`] for every local account of the store, for a write keyed by the
-/// peer alone, such as its manifests. The reservations are keyed by local account first, so this
+/// [`touch_peer_in_write`] for every local account of the store, for a write keyed by the peer
+/// alone, such as its manifests. The reservations are keyed by local account first, so this
 /// seeks once per local account and never scans one account's reservations.
 pub(crate) fn touch_for_peer_in_write(
     write: &WriteTransaction,
@@ -284,7 +305,9 @@ pub(crate) fn touch_for_peer_in_write(
         }
     }
     for local_account in local_accounts {
-        touch_for_pair_in_write(write, local_account, peer_account)?;
+        if reservation::peer_reserved_in_write(write, local_account, peer_account)? {
+            touch_peer_in_write(write, local_account, peer_account)?;
+        }
     }
     Ok(())
 }

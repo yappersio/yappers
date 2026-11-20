@@ -664,6 +664,30 @@ pub(crate) fn reclaim_pending_in_write(
         })
 }
 
+/// The account view's per-peer write drops every waiting row of `author` once it is no longer
+/// `accepted` (blocked or removed); one prefix range, so the cost is that author's rows only.
+pub(crate) fn reclaim_pending_of_author_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    author: AccountId,
+) -> Result<(), StoreError> {
+    if author == account {
+        return Ok(());
+    }
+    let mut prefix = account.as_bytes().to_vec();
+    prefix.extend_from_slice(author.as_bytes());
+    let mut table = write.open_table(schema::WEBXDC_PENDING_UPDATES)?;
+    let keys = table
+        .range::<&[u8]>(prefix.as_slice()..)?
+        .map(|entry| entry.map(|(key, _)| key.value().to_vec()))
+        .take_while(|key| key.as_ref().map_or(true, |key| key.starts_with(&prefix)))
+        .collect::<Result<Vec<_>, _>>()?;
+    for key in keys {
+        table.remove(key.as_slice())?;
+    }
+    Ok(())
+}
+
 /// Delete `account`'s waiting rows past their TTL at `now_ms`, and every row of a friend
 /// `keep` refuses (one blocked or removed since); this account's own rows only expire. The
 /// clear part of a row is enough, so no key is needed. Returns how many rows went.

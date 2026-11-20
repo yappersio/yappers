@@ -82,6 +82,10 @@ impl VoiceReserve {
 pub(super) struct UploadWindow {
     pub offered_bytes: u64,
     pub completed_bytes: u64,
+    /// What the busiest single link completed since the previous sample,
+    /// per second: G-11's measured delivery. `None` when no link was
+    /// measured over a whole interval.
+    pub busiest_delivered_bps: Option<u32>,
     pub failures: u64,
     pub drops: u64,
     pub stalls: u64,
@@ -294,6 +298,8 @@ pub(super) struct UploadSampler {
     baseline: BTreeMap<u64, Baseline>,
     feedback: BTreeMap<u64, Feedback>,
     pending_invalidation: bool,
+    /// When the previous sample was taken.
+    last_sample: Option<Instant>,
 }
 
 impl UploadSampler {
@@ -397,6 +403,12 @@ impl UploadSampler {
         now: Instant,
     ) -> UploadWindow {
         let invalidated = std::mem::take(&mut self.pending_invalidation);
+        let elapsed = self
+            .last_sample
+            .replace(now)
+            .and_then(|last| now.checked_duration_since(last))
+            .filter(|elapsed| !elapsed.is_zero());
+        let mut busiest_completed = None::<u64>;
         let mut window = UploadWindow {
             receivers_clean: Some(true),
             reset: invalidated,
@@ -484,6 +496,7 @@ impl UploadSampler {
             }
             window.offered_bytes = window.offered_bytes.saturating_add(offered);
             window.completed_bytes = window.completed_bytes.saturating_add(completed);
+            busiest_completed = busiest_completed.max(Some(completed));
             window.failures = window.failures.saturating_add(failures);
             window.drops = window.drops.saturating_add(drops);
             window.stalls = window.stalls.saturating_add(stalls);
@@ -569,6 +582,12 @@ impl UploadSampler {
         }
         self.feedback.retain(|key, _| current.contains_key(key));
         self.baseline = current;
+        window.busiest_delivered_bps = busiest_completed.zip(elapsed).map(|(bytes, elapsed)| {
+            u32::try_from(
+                u128::from(bytes).saturating_mul(8_000_000_000) / elapsed.as_nanos().max(1),
+            )
+            .unwrap_or(u32::MAX)
+        });
         window
     }
 }

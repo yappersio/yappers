@@ -632,7 +632,7 @@ fn staged_activation_restart_recovers_before_account_rebuild() {
         reopened
             .store()
             .account_views()
-            .load_current_checkpoint(pair.local.account_id())
+            .materialize_current_checkpoint(pair.local.account_id())
             .unwrap()
             .is_some()
     );
@@ -869,7 +869,7 @@ fn a_relationship_publication_in_flight_never_makes_the_space_directory_unavaila
     assert!(
         app.store()
             .account_views()
-            .load_current_checkpoint(pair.local.account_id())
+            .materialize_current_checkpoint(pair.local.account_id())
             .unwrap()
             .is_none()
     );
@@ -1191,7 +1191,7 @@ fn staged_crash_reopen_recovers_document_checkpoint_and_gate_once() {
         reopened
             .store()
             .account_views()
-            .load_current_checkpoint(pair.local.account_id())
+            .materialize_current_checkpoint(pair.local.account_id())
             .unwrap()
             .is_some()
     );
@@ -1346,7 +1346,7 @@ fn permanent_authority_change_installs_hold_and_retires_marker() {
     assert!(
         app.store()
             .account_views()
-            .load_current_checkpoint(pair.local.account_id())
+            .materialize_current_checkpoint(pair.local.account_id())
             .unwrap()
             .is_some()
     );
@@ -1729,7 +1729,7 @@ fn a_relationship_publication_in_flight_never_projects_the_account_without_its_p
     assert!(
         app.store()
             .account_views()
-            .load_current_checkpoint(pair.local.account_id())
+            .materialize_current_checkpoint(pair.local.account_id())
             .unwrap()
             .is_none(),
         "the publication's write dropped the stored view"

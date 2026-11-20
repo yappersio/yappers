@@ -760,7 +760,7 @@ impl ScopedRoomUseCases {
         // #220: the caption's references, made as a message's are; the
         // rewrite never adds a character, so the caption stays in bounds.
         let (text, refs) =
-            super::text_refs::author_text_refs(&context_state, account_id, text, refs);
+            super::text_refs::author_text_refs(&context_state, account_id, channel_id, text, refs);
         let caption = scoped_attachment_caption(&text)?;
         let text = text.as_str();
         let reply_to = reply_to

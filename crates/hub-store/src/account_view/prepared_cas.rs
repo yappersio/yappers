@@ -247,7 +247,7 @@ mod tests {
 
         let write = store.database().begin_write().unwrap();
         check_in_write(&write, &original).unwrap();
-        account_evidence::touch_in_write(&write, account).unwrap();
+        account_evidence::touch_account_in_write(&write, account).unwrap();
         assert!(matches!(
             check_in_write(&write, &original),
             Err(AccountViewCheckpointStoreError::CandidateChanged)

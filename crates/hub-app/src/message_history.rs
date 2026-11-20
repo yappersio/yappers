@@ -1233,13 +1233,21 @@ fn decode_pin_cursor(value: &str) -> Result<DmPinCursor, MessageHistoryError> {
     let changed_at_ms = changed
         .parse::<u64>()
         .map_err(|_| MessageHistoryError::InvalidCursor)?;
-    if changed_at_ms == 0 || delivery.len() != 32 {
+    if changed_at_ms == 0
+        || delivery.len() != 32
+        || !delivery.as_bytes().iter().all(u8::is_ascii_hexdigit)
+    {
         return Err(MessageHistoryError::InvalidCursor);
     }
     let mut bytes = [0_u8; 16];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&delivery[index * 2..index * 2 + 2], 16)
-            .map_err(|_| MessageHistoryError::InvalidCursor)?;
+    for (index, byte) in delivery.as_bytes().chunks_exact(2).enumerate() {
+        *bytes
+            .get_mut(index)
+            .ok_or(MessageHistoryError::InvalidCursor)? = u8::from_str_radix(
+            std::str::from_utf8(byte).map_err(|_| MessageHistoryError::InvalidCursor)?,
+            16,
+        )
+        .map_err(|_| MessageHistoryError::InvalidCursor)?;
     }
     let pin_delivery_id = DeliveryId::from_bytes(bytes);
     if pin_delivery_id.as_bytes() == &[0; 16] {
@@ -1392,5 +1400,21 @@ impl From<MessageArchiveStoreError> for MessageHistoryError {
             MessageArchiveStoreError::ReactionAtCapacity => Self::ReactionAtCapacity,
             error => Self::Store(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// M26: the cursor comes from IPC input; a 32-byte non-ASCII string is invalid, never a
+    /// slicing panic on a character boundary.
+    #[test]
+    fn a_non_ascii_pin_cursor_is_invalid_not_a_panic() {
+        let cursor = format!("1:{}aa", "€".repeat(10));
+        assert!(matches!(
+            decode_pin_cursor(&cursor),
+            Err(MessageHistoryError::InvalidCursor)
+        ));
     }
 }

@@ -333,7 +333,7 @@ mod tests {
                 .app
                 .store()
                 .account_views()
-                .load_current_checkpoint(account)
+                .materialize_current_checkpoint(account)
                 .unwrap()
         };
         assert!(checkpoint().is_none());

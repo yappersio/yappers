@@ -390,7 +390,14 @@ impl RateControl {
                 .then_some(RateChange::Down);
         }
         let since = *self.healthy_since.get_or_insert(now);
-        if now.duration_since(since) < HEALTHY_CLIMB || !may_climb {
+        if now.duration_since(since) < HEALTHY_CLIMB {
+            return None;
+        }
+        if self.restore_step(now) {
+            self.healthy_since = Some(now);
+            return Some(RateChange::Up);
+        }
+        if self.size_drops > 0 || !may_climb {
             return None;
         }
         let next = self.bitrate_after_climb()?;
@@ -398,6 +405,22 @@ impl RateControl {
         self.last_bitrate_change = Some(now);
         self.healthy_since = Some(now);
         Some(RateChange::Up)
+    }
+
+    /// A healthy share takes back the last step down first: the halved frame
+    /// rate, then one size at most every [`SIZE_CHANGE_INTERVAL`]. `true`
+    /// when a step came back; the bitrate climbs only once none is left.
+    fn restore_step(&mut self, now: Instant) -> bool {
+        if self.fps_halved {
+            self.fps_halved = false;
+            return true;
+        }
+        if self.size_drops > 0 && elapsed(self.last_size_change, now, SIZE_CHANGE_INTERVAL) {
+            self.size_drops -= 1;
+            self.last_size_change = Some(now);
+            return true;
+        }
+        false
     }
 
     /// On congestion, one step to 85% of what the link completed (or of the
@@ -749,6 +772,37 @@ mod tests {
         );
         assert_eq!(rate.targets().fps, 15);
         assert_eq!(rate.bitrate_bps(), 2_250_000);
+    }
+
+    #[test]
+    fn a_recovered_share_takes_back_its_frame_rate_then_its_size_then_climbs() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut rate = RateControl::new(P1080_30);
+        // At the floor: one size down, then half the frame rate.
+        assert_eq!(
+            rate.tick(true, true, at(0), Some(1_000_000)),
+            Some(RateChange::Down)
+        );
+        assert_eq!(
+            rate.tick(true, true, at(10), Some(1_000_000)),
+            Some(RateChange::Down)
+        );
+        assert_eq!(rate.targets().resolution, ShareResolution::P720);
+        assert_eq!(rate.targets().fps, 15);
+
+        // Healthy again: the last step down comes back first.
+        assert_eq!(rate.tick(false, true, at(11), None), None);
+        assert_eq!(rate.tick(false, true, at(13), None), Some(RateChange::Up));
+        assert_eq!(rate.targets().fps, 30);
+        assert_eq!(rate.targets().resolution, ShareResolution::P720);
+        assert_eq!(rate.bitrate_bps(), 2_250_000);
+        assert_eq!(rate.tick(false, true, at(15), None), Some(RateChange::Up));
+        assert_eq!(rate.targets().resolution, ShareResolution::P1080);
+        assert_eq!(rate.bitrate_bps(), 2_250_000);
+        // Only then the bitrate climbs.
+        assert_eq!(rate.tick(false, true, at(17), None), Some(RateChange::Up));
+        assert_eq!(rate.bitrate_bps(), 2_610_000);
     }
 
     const P720_30: ShareQuality = ShareQuality {

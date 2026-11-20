@@ -64,6 +64,9 @@ pub struct ValidatedAccountViewCheckpoint {
     retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
     live_friend_slots: usize,
     pending_inbound_peers: BTreeSet<AccountId>,
+    /// P-2: each peer's accepted private-policy identity, so a row publication can tell whether
+    /// an account-wide change moved that peer's policies.
+    policy_digests: BTreeMap<AccountId, [u8; 32]>,
     /// Rule G (AP-5): the account-core generation this view applied, written with the view on
     /// publication as the sticky anchor and never part of the checkpoint body.
     anchor_generation: Option<u32>,
@@ -83,9 +86,50 @@ impl ValidatedAccountViewCheckpoint {
         self.anchor_generation = generation;
         self
     }
+
+    /// Records each peer's accepted private-policy identity for the per-peer rows.
+    #[must_use]
+    pub fn with_policy_digests(mut self, digests: BTreeMap<AccountId, [u8; 32]>) -> Self {
+        self.policy_digests = digests;
+        self
+    }
+
+    /// The policy digest the view recorded for `peer`, when it had policies.
+    #[must_use]
+    pub fn policy_digest(&self, peer: AccountId) -> Option<[u8; 32]> {
+        self.policy_digests.get(&peer).copied()
+    }
 }
 
 impl ValidatedAccountViewCheckpoint {
+    /// Builds the validated shape of a view the store materialised from its rows (P-2): the
+    /// checkpoint and the counters/indices it keeps beside it.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn from_materialized_rows(
+        checkpoint: AccountViewCheckpoint,
+        evidence_token: [u8; 32],
+        blocks: BTreeMap<AccountId, OperationId>,
+        block_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
+        retirements: BTreeMap<AccountId, OperationId>,
+        retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
+        live_friend_slots: usize,
+        pending_inbound_peers: BTreeSet<AccountId>,
+    ) -> Self {
+        Self {
+            checkpoint,
+            evidence_token,
+            blocks,
+            block_intervals,
+            retirements,
+            retirement_frontiers,
+            live_friend_slots,
+            pending_inbound_peers,
+            policy_digests: BTreeMap::new(),
+            anchor_generation: None,
+        }
+    }
+
     /// Complete bounded public frontier for a new retirement; absence grants no retirement.
     pub fn retirement_frontier(&self, peer: AccountId) -> Option<&[RelationshipEventId]> {
         self.retirement_frontiers.get(&peer).map(Vec::as_slice)
@@ -155,6 +199,24 @@ impl AccountRelationshipView {
     #[must_use]
     pub fn ignored_at_ms(&self) -> Option<u64> {
         self.ignored_at_ms
+    }
+
+    /// The pair's trusted lane heads, as the account snapshot carries them.
+    #[must_use]
+    pub fn relationship_heads(&self) -> &[TrustedRelationshipLaneHead] {
+        &self.relationship_heads
+    }
+
+    /// The pair's retirement frontier, as the account snapshot carries it.
+    #[must_use]
+    pub fn retirement_frontier(&self) -> &[RelationshipEventId] {
+        &self.retirement_frontier
+    }
+
+    /// Whether an inbound request from the peer waits.
+    #[must_use]
+    pub fn pending_inbound(&self) -> bool {
+        self.pending_inbound
     }
 
     /// The pair's contact, `None` when nothing stands between the two.
@@ -446,6 +508,7 @@ pub fn prepare_account_view_checkpoint_with_intervals(
         retirement_frontiers: built.retirement_frontiers.clone(),
         live_friend_slots: built.live_friend_slots,
         pending_inbound_peers: built.pending_inbound_peers.clone(),
+        policy_digests: BTreeMap::new(),
         anchor_generation: None,
     })
 }
@@ -524,14 +587,10 @@ mod tests {
         assert!(snapshot.snapshot().id_body.contacts.is_empty());
 
         // CAP1: exercise the real aggregate fold and canonical checkpoint
-        // encoder at the old maximum and a realistic3000-peer projection.
-        // The third legal projection crosses12MiB but still fits16MiB, proving
-        // that the admission budget is stricter than the frozen body ceiling.
-        for (peer_count, heads_per_pair, expected_admission) in [
-            (1024usize, 64usize, true),
-            (3000, 12, true),
-            (3000, 32, false),
-        ] {
+        // encoder at the old maximum and a realistic 3000-peer projection.
+        // P-2: the byte ceilings no longer admit or refuse a relationship;
+        // the count limits bind, and the encoder still bounds the body.
+        for (peer_count, heads_per_pair) in [(1024usize, 64usize), (3000, 12), (3000, 32)] {
             use hub_core::{
                 bounded::BoundedVec,
                 codec::encode_canonical_body,
@@ -634,7 +693,8 @@ mod tests {
             }
             documents.sort_by_key(|document| document.document_id);
             let built = build_account_view(&base, &relationships, [0; 32]).unwrap();
-            assert_eq!(built.live_friend_slots(), peer_count);
+            assert_eq!(built.live_friend_slots(), peer_count,);
+            assert!(peer_count <= hub_core::limits::MAX_RELATIONSHIP_PEERS);
             let frontier = AccountEvidenceFrontier {
                 version: WireVersion::new(),
                 account_id,
@@ -653,16 +713,7 @@ mod tests {
                     .unwrap()
                     .len()
             );
-            assert_eq!(
-                hub_core::account_view::relationship_growth_fits_encoding(validated.checkpoint()),
-                expected_admission
-            );
             assert!(bytes.len() < hub_core::limits::ACCOUNT_VIEW_SNAPSHOT_BYTES);
-            if expected_admission {
-                assert!(bytes.len() < hub_core::limits::RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES);
-            } else {
-                assert!(bytes.len() >= hub_core::limits::RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES);
-            }
         }
     }
 }

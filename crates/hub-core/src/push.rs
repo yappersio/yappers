@@ -45,6 +45,66 @@ pub const MAILBOX_PUSH_REGISTER_BODY_BYTES: usize =
 /// The longest push token a registration carries (an FCM token is about 163
 /// bytes, an APNs device token 32; Google gives no hard upper bound).
 pub const MAX_PUSH_TOKEN_BYTES: usize = 512;
+/// A push route's key: the secret the device and its mailbox registration
+/// share, never sent to a provider in the clear.
+pub const PUSH_ROUTE_KEY_BYTES: usize = 32;
+/// A fresh per-wake nonce: with the route key it names one registration
+/// without letting a provider link that registration's wakes.
+pub const PUSH_WAKE_NONCE_BYTES: usize = 16;
+/// The per-wake tag the device matches: HMAC-like keyed BLAKE3 output.
+pub const PUSH_WAKE_TAG_BYTES: usize = 8;
+
+const PUSH_ROUTE_KEY_CONTEXT: &str = "hub.push-route-key.v1";
+const PUSH_WAKE_TAG_CONTEXT: &[u8] = b"hub.push-wake-tag.v1";
+
+/// The 32-byte key a device derives from its random 8-byte push route. The
+/// route itself stays local; the sealed registration carries only this key.
+#[must_use]
+pub fn push_route_key(route: [u8; 8]) -> [u8; PUSH_ROUTE_KEY_BYTES] {
+    blake3::derive_key(PUSH_ROUTE_KEY_CONTEXT, &route)
+}
+
+/// The per-wake tag for `route_key` and a fresh `nonce`. Two wakes of one
+/// registration carry different tags, so a provider cannot link them.
+#[must_use]
+pub fn push_wake_tag(
+    route_key: &[u8; PUSH_ROUTE_KEY_BYTES],
+    nonce: &[u8; PUSH_WAKE_NONCE_BYTES],
+) -> [u8; PUSH_WAKE_TAG_BYTES] {
+    let mut hasher = blake3::Hasher::new_keyed(route_key);
+    hasher.update(PUSH_WAKE_TAG_CONTEXT);
+    hasher.update(nonce);
+    let hash = hasher.finalize();
+    let mut tag = [0_u8; PUSH_WAKE_TAG_BYTES];
+    tag.copy_from_slice(&hash.as_bytes()[..PUSH_WAKE_TAG_BYTES]);
+    tag
+}
+
+/// The `t` payload a provider carries: the nonce then the tag, lowercase hex.
+#[must_use]
+pub fn push_wake_tag_hex(
+    route_key: &[u8; PUSH_ROUTE_KEY_BYTES],
+    nonce: &[u8; PUSH_WAKE_NONCE_BYTES],
+) -> String {
+    let mut bytes = [0_u8; PUSH_WAKE_NONCE_BYTES + PUSH_WAKE_TAG_BYTES];
+    bytes[..PUSH_WAKE_NONCE_BYTES].copy_from_slice(nonce);
+    bytes[PUSH_WAKE_NONCE_BYTES..].copy_from_slice(&push_wake_tag(route_key, nonce));
+    data_encoding::HEXLOWER.encode(&bytes)
+}
+
+/// Splits a `t` payload into its nonce and tag, refusing any other length.
+#[must_use]
+pub fn parse_push_wake_tag(
+    value: &str,
+) -> Option<([u8; PUSH_WAKE_NONCE_BYTES], [u8; PUSH_WAKE_TAG_BYTES])> {
+    let bytes = data_encoding::HEXLOWER.decode(value.as_bytes()).ok()?;
+    let bytes: [u8; PUSH_WAKE_NONCE_BYTES + PUSH_WAKE_TAG_BYTES] = bytes.try_into().ok()?;
+    let mut nonce = [0_u8; PUSH_WAKE_NONCE_BYTES];
+    nonce.copy_from_slice(&bytes[..PUSH_WAKE_NONCE_BYTES]);
+    let mut tag = [0_u8; PUSH_WAKE_TAG_BYTES];
+    tag.copy_from_slice(&bytes[PUSH_WAKE_NONCE_BYTES..]);
+    Some((nonce, tag))
+}
 /// The longest PushKit VoIP token.
 pub const MAX_PUSH_VOIP_TOKEN_BYTES: usize = 128;
 
@@ -166,9 +226,8 @@ impl SealedPushRegistration {
 extensions! {
     /// A registration plaintext's extension region. Every field is ignorable.
     pub struct PushRegistrationPlainExt {
-        /// An opaque tag the gateway copies into the wake it sends, so the device can tell
-        /// which of its registrations was woken. Random, never derived from a key or an id.
-        2 => route: [u8; 8],
+        /// The key the gateway uses for each per-wake tag; it never reaches a provider.
+        2 => route_key: [u8; 32],
     }
 }
 
@@ -492,13 +551,13 @@ mod tests {
     }
 
     /// P12: the largest valid registration -- the longest token, the longest
-    /// VoIP token and the route tag together -- still fits the plaintext the
+    /// VoIP token and the route key together -- still fits the plaintext the
     /// padded registration has room for.
     #[test]
-    fn a_route_tag_still_fits_the_plaintext_bound() {
+    fn a_route_key_still_fits_the_plaintext_bound() {
         for voip in [false, true] {
             let mut tagged = plain(MAX_PUSH_TOKEN_BYTES, voip);
-            tagged.ext.route = Some([0xab; 8]);
+            tagged.ext.route_key = Some([0xab; PUSH_ROUTE_KEY_BYTES]);
             tagged.validate_shape().unwrap();
             let encoded = encode_canonical_body(&tagged).unwrap();
             assert!(
@@ -510,25 +569,25 @@ mod tests {
         }
     }
 
-    /// P12: the route is an even (ignorable) field; a build that does not
+    /// P12: the route key is an even (ignorable) field; a build that does not
     /// know it re-encodes the body byte for byte.
     #[test]
-    fn a_route_tag_is_an_ignorable_even_extension() {
+    fn a_route_key_is_an_ignorable_even_extension() {
         let without = plain(163, false);
         let without_bytes = encode_canonical_body(&without).unwrap();
         assert_eq!(
             decode_canonical_body::<PushRegistrationPlain>(&without_bytes)
                 .unwrap()
                 .ext
-                .route,
+                .route_key,
             None
         );
 
         let mut tagged = without.clone();
-        tagged.ext.route = Some([0x12; 8]);
+        tagged.ext.route_key = Some([0x12; PUSH_ROUTE_KEY_BYTES]);
         let tagged_bytes = encode_canonical_body(&tagged).unwrap();
         let decoded = decode_canonical_body::<PushRegistrationPlain>(&tagged_bytes).unwrap();
-        assert_eq!(decoded.ext.route, Some([0x12; 8]));
+        assert_eq!(decoded.ext.route_key, Some([0x12; PUSH_ROUTE_KEY_BYTES]));
         assert_eq!(decoded, tagged);
 
         let mut with_unknown = tagged;
@@ -538,17 +597,38 @@ mod tests {
             .push(4, postcard::to_allocvec(&7_u16).unwrap());
         let unknown_bytes = encode_canonical_body(&with_unknown).unwrap();
         let decoded = decode_canonical_body::<PushRegistrationPlain>(&unknown_bytes).unwrap();
-        assert_eq!(decoded.ext.route, Some([0x12; 8]));
+        assert_eq!(decoded.ext.route_key, Some([0x12; PUSH_ROUTE_KEY_BYTES]));
         assert_eq!(decoded.ext.unknown.len(), 1);
         assert_eq!(encode_canonical_body(&decoded).unwrap(), unknown_bytes);
     }
 
-    /// The fixed padding is what hides whether a registration carries a tag.
+    /// The fixed padding is what hides whether a registration carries a key.
     #[test]
-    fn a_sealed_registration_has_one_length_with_or_without_a_route() {
+    fn a_sealed_registration_has_one_length_with_or_without_a_route_key() {
         assert_eq!(
             SEALED_PUSH_REGISTRATION_CIPHERTEXT_BYTES,
             PUSH_REGISTRATION_PADDED_BYTES + 16
         );
+    }
+
+    /// Two wakes of one registration carry different tags, and the device
+    /// recovers the nonce and tag from the one the provider delivered.
+    #[test]
+    fn a_per_wake_tag_changes_with_every_nonce_and_parses_back() {
+        let key = push_route_key([0x12; 8]);
+        let first = push_wake_tag_hex(&key, &[1; PUSH_WAKE_NONCE_BYTES]);
+        let second = push_wake_tag_hex(&key, &[2; PUSH_WAKE_NONCE_BYTES]);
+        assert_ne!(first, second);
+        assert_eq!(
+            first.len(),
+            2 * (PUSH_WAKE_NONCE_BYTES + PUSH_WAKE_TAG_BYTES)
+        );
+        let (first_nonce, first_tag) = parse_push_wake_tag(&first).unwrap();
+        let (second_nonce, second_tag) = parse_push_wake_tag(&second).unwrap();
+        assert_eq!(first_nonce, [1; PUSH_WAKE_NONCE_BYTES]);
+        assert_eq!(second_nonce, [2; PUSH_WAKE_NONCE_BYTES]);
+        assert_ne!(first_tag, second_tag, "a stable tag would link the wakes");
+        assert_eq!(first_tag, push_wake_tag(&key, &[1; PUSH_WAKE_NONCE_BYTES]));
+        assert_eq!(parse_push_wake_tag("00"), None);
     }
 }

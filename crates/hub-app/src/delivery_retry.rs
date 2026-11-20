@@ -2262,14 +2262,12 @@ pub(crate) fn contact_is_accepted(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<bool, DeliveryRetryError> {
-    let checkpoint = app
-        .behind_relationship_publications(local_account, || app.current_account_view(local_account))
+    let view = app
+        .behind_relationship_publications(local_account, || app.current_view(local_account))
         .map_err(|error| DeliveryRetryError::RebuildAccountView(Box::new(error)))?;
-    let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
-    Ok(contacts
-        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
-        .ok()
-        .is_some_and(|index| contacts[index].state == hub_core::wire::ContactState::ACCEPTED))
+    Ok(view
+        .contact(peer_account)
+        .is_some_and(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED))
 }
 
 /// `work` within the mailbox's deadline, which starts at this call. The timeout itself, not an

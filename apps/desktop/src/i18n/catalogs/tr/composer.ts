@@ -43,11 +43,11 @@ export const composerMessages: MessageCatalog["composer"] = {
   // Files that are pasted or dropped (X4, B4).
   attachmentWaiting: "Önce başarısız mesajı yeniden dene veya sil. Dosyaların ve açıklaman burada duruyor.",
   filesBusy: "Başka bir dosya işlemi sürüyor. Birazdan tekrar dene.",
-  // A photo whose location data could not be removed before sending.
-  unstrippedPhotos: {
-    title: "Bu fotoğrafın konum bilgisi silinemedi. Yine de gönderilsin mi?",
-    description: (names: string) => `${names} hâlâ nerede ve ne zaman çekildiğini gösterebilir.`,
-    confirmLabel: "Yine de gönder",
+  // A file whose author, location or dates could not be removed before sending.
+  unstrippedAttachments: {
+    title: "Bu dosyanın bilgileri silinemedi. Olduğu gibi gönderilsin mi?",
+    description: (names: string) => `${names} yazarını, nereden geldiğini ve ne zaman oluşturulduğunu hâlâ gösterebilir.`,
+    confirmLabel: "Olduğu gibi gönder",
   },
   // The hidden "/send-diags" (test 0.0.1 #68): the diagnostics and the log as one file in the tray.
   sendDiagnostics: {

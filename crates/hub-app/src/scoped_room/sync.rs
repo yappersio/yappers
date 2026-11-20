@@ -9960,9 +9960,6 @@ fn answer_history_pull(
 /// objects and the frame: the page's operations in run order, the floors
 /// naming each run's first (seeded) operation, its `next`, and `within` when
 /// its last run stopped inside a segment.
-/// One order-2 step: the chain, the position, whether it starts a run and
-/// the run's cap (the next recorded anchor above its seed).
-type HistoryStep = (index::HistoryChain, u64, RoomOperationId, bool, u64);
 /// A segment read after `within`: its operations, whether it completed, and
 /// the last position served when it did not.
 type HistorySegmentAfter = (
@@ -10516,10 +10513,29 @@ pub(super) fn serve_history_walk_for_test(
     Ok((parts.operations.len(), parts.next))
 }
 
+/// Test-only: [`serve_history_tails`] with a chosen work budget, returning
+/// how many operations the page carries and its continuation.
+#[cfg(test)]
+pub(super) fn serve_history_tails_for_test(
+    store: &Store,
+    room_id: RoomId,
+    channel: RoomChannelId,
+    pull: &hub_core::room_scoped_session::RoomScopedHistoryPull,
+    since: u64,
+    limit: usize,
+    work: usize,
+) -> Result<(usize, Option<(u64, RoomOperationId)>), ScopedSyncError> {
+    let mut work = work;
+    let parts = serve_history_tails(store, room_id, channel, pull, since, limit, &mut work)?;
+    Ok((parts.operations.len(), parts.next))
+}
+
 /// Serves order 2 (P-RANGED-HISTORY, 2026-11-16): per chain in the fixed
 /// walk order, the one segment that starts at or before `since` and runs to
 /// the next recorded anchor above its seed (or its tip). `before` stays a
-/// chain position `(seq, operation)`.
+/// chain position `(seq, operation)`. The work bound ends the page at the
+/// last position it served -- or at the last skipped chain's tip when it
+/// served nothing -- never an `Unsupported` that disables ranged history.
 fn serve_history_tails(
     store: &Store,
     room_id: RoomId,
@@ -10535,52 +10551,102 @@ fn serve_history_tails(
         && place.channel_id == channel
         && place.seq == seq
     {
-        let chain = index::HistoryChainRef::of(&place);
-        if let Some((seed_seq, _)) = index::history_seed_below(store, &chain, since, work)? {
-            let cap = index::history_next_anchor_after(store, &chain, seed_seq, work)?
-                .unwrap_or(u64::MAX);
-            if seq >= seed_seq && seq < cap {
-                current = Some((index::HistoryChain::of(&place), seq, operation_id, cap));
+        let chain = index::HistoryChain::of(&place);
+        match index::history_seed_below(store, &chain.reference(), since, work) {
+            Ok(Some((seed_seq, _))) => {
+                match index::history_next_anchor_after(store, &chain.reference(), seed_seq, work) {
+                    Ok(cap) => {
+                        let cap = cap.unwrap_or(u64::MAX);
+                        current = Some(if seq >= seed_seq && seq < cap {
+                            (chain, seq, operation_id, cap)
+                        } else {
+                            // The cursor is at or above this chain's run: the
+                            // page continues after the chain.
+                            (chain, seq, operation_id, 0)
+                        });
+                    }
+                    Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                        return Ok(HistoryPageParts {
+                            operations: Vec::new(),
+                            seeds: Vec::new(),
+                            next: pull.before,
+                            within: None,
+                        });
+                    }
+                    Err(error) => return Err(error.into()),
+                }
             }
+            // The chain has no seed below the window: skip it next time too.
+            Ok(None) => current = Some((chain, seq, operation_id, 0)),
+            Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                return Ok(HistoryPageParts {
+                    operations: Vec::new(),
+                    seeds: Vec::new(),
+                    next: pull.before,
+                    within: None,
+                });
+            }
+            Err(error) => return Err(error.into()),
         }
     }
     let mut operations = Vec::new();
     let mut seeds = Vec::new();
     let mut complete = false;
+    let mut next = None;
     while operations.len() < limit {
-        let step = history_page_step(store, room_id, channel, since, current, work)?;
-        let Some((chain, seq, operation_id, seed, cap)) = step else {
-            complete = true;
-            break;
+        let step = match history_page_step(store, room_id, channel, since, current, work) {
+            Ok(step) => step,
+            Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                next = next.or(pull.before);
+                break;
+            }
+            Err(error) => return Err(error.into()),
         };
-        if seed && seeds.len() == ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS {
-            break;
+        match step {
+            HistoryPageStep::Serve(chain, seq, operation_id, seed, cap) => {
+                if seed && seeds.len() == ROOM_SCOPED_SESSION_HISTORY_PAGE_FLOORS {
+                    break;
+                }
+                let operation = history_operation(store, &chain.reference(), seq, operation_id)?;
+                if seed {
+                    seeds.push(history_floor(&operation)?);
+                }
+                operations.push(operation);
+                current = Some((chain, seq, operation_id, cap));
+                next = Some((seq, operation_id));
+            }
+            HistoryPageStep::Paused(skip) => {
+                next = next.or_else(|| skip.map(|(_, (seq, operation_id))| (seq, operation_id)));
+                break;
+            }
+            HistoryPageStep::Done => {
+                complete = true;
+                break;
+            }
         }
-        let operation = history_operation(store, &chain.reference(), seq, operation_id)?;
-        if seed {
-            seeds.push(history_floor(&operation)?);
-        }
-        operations.push(operation);
-        current = Some((chain, seq, operation_id, cap));
     }
-    let next = if complete {
-        None
-    } else {
-        current.map(|(_, seq, operation_id, _)| (seq, operation_id))
-    };
     Ok(HistoryPageParts {
         operations,
         seeds,
-        next,
+        next: if complete { None } else { next },
         within: None,
     })
+}
+
+/// One order-2 step: serve a position, or stop where the work bound ended
+/// the page with the last chain known to have no seed below the window.
+enum HistoryPageStep {
+    Serve(index::HistoryChain, u64, RoomOperationId, bool, u64),
+    Paused(Option<(index::HistoryChain, (u64, RoomOperationId))>),
+    Done,
 }
 
 /// The position an order-2 page serves after `current`, the last one served:
 /// the next position on `current`'s chain while it stays below the run's cap
 /// (the next recorded anchor above its seed), else the seed of the next
-/// chain that has an anchor at or before `since`, marked `true`, else `None`
-/// once the channel's last chain is done.
+/// chain that has an anchor at or before `since`, marked `true`, else `Done`
+/// once the channel's last chain is done. A `Paused` step names the last
+/// chain the scan skipped because it has no seed below the window.
 fn history_page_step(
     store: &Store,
     room_id: RoomId,
@@ -10588,26 +10654,55 @@ fn history_page_step(
     since: u64,
     current: Option<(index::HistoryChain, u64, RoomOperationId, u64)>,
     work: &mut usize,
-) -> Result<Option<HistoryStep>, ScopedRoomError> {
+) -> Result<HistoryPageStep, ScopedRoomError> {
     if let Some((chain, seq, operation_id, cap)) = current
-        && let Some((next_seq, next_op)) =
-            index::history_successor(store, &chain.reference(), seq, operation_id, work)?
-        && next_seq < cap
+        && cap != 0
     {
-        return Ok(Some((chain, next_seq, next_op, false, cap)));
+        match index::history_successor(store, &chain.reference(), seq, operation_id, work) {
+            Ok(Some((next_seq, next_op))) if next_seq < cap => {
+                return Ok(HistoryPageStep::Serve(chain, next_seq, next_op, false, cap));
+            }
+            Ok(_) => {}
+            Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                return Ok(HistoryPageStep::Paused(None));
+            }
+            Err(error) => return Err(error),
+        }
     }
     let mut after = current.map(|(chain, ..)| chain);
-    while let Some(chain) = index::history_next_chain(store, room_id, channel, after, work)? {
-        if let Some((seq, operation_id)) =
-            index::history_seed_below(store, &chain.reference(), since, work)?
-        {
-            let cap = index::history_next_anchor_after(store, &chain.reference(), seq, work)?
-                .unwrap_or(u64::MAX);
-            return Ok(Some((chain, seq, operation_id, true, cap)));
+    let mut skip = None;
+    loop {
+        let (chain, tip) =
+            match index::history_next_chain_with_tip(store, room_id, channel, after, work) {
+                Ok(Some(found)) => found,
+                Ok(None) => return Ok(HistoryPageStep::Done),
+                Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                    return Ok(HistoryPageStep::Paused(skip));
+                }
+                Err(error) => return Err(error),
+            };
+        match index::history_seed_below(store, &chain.reference(), since, work) {
+            Ok(Some((seq, operation_id))) => {
+                let cap =
+                    match index::history_next_anchor_after(store, &chain.reference(), seq, work) {
+                        Ok(cap) => cap.unwrap_or(u64::MAX),
+                        Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                            return Ok(HistoryPageStep::Paused(skip));
+                        }
+                        Err(error) => return Err(error),
+                    };
+                return Ok(HistoryPageStep::Serve(chain, seq, operation_id, true, cap));
+            }
+            Ok(None) => {
+                skip = Some((chain, tip));
+                after = Some(chain);
+            }
+            Err(ScopedRoomError::ActionAdmissionUnavailable) => {
+                return Ok(HistoryPageStep::Paused(skip));
+            }
+            Err(error) => return Err(error),
         }
-        after = Some(chain);
     }
-    Ok(None)
 }
 
 /// The page `pull` answers with for `peer_account`, its charged cost and the

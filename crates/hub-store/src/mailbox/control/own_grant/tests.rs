@@ -343,12 +343,17 @@ fn a_different_local_device_cannot_mutate_grants_and_missing_revocation_is_not_s
     );
 }
 
-fn wake_request(active: bool, not_after_ms: u64, renew_before_ms: u64) -> SpaceWakeGrantRequest {
+fn wake_request(
+    f: &Fixture,
+    active: bool,
+    not_after_ms: u64,
+    renew_before_ms: u64,
+) -> SpaceWakeGrantRequest {
     SpaceWakeGrantRequest {
         store: Fixture::stores()[0],
         room: RoomId::from_bytes([41; 32]),
         waker: IrohEndpointId::from_bytes([42; 32]),
-        member_device: DeviceId::from_bytes([43; 32]),
+        member_device: f.local.device.device_id(),
         active,
         wakes_per_hour: 30,
         not_after_ms,
@@ -376,7 +381,7 @@ fn a_wake_grant_keeps_its_ledger_revision_across_revoke_and_a_lost_reply() {
             .prepare_space_wake_grant(&f.local.device, account, &request)
             .unwrap()
     };
-    let first = prepare(wake_request(true, now + 30 * 86_400_000, now));
+    let first = prepare(wake_request(&f, true, now + 30 * 86_400_000, now));
     assert!(first.changed);
     assert_eq!(first.revision, 1);
     assert_eq!(wake_grant(&first).state, GrantState::ACTIVE);
@@ -393,26 +398,31 @@ fn a_wake_grant_keeps_its_ledger_revision_across_revoke_and_a_lost_reply() {
 
     // The same request, a day later: the ledger expiry still satisfies the
     // renewal floor, so the exact bytes stand and a lost reply cannot conflict.
-    let retry = prepare(wake_request(true, now + 2 * 86_400_000, now + 86_400_000));
+    let retry = prepare(wake_request(
+        &f,
+        true,
+        now + 2 * 86_400_000,
+        now + 86_400_000,
+    ));
     assert!(!retry.changed);
     assert_eq!(retry.update.as_bytes(), first.update.as_bytes());
     assert_eq!(retry.revision, 1);
 
-    let revoked = prepare(wake_request(false, now + 30 * 86_400_000, now));
+    let revoked = prepare(wake_request(&f, false, now + 30 * 86_400_000, now));
     assert!(revoked.changed);
     assert_eq!(revoked.revision, 2);
     assert_eq!(wake_grant(&revoked).state, GrantState::REVOKED);
 
     // A revoked grant returns ACTIVE at a higher revision, never back at 1.
-    let again = prepare(wake_request(true, now + 31 * 86_400_000, now));
+    let again = prepare(wake_request(&f, true, now + 31 * 86_400_000, now));
     assert!(again.changed);
     assert_eq!(again.revision, 3);
     assert_eq!(wake_grant(&again).state, GrantState::ACTIVE);
     assert_eq!(wake_grant(&again).id, id);
 
     // A revoke is idempotent and keeps the exact bytes.
-    let revoked = prepare(wake_request(false, now + 31 * 86_400_000, now));
-    let repeated = prepare(wake_request(false, now + 31 * 86_400_000, now));
+    let revoked = prepare(wake_request(&f, false, now + 31 * 86_400_000, now));
+    let repeated = prepare(wake_request(&f, false, now + 31 * 86_400_000, now));
     assert!(!repeated.changed);
     assert_eq!(repeated.update.as_bytes(), revoked.update.as_bytes());
 }
@@ -432,9 +442,9 @@ fn an_acknowledged_revoked_wake_row_retires() {
             .prepare_space_wake_grant(&f.local.device, account, &request)
             .unwrap()
     };
-    let active = prepare(wake_request(true, now + 30 * 86_400_000, now));
+    let active = prepare(wake_request(&f, true, now + 30 * 86_400_000, now));
     let id = wake_grant(&active).id;
-    let revoked = prepare(wake_request(false, now + 30 * 86_400_000, now));
+    let revoked = prepare(wake_request(&f, false, now + 30 * 86_400_000, now));
     assert_eq!(revoked.revision, 2);
     assert!(
         f.store
@@ -478,10 +488,10 @@ fn a_wake_grant_reactivated_after_retirement_continues_above_the_revoked_revisio
             .prepare_space_wake_grant(&f.local.device, account, &request)
             .unwrap()
     };
-    let active = prepare(wake_request(true, now + 30 * 86_400_000, now));
+    let active = prepare(wake_request(&f, true, now + 30 * 86_400_000, now));
     assert_eq!(active.revision, 1);
     let id = wake_grant(&active).id;
-    let revoked = prepare(wake_request(false, now + 30 * 86_400_000, now));
+    let revoked = prepare(wake_request(&f, false, now + 30 * 86_400_000, now));
     assert_eq!(revoked.revision, 2);
     assert!(
         f.store
@@ -490,7 +500,7 @@ fn a_wake_grant_reactivated_after_retirement_continues_above_the_revoked_revisio
             .unwrap()
     );
 
-    let mut request = wake_request(true, now + 31 * 86_400_000, now);
+    let mut request = wake_request(&f, true, now + 31 * 86_400_000, now);
     request.revision = revoked.revision + 1;
     let again = prepare(request);
     assert_eq!(again.revision, 3);
@@ -499,10 +509,10 @@ fn a_wake_grant_reactivated_after_retirement_continues_above_the_revoked_revisio
     assert_eq!(wake_grant(&again).id, id);
 }
 
-/// M3/M4: the tag is keyed by the account secret and names the member device,
-/// so two phones of one account never share a grant id.
+/// M3/M4: the tag is keyed by the account secret and names the member device;
+/// only that device, holding its slot key, may install the grant.
 #[test]
-fn a_wake_grant_id_is_secret_keyed_and_bound_to_the_member_device() {
+fn a_wake_grant_names_only_the_installing_member_device_and_slot() {
     let f = fixture();
     let account = f.local.account();
     let now = 1_800_000_000_000;
@@ -512,15 +522,23 @@ fn a_wake_grant_id_is_secret_keyed_and_bound_to_the_member_device() {
         .prepare_space_wake_grant(
             &f.local.device,
             account,
-            &wake_request(true, now + 30 * 86_400_000, now),
+            &wake_request(&f, true, now + 30 * 86_400_000, now),
         )
         .unwrap();
-    let mut other = wake_request(true, now + 30 * 86_400_000, now);
+    assert_eq!(
+        wake_grant(&one).slot,
+        hub_crypto::mailbox::slot_id(
+            f.local.device.signing_key().public_key(),
+            Fixture::stores()[0]
+        )
+        .unwrap()
+    );
+    let mut other = wake_request(&f, true, now + 30 * 86_400_000, now);
     other.member_device = DeviceId::from_bytes([44; 32]);
-    let two = f
-        .store
-        .mailbox()
-        .prepare_space_wake_grant(&f.local.device, account, &other)
-        .unwrap();
-    assert_ne!(wake_grant(&one).id, wake_grant(&two).id);
+    assert!(matches!(
+        f.store
+            .mailbox()
+            .prepare_space_wake_grant(&f.local.device, account, &other),
+        Err(MailboxError::Integrity("wake grant member device"))
+    ));
 }

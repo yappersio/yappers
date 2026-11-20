@@ -1086,7 +1086,7 @@ fn invalidate_account_view(app: &HubApp, account_id: AccountId) {
     assert!(
         app.store()
             .account_views()
-            .load_current_checkpoint(account_id)
+            .materialize_current_checkpoint(account_id)
             .unwrap()
             .is_none()
     );

@@ -125,6 +125,9 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         Arc::clone(&new_device_store),
     );
     service.create_local(fixture.qr_payload()).unwrap();
+    // The approver side confirms the comparison out of band
+    // (`pairing_comparison::confirmed_for_test`); this joiner takes it as confirmed too.
+    service.auto_match_comparisons_for_test();
 
     let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
         .bind()
@@ -935,6 +938,9 @@ async fn an_unrelated_governance_advance_does_not_fail_the_frozen_delivery() {
         Arc::clone(&new_device_store),
     );
     service.create_local(fixture.qr_payload()).unwrap();
+    // The approver side confirms the comparison out of band
+    // (`pairing_comparison::confirmed_for_test`); this joiner takes it as confirmed too.
+    service.auto_match_comparisons_for_test();
     let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
         .bind()
         .await

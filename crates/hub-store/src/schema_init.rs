@@ -24,9 +24,10 @@ pub const CURRENT_SCHEMA_VERSION: u64 = 1;
 /// The forward marker: the oldest schema version whose builds read a store this build writes.
 /// A build stamps it on a fresh store, and every build refuses a store stamped above its own
 /// [`CURRENT_SCHEMA_VERSION`] as `NeedsNewerApp` ("update the app"), never as a schema to start
-/// fresh from. A later build whose changes are additive only (new tables, new optional fields an
-/// older reader skips) keeps this value, so an older build still opens its store; a build that
-/// breaks a row format raises it to its own version.
+/// fresh from. A build whose change touches a stored row's bytes (even an added optional field)
+/// or adds an index maintained from an existing table raises this to its own version, because
+/// every store decoder here requires an exact row layout: an older build would fail those rows
+/// and quarantine them. Only a new independent table keeps this value.
 ///
 /// Baseline: 1, so the first public release opens every store this build writes. From then on
 /// this number only rises when an older build would write or read a row it cannot understand.
@@ -173,6 +174,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ACCOUNT_BACKUP_FRIENDS)?;
     write.open_table(schema::CONTACT_LAST_KNOWN_NAMES)?;
     write.open_table(schema::RESTORED_IGNORES)?;
+    write.open_table(schema::PARKED_BACKUP_RELATIONSHIPS)?;
     write.open_table(schema::BACKUP_TRUST_RECORDS)?;
     write.open_table(schema::BACKUP_HELD_COPIES)?;
     write.open_table(schema::BACKUP_HELD_META)?;
@@ -226,6 +228,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::INBOX_RECEIPTS)?;
     write.open_table(schema::OUTBOX_RECEIPTS)?;
     write.open_table(schema::DOCUMENTS)?;
+    write.open_table(schema::DOCUMENT_ACCOUNT_INDEX)?;
     write.open_table(schema::DOCUMENT_ORIGIN_DESCRIPTORS)?;
     write.open_table(schema::DOCUMENT_RECOVERY)?;
     write.open_table(schema::CHECKPOINTS)?;
@@ -236,13 +239,14 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::PROFILE_SEARCH_INDEX)?;
     write.open_table(schema::LOCAL_PACKET_ACTIVITY)?;
     write.open_table(schema::ACCOUNT_EVIDENCE_REVISION)?;
-    write.open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?;
-    write.open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?;
+    write.open_table(schema::ACCOUNT_VIEW_HEADER)?;
+    write.open_table(schema::ACCOUNT_VIEW_STATE)?;
+    write.open_table(schema::ACCOUNT_VIEW_PEERS)?;
+    write.open_table(schema::ACCOUNT_VIEW_DIRTY_PEERS)?;
     write.open_table(schema::DM_FILE_REFERENCES)?;
     write.open_table(schema::CONTENT_PIN_RECONCILIATION)?;
     write.open_table(schema::CHAT_LOCKS)?;
     write.open_table(schema::CHAT_LOCK_SETTINGS)?;
-    write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?;
     write.open_table(schema::DEVICE_ROUTES)?;
     write.open_table(schema::HUB_CARDS)?;
     write.open_table(schema::LOCAL_HUB_CARDS)?;
@@ -301,6 +305,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::SPACE_WAKE_ROUTES)?;
     write.open_table(schema::SPACE_WAKE_REGISTRATIONS)?;
     write.open_table(schema::SPACE_WAKE_REGISTRATION_COUNTS)?;
+    write.open_table(schema::SPACE_WAKE_CLEARED_REGISTRATIONS)?;
+    write.open_table(schema::SPACE_WAKE_CLEARED_REGISTRATION_COUNTS)?;
     write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
     write.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
     write.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;
@@ -406,8 +412,8 @@ pub(crate) fn rebuild_inbox_derived_rows_in_write(
 }
 
 /// Whether this build opens a store with `stamp`. A store a newer build wrote opens when its
-/// reader stamp is within this build's version (an additive change); otherwise only an update
-/// reads it. An older store opens when the ladder reaches this build from every version between
+/// reader stamp is within this build's version (the change only added independent tables);
+/// otherwise only an update reads it. An older store opens when the ladder reaches this build from every version between
 /// them. Any other version is another build's schema and is refused without touching the file.
 fn check_stamp(
     stamp: SchemaStamp,

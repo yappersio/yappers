@@ -694,7 +694,7 @@ async fn startup_recovers_real_staged_marker_after_reopen() {
         reopened
             .store()
             .account_views()
-            .load_current_checkpoint(pair.local.account_id())
+            .materialize_current_checkpoint(pair.local.account_id())
             .unwrap()
             .is_some()
     );

@@ -337,9 +337,25 @@ impl RootVaultSession {
         })
     }
 
+    /// An independent copy for one action taken from a root kept open: the same keys, with
+    /// its own unlock time starting now, so the action's session limit counts from the
+    /// moment it was handed out, not from when the root was first opened.
+    pub fn duplicate_for_action(&self) -> Result<Self, VaultError> {
+        let mut copy = self.duplicate()?;
+        copy.unlocked_at = Instant::now();
+        Ok(copy)
+    }
+
     #[must_use]
     pub fn unlocked_elapsed(&self) -> Duration {
         self.unlocked_at.elapsed()
+    }
+
+    /// Test hook: the session reads as unlocked `by` earlier, as if its password had been
+    /// typed then. Only test builds compile it.
+    #[cfg(any(test, feature = "internal-test-hooks"))]
+    pub fn backdate_unlock_for_test(&mut self, by: Duration) {
+        self.unlocked_at = self.unlocked_at.checked_sub(by).unwrap_or(self.unlocked_at);
     }
 
     pub fn lock(self) {}

@@ -302,6 +302,24 @@ fn duplicated_device_session_holds_the_same_secrets_independently() {
 }
 
 #[test]
+fn a_root_copy_for_an_action_starts_its_own_unlock_clock() {
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let password = VaultPassword::new("action root password");
+    let record =
+        VaultRecord::seal_root_password(&mnemonic, &password, &mut PatternEntropy(12)).unwrap();
+    let mut session = record
+        .unlock_root_password(&password, &mut UnlockThrottle::default(), 1_000)
+        .unwrap();
+    session.backdate_unlock_for_test(std::time::Duration::from_secs(61));
+    let copy = session.duplicate_for_action().unwrap();
+    assert!(copy.unlocked_elapsed() < std::time::Duration::from_secs(60));
+    assert!(session.unlocked_elapsed() >= std::time::Duration::from_secs(61));
+    assert_eq!(copy.root().account_id(), session.root().account_id());
+    session.lock();
+    copy.lock();
+}
+
+#[test]
 fn duplicated_root_session_preserves_the_unlock_deadline() {
     let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
     let password = VaultPassword::new("duplicate root password");

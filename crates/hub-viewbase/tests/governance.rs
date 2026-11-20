@@ -280,7 +280,15 @@ fn next_generation_must_descend_same_generation_audit_successors() {
         Err(ManifestError::ZeroActiveDevices)
     );
 
-    let complete = fixture.authorize(&generation_two, refs([id(&revoke), id(&successor)]), 2, 13);
+    // Governance parents are a set: canonical bodies carry them strictly sorted.
+    let mut parents = vec![id(&revoke), id(&successor)];
+    parents.sort_unstable();
+    let complete = fixture.authorize(
+        &generation_two,
+        GovernanceRefs::new(parents).unwrap(),
+        2,
+        13,
+    );
     let complete_result =
         reduce_governance(fixture.account(), &[complete, revoke, successor, first]).unwrap();
     assert_eq!(complete_result.devices[0].generations.len(), 2);

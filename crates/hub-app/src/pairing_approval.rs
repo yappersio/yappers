@@ -319,12 +319,10 @@ impl<'app> PairingApprovalUseCases<'app> {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(account_id)
+            .current_header(account_id)
             .ok()
             .flatten()
-            .is_none_or(|checkpoint| {
-                checkpoint.frontier.governance_heads.as_slice() != governance_heads
-            });
+            .is_none_or(|header| header.governance_heads.as_slice() != governance_heads);
         let authority_refresh_degraded = self
             .app
             .rebuild_current_account_authority(account_id)
@@ -847,6 +845,8 @@ impl From<PairingClientError> for PairingApprovalError {
 
 #[cfg(test)]
 mod tests;
+
+mod withdrawal_journal;
 
 /// Local debug diagnostics; never sent to the peer and never includes secret bootstrap bytes.
 pub(crate) fn trace_pairing_activation(stage: &str, detail: impl std::fmt::Debug) {

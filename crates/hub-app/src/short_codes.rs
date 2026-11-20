@@ -581,6 +581,19 @@ impl<'app> ShortCodes<'app> {
             )
             .await?;
         let rotated = permanent_code(&publisher, &friend).ok_or(ShortCodeUseError::Storage)?;
+        // The old codes leave the book before the new member code publishes: a failed member
+        // publish must not leave a rotated code resolvable with no queued retirement.
+        for retired in retired
+            .filter(|retired| retired.code != rotated)
+            .into_iter()
+            .chain(retired_member)
+        {
+            if let Err(error) = publish_retirement(registry, &publisher, &retired, ticket_now).await
+            {
+                tracing::warn!(?error, "short codes: a rotated code was not retired yet");
+                self.update(|book| queue_retirements(book, [retired]))?;
+            }
+        }
         // The new member code is published in the same action, so no card
         // ever names a code the registry does not answer.
         if friend.member.is_some() {
@@ -598,19 +611,6 @@ impl<'app> ShortCodes<'app> {
                 false,
             )
             .await?;
-        }
-        // Only the rotated codes are retired here, under the friend lock; the
-        // rest of the queue waits for the pass.
-        for retired in retired
-            .filter(|retired| retired.code != rotated)
-            .into_iter()
-            .chain(retired_member)
-        {
-            if let Err(error) = publish_retirement(registry, &publisher, &retired, ticket_now).await
-            {
-                tracing::warn!(?error, "short codes: a rotated code was not retired yet");
-                self.update(|book| queue_retirements(book, [retired]))?;
-            }
         }
         Ok(rotated)
     }
@@ -1104,13 +1104,7 @@ impl<'app> ShortCodes<'app> {
     /// The display name of the local account `account_id`'s profile, as a
     /// friend code's ticket carries it.
     pub(crate) fn local_label(&self, account_id: AccountId) -> Option<String> {
-        let profile = self
-            .app
-            .current_account_view(account_id)
-            .ok()?
-            .snapshot
-            .id_body
-            .profile?;
+        let profile = self.app.current_view(account_id).ok()?.profile().cloned()?;
         let name = profile.display_name.as_str();
         (!name.is_empty()
             && name.len() <= SHORT_CODE_LABEL_BYTES
@@ -1214,9 +1208,23 @@ impl<'app> ShortCodes<'app> {
                 );
                 return;
             }
-            book.space
-                .retain(|held| held.is_live(now_ms) && held.code != keep.code);
+            let mut dropped = Vec::new();
+            book.space.retain(|held| {
+                let live = held.is_live(now_ms) && held.code != keep.code;
+                if !live && held.code != keep.code {
+                    dropped.push(held.clone());
+                }
+                live
+            });
             book.space.push(keep);
+            // An expired code's lookup ticket can still resolve until its own expiry: queue
+            // its retirement now, as the republish pass does, or it can never be revoked.
+            queue_retirements(
+                book,
+                dropped
+                    .iter()
+                    .map(|held| Retirement::of_space(held, space_ticket_expiry(ticket_now))),
+            );
         })?;
         if revoked {
             lifecycle.drop_sealed(&kept.code);
@@ -1524,24 +1532,28 @@ impl<'app> ShortCodes<'app> {
         );
         rooms.sort_unstable();
         rooms.dedup();
-        let departed: Vec<RoomId> = rooms
+        let current_departed: std::collections::BTreeSet<RoomId> = rooms
             .into_iter()
             .filter(|room_id| crate::scoped_room::departed_here(self.app, *room_id))
-            .filter(|room_id| {
-                self.app
-                    .short_code_state()
-                    .departed
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(*room_id)
-            })
+            .collect();
+        let previous_departed = self
+            .app
+            .short_code_state()
+            .departed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let newly_departed: Vec<RoomId> = current_departed
+            .difference(&previous_departed)
+            .copied()
             .collect();
         let closed_links = self.closed_join_links(now_ms)?;
         let lifecycle = &self.app.short_code_state().lifecycle;
         let ticket_now = self.ticket_now(now_ms);
-        // #150: leaving a Space or group chat rotates the member code, as
-        // everyone there held it.
-        if !departed.is_empty() {
+        // #150: leaving a Space or group chat rotates the member code, as everyone there held
+        // it. Only a room that just became departed rotates it; the set also prunes every room
+        // that is still departed, and is replaced by this pass's set once the rotation is saved.
+        if !newly_departed.is_empty() {
             let publisher = self
                 .book()?
                 .as_ref()
@@ -1578,11 +1590,17 @@ impl<'app> ShortCodes<'app> {
                 }
             }
         }
+        *self
+            .app
+            .short_code_state()
+            .departed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = current_departed.clone();
         let mut pruned = Vec::new();
         self.update(|book| {
             book.space.retain(|kept| {
                 let keep = kept.is_live(now_ms)
-                    && !departed.contains(&kept.room_id)
+                    && !current_departed.contains(&kept.room_id)
                     && !closed_links.contains(&(kept.room_id, kept.operation_id));
                 if !keep {
                     pruned.push(kept.clone());

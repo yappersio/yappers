@@ -6,7 +6,6 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::AccountId,
     profile_card::ProfileCard,
-    wire::ContactState,
 };
 use hub_crypto::{CryptographicallyVerifiedProfileCard, verify_profile_card};
 use hub_viewbase::ValidatedManifest;
@@ -370,37 +369,11 @@ fn require_visible_contact(
     if local_account == profile_account {
         return Ok(());
     }
-    if crate::account_evidence::accepted_since_published_in_write(
-        write,
-        local_account,
-        profile_account,
-    )? {
-        return Ok(());
-    }
-    let table = write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?;
-    let checkpoint = table
-        .get(local_account.as_bytes().as_slice())?
-        .ok_or(ProfileCacheStoreError::ProfileNotVisible)?;
-    let checkpoint =
-        decode_canonical_body::<hub_core::account_view::AccountViewCheckpoint>(checkpoint.value())
-            .map_err(|_| ProfileCacheStoreError::Corrupt("account view checkpoint is invalid"))?;
-    checkpoint
-        .validate_integrity()
-        .map_err(|_| ProfileCacheStoreError::Corrupt("account view checkpoint is invalid"))?;
-    if checkpoint.account_id != local_account
-        || !checkpoint
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .any(|contact| {
-                contact.peer_account == profile_account && contact.state == ContactState::ACCEPTED
-            })
+    match crate::account_evidence::accepted_status_in_write(write, local_account, profile_account)?
     {
-        return Err(ProfileCacheStoreError::ProfileNotVisible);
+        Some(true) => Ok(()),
+        Some(false) | None => Err(ProfileCacheStoreError::ProfileNotVisible),
     }
-    Ok(())
 }
 
 fn visible_accounts(
@@ -410,20 +383,8 @@ fn visible_accounts(
     #[cfg(any(test, feature = "test-support"))]
     VISIBILITY_READS.with(|reads| reads.set(reads.get() + 1));
     let mut allowed = BTreeSet::from([local_account]);
-    if let Some(checkpoint) = store
-        .account_views()
-        .load_current_checkpoint(local_account)?
-    {
-        allowed.extend(
-            checkpoint
-                .snapshot
-                .id_body
-                .contacts
-                .as_slice()
-                .iter()
-                .filter(|contact| contact.state == ContactState::ACCEPTED)
-                .map(|contact| contact.peer_account),
-        );
+    if let Some(view) = store.account_views().current_view(local_account)? {
+        allowed.extend(view.accepted_contacts());
     }
     Ok(allowed)
 }
@@ -531,6 +492,42 @@ pub(crate) fn reclaim_in_write(
         cache.remove(key.as_slice())?;
         index.remove(search.as_slice())?;
     }
+    Ok(())
+}
+
+/// Reclaims one former contact's card and search row in a peer-row publication transaction.
+/// A temporarily stale/missing row never evicts a visible card: the caller only calls this when
+/// the published row is no longer Accepted.
+pub(crate) fn reclaim_peer_in_write(
+    write: &redb::WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+) -> Result<(), StoreError> {
+    if peer == local {
+        return Ok(());
+    }
+    let key = cache_key(local, peer);
+    let value = write
+        .open_table(schema::PROFILE_CACHE)?
+        .get(key.as_slice())?
+        .map(|value| value.value().to_vec());
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let snapshot = decode_value(&value, local, peer)
+        .map_err(|_| StoreError::Corrupt("profile cache value"))?;
+    let search = index_key(
+        local,
+        peer,
+        &normalize(snapshot.card.unsigned.display_name.as_str()),
+    )
+    .map_err(|_| StoreError::Corrupt("profile search key"))?;
+    write
+        .open_table(schema::PROFILE_CACHE)?
+        .remove(key.as_slice())?;
+    write
+        .open_table(schema::PROFILE_SEARCH_INDEX)?
+        .remove(search.as_slice())?;
     Ok(())
 }
 

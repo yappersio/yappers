@@ -288,7 +288,7 @@ impl Device {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(self.account())
+            .materialize_current_checkpoint(self.account())
             .ok()
             .flatten()
         else {
@@ -323,7 +323,7 @@ impl Device {
             .app
             .store()
             .account_views()
-            .load_current_checkpoint(self.account())
+            .materialize_current_checkpoint(self.account())
             .unwrap()?;
         checkpoint
             .snapshot
@@ -339,7 +339,7 @@ impl Device {
         self.app
             .store()
             .account_views()
-            .load_current_checkpoint(self.account())
+            .materialize_current_checkpoint(self.account())
             .ok()
             .flatten()?
             .snapshot

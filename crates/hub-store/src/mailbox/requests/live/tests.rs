@@ -13,7 +13,7 @@ fn live_request_staging_is_durable_idempotent_and_confers_no_capability() {
     let projection = f
         .store
         .account_views()
-        .load_current_checkpoint(account)
+        .materialize_current_checkpoint(account)
         .unwrap();
     let before = f.store.relationships().usage(account).unwrap();
     let prepare = || {
@@ -57,7 +57,7 @@ fn live_request_staging_is_durable_idempotent_and_confers_no_capability() {
     assert_eq!(
         f.store
             .account_views()
-            .load_current_checkpoint(account)
+            .materialize_current_checkpoint(account)
             .unwrap(),
         projection
     );

@@ -530,24 +530,10 @@ fn require_accepted_contact(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<(), ManifestRefreshNetworkError> {
-    let checkpoint = match app
-        .store()
-        .account_views()
-        .load_current_checkpoint(local_account)?
-    {
-        Some(checkpoint) => checkpoint,
-        None => app.rebuild_account_view(local_account)?,
-    };
-    let accepted = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
-        .ok()
-        .is_some_and(|index| {
-            checkpoint.snapshot.id_body.contacts.as_slice()[index].state == ContactState::ACCEPTED
-        });
+    let view = app.current_view(local_account)?;
+    let accepted = view
+        .contact(peer_account)
+        .is_some_and(|contact| contact.state == ContactState::ACCEPTED);
     if accepted {
         Ok(())
     } else {

@@ -848,7 +848,7 @@ async fn unresolved_own_reference_recovers_on_the_same_selected_operation_withou
     assert_eq!(
         sibling
             .app
-            .current_account_view(account)
+            .current_checkpoint(account)
             .unwrap()
             .snapshot
             .id_body
@@ -896,7 +896,7 @@ async fn unresolved_own_reference_recovers_on_the_same_selected_operation_withou
     assert_eq!(
         sibling
             .app
-            .current_account_view(account)
+            .current_checkpoint(account)
             .unwrap()
             .snapshot
             .id_body

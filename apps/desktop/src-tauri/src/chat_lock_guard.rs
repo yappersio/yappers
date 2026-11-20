@@ -133,7 +133,7 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         TargetSpec::Typed("target"),
     ),
     (
-        "attachment_selection_unstrippable_photos",
+        "attachment_selection_unstrippable",
         TargetSpec::Typed("target"),
     ),
     ("attachment_stored_thumbnail", TargetSpec::Typed("target")),

@@ -47,6 +47,7 @@ mod account_backup;
 mod account_backup_adoption;
 mod account_backup_friends;
 mod contact_last_known_names;
+mod parked_backup_relationships;
 mod restored_ignores;
 pub use account_backup_friends::PendingBackupFriend;
 mod canonical_value;
@@ -468,24 +469,30 @@ pub use account_restore::{
     PendingAccountRestore, VerifiedAccountRestoreHistory,
 };
 pub use account_view::PeerContextCache;
-#[cfg(any(test, feature = "test-support"))]
-pub use account_view::take_account_checkpoint_decodes_for_test;
 pub use account_view::{
     AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
-    AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
-    AccountViewSourceChainEvidence, CurrentAccountProjectionSource,
-    PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError,
-    PreparedRevokeAccountEvidence, PublishedAccountViewReceipt, UntrustedAccountViewEvidence,
+    AccountViewPeerGovernanceEvidence, AccountViewRefreshOutcome, AccountViewRefreshState,
+    AccountViewRefreshWrite, AccountViewRelationshipReservation, AccountViewRepository,
+    AccountViewSourceChainEvidence, CurrentAccountProjectionSource, CurrentAccountView,
+    HeaderPatch, PeerAccountViewEvidence, PreparedAcceptedArtifactIngress,
+    PreparedAcceptedArtifactIngressError, PreparedRevokeAccountEvidence,
+    PublishedAccountViewReceipt, RefreshedPeerRow, UntrustedAccountViewEvidence,
     ValidatedPeerContext,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use account_view::{
-    checkpoint_row_bytes, install_account_checkpoint_for_test, reserve_relationship_peers_for_test,
+    account_view_peers_shared_for_test, checkpoint_row_bytes,
+    hold_relationship_publication_gate_for_test, install_account_checkpoint_for_test,
+    reserve_relationship_peers_for_test, take_account_view_bytes_for_test,
     touch_account_evidence_for_test,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use account_view::{
     record_peer_context_validation_for_test, take_peer_context_validations_for_test,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use account_view::{
+    take_account_checkpoint_decodes_for_test, take_full_evidence_loads_for_test,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use db::take_durable_writes_for_test;

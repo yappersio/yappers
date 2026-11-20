@@ -22,6 +22,28 @@ mod lifecycle;
 mod live;
 pub use live::{LiveRequestPage, LiveRequestStage, PreparedLiveControl, PreparedLiveRequest};
 mod outbox;
+
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnOnce(&crate::Store)>;
+
+    thread_local! {
+        static BEFORE_WRITE: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `hook` once between the request-outbox candidate read and its closing write.
+    pub(crate) fn set_before_write(hook: Hook) {
+        BEFORE_WRITE.with(|armed| *armed.borrow_mut() = Some(hook));
+    }
+
+    pub(super) fn run(store: &crate::Store) {
+        if let Some(hook) = BEFORE_WRITE.with(|armed| armed.borrow_mut().take()) {
+            hook(store);
+        }
+    }
+}
 pub(in crate::mailbox) mod semantic;
 mod stage;
 pub use complete::PreparedControlJob;

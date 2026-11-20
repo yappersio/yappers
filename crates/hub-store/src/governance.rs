@@ -336,7 +336,7 @@ pub(crate) fn append_in_write(
         encoded_frontier.as_slice(),
     )?;
     drop((operations, frontiers, referenced));
-    crate::account_evidence::touch_in_write(write, account_id)?;
+    crate::account_evidence::touch_account_in_write(write, account_id)?;
     Ok(resulting_frontier)
 }
 
@@ -516,7 +516,7 @@ pub(crate) fn merge_closure_in_write(
     )?;
     drop((operation_table, frontier_table, referenced));
     if changed {
-        crate::account_evidence::touch_in_write(write, account_id)?;
+        crate::account_evidence::touch_account_in_write(write, account_id)?;
     }
     Ok(())
 }

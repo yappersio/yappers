@@ -113,9 +113,15 @@ pub enum AccountBackupImportError {
     Io(#[from] std::io::Error),
 }
 
+/// Why the account records a sealing device left out of its copy are missing here: the copy
+/// lacks them too, so leaving them out refuses nothing.
+const OMITTED_BY_SEALER: &str = "account record: omitted by the device that sealed the backup";
+
 fn map_backup_format_error(error: AccountBackupFormatError) -> AccountBackupImportError {
     match error {
-        AccountBackupFormatError::NeedsNewerApp => AccountBackupImportError::Unsupported,
+        AccountBackupFormatError::NeedsNewerApp | AccountBackupFormatError::OlderFormat => {
+            AccountBackupImportError::Unsupported
+        }
         AccountBackupFormatError::TooLarge => AccountBackupImportError::TooLarge,
         AccountBackupFormatError::Invalid => AccountBackupImportError::Malformed,
     }
@@ -242,6 +248,15 @@ impl HubApp {
         before_commit: impl FnOnce(),
     ) -> Result<bool, AccountBackupImportError> {
         let account = self.restoring_backup_owner(blob)?;
+        // R-M1: a copy this run found it can never adopt is not journaled again.
+        let ciphertext_hash = decode_account_backup(blob)
+            .map_err(map_backup_format_error)?
+            .envelope
+            .unsigned
+            .ciphertext_hash;
+        if self.account_restore.search.is_unusable(&ciphertext_hash) {
+            return Ok(false);
+        }
         match self.observe_restore_backup_floor(account, blob) {
             Ok(()) => {}
             Err(AccountBackupImportError::Conflict) => return Ok(false),
@@ -399,10 +414,6 @@ impl HubApp {
                     })?;
             }
         }
-        // #58/#59: this device's state now builds on this copy; its next backup names it.
-        self.store()
-            .own_account_backup_versions()
-            .observe_adopted(owner, version)?;
         let evidence = self.backup_adoption_evidence(owner);
         let (account_records_merged, mut left_out) =
             self.merge_backup_account_records(identity, &snapshot, evidence.as_ref());
@@ -416,6 +427,10 @@ impl HubApp {
         });
         let mut lanes_merged = 0;
         let mut lanes_left = 0;
+        // R-H1: the pairs this adoption could not merge are parked and ride in every export
+        // until a later adoption merges them; a pair that merged is no longer parked.
+        let mut refused = Vec::new();
+        let mut merged_peers = BTreeSet::new();
         // A merge brings nothing to the pair of a peer blocked here or removed since the copy:
         // this device's newer records of it stand (the merge residual).
         let merged_relationships =
@@ -454,9 +469,13 @@ impl HubApp {
                 .get(&relationship.descriptor.peer_account)
                 .map_or(&[][..], Vec::as_slice);
             match self.merge_backup_relationship(owner, relationship, openings) {
-                Ok(merged) => lanes_merged += merged,
+                Ok(merged) => {
+                    lanes_merged += merged;
+                    merged_peers.insert(relationship.descriptor.peer_account);
+                }
                 Err(error) => {
                     tracing::warn!(?error, peer = ?relationship.descriptor.peer_account, "backup relationship not restored");
+                    refused.push(relationship.clone());
                     lanes_left += lanes;
                     *left_out
                         .entry("relationship: lanes of a document this device refused")
@@ -464,10 +483,12 @@ impl HubApp {
                 }
             }
         }
+        self.store().park_backup_relationships(owner, &refused)?;
+        self.store()
+            .unpark_backup_relationships(owner, &merged_peers)?;
         if snapshot.omitted.account_records > 0 {
-            *left_out
-                .entry("account record: omitted by the device that sealed the backup")
-                .or_default() += snapshot.omitted.account_records as usize;
+            *left_out.entry(OMITTED_BY_SEALER).or_default() +=
+                snapshot.omitted.account_records as usize;
         }
         crate::account_view_publication::retry_view_publication(|| {
             self.rebuild_account_view(owner)
@@ -516,7 +537,7 @@ impl HubApp {
             left_out = ?left_out,
             "backup: adopted; records and lanes left out, by reason"
         );
-        let restored = self.current_account_view(owner)?;
+        let restored = self.current_view(owner)?.materialize_checkpoint()?;
         let (contacts, contacts_waiting, contacts_failed) = self.restore_backup_contact_list(
             root,
             identity,
@@ -559,6 +580,21 @@ impl HubApp {
                     .any(|current| current.room_id == space.room_id)
             })
             .count();
+        // #58/#59, R-H1: this device's state builds on this copy, and its next backup names
+        // it, only once the whole adoption succeeded with nothing refused, in either mode.
+        // An adoption that left any of the copy's records out (records the sealer itself
+        // omitted aside: the copy lacks them too) is no descendant: naming the copy while
+        // exporting without them would let a holder trade its richer copy for ours.
+        let refused_any = returning
+            .as_ref()
+            .is_some_and(|returning| !returning.pairs_left_alone.is_empty())
+            || left_out.keys().any(|reason| *reason != OMITTED_BY_SEALER)
+            || lanes_left > 0;
+        if !refused_any {
+            self.store()
+                .own_account_backup_versions()
+                .observe_adopted(owner, version)?;
+        }
         Ok(AccountBackupAdoption {
             owner,
             version,
@@ -595,7 +631,11 @@ impl HubApp {
             .store()
             .account_backup_adoptions()
             .finish(identity.account_id(), ciphertext_hash)?;
-        self.forget_restore_backup_preferences();
+        // A journal row that is no longer this copy's (a newer offer replaced it) was not
+        // finished, so the settings that were delivered must stay readable.
+        if finished {
+            self.forget_restore_backup_preferences();
+        }
         Ok(finished)
     }
 

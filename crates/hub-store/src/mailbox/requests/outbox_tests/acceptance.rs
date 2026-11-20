@@ -179,7 +179,7 @@ fn explicit_acceptance_lifts_local_ticket_retirement_only_with_the_matching_docu
         );
         if stale {
             let tx = crate::durable_write(&f.store.database()).unwrap();
-            crate::account_evidence::touch_in_write(&tx, local).unwrap();
+            crate::account_evidence::touch_account_in_write(&tx, local).unwrap();
             tx.commit().unwrap();
         }
         let before = f.store.persisted_rows_fingerprint().unwrap();
