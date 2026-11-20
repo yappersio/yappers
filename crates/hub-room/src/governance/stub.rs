@@ -173,11 +173,15 @@ impl GovernanceStub {
     /// generation (4), the sequence (8), a previous-operation flag and, when
     /// set, its id (32), the depth (4), the original body length (4), the
     /// signed time (8), then the newest losses (32 each), then the causal
-    /// frontier (`ChainRef` 32, sequence 8 and maximal operation id 32 each),
-    /// then each written subject's clock, then the digest of those clocks.
-    /// Every count and subject length is a four-byte big-endian number; a
-    /// clock follows its subject's canonical encoding, its entry count and
-    /// its entries (`ChainRef` 32 then sequence 8).
+    /// frontier (`ChainRef` 32, sequence as a varint, maximal operation id 32
+    /// each), then each written subject's clock, then the digest of those
+    /// clocks. Every count and subject length is a varint (unsigned LEB128,
+    /// minimal); a clock follows its subject's canonical encoding and its
+    /// entry count, and each entry names its chain by its one-based place in
+    /// the frontier followed by how far its sequence lies below that
+    /// frontier entry's, or by 0, its `ChainRef` (32) and its sequence. A
+    /// clock's chains are chains of the record's causal past, which the
+    /// frontier lists, so an entry takes two or three bytes instead of 40.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let scope = encode_canonical_body(&self.scope).unwrap_or_default();
@@ -196,26 +200,37 @@ impl GovernanceStub {
         bytes.extend_from_slice(&self.depth.to_be_bytes());
         bytes.extend_from_slice(&self.body_bytes.to_be_bytes());
         bytes.extend_from_slice(&self.created_at_ms.to_be_bytes());
-        bytes.extend_from_slice(&(self.newest_losses.len() as u32).to_be_bytes());
+        put_varint(&mut bytes, self.newest_losses.len() as u64);
         for loss in &self.newest_losses {
             bytes.extend_from_slice(loss.as_bytes());
         }
-        bytes.extend_from_slice(&(self.frontier.len() as u32).to_be_bytes());
-        for (chain, seq, id) in &self.frontier {
+        put_varint(&mut bytes, self.frontier.len() as u64);
+        let mut place: BTreeMap<ChainRef, (u64, u64)> = BTreeMap::new();
+        for (index, (chain, seq, id)) in self.frontier.iter().enumerate() {
             bytes.extend_from_slice(chain.as_bytes());
-            bytes.extend_from_slice(&seq.to_be_bytes());
+            put_varint(&mut bytes, *seq);
             bytes.extend_from_slice(id.as_bytes());
+            place.entry(*chain).or_insert((index as u64 + 1, *seq));
         }
-        bytes.extend_from_slice(&(self.writes.len() as u32).to_be_bytes());
+        put_varint(&mut bytes, self.writes.len() as u64);
         for (subject, clock) in &self.writes {
             let subject = encode_canonical_body(subject).unwrap_or_default();
-            bytes.extend_from_slice(&(subject.len() as u32).to_be_bytes());
+            put_varint(&mut bytes, subject.len() as u64);
             bytes.extend_from_slice(&subject);
             let entries: Vec<(ChainRef, u64)> = clock.entries().collect();
-            bytes.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+            put_varint(&mut bytes, entries.len() as u64);
             for (chain, seq) in entries {
-                bytes.extend_from_slice(chain.as_bytes());
-                bytes.extend_from_slice(&seq.to_be_bytes());
+                match place.get(&chain) {
+                    Some((slot, top)) if seq <= *top => {
+                        put_varint(&mut bytes, *slot);
+                        put_varint(&mut bytes, top - seq);
+                    }
+                    _ => {
+                        put_varint(&mut bytes, 0);
+                        bytes.extend_from_slice(chain.as_bytes());
+                        put_varint(&mut bytes, seq);
+                    }
+                }
             }
         }
         bytes.extend_from_slice(&self.write_clocks_digest());
@@ -255,32 +270,36 @@ impl GovernanceStub {
         }
         let created_at_ms = u64::from_be_bytes(rest.get(fixed + 8..fixed + 16)?.try_into().ok()?);
         let mut at = fixed + 16;
-        let read_count = |at: &mut usize| -> Option<usize> {
-            let count = u32::from_be_bytes(rest.get(*at..*at + 4)?.try_into().ok()?);
-            *at += 4;
-            usize::try_from(count).ok()
+        let read_count =
+            |at: &mut usize| -> Option<usize> { usize::try_from(read_varint(rest, at)?).ok() };
+        let read_id = |at: &mut usize| -> Option<[u8; 32]> {
+            let id = rest.get(*at..*at + 32)?.try_into().ok()?;
+            *at += 32;
+            Some(id)
         };
         let loss_count = read_count(&mut at)?;
-        let loss_end = at.checked_add(loss_count.checked_mul(32)?)?;
-        let losses = rest.get(at..loss_end)?;
-        at = loss_end;
-        let loss_ids = losses
-            .chunks_exact(32)
-            .map(|loss| loss.try_into().ok().map(RoomOperationId::from_bytes))
-            .collect::<Option<Vec<_>>>()?;
+        if loss_count > rest.len().saturating_sub(at) / 32 {
+            return None;
+        }
+        let mut loss_ids = Vec::with_capacity(loss_count);
+        for _ in 0..loss_count {
+            loss_ids.push(RoomOperationId::from_bytes(read_id(&mut at)?));
+        }
         let frontier_count = read_count(&mut at)?;
-        let frontier_end = at.checked_add(frontier_count.checked_mul(72)?)?;
-        let frontier: Vec<(ChainRef, u64, RoomOperationId)> = rest
-            .get(at..frontier_end)?
-            .chunks_exact(72)
-            .map(|entry| {
-                let chain: [u8; 32] = entry.get(..32)?.try_into().ok()?;
-                let seq = u64::from_be_bytes(entry.get(32..40)?.try_into().ok()?);
-                let id = RoomOperationId::from_bytes(entry.get(40..72)?.try_into().ok()?);
-                (seq != 0).then_some((ChainRef::from_bytes(chain), seq, id))
-            })
-            .collect::<Option<Vec<_>>>()?;
-        at = frontier_end;
+        if frontier_count > rest.len().saturating_sub(at) / 65 {
+            return None;
+        }
+        let mut frontier: Vec<(ChainRef, u64, RoomOperationId)> =
+            Vec::with_capacity(frontier_count);
+        for _ in 0..frontier_count {
+            let chain = ChainRef::from_bytes(read_id(&mut at)?);
+            let seq = read_varint(rest, &mut at)?;
+            let id = RoomOperationId::from_bytes(read_id(&mut at)?);
+            if seq == 0 {
+                return None;
+            }
+            frontier.push((chain, seq, id));
+        }
         let write_count = read_count(&mut at)?;
         if write_count > hub_core::limits::GOVERNANCE_HEADER_WRITES {
             return None;
@@ -292,17 +311,20 @@ impl GovernanceStub {
             let subject = decode_canonical_body::<SubjectKey>(rest.get(at..subject_end)?).ok()?;
             at = subject_end;
             let entry_count = read_count(&mut at)?;
-            let entries_left = rest.len().saturating_sub(at) / (32 + 8);
-            if entry_count > entries_left {
+            if entry_count > rest.len().saturating_sub(at) / 2 {
                 return None;
             }
             let mut entries = BTreeMap::new();
             for _ in 0..entry_count {
-                let chain: [u8; 32] = rest.get(at..at + 32)?.try_into().ok()?;
-                at += 32;
-                let seq = u64::from_be_bytes(rest.get(at..at + 8)?.try_into().ok()?);
-                at += 8;
-                if entries.insert(ChainRef::from_bytes(chain), seq).is_some() {
+                let slot = read_count(&mut at)?;
+                let (chain, seq) = if slot == 0 {
+                    let chain = ChainRef::from_bytes(read_id(&mut at)?);
+                    (chain, read_varint(rest, &mut at)?)
+                } else {
+                    let (chain, top, _) = frontier.get(slot - 1)?;
+                    (*chain, top.checked_sub(read_varint(rest, &mut at)?)?)
+                };
+                if entries.insert(chain, seq).is_some() {
                     return None;
                 }
             }
@@ -329,6 +351,36 @@ impl GovernanceStub {
         };
         (stub.write_clocks_digest() == digest).then_some(stub)
     }
+}
+
+/// Appends `value` as an unsigned LEB128 varint.
+fn put_varint(bytes: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        bytes.push((value as u8 & 0x7f) | 0x80);
+        value >>= 7;
+    }
+    bytes.push(value as u8);
+}
+
+/// Reads the minimal unsigned LEB128 varint at `at`, moving past it; `None`
+/// for one that is cut short, overlong or wider than 64 bits, so every value
+/// has one stored form.
+fn read_varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
+    let mut value = 0_u64;
+    for shift in (0..64).step_by(7) {
+        let byte = *bytes.get(*at)?;
+        *at += 1;
+        let part = u64::from(byte & 0x7f);
+        if shift == 63 && part > 1 {
+            return None;
+        }
+        value |= part << shift;
+        if byte & 0x80 == 0 {
+            // A last byte of zero after the first adds nothing: overlong.
+            return (shift == 0 || byte != 0).then_some(value);
+        }
+    }
+    None
 }
 
 /// A stub indexed against the graph's chains.
@@ -705,5 +757,90 @@ impl GovernanceEvaluator {
         self.graph.nodes[node]
             .is_present()
             .then(|| self.graph.stub_of(node))
+    }
+}
+
+#[cfg(test)]
+mod stored_form_tests {
+    use super::*;
+
+    fn chain(byte: u8) -> ChainRef {
+        ChainRef::from_bytes([byte; 32])
+    }
+
+    /// A stub whose clock names one chain of its frontier at its top, one
+    /// below it, and one chain the frontier does not hold.
+    fn stub() -> GovernanceStub {
+        let scope = RoomScopeIdBody {
+            version: WireVersion::new(),
+            kind: hub_core::room_scope::RoomScopeKind::SPACE_GOVERNANCE,
+            room_id: hub_core::ids::RoomId::from_bytes([1; 32]),
+            channel_id: None,
+            subject_account_id: None,
+            authority_grant_id: None,
+        };
+        GovernanceStub {
+            scope,
+            account: AccountId::from_bytes([2; 32]),
+            device: DeviceId::from_bytes([3; 32]),
+            generation: 1,
+            seq: 9,
+            previous_operation_id: Some(RoomOperationId::from_bytes([4; 32])),
+            depth: 12,
+            body_bytes: 200,
+            created_at_ms: 1_000,
+            newest_losses: vec![RoomOperationId::from_bytes([5; 32])],
+            frontier: vec![
+                (chain(6), 300, RoomOperationId::from_bytes([7; 32])),
+                (chain(8), 2, RoomOperationId::from_bytes([9; 32])),
+            ],
+            writes: vec![(
+                SubjectKey::Space,
+                DerivedClock::from_entries(BTreeMap::from([
+                    (chain(6), 300),
+                    (chain(8), 1),
+                    (chain(10), 70_000),
+                ])),
+            )],
+        }
+    }
+
+    /// Item 6 of round 7: a clock entry on a frontier chain takes a place and
+    /// a distance, not its 32-byte chain and 8-byte sequence, and every
+    /// stub reads back exactly, an entry off the frontier included.
+    #[test]
+    fn the_compact_stored_form_reads_back_exactly() {
+        let stub = stub();
+        let bytes = stub.to_bytes();
+        assert_eq!(GovernanceStub::from_bytes(&bytes), Some(stub.clone()));
+        let mut bare = stub.clone();
+        bare.writes.clear();
+        let clock_bytes = bytes.len() - bare.to_bytes().len();
+        // The subject's length, the subject, the entry count, then 2 + 2 +
+        // (1 + 32 + 3) entry bytes, against 3 * 40 in the old form.
+        let subject = encode_canonical_body(&SubjectKey::Space).unwrap().len();
+        assert_eq!(clock_bytes, 1 + subject + 1 + 2 + 2 + 36);
+    }
+
+    /// Every value has one stored form: an overlong varint is refused.
+    #[test]
+    fn an_overlong_varint_is_refused() {
+        let mut at = 0;
+        assert_eq!(read_varint(&[0x80, 0x00], &mut at), None);
+        let mut at = 0;
+        assert_eq!(read_varint(&[0x00], &mut at), Some(0));
+        let mut written = Vec::new();
+        put_varint(&mut written, u64::MAX);
+        let mut at = 0;
+        assert_eq!(read_varint(&written, &mut at), Some(u64::MAX));
+        assert_eq!(at, written.len());
+        let mut at = 0;
+        assert_eq!(
+            read_varint(
+                &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02],
+                &mut at
+            ),
+            None
+        );
     }
 }
