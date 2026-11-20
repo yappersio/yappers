@@ -1785,7 +1785,9 @@ pub(super) fn covered_frontier_matches(graph: &Graph, node: NodeId) -> bool {
 /// incarnations, denials, losses and their statements (a role update, which
 /// may take bits a later update's reduction and the role's `had` read, among
 /// them: opus-governance M3), grants, roles' definitions, invites, the
-/// genesis and the chain of ownership -- is kept whole.
+/// genesis and the chain of ownership -- is kept whole. So is an app pin: the
+/// ledger-mode rule judges a later pin by the pin it had seen, which may be
+/// one another pin superseded (plan slice S1).
 pub(crate) fn replaceable(action: &Action) -> bool {
     matches!(
         action,
@@ -1797,7 +1799,6 @@ pub(crate) fn replaceable(action: &Action) -> bool {
             | Action::CategoryUpdated(_)
             | Action::ChannelUpdated(_)
             | Action::ChannelPlacementSet(_)
-            | Action::ChannelAppSet(_)
             | Action::WordFilterSet(_)
             | Action::WordFilterEntriesSet(_)
     )

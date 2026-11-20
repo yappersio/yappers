@@ -13868,6 +13868,47 @@ fn a_ledger_pin_refuses_a_new_state_epoch() {
     );
 }
 
+/// Plan slice S1, found by the mixed property with app rooms (seeds 4 and
+/// 11): a pin is judged by the pin it had seen, so a peer that pruned that
+/// pin -- a covered setting, prunable once superseded -- judged a later
+/// ledger pin differently from one that kept it. A ledger pin, then a ledger
+/// pin with a new epoch that had seen it (refused). No pin is ever a stub,
+/// and a pruning peer judges every record as the keeping one does.
+#[test]
+fn a_pruning_peer_keeps_the_pins_a_ledger_rule_reads() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 236, member_bits());
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let ledger = story.set_channel_app(0, channel, ledger_app_pin(1, 5, 1_000), vec![creation]);
+    let new_epoch = story.set_channel_app(0, channel, ledger_app_pin(2, 6, 2_000), vec![ledger]);
+    let inputs = story.inputs();
+    let full = evaluate(&inputs);
+    let refused = GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+        ScopedRejectReason::LedgerModeEpochDenied,
+    ));
+    assert_eq!(verdict(&full, new_epoch), refused);
+    let stubs = growth_tests::pruned_first(&full, &inputs, inputs.len());
+    for pin in [ledger, new_epoch] {
+        assert!(!stubs.contains_key(&pin), "an app pin was pruned");
+    }
+    let kept: Vec<GovernanceInput> = inputs
+        .iter()
+        .filter(|input| !stubs.contains_key(&input.operation.unsigned.operation_id))
+        .cloned()
+        .collect();
+    let mut pruned = GovernanceEvaluator::new(story.room(), NOW_MS);
+    pruned.seed_stubs(stubs);
+    let report = pruned.insert(kept);
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    assert_eq!(pruned.verdict(new_epoch), Some(&refused));
+    for input in &inputs {
+        let id = input.operation.unsigned.operation_id;
+        if let Some(judged) = pruned.verdict(id) {
+            assert_eq!(Some(judged), full.verdict(id), "{id:?}");
+        }
+    }
+}
+
 /// Plan slice S1: a pin belongs to an app room (channel type 3) and nowhere
 /// else. A text or voice channel refuses it, so gen1 and a later build that
 /// adds the app-only check cannot judge the same pin differently.
