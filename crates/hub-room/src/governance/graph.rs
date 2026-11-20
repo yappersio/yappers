@@ -62,6 +62,10 @@ pub(super) enum Watch {
     OwnershipLink(RoomOperationId),
     /// Every acceptance or close of one ownership offer.
     OwnershipOffer(RoomOperationId),
+    /// Every acceptance of one kept logical-link class (ADR 0063 R1), by the
+    /// class's content key: what grows it. A notification only, with no
+    /// bucket.
+    LinkClass([u8; 32]),
     /// Every denial of one account signed by another account (ADR 0063 F1).
     ForeignDenial(AccountId),
     /// Every record this build cannot apply whose unknown part is critical
@@ -71,6 +75,14 @@ pub(super) enum Watch {
     /// close) of one device chain, so a removed device's record reads only
     /// its own chain's title records (opus-governance M2).
     ChainTitles(ChainRef),
+}
+
+impl Watch {
+    /// Whether the graph keeps a bucket of the records touching this watch;
+    /// a notification-only watch has none.
+    fn has_bucket(&self) -> bool {
+        !matches!(self, Watch::LinkClass(_))
+    }
 }
 
 /// Whether a stored record is present (see the parent module's
@@ -344,6 +356,11 @@ thread_local! {
     /// before numbers from the same build.
     static FRONTIER_INDEX: std::cell::Cell<bool> =
         const { std::cell::Cell::new(true) };
+    /// Test-only: judgments read a present acceptance's kept logical-link
+    /// class. Off, they walk the handover chain as before round 8, so the
+    /// measurement takes its before numbers from the same build.
+    static LINK_CLASS_INDEX: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
     /// Test-only: every trim's index is also collected by the old full scan
     /// and compared. On by default; the scale measurement turns it off.
     static CROSS_CHECK_FRONTIER_INDEX: std::cell::Cell<bool> =
@@ -447,6 +464,23 @@ pub(crate) fn without_self_denial_index() -> SelfDenialIndexGuard {
     SELF_DENIAL_INDEX.with(|flag| SelfDenialIndexGuard(flag.replace(false)))
 }
 
+/// Test-only guard that restores the link-class index on drop.
+#[cfg(test)]
+pub(crate) struct LinkClassIndexGuard(bool);
+
+#[cfg(test)]
+impl Drop for LinkClassIndexGuard {
+    fn drop(&mut self) {
+        LINK_CLASS_INDEX.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: judgments walk the handover chain while the guard lives.
+#[cfg(test)]
+pub(crate) fn without_link_class_index() -> LinkClassIndexGuard {
+    LINK_CLASS_INDEX.with(|flag| LinkClassIndexGuard(flag.replace(false)))
+}
+
 /// Test-only guard that restores the frontier index on drop.
 #[cfg(test)]
 pub(crate) struct FrontierIndexGuard(bool);
@@ -530,6 +564,87 @@ pub(super) type CheckpointDigestCache = std::collections::VecDeque<(
 )>;
 
 /// Every stored record, indexed.
+/// What an acceptance's logical-link class rests on: the class of the link
+/// its offer hands on, or that link itself when it is no acceptance (the
+/// genesis).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum LinkBase {
+    Raw(NodeId),
+    Class(usize),
+}
+
+/// The domain of a logical-link class's content key.
+const LINK_CLASS_CONTEXT: &str = "iroh-hub governance logical link class v1";
+
+/// The logical-link classes of the present ownership acceptances (ADR 0063
+/// R1): one account's acceptances of offers handing on any member of one
+/// class, or of one raw link. A class only grows as acceptances become
+/// present; a removal or renumbering builds them all again.
+#[derive(Debug, Default)]
+struct LinkClasses {
+    class_of: BTreeMap<NodeId, usize>,
+    /// Each class's members, ascending.
+    members: Vec<Vec<NodeId>>,
+    /// Whether each class rests on a whole chain down to a raw link: one of
+    /// an acceptance whose offer or link is missing, or that rests on such a
+    /// class, stays that acceptance alone, as the walk finds it.
+    whole: Vec<bool>,
+    /// Each class's content key: the hash of its author and its base's key
+    /// (a raw link's id), or of its lone acceptance's id. Renumbering and
+    /// rebuilding keep it, so a judgment's read of the class stays valid.
+    keys: Vec<[u8; 32]>,
+    by_key: BTreeMap<(AccountId, LinkBase), usize>,
+}
+
+impl LinkClasses {
+    /// Puts `acceptance` of `author` in the class over `base`, or in one of
+    /// its own when it has none.
+    fn insert(
+        &mut self,
+        acceptance: NodeId,
+        author: AccountId,
+        base: Option<(LinkBase, RoomOperationId)>,
+        acceptance_id: RoomOperationId,
+    ) {
+        let class = match base.and_then(|(base, _)| self.by_key.get(&(author, base)).copied()) {
+            Some(class) => class,
+            None => {
+                let class = self.members.len();
+                let mut hasher = blake3::Hasher::new_derive_key(LINK_CLASS_CONTEXT);
+                match base {
+                    Some((LinkBase::Class(base), _)) => {
+                        hasher.update(&[1]);
+                        hasher.update(author.as_bytes());
+                        hasher.update(&self.keys[base]);
+                    }
+                    Some((LinkBase::Raw(_), link)) => {
+                        hasher.update(&[2]);
+                        hasher.update(author.as_bytes());
+                        hasher.update(link.as_bytes());
+                    }
+                    None => {
+                        hasher.update(&[3]);
+                        hasher.update(acceptance_id.as_bytes());
+                    }
+                }
+                self.keys.push(*hasher.finalize().as_bytes());
+                let base = base.map(|(base, _)| base);
+                self.members.push(Vec::new());
+                self.whole.push(base.is_some());
+                if let Some(base) = base {
+                    self.by_key.insert((author, base), class);
+                }
+                class
+            }
+        };
+        let members = &mut self.members[class];
+        if let Err(at) = members.binary_search(&acceptance) {
+            members.insert(at, acceptance);
+        }
+        self.class_of.insert(acceptance, class);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Graph {
     pub(super) member_chains: MemberChains,
@@ -764,6 +879,10 @@ pub(super) struct Graph {
     pub(super) acceptances_by_offer: BTreeMap<RoomOperationId, Vec<NodeId>>,
     /// Each ownership offer to its closes.
     pub(super) closes_by_offer: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each present ownership acceptance's logical link (ADR 0063 R1), kept
+    /// as it becomes present, so a judgment reads its group at once rather
+    /// than walking every handover down to the genesis (round 8, own4).
+    link_classes: LinkClasses,
     /// Each subject incarnation's self-losses (OWN-7): its own leaves and
     /// cutoffs naming one, by (kind, subject, incarnation, scope).
     pub(super) self_losses_by_key:
@@ -815,24 +934,56 @@ impl Graph {
             .filter(|link| self.nodes[*link].is_present())
     }
 
-    /// One account's acceptances of one logical link (ADR 0063 R1): walk the
-    /// acceptance chain upward without recursion until an offer or raw link
-    /// is missing or the record is not an acceptance, then resolve the
-    /// groups top down. Every present acceptance of the same author whose
-    /// offer names a member of the parent group joins this group.
+    /// One account's acceptances of one logical link (ADR 0063 R1): the
+    /// kept class of a present acceptance, else [`Graph::link_group_walk`].
     pub(super) fn link_group(&self, node: NodeId) -> Vec<NodeId> {
+        match self.indexed_link_group(node) {
+            Some(members) => members.to_vec(),
+            None => self.link_group_walk(node),
+        }
+    }
+
+    /// The kept logical-link class of `node`, when it is a present
+    /// ownership acceptance the index holds: its members, ascending.
+    pub(super) fn indexed_link_group(&self, node: NodeId) -> Option<&[NodeId]> {
+        #[cfg(test)]
+        if !LINK_CLASS_INDEX.with(std::cell::Cell::get) {
+            return None;
+        }
+        let class = *self.link_classes.class_of.get(&node)?;
+        Some(&self.link_classes.members[class])
+    }
+
+    /// One account's acceptances of one logical link, walked: up the
+    /// acceptance chain without recursion until an offer or raw link is
+    /// missing, the record is not an acceptance, or the index holds the
+    /// record's class, then resolved top down. Every present acceptance of
+    /// the same author whose offer names a member of the parent group joins
+    /// this group. With `use_index` false it walks down to the genesis: the
+    /// oracle the kept classes are checked against.
+    pub(super) fn link_group_walk(&self, node: NodeId) -> Vec<NodeId> {
+        self.link_group_walked(node, true)
+    }
+
+    fn link_group_walked(&self, node: NodeId, use_index: bool) -> Vec<NodeId> {
         let mut chain = Vec::new();
         let mut current = node;
         let mut seen = BTreeSet::new();
-        loop {
+        let mut group = loop {
             if !seen.insert(current) {
                 return vec![node];
+            }
+            if use_index
+                && current != node
+                && let Some(members) = self.indexed_link_group(current)
+            {
+                break members.iter().copied().collect::<BTreeSet<NodeId>>();
             }
             if !matches!(
                 self.nodes[current].action,
                 DecodedRoomScopedControlAction::OwnershipAccepted(_)
             ) {
-                break;
+                break BTreeSet::new();
             }
             let Some((offer, _)) = super::cuts::accepted_offer(self, current) else {
                 return vec![node];
@@ -845,8 +996,10 @@ impl Graph {
             };
             chain.push(current);
             current = link;
+        };
+        if group.is_empty() {
+            group.insert(current);
         }
-        let mut group = BTreeSet::from([current]);
         for acceptance in chain.into_iter().rev() {
             let author = self.nodes[acceptance].author();
             let mut members = BTreeSet::from([acceptance]);
@@ -1168,6 +1321,7 @@ impl Graph {
         for operation_id in operation_ids {
             self.waiting.remove(&operation_id);
         }
+        self.rebuild_link_classes();
         // A kept digest evaluator holds the records as they were before the
         // removal; only a fresh replay may answer for them again.
         self.release_digest_scratch();
@@ -1282,7 +1436,7 @@ impl Graph {
             let chain = self.nodes[node].chain;
             self.chains[chain].nodes.retain(|other| *other != node);
             self.chains[chain].roots.remove(&node);
-            for watch in self.touched(node) {
+            for watch in self.touched(node).into_iter().filter(Watch::has_bucket) {
                 if let Some(bucket) = self.buckets.get_mut(&watch) {
                     bucket.retain(|other| *other != node);
                     if bucket.is_empty() {
@@ -1548,7 +1702,94 @@ impl Graph {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clear();
+        self.rebuild_link_classes();
         map
+    }
+
+    /// Keeps the logical-link class of `node`, just made present: an
+    /// acceptance joins the class of its author over the class of the link
+    /// its offer hands on, or one of its own when that offer or link is not
+    /// present. An offer made present after some of its acceptances
+    /// (possible only for a forged or reordered history) classes everything
+    /// again, so the kept classes stay those the walk finds.
+    fn class_link(&mut self, node: NodeId) {
+        match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::OwnershipAccepted(_) => {
+                let base = self.link_base(node);
+                let (author, id) = (self.nodes[node].author(), self.nodes[node].id());
+                self.link_classes.insert(node, author, base, id);
+            }
+            DecodedRoomScopedControlAction::OwnershipOffered(_) => {
+                let early = self
+                    .acceptances_by_offer
+                    .get(&self.nodes[node].id())
+                    .is_some_and(|acceptances| {
+                        acceptances
+                            .iter()
+                            .any(|acceptance| self.nodes[*acceptance].is_present())
+                    });
+                if early {
+                    self.rebuild_link_classes();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The base of a present acceptance's class: the kept class of the link
+    /// its present offer hands on, that link itself when it is no
+    /// acceptance, or none when the offer or link is not present or the
+    /// link's class does not rest on a whole chain.
+    fn link_base(&self, acceptance: NodeId) -> Option<(LinkBase, RoomOperationId)> {
+        let (offer, _) = super::cuts::accepted_offer(self, acceptance)?;
+        if !self.nodes[offer].is_present() {
+            return None;
+        }
+        let link = self.offer_link(offer)?;
+        let base = match self.link_classes.class_of.get(&link) {
+            Some(class) => self.link_classes.whole[*class].then_some(LinkBase::Class(*class))?,
+            None => LinkBase::Raw(link),
+        };
+        Some((base, self.nodes[link].id()))
+    }
+
+    /// The content key of the kept class of `node`, a present acceptance.
+    pub(super) fn link_class_key(&self, node: NodeId) -> Option<[u8; 32]> {
+        let class = *self.link_classes.class_of.get(&node)?;
+        Some(self.link_classes.keys[class])
+    }
+
+    /// Classes every present acceptance again, in depth order, so each
+    /// link's class is kept before an acceptance of an offer handing it on.
+    fn rebuild_link_classes(&mut self) {
+        self.link_classes = LinkClasses::default();
+        let mut acceptances: Vec<NodeId> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                record.is_present()
+                    && matches!(
+                        record.action,
+                        DecodedRoomScopedControlAction::OwnershipAccepted(_)
+                    )
+            })
+            .map(|(node, _)| node)
+            .collect();
+        acceptances.sort_by_key(|node| (self.nodes[*node].depth, *node));
+        for acceptance in acceptances {
+            let base = self.link_base(acceptance);
+            let record = &self.nodes[acceptance];
+            let (author, id) = (record.author(), record.id());
+            self.link_classes.insert(acceptance, author, base, id);
+        }
+    }
+
+    /// Test oracle: [`Graph::link_group`] walked down to the genesis without
+    /// the kept classes.
+    #[cfg(test)]
+    pub(super) fn link_group_oracle(&self, node: NodeId) -> Vec<NodeId> {
+        self.link_group_walked(node, false)
     }
 
     /// Makes present every record of `added`, and every record waiting on
@@ -1762,6 +2003,7 @@ impl Graph {
         }
         self.nodes[node].presence = Presence::Present;
         self.present_revision = self.present_revision.wrapping_add(1);
+        self.class_link(node);
         let sequence = self.nodes[node].seq();
         let duplicate = self.chains[chain]
             .nodes
@@ -1824,7 +2066,7 @@ impl Graph {
         self.add_make_present_step_nanos("count", count_started.elapsed());
         #[cfg(test)]
         let touched_started = std::time::Instant::now();
-        for watch in self.touched(node) {
+        for watch in self.touched(node).into_iter().filter(Watch::has_bucket) {
             self.buckets.entry(watch).or_default().push(node);
         }
         #[cfg(test)]
@@ -2698,6 +2940,9 @@ impl Graph {
             }
             DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => {
                 touched.push(Watch::OwnershipOffer(acceptance.offer_operation_id));
+                if let Some(key) = self.link_class_key(node) {
+                    touched.push(Watch::LinkClass(key));
+                }
             }
             DecodedRoomScopedControlAction::OwnershipOfferClosed(close) => {
                 touched.push(Watch::OwnershipOffer(close.offer_operation_id));

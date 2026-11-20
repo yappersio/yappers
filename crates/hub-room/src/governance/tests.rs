@@ -1293,6 +1293,26 @@ fn evaluate(inputs: &[GovernanceInput]) -> GovernanceEvaluator {
     evaluator
 }
 
+/// Every whole-past oracle cross-check off while the returned guards live.
+/// The oracles re-derive frontiers, link groups, losses and digests from the
+/// whole past by design, so a growth test times production with them off and
+/// checks the same history with them on separately.
+fn without_oracles() -> Vec<Box<dyn std::any::Any>> {
+    vec![
+        Box::new(crate::governance::without_digest_cross_check()),
+        Box::new(crate::governance::without_stub_cross_check()),
+        Box::new(crate::governance::without_coverage_cross_check()),
+        Box::new(crate::governance::without_frontier_cross_check()),
+        Box::new(crate::governance::without_stub_delta_cross_check()),
+        Box::new(crate::governance::without_live_digest_cross_check()),
+        Box::new(crate::governance::without_self_denial_cross_check()),
+        Box::new(crate::governance::without_frontier_index_cross_check()),
+        Box::new(crate::governance::without_reduced_frontier_cross_check()),
+        Box::new(crate::governance::without_newest_loss_cross_check()),
+        Box::new(crate::GovernanceState::without_rule_memo_cross_check_for_test()),
+    ]
+}
+
 /// The stubs a pruning peer keeps for the first `count` records of `inputs`:
 /// the genesis stays, and so do losses with a frontier and checkpoints, which
 /// the protocol never prunes. A caller that wants only the actions a

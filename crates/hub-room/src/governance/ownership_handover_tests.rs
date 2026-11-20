@@ -807,7 +807,10 @@ fn t14b_a_distinct_heirs_dispute_of_an_earlier_link_leaves_the_space_without_own
 
 /// OWN-4: a chain of handovers, about 1,000 offer and acceptance records,
 /// evaluates near-linearly: the owner queries index title records by link and
-/// offer instead of scanning every ownership record per judgment.
+/// offer, and each logical link's class is kept as it becomes present, so no
+/// judgment walks the handover chain (round 8). The timed evaluations run
+/// without the whole-past oracles; the smaller history is also evaluated with
+/// every oracle on and must judge alike.
 #[test]
 fn own4_a_thousand_title_records_stay_near_linear() {
     let cast = cast();
@@ -825,9 +828,33 @@ fn own4_a_thousand_title_records_stay_near_linear() {
             };
         }
         let inputs = story.inputs();
-        let started = std::time::Instant::now();
-        let evaluator = evaluate(&inputs);
-        timings.push(started.elapsed());
+        let checked = (handovers == 125).then(|| verdicts(&evaluate(&inputs)));
+        let (evaluator, elapsed) = {
+            let _no_oracles = without_oracles();
+            let started = std::time::Instant::now();
+            let evaluator = evaluate(&inputs);
+            (evaluator, started.elapsed())
+        };
+        if let Some(checked) = checked {
+            assert_eq!(
+                verdicts(&evaluator),
+                checked,
+                "the oracles judged otherwise"
+            );
+        }
+        // The same evaluation walking the handover chain per judgment, as
+        // before round 8: the before number of the measurement.
+        let walked = {
+            let _no_oracles = without_oracles();
+            let _no_index = crate::governance::without_link_class_index();
+            let started = std::time::Instant::now();
+            let walked = evaluate(&inputs);
+            let elapsed = started.elapsed();
+            assert_eq!(verdicts(&walked), verdicts(&evaluator));
+            elapsed
+        };
+        eprintln!("OWN-4 {handovers} handovers walking the chain per judgment: {walked:?}");
+        timings.push(elapsed);
         judged.push(evaluator.judgments());
         assert!(
             verdict(&evaluator, last).is_effective(),
@@ -837,19 +864,24 @@ fn own4_a_thousand_title_records_stay_near_linear() {
             evaluator.owner(),
             Some(if handovers % 2 == 1 { MEMBER } else { OWNER })
         );
+        let measured = evaluator.measurements();
         eprintln!(
-            "OWN-4 {handovers} handovers ({} title records): {:?}, judgments {}",
+            "OWN-4 {handovers} handovers ({} title records): {elapsed:?}, judgments {}; \
+             judgment {:.1} ms, settle {:.1} ms; by kind {:?}",
             handovers * 2,
-            timings.last(),
-            judged.last().unwrap_or(&0)
+            evaluator.judgments(),
+            measured.judgment_nanos as f64 / 1e6,
+            measured.settle_nanos as f64 / 1e6,
+            evaluator.judgment_kinds()
         );
     }
     assert!(
-        judged[1] < judged[0] * 8,
+        judged[1] < judged[0] * 5,
         "title-record judgments grew superlinearly: {judged:?}"
     );
+    // Four times the title records: about four times the time.
     assert!(
-        timings[1] < timings[0] * 12,
+        timings[1] < timings[0] * 6,
         "title-record evaluation grew superlinearly: {timings:?}"
     );
 }

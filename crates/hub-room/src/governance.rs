@@ -308,9 +308,9 @@ pub(crate) fn with_whole_loss_frontiers<T>(run: impl FnOnce() -> T) -> T {
 }
 #[cfg(test)]
 pub(crate) use graph::{
-    without_frontier_index, without_frontier_index_cross_check, without_newest_loss_cross_check,
-    without_reduced_frontier_cross_check, without_self_denial_cross_check,
-    without_self_denial_index,
+    without_frontier_index, without_frontier_index_cross_check, without_link_class_index,
+    without_newest_loss_cross_check, without_reduced_frontier_cross_check,
+    without_self_denial_cross_check, without_self_denial_index,
 };
 mod input;
 mod member_chains;

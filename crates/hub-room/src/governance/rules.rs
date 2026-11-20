@@ -1618,6 +1618,27 @@ impl<'a> Ctx<'a> {
             if let Some(group) = self.link_groups.borrow().get(&current) {
                 break Rc::clone(group);
             }
+            // A present acceptance's class is kept by the graph: one read of
+            // the class, which a new member touches, stands for the whole walk
+            // down to the genesis.
+            if let Some(members) = self.graph.indexed_link_group(current) {
+                if let Some(key) = self.graph.link_class_key(current) {
+                    self.read(Watch::LinkClass(key));
+                }
+                let group: Rc<[NodeId]> = Rc::from(members);
+                #[cfg(test)]
+                if rule_memo_cross_check() {
+                    assert_eq!(
+                        &*group,
+                        self.graph.link_group_oracle(current).as_slice(),
+                        "the kept link class of {current}"
+                    );
+                }
+                self.link_groups
+                    .borrow_mut()
+                    .insert(current, Rc::clone(&group));
+                break group;
+            }
             if !matches!(self.record(current).action, Action::OwnershipAccepted(_)) {
                 let group: Rc<[NodeId]> = Rc::from([current]);
                 self.link_groups
