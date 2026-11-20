@@ -183,6 +183,8 @@ mod scoped_invite_link;
 mod scoped_join_link;
 mod scoped_link_display_hint;
 mod scoped_room;
+mod seeder_budget;
+mod seeder_runtime;
 pub use scoped_room::reporting::{
     REPORT_PAGE_SIZE, ReportCursor, ReportError, ScopedReport, ScopedReportsPage,
     is_report_moderator,
@@ -612,6 +614,11 @@ pub use scoped_session_priorities::{
     ScopedSessionPrioritySpaceMute, ScopedSessionPriorityUpdate,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
+pub use seeder_budget::{
+    SEEDER_DOWNLOAD_BYTES_PER_SECOND, SEEDER_SESSIONS, SEEDER_START_QUIET,
+    SEEDER_UPLOAD_BYTES_PER_SECOND, SeederBudget, SeederPause, SharedRate,
+};
+pub use seeder_runtime::{SeederRuntime, SeederRuntimeConfig, SeederRuntimeError};
 pub use shared_content::{
     MAX_SHARED_CONTENT_PAGE, MAX_SHARED_CONTENT_SCAN, ScopedSharedContentPage, ScopedSharedEntry,
     ScopedSharedItem, SharedContentError, SharedContentKind, scoped_channel_shared_content,

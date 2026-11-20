@@ -85,6 +85,7 @@ const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
 
 mod bounded_runtime_tests;
 mod ordinary_route_tests;
+mod seeder_budget_tests;
 mod seeder_gate_tests;
 
 #[tokio::test(start_paused = true)]

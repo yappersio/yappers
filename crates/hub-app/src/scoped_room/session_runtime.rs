@@ -5970,18 +5970,22 @@ fn reconcile_targets_with_budget(
         let held_for_room = outbound_counts.get(&room_id).copied().unwrap_or(0)
             + in_flight.iter().filter(is_member_in_room).count()
             + cover_dials.len();
-        let target = priorities
-            .and_then(|priorities| priorities.allocation(app, room_id))
-            .map(|allocation| {
-                allocation
-                    .outbound_target
-                    .max(usize::from(allocation.visit_only))
-            })
-            .unwrap_or_else(|| {
-                app.scoped_room_runtime
-                    .viewing()
-                    .outbound_target(room_id, outbound_target_per_room)
-            });
+        let target = if app.serving_only() {
+            seeder_outbound_target(app.scoped_rooms().is_mirrored(room_id))
+        } else {
+            priorities
+                .and_then(|priorities| priorities.allocation(app, room_id))
+                .map(|allocation| {
+                    allocation
+                        .outbound_target
+                        .max(usize::from(allocation.visit_only))
+                })
+                .unwrap_or_else(|| {
+                    app.scoped_room_runtime
+                        .viewing()
+                        .outbound_target(room_id, outbound_target_per_room)
+                })
+        };
         let remaining = target.saturating_sub(held_for_room);
         if remaining == 0 {
             continue;
@@ -6778,6 +6782,36 @@ fn log_sibling_window_reset(key: SessionKey, attempts: u32) {
     }
 }
 
+/// Multi-account Seeder (owner decision 2026-11-20): how many outbound sessions a serving-only
+/// app keeps in a Space: the off-screen target in a Space its owner mirrors, none elsewhere,
+/// where it only answers whoever dials it.
+pub(super) const fn seeder_outbound_target(mirrored: bool) -> usize {
+    if mirrored {
+        super::viewing::OFF_SCREEN_OUTBOUND_TARGET
+    } else {
+        0
+    }
+}
+
+/// [`run_outbound_attempt_inner`] within the seeder budget's session permits: a seeder with
+/// none left dials nothing now, and the permit stays with the session it establishes.
+async fn run_outbound_attempt_toward(
+    app: Arc<HubApp>,
+    dialer: Arc<dyn ScopedDialer>,
+    device: Arc<DeviceKeyBundle>,
+    local_account_id: AccountId,
+    key: SessionKey,
+    toward: DialToward,
+) -> Result<ScopedSyncHandle, OutboundAttemptFailure> {
+    let Ok(permit) = app.scoped_room_runtime.seeder_session_permit() else {
+        return Err(OutboundAttemptFailure::Other);
+    };
+    let mut handle =
+        run_outbound_attempt_inner(app, dialer, device, local_account_id, key, toward).await?;
+    handle.hold_seeder_permit(permit);
+    Ok(handle)
+}
+
 /// One outbound attempt: resolve the peer's endpoints, dial and handshake
 /// (bounded by [`SCOPED_SESSION_ESTABLISH_DEADLINE`]), then hand the
 /// established session to [`spawn_scoped_sync`]. Fails with
@@ -6803,7 +6837,7 @@ fn log_sibling_window_reset(key: SessionKey, attempts: u32) {
 ///
 /// SW-4b: `toward` names which of the peer's devices it dials
 /// ([`DialToward`]).
-async fn run_outbound_attempt_toward(
+async fn run_outbound_attempt_inner(
     app: Arc<HubApp>,
     dialer: Arc<dyn ScopedDialer>,
     device: Arc<DeviceKeyBundle>,
@@ -7716,7 +7750,27 @@ async fn run_inbound_accept_inner(
             }
         };
     }
-    let handle = match super::join::establish_and_join_scoped_session_outcome(
+    // Multi-account Seeder: every seeder's sessions share the budget's permits; past them an
+    // inbound member is answered BUSY and tries another member.
+    let Ok(permit) = app.scoped_room_runtime.seeder_session_permit() else {
+        tracing::info!(
+            account = ?local_account_id,
+            room = ?room_id,
+            peer = ?peer_account_id,
+            reason = "seeder_budget",
+            "scoped session runtime: every seeder session permit is taken; refusing an inbound member"
+        );
+        if let Err(error) = sync::refuse_inbound_member_busy(&link).await {
+            tracing::debug!(
+                account = ?local_account_id,
+                room = ?room_id,
+                ?error,
+                "scoped session runtime: refusing a member past the seeder budget with BUSY failed"
+            );
+        }
+        return None;
+    };
+    let mut handle = match super::join::establish_and_join_scoped_session_outcome(
         app, link, session, device, None, now_ms,
     )
     .await
@@ -7737,6 +7791,7 @@ async fn run_inbound_accept_inner(
             return None;
         }
     };
+    handle.hold_seeder_permit(permit);
     Some(InboundEstablished {
         room_id,
         peer_account_id,

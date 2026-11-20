@@ -181,14 +181,15 @@ impl AccountProtocolServer {
 
     /// Multi-account Seeder: the endpoint, router and content serving of an inactive account
     /// that serves ([`AccountProtocolProfile::Seeder`]). `app` must already be serving-only
-    /// ([`HubApp::serving_only`]); a full app is refused before anything binds.
+    /// ([`HubApp::serving_only`]) and `content` carry the shared seeder budget; anything else is
+    /// refused before anything binds.
     pub(crate) async fn start_seeder(
         app: Arc<HubApp>,
         mode: EndpointMode,
         relays: &RelayChoice,
         content: &AccountContentRuntimeConfig,
     ) -> Result<(Self, ContentServePolicyRuntime), AccountProtocolServerError> {
-        if !app.serving_only() {
+        if !app.serving_only() || content.seeder_budget().is_none() {
             return Err(AccountProtocolServerError::SeederNeedsServingOnly);
         }
         Self::start_content_profile(app, mode, relays, content, AccountProtocolProfile::Seeder)
@@ -549,21 +550,28 @@ impl AccountProtocolServer {
             };
         }
         let content_runtime = content.map(|content| {
-            ContentServePolicyRuntime::spawn(
+            ContentServePolicyRuntime::spawn_with_seeder(
                 Arc::clone(&app),
                 identity.account_id(),
                 Arc::clone(&device),
                 identity.iroh_endpoint_id(),
                 content.blobs().clone(),
                 content.signals(),
+                content.seeder_budget(),
             )
         });
         if let (Some(content), Some(runtime)) = (content, content_runtime.as_ref()) {
-            builder = match builder.accept_blob_protocol(
-                content
-                    .blobs()
-                    .protocol_with_managed_admission(runtime.events()),
-            ) {
+            let blobs = content
+                .blobs()
+                .protocol_with_managed_admission(runtime.events());
+            // A seeder's endpoint has a relay client of its own: its relayed blobs are paced
+            // apart from the open account's.
+            let blobs = if profile == AccountProtocolProfile::Seeder {
+                blobs.with_relay_budget(hub_net::RelayBudget::new())
+            } else {
+                blobs
+            };
+            builder = match builder.accept_blob_protocol(blobs) {
                 Ok(builder) => builder,
                 Err(error) => {
                     if let Some(runtime) = content_runtime {
@@ -809,8 +817,9 @@ pub enum AccountProtocolServerError {
     /// The requested optional content worker was not constructed.
     #[error("requested content runtime is unavailable")]
     ContentRuntimeUnavailable,
-    /// Multi-account Seeder: a seeder server starts only for a serving-only app.
-    #[error("a seeder server needs a serving-only app")]
+    /// Multi-account Seeder: a seeder server starts only for a serving-only app, within the
+    /// shared seeder budget.
+    #[error("a seeder server needs a serving-only app and the seeder budget")]
     SeederNeedsServingOnly,
     #[error(transparent)]
     DmTyping(#[from] crate::DmTypingError),
@@ -1034,7 +1043,9 @@ mod tests {
         let blobs = hub_net::FilesystemBlobStore::load(blobs_dir.path())
             .await
             .unwrap();
-        let content = crate::AccountContentRuntimeConfig::new(blobs.clone(), signals);
+        let budget = Arc::new(crate::SeederBudget::new(signals.clone()));
+        let content = crate::AccountContentRuntimeConfig::new(blobs.clone(), signals)
+            .with_seeder_budget(budget);
         let refused = AccountProtocolServer::start_seeder(
             Arc::clone(&app),
             EndpointMode::LocalOnly,
