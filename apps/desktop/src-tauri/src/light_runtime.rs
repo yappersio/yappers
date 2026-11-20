@@ -143,7 +143,7 @@ pub(crate) fn slot_is_eligible(entry: &AccountEntry, directory: &Path, now_ms: u
 
 /// Whether the slot's device vault is sealed with the app password. Reads the vault files only:
 /// no store and no vault is opened. A slot without a readable device record is not started.
-fn vault_needs_password(directory: &Path) -> bool {
+pub(crate) fn vault_needs_password(directory: &Path) -> bool {
     let records = match hub_store::read_vault_records(directory) {
         Ok(records) => records,
         Err(error) => {
@@ -373,6 +373,28 @@ impl InactiveRuntime {
                 .await
                 .map_err(|error| InactiveRuntimeError::Start(error.to_string()))?,
         );
+        // A failed start drops its clones of the slot's app, but a task it spawned may drop one
+        // a moment later on its own runtime: the host opens or wipes the slot only once it is
+        // free, as after a stop.
+        let app = Arc::downgrade(state.app());
+        let started =
+            Self::start_opened(slot.clone(), directory, state, now_ms, sink, seeder).await;
+        if started.is_err() {
+            let deadline = tokio::time::Instant::now() + INACTIVE_STOP_TIMEOUT;
+            wait_store_released(&app, &slot, deadline).await;
+        }
+        started
+    }
+
+    /// The rest of a start, over the slot's opened store.
+    async fn start_opened(
+        slot: SlotId,
+        directory: &Path,
+        state: Arc<DesktopState>,
+        now_ms: u64,
+        sink: Arc<dyn LightNoticeSink>,
+        seeder: Option<SeederStart>,
+    ) -> Result<Self, InactiveRuntimeError> {
         // Owner decision 2026-11-20: every inactive runtime authors nothing, Light too.
         state.app().set_serving_only();
         let serving = match seeder {
@@ -517,13 +539,23 @@ impl InactiveRuntime {
         // runtime (the seeder's run on the shared pool): wait for the last one, within the bound.
         let app = Arc::downgrade(self.state.app());
         drop(self.state);
-        while app.strong_count() > 0 {
-            if tokio::time::Instant::now() >= deadline {
-                tracing::warn!(slot = %self.slot.as_str(), "inactive runtime: the store was still held at the stop bound");
-                break;
-            }
-            tokio::time::sleep(STORE_RELEASE_POLL).await;
+        wait_store_released(&app, &self.slot, deadline).await;
+    }
+}
+
+/// Waits, until `deadline`, for the last clone of a slot's app (and with it its store and
+/// `.hub.lock`) to be dropped.
+async fn wait_store_released(
+    app: &std::sync::Weak<hub_app::HubApp>,
+    slot: &SlotId,
+    deadline: tokio::time::Instant,
+) {
+    while app.strong_count() > 0 {
+        if tokio::time::Instant::now() >= deadline {
+            tracing::warn!(slot = %slot.as_str(), "inactive runtime: the store was still held at the stop bound");
+            return;
         }
+        tokio::time::sleep(STORE_RELEASE_POLL).await;
     }
 }
 
