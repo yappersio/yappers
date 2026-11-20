@@ -221,6 +221,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "webxdc_update_cursors",
     "webxdc_update_rates",
     "webxdc_pending_updates",
+    "webxdc_removed_instances",
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistedRowsFingerprint {
@@ -334,7 +335,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            227 + crate::mailbox::schema::TABLES.len()
+            228 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

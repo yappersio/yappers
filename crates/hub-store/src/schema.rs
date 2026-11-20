@@ -619,6 +619,11 @@ pub(crate) const WEBXDC_UPDATE_RATES: TableDefinition<&[u8], &[u8]> =
 // Updates that arrived before the DM that carries their instance.
 pub(crate) const WEBXDC_PENDING_UPDATES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_pending_updates");
+/// Review M2: an instance its owner removed from the chat, account || instance -> the
+/// instance message's delivery id, so a re-delivered instance message never recreates it.
+/// It goes with the instance message (`webxdc_removed_instances`).
+pub(crate) const WEBXDC_REMOVED_INSTANCES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_removed_instances");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.

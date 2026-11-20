@@ -1129,16 +1129,32 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(outcome)
     }
 
-    /// Delete the instance, its updates, its indexes and its storage row.
-    pub fn delete_instance(
+    /// "Remove from this chat" (review M2): delete the instance, its updates, its indexes
+    /// and its storage row, and leave a tombstone, so a re-delivered instance message (a
+    /// sibling's history copy, a share copy, a repair) never recreates the app with a reset
+    /// sequence and a later update for it is dropped. The tombstone goes with the message.
+    pub fn remove_instance(
         &self,
         account: AccountId,
         instance: &WebxdcInstanceId,
     ) -> Result<bool, WebxdcStateError> {
         let write = crate::durable_write(&self.store.database())?;
-        let removed = delete_instance_in_write(&write, account, instance)?;
+        let Some(record) = instance_in_write(&write, account, instance)? else {
+            return Ok(false);
+        };
+        delete_instance_in_write(&write, account, instance)?;
+        let key = instance_key(account, instance);
+        write.open_table(schema::WEBXDC_REMOVED_INSTANCES)?.insert(
+            key.as_slice(),
+            record.message_delivery_id.as_bytes().as_slice(),
+        )?;
+        // The message index stays, so deleting the instance message finds the tombstone.
+        write.open_table(schema::WEBXDC_INSTANCE_MESSAGES)?.insert(
+            message_key(account, record.message_delivery_id).as_slice(),
+            instance.as_slice(),
+        )?;
         write.commit()?;
-        Ok(removed)
+        Ok(true)
     }
 
     /// Delete `account`'s waiting updates past their TTL at `now_ms`, in one write: the
@@ -1224,6 +1240,9 @@ pub(crate) fn insert_instance_in_write_at(
             return Ok(false);
         }
     }
+    if is_removed_in_write(write, record.account, &record.instance)? {
+        return Ok(false);
+    }
     let row = encode_instance(record)?;
     write
         .open_table(schema::WEBXDC_INSTANCES)?
@@ -1255,7 +1274,26 @@ pub(crate) fn delete_for_message_in_write(
             .map_err(|_| WebxdcStateError::Corrupt("instance message index is invalid"))?
     };
     delete_instance_in_write(write, account, &instance)?;
+    // A removed instance kept only its tombstone and this index: both go with the message.
+    write
+        .open_table(schema::WEBXDC_REMOVED_INSTANCES)?
+        .remove(instance_key(account, &instance).as_slice())?;
+    write
+        .open_table(schema::WEBXDC_INSTANCE_MESSAGES)?
+        .remove(message_key(account, delivery).as_slice())?;
     Ok(Some(instance))
+}
+
+/// Whether the owner removed `instance` from its chat (review M2).
+fn is_removed_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+) -> Result<bool, WebxdcStateError> {
+    Ok(write
+        .open_table(schema::WEBXDC_REMOVED_INSTANCES)?
+        .get(instance_key(account, instance).as_slice())?
+        .is_some())
 }
 
 /// Remove every row one instance owns. Returns whether the instance existed.
@@ -1447,6 +1485,10 @@ pub(crate) fn append_update_in_write(
             .transpose()?
     };
     let Some(mut record) = record else {
+        // A removed app takes no update and keeps none waiting.
+        if is_removed_in_write(write, account, instance)? {
+            return Ok(WebxdcUpdateOutcome::UnknownInstance);
+        }
         if serde_json::from_slice::<serde_json::Value>(&payload).is_err() {
             return Ok(WebxdcUpdateOutcome::InvalidPayload);
         }
@@ -2416,6 +2458,61 @@ mod tests {
                 .is_some(),
             "another instance keeps its row"
         );
+    }
+
+    /// Review M2: "Remove from this chat" leaves a tombstone. A re-delivered instance
+    /// message (a sibling's history copy, a share copy, a repair) does not bring the app
+    /// back with a reset sequence, and a later update for it is dropped instead of waiting.
+    /// Deleting the instance message clears the tombstone with the conversation's rows.
+    #[test]
+    fn a_removed_instance_stays_removed_until_its_message_goes() {
+        let (store, _temp) = open();
+        let key = test_key();
+        store.set_webxdc_storage_key(Some(key.clone()));
+        let limit = hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT;
+        append(&store, DEVICE, 1, r#"{"n":1}"#, limit);
+        assert!(
+            store
+                .webxdc_state()
+                .remove_instance(ACCOUNT, &INSTANCE)
+                .unwrap()
+        );
+        let write = crate::durable_write(&store.database()).unwrap();
+        assert!(
+            !insert_instance_in_write(&write, &key, &record()).unwrap(),
+            "a re-delivered instance message does not recreate the removed app"
+        );
+        write.commit().unwrap();
+        assert!(
+            store
+                .webxdc_state()
+                .instance(ACCOUNT, &INSTANCE)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            append(&store, DEVICE, 2, r#"{"n":2}"#, limit),
+            WebxdcUpdateOutcome::UnknownInstance,
+            "an update for a removed app is dropped, not buffered"
+        );
+        assert!(
+            store
+                .webxdc_state()
+                .pending_updates(ACCOUNT, &INSTANCE)
+                .unwrap()
+                .is_empty()
+        );
+        // The instance message itself goes: so does the tombstone.
+        assert_eq!(
+            store
+                .webxdc_state()
+                .delete_for_message(ACCOUNT, DELIVERY)
+                .unwrap(),
+            Some(INSTANCE)
+        );
+        let write = crate::durable_write(&store.database()).unwrap();
+        assert!(insert_instance_in_write(&write, &key, &record()).unwrap());
+        write.commit().unwrap();
     }
 
     #[test]

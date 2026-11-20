@@ -67,7 +67,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 259] = [
+const EXPECTED_TABLES: [&str; 260] = [
     "mailbox_checks",
     "mailbox_updates",
     "space_private_report_meta",
@@ -327,6 +327,7 @@ const EXPECTED_TABLES: [&str; 259] = [
     "webxdc_update_cursors",
     "webxdc_update_rates",
     "webxdc_pending_updates",
+    "webxdc_removed_instances",
 ];
 
 fn table_names(path: std::path::PathBuf) -> BTreeSet<String> {
@@ -552,7 +553,7 @@ fn the_reader_level_is_stamped_and_unknown_meta_keys_are_tolerated() {
 /// update table reads instead of failing.
 #[test]
 fn a_same_stamp_store_without_the_mini_app_tables_gains_them_and_dm_history_loads() {
-    const TABLES: [&str; 7] = [
+    const TABLES: [&str; 8] = [
         "webxdc_instances",
         "webxdc_instance_messages",
         "webxdc_updates",
@@ -560,6 +561,7 @@ fn a_same_stamp_store_without_the_mini_app_tables_gains_them_and_dm_history_load
         "webxdc_update_cursors",
         "webxdc_update_rates",
         "webxdc_pending_updates",
+        "webxdc_removed_instances",
     ];
     let temp = tempfile::tempdir().unwrap();
     let database = store_at_version(temp.path(), CURRENT_SCHEMA_VERSION);

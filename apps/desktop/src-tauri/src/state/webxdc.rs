@@ -363,8 +363,9 @@ impl DesktopState {
         Ok(update)
     }
 
-    /// Delete one instance of `account` on this device: the instance row,
-    /// its updates, indexes and storage row, in one write.
+    /// Remove one instance of `account` from its chat on this device: the
+    /// instance row, its updates and storage row go, and a tombstone keeps a
+    /// re-delivered instance message from bringing it back, in one write.
     pub(crate) fn webxdc_remove_instance(
         &self,
         account: AccountId,
@@ -373,7 +374,7 @@ impl DesktopState {
         self.app
             .store()
             .webxdc_state()
-            .delete_instance(account, instance)
+            .remove_instance(account, instance)
             .map(|_| ())
             .map_err(|_| WebxdcHostError::StateUnavailable)
     }
