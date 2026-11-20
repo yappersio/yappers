@@ -499,6 +499,41 @@ impl RunnerSlot {
         Ok(self.status())
     }
 
+    /// Move the native view to the host chrome's content box.
+    pub(crate) async fn set_bounds(
+        &self,
+        app: &AppHandle,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<WebxdcStatus, CommandError> {
+        let _operation = self.operation.lock().await;
+        if !self.is_open() {
+            return Err(CommandError::from_code("webxdc_not_open"));
+        }
+        on_ui_thread(app, move || {
+            OPEN_VIEW.with(|slot| {
+                let slot = slot.borrow();
+                let Some(open) = slot.as_ref() else {
+                    return Err("the mini app view is not open".to_owned());
+                };
+                open.view
+                    .set_bounds(Rect {
+                        position: LogicalPosition::new(x, y).into(),
+                        size: LogicalSize::new(width, height).into(),
+                    })
+                    .map_err(|error| format!("the mini app view could not be moved: {error}"))
+            })
+        })
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "the mini app view bounds could not be changed");
+            CommandError::from_code("webxdc_not_open")
+        })?;
+        Ok(self.status())
+    }
+
     /// Keep the host status in step with the native view.
     fn record_visibility(&self, visible: bool, native: bool) {
         let mut host = lock_host(&self.host);

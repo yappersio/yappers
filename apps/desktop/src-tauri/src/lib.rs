@@ -586,6 +586,8 @@ pub fn run() {
             webxdc::webxdc_open,
             webxdc::webxdc_close,
             webxdc::webxdc_set_visible,
+            webxdc::webxdc_set_bounds,
+            webxdc::webxdc_remove_instance,
             webxdc::webxdc_status,
             webxdc::webxdc_forget_instance,
             webxdc::webxdc_instances,

@@ -260,13 +260,18 @@ pub(crate) struct WebxdcInstanceDto {
     pub(crate) bundle_file_name: String,
     pub(crate) bundle_bytes: u64,
     pub(crate) stored_updates: u32,
+    /// The bytes the instance's stored updates take (payloads and summaries).
+    pub(crate) stored_bytes: u64,
     pub(crate) last_serial: u64,
     pub(crate) last_seen_serial: u64,
+    /// The newest update's summary line, shown as plain text on the card;
+    /// `None` when that update set none or no update exists.
+    pub(crate) summary: Option<String>,
 }
 
 impl WebxdcInstanceDto {
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn of(record: &hub_store::WebxdcInstance) -> Self {
+    fn of(record: &hub_store::WebxdcInstance, summary: Option<String>) -> Self {
         Self {
             instance: record.instance_hex(),
             peer_account_id: crate::state::encode_id(record.peer.as_bytes()),
@@ -281,10 +286,59 @@ impl WebxdcInstanceDto {
             bundle_file_name: record.bundle.file_name.clone(),
             bundle_bytes: record.bundle.plaintext_bytes,
             stored_updates: record.stored_updates,
+            stored_bytes: record.stored_bytes,
             last_serial: record.next_serial.saturating_sub(1),
             last_seen_serial: record.last_seen_serial,
+            summary,
         }
     }
+}
+
+/// The summary of the instance's newest update: one row read, so the card
+/// line costs the same whatever the instance's history. Unreadable rows (a
+/// device that is not unlocked yet) show no summary.
+#[cfg(desktop)]
+fn latest_summary(state: &Active, record: &hub_store::WebxdcInstance) -> Option<String> {
+    let last = record
+        .next_serial
+        .checked_sub(1)
+        .filter(|serial| *serial > 0)?;
+    let update = state
+        .webxdc_updates_after(record.account, &record.instance_hex(), last - 1, 1)
+        .ok()?
+        .into_iter()
+        .next()?;
+    card_summary(&update.summary)
+}
+
+/// The card shows the summary as one clipped plain-text line: control and
+/// bidirectional formatting characters become spaces, so app text can neither
+/// break the card's line nor reorder the host's text around it.
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn card_summary(summary: &str) -> Option<String> {
+    const CARD_SUMMARY_CHARS: usize = 160;
+    let line: String = summary
+        .chars()
+        .map(|character| {
+            if character.is_control() || is_bidi_format(character) {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(CARD_SUMMARY_CHARS)
+        .collect();
+    let line = line.trim();
+    (!line.is_empty()).then(|| line.to_owned())
+}
+
+/// The Unicode bidirectional marks, embeddings, overrides and isolates.
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn is_bidi_format(character: char) -> bool {
+    matches!(
+        character,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// Every mini app instance of the current account, optionally one
@@ -323,7 +377,10 @@ pub(crate) async fn webxdc_instances(
                 .cmp(&right.created_at_ms)
                 .then_with(|| left.instance.cmp(&right.instance))
         });
-        Ok(instances.iter().map(WebxdcInstanceDto::of).collect())
+        Ok(instances
+            .iter()
+            .map(|record| WebxdcInstanceDto::of(record, latest_summary(&state, record)))
+            .collect())
     }
 }
 
@@ -350,7 +407,8 @@ pub(crate) async fn webxdc_instance(
         if state.chat_lock_blocks(hub_store::ChatLockTarget::dm(record.peer)) {
             return Err(CommandError::from_code("chat_locked"));
         }
-        Ok(WebxdcInstanceDto::of(&record))
+        let summary = latest_summary(&state, &record);
+        Ok(WebxdcInstanceDto::of(&record, summary))
     }
 }
 
@@ -567,6 +625,81 @@ pub(crate) async fn webxdc_set_visible(
     {
         let _ = (app, visible);
         Err(CommandError::from_code("webxdc_unavailable"))
+    }
+}
+
+/// Where the pane's content box is now, in the main window's CSS pixels.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub(crate) struct WebxdcBoundsRequest {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+}
+
+/// Move the native view to the pane's content box. The host chrome calls
+/// this whenever the box moves or resizes, so the view never covers it.
+#[tauri::command]
+pub(crate) async fn webxdc_set_bounds(
+    app: AppHandle,
+    request: WebxdcBoundsRequest,
+) -> Result<WebxdcStatus, CommandError> {
+    validate_rect(request.x, request.y, request.width, request.height)?;
+    #[cfg(desktop)]
+    {
+        if !runner::availability().available {
+            return Err(CommandError::from_code("webxdc_unavailable"));
+        }
+        status_slot()
+            .runner
+            .set_bounds(&app, request.x, request.y, request.width, request.height)
+            .await
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Err(CommandError::from_code("webxdc_unavailable"))
+    }
+}
+
+/// Remove one instance from this device: close its view when it is the one
+/// running, then delete the instance, its updates and its storage. The
+/// conversation's other devices and the peer keep theirs.
+#[tauri::command]
+pub(crate) async fn webxdc_remove_instance(
+    app: AppHandle,
+    state: Active,
+    instance: String,
+) -> Result<(), CommandError> {
+    validate_instance(&instance)?;
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, state);
+        Err(CommandError::from_code("webxdc_unavailable"))
+    }
+    #[cfg(desktop)]
+    {
+        let account = state
+            .event_account_id()
+            .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
+        let record = state
+            .webxdc_instance(account, &instance)
+            .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
+            .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
+        if state.chat_lock_blocks(hub_store::ChatLockTarget::dm(record.peer)) {
+            return Err(CommandError::from_code("chat_locked"));
+        }
+        if status_slot().runner.status().instance.as_deref() == Some(instance.as_str()) {
+            let _ = status_slot().runner.close(&app).await;
+        }
+        state
+            .webxdc_remove_instance(account, &record.instance)
+            .map_err(|error| {
+                tracing::warn!(?error, "mini app instance could not be removed");
+                CommandError::from_code("webxdc_storage_unavailable")
+            })
     }
 }
 
@@ -967,6 +1100,35 @@ pub(crate) fn spawn_update_forwarder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_card_summary_is_one_clipped_plain_line() {
+        assert_eq!(card_summary(""), None);
+        assert_eq!(
+            card_summary(
+                "  
+	 "
+            ),
+            None
+        );
+        assert_eq!(
+            card_summary(
+                "3 of 5 done
+next: milk"
+            )
+            .as_deref(),
+            Some("3 of 5 done next: milk")
+        );
+        assert_eq!(
+            card_summary("a\u{202E}b\u{2066}c").as_deref(),
+            Some("a b c")
+        );
+        let long = "a".repeat(400);
+        assert_eq!(
+            card_summary(&long).map(|line| line.chars().count()),
+            Some(160)
+        );
+    }
 
     #[tokio::test]
     async fn the_runner_close_finishes_before_the_network_shutdown_and_task_stop() {

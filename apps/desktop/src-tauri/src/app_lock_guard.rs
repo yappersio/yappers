@@ -177,6 +177,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "web_storage_purge_pending",
     "webxdc_close",
     "webxdc_platform_status",
+    "webxdc_set_bounds",
     "webxdc_set_visible",
     "webxdc_status",
 ];
@@ -481,6 +482,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "webxdc_e2e_write_report",
     "webxdc_forget_instance",
     "webxdc_open",
+    "webxdc_remove_instance",
     "webxdc_send_instance",
     "webxdc_instances",
     "webxdc_instance",
