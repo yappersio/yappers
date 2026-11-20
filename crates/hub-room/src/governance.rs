@@ -28,8 +28,8 @@
 //!   its read names as seen: their pointwise maximum, plus a write's own dot.
 //!   A named head must write the subject, and a write whose join already
 //!   holds its own chain at or past its dot is refused. A head pruned to a
-//!   stub contributes nothing, and a chain the clock then omits falls back to
-//!   the causal past.
+//!   stub contributes the write clock the stub kept for that subject, so a
+//!   pruned head never makes the clock fall back to the causal past.
 //!
 //! `Reject` is only ever self-contained invalidity -- shape, clocks, chain
 //! continuity, a record the action names being of the wrong kind or for
@@ -276,8 +276,8 @@ mod graph;
 #[cfg(test)]
 pub(crate) use checkpoint::{
     without_coverage_cross_check, without_digest_cross_check, without_frontier_cross_check,
-    without_live_digest_cross_check, without_live_digest_fast_path, without_stub_cross_check,
-    without_stub_delta_cross_check,
+    without_live_digest_cross_check, without_live_digest_fast_path, without_space_rows_cross_check,
+    without_stub_cross_check, without_stub_delta_cross_check,
 };
 
 /// Test-only: whether an acceptance binds to an invite through the decoded
@@ -308,10 +308,17 @@ pub(crate) fn with_whole_loss_frontiers<T>(run: impl FnOnce() -> T) -> T {
 }
 #[cfg(test)]
 pub(crate) use graph::{
-    without_frontier_index, without_frontier_index_cross_check, without_newest_loss_cross_check,
-    without_reduced_frontier_cross_check, without_self_denial_cross_check,
-    without_self_denial_index,
+    without_frontier_index, without_frontier_index_cross_check, without_link_class_index,
+    without_newest_loss_cross_check, without_reduced_frontier_cross_check,
+    without_self_denial_cross_check, without_self_denial_index,
 };
+#[cfg(test)]
+pub(crate) use rules::{
+    without_enders_memo, without_join_denial_index, without_live_incarnation_index,
+    without_ownership_chain_memo, without_unseen_reads, without_unseen_skip_cross_check,
+};
+#[cfg(test)]
+pub(crate) use state::{without_incarnation_parts, without_kept_space_rows};
 mod input;
 mod member_chains;
 mod rules;
@@ -346,7 +353,7 @@ pub use view::GovernanceSnapshot;
 
 use cuts::Cuts;
 use graph::{Graph, NodeId, Watch};
-use rules::Ctx;
+use rules::{Ctx, JudgedReads, Unseen};
 use state::StateTracker;
 
 /// How far ahead of the receiver's clock a record may be dated before it
@@ -553,6 +560,10 @@ pub(crate) struct GovernanceMeasurement {
     pub(crate) loss_frontier_bases: u64,
     pub(crate) loss_frontier_full_walks: u64,
     pub(crate) trim_nanos: u64,
+    pub(crate) insert_state_nanos: u64,
+    pub(crate) propagate_nanos: u64,
+    pub(crate) store_nanos: u64,
+    pub(crate) mark_nanos: u64,
     pub(crate) trim_visited: u64,
     pub(crate) checkpoint_reaches_visits: u64,
     pub(crate) digest_replays: u64,
@@ -603,7 +614,9 @@ fn derived_frontier_size(frontier: &graph::Derived) -> (usize, usize) {
         + public_entries * size_of::<RoomOperationId>()
         + frontier.maxima.len() * size_of::<(usize, Vec<graph::NodeId>)>()
         + index_entries * size_of::<graph::NodeId>()
-        + frontier.stubbed.len() * size_of::<(usize, (u64, RoomOperationId))>();
+        + frontier.stubbed.len() * size_of::<(usize, Vec<(u64, RoomOperationId)>)>()
+        + frontier.stubbed.values().map(Vec::len).sum::<usize>()
+            * size_of::<(u64, RoomOperationId)>();
     (entries, bytes)
 }
 
@@ -618,6 +631,18 @@ pub struct GovernanceEvaluator {
     readers: BTreeMap<Watch, BTreeSet<NodeId>>,
     /// What each record's last judgment read, by record.
     reads: Vec<Vec<Watch>>,
+    /// The watches each record's last judgment read only through a site that
+    /// ignores some of the bucket's records, sorted, with what those sites
+    /// ignore (round 9): a change to an ignored record does not judge the
+    /// reader again ([`Self::dependents`]).
+    unseen: Vec<Vec<(Watch, Box<[Unseen]>)>>,
+    /// Test-only: the readers a change did not judge again for an unseen-only
+    /// read since the last batch, judged again at its end by the oracle.
+    #[cfg(test)]
+    skipped: std::sync::Mutex<BTreeSet<NodeId>>,
+    /// Test-only: how many times a change did not judge a reader again.
+    #[cfg(test)]
+    skips: std::sync::atomic::AtomicU64,
     /// Records a batch stopped re-judging at [`MAX_VERDICT_CHANGES`], judged
     /// again first thing next time.
     deferred: BTreeSet<NodeId>,
@@ -631,7 +656,7 @@ pub struct GovernanceEvaluator {
 #[cfg(test)]
 /// The action kind a judgment is tallied under in the A3 measurement: the
 /// variant name, without the payload's `Debug` formatting.
-fn action_kind(
+pub(super) fn action_kind(
     action: &hub_core::room_scoped_control::DecodedRoomScopedControlAction,
 ) -> &'static str {
     use hub_core::room_scoped_control::DecodedRoomScopedControlAction as Action;
@@ -704,6 +729,11 @@ impl GovernanceEvaluator {
             cuts: Cuts::default(),
             readers: BTreeMap::new(),
             reads: Vec::new(),
+            unseen: Vec::new(),
+            #[cfg(test)]
+            skipped: std::sync::Mutex::new(BTreeSet::new()),
+            #[cfg(test)]
+            skips: std::sync::atomic::AtomicU64::new(0),
             deferred: BTreeSet::new(),
             future_dated: BTreeSet::new(),
             tracker: None,
@@ -751,6 +781,30 @@ impl GovernanceEvaluator {
         self.graph
             .judgments
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    /// How many incarnation rows the kept state computed (round 11).
+    pub(crate) fn incarnation_rows_computed(&self) -> u64 {
+        self.tracker
+            .as_ref()
+            .map_or(0, StateTracker::incarnation_rows_computed)
+    }
+
+    #[cfg(test)]
+    /// How many times the ownership chain was walked rather than read from
+    /// the rules memo (round 9).
+    pub(crate) fn ownership_chain_walks(&self) -> u64 {
+        self.graph
+            .ownership_chain_walks
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    /// How many times a change did not judge a reader again because every
+    /// site that read the changed record's bucket ignores it (round 9).
+    pub(crate) fn unseen_skips(&self) -> u64 {
+        self.skips.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -834,6 +888,10 @@ impl GovernanceEvaluator {
             loss_frontier_bases: self.graph.loss_frontier_bases.load(Relaxed),
             loss_frontier_full_walks: self.graph.loss_frontier_full_walks.load(Relaxed),
             trim_nanos: self.graph.trim_nanos.load(Relaxed),
+            insert_state_nanos: self.graph.insert_state_nanos.load(Relaxed),
+            propagate_nanos: self.graph.propagate_nanos.load(Relaxed),
+            store_nanos: self.graph.store_nanos.load(Relaxed),
+            mark_nanos: self.graph.mark_nanos.load(Relaxed),
             trim_visited: self.graph.trim_visited.load(Relaxed),
             checkpoint_reaches_visits: self.graph.checkpoint_reaches_visits.load(Relaxed),
             digest_replays: self.graph.digest_replays.load(Relaxed),
@@ -1109,6 +1167,8 @@ impl GovernanceEvaluator {
         // the batch is current again.
         self.graph.live_state_ready = false;
         let mut added = Vec::new();
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         for record in records {
             let operation_id = record.operation.unsigned.operation_id;
             match self.store(record) {
@@ -1116,6 +1176,11 @@ impl GovernanceEvaluator {
                 Err(refusal) => report.refused.push((operation_id, refusal)),
             }
         }
+        #[cfg(test)]
+        self.graph.store_nanos.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if added.is_empty() {
             return report;
         }
@@ -1130,10 +1195,18 @@ impl GovernanceEvaluator {
         // Take the live state while the new records still wait: a checkpoint
         // covering the graph before this batch has it for free (B7). The
         // state is refreshed again once the batch has judged.
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         if checkpoint_added && self.tracker.is_some() {
             let _ = self.current_state();
         }
+        #[cfg(test)]
+        self.graph.insert_state_nanos.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.reads.resize(self.graph.nodes.len(), Vec::new());
+        self.unseen.resize(self.graph.nodes.len(), Vec::new());
         #[cfg(test)]
         let started = std::time::Instant::now();
         let settled = self.graph.settle(&added);
@@ -1143,16 +1216,39 @@ impl GovernanceEvaluator {
             std::sync::atomic::Ordering::Relaxed,
         );
         let mut dirty = BTreeSet::new();
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         for node in added.iter().chain(&settled) {
             self.mark(&mut dirty, *node);
             self.mark_dependents(&mut dirty, *node);
             touch(&mut self.tracker, &self.graph, *node);
+            // A record stored or made present changes what a kept rules value
+            // read by id or through a bucket, whatever its verdict.
+            self.cuts
+                .memo
+                .invalidate(&self.graph, &Watch::Id(self.graph.nodes[*node].id()));
+            for watch in self.graph.touched(*node) {
+                self.cuts.memo.invalidate(&self.graph, &watch);
+            }
         }
+        self.wake_chain_readers(&mut dirty);
         for node in self.cuts.add(&self.graph, &settled) {
             self.mark(&mut dirty, node);
             touch(&mut self.tracker, &self.graph, node);
         }
+        #[cfg(test)]
+        self.graph.mark_nanos.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         report.capped = self.propagate(dirty, &mut report.changed);
+        #[cfg(test)]
+        self.graph.propagate_nanos.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         #[cfg(test)]
         if forced_capped_inserts() {
             report.capped = report.capped.max(1);
@@ -1165,9 +1261,16 @@ impl GovernanceEvaluator {
             started.elapsed().as_nanos() as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         if checkpoint_added && self.tracker.is_some() {
             let _ = self.current_state();
         }
+        #[cfg(test)]
+        self.graph.insert_state_nanos.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.graph.release_stale_digest_scratch(self.now_ms);
         report
     }
@@ -1207,13 +1310,51 @@ impl GovernanceEvaluator {
             }
             touch(&mut self.tracker, &self.graph, *node);
         }
+        // A removed denial or incarnation may change what any denial of its
+        // subject ends, and which denials end any incarnation of it (round
+        // 11): both are read through notifications no record's watch reaches.
+        {
+            use hub_core::room_scoped_control::DecodedRoomScopedControlAction as Action;
+            let accounts: BTreeSet<AccountId> = removed
+                .iter()
+                .filter_map(|node| match &self.graph.nodes[*node].action {
+                    Action::Denial(denial) => Some(denial.subject_account_id),
+                    Action::TargetInviteAccepted(acceptance) => Some(acceptance.target_account_id),
+                    _ => None,
+                })
+                .collect();
+            for account in accounts {
+                for incarnation in rules::incarnation_records_of(&self.graph, account) {
+                    let watch = Watch::IncarnationEnds(self.graph.nodes[incarnation].id());
+                    for reader in self.readers.get(&watch).into_iter().flatten() {
+                        if !removed.contains(reader) {
+                            self.mark(&mut dirty, *reader);
+                        }
+                    }
+                    if let Some(tracker) = &mut self.tracker {
+                        tracker.touch(watch);
+                    }
+                }
+                if let Some(tracker) = &mut self.tracker {
+                    for denial in every_denial_of(&self.graph, account) {
+                        tracker.touch(Watch::DenialEnds(self.graph.nodes[denial].id()));
+                    }
+                }
+            }
+        }
         for node in &removed {
             let record = &self.graph.nodes[*node];
             report.removed.push(GovernanceInput {
                 operation: Arc::clone(&record.operation),
                 header: record.header.clone(),
             });
-            self.replace_reads(*node, Vec::new());
+            self.replace_reads(
+                *node,
+                JudgedReads {
+                    watches: Vec::new(),
+                    unseen: Vec::new(),
+                },
+            );
             self.deferred.remove(node);
             self.future_dated.remove(node);
         }
@@ -1225,6 +1366,10 @@ impl GovernanceEvaluator {
                 touch(&mut self.tracker, &self.graph, loss);
             }
         }
+        // The new shape drops the kept ownership chain; its readers read it
+        // through no record's watch, so they are judged again here.
+        self.cuts.memo.drop_chain(&self.graph);
+        self.wake_chain_readers(&mut dirty);
         self.propagate(dirty, &mut report.changed);
         if self.graph.removed_slots() * 2 > self.graph.by_id.len() {
             self.compact();
@@ -1254,6 +1399,19 @@ impl GovernanceEvaluator {
             .map(|(_, reads)| reads)
             .collect();
         self.reads.resize(self.graph.nodes.len(), Vec::new());
+        let unseen = std::mem::take(&mut self.unseen);
+        self.unseen = unseen
+            .into_iter()
+            .enumerate()
+            .filter(|(node, _)| new(node).is_some())
+            .map(|(_, unseen)| unseen)
+            .collect();
+        self.unseen.resize(self.graph.nodes.len(), Vec::new());
+        #[cfg(test)]
+        self.skipped
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
         for readers in self.readers.values_mut() {
             *readers = readers.iter().filter_map(new).collect();
         }
@@ -1272,6 +1430,12 @@ impl GovernanceEvaluator {
         let mut dirty = BTreeSet::new();
         for node in &self.future_dated {
             self.mark(&mut dirty, *node);
+        }
+        // A future-dated record's gate reads the clock, and so may the kept
+        // ownership chain's walk.
+        if !self.future_dated.is_empty() {
+            self.cuts.memo.drop_chain(&self.graph);
+            self.wake_chain_readers(&mut dirty);
         }
         let judged = !dirty.is_empty();
         let mut changed = BTreeSet::new();
@@ -1351,10 +1515,11 @@ impl GovernanceEvaluator {
     /// (P-FORWARD-COMPAT slice 4; see "Records this build cannot apply").
     #[must_use]
     pub fn update_required(&self) -> bool {
+        let ctx = rules::Ctx::new(&self.graph, &self.cuts, self.now_ms);
         self.graph
             .bucket(Watch::CriticalUnknown)
             .iter()
-            .any(|node| self.graph.nodes[*node].verdict.is_admitted())
+            .any(|node| self.graph.nodes[*node].verdict.is_admitted() && ctx.manages_space(*node))
     }
 
     /// Whether an anchor naming `heads` holds the loss `loss` (P-SPACE-AUTHZ
@@ -1495,6 +1660,12 @@ impl GovernanceEvaluator {
         let Some(chain) = self.graph.chain_of(operation) else {
             return false;
         };
+        // Fewer stored records than the bound on the chain cannot reach it
+        // above any floor, so the floors, which read every incarnation's
+        // takers, are not derived (round 10).
+        if self.graph.chains[chain].nodes.len() < REMOVED_CHAIN_BOUND {
+            return false;
+        }
         let ctx = self.quiet();
         let floors = ctx.removal_floor(chain);
         if floors.is_empty() {
@@ -1536,14 +1707,142 @@ impl GovernanceEvaluator {
         }
     }
 
-    /// Every record whose last judgment read `node`.
+    /// Tells the state tracker which denials' ended incarnations may have
+    /// changed with `node`'s effect (round 11, see
+    /// `Ctx::denial_ended_incarnations`): every denial of the subject when a
+    /// denial lost effect, or gained it while another holds it in its
+    /// frontier, or an incarnation lost effect; the denials a new effective
+    /// incarnation may not have seen. A new denial no other holds changes
+    /// no other denial's answer, and its own row follows its own change.
+    fn touch_denial_ends(&mut self, node: NodeId, was_effective: bool) {
+        use hub_core::room_scoped_control::DecodedRoomScopedControlAction as Action;
+        let Some(tracker) = &mut self.tracker else {
+            return;
+        };
+        let graph = &self.graph;
+        let record = &graph.nodes[node];
+        let effective = record.verdict.is_effective();
+        if effective == was_effective {
+            return;
+        }
+        let touched: Vec<NodeId> = match &record.action {
+            Action::Denial(denial) => {
+                let account = denial.subject_account_id;
+                if effective && !rules::held_by_another_denial(graph, account, node) {
+                    return;
+                }
+                every_denial_of(graph, account)
+            }
+            Action::TargetInviteAccepted(acceptance) if record.channel().is_none() => {
+                let account = acceptance.target_account_id;
+                if effective {
+                    rules::denials_maybe_unseen_by(graph, account, node)
+                } else {
+                    every_denial_of(graph, account)
+                }
+            }
+            _ => return,
+        };
+        for denial in touched {
+            tracker.touch(Watch::DenialEnds(graph.nodes[denial].id()));
+        }
+    }
+
+    /// Queues every reader of the denials ending each incarnation `change`
+    /// names, and tells the state tracker (round 11): they read them
+    /// through [`Watch::IncarnationEnds`] alone, so no record's own watch
+    /// reaches them.
+    fn touch_incarnation_ends(
+        &mut self,
+        change: rules::EndersChange,
+        dirty: &mut BTreeSet<(u32, NodeId)>,
+    ) {
+        let incarnations = match change {
+            rules::EndersChange::Unchanged => return,
+            rules::EndersChange::Incarnations(incarnations) => incarnations,
+            rules::EndersChange::Account(account) => {
+                rules::incarnation_records_of(&self.graph, account)
+            }
+        };
+        for incarnation in incarnations {
+            let watch = Watch::IncarnationEnds(self.graph.nodes[incarnation].id());
+            for reader in self.readers.get(&watch).into_iter().flatten() {
+                dirty.insert((self.graph.nodes[*reader].depth, *reader));
+            }
+            if let Some(tracker) = &mut self.tracker {
+                tracker.touch(watch);
+            }
+        }
+    }
+
+    /// Queues every reader of the kept ownership chain once the rules memo
+    /// dropped it (round 9): they read it through [`Watch::OwnershipChain`]
+    /// alone, so no record's own watch reaches them.
+    fn wake_chain_readers(&mut self, dirty: &mut BTreeSet<(u32, NodeId)>) {
+        if !self.cuts.memo.take_chain_dropped() {
+            return;
+        }
+        for reader in self
+            .readers
+            .get(&Watch::OwnershipChain)
+            .into_iter()
+            .flatten()
+        {
+            dirty.insert((self.graph.nodes[*reader].depth, *reader));
+        }
+        if let Some(tracker) = &mut self.tracker {
+            tracker.touch(Watch::OwnershipChain);
+        }
+    }
+
+    /// Every record whose last judgment read `node`: by id, or through a
+    /// bucket `node` writes into, unless every site that read the bucket
+    /// ignores `node` for that reader (round 9: see [`Unseen`]). Only a
+    /// present record is ignored; a read by id is always whole.
     fn dependents(&self, node: NodeId) -> BTreeSet<NodeId> {
-        let mut watches = vec![Watch::Id(self.graph.nodes[node].id())];
-        watches.extend(self.graph.touched(node));
-        watches
+        let id = Watch::Id(self.graph.nodes[node].id());
+        let mut dependents: BTreeSet<NodeId> = self
+            .readers
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        let present = self.graph.nodes[node].is_present();
+        for watch in self.graph.touched(node) {
+            for reader in self.readers.get(&watch).into_iter().flatten() {
+                if dependents.contains(reader) {
+                    continue;
+                }
+                if present && self.ignores(*reader, &watch, node) {
+                    #[cfg(test)]
+                    {
+                        self.skipped
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .insert(*reader);
+                        self.skips
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    continue;
+                }
+                dependents.insert(*reader);
+            }
+        }
+        dependents
+    }
+
+    /// Whether `reader`'s last judgment read `watch` only through sites that
+    /// all ignore `changed`.
+    fn ignores(&self, reader: NodeId, watch: &Watch, changed: NodeId) -> bool {
+        let reads = &self.unseen[reader];
+        let Ok(at) = reads.binary_search_by(|(read, _)| read.cmp(watch)) else {
+            return false;
+        };
+        reads[at]
+            .1
             .iter()
-            .flat_map(|watch| self.readers.get(watch).into_iter().flatten().copied())
-            .collect()
+            .all(|test| test.ignores(&self.graph, reader, changed))
     }
 
     /// One record, briefly, for a diagnostic: its kind, its author device
@@ -1627,7 +1926,7 @@ impl GovernanceEvaluator {
                             _ => {}
                         }
                     }
-                    (verdict, ctx.into_reads())
+                    (verdict, ctx.into_judged_reads())
                 };
                 self.replace_reads(node, reads);
                 if self.graph.nodes[node].verdict == verdict {
@@ -1652,7 +1951,14 @@ impl GovernanceEvaluator {
                 } else {
                     self.future_dated.remove(&node);
                 }
+                let was_effective = self.graph.nodes[node].verdict.is_effective();
                 self.graph.nodes[node].verdict = verdict;
+                let enders = self
+                    .cuts
+                    .memo
+                    .denial_effect_changed(&self.graph, node, was_effective);
+                self.touch_incarnation_ends(enders, &mut dirty);
+                self.touch_denial_ends(node, was_effective);
                 changed.insert(self.graph.nodes[node].id());
                 touch(&mut self.tracker, &self.graph, node);
                 cut_seeds.insert(node);
@@ -1660,6 +1966,7 @@ impl GovernanceEvaluator {
                     *causes.entry(reader).or_default().entry(node).or_insert(0) += 1;
                     dirty.insert((self.graph.nodes[reader].depth, reader));
                 }
+                self.wake_chain_readers(&mut dirty);
             }
             if cut_seeds.is_empty() {
                 break;
@@ -1679,12 +1986,44 @@ impl GovernanceEvaluator {
                 touch(&mut self.tracker, &self.graph, loss);
             }
         }
+        #[cfg(test)]
+        if oscillation.is_none() {
+            self.cross_check_skipped();
+        }
         debug_assert!(
             oscillation.is_none(),
             "a governance verdict changed more than {MAX_VERDICT_CHANGES} times in one batch: {}",
             oscillation.unwrap_or_default()
         );
         self.deferred.len()
+    }
+
+    /// Test-only oracle (round 9): every reader a change did not judge again
+    /// for an unseen-only read is judged again once the batch settles, and
+    /// must keep its verdict.
+    #[cfg(test)]
+    fn cross_check_skipped(&self) {
+        let skipped = std::mem::take(
+            &mut *self
+                .skipped
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()),
+        );
+        if !rules::cross_check_unseen_skips() {
+            return;
+        }
+        for node in skipped {
+            if self.deferred.contains(&node) || node >= self.graph.nodes.len() {
+                continue;
+            }
+            let verdict = Ctx::new(&self.graph, &self.cuts, self.now_ms).judge(node);
+            assert_eq!(
+                verdict,
+                self.graph.nodes[node].verdict,
+                "a reader not judged again for an unseen-only read changed: {}",
+                self.describe(node)
+            );
+        }
     }
 
     /// What an oscillating record's report says: the record, its last
@@ -1719,17 +2058,26 @@ impl GovernanceEvaluator {
     }
 
     /// Records what `node`'s last judgment read.
-    fn replace_reads(&mut self, node: NodeId, reads: Vec<Watch>) {
+    fn replace_reads(&mut self, node: NodeId, reads: JudgedReads) {
         for watch in &self.reads[node] {
             if let Some(readers) = self.readers.get_mut(watch) {
                 readers.remove(&node);
             }
         }
-        for watch in &reads {
+        for watch in &reads.watches {
             self.readers.entry(*watch).or_default().insert(node);
         }
-        self.reads[node] = reads;
+        self.reads[node] = reads.watches;
+        self.unseen[node] = reads.unseen;
     }
+}
+
+/// Every stored denial of `account`.
+fn every_denial_of(graph: &Graph, account: AccountId) -> Vec<NodeId> {
+    graph
+        .denials_by_chain(account)
+        .flat_map(|(_, denials)| denials.iter().copied())
+        .collect()
 }
 
 /// Tells `tracker`, once a state is kept, that `node` changed: the record

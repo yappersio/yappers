@@ -62,11 +62,45 @@ pub(super) enum Watch {
     OwnershipLink(RoomOperationId),
     /// Every acceptance or close of one ownership offer.
     OwnershipOffer(RoomOperationId),
+    /// Every acceptance of one kept logical-link class (ADR 0063 R1), by the
+    /// class's content key: what grows it. A notification only, with no
+    /// bucket.
+    LinkClass([u8; 32]),
     /// Every denial of one account signed by another account (ADR 0063 F1).
     ForeignDenial(AccountId),
     /// Every record this build cannot apply whose unknown part is critical
     /// (P-FORWARD-COMPAT slice 4).
     CriticalUnknown,
+    /// Every title record (ADR 0063 F7: an ownership offer, acceptance or
+    /// close) of one device chain, so a removed device's record reads only
+    /// its own chain's title records (opus-governance M2).
+    ChainTitles(ChainRef),
+    /// The Space's ownership chain the rules memo keeps (round 9): a
+    /// notification only, with no bucket; the evaluator wakes its readers
+    /// when the kept chain is dropped.
+    OwnershipChain,
+    /// The incarnations one effective denial ends, as the state's denial row
+    /// reads them (round 11): a notification only, with no bucket; the
+    /// evaluator touches it whenever that answer may change.
+    DenialEnds(RoomOperationId),
+    /// The effective denials ending one incarnation, as `Ctx::ended_by`
+    /// reads them (round 11): a notification only, with no bucket; the
+    /// evaluator touches it whenever the rules memo says they may change.
+    IncarnationEnds(RoomOperationId),
+}
+
+impl Watch {
+    /// Whether the graph keeps a bucket of the records touching this watch;
+    /// a notification-only watch has none.
+    fn has_bucket(&self) -> bool {
+        !matches!(
+            self,
+            Watch::LinkClass(_)
+                | Watch::OwnershipChain
+                | Watch::DenialEnds(_)
+                | Watch::IncarnationEnds(_)
+        )
+    }
 }
 
 /// Whether a stored record is present (see the parent module's
@@ -145,6 +179,15 @@ pub(super) struct Node {
     /// A checkpoint's recomputation at its causal frontier, once a judgment
     /// asked for it (P-SPACE-CHECKPOINTS): fixed, since its past is.
     pub(super) digest: OnceLock<CheckpointDigest>,
+    /// The stub delta this checkpoint's judgment committed, once computed
+    /// locally: what a later checkpoint's delta subtracts, since the set
+    /// eligible when it was written is not the set eligible on a later graph.
+    pub(super) stub_delta: OnceLock<Vec<Vec<u8>>>,
+    /// The covered replaceable records of this checkpoint's scope that its
+    /// previous chain and its own delta left unpruned, set with
+    /// `stub_delta`: the next checkpoint's delta weighs these and what it
+    /// newly covers, not the whole history (round 8, W1b).
+    pub(super) stub_open: OnceLock<Vec<RoomOperationId>>,
     /// What a checkpoint's own causal past covers and the checkpoints in it,
     /// measured by its judgment even when it has no effect: what a later
     /// checkpoint's due check subtracts and its "had seen" answers read.
@@ -235,6 +278,12 @@ pub(super) struct Chain {
     /// suffix above a checkpoint's covered top can be read without scanning
     /// the whole chain.
     pub(super) monotonic_seq: bool,
+    /// How many stubs this chain holds at each sequence: more than one, or
+    /// one where a present record sits, is a fork.
+    pub(super) stub_positions: BTreeMap<u64, usize>,
+    /// Whether any two records or stubs share a sequence: a chain is linear
+    /// by sequence only until it forks.
+    pub(super) forked: bool,
     /// The chain's present seq-1 records, the roots that decide whether any
     /// record of the chain is in a past closed under `previous` (P1). A
     /// chain can carry more than one when a device signed a seq-1 fork.
@@ -289,15 +338,20 @@ impl Frontier {
 pub(super) struct Derived {
     pub(super) public: Frontier,
     pub(super) maxima: BTreeMap<usize, Vec<NodeId>>,
-    /// Each chain's highest maximal operation pruned to a stub, by sequence
-    /// and id (P-SPACE-CHECKPOINTS SC4b).
-    pub(super) stubbed: BTreeMap<usize, (u64, RoomOperationId)>,
+    /// Each chain's maximal operations pruned to stubs, by sequence and id
+    /// (P-SPACE-CHECKPOINTS SC4b): one on a linear chain, one per branch on a
+    /// forked one.
+    pub(super) stubbed: BTreeMap<usize, Vec<(u64, RoomOperationId)>>,
     /// A loss's frontier keeps only the chains its rules read by chain (see
     /// [`Graph::reduce_frontier`]); a stub graph answers every missing chain,
     /// since a stub's newest losses have no stored record there. For another
     /// chain, whether a record lies inside it is this loss's causal past
     /// ([`Graph::in_past`]).
     pub(super) partial_of: Option<RoomOperationId>,
+    /// Whether a stub on the walk named a frontier top this graph neither
+    /// holds nor stubs: `contains` must then read the causal past, not the
+    /// maxima alone.
+    pub(super) incomplete: bool,
 }
 
 #[cfg(test)]
@@ -324,6 +378,11 @@ thread_local! {
     /// record. Off, the old full scan runs, so the measurement can take its
     /// before numbers from the same build.
     static FRONTIER_INDEX: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(true) };
+    /// Test-only: judgments read a present acceptance's kept logical-link
+    /// class. Off, they walk the handover chain as before round 8, so the
+    /// measurement takes its before numbers from the same build.
+    static LINK_CLASS_INDEX: std::cell::Cell<bool> =
         const { std::cell::Cell::new(true) };
     /// Test-only: every trim's index is also collected by the old full scan
     /// and compared. On by default; the scale measurement turns it off.
@@ -428,6 +487,23 @@ pub(crate) fn without_self_denial_index() -> SelfDenialIndexGuard {
     SELF_DENIAL_INDEX.with(|flag| SelfDenialIndexGuard(flag.replace(false)))
 }
 
+/// Test-only guard that restores the link-class index on drop.
+#[cfg(test)]
+pub(crate) struct LinkClassIndexGuard(bool);
+
+#[cfg(test)]
+impl Drop for LinkClassIndexGuard {
+    fn drop(&mut self) {
+        LINK_CLASS_INDEX.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: judgments walk the handover chain while the guard lives.
+#[cfg(test)]
+pub(crate) fn without_link_class_index() -> LinkClassIndexGuard {
+    LINK_CLASS_INDEX.with(|flag| LinkClassIndexGuard(flag.replace(false)))
+}
+
 /// Test-only guard that restores the frontier index on drop.
 #[cfg(test)]
 pub(crate) struct FrontierIndexGuard(bool);
@@ -511,6 +587,87 @@ pub(super) type CheckpointDigestCache = std::collections::VecDeque<(
 )>;
 
 /// Every stored record, indexed.
+/// What an acceptance's logical-link class rests on: the class of the link
+/// its offer hands on, or that link itself when it is no acceptance (the
+/// genesis).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum LinkBase {
+    Raw(NodeId),
+    Class(usize),
+}
+
+/// The domain of a logical-link class's content key.
+const LINK_CLASS_CONTEXT: &str = "iroh-hub governance logical link class v1";
+
+/// The logical-link classes of the present ownership acceptances (ADR 0063
+/// R1): one account's acceptances of offers handing on any member of one
+/// class, or of one raw link. A class only grows as acceptances become
+/// present; a removal or renumbering builds them all again.
+#[derive(Debug, Default)]
+struct LinkClasses {
+    class_of: BTreeMap<NodeId, usize>,
+    /// Each class's members, ascending.
+    members: Vec<Vec<NodeId>>,
+    /// Whether each class rests on a whole chain down to a raw link: one of
+    /// an acceptance whose offer or link is missing, or that rests on such a
+    /// class, stays that acceptance alone, as the walk finds it.
+    whole: Vec<bool>,
+    /// Each class's content key: the hash of its author and its base's key
+    /// (a raw link's id), or of its lone acceptance's id. Renumbering and
+    /// rebuilding keep it, so a judgment's read of the class stays valid.
+    keys: Vec<[u8; 32]>,
+    by_key: BTreeMap<(AccountId, LinkBase), usize>,
+}
+
+impl LinkClasses {
+    /// Puts `acceptance` of `author` in the class over `base`, or in one of
+    /// its own when it has none.
+    fn insert(
+        &mut self,
+        acceptance: NodeId,
+        author: AccountId,
+        base: Option<(LinkBase, RoomOperationId)>,
+        acceptance_id: RoomOperationId,
+    ) {
+        let class = match base.and_then(|(base, _)| self.by_key.get(&(author, base)).copied()) {
+            Some(class) => class,
+            None => {
+                let class = self.members.len();
+                let mut hasher = blake3::Hasher::new_derive_key(LINK_CLASS_CONTEXT);
+                match base {
+                    Some((LinkBase::Class(base), _)) => {
+                        hasher.update(&[1]);
+                        hasher.update(author.as_bytes());
+                        hasher.update(&self.keys[base]);
+                    }
+                    Some((LinkBase::Raw(_), link)) => {
+                        hasher.update(&[2]);
+                        hasher.update(author.as_bytes());
+                        hasher.update(link.as_bytes());
+                    }
+                    None => {
+                        hasher.update(&[3]);
+                        hasher.update(acceptance_id.as_bytes());
+                    }
+                }
+                self.keys.push(*hasher.finalize().as_bytes());
+                let base = base.map(|(base, _)| base);
+                self.members.push(Vec::new());
+                self.whole.push(base.is_some());
+                if let Some(base) = base {
+                    self.by_key.insert((author, base), class);
+                }
+                class
+            }
+        };
+        let members = &mut self.members[class];
+        if let Err(at) = members.binary_search(&acceptance) {
+            members.insert(at, acceptance);
+        }
+        self.class_of.insert(acceptance, class);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Graph {
     pub(super) member_chains: MemberChains,
@@ -575,6 +732,9 @@ pub(super) struct Graph {
     /// costs.
     #[cfg(test)]
     pub(super) judgments: std::sync::atomic::AtomicU64,
+    /// Every walk of the ownership chain, for the round 9 growth test.
+    #[cfg(test)]
+    pub(super) ownership_chain_walks: std::sync::atomic::AtomicU64,
     /// Every causal test of one record against another
     /// ([`super::subject::dominates`]), for the same tests.
     #[cfg(test)]
@@ -667,6 +827,18 @@ pub(super) struct Graph {
     pub(super) loss_frontier_full_walks: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) trim_nanos: std::sync::atomic::AtomicU64,
+    /// The nanoseconds an insert spent bringing the kept state up to date
+    /// around a checkpoint, and propagating, for the P1 profile.
+    #[cfg(test)]
+    pub(super) insert_state_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) propagate_nanos: std::sync::atomic::AtomicU64,
+    /// The nanoseconds an insert spent storing its records, and marking what
+    /// they change (dependents, memo invalidation, the cut graph).
+    #[cfg(test)]
+    pub(super) store_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) mark_nanos: std::sync::atomic::AtomicU64,
     /// Every causal-past visit `reaches` made from `checkpoints_seen`, for
     /// the scale measurements.
     #[cfg(test)]
@@ -728,8 +900,9 @@ pub(super) struct Graph {
     /// parent or previous operation: the heads a channel checkpoint's Space
     /// anchors must all name (see [`Graph::space_anchor_covers_present`]).
     pub(super) space_heads: BTreeSet<NodeId>,
-    /// Each account's device chains, by index (P1's subject chains).
-    pub(super) chains_by_account: BTreeMap<AccountId, BTreeSet<usize>>,
+    /// Each channel to its present heads, as `space_heads` for the Space: the
+    /// records a checkpoint written now names as its parents.
+    pub(super) channel_heads: BTreeMap<RoomChannelId, BTreeSet<NodeId>>,
     chain_by_ref: BTreeMap<ChainRef, usize>,
     /// Each record id to the stored records waiting for it to be present.
     waiting: BTreeMap<RoomOperationId, Vec<NodeId>>,
@@ -742,19 +915,44 @@ pub(super) struct Graph {
     pub(super) acceptances_by_offer: BTreeMap<RoomOperationId, Vec<NodeId>>,
     /// Each ownership offer to its closes.
     pub(super) closes_by_offer: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each device chain's stored replaceable records by sequence: what a
+    /// checkpoint newly covers there (round 8, W1b).
+    pub(super) replaceable_by_chain: BTreeMap<usize, BTreeMap<u64, Vec<NodeId>>>,
+    /// Each subject's stored writers of a kind a checkpoint never prunes: the
+    /// dominators a stub delta weighs beside the unpruned replaceable ones.
+    pub(super) kept_writers: BTreeMap<SubjectId, Vec<NodeId>>,
+    /// Each present ownership acceptance's logical link (ADR 0063 R1), kept
+    /// as it becomes present, so a judgment reads its group at once rather
+    /// than walking every handover down to the genesis (round 8, own4).
+    link_classes: LinkClasses,
     /// Each subject incarnation's self-losses (OWN-7): its own leaves and
     /// cutoffs naming one, by (kind, subject, incarnation, scope).
     pub(super) self_losses_by_key:
         BTreeMap<(u8, AccountId, RoomOperationId, RoomScopeId), Vec<NodeId>>,
     /// Each subject's denials authored by another account (ADR 0063 F1).
     pub(super) foreign_denials: BTreeMap<AccountId, Vec<NodeId>>,
+    /// Each subject and device chain to the stored denials of the subject
+    /// on that chain, ascending by sequence (round 10): what a join reads
+    /// for the denials its invite had not seen.
+    denials_by_chain: BTreeMap<(AccountId, usize), Vec<NodeId>>,
+    /// Each subject to its stored bans (round 10).
+    bans_of: BTreeMap<AccountId, Vec<NodeId>>,
+    /// Each incarnation id to the stored denials naming it (round 11).
+    denials_naming: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each account to its present Space acceptances, by depth (round 11):
+    /// what a rejoin reads for the incarnations deeper than every denial it
+    /// had seen.
+    acceptances_by_depth: BTreeMap<AccountId, BTreeSet<(u32, NodeId)>>,
     /// Each account to its own denials: what a record's self-denial list is
     /// filtered from by its author, instead of carrying every author's list
     /// (A3).
     pub(super) self_denials_by_author: BTreeMap<AccountId, Vec<NodeId>>,
-    /// Each account to the present records founding or denying one of its
-    /// incarnations: the chains a loss's reduced frontier keeps (P1).
-    pub(super) incarnation_records: BTreeMap<AccountId, Vec<NodeId>>,
+    /// Each account and device chain to the present records of that chain
+    /// founding or denying one of the account's incarnations: the chains a
+    /// loss's reduced frontier keeps (P1), read per chain of the frontier so
+    /// an account's many devices cost no loss a scan of them all (round 8,
+    /// OWN-7).
+    pub(super) incarnation_records: BTreeMap<(AccountId, usize), Vec<NodeId>>,
     /// Each bucket to its present records, in arrival order.
     buckets: BTreeMap<Watch, Vec<NodeId>>,
     /// Whether this graph is a checkpoint's recomputation: the checkpoints it
@@ -793,24 +991,56 @@ impl Graph {
             .filter(|link| self.nodes[*link].is_present())
     }
 
-    /// One account's acceptances of one logical link (ADR 0063 R1): walk the
-    /// acceptance chain upward without recursion until an offer or raw link
-    /// is missing or the record is not an acceptance, then resolve the
-    /// groups top down. Every present acceptance of the same author whose
-    /// offer names a member of the parent group joins this group.
+    /// One account's acceptances of one logical link (ADR 0063 R1): the
+    /// kept class of a present acceptance, else [`Graph::link_group_walk`].
     pub(super) fn link_group(&self, node: NodeId) -> Vec<NodeId> {
+        match self.indexed_link_group(node) {
+            Some(members) => members.to_vec(),
+            None => self.link_group_walk(node),
+        }
+    }
+
+    /// The kept logical-link class of `node`, when it is a present
+    /// ownership acceptance the index holds: its members, ascending.
+    pub(super) fn indexed_link_group(&self, node: NodeId) -> Option<&[NodeId]> {
+        #[cfg(test)]
+        if !LINK_CLASS_INDEX.with(std::cell::Cell::get) {
+            return None;
+        }
+        let class = *self.link_classes.class_of.get(&node)?;
+        Some(&self.link_classes.members[class])
+    }
+
+    /// One account's acceptances of one logical link, walked: up the
+    /// acceptance chain without recursion until an offer or raw link is
+    /// missing, the record is not an acceptance, or the index holds the
+    /// record's class, then resolved top down. Every present acceptance of
+    /// the same author whose offer names a member of the parent group joins
+    /// this group. With `use_index` false it walks down to the genesis: the
+    /// oracle the kept classes are checked against.
+    pub(super) fn link_group_walk(&self, node: NodeId) -> Vec<NodeId> {
+        self.link_group_walked(node, true)
+    }
+
+    fn link_group_walked(&self, node: NodeId, use_index: bool) -> Vec<NodeId> {
         let mut chain = Vec::new();
         let mut current = node;
         let mut seen = BTreeSet::new();
-        loop {
+        let mut group = loop {
             if !seen.insert(current) {
                 return vec![node];
+            }
+            if use_index
+                && current != node
+                && let Some(members) = self.indexed_link_group(current)
+            {
+                break members.iter().copied().collect::<BTreeSet<NodeId>>();
             }
             if !matches!(
                 self.nodes[current].action,
                 DecodedRoomScopedControlAction::OwnershipAccepted(_)
             ) {
-                break;
+                break BTreeSet::new();
             }
             let Some((offer, _)) = super::cuts::accepted_offer(self, current) else {
                 return vec![node];
@@ -823,8 +1053,10 @@ impl Graph {
             };
             chain.push(current);
             current = link;
+        };
+        if group.is_empty() {
+            group.insert(current);
         }
-        let mut group = BTreeSet::from([current]);
         for acceptance in chain.into_iter().rev() {
             let author = self.nodes[acceptance].author();
             let mut members = BTreeSet::from([acceptance]);
@@ -890,6 +1122,53 @@ impl Graph {
         }
     }
 
+    /// Every stored denial of `account`, by the device chain it stands on,
+    /// each chain's ascending by sequence (round 10).
+    pub(super) fn denials_by_chain(
+        &self,
+        account: AccountId,
+    ) -> impl Iterator<Item = (usize, &[NodeId])> + '_ {
+        self.denials_by_chain
+            .range((account, 0)..=(account, usize::MAX))
+            .map(|((_, chain), nodes)| (*chain, nodes.as_slice()))
+    }
+
+    /// Every stored denial naming `incarnation` (round 11).
+    pub(super) fn denials_naming(&self, incarnation: RoomOperationId) -> &[NodeId] {
+        self.denials_naming
+            .get(&incarnation)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// `account`'s present Space acceptances with a depth in `depths`, by
+    /// depth (round 11).
+    pub(super) fn acceptances_by_depth(
+        &self,
+        account: AccountId,
+        depths: impl std::ops::RangeBounds<u32>,
+    ) -> impl Iterator<Item = NodeId> + '_ {
+        use std::ops::Bound;
+        let start = match depths.start_bound() {
+            Bound::Included(depth) => Bound::Included((*depth, 0)),
+            Bound::Excluded(depth) => Bound::Excluded((*depth, usize::MAX)),
+            Bound::Unbounded => Bound::Unbounded,
+        };
+        let end = match depths.end_bound() {
+            Bound::Included(depth) => Bound::Included((*depth, usize::MAX)),
+            Bound::Excluded(depth) => Bound::Excluded((*depth, 0)),
+            Bound::Unbounded => Bound::Unbounded,
+        };
+        self.acceptances_by_depth
+            .get(&account)
+            .into_iter()
+            .flat_map(move |nodes| nodes.range((start, end)).map(|(_, node)| *node))
+    }
+
+    /// Every stored ban of `account` (round 10).
+    pub(super) fn bans_of(&self, account: AccountId) -> &[NodeId] {
+        self.bans_of.get(&account).map_or(&[], Vec::as_slice)
+    }
+
     /// Every stored denial of `account` signed by another account.
     pub(super) fn foreign_denials(&self, account: AccountId) -> &[NodeId] {
         self.foreign_denials
@@ -902,14 +1181,16 @@ impl Graph {
         self.buckets.get(&watch).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether the chain `chain` holds two records or stubs at one sequence.
+    pub(super) fn chain_forked(&self, chain: &ChainRef) -> bool {
+        self.chain_by_ref
+            .get(chain)
+            .is_some_and(|index| self.chains[*index].forked)
+    }
+
     /// The chain `operation` belongs to, once one of its records is stored.
     pub(super) fn chain_of(&self, operation: &SignedRoomScopedOperation) -> Option<usize> {
         let chain_ref = chain_ref(&operation.unsigned.id_body)?;
-        self.chain_by_ref.get(&chain_ref).copied()
-    }
-
-    /// The index of the chain `chain_ref` names, once one of its records is stored.
-    pub(super) fn chain_index(&self, chain_ref: ChainRef) -> Option<usize> {
         self.chain_by_ref.get(&chain_ref).copied()
     }
 
@@ -965,6 +1246,8 @@ impl Graph {
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
             removed: false,
             digest: seeded_digest.map_or_else(OnceLock::new, OnceLock::from),
+            stub_delta: OnceLock::new(),
+            stub_open: OnceLock::new(),
             coverage: OnceLock::new(),
         });
         self.by_id.insert(operation_id, node);
@@ -991,6 +1274,22 @@ impl Graph {
             self.self_losses_by_key.entry(key).or_default().push(node);
         }
         if let DecodedRoomScopedControlAction::Denial(denial) = &self.nodes[node].action {
+            let seq = self.nodes[node].seq();
+            let on_chain = self
+                .denials_by_chain
+                .entry((denial.subject_account_id, chain))
+                .or_default();
+            let at = on_chain.partition_point(|other| self.nodes[*other].seq() <= seq);
+            on_chain.insert(at, node);
+            if let Some(grant) = denial.grant_operation_id {
+                self.denials_naming.entry(grant).or_default().push(node);
+            }
+            if denial.kind == hub_core::room_scoped_control::RoomScopedDenialKind::ACCOUNT_BANNED {
+                self.bans_of
+                    .entry(denial.subject_account_id)
+                    .or_default()
+                    .push(node);
+            }
             if denial.subject_account_id != self.nodes[node].author() {
                 self.foreign_denials
                     .entry(denial.subject_account_id)
@@ -1018,7 +1317,63 @@ impl Graph {
         for id in self.references(node) {
             self.namers.entry(id).or_default().push(node);
         }
+        self.index_stub_writers(node, true);
         Some(node)
+    }
+
+    /// The graph's index of the chain `chain`.
+    pub(super) fn chain_index(&self, chain: &ChainRef) -> Option<usize> {
+        self.chain_by_ref.get(chain).copied()
+    }
+
+    /// Keeps `node`'s place in the stub delta's indexes as it is stored
+    /// (`add`) or leaves: a replaceable record by its chain and sequence, any
+    /// other record under each subject it writes.
+    fn index_stub_writers(&mut self, node: NodeId, add: bool) {
+        let record = &self.nodes[node];
+        if super::checkpoint::replaceable(&record.action) {
+            let (chain, seq) = (record.chain, record.seq());
+            let by_seq = self.replaceable_by_chain.entry(chain).or_default();
+            let nodes = by_seq.entry(seq).or_default();
+            if add {
+                nodes.push(node);
+            } else {
+                nodes.retain(|other| *other != node);
+                if nodes.is_empty() {
+                    by_seq.remove(&seq);
+                }
+            }
+            return;
+        }
+        let subjects: Vec<SubjectId> = record
+            .header
+            .writes
+            .as_slice()
+            .iter()
+            .map(|write| SubjectId::of(&write.subject))
+            .collect();
+        for subject in subjects {
+            let kept = self.kept_writers.entry(subject).or_default();
+            if add {
+                kept.push(node);
+            } else {
+                kept.retain(|other| *other != node);
+                if kept.is_empty() {
+                    self.kept_writers.remove(&subject);
+                }
+            }
+        }
+    }
+
+    /// Builds the stub delta's indexes again from the stored records.
+    fn rebuild_stub_writers(&mut self) {
+        self.replaceable_by_chain.clear();
+        self.kept_writers.clear();
+        for node in 0..self.nodes.len() {
+            if !self.nodes[node].removed {
+                self.index_stub_writers(node, true);
+            }
+        }
     }
 
     /// The device chain of `account`'s `device` at `generation` in `scope`,
@@ -1049,13 +1404,11 @@ impl Graph {
             scope,
             nodes: Vec::new(),
             monotonic_seq: true,
+            stub_positions: BTreeMap::new(),
+            forked: false,
             roots: BTreeSet::new(),
         });
         let chain = self.chains.len() - 1;
-        self.chains_by_account
-            .entry(account)
-            .or_default()
-            .insert(chain);
         self.chain_by_ref.insert(chain_ref, chain);
         Some(chain)
     }
@@ -1141,6 +1494,7 @@ impl Graph {
         for operation_id in operation_ids {
             self.waiting.remove(&operation_id);
         }
+        self.rebuild_link_classes();
         // A kept digest evaluator holds the records as they were before the
         // removal; only a fresh replay may answer for them again.
         self.release_digest_scratch();
@@ -1149,6 +1503,7 @@ impl Graph {
 
     /// One node's part of [`Graph::remove`], returning its operation id.
     fn remove_one(&mut self, node: NodeId) -> RoomOperationId {
+        self.index_stub_writers(node, false);
         let operation_id = self.nodes[node].id();
         let was_present = self.nodes[node].is_present();
         let offered_link = match &self.nodes[node].action {
@@ -1223,6 +1578,38 @@ impl Graph {
                 self.self_losses_by_key.remove(&key);
             }
         }
+        if let DecodedRoomScopedControlAction::Denial(denial) = &self.nodes[node].action {
+            let key = (denial.subject_account_id, self.nodes[node].chain);
+            if let Some(nodes) = self.denials_by_chain.get_mut(&key) {
+                nodes.retain(|other| *other != node);
+                if nodes.is_empty() {
+                    self.denials_by_chain.remove(&key);
+                }
+            }
+            if let Some(nodes) = self.bans_of.get_mut(&denial.subject_account_id) {
+                nodes.retain(|other| *other != node);
+                if nodes.is_empty() {
+                    self.bans_of.remove(&denial.subject_account_id);
+                }
+            }
+            if let Some(grant) = denial.grant_operation_id
+                && let Some(nodes) = self.denials_naming.get_mut(&grant)
+            {
+                nodes.retain(|other| *other != node);
+                if nodes.is_empty() {
+                    self.denials_naming.remove(&grant);
+                }
+            }
+        }
+        if let DecodedRoomScopedControlAction::TargetInviteAccepted(action) =
+            &self.nodes[node].action
+            && let Some(nodes) = self.acceptances_by_depth.get_mut(&action.target_account_id)
+        {
+            nodes.remove(&(self.nodes[node].depth, node));
+            if nodes.is_empty() {
+                self.acceptances_by_depth.remove(&action.target_account_id);
+            }
+        }
         if let Some(subject) = foreign_denial
             && let Some(nodes) = self.foreign_denials.get_mut(&subject)
         {
@@ -1239,12 +1626,13 @@ impl Graph {
                 self.self_denials_by_author.remove(&author);
             }
         }
-        if let Some(account) = incarnation
-            && let Some(nodes) = self.incarnation_records.get_mut(&account)
-        {
-            nodes.retain(|other| *other != node);
-            if nodes.is_empty() {
-                self.incarnation_records.remove(&account);
+        if let Some(account) = incarnation {
+            let key = (account, self.nodes[node].chain);
+            if let Some(nodes) = self.incarnation_records.get_mut(&key) {
+                nodes.retain(|other| *other != node);
+                if nodes.is_empty() {
+                    self.incarnation_records.remove(&key);
+                }
             }
         }
         self.by_id.remove(&operation_id);
@@ -1255,7 +1643,7 @@ impl Graph {
             let chain = self.nodes[node].chain;
             self.chains[chain].nodes.retain(|other| *other != node);
             self.chains[chain].roots.remove(&node);
-            for watch in self.touched(node) {
+            for watch in self.touched(node).into_iter().filter(Watch::has_bucket) {
                 if let Some(bucket) = self.buckets.get_mut(&watch) {
                     bucket.retain(|other| *other != node);
                     if bucket.is_empty() {
@@ -1295,6 +1683,8 @@ impl Graph {
         record.whole_past_frontier = None;
         record.checkpoint_frontier = OnceLock::new();
         record.coverage = OnceLock::new();
+        record.stub_delta = OnceLock::new();
+        record.stub_open = OnceLock::new();
         record.restored_checkpoint_frontier = false;
         record.newest_losses = Arc::new(Vec::new());
         record.self_leaves_seen = Vec::new();
@@ -1306,17 +1696,44 @@ impl Graph {
             record.self_denials_seen_all = Vec::new();
         }
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
-        if was_present && self.nodes[node].channel().is_none() {
-            self.space_heads.remove(&node);
-            for parent in self.nodes[node].parents() {
-                let Some(parent) = self.get(parent) else {
-                    continue;
-                };
-                if self.nodes[parent].channel().is_none()
-                    && self.nodes[parent].is_present()
-                    && !self.has_present_child(parent)
-                {
-                    self.space_heads.insert(parent);
+        if was_present {
+            let parents = self.nodes[node].parents();
+            match self.nodes[node].channel() {
+                None => {
+                    self.space_heads.remove(&node);
+                    for parent in parents {
+                        let Some(parent) = self.get(parent) else {
+                            continue;
+                        };
+                        if self.nodes[parent].channel().is_none()
+                            && self.nodes[parent].is_present()
+                            && !self.has_present_child(parent)
+                        {
+                            self.space_heads.insert(parent);
+                        }
+                    }
+                }
+                Some(channel) => {
+                    if let Some(heads) = self.channel_heads.get_mut(&channel) {
+                        heads.remove(&node);
+                        if heads.is_empty() {
+                            self.channel_heads.remove(&channel);
+                        }
+                    }
+                    let restored: Vec<NodeId> = parents
+                        .into_iter()
+                        .filter_map(|parent| self.get(parent))
+                        .filter(|parent| {
+                            self.nodes[*parent].channel() == Some(channel)
+                                && self.nodes[*parent].is_present()
+                                && !self.has_present_child(*parent)
+                        })
+                        .collect();
+                    let heads = self.channel_heads.entry(channel).or_default();
+                    heads.extend(restored);
+                    if heads.is_empty() {
+                        self.channel_heads.remove(&channel);
+                    }
                 }
             }
         }
@@ -1431,8 +1848,19 @@ impl Graph {
             .into_iter()
             .filter_map(|node| map.get(node).copied().flatten())
             .collect();
+        self.channel_heads = std::mem::take(&mut self.channel_heads)
+            .into_iter()
+            .filter_map(|(channel, heads)| {
+                let heads: BTreeSet<NodeId> = heads
+                    .into_iter()
+                    .filter_map(|node| map.get(node).copied().flatten())
+                    .collect();
+                (!heads.is_empty()).then_some((channel, heads))
+            })
+            .collect();
         self.member_chains = MemberChains::default();
         self.incarnation_records.clear();
+        self.acceptances_by_depth.clear();
         for chain in &mut self.chains {
             chain.roots.clear();
         }
@@ -1461,6 +1889,9 @@ impl Graph {
             .chain(self.closes_by_offer.values_mut())
             .chain(self.self_losses_by_key.values_mut())
             .chain(self.foreign_denials.values_mut())
+            .chain(self.denials_by_chain.values_mut())
+            .chain(self.bans_of.values_mut())
+            .chain(self.denials_naming.values_mut())
             .chain(self.self_denials_by_author.values_mut())
             .chain(self.buckets.values_mut())
         {
@@ -1483,7 +1914,95 @@ impl Graph {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clear();
+        self.rebuild_link_classes();
+        self.rebuild_stub_writers();
         map
+    }
+
+    /// Keeps the logical-link class of `node`, just made present: an
+    /// acceptance joins the class of its author over the class of the link
+    /// its offer hands on, or one of its own when that offer or link is not
+    /// present. An offer made present after some of its acceptances
+    /// (possible only for a forged or reordered history) classes everything
+    /// again, so the kept classes stay those the walk finds.
+    fn class_link(&mut self, node: NodeId) {
+        match &self.nodes[node].action {
+            DecodedRoomScopedControlAction::OwnershipAccepted(_) => {
+                let base = self.link_base(node);
+                let (author, id) = (self.nodes[node].author(), self.nodes[node].id());
+                self.link_classes.insert(node, author, base, id);
+            }
+            DecodedRoomScopedControlAction::OwnershipOffered(_) => {
+                let early = self
+                    .acceptances_by_offer
+                    .get(&self.nodes[node].id())
+                    .is_some_and(|acceptances| {
+                        acceptances
+                            .iter()
+                            .any(|acceptance| self.nodes[*acceptance].is_present())
+                    });
+                if early {
+                    self.rebuild_link_classes();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The base of a present acceptance's class: the kept class of the link
+    /// its present offer hands on, that link itself when it is no
+    /// acceptance, or none when the offer or link is not present or the
+    /// link's class does not rest on a whole chain.
+    fn link_base(&self, acceptance: NodeId) -> Option<(LinkBase, RoomOperationId)> {
+        let (offer, _) = super::cuts::accepted_offer(self, acceptance)?;
+        if !self.nodes[offer].is_present() {
+            return None;
+        }
+        let link = self.offer_link(offer)?;
+        let base = match self.link_classes.class_of.get(&link) {
+            Some(class) => self.link_classes.whole[*class].then_some(LinkBase::Class(*class))?,
+            None => LinkBase::Raw(link),
+        };
+        Some((base, self.nodes[link].id()))
+    }
+
+    /// The content key of the kept class of `node`, a present acceptance.
+    pub(super) fn link_class_key(&self, node: NodeId) -> Option<[u8; 32]> {
+        let class = *self.link_classes.class_of.get(&node)?;
+        Some(self.link_classes.keys[class])
+    }
+
+    /// Classes every present acceptance again, in depth order, so each
+    /// link's class is kept before an acceptance of an offer handing it on.
+    fn rebuild_link_classes(&mut self) {
+        self.link_classes = LinkClasses::default();
+        let mut acceptances: Vec<NodeId> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                record.is_present()
+                    && matches!(
+                        record.action,
+                        DecodedRoomScopedControlAction::OwnershipAccepted(_)
+                    )
+            })
+            .map(|(node, _)| node)
+            .collect();
+        acceptances.sort_by_key(|node| (self.nodes[*node].depth, *node));
+        for acceptance in acceptances {
+            let base = self.link_base(acceptance);
+            let record = &self.nodes[acceptance];
+            let (author, id) = (record.author(), record.id());
+            self.link_classes.insert(acceptance, author, base, id);
+        }
+    }
+
+    /// Test oracle: [`Graph::link_group`] walked down to the genesis without
+    /// the kept classes.
+    #[cfg(test)]
+    pub(super) fn link_group_oracle(&self, node: NodeId) -> Vec<NodeId> {
+        self.link_group_walked(node, false)
     }
 
     /// Makes present every record of `added`, and every record waiting on
@@ -1697,28 +2216,51 @@ impl Graph {
         }
         self.nodes[node].presence = Presence::Present;
         self.present_revision = self.present_revision.wrapping_add(1);
+        self.class_link(node);
         let sequence = self.nodes[node].seq();
-        if self.chains[chain]
+        let duplicate = self.chains[chain]
             .nodes
             .last()
-            .is_some_and(|last| self.nodes[*last].seq() >= sequence)
-        {
+            .is_some_and(|last| self.nodes[*last].seq() >= sequence);
+        if duplicate {
             self.chains[chain].monotonic_seq = false;
+        }
+        let stub_at_sequence = self.chains[chain].stub_positions.contains_key(&sequence);
+        if duplicate || stub_at_sequence {
+            self.chains[chain].forked = true;
         }
         self.chains[chain].nodes.push(node);
         #[cfg(test)]
         let heads_started = std::time::Instant::now();
-        if self.nodes[node].channel().is_none() {
-            let parents = self.nodes[node].parents();
-            for parent in parents {
-                if let Some(parent) = self.get(parent)
-                    && self.nodes[parent].channel().is_none()
-                    && self.nodes[parent].is_present()
-                {
-                    self.space_heads.remove(&parent);
+        let parents = self.nodes[node].parents();
+        let channel = self.nodes[node].channel();
+        match channel {
+            None => {
+                for parent in parents {
+                    if let Some(parent) = self.get(parent)
+                        && self.nodes[parent].channel().is_none()
+                        && self.nodes[parent].is_present()
+                    {
+                        self.space_heads.remove(&parent);
+                    }
                 }
+                self.space_heads.insert(node);
             }
-            self.space_heads.insert(node);
+            Some(channel) => {
+                let followed: Vec<NodeId> = parents
+                    .into_iter()
+                    .filter_map(|parent| self.get(parent))
+                    .filter(|parent| {
+                        self.nodes[*parent].channel() == Some(channel)
+                            && self.nodes[*parent].is_present()
+                    })
+                    .collect();
+                let heads = self.channel_heads.entry(channel).or_default();
+                for parent in followed {
+                    heads.remove(&parent);
+                }
+                heads.insert(node);
+            }
         }
         #[cfg(test)]
         self.add_make_present_step_nanos("space heads", heads_started.elapsed());
@@ -1737,7 +2279,7 @@ impl Graph {
         self.add_make_present_step_nanos("count", count_started.elapsed());
         #[cfg(test)]
         let touched_started = std::time::Instant::now();
-        for watch in self.touched(node) {
+        for watch in self.touched(node).into_iter().filter(Watch::has_bucket) {
             self.buckets.entry(watch).or_default().push(node);
         }
         #[cfg(test)]
@@ -2094,9 +2636,19 @@ impl Graph {
         }
         if let Some(account) = incarnation {
             self.incarnation_records
-                .entry(account)
+                .entry((account, chain))
                 .or_default()
                 .push(node);
+        }
+        if channel.is_none()
+            && let DecodedRoomScopedControlAction::TargetInviteAccepted(action) =
+                &self.nodes[node].action
+        {
+            let depth = self.nodes[node].depth;
+            self.acceptances_by_depth
+                .entry(action.target_account_id)
+                .or_default()
+                .insert((depth, node));
         }
         if let Some(account) = founder {
             self.member_chains.record_founder(account, chain);
@@ -2339,6 +2891,24 @@ impl Graph {
         }
     }
 
+    /// Notes a stub at `seq` on `chain`: a second stub there, or one where a
+    /// present record already sits, means the chain forked.
+    pub(super) fn chain_stub_position(&mut self, chain: usize, seq: u64) {
+        let duplicated = {
+            let position = self.chains[chain].stub_positions.entry(seq).or_insert(0);
+            *position += 1;
+            *position > 1
+        };
+        let present = !self.chains[chain].monotonic_seq
+            || self.chains[chain]
+                .nodes
+                .binary_search_by_key(&seq, |node| self.nodes[*node].seq())
+                .is_ok();
+        if duplicated || present {
+            self.chains[chain].forked = true;
+        }
+    }
+
     /// Counts a present record in, or out of, its scope's totals.
     fn count(&mut self, node: NodeId, add: bool) {
         let record = &self.nodes[node];
@@ -2357,7 +2927,7 @@ impl Graph {
     /// `None` when one of its chains or maximal records is not stored.
     fn resolve_frontier(&self, frontier: Frontier) -> Option<Derived> {
         let mut maxima: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
-        let mut stubbed: BTreeMap<usize, (u64, RoomOperationId)> = BTreeMap::new();
+        let mut stubbed: BTreeMap<usize, Vec<(u64, RoomOperationId)>> = BTreeMap::new();
         for (chain, operations) in &frontier.maxima {
             let chain = *self.chain_by_ref.get(chain)?;
             for operation in operations {
@@ -2365,16 +2935,22 @@ impl Graph {
                     maxima.entry(chain).or_default().push(node);
                 } else {
                     let stub = self.stubs.get(operation)?;
-                    let top = stubbed.entry(chain).or_insert((stub.seq, *operation));
-                    *top = (*top).max((stub.seq, *operation));
+                    let entries = stubbed.entry(chain).or_default();
+                    if !entries.iter().any(|(_, id)| id == operation) {
+                        entries.push((stub.seq, *operation));
+                    }
                 }
             }
+        }
+        for entries in stubbed.values_mut() {
+            entries.sort_unstable();
         }
         Some(Derived {
             public: frontier,
             maxima,
             stubbed,
             partial_of: None,
+            incomplete: false,
         })
     }
 
@@ -2433,28 +3009,28 @@ impl Graph {
         #[cfg(test)]
         let oracle = cross_check_reduced_frontiers()
             .then(|| self.reduce_frontier_walk(node, subject, derived.clone()));
+        // Only a chain of the whole frontier can be kept, so each is weighed
+        // once and no index of the subject is scanned whole (round 8, OWN-7):
+        // - the subject's own chains: one in the frontier has a record in the
+        //   past, and the past is closed under `previous`;
+        // - a chain holding a record in the past founding or denying one of
+        //   the subject's incarnations;
+        // - a chain whose frontier maximum saw a loss (the boolean is
+        //   inherited from the previous operation at `make_present`).
         let mut kept: BTreeSet<usize> = BTreeSet::new();
-        // The subject's own chains: the past is closed under `previous`, so
-        // its seq-1 record decides whether any record of the chain is in it.
-        for chain in self.chains_by_account.get(&subject).into_iter().flatten() {
-            if self.chains[*chain]
-                .roots
-                .iter()
-                .any(|root| self.contains(&derived, *root))
-            {
-                kept.insert(*chain);
-            }
-        }
-        // Records founding or denying one of the subject's incarnations.
-        for record in self.incarnation_records.get(&subject).into_iter().flatten() {
-            if self.nodes[*record].is_present() && self.contains(&derived, *record) {
-                kept.insert(self.nodes[*record].chain);
-            }
-        }
-        // A chain whose frontier maximum saw a loss keeps it too: the
-        // boolean is inherited from the previous operation at `make_present`.
         for (chain, maxima) in &derived.maxima {
-            if maxima.iter().any(|maximum| self.nodes[*maximum].saw_loss) {
+            let own = self.chains[*chain].account == subject;
+            let incarnation = || {
+                self.incarnation_records
+                    .get(&(subject, *chain))
+                    .into_iter()
+                    .flatten()
+                    .any(|record| {
+                        self.nodes[*record].is_present() && self.contains(&derived, *record)
+                    })
+            };
+            let saw_loss = || maxima.iter().any(|maximum| self.nodes[*maximum].saw_loss);
+            if own || incarnation() || saw_loss() {
                 kept.insert(*chain);
             }
         }
@@ -2559,8 +3135,9 @@ impl Graph {
     }
 
     /// The buckets a present record writes into: its written subjects and
-    /// their families, [`Watch::ForeignDenial`] for a denial of another
-    /// account, and for a critical record this build cannot apply,
+    /// their families, [`Watch::ChainTitles`] for a title record,
+    /// [`Watch::ForeignDenial`] for a denial of another account, and for a
+    /// critical record this build cannot apply,
     /// [`Watch::CriticalUnknown`].
     pub(super) fn touched(&self, node: NodeId) -> Vec<Watch> {
         let record = &self.nodes[node];
@@ -2570,6 +3147,14 @@ impl Graph {
             touched.push(Watch::Subject(subject));
             touched.extend(subject.families());
         }
+        if matches!(
+            record.action,
+            DecodedRoomScopedControlAction::OwnershipOffered(_)
+                | DecodedRoomScopedControlAction::OwnershipAccepted(_)
+                | DecodedRoomScopedControlAction::OwnershipOfferClosed(_)
+        ) {
+            touched.push(Watch::ChainTitles(self.chains[record.chain].chain_ref));
+        }
         match &record.action {
             DecodedRoomScopedControlAction::OwnershipOffered(_) => {
                 if let Some(link) = record.header.authority.as_slice().first() {
@@ -2578,6 +3163,9 @@ impl Graph {
             }
             DecodedRoomScopedControlAction::OwnershipAccepted(acceptance) => {
                 touched.push(Watch::OwnershipOffer(acceptance.offer_operation_id));
+                if let Some(key) = self.link_class_key(node) {
+                    touched.push(Watch::LinkClass(key));
+                }
             }
             DecodedRoomScopedControlAction::OwnershipOfferClosed(close) => {
                 touched.push(Watch::OwnershipOffer(close.offer_operation_id));
@@ -2618,58 +3206,147 @@ impl Graph {
         let mut visited = BTreeSet::new();
         let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
         let mut past = Vec::new();
+        // Maxima a stub's own frontier names on chains its walk cannot enter:
+        // its newest losses root the loss chains, and its frontier tops root
+        // every other chain.
+        let mut stub_tops: BTreeMap<usize, Vec<(u64, RoomOperationId)>> = BTreeMap::new();
+        let mut incomplete = false;
         while let Some(current) = stack.pop() {
             if !visited.insert(current) {
                 continue;
             }
             past.push(current);
             stack.extend(self.walk_edges(current));
+            // A stub stands for a past the walk stops at: its newest losses
+            // hold that past's losses and everything each one rests on, so
+            // walk them as roots too.
+            for stub in self.stub_edges(current) {
+                for loss in &stub.newest_losses {
+                    if let Some(loss) = self.get(*loss) {
+                        stack.push(loss);
+                    }
+                }
+                for (chain_ref, seq, id) in &stub.frontier {
+                    let Some(chain) = self.chain_by_ref.get(chain_ref).copied() else {
+                        incomplete = true;
+                        continue;
+                    };
+                    if !self.stubs.contains_key(id)
+                        && !self
+                            .get(*id)
+                            .is_some_and(|node| self.nodes[node].is_present())
+                    {
+                        incomplete = true;
+                    }
+                    if let Some(node) = self.get(*id)
+                        && self.nodes[node].is_present()
+                    {
+                        stack.push(node);
+                    }
+                    stub_tops.entry(chain).or_default().push((*seq, *id));
+                }
+            }
         }
         let shadowed: BTreeSet<RoomOperationId> = past
             .iter()
             .filter_map(|current| self.nodes[*current].body().previous_operation_id)
             .collect();
-        // A chain is linear below a stub: its highest stub there shadows every
-        // record of the chain below it, and a record above it shadows it.
-        let mut stubbed: BTreeMap<usize, (u64, RoomOperationId)> = BTreeMap::new();
+        // A chain is linear only until it forks: on a linear chain its highest
+        // stub shadows every record below it; on a forked one a stub shadows
+        // only the records its own branch continued, and a record or stub
+        // above it on that branch shadows it.
+        let mut stubbed: BTreeMap<usize, Vec<(u64, RoomOperationId)>> = BTreeMap::new();
         for current in std::iter::once(node).chain(past.iter().copied()) {
             for (id, stub) in self.stub_edges_by_id(current) {
-                let top = stubbed.entry(stub.chain).or_insert((stub.seq, id));
-                *top = (*top).max((stub.seq, id));
+                let entries = stubbed.entry(stub.chain).or_default();
+                if !entries.iter().any(|(_, other)| *other == id) {
+                    entries.push((stub.seq, id));
+                }
             }
+        }
+        for (chain, entries) in stub_tops {
+            let target = stubbed.entry(chain).or_default();
+            for entry in entries {
+                if !target.contains(&entry) {
+                    target.push(entry);
+                }
+            }
+        }
+        for (chain, entries) in &mut stubbed {
+            entries.sort_unstable();
+            if !self.chains[*chain].forked {
+                *entries = entries.last().copied().into_iter().collect();
+                continue;
+            }
+            let all = entries.clone();
+            entries.retain(|(seq, id)| {
+                !all.iter().any(|(other_seq, other_id)| {
+                    other_id != id
+                        && *other_seq > *seq
+                        && self
+                            .stubs
+                            .get(other_id)
+                            .is_some_and(|stub| self.stub_holds_id(stub, *id, *seq))
+                })
+            });
         }
         let mut maxima: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
         for current in past {
             let record = &self.nodes[current];
-            let below_stub = stubbed
-                .get(&record.chain)
-                .is_some_and(|(top, _)| record.seq() < *top);
+            let below_stub = stubbed.get(&record.chain).is_some_and(|entries| {
+                if !self.chains[record.chain].forked {
+                    return entries.iter().any(|(seq, _)| record.seq() < *seq);
+                }
+                entries
+                    .iter()
+                    .any(|(seq, id)| self.stub_top_holds(*id, *seq, current, &mut BTreeSet::new()))
+            });
             if !shadowed.contains(&record.id()) && !below_stub {
                 maxima.entry(record.chain).or_default().push(current);
             }
         }
-        stubbed.retain(|chain, (top, _)| {
-            maxima
-                .get(chain)
-                .is_none_or(|nodes| nodes.iter().all(|node| self.nodes[*node].seq() <= *top))
-        });
+        for (chain, entries) in &mut stubbed {
+            entries.retain(|(seq, id)| {
+                !maxima.get(chain).is_some_and(|nodes| {
+                    nodes.iter().any(|node| {
+                        self.nodes[*node].seq() > *seq
+                            && self.chain_prefix_holds(
+                                self.nodes[*node].body().previous_operation_id,
+                                *chain,
+                                *id,
+                                *seq,
+                            )
+                    })
+                })
+            });
+        }
+        stubbed.retain(|_, entries| !entries.is_empty());
         let mut public: BTreeMap<ChainRef, Vec<RoomOperationId>> = BTreeMap::new();
         for (chain, nodes) in &mut maxima {
             nodes.sort_unstable_by_key(|node| self.nodes[*node].id());
             let ids = nodes.iter().map(|node| self.nodes[*node].id()).collect();
             public.insert(self.chains[*chain].chain_ref, ids);
         }
-        for (chain, (_, id)) in &stubbed {
+        for (chain, entries) in &stubbed {
             let ids = public.entry(self.chains[*chain].chain_ref).or_default();
-            ids.push(*id);
+            ids.extend(entries.iter().map(|(_, id)| *id));
             ids.sort_unstable();
+            ids.dedup();
         }
         Derived {
             public: Frontier { maxima: public },
             maxima,
             stubbed,
             partial_of: None,
+            incomplete,
         }
+    }
+
+    /// Any record's causal frontier: from the stored frontiers its causal
+    /// past reaches, else the full walk. What a stub records as its past.
+    pub(super) fn causal_frontier(&self, node: NodeId) -> Derived {
+        self.derive_frontier_from_bases(node)
+            .unwrap_or_else(|| self.derive_frontier(node))
     }
 
     /// A loss's past frontier: from the stored frontiers its causal past
@@ -2812,6 +3489,7 @@ impl Graph {
             maxima,
             stubbed: BTreeMap::new(),
             partial_of: None,
+            incomplete: false,
         })
     }
 
@@ -2882,8 +3560,12 @@ impl Graph {
             .flatten()
             .copied()
             .filter(|denial| {
+                // A record's past holds only shallower records: a denial at
+                // its depth or deeper, such as a concurrent fork's, is
+                // skipped without a frontier test (round 8, OWN-7).
                 let earlier = &self.nodes[*denial];
                 earlier.is_present()
+                    && (*denial == node || earlier.depth < record.depth)
                     && earlier.body().scope == scope
                     && self.self_denial_in_past(node, *denial)
             })
@@ -2975,18 +3657,23 @@ impl Graph {
     }
 
     /// Whether `node` lies inside `frontier`: an ancestor-or-self of one of
-    /// its chain's maximal operations there. Below a stub a chain is taken as
-    /// linear, so a record there is inside by its sequence alone: what lies
-    /// below a final checkpoint is settled (P-SPACE-CHECKPOINTS SC4b).
+    /// its chain's maximal operations there. On a linear chain a record below
+    /// a stub is inside by its sequence alone; once the chain forks, only the
+    /// stub's own branch holds it (P-SPACE-CHECKPOINTS SC4b).
     pub(super) fn contains(&self, frontier: &Derived, node: NodeId) -> bool {
         let record = &self.nodes[node];
         let seq = record.seq();
-        if frontier
-            .stubbed
-            .get(&record.chain)
-            .is_some_and(|(top, _)| seq < *top)
-        {
-            return true;
+        if let Some(entries) = frontier.stubbed.get(&record.chain) {
+            if !self.chains[record.chain].forked {
+                if entries.iter().any(|(top, _)| seq < *top) {
+                    return true;
+                }
+            } else if entries
+                .iter()
+                .any(|(top_seq, id)| self.stub_top_holds(*id, *top_seq, node, &mut BTreeSet::new()))
+            {
+                return true;
+            }
         }
         let Some(maxima) = frontier.maxima.get(&record.chain) else {
             return frontier
@@ -2994,13 +3681,29 @@ impl Graph {
                 .and_then(|loss| self.get(loss))
                 .is_some_and(|loss| self.in_past(loss, node));
         };
-        maxima.iter().any(|maximal| {
+        let forked = self.chains[record.chain].forked;
+        let inside = maxima.iter().any(|maximal| {
             let maximal_record = &self.nodes[*maximal];
             let top = maximal_record.seq();
             top >= seq
-                && (seq < maximal_record.held_from
-                    || self.ancestor(*maximal, top - seq) == Some(node))
-        })
+                && (if seq < maximal_record.held_from {
+                    !forked
+                        || self.chain_prefix_holds(
+                            maximal_record.body().previous_operation_id,
+                            record.chain,
+                            record.id(),
+                            seq,
+                        )
+                } else {
+                    self.ancestor(*maximal, top - seq) == Some(node)
+                })
+        });
+        inside
+            || (frontier.incomplete
+                && frontier
+                    .partial_of
+                    .and_then(|loss| self.get(loss))
+                    .is_some_and(|loss| self.in_past(loss, node)))
     }
 
     /// Whether every present Space record lies in the causal past of the
@@ -3067,7 +3770,13 @@ impl Graph {
         &self,
         frontier: &Derived,
     ) -> BTreeMap<usize, (u64, RoomOperationId)> {
-        let mut tops = frontier.stubbed.clone();
+        let mut tops: BTreeMap<usize, (u64, RoomOperationId)> = BTreeMap::new();
+        for (chain, entries) in &frontier.stubbed {
+            for (seq, id) in entries {
+                let top = tops.entry(*chain).or_insert((*seq, *id));
+                *top = (*top).max((*seq, *id));
+            }
+        }
         for (chain, maxima) in &frontier.maxima {
             for maximal in maxima {
                 let record = &self.nodes[*maximal];
@@ -3079,7 +3788,7 @@ impl Graph {
     }
 
     /// The chain operation `steps` positions below `node`.
-    fn ancestor(&self, node: NodeId, mut steps: u64) -> Option<NodeId> {
+    pub(super) fn ancestor(&self, node: NodeId, mut steps: u64) -> Option<NodeId> {
         let mut current = node;
         let mut level = 0;
         while steps > 0 {
@@ -3302,6 +4011,9 @@ impl Graph {
             + index_bytes(&self.closes_by_offer)
             + index_bytes(&self.self_losses_by_key)
             + index_bytes(&self.foreign_denials)
+            + index_bytes(&self.denials_by_chain)
+            + index_bytes(&self.bans_of)
+            + index_bytes(&self.denials_naming)
             + index_bytes(&self.self_denials_by_author)
             + index_bytes(&self.buckets);
         for stub in self.stubs.values() {

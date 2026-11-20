@@ -510,15 +510,25 @@ impl CheckpointEntry {
 }
 
 /// The committed stub entry, independent of untrusted transport details:
-/// tag, operation id, chain ref, sequence, counted newest-loss ids,
-/// depth:u32, ORIGINAL canonical body_bytes:u32, then the digest of the
-/// stub's per-subject write clocks, big-endian.
+/// tag, operation id, chain ref, sequence, whether the stub carries a
+/// previous operation and that id, counted newest-loss ids, the counted
+/// causal frontier (`chain ref` then maximal operation id), depth:u32,
+/// ORIGINAL canonical body_bytes:u32, then the digest of the stub's
+/// per-subject write clocks, big-endian. The previous operation tells a fork
+/// below the stub apart: membership follows the stub's branch, not its
+/// sequence alone. The frontier is the past's maxima on every chain the
+/// record held, so a later record's frontier can be built from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckpointStubCommitment {
     pub operation: RoomOperationId,
     pub chain: [u8; 32],
     pub seq: u64,
+    /// The record's previous operation on its chain, when it has one.
+    pub previous: Option<RoomOperationId>,
     pub newest_losses: Vec<RoomOperationId>,
+    /// Each chain of the record's causal past, its maximal operation there
+    /// and that operation's sequence, ascending by chain.
+    pub frontier: Vec<(crate::ids::ChainRef, u64, RoomOperationId)>,
     pub depth: u32,
     pub body_bytes: u32,
     /// BLAKE3 derive-key digest of the stub's write clocks, in canonical
@@ -529,11 +539,20 @@ pub struct CheckpointStubCommitment {
 impl CheckpointStubCommitment {
     #[must_use]
     pub fn to_entry(&self) -> Vec<u8> {
-        CheckpointEntry::new(1)
+        let mut entry = CheckpointEntry::new(1)
             .id(self.operation.as_bytes())
             .id(&self.chain)
             .u64(self.seq)
-            .ids(self.newest_losses.iter())
+            .flag(self.previous.is_some());
+        if let Some(previous) = &self.previous {
+            entry = entry.id(previous.as_bytes());
+        }
+        entry = entry.ids(self.newest_losses.iter());
+        entry = entry.u32(u32::try_from(self.frontier.len()).unwrap_or(u32::MAX));
+        for (chain, seq, id) in &self.frontier {
+            entry = entry.id(chain.as_bytes()).u64(*seq).id(id.as_bytes());
+        }
+        entry
             .u32(self.depth)
             .u32(self.body_bytes)
             .id(&self.write_clocks)
@@ -548,22 +567,59 @@ impl CheckpointStubCommitment {
         let operation = RoomOperationId::from_bytes(bytes.get(1..33)?.try_into().ok()?);
         let chain = bytes.get(33..65)?.try_into().ok()?;
         let seq = u64::from_be_bytes(bytes.get(65..73)?.try_into().ok()?);
+        let mut at = 73;
+        let previous = match *bytes.get(at)? {
+            0 => {
+                at += 1;
+                None
+            }
+            1 => {
+                at += 1;
+                let previous =
+                    RoomOperationId::from_bytes(bytes.get(at..at + 32)?.try_into().ok()?);
+                at += 32;
+                Some(previous)
+            }
+            _ => return None,
+        };
         let count =
-            usize::try_from(u32::from_be_bytes(bytes.get(73..77)?.try_into().ok()?)).ok()?;
-        let end = 77_usize.checked_add(count.checked_mul(32)?)?;
+            usize::try_from(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?)).ok()?;
+        at += 4;
+        let end = at.checked_add(count.checked_mul(32)?)?;
         let newest_losses: Vec<_> = bytes
-            .get(77..end)?
+            .get(at..end)?
             .chunks_exact(32)
             .map(|id| id.try_into().ok().map(RoomOperationId::from_bytes))
+            .collect::<Option<_>>()?;
+        at = end;
+        let frontier_count =
+            usize::try_from(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?)).ok()?;
+        at += 4;
+        let frontier_end = at.checked_add(frontier_count.checked_mul(72)?)?;
+        let frontier: Vec<_> = bytes
+            .get(at..frontier_end)?
+            .chunks_exact(72)
+            .map(|entry| {
+                let chain: [u8; 32] = entry.get(..32)?.try_into().ok()?;
+                let seq = u64::from_be_bytes(entry.get(32..40)?.try_into().ok()?);
+                let id = RoomOperationId::from_bytes(entry.get(40..72)?.try_into().ok()?);
+                Some((crate::ids::ChainRef::from_bytes(chain), seq, id))
+            })
             .collect::<Option<_>>()?;
         if seq == 0
             || operation.as_bytes() == &[0; 32]
             || chain == [0; 32]
+            || previous.is_some_and(|previous| previous.as_bytes() == &[0; 32])
             || newest_losses.iter().any(|id| id.as_bytes() == &[0; 32])
             || newest_losses.windows(2).any(|pair| pair[0] >= pair[1])
+            || frontier.iter().any(|(chain, seq, id)| {
+                chain.as_bytes() == &[0; 32] || *seq == 0 || id.as_bytes() == &[0; 32]
+            })
+            || frontier.windows(2).any(|pair| pair[0].0 >= pair[1].0)
         {
             return None;
         }
+        let end = frontier_end;
         if bytes.len() != end.checked_add(40)? {
             return None;
         }
@@ -579,7 +635,9 @@ impl CheckpointStubCommitment {
             operation,
             chain,
             seq,
+            previous,
             newest_losses,
+            frontier,
             depth,
             body_bytes,
             write_clocks,
@@ -1097,7 +1155,13 @@ mod tests {
             operation: RoomOperationId::from_bytes([0x11; 32]),
             chain: [0x22; 32],
             seq: 9,
+            previous: Some(RoomOperationId::from_bytes([0x55; 32])),
             newest_losses: vec![RoomOperationId::from_bytes([0x33; 32])],
+            frontier: vec![(
+                crate::ids::ChainRef::from_bytes([0x66; 32]),
+                6,
+                RoomOperationId::from_bytes([0x77; 32]),
+            )],
             depth: 7,
             body_bytes: 4096,
             write_clocks: [0x44; 32],

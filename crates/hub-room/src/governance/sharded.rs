@@ -1,13 +1,17 @@
 //! A map whose copies share their parts (P-SPACE-CHECKPOINTS SC1): the
 //! governance state is kept one record at a time while readers still hold
 //! the version before a change, so copying it must not copy every member.
-//! [`Sharded`] splits a map into [`SHARDS`] parts by the first byte of its
-//! key, each behind an `Arc`: a copy shares every part, and a change copies
-//! only the part it touches. The keys are hashes, so the parts stay even.
+//! [`Sharded`] splits a map into [`SHARDS`] groups of [`SHARDS`] parts by the
+//! first twelve bits of its key, each group and each part behind an `Arc`: a
+//! copy shares every group, and a change copies only the group and the part
+//! it touches -- a sixty-fourth of a group's headers and a four-thousandth of
+//! the entries -- so a batch of changes spread over the keys copies what it
+//! touches, not the map (round 11). The keys are hashes, so the parts stay
+//! even.
 //!
-//! The part of a key is its first byte's top bits, so the parts in order hold
-//! the keys in order and iterating them in turn iterates the map in key
-//! order, exactly as a `BTreeMap` would.
+//! The part of a key is its leading bits, so the parts in order hold the
+//! keys in order and iterating them in turn iterates the map in key order,
+//! exactly as a `BTreeMap` would.
 
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
@@ -15,13 +19,18 @@ use hub_core::ids::{
     AccountId, ChainRef, ChannelKeyEpochId, RoomCategoryId, RoomChannelId, RoomOperationId,
 };
 
-/// How many parts a [`Sharded`] map holds.
+/// How many groups a [`Sharded`] map holds, and how many parts each group.
 pub(super) const SHARDS: usize = 64;
 
-/// A key of a [`Sharded`] map: which part it lives in, monotone in the
-/// key's order.
+/// A key of a [`Sharded`] map: which part it lives in, of `SHARDS * SHARDS`,
+/// monotone in the key's order.
 pub(super) trait ShardKey: Ord {
     fn shard(&self) -> usize;
+}
+
+/// The part of a key whose leading bytes are `bytes`: its first twelve bits.
+fn part_of(bytes: &[u8]) -> usize {
+    (usize::from(bytes[0]) << 4) | usize::from(bytes[1] >> 4)
 }
 
 macro_rules! id_shard_key {
@@ -29,7 +38,7 @@ macro_rules! id_shard_key {
         $(
             impl ShardKey for $id {
                 fn shard(&self) -> usize {
-                    usize::from(self.as_bytes()[0]) * SHARDS / 256
+                    part_of(self.as_bytes())
                 }
             }
         )*
@@ -47,7 +56,7 @@ id_shard_key!(
 
 impl ShardKey for [u8; 32] {
     fn shard(&self) -> usize {
-        usize::from(self[0]) * SHARDS / 256
+        part_of(self)
     }
 }
 
@@ -63,10 +72,16 @@ impl<A: ShardKey, B: Ord, C: Ord> ShardKey for (A, B, C) {
     }
 }
 
-/// A map split into parts shared between its copies (see the module
-/// documentation). An empty part holds no allocation.
+/// One part: the entries of one twelve-bit key prefix.
+type Part<K, V> = Option<Arc<BTreeMap<K, V>>>;
+
+/// One group: the parts of one six-bit key prefix.
+type Group<K, V> = Vec<Part<K, V>>;
+
+/// A map split into groups of parts shared between its copies (see the
+/// module documentation). An empty group or part holds no allocation.
 pub(super) struct Sharded<K, V> {
-    shards: Vec<Option<Arc<BTreeMap<K, V>>>>,
+    shards: Vec<Option<Arc<Group<K, V>>>>,
 }
 
 impl<K, V> Clone for Sharded<K, V> {
@@ -100,67 +115,112 @@ impl<K: PartialEq, V: PartialEq> PartialEq for Sharded<K, V> {
 impl<K: Eq, V: Eq> Eq for Sharded<K, V> {}
 
 impl<K, V> Sharded<K, V> {
+    /// Every non-empty part with its index, ascending.
+    fn parts(&self) -> impl Iterator<Item = (usize, &BTreeMap<K, V>)> + '_ {
+        self.shards
+            .iter()
+            .enumerate()
+            .filter_map(|(outer, group)| group.as_ref().map(|group| (outer, group)))
+            .flat_map(|(outer, group)| {
+                group.iter().enumerate().filter_map(move |(inner, part)| {
+                    part.as_ref()
+                        .map(|part| (outer * SHARDS + inner, part.as_ref()))
+                })
+            })
+    }
+
+    /// The part at `index`, if it holds anything.
+    fn part(&self, index: usize) -> Option<&BTreeMap<K, V>> {
+        self.shards[index / SHARDS].as_ref()?[index % SHARDS].as_deref()
+    }
+
     pub(super) fn same_values_by(&self, other: &Self, equal: impl Fn(&V, &V) -> bool) -> bool
     where
         K: Eq,
     {
+        let same_part = |left: &Part<K, V>, right: &Part<K, V>| match (left, right) {
+            (None, None) => true,
+            (Some(left), Some(right)) if Arc::ptr_eq(left, right) => true,
+            (Some(left), Some(right)) => {
+                left.len() == right.len()
+                    && left.iter().zip(right.iter()).all(
+                        |((left_key, left), (right_key, right))| {
+                            left_key == right_key && equal(left, right)
+                        },
+                    )
+            }
+            _ => false,
+        };
         self.shards
             .iter()
             .zip(&other.shards)
             .all(|(left, right)| match (left, right) {
                 (None, None) => true,
                 (Some(left), Some(right)) if Arc::ptr_eq(left, right) => true,
-                (Some(left), Some(right)) => {
-                    left.len() == right.len()
-                        && left.iter().zip(right.iter()).all(
-                            |((left_key, left), (right_key, right))| {
-                                left_key == right_key && equal(left, right)
-                            },
-                        )
-                }
+                (Some(left), Some(right)) => left
+                    .iter()
+                    .zip(right.iter())
+                    .all(|(left, right)| same_part(left, right)),
                 _ => false,
             })
     }
 
-    /// Cardinality from the fixed 64 part headers, without visiting entries.
+    /// Cardinality from the part headers, without visiting entries.
     pub(super) fn len(&self) -> usize {
-        self.shards.iter().flatten().map(|shard| shard.len()).sum()
+        self.parts().map(|(_, part)| part.len()).sum()
     }
 
     /// Every entry, ascending by key.
     pub(super) fn iter(&self) -> impl Iterator<Item = (&K, &V)> + '_ {
-        self.shards.iter().flatten().flat_map(|shard| shard.iter())
+        self.parts().flat_map(|(_, part)| part.iter())
     }
 
     pub(super) fn keys(&self) -> impl Iterator<Item = &K> + '_ {
         self.iter().map(|(key, _)| key)
     }
 
-    /// Test-only: how many of the fixed parts this map does not share with
+    /// Test-only: how many of the parts this map does not share with
     /// `other`.
     #[cfg(test)]
     pub(super) fn differing_shards(&self, other: &Self) -> usize {
-        self.shards
-            .iter()
-            .zip(&other.shards)
-            .filter(|(left, right)| match (left, right) {
-                (None, None) => false,
-                (Some(left), Some(right)) => !Arc::ptr_eq(left, right),
-                _ => true,
-            })
-            .count()
+        let mut differing = 0;
+        for (left, right) in self.shards.iter().zip(&other.shards) {
+            match (left, right) {
+                (None, None) => {}
+                (Some(left), Some(right)) if Arc::ptr_eq(left, right) => {}
+                (left, right) => {
+                    for inner in 0..SHARDS {
+                        let left = left.as_ref().and_then(|group| group[inner].as_ref());
+                        let right = right.as_ref().and_then(|group| group[inner].as_ref());
+                        differing += usize::from(match (left, right) {
+                            (None, None) => false,
+                            (Some(left), Some(right)) => !Arc::ptr_eq(left, right),
+                            _ => true,
+                        });
+                    }
+                }
+            }
+        }
+        differing
     }
 
     /// Test-only: the bytes this map's own allocations hold, counting each
-    /// shared part once however many maps share it.
+    /// shared group or part once however many maps share it.
     #[cfg(test)]
     pub(super) fn estimated_bytes(&self, seen: &mut std::collections::BTreeSet<usize>) -> usize {
-        let mut bytes = self.shards.capacity() * std::mem::size_of::<Option<Arc<BTreeMap<K, V>>>>();
-        for shard in self.shards.iter().flatten() {
-            let pointer = Arc::as_ptr(shard) as *const () as usize;
-            if seen.insert(pointer) {
-                bytes += std::mem::size_of::<BTreeMap<K, V>>()
-                    + shard.len() * (std::mem::size_of::<(K, V)>() + 24);
+        let mut bytes = self.shards.capacity() * std::mem::size_of::<Option<Arc<Group<K, V>>>>();
+        for group in self.shards.iter().flatten() {
+            let pointer = Arc::as_ptr(group) as *const () as usize;
+            if !seen.insert(pointer) {
+                continue;
+            }
+            bytes += group.capacity() * std::mem::size_of::<Part<K, V>>();
+            for part in group.iter().flatten() {
+                let pointer = Arc::as_ptr(part) as *const () as usize;
+                if seen.insert(pointer) {
+                    bytes += std::mem::size_of::<BTreeMap<K, V>>()
+                        + part.len() * (std::mem::size_of::<(K, V)>() + 24);
+                }
             }
         }
         bytes
@@ -173,14 +233,14 @@ impl<K, V> Sharded<K, V> {
 
 impl<K: ShardKey, V> Sharded<K, V> {
     /// Ascending continuation without wrapping or walking entries before `after`.
-    /// Seek once within its shard, then inspect only the remaining shard headers.
+    /// Seek once within its part, then inspect only the remaining part headers.
     pub(super) fn range_after(&self, after: Option<K>) -> impl Iterator<Item = (&K, &V)> + '_ {
         use std::ops::Bound;
         let index = after.as_ref().map_or(0, ShardKey::shard);
-        let first = self.shards[index]
-            .as_ref()
-            .map(|shard| {
-                shard.range((
+        let first = self
+            .part(index)
+            .map(|part| {
+                part.range((
                     after.map_or(Bound::Unbounded, Bound::Excluded),
                     Bound::Unbounded,
                 ))
@@ -188,16 +248,15 @@ impl<K: ShardKey, V> Sharded<K, V> {
             .into_iter()
             .flatten();
         first.chain(
-            self.shards[index + 1..]
-                .iter()
-                .flatten()
-                .flat_map(|shard| shard.iter()),
+            self.parts()
+                .filter(move |(at, _)| *at > index)
+                .flat_map(|(_, part)| part.iter()),
         )
     }
 
     /// Starts at `start` inclusively, ascending, then wraps once to smaller keys. The limit
     /// counts examined entries before a caller filters them. Range seeks skip the prefix
-    /// without visiting it; at most the fixed 64 shard headers are inspected.
+    /// without visiting it; only part headers are inspected.
     pub(super) fn range_from_wrapping(
         &self,
         start: K,
@@ -207,34 +266,32 @@ impl<K: ShardKey, V> Sharded<K, V> {
         K: Clone,
     {
         let index = start.shard();
-        let starting_shard = self.shards[index].as_ref();
-        let first = starting_shard
-            .map(|shard| shard.range(start.clone()..))
+        let starting_part = self.part(index);
+        let first = starting_part
+            .map(|part| part.range(start.clone()..))
             .into_iter()
             .flatten();
-        let wrapped_start = starting_shard
-            .map(|shard| shard.range(..start))
+        let wrapped_start = starting_part
+            .map(|part| part.range(..start))
             .into_iter()
             .flatten();
         first
             .chain(
-                self.shards[index + 1..]
-                    .iter()
-                    .flatten()
-                    .flat_map(|shard| shard.iter()),
+                self.parts()
+                    .filter(move |(at, _)| *at > index)
+                    .flat_map(|(_, part)| part.iter()),
             )
             .chain(
-                self.shards[..index]
-                    .iter()
-                    .flatten()
-                    .flat_map(|shard| shard.iter()),
+                self.parts()
+                    .take_while(move |(at, _)| *at < index)
+                    .flat_map(|(_, part)| part.iter()),
             )
             .chain(wrapped_start)
             .take(examined_budget)
     }
 
     pub(super) fn get(&self, key: &K) -> Option<&V> {
-        self.shards[key.shard()].as_ref()?.get(key)
+        self.part(key.shard())?.get(key)
     }
 
     pub(super) fn contains_key(&self, key: &K) -> bool {
@@ -243,10 +300,13 @@ impl<K: ShardKey, V> Sharded<K, V> {
 }
 
 impl<K: ShardKey + Clone, V: Clone> Sharded<K, V> {
-    /// The part holding `key`, copied first if a copy of the map shares it.
+    /// The part holding `key`, its group and itself copied first if a copy
+    /// of the map shares them.
     fn shard_mut(&mut self, key: &K) -> &mut BTreeMap<K, V> {
-        let shard = self.shards[key.shard()].get_or_insert_with(Arc::default);
-        Arc::make_mut(shard)
+        let index = key.shard();
+        let group = self.shards[index / SHARDS].get_or_insert_with(|| Arc::new(vec![None; SHARDS]));
+        let part = Arc::make_mut(group)[index % SHARDS].get_or_insert_with(Arc::default);
+        Arc::make_mut(part)
     }
 
     pub(super) fn insert(&mut self, key: K, value: V) -> Option<V> {
@@ -255,14 +315,19 @@ impl<K: ShardKey + Clone, V: Clone> Sharded<K, V> {
 
     pub(super) fn remove(&mut self, key: &K) -> Option<V> {
         let index = key.shard();
-        let shard = self.shards[index].as_mut()?;
-        if !shard.contains_key(key) {
+        if !self.part(index).is_some_and(|part| part.contains_key(key)) {
             return None;
         }
-        let map = Arc::make_mut(shard);
+        let slot = &mut self.shards[index / SHARDS];
+        let group = Arc::make_mut(slot.as_mut()?);
+        let part = group[index % SHARDS].as_mut()?;
+        let map = Arc::make_mut(part);
         let removed = map.remove(key);
         if map.is_empty() {
-            self.shards[index] = None;
+            group[index % SHARDS] = None;
+            if group.iter().all(Option::is_none) {
+                *slot = None;
+            }
         }
         removed
     }
@@ -371,11 +436,12 @@ mod tests {
         map.insert(id(1, 1), 3);
         assert_eq!(copy.get(&id(1, 1)), None);
         assert_eq!(map.get(&id(1, 1)), Some(&3));
-        let untouched = id(250, 0).shard();
+        let untouched = id(250, 0).shard() / SHARDS;
         assert!(Arc::ptr_eq(
             map.shards[untouched].as_ref().unwrap(),
             copy.shards[untouched].as_ref().unwrap()
         ));
+        assert_eq!(map.differing_shards(&copy), 1);
         assert!(map.remove(&id(250, 0)).is_some());
         assert!(map.shards[untouched].is_none());
         assert_eq!(copy.get(&id(250, 0)), Some(&2));

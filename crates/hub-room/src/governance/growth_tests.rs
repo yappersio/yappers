@@ -16,6 +16,7 @@ use hub_core::{
 };
 
 use super::*;
+use crate::governance::replaceable;
 
 /// The G0 measurement's scale factors: `1`, `2`, `4` (512, 1,024, 2,048
 /// records), or one of them from `HUB_GROWTH_SCALE` so a run measures a size
@@ -573,6 +574,45 @@ fn a_live_checkpoint_after_the_idle_window_uses_the_live_state() {
     assert_eq!(uses, 2, "a live checkpoint did not use the live state");
 }
 
+/// The judgments that inserting each checkpoint of a `checkpoints`-round
+/// chained history costs, summed, with every other record inserted before it.
+fn checkpoint_insert_judgments(checkpoints: usize) -> u64 {
+    let (inputs, ids) = checkpoint_life_fixture(checkpoints);
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+    let mut pending = Vec::new();
+    let mut judgments = 0;
+    for input in inputs {
+        if !ids.contains(&input.operation.unsigned.operation_id) {
+            pending.push(input);
+            continue;
+        }
+        let report = evaluator.insert(std::mem::take(&mut pending));
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        let before = evaluator.judgments();
+        let report = evaluator.insert(vec![input]);
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        judgments += evaluator.judgments() - before;
+    }
+    for id in &ids {
+        assert_eq!(verdict(&evaluator, *id), GovernanceVerdict::Effective);
+    }
+    judgments
+}
+
+// opus-governance M1: a new checkpoint judges no earlier checkpoint of its
+// scope again, so twice the checkpoints cost about twice the judgments.
+#[test]
+fn a_new_checkpoint_judges_no_earlier_one_again() {
+    let few = checkpoint_insert_judgments(3);
+    let many = checkpoint_insert_judgments(6);
+    eprintln!("M1 checkpoint insert judgments, 3 and 6 checkpoints: {few} {many}");
+    assert!(
+        many * 2 <= few * 5,
+        "checkpoint judgments grew faster than 2.5x: {few} -> {many}"
+    );
+}
+
 // B6: authoring at the live heads gives the same commitments as the nested
 // replay it replaces.
 #[test]
@@ -806,6 +846,203 @@ fn pruned_stubs_keep_every_verdict_self_denial_and_loss_list() {
     );
 }
 
+/// The stubs a real prune below a final checkpoint leaves for the first
+/// `count` records: only a replaceable record that had effect can be pruned,
+/// and every other record stays whole.
+pub(super) fn pruned_first(
+    full: &GovernanceEvaluator,
+    inputs: &[GovernanceInput],
+    count: usize,
+) -> BTreeMap<RoomOperationId, crate::GovernanceStub> {
+    let genesis = inputs[0].operation.unsigned.operation_id;
+    let mut stubs = BTreeMap::new();
+    for input in inputs.iter().take(count) {
+        let id = input.operation.unsigned.operation_id;
+        if id == genesis || full.verdict(id) != Some(&GovernanceVerdict::Effective) {
+            continue;
+        }
+        let Ok(action) = decode_room_scoped_control_action(&input.operation) else {
+            continue;
+        };
+        if !replaceable(&action)
+            || crate::has_frontier(&action)
+            || matches!(action, Action::GovernanceCheckpoint(_))
+        {
+            continue;
+        }
+        if let Some(stub) = full.stub(id) {
+            stubs.insert(id, stub);
+        }
+    }
+    stubs
+}
+
+/// The chain reference of a stored stub: the chain its record stood on.
+fn stub_chain(stub: &crate::GovernanceStub) -> Option<ChainRef> {
+    derive_room_scoped_chain_ref(&RoomScopedChainRefIdBody {
+        version: WireVersion::new(),
+        scope: stub.scope,
+        account_id: stub.account,
+        device_id: stub.device,
+        device_generation: stub.generation,
+    })
+    .ok()
+}
+
+/// A fork of the deepest stubbed record below another stub of its chain: a
+/// record at the same sequence as a pruned one, so the surviving stub above
+/// it does not hold it by sequence alone. Falls back to a fork of any stub.
+pub(super) fn fork_below_a_stub(
+    inputs: &[GovernanceInput],
+    stubs: &BTreeMap<RoomOperationId, crate::GovernanceStub>,
+    seed: u64,
+) -> (Option<GovernanceInput>, bool) {
+    let genesis = inputs[0].operation.unsigned.operation_id;
+    let mut by_chain: BTreeMap<ChainRef, Vec<(&RoomOperationId, &crate::GovernanceStub)>> =
+        BTreeMap::new();
+    for (id, stub) in stubs {
+        if let Some(chain) = stub_chain(stub) {
+            by_chain.entry(chain).or_default().push((id, stub));
+        }
+    }
+    for chain_stubs in by_chain.values_mut() {
+        chain_stubs.sort_unstable_by_key(|(_, stub)| stub.seq);
+    }
+    let mut rng = SplitMix64(seed * 7 + 3);
+    let below: Vec<&GovernanceInput> = by_chain
+        .values()
+        .filter(|chain_stubs| chain_stubs.len() >= 2)
+        .filter_map(|chain_stubs| chain_stubs.get(chain_stubs.len() - 2))
+        .filter_map(|(id, _)| {
+            inputs
+                .iter()
+                .find(|input| input.operation.unsigned.operation_id == **id)
+        })
+        .collect();
+    if !below.is_empty() {
+        return (
+            Some(forked_copy(below[rng.below(below.len())], &mut rng)),
+            true,
+        );
+    }
+    let candidates: Vec<&GovernanceInput> = stubs
+        .keys()
+        .filter(|id| **id != genesis)
+        .filter_map(|id| {
+            inputs
+                .iter()
+                .find(|input| input.operation.unsigned.operation_id == *id)
+        })
+        .collect();
+    if candidates.is_empty() {
+        return (None, false);
+    }
+    (
+        Some(forked_copy(
+            candidates[rng.below(candidates.len())],
+            &mut rng,
+        )),
+        false,
+    )
+}
+
+// W2 item 3, r6: over all five families (200 seeds), a peer that pruned the
+// first half of the history to stubs must judge every record it keeps exactly
+// as the peer that kept everything, even when a record forks a chain below a
+// stub: a chain is not linear below a stub once it forks, so the stub carries
+// its own previous operation and membership follows the branch. Both peers
+// also hold the forked record; every verdict and both self-denial lists must
+// agree. (The stored-stub round-trip test above compares the newest-loss
+// lists of the two stub forms.)
+#[test]
+fn pruning_and_keeping_peers_judge_alike_with_forks_below_stubs() {
+    let cast = cast();
+    let mut seeds = 0_usize;
+    let mut stubs_total = 0_usize;
+    let mut judged = 0_usize;
+    let mut forks = 0_usize;
+    let mut forks_below = 0_usize;
+    for (family, family_seeds, denials, roles, devices, transfers) in families() {
+        for seed in 1..=family_seeds {
+            let (room, history) =
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers, true);
+            let state = reduce_scoped_space(room, &history).unwrap();
+            let derivation = derive(&history, &state);
+            let full = evaluate(&derivation.inputs);
+            let prune_count = derivation.inputs.len() / 2;
+            let stubs = pruned_first(&full, &derivation.inputs, prune_count);
+            seeds += 1;
+            if stubs.is_empty() {
+                continue;
+            }
+            stubs_total += stubs.len();
+            let (fork, below) = fork_below_a_stub(&derivation.inputs, &stubs, seed);
+            forks += usize::from(fork.is_some());
+            forks_below += usize::from(below);
+            let mut keeping_inputs = derivation.inputs.clone();
+            if let Some(fork) = fork.clone() {
+                keeping_inputs.push(fork.clone());
+            }
+            let keeping = evaluate(&keeping_inputs);
+            let kept: Vec<GovernanceInput> = derivation
+                .inputs
+                .iter()
+                .filter(|input| !stubs.contains_key(&input.operation.unsigned.operation_id))
+                .cloned()
+                .collect();
+            let mut pruned = GovernanceEvaluator::new(room, NOW_MS);
+            pruned.seed_stubs(stubs.clone());
+            let mut pruned_inputs = kept;
+            if let Some(fork) = fork {
+                pruned_inputs.push(fork);
+            }
+            let report = pruned.insert(pruned_inputs);
+            assert!(
+                report.refused.is_empty(),
+                "{family} seed {seed}: refused {:?}",
+                report.refused
+            );
+            for input in &keeping_inputs {
+                let id = input.operation.unsigned.operation_id;
+                if pruned.verdict(id).is_none() {
+                    continue;
+                }
+                judged += 1;
+                assert_eq!(
+                    pruned.verdict(id),
+                    keeping.verdict(id),
+                    "{family} seed {seed}: {id:?} verdict differs"
+                );
+                assert_eq!(
+                    pruned.self_denials_of(id),
+                    keeping.self_denials_of(id),
+                    "{family} seed {seed}: {id:?} self-denial lists differ"
+                );
+            }
+            assert_eq!(
+                pruned.verdict(derivation.inputs[0].operation.unsigned.operation_id),
+                Some(&GovernanceVerdict::Effective),
+                "{family} seed {seed}: the genesis"
+            );
+        }
+    }
+    assert_eq!(seeds, 200, "seeds");
+    assert!(stubs_total > 0, "no stub pruned");
+    assert!(judged > 0, "no record judged");
+    assert!(
+        forks > seeds / 2,
+        "only {forks} of {seeds} seeds hold a forked record"
+    );
+    assert!(
+        forks_below > seeds / 4,
+        "only {forks_below} forks lie below a stub"
+    );
+    eprintln!(
+        "W2 prune versus keep: {seeds} seeds, {stubs_total} stubs, {forks} forks \
+         ({forks_below} below a stub), {judged} judgments"
+    );
+}
+
 // W2 item 3, r5: a record that arrives after the prune may name a non-head
 // stub: a lagging author saw it as a head. Each seed renames the Space along
 // one device's chain, prunes all but the last name to stubs, then appends a
@@ -915,7 +1152,7 @@ fn measure_stub_delta_growth() {
     let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
     let mut previous: Option<(u32, f64, f64)> = None;
     for checkpoints in [4_usize, 8, 16] {
-        let (inputs, ids) = checkpoint_life_with_role_updates(checkpoints);
+        let (inputs, ids) = checkpoint_life_with_setting_updates(checkpoints);
         let started = Instant::now();
         let evaluator = evaluate(&inputs);
         let elapsed = started.elapsed();
@@ -941,6 +1178,15 @@ fn measure_stub_delta_growth() {
             measured.digest_replays,
             measured.digest_fresh_builds
         );
+        // Round 8: each checkpoint weighs its previous one's unpruned set and
+        // what it newly covers, on the outer graph, so twice the checkpoints
+        // cost about twice the stub term (it was 4.2-4.4x).
+        if checkpoints == 16 {
+            assert!(
+                stub_growth < 3.0,
+                "the stub term grew {stub_growth:.2}x for twice the checkpoints"
+            );
+        }
         previous = Some((entries, millis(stub_nanos), millis(stub_nanos)));
     }
 }

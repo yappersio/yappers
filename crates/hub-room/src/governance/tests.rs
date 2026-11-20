@@ -1296,6 +1296,28 @@ fn evaluate(inputs: &[GovernanceInput]) -> GovernanceEvaluator {
     evaluator
 }
 
+/// Every whole-past oracle cross-check off while the returned guards live.
+/// The oracles re-derive frontiers, link groups, losses and digests from the
+/// whole past by design, so a growth test times production with them off and
+/// checks the same history with them on separately.
+fn without_oracles() -> Vec<Box<dyn std::any::Any>> {
+    vec![
+        Box::new(crate::governance::without_digest_cross_check()),
+        Box::new(crate::governance::without_stub_cross_check()),
+        Box::new(crate::governance::without_coverage_cross_check()),
+        Box::new(crate::governance::without_frontier_cross_check()),
+        Box::new(crate::governance::without_stub_delta_cross_check()),
+        Box::new(crate::governance::without_live_digest_cross_check()),
+        Box::new(crate::governance::without_self_denial_cross_check()),
+        Box::new(crate::governance::without_frontier_index_cross_check()),
+        Box::new(crate::governance::without_reduced_frontier_cross_check()),
+        Box::new(crate::governance::without_newest_loss_cross_check()),
+        Box::new(crate::governance::without_unseen_skip_cross_check()),
+        Box::new(crate::governance::without_space_rows_cross_check()),
+        Box::new(crate::GovernanceState::without_rule_memo_cross_check_for_test()),
+    ]
+}
+
 /// The stubs a pruning peer keeps for the first `count` records of `inputs`:
 /// the genesis stays, and so do losses with a frontier and checkpoints, which
 /// the protocol never prunes. A caller that wants only the actions a
@@ -4842,21 +4864,21 @@ fn a_backdated_lagging_kick_cannot_undo_a_settled_transfer() {
 /// Security hunt 2026-11-12, #2: FOURTH, holding `ban` through a role from
 /// before MEMBER joined, bans MEMBER from a chain that lags behind MEMBER's
 /// join. The ban removes MEMBER from then on, and MEMBER's join keeps its
-/// effect: no join is voided after the fact. MEMBER's invite of THIRD, signed
-/// after the ban's frontier, loses its effect (a revocation beats a
-/// concurrent grant, ADR 0055 decision 28), but the cascade stops at that
-/// first hop (adversarial review G2, decision 92 as amended 2026-11-12):
-/// THIRD's join, which had not seen the ban, keeps its effect and so does
-/// the role THIRD got, since a loss counts at an acceptance only in the
-/// acceptance's causal past. This replaces ADR 0062's residual risk 13. The
-/// fold agrees, in every order.
+/// effect: no join of the banned account is voided after the fact. MEMBER's
+/// invite of THIRD, signed after the ban's frontier, loses its effect (a
+/// revocation beats a concurrent grant, ADR 0055 decision 28), and since the
+/// owner decision of 2026-11-20 so does THIRD's join through it, which the
+/// ban had not seen: a banned member's earlier invites stop working, so a
+/// ban cannot be evaded through an accomplice account. The role THIRD got
+/// rests on that join and has no effect either. The fold agrees, in every
+/// order.
 #[test]
-fn a_lagging_ban_removes_the_victim_and_keeps_its_earlier_join() {
+fn a_lagging_ban_removes_the_victim_and_the_join_it_had_not_seen() {
     let cast = cast_with_fourth();
     let (story, [moderator, member, invite_third, third, third_role, ban]) = lagging_ban(&cast);
     let evaluator = assert_order_independent(&story, 9201);
     let state = fold(&story);
-    for effective in [moderator, member, ban, third, third_role] {
+    for effective in [moderator, member, ban] {
         assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
     }
     assert_eq!(evaluator.membership(MEMBER), None);
@@ -4867,11 +4889,19 @@ fn a_lagging_ban_removes_the_victim_and_keeps_its_earlier_join() {
         invite_third,
         no_effect(ScopedRejectReason::AfterDenialCutoff),
     );
-    assert_eq!(evaluator.membership(THIRD), Some(third));
-    assert_eq!(state.membership(THIRD), Some(third));
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        third,
+        no_effect(ScopedRejectReason::InviteIssuerLostRight),
+    );
+    assert!(!verdict(&evaluator, third_role).is_effective());
+    assert!(!state.is_effective(third_role));
+    assert_eq!(evaluator.membership(THIRD), None);
+    assert!(!state.is_member(THIRD));
 }
 
-/// The story of [`a_lagging_ban_removes_the_victim_and_keeps_its_earlier_join`]:
+/// The story of [`a_lagging_ban_removes_the_victim_and_the_join_it_had_not_seen`]:
 /// returns FOURTH's role assignment, MEMBER's join, its invite of THIRD,
 /// THIRD's join and role assignment, and the ban.
 fn lagging_ban(cast: &[Author]) -> (Story<'_>, [RoomOperationId; 6]) {
@@ -5371,23 +5401,26 @@ fn refused_ownership_claim_suppresses_no_loss() {
 }
 
 /// Plan slice S39, as amended by ADR 0055 decision 92 (2026-11-12,
-/// adversarial review G2, deep audit M3): an issuer's loss counts against an
-/// acceptance of its invite only in the acceptance's causal past. The
-/// owner's kick of MEMBER, and MEMBER's own leave from its other, stale
-/// device, void an acceptance that had seen them, and keep one concurrent
-/// with them however the two are dated -- signed before or after the loss.
-/// The fold agrees.
+/// adversarial review G2, deep audit M3) and the owner decision of
+/// 2026-11-20: MEMBER's own leave from its other, stale device voids an
+/// acceptance of its invite only in the acceptance's causal past, and keeps
+/// one concurrent with it however the two are dated. The owner's kick of
+/// MEMBER voids every acceptance the kick had not seen, concurrent or not,
+/// signed before or after it: a kicked member's earlier invites stop
+/// working. One the kick had seen keeps its effect. The fold agrees.
 #[test]
 fn issuer_loss_voids_only_acceptances_that_had_seen_it() {
     let cast = cast();
-    // (seed, leave, loss signed first, acceptance had seen the loss)
-    for (seed, leave, loss_first, seen) in [
-        (56, false, true, false),
-        (57, false, false, false),
-        (58, true, true, false),
-        (59, true, false, false),
-        (61, false, true, true),
-        (62, true, true, true),
+    // (seed, leave, loss signed first, acceptance had seen the loss, the
+    // loss had seen the acceptance)
+    for (seed, leave, loss_first, seen, loss_saw) in [
+        (56, false, true, false, false),
+        (57, false, false, false, false),
+        (58, true, true, false, false),
+        (59, true, false, false, false),
+        (61, false, true, true, false),
+        (62, true, true, true, false),
+        (63, false, false, false, true),
     ] {
         let mut story = Story::new(&cast, seed, member_bits());
         let (member, invite) = member_invites_third(&mut story);
@@ -5406,8 +5439,9 @@ fn issuer_loss_voids_only_acceptances_that_had_seen_it() {
             (loss, story.accept(4, invite, parents))
         } else {
             let used = story.accept(4, invite, vec![invite]);
+            let parents = if loss_saw { vec![used] } else { vec![invite] };
             (
-                story.deny(author, kind, MEMBER, Some(member), vec![invite]),
+                story.deny(author, kind, MEMBER, Some(member), parents),
                 used,
             )
         };
@@ -5420,7 +5454,7 @@ fn issuer_loss_voids_only_acceptances_that_had_seen_it() {
         );
         let state = fold(&story);
         assert!(state.is_effective(loss), "seed {seed}");
-        if seen {
+        if seen || (!leave && !loss_saw) {
             assert_eq!(
                 verdict(&evaluator, used),
                 no_effect(ScopedRejectReason::InviteIssuerLostRight),
@@ -5458,11 +5492,13 @@ fn cast_with_fourth() -> Vec<Author> {
     cast
 }
 
-/// Plan slice S39 (wave-2 review M2): an Admin's kick of an invite's issuer
-/// from a lagging chain, signed after an acceptance of the invite it never
-/// saw, leaves that older join standing. The fold agrees.
+/// Owner decision 2026-11-20 (replacing the wave-2 review M2 behaviour): an
+/// Admin's kick of an invite's issuer from a lagging chain, signed after an
+/// acceptance of the invite it never saw, voids that join: a kicked member's
+/// earlier invites stop working unless the kick had seen them used. The fold
+/// agrees.
 #[test]
-fn lagging_admins_kick_does_not_void_an_older_join() {
+fn a_lagging_admins_kick_voids_a_join_it_had_not_seen() {
     let cast = cast_with_fourth();
     let mut story = Story::new(&cast, 60, member_bits());
     let (member, third) = join_both(&mut story);
@@ -5482,13 +5518,17 @@ fn lagging_admins_kick_does_not_void_an_older_join() {
         GovernanceVerdict::Effective
     );
     assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
-    assert_eq!(verdict(&evaluator, used), GovernanceVerdict::Effective);
-    assert_eq!(evaluator.membership(FOURTH), Some(used));
     assert_eq!(evaluator.membership(MEMBER), None);
     let state = fold(&story);
     assert!(state.is_effective(kick));
-    assert!(state.is_effective(used));
-    assert_eq!(state.membership(FOURTH), Some(used));
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        used,
+        no_effect(ScopedRejectReason::InviteIssuerLostRight),
+    );
+    assert_eq!(evaluator.membership(FOURTH), None);
+    assert!(!state.is_member(FOURTH));
 }
 
 /// A governance action of `code`, a kind this build does not know
@@ -5544,34 +5584,54 @@ fn unknown_record(
 #[test]
 fn only_management_can_admit_a_critical_unknown_record() {
     let cast = cast();
+    let member_record =
+        |story: &mut Story<'_>, author: usize, authority: RoomOperationId, code: u8| {
+            story.tick();
+            let unknown = story.space_record(author, &unknown_control(code), vec![]);
+            let operation = Arc::new(story.history().last().unwrap().clone());
+            (
+                unknown,
+                GovernanceInput {
+                    operation,
+                    header: GovernanceHeader {
+                        writes: BoundedVec::new(vec![]).unwrap(),
+                        reads: BoundedVec::new(vec![]).unwrap(),
+                        authority: BoundedVec::new(vec![authority]).unwrap(),
+                        ext: Default::default(),
+                    },
+                },
+            )
+        };
+    // A member without MANAGE_SPACE keeps its chain: its critical record is
+    // stored without effect (F2), and management is not locked.
     for code in [100, 101] {
         let mut story = Story::new(&cast, 73, member_bits());
-        let (member, third) = join_both(&mut story);
-        story.tick();
-        let unknown = story.space_record(2, &unknown_control(code), vec![member, third]);
-        let operation = Arc::new(story.history().last().unwrap().clone());
-        let kick = story.deny(
-            0,
-            RoomScopedDenialKind::GRANT_REVOKED,
-            MEMBER,
-            Some(member),
-            vec![third],
-        );
+        let (member, _) = join_both(&mut story);
+        let (unknown, input) = member_record(&mut story, 2, member, code);
         let mut inputs = story.inputs();
-        inputs.push(GovernanceInput {
-            operation,
-            header: GovernanceHeader {
-                writes: BoundedVec::new(vec![]).unwrap(),
-                reads: BoundedVec::new(vec![]).unwrap(),
-                authority: BoundedVec::new(vec![member]).unwrap(),
-                ext: Default::default(),
-            },
-        });
+        inputs.push(input);
         let evaluator = evaluate(&inputs);
-        assert_eq!(verdict(&evaluator, unknown).is_admitted(), code == 100);
-        assert!(!evaluator.update_required());
-        assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+        assert_eq!(
+            verdict(&evaluator, unknown),
+            no_effect(ScopedRejectReason::UnknownToThisBuild),
+            "code {code}"
+        );
+        assert!(!evaluator.update_required(), "code {code}");
     }
+    // An author with no member standing is still refused.
+    let mut story = Story::new(&cast, 75, member_bits());
+    let genesis = story.genesis;
+    let (unknown, input) = member_record(&mut story, 4, genesis, 101);
+    let mut inputs = story.inputs();
+    inputs.push(input);
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, unknown),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::UnknownToThisBuild
+        ))
+    );
+    assert!(!evaluator.update_required());
     // The owner has MANAGE_SPACE; the existing owner-unknown regression
     // also checks arrival-order convergence and update_required.
     let mut story = Story::new(&cast, 74, member_bits());
@@ -5579,7 +5639,10 @@ fn only_management_can_admit_a_critical_unknown_record() {
     let mut inputs = story.inputs();
     inputs.push(input);
     let evaluator = evaluate(&inputs);
-    assert!(verdict(&evaluator, unknown).is_admitted());
+    assert_eq!(
+        verdict(&evaluator, unknown),
+        no_effect(ScopedRejectReason::UnknownToThisBuild)
+    );
     assert!(evaluator.update_required());
 }
 
@@ -7547,51 +7610,38 @@ fn checkpoint_life_fixture(checkpoints: usize) -> (Vec<GovernanceInput>, Vec<Roo
     (inputs, ids)
 }
 
-/// One Space's life with 50 role subjects: `checkpoints` rounds of 50 role
-/// updates, 256 invites and a checkpoint, and the checkpoint ids.
-fn checkpoint_life_with_role_updates(
+/// One Space's life with 50 category subjects: `checkpoints` rounds of 50
+/// category renames (replaceable settings), 256 invites and a checkpoint, and
+/// the checkpoint ids.
+fn checkpoint_life_with_setting_updates(
     checkpoints: usize,
 ) -> (Vec<GovernanceInput>, Vec<RoomOperationId>) {
     let fixture_started = std::time::Instant::now();
     let cast = cast();
     let mut story = SignedPermissionStory::new(&cast, 97, member_bits());
-    let roles: Vec<RoomOperationId> = (0..50_usize)
-        .map(|index| {
-            story.control(
-                0,
-                None,
-                RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
-                    version: WireVersion::new(),
-                    name: RoomChannelName::new(format!("role {index}")).unwrap(),
-                    permissions: RoomPermissions::NONE,
-                    color: None,
-                    badge: None,
-                    hoist: false,
-                    ext: Default::default(),
-                })
-                .unwrap(),
-            )
-        })
-        .collect();
-    let mut last = *roles.last().expect("50 roles");
+    let categories: Vec<hub_core::ids::RoomCategoryId> =
+        (0..50_usize).map(|_| story.category()).collect();
+    let mut last = story.story.genesis;
     let mut previous = None;
     let mut ids = Vec::with_capacity(checkpoints);
     for round in 0..checkpoints {
-        for (index, role) in roles.iter().enumerate() {
+        for (index, category) in categories.iter().enumerate() {
             story.parents = None;
             last = story.control(
                 0,
                 None,
-                RoomScopedControlAction::role_updated(&RoomRoleUpdatedAction {
-                    version: WireVersion::new(),
-                    role_id: *role,
-                    name: RoomChannelName::new(format!("role {index} round {round}")).unwrap(),
-                    permissions: RoomPermissions::NONE,
-                    color: None,
-                    badge: None,
-                    hoist: false,
-                    ext: Default::default(),
-                })
+                RoomScopedControlAction::category_updated(
+                    &hub_core::room_scoped_control::RoomCategoryUpdatedAction {
+                        version: WireVersion::new(),
+                        category_id: *category,
+                        name: Some(
+                            RoomChannelName::new(format!("category {index} round {round}"))
+                                .unwrap(),
+                        ),
+                        order_key: None,
+                        ext: Default::default(),
+                    },
+                )
                 .unwrap(),
             );
         }
@@ -7637,11 +7687,11 @@ fn checkpoint_life_with_role_updates(
 }
 
 /// N6 items 4 and 6: the settle split and the `stubs()` cost with replaceable
-/// records over 50 role subjects, 50 per checkpoint. Ignored by default;
+/// records over 50 category subjects, 50 per checkpoint. Ignored by default;
 /// prints each digest's stub scan and the settle sub-steps at 10/20/40/80
 /// checkpoints (80 only when the fixture stays under three minutes).
 #[test]
-#[ignore = "opt-in measurement: signs up to 80 checkpoints, 4,000 role updates and 20,480 invites"]
+#[ignore = "opt-in measurement: signs up to 80 checkpoints, 4,000 category renames and 20,480 invites"]
 fn measure_checkpoint_stub_scan_cost_over_replaceable_history() {
     let _no_cross_check = crate::governance::without_digest_cross_check();
     let _no_stub_cross_check = crate::governance::without_stub_cross_check();
@@ -7650,7 +7700,7 @@ fn measure_checkpoint_stub_scan_cost_over_replaceable_history() {
     let _no_stub_delta_cross_check = crate::governance::without_stub_delta_cross_check();
     for checkpoints in [10_usize, 20, 40, 80] {
         let fixture_started = std::time::Instant::now();
-        let (inputs, ids) = checkpoint_life_with_role_updates(checkpoints);
+        let (inputs, ids) = checkpoint_life_with_setting_updates(checkpoints);
         let fixture_elapsed = fixture_started.elapsed();
         let started = std::time::Instant::now();
         let evaluator = evaluate(&inputs);
@@ -7658,7 +7708,7 @@ fn measure_checkpoint_stub_scan_cost_over_replaceable_history() {
             let _ = verdict(&evaluator, *id);
         }
         report_checkpoint_scan_measurement(
-            "role updates, one batch",
+            "category renames, one batch",
             checkpoints,
             &evaluator,
             started.elapsed(),
@@ -9448,7 +9498,8 @@ fn the_scale_fixtures_keep_their_verdicts() {
     // Plan slice S1, the soundboard and the sticker pack: the two checkpoint
     // fixtures' id-keyed pins moved because their ids bind the state root,
     // whose owner MEMBER row now commits INSTALL_APP, the soundboard bits and
-    // MANAGE_EXPRESSIONS. The label-keyed
+    // MANAGE_EXPRESSIONS, and the governance clocks branch's fixture changes
+    // moved the concurrent one again on merge. The label-keyed
     // pins did not move, and the 20-member control, which has no checkpoint,
     // did not move either, so no verdict of a non-checkpoint record changed.
     for (name, inputs, expected, expected_labels) in [
@@ -9467,7 +9518,7 @@ fn the_scale_fixtures_keep_their_verdicts() {
         (
             "80 concurrent checkpoints",
             &concurrent_inputs,
-            "a91d9c415c2eeb5262e244cc503e78b7f53259c419a8bb16e244501474957c5a",
+            "6524dbc458c372409b7cfc81a65ee0b4ab950e551d6819c2955cde9f513bb1c8",
             "791d7366a1a9b72c8312c9799fc3cb9005849b988fdf86d8095b4771668512ab",
         ),
     ] {
@@ -9641,11 +9692,11 @@ fn fork_below_stub_fixture() -> (
     (kept, BTreeMap::from([(pruned, stub)]), updates[3], fork)
 }
 
-/// Below a stub a chain is linear by its sequence alone (SC4b), so a
-/// chain-fork record there is in the past however deep it is; the full walk
-/// and the bounded walk agree on true.
+/// A chain is linear below a stub only until it forks: a record on the other
+/// branch is not in the walking record's past even though its sequence lies
+/// below the stub. The full walk and the bounded walk agree on false (r6).
 #[test]
-fn a_fork_below_a_stub_is_in_the_past() {
+fn a_fork_below_a_stub_is_not_in_the_past() {
     let (inputs, stubs, walker, fork) = fork_below_stub_fixture();
     let room = inputs[0].operation.unsigned.id_body.scope.room_id;
     let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
@@ -9658,10 +9709,13 @@ fn a_fork_below_a_stub_is_in_the_past() {
         walker_depth <= fork_depth,
         "the fixture must put the fork at or above the walking record's depth: {walker_depth} vs {fork_depth}"
     );
-    assert!(oracle, "the full walk sees the record below the stub");
     assert!(
-        answer,
-        "below a stub the chain is linear, so the fork is in the past"
+        !oracle,
+        "the walk follows the stub's branch, so the fork is not in its past"
+    );
+    assert!(
+        !answer,
+        "a chain is linear below a stub only until it forks"
     );
     assert_eq!(answer, oracle);
 }
@@ -12256,6 +12310,10 @@ mod incarnation_tests;
 #[path = "cutoff_chain_tests.rs"]
 mod cutoff_chain_tests;
 
+#[path = "ban_invite_tests.rs"]
+mod ban_invite_tests;
+#[path = "checkpoint_fork_tests.rs"]
+mod checkpoint_fork_tests;
 #[path = "ownership_handover_tests.rs"]
 mod ownership_handover_tests;
 #[path = "ownership_loop_tests.rs"]
@@ -12275,6 +12333,10 @@ mod expressions_channel_tests;
 /// G0/R1/R2): ignored measurements of one write at H, 2H and 4H.
 #[path = "growth_tests.rs"]
 mod growth_tests;
+
+/// Round 9: a change judges no reader again that ignores it.
+#[path = "unseen_skip_tests.rs"]
+mod unseen_skip_tests;
 
 /// Regressions of the r2 backbone review of the rules memo and state tracker.
 #[path = "rules_fix_tests.rs"]
