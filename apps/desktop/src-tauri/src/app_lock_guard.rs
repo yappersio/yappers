@@ -487,6 +487,8 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "webxdc_send_instance",
     "webxdc_instances",
     "webxdc_instance",
+    "webxdc_channel_instance",
+    "webxdc_send_channel_instance",
 ];
 
 /// `handler` behind the lock guard.

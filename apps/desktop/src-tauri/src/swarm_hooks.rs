@@ -392,6 +392,55 @@ pub async fn export_scoped_attachment(
         .await
 }
 
+/// Webxdc S5: send `bundle` into a group or Space text channel as a mini app message, as
+/// `webxdc_send_channel_instance` does without its bundle check (the probe's bundle is a
+/// stand-in the runner never opens). Answers what that command answers: the message's ids.
+pub async fn webxdc_send_channel_app(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+    bundle: Vec<u8>,
+) -> Result<serde_json::Value, DesktopStateError> {
+    state
+        .scoped_send_app(
+            space_id,
+            channel_id,
+            "probe.xdc".to_owned(),
+            bundle,
+            "Probe".to_owned(),
+            None,
+        )
+        .await
+        .and_then(|sent| {
+            serde_json::to_value(sent).map_err(|_| DesktopStateError::Webxdc("webxdc_unavailable"))
+        })
+}
+
+/// Webxdc S5: the payloads the channel app of message `operation_id` holds on this device.
+pub async fn webxdc_channel_payloads(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+    operation_id: &str,
+) -> Result<Option<Vec<String>>, DesktopStateError> {
+    state
+        .webxdc_channel_payloads(space_id, channel_id, operation_id)
+        .await
+}
+
+/// Webxdc S5: write one update into the channel app of message `operation_id`.
+pub async fn webxdc_channel_update(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+    operation_id: &str,
+    payload: &str,
+) -> Result<(), DesktopStateError> {
+    state
+        .webxdc_channel_update_for_probe(space_id, channel_id, operation_id, payload)
+        .await
+}
+
 /// What `scoped_mirror_spaces` answers: the Spaces this device mirrors, with
 /// what each holds.
 pub async fn mirror_spaces(

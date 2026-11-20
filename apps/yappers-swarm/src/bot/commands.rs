@@ -356,6 +356,33 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .await?,
         )?),
         "send_space" => send_space(bot, &a).await,
+        "webxdc_send_channel_app" => Ok(swarm_hooks::webxdc_send_channel_app(
+            &bot.state,
+            &a.str("spaceId")?,
+            &a.str("channelId")?,
+            b"PK probe bundle".to_vec(),
+        )
+        .await?),
+        "webxdc_channel_payloads" => Ok(json!({
+            "payloads": swarm_hooks::webxdc_channel_payloads(
+                &bot.state,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+                &a.str("operationId")?,
+            )
+            .await?
+        })),
+        "webxdc_channel_update" => {
+            swarm_hooks::webxdc_channel_update(
+                &bot.state,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+                &a.str("operationId")?,
+                &a.str("payload")?,
+            )
+            .await?;
+            Ok(json!({}))
+        }
         "send_space_files" => send_space_files(bot, &a).await,
         "edit_space" => edit_space(bot, &a).await,
         "delete_space" => delete_space(bot, &a).await,

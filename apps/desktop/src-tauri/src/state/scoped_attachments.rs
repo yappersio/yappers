@@ -752,7 +752,6 @@ impl DesktopState {
             .cloned()
             .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         let staging_directory = self.scoped_content_staging_directory()?;
-        let started = std::time::Instant::now();
         let files = lease.files.len();
         let bytes: u64 = lease.files.iter().map(|file| file.size_bytes).sum();
         let upload = (!lease.files.is_empty()).then(|| self.sync_uploads.begin(bytes));
@@ -774,6 +773,126 @@ impl DesktopState {
                 media_type: scoped_attachment_media_type(file.file_name.as_str()),
             })
             .collect();
+        self.stage_and_commit_scoped_attachments(
+            room_id,
+            channel_id,
+            ScopedAttachmentMessage {
+                text,
+                refs,
+                reply_to,
+                app: None,
+            },
+            outgoing,
+            &blobs,
+            upload,
+            bytes,
+            now,
+        )
+        .await
+    }
+
+    /// Webxdc S5: send one `.xdc` into a group or Space text channel as a mini app message:
+    /// the bundle bytes become the message's one file, staged and committed as any
+    /// attachment message, and the message starts the app. The caller verified the bundle.
+    pub(crate) async fn scoped_send_app(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        file_name: String,
+        bundle: Vec<u8>,
+        manifest_name: String,
+        icon_hash: Option<[u8; 32]>,
+    ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
+        let room_id = super::scoped_spaces::parse_scoped_room_id(room_id)?;
+        let channel_id = super::scoped_spaces::parse_scoped_channel_id(channel_id)?;
+        let file_name = hub_core::content::ContentFileName::new(file_name)
+            .map_err(|_| scoped_invalid_input())?;
+        if bundle.is_empty()
+            || bundle.len() > 10 * 1024 * 1024
+            || !file_name.as_str().to_ascii_lowercase().ends_with(".xdc")
+        {
+            return Err(scoped_invalid_input());
+        }
+        let _content_operation = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        let staging_directory = self.scoped_content_staging_directory()?;
+        // The bundle is staged from a file of its own, deleted when the send ends.
+        let mut name = [0_u8; 16];
+        hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut name)
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        let source = staging_directory.join(format!(
+            "webxdc-{}.xdc",
+            data_encoding::HEXLOWER.encode(&name)
+        ));
+        std::fs::write(&source, &bundle)
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        let bytes = bundle.len() as u64;
+        let outgoing = vec![ScopedOutgoingAttachment {
+            source_path: source.clone(),
+            media_type: scoped_attachment_media_type(file_name.as_str()),
+            file_name,
+        }];
+        let sent = self
+            .stage_and_commit_scoped_attachments(
+                room_id,
+                channel_id,
+                ScopedAttachmentMessage {
+                    text: "",
+                    refs: &[],
+                    reply_to: None,
+                    app: Some((manifest_name, icon_hash)),
+                },
+                outgoing,
+                &blobs,
+                Some(self.sync_uploads.begin(bytes)),
+                bytes,
+                now_ms()?,
+            )
+            .await;
+        let _ = std::fs::remove_file(&source);
+        let sent = sent?;
+        Ok(ScopedSendAttachmentsResponse {
+            message_id: encode_id(sent.message_id.as_bytes()),
+            operation_id: encode_id(sent.operation_id.as_bytes()),
+        })
+    }
+
+    /// The staging and commit half of a scoped attachment message: stage `outgoing` with
+    /// `operations` free, then take `operations`, revalidate the device binding, open the
+    /// writer lane and commit, and name the pins of what committed. Webxdc S5: `message.app`
+    /// makes the message start a mini app whose bundle is the one staged file.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The staged files, their store, the upload reporter and the message body travel together into the commit."
+    )]
+    async fn stage_and_commit_scoped_attachments(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message: ScopedAttachmentMessage<'_>,
+        outgoing: Vec<ScopedOutgoingAttachment>,
+        blobs: &hub_net::FilesystemBlobStore,
+        upload: Option<super::sync_uploads::SyncUploadGuard>,
+        bytes: u64,
+        now: u64,
+    ) -> Result<ScopedMessageSent, DesktopStateError> {
+        let ScopedAttachmentMessage {
+            text,
+            refs,
+            reply_to,
+            app,
+        } = message;
+        let started = std::time::Instant::now();
+        let files = outgoing.len();
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -792,7 +911,7 @@ impl DesktopState {
         let mut staged = match scoped
             .stage_attachments(
                 device.signing_device(),
-                &blobs,
+                blobs,
                 room_id,
                 channel_id,
                 outgoing,
@@ -811,6 +930,12 @@ impl DesktopState {
             }
         };
         let prepared = started.elapsed();
+        if let Some((manifest_name, icon_hash)) = app
+            && let Err(error) = staged.start_app(&manifest_name, icon_hash)
+        {
+            device.lock();
+            return Err(map_scoped_room_error(error));
+        }
         let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
@@ -845,7 +970,7 @@ impl DesktopState {
         if let Some(gate) = finish_gate {
             gate.enter().await;
         }
-        let completed = scoped.finish_staged_attachments(&blobs, staged).await;
+        let completed = scoped.finish_staged_attachments(blobs, staged).await;
         let sent = result.inspect_err(|error| {
             tracing::info!(files, bytes, elapsed = ?started.elapsed(), ?error, "scoped attachment send: commit failed");
         })?;
@@ -1867,6 +1992,15 @@ impl DesktopState {
         }
         Ok(bytes)
     }
+}
+
+/// Webxdc S5: what a scoped attachment message says besides its files.
+struct ScopedAttachmentMessage<'a> {
+    text: &'a str,
+    refs: &'a [hub_core::channel_message_payload::TextRef],
+    reply_to: Option<RoomOperationId>,
+    /// The mini app the message starts: the manifest's name and the bundle icon's hash.
+    app: Option<(String, Option<[u8; 32]>)>,
 }
 
 #[cfg(test)]

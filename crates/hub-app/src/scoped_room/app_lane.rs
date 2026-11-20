@@ -285,6 +285,26 @@ impl ScopedRoomUseCases {
         Ok(serial)
     }
 
+    /// Whether the local account may write into a channel's apps: what a
+    /// message needs there, read access with write and `send_message`. An app
+    /// without it opens read-only (`webxdc.yappers.canWrite`).
+    pub fn channel_app_can_write(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<bool, ScopedRoomError> {
+        let account_id = self.local_account_authority(room_id)?.account_id();
+        let state = governance::state(&self.app, room_id)?;
+        Ok(
+            authoring::writing_membership(&state, room_id, channel_id, account_id).is_ok()
+                && state
+                    .channel_permissions(account_id, channel_id)
+                    .is_some_and(|mask| {
+                        mask.contains(hub_core::room_permissions::RoomPermissions::SEND_MESSAGE)
+                    }),
+        )
+    }
+
     /// The bundle of `record`, a channel instance, decrypted into memory from
     /// the attachment its message references. A bundle this device has not
     /// downloaded yet is [`ScopedRoomError::AppBundleNotDownloaded`].

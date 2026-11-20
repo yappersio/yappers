@@ -147,7 +147,7 @@ struct HostState {
 struct OpenMeta {
     account: AccountId,
     instance: String,
-    peer: AccountId,
+    peer: Option<AccountId>,
     context: WebxdcContext,
     can_write: bool,
     manifest_name: Option<String>,
@@ -341,7 +341,7 @@ impl RunnerSlot {
         let scope = BridgeScope {
             account: prepared.account,
             instance: input.instance.clone(),
-            peer: prepared.peer,
+            lock: prepared.lock,
             can_write: input.can_write,
             key: Arc::clone(&key),
             state: Arc::clone(&state),
@@ -808,7 +808,9 @@ impl RunnerSlot {
             status.native_visible = meta.native_visible;
             status.instance = Some(meta.instance.clone());
             status.account = Some(crate::state::encode_id(meta.account.as_bytes()));
-            status.peer_account = Some(crate::state::encode_id(meta.peer.as_bytes()));
+            status.peer_account = meta
+                .peer
+                .map(|peer| crate::state::encode_id(peer.as_bytes()));
             status.context = Some(meta.context.as_str().to_owned());
             status.can_write = meta.can_write;
             status.manifest_name = meta.manifest_name.clone();
@@ -852,7 +854,7 @@ struct BuildMeta {
     width: f64,
     height: f64,
     instance: String,
-    peer: AccountId,
+    peer: Option<AccountId>,
     context: WebxdcContext,
     can_write: bool,
     manifest_name: Option<String>,
@@ -1226,7 +1228,7 @@ mod tests {
             OpenMeta {
                 account: AccountId::from_bytes([7; 32]),
                 instance: "test-instance".to_owned(),
-                peer: AccountId::from_bytes([8; 32]),
+                peer: Some(AccountId::from_bytes([8; 32])),
                 context: WebxdcContext::Dm,
                 can_write: true,
                 manifest_name: None,
@@ -1387,7 +1389,9 @@ mod tests {
                 ),
                 local: Default::default(),
                 self_addr: String::new(),
-                peer: AccountId::from_bytes([2; 32]),
+                peer: Some(AccountId::from_bytes([2; 32])),
+                lock: hub_store::ChatLockTarget::dm(AccountId::from_bytes([2; 32])),
+                can_write: true,
                 record: hub_store::WebxdcInstance {
                     account: AccountId::from_bytes([1; 32]),
                     instance: [0x5b; 16],

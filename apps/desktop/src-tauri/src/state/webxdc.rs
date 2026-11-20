@@ -1,7 +1,8 @@
-//! Host-side storage and state for mini apps (note 33, S2/S3): the encrypted
+//! Host-side storage and state for mini apps (note 33, S2/S3/S5): the encrypted
 //! per-instance row, the instance record and its bundle, the stable `selfAddr`,
 //! and the quota the bridge enforces. The storage row is device-local and never
-//! synced; the instance and its updates follow the DM that carries them.
+//! synced; the instance and its updates follow the DM, or the group or Space
+//! text channel message, that carries them.
 
 use std::collections::BTreeMap;
 
@@ -34,8 +35,13 @@ pub(crate) struct WebxdcPreparedStorage {
     pub(crate) local: BTreeMap<String, String>,
     pub(crate) self_addr: String,
     pub(crate) record: WebxdcInstance,
-    /// The other account of the instance's conversation.
-    pub(crate) peer: AccountId,
+    /// The other account of a DM instance; `None` in a channel.
+    pub(crate) peer: Option<AccountId>,
+    /// The chat whose lock covers the app ([`webxdc_lock_target`]).
+    pub(crate) lock: hub_store::ChatLockTarget,
+    /// Whether the app may write: always in a DM; in a channel, with
+    /// `send_message` and write access there.
+    pub(crate) can_write: bool,
     pub(crate) bundle: Vec<u8>,
     pub(crate) updates: Vec<WebxdcDeliveredUpdate>,
 }
@@ -89,11 +95,6 @@ impl DesktopState {
             .instance(account, &instance)
             .map_err(|_| WebxdcHostError::StateUnavailable)?
             .ok_or(WebxdcHostError::InstanceUnavailable)?;
-        let Some(peer) = record.dm_peer() else {
-            drop(operation);
-            device.lock();
-            return Err(WebxdcHostError::InstanceUnavailable);
-        };
         let blobs = self
             .content_blobs
             .lock()
@@ -101,12 +102,50 @@ impl DesktopState {
             .as_ref()
             .cloned()
             .ok_or(WebxdcHostError::BundleUnavailable)?;
-        let bundle = self
-            .app
-            .webxdc()
-            .bundle_bytes(device.signing_device(), &blobs, account, &instance)
-            .await
-            .map_err(|_| WebxdcHostError::BundleUnavailable)?;
+        let (peer, can_write, bundle) = match record.place {
+            hub_store::WebxdcPlace::Dm { peer, .. } => (
+                Some(peer),
+                true,
+                self.app
+                    .webxdc()
+                    .bundle_bytes(device.signing_device(), &blobs, account, &instance)
+                    .await
+                    .map_err(|_| WebxdcHostError::BundleUnavailable),
+            ),
+            hub_store::WebxdcPlace::Channel {
+                room_id,
+                channel_id,
+                ..
+            } => {
+                let scoped = self.app.scoped_rooms();
+                // Whatever reached the channel since the app last ran is materialized
+                // before the snapshot, so the page starts from every update.
+                if scoped
+                    .sync_channel_app(device.signing_device(), &record)
+                    .is_err()
+                {
+                    drop(operation);
+                    device.lock();
+                    return Err(WebxdcHostError::InstanceUnavailable);
+                }
+                let can_write = scoped
+                    .channel_app_can_write(room_id, channel_id)
+                    .unwrap_or(false);
+                let bundle = scoped
+                    .channel_app_bundle(device.signing_device(), &blobs, &record)
+                    .await
+                    .map_err(|_| WebxdcHostError::BundleUnavailable);
+                (None, can_write, bundle)
+            }
+        };
+        let bundle = match bundle {
+            Ok(bundle) => bundle,
+            Err(error) => {
+                drop(operation);
+                device.lock();
+                return Err(error);
+            }
+        };
         let key = WebxdcStorageKey::for_device(device.signing_device());
         let snapshot: WebxdcOpenSnapshot = self
             .app
@@ -142,8 +181,10 @@ impl DesktopState {
             key,
             local,
             self_addr,
+            lock: webxdc_lock_target(&record),
             record,
             peer,
+            can_write,
             bundle,
             updates: snapshot.updates,
         })
@@ -199,7 +240,9 @@ impl DesktopState {
             local,
             self_addr,
             record: probe_record(account, instance, *salt)?,
-            peer: PROBE_PEER,
+            peer: Some(PROBE_PEER),
+            lock: hub_store::ChatLockTarget::dm(PROBE_PEER),
+            can_write: true,
             bundle: Vec::new(),
             updates: Vec::new(),
         })
@@ -348,11 +391,25 @@ impl DesktopState {
         key: &WebxdcStorageKey,
         payload: String,
         summary: String,
-    ) -> Result<hub_store::WebxdcUpdate, DesktopStateError> {
+    ) -> Result<(), DesktopStateError> {
         let Some(instance) = decode_instance_hex(&instance_hex) else {
             return Err(DesktopStateError::Webxdc("webxdc_invalid_request"));
         };
-        let (peer, draft, update) = {
+        let account = self
+            .event_account_id()
+            .ok_or(DesktopStateError::Webxdc("webxdc_unavailable"))?;
+        let record = self
+            .app
+            .webxdc()
+            .instance(account, &instance)
+            .map_err(super::map_webxdc_error)?
+            .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
+        if record.context() == hub_store::WebxdcContext::Channel {
+            return self
+                .webxdc_send_channel_update(&record, &payload, &summary)
+                .await;
+        }
+        let (peer, draft) = {
             let _operation = self.operations.write().await;
             let StartupAccount::Ready(identity) = self.ready_account()? else {
                 unreachable!("ready_account returned a non-ready account")
@@ -370,16 +427,179 @@ impl DesktopState {
                 )
                 .map_err(super::map_webxdc_error)?;
             let peer = draft.peer;
-            let update = draft.update.clone();
             let draft = hub_app::DirectMessageDraft {
                 content_type: hub_core::wire::ContentType::new(draft.content_type)
                     .map_err(|_| DesktopStateError::Webxdc("webxdc_invalid_request"))?,
                 payload: draft.payload,
             };
-            (peer, draft, update)
+            (peer, draft)
         };
         self.send_packet_for_request(peer, draft, None).await?;
-        Ok(update)
+        Ok(())
+    }
+
+    /// Webxdc S5: author one update of a channel instance as an `APP_UPDATE` lane object
+    /// of this device's writer lane; the channel's own sync carries it to the members.
+    async fn webxdc_send_channel_update(
+        &self,
+        record: &WebxdcInstance,
+        payload: &str,
+        summary: &str,
+    ) -> Result<(), DesktopStateError> {
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.write().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::Webxdc("webxdc_unavailable"));
+        }
+        let result = hub_app::run_store_work(|| {
+            let now = hub_core::time::unix_now_ms_saturating();
+            self.app
+                .scoped_rooms()
+                .send_channel_app_update(device.signing_device(), record, payload, summary, now)
+                .map(|_| ())
+                .map_err(super::scoped_spaces::map_scoped_room_error)
+        });
+        device.lock();
+        result
+    }
+
+    /// Webxdc S5: the mini app the channel message `create` starts, written on first use;
+    /// `None` when it starts none.
+    pub(crate) async fn webxdc_channel_instance(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        create: &str,
+    ) -> Result<Option<WebxdcInstance>, DesktopStateError> {
+        let room_id = super::scoped_spaces::parse_scoped_room_id(room_id)?;
+        let channel_id = super::scoped_spaces::parse_scoped_channel_id(channel_id)?;
+        let create = super::scoped_spaces::parse_scoped_operation_id(create)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.read().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::Webxdc("webxdc_unavailable"));
+        }
+        let result = self
+            .app
+            .scoped_rooms()
+            .channel_app_instance(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                create,
+                hub_core::time::unix_now_ms_saturating(),
+            )
+            .map_err(super::scoped_spaces::map_scoped_room_error);
+        device.lock();
+        result
+    }
+
+    /// Webxdc S5: the payloads of the mini app the channel message `create` starts, after
+    /// materializing what reached the channel, in local serial order; `None` when the
+    /// message is not here or starts no app. What the swarm probe compares across devices.
+    #[cfg(feature = "swarm-hooks")]
+    pub(crate) async fn webxdc_channel_payloads(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        create: &str,
+    ) -> Result<Option<Vec<String>>, DesktopStateError> {
+        let Some(record) = self
+            .webxdc_channel_instance(room_id, channel_id, create)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.read().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::Webxdc("webxdc_unavailable"));
+        }
+        let key = WebxdcStorageKey::for_device(device.signing_device());
+        let synced = self
+            .app
+            .scoped_rooms()
+            .sync_channel_app(device.signing_device(), &record);
+        device.lock();
+        synced.map_err(super::scoped_spaces::map_scoped_room_error)?;
+        let updates = self
+            .app
+            .webxdc()
+            .updates(
+                &key,
+                &record,
+                0,
+                hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT.updates,
+            )
+            .map_err(super::map_webxdc_error)?;
+        Ok(Some(
+            updates
+                .into_iter()
+                .map(|update| String::from_utf8_lossy(&update.payload).into_owned())
+                .collect(),
+        ))
+    }
+
+    /// Webxdc S5: author one update of the channel app `create` starts, for the swarm probe.
+    #[cfg(feature = "swarm-hooks")]
+    pub(crate) async fn webxdc_channel_update_for_probe(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        create: &str,
+        payload: &str,
+    ) -> Result<(), DesktopStateError> {
+        let record = self
+            .webxdc_channel_instance(room_id, channel_id, create)
+            .await?
+            .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
+        self.webxdc_send_channel_update(&record, payload, "").await
+    }
+
+    /// Webxdc S5: materialize what reached the channel of the open channel instance
+    /// `instance_hex`; the store's notice then delivers it to the view.
+    pub(crate) async fn webxdc_channel_sync(
+        &self,
+        account: AccountId,
+        instance_hex: &str,
+    ) -> Result<(), WebxdcHostError> {
+        let Some(instance) = decode_instance_hex(instance_hex) else {
+            return Err(WebxdcHostError::InstanceUnavailable);
+        };
+        let record = self
+            .app
+            .webxdc()
+            .instance(account, &instance)
+            .map_err(|_| WebxdcHostError::StateUnavailable)?
+            .ok_or(WebxdcHostError::InstanceUnavailable)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await
+            .map_err(|_| WebxdcHostError::DeviceUnavailable)?;
+        let operation = self.operations.read().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            drop(operation);
+            device.lock();
+            return Err(WebxdcHostError::Stale);
+        }
+        let result = self
+            .app
+            .scoped_rooms()
+            .sync_channel_app(device.signing_device(), &record)
+            .map(|_| ())
+            .map_err(|_| WebxdcHostError::InstanceUnavailable);
+        drop(operation);
+        device.lock();
+        result
     }
 
     /// Remove one instance of `account` from its chat on this device: the
@@ -532,6 +752,14 @@ impl DesktopState {
             .webxdc()
             .mark_seen(account, &instance, serial)
             .map_err(|_| WebxdcHostError::StateUnavailable)
+    }
+}
+
+/// The chat whose lock covers an instance: its DM, or its channel's Space or group.
+pub(crate) fn webxdc_lock_target(record: &WebxdcInstance) -> hub_store::ChatLockTarget {
+    match record.place {
+        hub_store::WebxdcPlace::Dm { peer, .. } => hub_store::ChatLockTarget::dm(peer),
+        hub_store::WebxdcPlace::Channel { room_id, .. } => hub_store::ChatLockTarget::room(room_id),
     }
 }
 

@@ -32,6 +32,7 @@ mod relationships;
 mod relay;
 mod restore;
 mod spaces;
+mod webxdc_lane;
 
 pub(super) async fn call(
     exec: &Exec,
@@ -396,6 +397,7 @@ coverage_ranks! {
     37 => pairing::reverse_pairing(exec).await,
     38 => dm_history::dm_history_rerequest(exec).await,
     39 => join_usable::run(exec).await,
+    40 => webxdc_lane::run(exec).await,
 }
 
 #[cfg(test)]

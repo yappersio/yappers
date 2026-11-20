@@ -81,6 +81,14 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         TargetSpec::Nested("request", "peerAccountId", DM),
     ),
     (
+        "webxdc_send_channel_instance",
+        TargetSpec::Nested("request", "roomId", ROOM),
+    ),
+    (
+        "webxdc_channel_instance",
+        TargetSpec::Nested("request", "roomId", ROOM),
+    ),
+    (
         "dm_fetch_attachment",
         TargetSpec::Field("peerAccountId", DM),
     ),
@@ -1448,6 +1456,56 @@ mod tests {
             refuses(&state, spec, &body),
             "a locked DM must refuse webxdc_send_instance's real invoke body"
         );
+    }
+
+    /// Webxdc S5: a locked Space or group refuses its channel apps' commands from their
+    /// real invoke bodies.
+    #[tokio::test]
+    async fn the_channel_mini_app_commands_are_refused_for_a_locked_space() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        state.chat_lock_set_session_for_test(true);
+        let room = crate::state::encode_id(&[9; 32]);
+        state
+            .chat_lock_set(
+                &format!("group:{room}"),
+                true,
+                crate::state::ChatLockGate {
+                    password: None,
+                    use_password: true,
+                    reason: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        state.chat_lock_set_session_for_test(false);
+        let channel = crate::state::encode_id(&[10; 32]);
+        for (command, request) in [
+            (
+                "webxdc_send_channel_instance",
+                serde_json::json!({
+                    "roomId": room, "channelId": channel, "fileName": "app.xdc", "bundle": [1]
+                }),
+            ),
+            (
+                "webxdc_channel_instance",
+                serde_json::json!({
+                    "roomId": room, "channelId": channel,
+                    "operationId": crate::state::encode_id(&[11; 32])
+                }),
+            ),
+        ] {
+            let spec = TARGETS
+                .iter()
+                .find_map(|(name, spec)| (*name == command).then_some(spec))
+                .expect("a channel mini app command is a target command");
+            let body = InvokeBody::Json(serde_json::json!({ "request": request }));
+            assert!(
+                refuses(&state, spec, &body),
+                "a locked Space must refuse {command}'s real invoke body"
+            );
+        }
     }
 
     #[test]

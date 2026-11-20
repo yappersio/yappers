@@ -447,6 +447,144 @@ pub(crate) async fn webxdc_instance(
     }
 }
 
+/// Webxdc S5: one group or Space text channel message's mini app, as its card shows it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WebxdcChannelInstanceDto {
+    pub(crate) instance: String,
+    pub(crate) room_id: String,
+    pub(crate) channel_id: String,
+    /// The create of the message that carries the app.
+    pub(crate) operation_id: String,
+    pub(crate) created_by: String,
+    pub(crate) context: String,
+    pub(crate) manifest_name: String,
+    pub(crate) icon_hash: Option<String>,
+    /// The bundle file's attachment origin, what a download of it names.
+    pub(crate) bundle_origin_id: String,
+    pub(crate) bundle_file_name: String,
+    pub(crate) bundle_bytes: u64,
+    pub(crate) stored_updates: u32,
+    pub(crate) stored_bytes: u64,
+    pub(crate) last_serial: u64,
+    pub(crate) last_seen_serial: u64,
+    pub(crate) summary: Option<String>,
+}
+
+impl WebxdcChannelInstanceDto {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    /// `None` for a DM instance.
+    fn of(record: &hub_store::WebxdcInstance, summary: Option<String>) -> Option<Self> {
+        let hub_store::WebxdcPlace::Channel {
+            room_id,
+            channel_id,
+            create_operation_id,
+            bundle_origin,
+        } = record.place
+        else {
+            return None;
+        };
+        Some(Self {
+            instance: record.instance_hex(),
+            room_id: crate::state::encode_id(room_id.as_bytes()),
+            channel_id: crate::state::encode_id(channel_id.as_bytes()),
+            operation_id: crate::state::encode_id(create_operation_id.as_bytes()),
+            created_by: crate::state::encode_id(record.created_by.as_bytes()),
+            context: WebxdcContext::Group.as_str().to_owned(),
+            manifest_name: plain_manifest_name(&record.manifest_name),
+            icon_hash: record
+                .icon_hash
+                .map(|hash| data_encoding::HEXLOWER.encode(&hash)),
+            bundle_origin_id: crate::state::encode_id(bundle_origin.as_bytes()),
+            bundle_file_name: record.bundle.file_name.clone(),
+            bundle_bytes: record.bundle.plaintext_bytes,
+            stored_updates: record.stored_updates,
+            stored_bytes: record.stored_bytes,
+            last_serial: record.next_serial.saturating_sub(1),
+            last_seen_serial: record.last_seen_serial,
+            summary,
+        })
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct WebxdcChannelInstanceRequest {
+    pub(crate) room_id: String,
+    pub(crate) channel_id: String,
+    pub(crate) operation_id: String,
+}
+
+/// Webxdc S5: the mini app a group or Space text channel message starts, written on this
+/// device the first time a card asks; `None` when the message starts no app (its `.xdc`
+/// shows as a plain file). The chat lock guard refuses a locked Space before this runs.
+#[tauri::command]
+pub(crate) async fn webxdc_channel_instance(
+    state: Active,
+    request: WebxdcChannelInstanceRequest,
+) -> Result<Option<WebxdcChannelInstanceDto>, CommandError> {
+    #[cfg(not(desktop))]
+    {
+        let _ = (state, request);
+        Err(CommandError::from_code("webxdc_unavailable"))
+    }
+    #[cfg(desktop)]
+    {
+        let Some(record) = state
+            .webxdc_channel_instance(&request.room_id, &request.channel_id, &request.operation_id)
+            .await
+            .map_err(CommandError::from)?
+        else {
+            return Ok(None);
+        };
+        let key = state.webxdc_device_key().await.ok();
+        let summary = latest_summary(&state, key.as_ref(), &record);
+        Ok(WebxdcChannelInstanceDto::of(&record, summary))
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct WebxdcSendChannelInstanceRequest {
+    pub(crate) room_id: String,
+    pub(crate) channel_id: String,
+    pub(crate) file_name: String,
+    pub(crate) bundle: Vec<u8>,
+}
+
+/// Webxdc S5: send one `.xdc` into a group or Space text channel as a mini app message.
+/// The bundle is verified by the runner's reader before it is staged, as in a DM.
+#[tauri::command]
+pub(crate) async fn webxdc_send_channel_instance(
+    state: Active,
+    request: WebxdcSendChannelInstanceRequest,
+) -> Result<crate::state::ScopedSendAttachmentsResponse, CommandError> {
+    #[cfg(not(desktop))]
+    {
+        let _ = (state, request);
+        Err(CommandError::from_code("webxdc_unavailable"))
+    }
+    #[cfg(desktop)]
+    {
+        let summary = archive::XdcArchive::summary(&request.bundle)
+            .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
+        let manifest_name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
+        state
+            .scoped_send_app(
+                &request.room_id,
+                &request.channel_id,
+                request.file_name,
+                request.bundle,
+                manifest_name,
+                summary.icon_hash,
+            )
+            .await
+            .map_err(CommandError::from)
+    }
+}
+
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -538,8 +676,7 @@ pub(crate) async fn webxdc_open(
         if let Some(record) = state
             .webxdc_instance(account, &request.instance)
             .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
-            && let Some(peer) = record.dm_peer()
-            && state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer))
+            && state.chat_lock_blocks(crate::state::webxdc::webxdc_lock_target(&record))
         {
             return Err(CommandError::from_code("chat_locked"));
         }
@@ -589,6 +726,11 @@ async fn open_input(
             }
         })?;
     let _ = app;
+    // A channel's app runs as a group's (`webxdc.yappers.context`); app rooms are S6.
+    let context = match prepared.record.context() {
+        hub_store::WebxdcContext::Dm => WebxdcContext::Dm,
+        hub_store::WebxdcContext::Channel => WebxdcContext::Group,
+    };
     Ok(OpenInput {
         x,
         y,
@@ -596,8 +738,8 @@ async fn open_input(
         height,
         instance: prepared.record.instance_hex(),
         self_name,
-        context: WebxdcContext::Dm,
-        can_write: true,
+        context,
+        can_write: prepared.can_write,
         batch: prepared,
         probe,
     })
@@ -724,10 +866,7 @@ pub(crate) async fn webxdc_remove_instance(
             .webxdc_instance(account, &instance)
             .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
             .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
-        if record
-            .dm_peer()
-            .is_some_and(|peer| state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer)))
-        {
+        if state.chat_lock_blocks(crate::state::webxdc::webxdc_lock_target(&record)) {
             return Err(CommandError::from_code("chat_locked"));
         }
         if status_slot().runner.status().instance.as_deref() == Some(instance.as_str()) {
@@ -1117,6 +1256,59 @@ pub(crate) async fn hide_for_lock(app: &AppHandle) {
     }
 }
 
+/// Webxdc S5: while a group or Space text channel's app is open, every change of that
+/// channel's content (a member's update admitted by sync, gossip or backfill) re-syncs the
+/// app, and the store's notice then reaches the forwarder below. Event-driven: nothing runs
+/// while no view is open, and a change elsewhere costs one comparison.
+#[cfg(desktop)]
+fn spawn_channel_resync(
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+    state: std::sync::Arc<crate::state::DesktopState>,
+) {
+    let mut invalidations = state.subscribe_state_invalidations();
+    runtime.spawn("webxdc-channel-resync", async move {
+        loop {
+            let invalidation = match invalidations.recv().await {
+                Ok(invalidation) => invalidation,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            };
+            let Some(instance) = status_slot().runner.status().instance else {
+                continue;
+            };
+            let Some(record) = state
+                .webxdc_instance(invalidation.account_id, &instance)
+                .ok()
+                .flatten()
+            else {
+                continue;
+            };
+            let hub_store::WebxdcPlace::Channel {
+                room_id,
+                channel_id,
+                ..
+            } = record.place
+            else {
+                continue;
+            };
+            let moved = invalidation.scopes.as_ref().iter().any(|scope| {
+                *scope
+                    == hub_app::StateInvalidationScope::SpaceChannel {
+                        room_id,
+                        channel_id,
+                    }
+            });
+            if moved
+                && let Err(error) = state
+                    .webxdc_channel_sync(invalidation.account_id, &instance)
+                    .await
+            {
+                tracing::debug!(%error, "mini app channel re-sync failed");
+            }
+        }
+    });
+}
+
 /// Note 33, S3: follow accepted mini app updates and deliver them to the open
 /// view. One task per process; the runner ignores notices for another instance
 /// or account.
@@ -1126,6 +1318,7 @@ pub(crate) fn spawn_update_forwarder(
     runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
 ) {
     let state = std::sync::Arc::clone(runtime.state());
+    spawn_channel_resync(runtime, std::sync::Arc::clone(&state));
     let mut notices = state.subscribe_webxdc_updates();
     runtime.spawn("webxdc-updates", async move {
         loop {

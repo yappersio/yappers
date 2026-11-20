@@ -234,8 +234,8 @@ pub(crate) enum Applied {
 pub(crate) struct BridgeScope {
     pub(crate) account: AccountId,
     pub(crate) instance: String,
-    /// The conversation's peer, so the chat lock covers the app's writes too.
-    pub(crate) peer: AccountId,
+    /// The chat whose lock covers the app's writes too.
+    pub(crate) lock: hub_store::ChatLockTarget,
     pub(crate) can_write: bool,
     pub(crate) key: Arc<WebxdcStorageKey>,
     pub(crate) state: Arc<DesktopState>,
@@ -391,10 +391,7 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 bridge.drop_message("read-only");
                 return Applied::Nothing;
             }
-            if scope
-                .state
-                .chat_lock_blocks(hub_store::ChatLockTarget::dm(scope.peer))
-            {
+            if scope.state.chat_lock_blocks(scope.lock) {
                 bridge.drop_message("chat-locked");
                 return Applied::Nothing;
             }
@@ -628,6 +625,9 @@ mod tests {
     use super::*;
     use hub_store::{WebxdcInstance, WebxdcPlace};
 
+    /// The test instance's DM peer.
+    const TEST_PEER: AccountId = AccountId::from_bytes([8; 32]);
+
     fn bridge() -> Arc<Mutex<BridgeState>> {
         Arc::new(Mutex::new(BridgeState::default()))
     }
@@ -638,7 +638,7 @@ mod tests {
         can_write: bool,
     ) -> BridgeScope {
         let account = AccountId::from_bytes([7; 32]);
-        let peer = AccountId::from_bytes([8; 32]);
+        let peer = TEST_PEER;
         let salt = [9; 32];
         let instance = [0x11; 16];
         let key = Arc::new(WebxdcStorageKey::for_device(
@@ -683,7 +683,7 @@ mod tests {
         BridgeScope {
             account,
             instance: hub_app::webxdc::encode_instance_hex(&instance),
-            peer,
+            lock: hub_store::ChatLockTarget::dm(peer),
             can_write,
             key,
             state,
@@ -780,7 +780,7 @@ mod tests {
         state.chat_lock_set_session_for_test(true);
         state
             .chat_lock_set(
-                &format!("dm:{}", crate::state::encode_id(scope.peer.as_bytes())),
+                &format!("dm:{}", crate::state::encode_id(TEST_PEER.as_bytes())),
                 true,
                 crate::state::ChatLockGate {
                     password: None,
@@ -1016,7 +1016,7 @@ mod tests {
                 &scope.key,
                 scope.account,
                 &instance,
-                scope.peer,
+                TEST_PEER,
                 author_device,
                 1,
                 br#"{"vote":"yes"}"#.to_vec(),
@@ -1031,7 +1031,7 @@ mod tests {
             hub_store::WebxdcUpdateOutcome::Inserted { .. }
         ));
         let seen = hub_core::webxdc::WebxdcSeen {
-            account: scope.peer,
+            account: TEST_PEER,
             device: author_device,
             serial: 1,
         };
@@ -1041,7 +1041,7 @@ mod tests {
                 &scope.key,
                 scope.account,
                 &instance,
-                scope.peer,
+                TEST_PEER,
                 author_device,
                 2,
                 br#"{"vote":"no"}"#.to_vec(),
@@ -1058,7 +1058,7 @@ mod tests {
         assert_eq!(stored.len(), 2);
         let raw = [
             crate::state::encode_id(scope.account.as_bytes()),
-            crate::state::encode_id(scope.peer.as_bytes()),
+            crate::state::encode_id(TEST_PEER.as_bytes()),
             crate::state::encode_id(author_device.as_bytes()),
         ];
         for update in &stored {
