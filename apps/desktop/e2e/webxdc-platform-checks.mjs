@@ -48,6 +48,32 @@ export function assertPlatformRunStatus(run, label, platform) {
   );
 }
 
+/// Assert that the app's `window.open` produced no window. The runner's
+/// new-window handler records and denies every request it sees; WebKitGTK's
+/// popup blocker refuses a call without a user gesture before that handler
+/// runs, so there `window.open` returning null (or throwing) with an unchanged
+/// native window count is the proof instead.
+export function assertWindowOpenRefused(run, results, label) {
+  const windows = run.nativeWindows;
+  const counted = Number.isInteger(windows?.before);
+  if (counted) {
+    assert.equal(
+      windows.after,
+      windows.before,
+      `${label}: a native window appeared while the app ran: ${JSON.stringify(windows)}`,
+    );
+  }
+  const handlerRefused = run.status?.refusedNewWindows?.some((url) =>
+    url.includes("/window-open"),
+  );
+  const engineRefused = counted && results.window_open?.outcome === "blocked";
+  assert.ok(
+    handlerRefused || engineRefused,
+    `${label}: window.open was not refused: handler ${JSON.stringify(run.status?.refusedNewWindows)}, ` +
+      `page ${JSON.stringify(results.window_open)}, windows ${JSON.stringify(windows)}`,
+  );
+}
+
 /// Wait for the injected main-page probe to write its final report, or fail
 /// with the app's stderr when the process exits or the report stops moving.
 export async function waitForReport(
