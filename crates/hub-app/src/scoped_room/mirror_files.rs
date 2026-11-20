@@ -111,6 +111,9 @@ pub(crate) struct MirrorFetchConfig {
     /// How often a paused mirror looks at the free space again.
     pub(crate) disk_recheck: Duration,
     pub(crate) volume: VolumeProbe,
+    /// Multi-account Seeder: the download every seeder shares, and its pause; `None` for the
+    /// open account.
+    pub(crate) seeder: Option<Arc<crate::SeederBudget>>,
 }
 
 impl MirrorFetchConfig {
@@ -121,7 +124,15 @@ impl MirrorFetchConfig {
             retry_longest: Duration::from_secs(30 * 60),
             disk_recheck: Duration::from_secs(60),
             volume: Arc::new(|app: &HubApp| app.store().data_volume_space()),
+            seeder: None,
         }
+    }
+
+    /// The same fetches within `budget`, the budget every seeder shares.
+    #[must_use]
+    pub(crate) fn with_seeder_budget(mut self, budget: Arc<crate::SeederBudget>) -> Self {
+        self.seeder = Some(budget);
+        self
     }
 }
 
@@ -345,6 +356,7 @@ impl MirrorFetcher {
         }
         let foreground = Arc::clone(&self.files.foreground);
         let source = Arc::clone(&self.files.source);
+        let seeder = self.files.config.seeder.clone();
         loop {
             if !self.disk_allows(app) {
                 return Fetched::Skipped;
@@ -356,6 +368,11 @@ impl MirrorFetcher {
                 () = async {
                     foreground.until(false).await;
                     tokio::time::sleep_until(start).await;
+                    // Multi-account Seeder: after any pause, within the shared download.
+                    if let Some(seeder) = &seeder {
+                        seeder.wait_unpaused().await;
+                        seeder.download().take(request.ciphertext_bytes).await;
+                    }
                 } => {}
             }
             let outcome = tokio::select! {

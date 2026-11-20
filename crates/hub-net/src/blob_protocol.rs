@@ -557,6 +557,14 @@ impl BlobProtocol {
         }
     }
 
+    /// The same handler pacing relayed blobs by `budget` instead of the process one: an endpoint
+    /// with a relay client of its own (multi-account Seeder).
+    #[must_use]
+    pub fn with_relay_budget(mut self, budget: crate::RelayBudget) -> Self {
+        self.relay_pacer = Arc::new(RelayPacer::with_budget(self.limits, Some(budget)));
+        self
+    }
+
     /// The same handler under other stream limits (tests shorten them).
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]

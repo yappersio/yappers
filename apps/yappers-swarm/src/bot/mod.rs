@@ -18,6 +18,7 @@ mod mem_map;
 pub mod mem_profile;
 mod mirror;
 mod moderation;
+mod seeder;
 mod spam;
 mod view;
 mod watcher;
@@ -192,6 +193,8 @@ pub struct Bot {
     pub voice: swarm_hooks::SyntheticVoice,
     /// The mirror revocations the app told (the mirror step reads them).
     pub mirror_revocations: mirror::Revocations,
+    /// The other accounts' seeders this bot hosts (the seeder probe).
+    pub seeders: seeder::Seeders,
     /// What the harness's own work costs this process.
     pub busy: busy::Busy,
     /// What the start cost, read once at the ready event (`perf_stats`
@@ -284,6 +287,7 @@ async fn run(args: BotArgs, started: std::time::Instant) -> ExitCode {
         stopping: tokio::sync::watch::Sender::new(false),
         voice,
         mirror_revocations: mirror::Revocations::default(),
+        seeders: seeder::Seeders::default(),
         busy: busy::Busy::default(),
         startup: std::sync::OnceLock::new(),
     });

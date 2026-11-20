@@ -465,11 +465,15 @@ impl<'app> AccountCheckpointUseCases<'app> {
         }
     }
 
-    /// The durable local identity, which `device` must be.
+    /// The durable local identity, which `device` must be. Every account-log publication reads
+    /// it first, so a serving-only app (multi-account Seeder) is refused here.
     fn local_identity(
         &self,
         device: &DeviceKeyBundle,
     ) -> Result<LocalIdentity, AccountCheckpointError> {
+        if self.app.serving_only() {
+            return Err(AccountCheckpointError::ServingOnly);
+        }
         let identity = self
             .app
             .store()
@@ -1218,6 +1222,9 @@ fn build_operation_with_payload(
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountCheckpointError {
+    /// Multi-account Seeder: this app serves only and authors no account-log record.
+    #[error("this account is not in use here and authors nothing")]
+    ServingOnly,
     #[error(transparent)]
     ReadMarkers(#[from] hub_store::RoomScopedReadMarkerError),
     #[error("local account is not initialized")]

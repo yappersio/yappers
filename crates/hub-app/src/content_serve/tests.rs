@@ -65,6 +65,7 @@ async fn a_slow_copy_throttle_is_cancelled_without_waiting_for_its_budget() {
                 }),
                 100,
                 Arc::new(BandwidthPacer::new()),
+                None,
             ),
         )
         .await
@@ -107,6 +108,7 @@ async fn slow_policy_throttles_do_not_block_direct_serves_or_provider_shutdown()
         receiver,
         cancel.child_token(),
         Transfers::default(),
+        None,
     ));
     let (reply, received) = tokio::sync::oneshot::channel();
     messages
@@ -328,6 +330,7 @@ async fn a_running_transfer_is_answered_while_another_admission_waits_on_the_sto
         receiver,
         cancel.child_token(),
         Transfers::default(),
+        None,
     ));
     let (reply, received) = tokio::sync::oneshot::channel();
     messages
@@ -660,7 +663,9 @@ fn spawn_test_throttle(
     pacer: Arc<BandwidthPacer>,
     bytes: u64,
 ) -> JoinHandle<Result<(), AbortReason>> {
-    tokio::spawn(async move { throttle(&app, signals, active, Some(request), bytes, pacer).await })
+    tokio::spawn(
+        async move { throttle(&app, signals, active, Some(request), bytes, pacer, None).await },
+    )
 }
 
 async fn wait_for_pacer(pacer: &BandwidthPacer, bytes: u128, rate: u64) {
@@ -862,7 +867,8 @@ async fn cancelled_policy_work_charges_bytes_before_its_first_poll_denies_it() {
             Arc::new(AtomicU16::new(1)),
             Some(request),
             100,
-            Arc::clone(&pacer)
+            Arc::clone(&pacer),
+            None
         )
         .await,
         Err(AbortReason::Permission)
@@ -1171,7 +1177,8 @@ async fn scoped_attachment_transfer_rejects_a_requester_endpoint_revoked_after_a
             Arc::new(AtomicU16::new(0)),
             Some(admission.active_request()),
             16 * 1024,
-            Arc::clone(&cursor)
+            Arc::clone(&cursor),
+            None
         )
         .await,
         Ok(())
@@ -1195,7 +1202,8 @@ async fn scoped_attachment_transfer_rejects_a_requester_endpoint_revoked_after_a
             Arc::new(AtomicU16::new(0)),
             Some(admission.active_request()),
             16 * 1024,
-            Arc::clone(&cursor)
+            Arc::clone(&cursor),
+            None
         )
         .await,
         Err(AbortReason::Permission)
@@ -1588,6 +1596,7 @@ async fn scoped_attachment_transfer_is_rejected_when_channel_access_is_revoked_a
             Some(admission.active_request()),
             16 * 1_024,
             Arc::clone(&bandwidth_cursor),
+            None,
         )
     };
 
@@ -1768,6 +1777,7 @@ async fn own_uploads_are_served_whatever_the_settings_say() {
             Some(admission.active_request()),
             16 * 1_024,
             bandwidth_cursor,
+            None,
         )
         .await,
         Ok(())
@@ -1846,6 +1856,7 @@ async fn a_copy_is_throttled_to_the_upload_rate_and_zero_stops_it() {
             Some(admission.active_request()),
             512 * 1_024,
             Arc::clone(&bandwidth_cursor),
+            None,
         )
         .await;
         assert_eq!(sent, Ok(()));
@@ -1864,6 +1875,7 @@ async fn a_copy_is_throttled_to_the_upload_rate_and_zero_stops_it() {
         Some(admission.active_request()),
         512 * 1_024,
         bandwidth_cursor,
+        None,
     )
     .await;
     assert_eq!(stopped, Err(AbortReason::RateLimited));
@@ -2140,6 +2152,7 @@ async fn transfer_slots_come_back_and_throttles_check_only_when_due() {
         receiver,
         cancel.child_token(),
         Arc::clone(&book),
+        None,
     ));
     let (reply, received) = tokio::sync::oneshot::channel();
     messages
@@ -2267,6 +2280,7 @@ async fn push_get_many_and_observe_requests_are_refused() {
         receiver,
         cancel.child_token(),
         Transfers::default(),
+        None,
     ));
     let hash = iroh_blobs::Hash::from_bytes([0x42; 32]);
     let ranges = iroh_blobs::protocol::ChunkRangesSeq::root();
@@ -2332,4 +2346,47 @@ async fn push_get_many_and_observe_requests_are_refused() {
         .unwrap()
         .unwrap();
     drop(updates);
+}
+
+/// Multi-account Seeder: while the seeders pause, a copy of another person's file is refused;
+/// once they do not, it is paced by the upload every seeder shares as well.
+#[tokio::test(start_paused = true)]
+async fn a_seeder_refuses_copies_while_paused_and_shares_its_upload() {
+    let fixture = setup_scoped_attachment_fixture().await;
+    change_policy(&fixture, |policy| {
+        policy.max_upload_bytes_per_second = hub_store::MAX_CONTENT_RESOURCE_UPLOAD_BYTES_PER_SECOND
+    });
+    let budget =
+        crate::SeederBudget::with_limits(allowed_signals(), 100, 100, 1, Box::new(|| false));
+    budget.note_start();
+    let paused = throttle(
+        &fixture.app,
+        allowed_signals(),
+        Arc::new(AtomicU16::new(1)),
+        Some(policy_request()),
+        100,
+        Arc::new(BandwidthPacer::new()),
+        Some(&budget),
+    )
+    .await;
+    assert_eq!(paused, Err(AbortReason::RateLimited));
+    tokio::time::advance(crate::SEEDER_START_QUIET).await;
+    let started = Instant::now();
+    for _ in 0..3 {
+        assert_eq!(
+            throttle(
+                &fixture.app,
+                allowed_signals(),
+                Arc::new(AtomicU16::new(1)),
+                Some(policy_request()),
+                100,
+                Arc::new(BandwidthPacer::new()),
+                Some(&budget),
+            )
+            .await,
+            Ok(())
+        );
+    }
+    // 300 bytes at the shared 100 bytes per second: the third chunk waits two seconds.
+    assert!(started.elapsed() >= Duration::from_secs(2));
 }

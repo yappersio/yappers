@@ -729,6 +729,10 @@ pub struct ScopedChannelNeighbors {
 pub enum ScopedRoomError {
     #[error(transparent)]
     PinStore(#[from] hub_store::ContentPinStoreError),
+    /// Multi-account Seeder: this app serves only and authors nothing
+    /// ([`crate::HubApp::serving_only`]).
+    #[error("this account is not in use here and authors nothing")]
+    ServingOnly,
     #[error("Space limit reached ({limit}); leave a Space to join another")]
     SpaceLimitReached { limit: usize },
     #[error("local action admission changed; retry")]
@@ -2333,6 +2337,10 @@ impl ScopedRoomUseCases {
     /// backoff, so a page does not retry a debt every pass. Bounded: at most
     /// [`OWED_JOIN_SEALS_PAGE`] due rows per call.
     pub(super) fn pay_owed_join_seals(&self, device: &DeviceKeyBundle, now_ms: u64) {
+        // Multi-account Seeder: the seals stay owed until the account is open again.
+        if self.app.serving_only() {
+            return;
+        }
         let store = self.app.store();
         let owed = match store.room_scoped_owed_join_seals(now_ms, OWED_JOIN_SEALS_PAGE) {
             Ok(owed) => owed,
@@ -5462,6 +5470,11 @@ impl ScopedRoomUseCases {
         else {
             return Ok(());
         };
+        // Multi-account Seeder: the one commit path of locally signed operations refuses them
+        // on a serving-only app, whatever background job signed them.
+        if self.app.serving_only() {
+            return Err(ScopedRoomError::ServingOnly);
+        }
         // Malformed derived jobs are isolated by drain and replaced with scope repair.
         // Storage/authority failures still stop this primary commit.
         index::drain(&self.app, room_id)?;

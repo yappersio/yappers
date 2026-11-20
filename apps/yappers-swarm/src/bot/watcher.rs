@@ -522,6 +522,7 @@ mod tests {
             stopping: tokio::sync::watch::Sender::new(false),
             voice,
             mirror_revocations: super::super::mirror::Revocations::default(),
+            seeders: super::super::seeder::Seeders::default(),
             busy: super::super::busy::Busy::default(),
             startup: std::sync::OnceLock::new(),
         };

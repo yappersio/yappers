@@ -1365,7 +1365,10 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
             ScopedErrorKind::ActionChanged
         }
         E::HostileChainCapacity { .. } => ScopedErrorKind::StorageUnavailable,
-        E::AccountNotInitialized | E::AccountAuthorityUnavailable => ScopedErrorKind::Internal,
+        // A serving-only app is an inactive account's, which no command reaches.
+        E::AccountNotInitialized | E::AccountAuthorityUnavailable | E::ServingOnly => {
+            ScopedErrorKind::Internal
+        }
         E::SpaceNotFound { .. }
         | E::InviteNotFound { .. }
         | E::NotBanned { .. }

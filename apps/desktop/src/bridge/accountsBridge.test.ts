@@ -8,13 +8,12 @@ import {
   accountsAdd,
   accountsAvatar,
   accountsBindUi,
-  accountsKeepInactiveConnected,
   accountsList,
   accountsRemove,
   accountsRename,
   accountsReportUnread,
   accountsSetAutoOpen,
-  accountsSetKeepInactiveConnected,
+  accountsSetWhileInactive,
   accountsSwitch,
   listenForAccountsPhase,
   listenForAccountsPushWake,
@@ -49,6 +48,9 @@ function entry(overrides: Record<string, unknown> = {}): Record<string, unknown>
     pushWaiting: false,
     autoOpen: false,
     unreadCount: 0,
+    whileInactive: "light",
+    inactiveEligible: true,
+    passwordSealed: false,
     ...overrides,
   };
 }
@@ -85,6 +87,11 @@ describe("an account slot row", () => {
     ["a missing pushWaiting", without("pushWaiting")],
     ["a missing autoOpen", without("autoOpen")],
     ["a missing unreadCount", without("unreadCount")],
+    ["a missing whileInactive", without("whileInactive")],
+    ["a missing inactiveEligible", without("inactiveEligible")],
+    ["an unknown while-inactive mode", entry({ whileInactive: "full" })],
+    ["a non-boolean inactiveEligible", entry({ inactiveEligible: "yes" })],
+    ["a missing passwordSealed", without("passwordSealed")],
     ["an unknown field", entry({ unread: 3 })],
     ["an unknown state", entry({ state: "draining" })],
     ["a setup row with an account", entry({ state: "setup" })],
@@ -193,13 +200,9 @@ describe("the account commands", () => {
     await expect(accountsSetAutoOpen(SLOT_B, true)).resolves.toHaveLength(2);
     expect(invoke).toHaveBeenLastCalledWith("accounts_set_auto_open", { slot: SLOT_B, enabled: true });
 
-    vi.mocked(invoke).mockResolvedValueOnce(true);
-    await expect(accountsKeepInactiveConnected()).resolves.toBe(true);
-    expect(invoke).toHaveBeenLastCalledWith("accounts_keep_inactive_connected");
-
-    vi.mocked(invoke).mockResolvedValueOnce(false);
-    await expect(accountsSetKeepInactiveConnected(false)).resolves.toBe(false);
-    expect(invoke).toHaveBeenLastCalledWith("accounts_set_keep_inactive_connected", { enabled: false });
+    vi.mocked(invoke).mockResolvedValueOnce(two);
+    await expect(accountsSetWhileInactive(SLOT_B, "seeder")).resolves.toHaveLength(2);
+    expect(invoke).toHaveBeenLastCalledWith("accounts_set_while_inactive", { slot: SLOT_B, mode: "seeder" });
 
     vi.mocked(invoke).mockResolvedValueOnce(null);
     await expect(accountsReportUnread(7)).resolves.toBeUndefined();
@@ -281,5 +284,16 @@ describe("the accounts-push-wake event", () => {
       (handler as (event: { payload: unknown }) => void)({ payload });
     }
     expect(wakes).toEqual([{ slot: SLOT_B, label: "Work" }]);
+  });
+});
+
+describe("the while-not-in-use mode", () => {
+  it("never sends an unknown mode or a bad slot to the host", async () => {
+    vi.mocked(invoke).mockClear();
+    await expect(
+      accountsSetWhileInactive(SLOT_A, "full" as unknown as "off"),
+    ).rejects.toThrow(BridgeValidationError);
+    await expect(accountsSetWhileInactive("../../x", "off")).rejects.toThrow(BridgeValidationError);
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

@@ -74,6 +74,8 @@ const MAX_OPTIONAL_RETRIES: u32 = 12;
 pub struct AccountContentRuntimeConfig {
     blobs: FilesystemBlobStore,
     signals: tokio::sync::watch::Receiver<ContentResourceSignals>,
+    /// Multi-account Seeder: the budget every seeder shares; `None` for the open account.
+    seeder: Option<Arc<crate::SeederBudget>>,
 }
 
 impl AccountContentRuntimeConfig {
@@ -82,7 +84,22 @@ impl AccountContentRuntimeConfig {
         blobs: FilesystemBlobStore,
         signals: tokio::sync::watch::Receiver<ContentResourceSignals>,
     ) -> Self {
-        Self { blobs, signals }
+        Self {
+            blobs,
+            signals,
+            seeder: None,
+        }
+    }
+
+    /// The same content, served within `budget`, the budget every seeder shares.
+    #[must_use]
+    pub(crate) fn with_seeder_budget(mut self, budget: Arc<crate::SeederBudget>) -> Self {
+        self.seeder = Some(budget);
+        self
+    }
+
+    pub(crate) fn seeder_budget(&self) -> Option<Arc<crate::SeederBudget>> {
+        self.seeder.clone()
     }
 
     pub(crate) const fn blobs(&self) -> &FilesystemBlobStore {

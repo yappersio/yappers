@@ -2246,6 +2246,38 @@ impl DesktopState {
         hub_app::run_store_work(|| self.build_snapshot(account, revision))
     }
 
+    /// Multi-account Seeder: opens this inactive slot's blob store the way the open account's
+    /// content start does (damage recovery and pin reconciliation included) and answers it.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) async fn open_seeder_blobs(&self) -> Result<FilesystemBlobStore, String> {
+        self.initialize_content_storage()
+            .await
+            .map_err(|error| error.to_string())?;
+        self.content_blobs
+            .lock()
+            .await
+            .clone()
+            .ok_or_else(|| "the content store did not open".to_owned())
+    }
+
+    /// Multi-account Seeder: shuts this inactive slot's blob store down, so a full open of the
+    /// slot finds it free. Nothing when none was opened.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) async fn close_seeder_blobs(&self) {
+        let blobs = self.content_blobs.lock().await.take();
+        if let Some(blobs) = blobs
+            && let Err(error) = blobs.shutdown().await
+        {
+            tracing::warn!(%error, "inactive runtime: the blob store did not shut down cleanly");
+        }
+    }
+
+    /// Since when this slot hides its status from its Spaces, while sharing is off.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn presence_hidden_since_ms(&self) -> Option<u64> {
+        self.presence_settings.hidden_since_ms()
+    }
+
     pub(crate) async fn initialize_content_storage(
         &self,
     ) -> Result<ContentStorageInitializationReport, DesktopContentInitializationError> {
