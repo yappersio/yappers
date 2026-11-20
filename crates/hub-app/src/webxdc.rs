@@ -86,8 +86,6 @@ pub enum WebxdcError {
     UnknownInstance,
     #[error("mini app update is not JSON text or exceeds its bound")]
     InvalidUpdate,
-    #[error("the mini app update store is full")]
-    UpdateStoreFull,
     #[error("mini app update sequence conflicts with a held update")]
     UpdateConflict,
     #[error("the mini app bundle is not available on this device")]
@@ -171,10 +169,11 @@ impl<'app> WebxdcUseCases<'app> {
             .instance(account, instance)?
             .ok_or(WebxdcError::UnknownInstance)?;
         // `limit` bounds one read, not the snapshot: an app opened after a long
-        // absence must receive every stored update, not only the first page.
+        // absence must receive every stored update, not only the first page. The
+        // owner's own updates are not bounded (review M3), so the pages run to the end.
         let mut updates = Vec::new();
         let mut after = 0;
-        while updates.len() < hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT.updates {
+        loop {
             let page = self.updates(&record, after, limit)?;
             let Some(last) = page.last().map(|update| update.serial) else {
                 break;
@@ -259,7 +258,6 @@ impl<'app> WebxdcUseCases<'app> {
             WebxdcAuthorOutcome::Duplicate | WebxdcAuthorOutcome::Conflict => {
                 Err(WebxdcError::UpdateConflict)
             }
-            WebxdcAuthorOutcome::FloodLimit => Err(WebxdcError::UpdateStoreFull),
             WebxdcAuthorOutcome::InvalidUpdate => Err(WebxdcError::InvalidUpdate),
         }
     }

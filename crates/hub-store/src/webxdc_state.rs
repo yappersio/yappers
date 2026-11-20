@@ -162,8 +162,6 @@ pub enum WebxdcAuthorOutcome {
     Duplicate,
     /// The allocated sequence is already held with another body.
     Conflict,
-    /// The instance's flood bound is reached; the sequence is not used again.
-    FloodLimit,
     /// The payload is not JSON text, so no update was authored.
     InvalidUpdate,
 }
@@ -294,69 +292,99 @@ pub const WEBXDC_PENDING_UPDATE_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 /// The bucket's one token is one update; the stored value is in thousandths.
 const RATE_TOKEN_MILLI: u64 = 1_000;
 
-fn encode_rate(updated_at_ms: u64, tokens_milli: u32) -> Vec<u8> {
-    let mut row = Vec::with_capacity(13);
+/// One remote author's ledger in one instance: its token bucket, and the updates and bytes it
+/// holds there, so its share of the instance bound costs one row read (review M3).
+#[derive(Clone, Copy)]
+struct AuthorLedger {
+    updated_at_ms: u64,
+    tokens_milli: u32,
+    stored_updates: u32,
+    stored_bytes: u64,
+}
+
+const LEDGER_BYTES: usize = 8 + 4 + 4 + 8;
+
+fn encode_rate(ledger: AuthorLedger) -> Vec<u8> {
+    let mut row = Vec::with_capacity(1 + LEDGER_BYTES);
     row.push(ROW_VERSION);
-    row.extend_from_slice(&updated_at_ms.to_be_bytes());
-    row.extend_from_slice(&tokens_milli.to_be_bytes());
+    row.extend_from_slice(&ledger.updated_at_ms.to_be_bytes());
+    row.extend_from_slice(&ledger.tokens_milli.to_be_bytes());
+    row.extend_from_slice(&ledger.stored_updates.to_be_bytes());
+    row.extend_from_slice(&ledger.stored_bytes.to_be_bytes());
     row
 }
 
-fn decode_rate(row: &[u8]) -> Result<(u64, u32), WebxdcStateError> {
-    let (version, encoded) = row
-        .split_first()
-        .ok_or(WebxdcStateError::Corrupt("update rate row is empty"))?;
-    if *version != ROW_VERSION || encoded.len() != 12 {
-        return Err(WebxdcStateError::Corrupt(
-            "update rate row is not this version",
-        ));
+fn decode_rate(row: &[u8]) -> Result<AuthorLedger, WebxdcStateError> {
+    let corrupt = || WebxdcStateError::Corrupt("update rate row is not this version");
+    let (version, encoded) = row.split_first().ok_or(corrupt())?;
+    if *version != ROW_VERSION || encoded.len() != LEDGER_BYTES {
+        return Err(corrupt());
     }
-    let updated_at_ms = u64::from_be_bytes(
-        encoded[..8]
-            .try_into()
-            .map_err(|_| WebxdcStateError::Corrupt("update rate row timestamp is invalid"))?,
-    );
-    let tokens_milli = u32::from_be_bytes(
-        encoded[8..]
-            .try_into()
-            .map_err(|_| WebxdcStateError::Corrupt("update rate row bucket is invalid"))?,
-    );
-    Ok((updated_at_ms, tokens_milli))
+    Ok(AuthorLedger {
+        updated_at_ms: u64::from_be_bytes(encoded[..8].try_into().map_err(|_| corrupt())?),
+        tokens_milli: u32::from_be_bytes(encoded[8..12].try_into().map_err(|_| corrupt())?),
+        stored_updates: u32::from_be_bytes(encoded[12..16].try_into().map_err(|_| corrupt())?),
+        stored_bytes: u64::from_be_bytes(encoded[16..].try_into().map_err(|_| corrupt())?),
+    })
 }
 
-/// Take one update token from `author`'s per-instance bucket. A full burst is available to a
-/// new author; one token refills each second. The caller stores the refusal as a drop.
-fn take_author_token(
+/// The most of an instance's bound one remote author may hold: half of it, as a DM instance
+/// has two writers, so one friend can never fill the instance alone (review M3).
+fn remote_share(limit: WebxdcUpdateLimit) -> (usize, usize) {
+    (limit.updates.div_ceil(2), limit.bytes.div_ceil(2))
+}
+
+/// Admit one update of `author_account` into its per-instance ledger: a token from its bucket
+/// (a full burst for a new author, then one a second) and room in its share of `limit`. The
+/// ledger row is written either way, so a refused update still spends its refill time; an
+/// admitted one is counted in the author's share. The caller stores a refusal as a drop.
+fn admit_remote_author(
     write: &redb::WriteTransaction,
     account: AccountId,
     instance: &WebxdcInstanceId,
     author_account: AccountId,
     now_ms: u64,
+    update_bytes: usize,
+    limit: WebxdcUpdateLimit,
 ) -> Result<bool, WebxdcStateError> {
     let capacity = u64::from(WEBXDC_AUTHOR_RATE_BURST) * RATE_TOKEN_MILLI;
     let key = rate_key(account, instance, author_account);
     let mut table = write.open_table(schema::WEBXDC_UPDATE_RATES)?;
-    let (updated_at_ms, tokens) = match table.get(key.as_slice())? {
+    let mut ledger = match table.get(key.as_slice())? {
         Some(row) => decode_rate(row.value())?,
-        None => (
-            now_ms,
-            u32::try_from(capacity)
+        None => AuthorLedger {
+            updated_at_ms: now_ms,
+            tokens_milli: u32::try_from(capacity)
                 .map_err(|_| WebxdcStateError::Corrupt("update rate burst is too large"))?,
-        ),
+            stored_updates: 0,
+            stored_bytes: 0,
+        },
     };
     let gained = now_ms
-        .saturating_sub(updated_at_ms)
+        .saturating_sub(ledger.updated_at_ms)
         .saturating_mul(capacity)
         / WEBXDC_AUTHOR_RATE_WINDOW_MS;
-    let tokens = u64::from(tokens).saturating_add(gained).min(capacity);
-    let (allowed, remaining) = if tokens >= RATE_TOKEN_MILLI {
-        (true, tokens - RATE_TOKEN_MILLI)
+    let tokens = u64::from(ledger.tokens_milli)
+        .saturating_add(gained)
+        .min(capacity);
+    let (share_updates, share_bytes) = remote_share(limit);
+    let next_bytes = ledger
+        .stored_bytes
+        .saturating_add(u64::try_from(update_bytes).unwrap_or(u64::MAX));
+    let allowed = tokens >= RATE_TOKEN_MILLI
+        && (ledger.stored_updates as usize) < share_updates
+        && next_bytes <= u64::try_from(share_bytes).unwrap_or(u64::MAX);
+    let tokens = if allowed {
+        ledger.stored_updates = ledger.stored_updates.saturating_add(1);
+        ledger.stored_bytes = next_bytes;
+        tokens - RATE_TOKEN_MILLI
     } else {
-        (false, tokens)
+        tokens
     };
-    let remaining = u32::try_from(remaining)
+    ledger.tokens_milli = u32::try_from(tokens)
         .map_err(|_| WebxdcStateError::Corrupt("update rate bucket overflowed"))?;
-    table.insert(key.as_slice(), encode_rate(now_ms, remaining).as_slice())?;
+    ledger.updated_at_ms = now_ms;
+    table.insert(key.as_slice(), encode_rate(ledger).as_slice())?;
     Ok(allowed)
 }
 
@@ -1267,9 +1295,6 @@ pub(crate) fn delete_instance_in_write(
             {
                 updates_seen.push(u64::from_be_bytes(serial));
             }
-            if update_keys.len() > WEBXDC_INSTANCE_UPDATE_LIMIT.updates {
-                break;
-            }
         }
     }
     {
@@ -1280,9 +1305,6 @@ pub(crate) fn delete_instance_in_write(
                 break;
             }
             author_keys.push(row_key.value().to_vec());
-            if author_keys.len() > WEBXDC_INSTANCE_UPDATE_LIMIT.updates {
-                break;
-            }
         }
     }
     for local_serial in updates_seen {
@@ -1516,20 +1538,25 @@ pub(crate) fn append_update_in_write(
             });
         }
     }
-    // The device owner's own updates are never capped (rule 8); a remote author
-    // gets a burst then one a second, so one flooding friend cannot fill the
-    // instance bound alone.
-    if author_account != record.account
-        && !take_author_token(write, account, instance, author_account, received_at_ms)?
-    {
-        record.dropped_updates = record.dropped_updates.saturating_add(1);
-        write
-            .open_table(schema::WEBXDC_INSTANCES)?
-            .insert(key.as_slice(), encode_instance(&record)?.as_slice())?;
-        return Ok(WebxdcUpdateOutcome::FloodLimit);
-    }
+    // The device owner's own updates are never capped (rule 8, review M3). A
+    // remote author gets a burst then one a second, and at most its share of the
+    // instance bound, so one flooding friend can neither fill the instance nor
+    // lock the owner out of writing to it.
     let next_bytes = record.bytes_in_use().saturating_add(update.stored_bytes());
-    if record.stored_updates as usize >= limit.updates || next_bytes > limit.bytes {
+    let remote = author_account != record.account;
+    if remote
+        && (record.stored_updates as usize >= limit.updates
+            || next_bytes > limit.bytes
+            || !admit_remote_author(
+                write,
+                account,
+                instance,
+                author_account,
+                received_at_ms,
+                update.stored_bytes(),
+                limit,
+            )?)
+    {
         record.dropped_updates = record.dropped_updates.saturating_add(1);
         write
             .open_table(schema::WEBXDC_INSTANCES)?
@@ -2063,6 +2090,64 @@ mod tests {
                 WebxdcUpdateOutcome::Inserted { .. }
             ),
             "the bucket refills at one update a second"
+        );
+    }
+
+    fn append_limited(
+        store: &Store,
+        author: AccountId,
+        serial: u64,
+        limit: WebxdcUpdateLimit,
+    ) -> WebxdcUpdateOutcome {
+        store
+            .webxdc_state()
+            .append_update(
+                ACCOUNT,
+                &INSTANCE,
+                author,
+                DEVICE,
+                serial,
+                br#"{"n":1}"#.to_vec(),
+                String::new(),
+                Vec::new(),
+                1_000,
+                limit,
+            )
+            .unwrap()
+    }
+
+    /// Review M3: a flooding friend stops at its share of the instance bound, and the
+    /// device owner still writes after the friend is refused, past the bound itself.
+    #[test]
+    fn a_flooding_friend_takes_only_its_share_and_the_owner_still_writes() {
+        let (store, _temp) = open();
+        let limit = WebxdcUpdateLimit {
+            updates: 4,
+            bytes: 1 << 20,
+        };
+        for serial in 1..=2 {
+            assert!(matches!(
+                append_limited(&store, PEER, serial, limit),
+                WebxdcUpdateOutcome::Inserted { .. }
+            ));
+        }
+        assert_eq!(
+            append_limited(&store, PEER, 3, limit),
+            WebxdcUpdateOutcome::FloodLimit,
+            "the friend's share is half the bound"
+        );
+        for serial in 1..=6 {
+            assert!(
+                matches!(
+                    append_limited(&store, ACCOUNT, serial, limit),
+                    WebxdcUpdateOutcome::Inserted { .. }
+                ),
+                "the owner's update {serial} is never refused"
+            );
+        }
+        assert_eq!(
+            append_limited(&store, PEER, 4, limit),
+            WebxdcUpdateOutcome::FloodLimit
         );
     }
 

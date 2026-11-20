@@ -199,9 +199,7 @@
   // snapshot (every stored update, from serial 0) and each live delivery after
   // it. `setUpdateListener(listener, serial)` replays the ones after `serial`
   // (standard webxdc; 0, the default, is all), so an app that keeps no state of
-  // its own rebuilds it on every open. The host's per-instance store bound is
-  // the most it can hold; the cap only guards a host bug.
-  var MAX_KEPT_UPDATES = 4000;
+  // its own rebuilds it on every open. It holds what the host's store holds.
   var received = [];
   var latestReceived = 0;
   var listener = null;
@@ -220,7 +218,6 @@
     if (serial <= latestReceived) return false;
     latestReceived = serial;
     received.push(update);
-    if (received.length > MAX_KEPT_UPDATES) received.shift();
     return true;
   }
 

@@ -331,7 +331,6 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["webxdc_storage_unavailable", "The mini app's saved data could not be read or written. Try again.", "Mini uygulamanın kayıtlı verileri okunamadı veya yazılamadı. Tekrar dene."],
   ["webxdc_instance_missing", "This mini app's message is no longer here. Ask for the app again.", "Bu mini uygulamanın mesajı artık burada değil. Uygulamayı tekrar iste."],
   ["webxdc_invalid_update", "The mini app sent an update that cannot be delivered.", "Mini uygulama iletilemeyecek bir güncelleme gönderdi."],
-  ["webxdc_update_store_full", "This mini app has reached its update limit. Close it and remove some updates.", "Bu mini uygulama güncelleme sınırına ulaştı. Kapatıp bazı güncellemeleri kaldır."],
   ["webxdc_update_conflict", "This mini app sent an update that conflicts with one it already sent. The update was not delivered.", "Bu mini uygulama, zaten gönderdiği bir güncellemeyle çakışan bir güncelleme gönderdi. Güncelleme iletilmedi."],
   ["webxdc_bundle_missing", "This mini app's file is not on this device yet. Download it from the message first.", "Bu mini uygulamanın dosyası henüz bu cihazda değil. Önce mesajdan indir."],
   ["webxdc_catalog_not_configured", "This build has no trusted app catalog key. Install an official Yappers build to use the catalog.", "Bu sürümde güvenilen uygulama kataloğu anahtarı yok. Kataloğu kullanmak için resmî bir Yappers sürümü kur."],

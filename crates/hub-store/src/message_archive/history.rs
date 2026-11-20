@@ -976,15 +976,18 @@ impl MessageArchiveRepository<'_> {
             crate::WebxdcUpdateOutcome::Conflict => {
                 return Ok(crate::WebxdcAuthorOutcome::Conflict);
             }
-            crate::WebxdcUpdateOutcome::FloodLimit => {
-                return Ok(crate::WebxdcAuthorOutcome::FloodLimit);
-            }
             crate::WebxdcUpdateOutcome::InvalidPayload => {
                 return Ok(crate::WebxdcAuthorOutcome::InvalidUpdate);
             }
             // The instance was read above, so a local author can never be pending.
             crate::WebxdcUpdateOutcome::Pending | crate::WebxdcUpdateOutcome::PendingLimit => {
                 return Ok(crate::WebxdcAuthorOutcome::UnknownInstance);
+            }
+            // The device owner's own updates are never bounded (review M3).
+            crate::WebxdcUpdateOutcome::FloodLimit => {
+                return Err(MessageArchiveStoreError::Corrupt(
+                    "the owner's own mini app update was refused as a flood",
+                ));
             }
         };
         // Re-read: the append above advanced the local serial and the counters.

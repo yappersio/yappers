@@ -4724,7 +4724,6 @@ pub(super) fn map_webxdc_error(error: hub_app::webxdc::WebxdcError) -> DesktopSt
     DesktopStateError::Webxdc(match error {
         WebxdcError::UnknownInstance => "webxdc_instance_missing",
         WebxdcError::InvalidUpdate => "webxdc_invalid_update",
-        WebxdcError::UpdateStoreFull => "webxdc_update_store_full",
         WebxdcError::UpdateConflict => "webxdc_update_conflict",
         WebxdcError::BundleUnavailable | WebxdcError::Attachment(_) => "webxdc_bundle_missing",
         WebxdcError::InstanceMessageMissing => "webxdc_instance_missing",
