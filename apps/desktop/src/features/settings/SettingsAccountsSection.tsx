@@ -1,23 +1,21 @@
 // Settings › Accounts (#156): the same accounts the identity strip lists,
 // each with its name on this device (saved on blur or Enter), the last use,
-// its state, and Remove only on the open account. Removing the open account
+// its state, what it does while not in use (multi-account Seeder; desktop
+// only), and Remove only on the open account. Removing the open account
 // turns its push off first; a refusal asks once more and then forces.
 
 import { useEffect, useRef, useState } from "react";
 
-import type { AccountSlotEntry } from "../../bridge/accountsBridge";
-import {
-  accountsKeepInactiveConnected,
-  accountsSetKeepInactiveConnected,
-} from "../../bridge/accountsBridge";
+import type { AccountSlotEntry, WhileInactiveMode } from "../../bridge/accountsBridge";
+import { accountsSetWhileInactive, WHILE_INACTIVE_MODES } from "../../bridge/accountsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
-import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
+import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { ACCOUNT_ROW_AVATAR_SIZE, AccountAvatar } from "../../shared/ui/account/AccountAvatar";
@@ -27,14 +25,75 @@ import {
   renameAccount,
 } from "../../features/accounts/accountActions";
 import { ACCOUNT_LABEL_MAX_CHARS } from "../../bridge/accountsBridge";
-import { loadAccounts, useAccounts } from "../../features/accounts/accountsStore";
+import { applyAccounts, loadAccounts, useAccounts } from "../../features/accounts/accountsStore";
 import { SettingsGroup, SettingsPage, SettingsResult } from "./SettingsPage";
 
 function lastUsed(ms: number, localeTag: string): string {
   return new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(ms);
 }
 
-function AccountRow({ entry }: { entry: AccountSlotEntry }) {
+/** A mode string from the control, refused unless it is one of the three (pure). */
+export function whileInactiveMode(value: string): WhileInactiveMode | null {
+  return (WHILE_INACTIVE_MODES as readonly string[]).includes(value)
+    ? (value as WhileInactiveMode)
+    : null;
+}
+
+/**
+ * What the account does while it is not the one in use: Off, Notices or Notices and sharing. A
+ * select, not segments: "Notices and sharing" does not fit a third of a settings row, in Turkish
+ * least of all (cut at 1440 px too). An account the app password seals stays at Off, the control
+ * disabled with the reason.
+ */
+function WhileInactiveField({ entry }: { entry: AccountSlotEntry }) {
+  const { locale, messages } = useI18n();
+  const text = messages.accounts.whileInactive;
+  const [busy, setBusy] = useState(false);
+  const mode: WhileInactiveMode = entry.inactiveEligible ? entry.whileInactive : "off";
+  const hint = !entry.inactiveEligible ? text.lockedHint
+    : mode === "off" ? text.offHint
+    : mode === "light" ? text.lightHint
+    : `${text.seederHint} ${text.linkHint}`;
+
+  async function choose(value: string): Promise<void> {
+    const next = whileInactiveMode(value);
+    if (busy || next === null || next === mode) return;
+    setBusy(true);
+    try {
+      applyAccounts(await accountsSetWhileInactive(entry.slot, next));
+    } catch (error) {
+      toast.show({
+        tone: "warning",
+        title: commandErrorMessage(locale, error),
+        dedupeKey: `settings:accounts:while-inactive:${entry.slot}`,
+        owner: "settings-save",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <HubField layout="row" label={text.label} description={hint}>
+      <HubSelect
+        label={text.label}
+        labelVisibility="hidden"
+        placeholder={text.label}
+        width="match"
+        value={mode}
+        disabled={busy || !entry.inactiveEligible}
+        options={[
+          { value: "off", label: text.off },
+          { value: "light", label: text.light },
+          { value: "seeder", label: text.seeder },
+        ]}
+        onValueChange={(value) => void choose(value)}
+      />
+    </HubField>
+  );
+}
+
+function AccountRow({ entry, whileInactive }: { entry: AccountSlotEntry; whileInactive: boolean }) {
   const { locale, localeTag, messages } = useI18n();
   const text = messages.accounts;
   const confirm = useConfirm();
@@ -110,6 +169,7 @@ function AccountRow({ entry }: { entry: AccountSlotEntry }) {
             }}
           />
         </HubField>
+        {whileInactive && entry.state !== "setup" && <WhileInactiveField entry={entry} />}
       </div>
       {entry.active ? (
         <div
@@ -144,38 +204,12 @@ export function SettingsAccountsSection() {
   const { locale, messages } = useI18n();
   const text = messages.accounts;
   const accounts = useAccounts();
-  const [keepConnected, setKeepConnected] = useState(true);
-  const [keepBusy, setKeepBusy] = useState(false);
+  // An account is only ever not in use beside another; phones keep push only.
+  const whileInactive = (accounts.entries ?? []).length > 1 && !isMobileRuntime();
 
   useEffect(() => {
     void loadAccounts();
-    let current = true;
-    void accountsKeepInactiveConnected()
-      .then((enabled) => {
-        if (current) setKeepConnected(enabled);
-      })
-      .catch(() => undefined);
-    return () => {
-      current = false;
-    };
   }, []);
-
-  async function setKeep(enabled: boolean): Promise<void> {
-    if (keepBusy) return;
-    setKeepBusy(true);
-    try {
-      setKeepConnected(await accountsSetKeepInactiveConnected(enabled));
-    } catch (error) {
-      toast.show({
-        tone: "warning",
-        title: commandErrorMessage(locale, error),
-        dedupeKey: "settings:accounts:light",
-        owner: "settings-save",
-      });
-    } finally {
-      setKeepBusy(false);
-    }
-  }
 
   return (
     <SettingsPage titleId="settings-accounts-title" title={text.menu.manage}>
@@ -196,23 +230,8 @@ export function SettingsAccountsSection() {
             </HubButton>
           </SettingsResult>
         )}
-        {(accounts.entries ?? []).length > 1 && !isMobileRuntime() && (
-          <div
-            data-scope="settings-accounts"
-            data-part="keep-connected"
-            className="hub-has-scope hub-scope-settings-accounts hub-has-part hub-part-keep-connected"
-          >
-            <HubSwitch
-              checked={keepConnected}
-              busy={keepBusy}
-              label={text.keepConnected.label}
-              description={text.keepConnected.description}
-              onCheckedChange={(enabled) => void setKeep(enabled)}
-            />
-          </div>
-        )}
         {(accounts.entries ?? []).map((entry) => (
-          <AccountRow key={entry.slot} entry={entry} />
+          <AccountRow key={entry.slot} entry={entry} whileInactive={whileInactive} />
         ))}
       </SettingsGroup>
     </SettingsPage>

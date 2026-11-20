@@ -20,6 +20,8 @@ function entry(slot: string): AccountSlotEntry {
     pushWaiting: false,
     autoOpen: false,
     unreadCount: 0,
+    whileInactive: "light",
+    inactiveEligible: true,
   };
 }
 
