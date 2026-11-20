@@ -524,9 +524,9 @@ impl DesktopScreenShare {
             .get(&track)
             .is_some_and(|slot| slot.generation() == generation)
         {
-            let finished = publish.remove(&track);
+            // Dropped at the return, after the lock.
+            let _finished = publish.remove(&track);
             drop(publish);
-            drop(finished);
             return true;
         }
         false
@@ -649,7 +649,7 @@ impl DesktopState {
     }
 
     /// The gate the platform hook of the webview's capture asks.
-    #[cfg_attr(target_os = "android", allow(dead_code))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn screen_share_capture_gate(&self) -> Arc<CaptureGate> {
         Arc::clone(&self.screen_share.capture)
     }

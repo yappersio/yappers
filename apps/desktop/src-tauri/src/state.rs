@@ -198,10 +198,11 @@ pub use message::{
     MarkConversationReadResponse,
 };
 mod packet;
+#[cfg(all(test, windows))]
+use friendship::FriendDeliveryPathSnapshot;
 #[cfg(test)]
 use friendship::{
-    FriendDeliveryPathSnapshot, MAX_DISPLAY_NAME_INPUT_BYTES, MAX_FRIEND_INVITE_INPUT_BYTES,
-    normalize_friend_invite_input,
+    MAX_DISPLAY_NAME_INPUT_BYTES, MAX_FRIEND_INVITE_INPUT_BYTES, normalize_friend_invite_input,
 };
 pub use packet::{
     ActivityCursorSnapshot, ActivityPageResponse, DeliveryActionResponse, MessageDeliverySnapshot,
@@ -251,7 +252,7 @@ pub use attachment_selections::{
 mod composer_attachments;
 pub(crate) use composer_attachments::PASTED_PIECE_MAX_BYTES;
 pub use composer_attachments::{
-    AttachmentSelectionBase, PASTED_HEADER, PasteProgress, pasted_header,
+    AttachmentSelectionBase, PASTED_HEADER, PasteProgress, PastedTarget, pasted_header,
 };
 mod connected_peers;
 mod device;
@@ -359,7 +360,7 @@ mod screen_share;
 pub(crate) mod settings_file;
 mod webxdc_catalog;
 use webxdc_catalog::DesktopWebxdcCatalog;
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) mod webxdc;
 use push_settings::DesktopPushSettings;
 pub use push_settings::{PushSettingsResponse, PushWakeResponse};
@@ -703,7 +704,7 @@ impl DesktopShutdownOutcome {
         self.clean
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     #[must_use]
     pub const fn revision(self) -> Option<u64> {
         self.revision
@@ -4053,7 +4054,7 @@ impl DesktopState {
     /// `network_owner_transition`, as before. `None` once the account is no
     /// longer this state's own or the state shuts down; otherwise the
     /// revision the refreshed condition is told with.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub async fn refresh_network_after_invalidation(
         &self,
         invalidated_account_id: AccountId,
@@ -4799,7 +4800,7 @@ mod friend_control_tests;
 #[cfg(test)]
 #[path = "state/joiner_pairing_lock_tests.rs"]
 mod joiner_pairing_lock_tests;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[path = "state/light_tests.rs"]
 mod light_tests;
 #[cfg(test)]
@@ -5107,5 +5108,5 @@ impl DesktopState {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod mailbox_test_support;

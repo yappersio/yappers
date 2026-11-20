@@ -123,6 +123,7 @@ pub(crate) fn fail_next_live_publication(packet_id: PacketId) {
 }
 
 /// `local_account`'s next store recovery page fails.
+#[cfg(windows)]
 pub(crate) fn fail_next_store_recovery_page(local_account: AccountId) {
     arm(
         Keyed::StoreRecoveryPageFails,

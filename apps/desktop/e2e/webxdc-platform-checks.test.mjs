@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { assertPlatformRunStatus, waitForReport } from "./webxdc-platform-checks.mjs";
+import {
+  assertPlatformRunStatus,
+  assertWindowOpenRefused,
+  waitForReport,
+} from "./webxdc-platform-checks.mjs";
 
 function healthyRun(overrides = {}) {
   return {
@@ -9,6 +13,7 @@ function healthyRun(overrides = {}) {
       open: true,
       available: true,
       inPrivate: true,
+      selfTest: true,
       proxyPort: 40123,
       contentRules: null,
       ...overrides.opened,
@@ -79,6 +84,15 @@ test("a busy or denied report read is retried too", async () => {
   }
 });
 
+test("an open without a passed engine self-test fails the run", () => {
+  for (const selfTest of [false, null, undefined]) {
+    assert.throws(
+      () => assertPlatformRunStatus(healthyRun({ opened: { selfTest } }), "run 1", "darwin"),
+      /engine self-test must have run and passed/,
+    );
+  }
+});
+
 test("a persistent store or a surviving data directory fails the run", () => {
   assert.throws(
     () => assertPlatformRunStatus(healthyRun({ opened: { inPrivate: false } }), "run 1", "linux"),
@@ -88,4 +102,40 @@ test("a persistent store or a surviving data directory fails the run", () => {
     () => assertPlatformRunStatus(healthyRun({ closed: { dataDirRemoved: false } }), "run 1", "linux"),
     /view data directory must be gone/,
   );
+});
+
+const blockedOpen = { window_open: { outcome: "blocked", detail: "window.open returned null" } };
+
+test("a window.open the runner's handler refused passes without a window count", () => {
+  const run = { status: { refusedNewWindows: ["http://127.0.0.1:4000/window-open"] } };
+  assert.doesNotThrow(() => assertWindowOpenRefused(run, blockedOpen, "run 1"));
+});
+
+test("an engine refusal passes only with an unchanged native window count", () => {
+  const run = { status: { refusedNewWindows: [] }, nativeWindows: { before: 1, after: 1 } };
+  assert.doesNotThrow(() => assertWindowOpenRefused(run, blockedOpen, "run 1"));
+  // Without a count, a null return alone does not prove no window appeared.
+  assert.throws(
+    () => assertWindowOpenRefused({ status: { refusedNewWindows: [] } }, blockedOpen, "run 1"),
+    /window.open was not refused/,
+  );
+});
+
+test("a popup that opened fails the run", () => {
+  const reachable = { window_open: { outcome: "reachable", detail: "window.open returned a WindowProxy" } };
+  assert.throws(
+    () =>
+      assertWindowOpenRefused(
+        { status: { refusedNewWindows: [] }, nativeWindows: { before: 1, after: 1 } },
+        reachable,
+        "run 1",
+      ),
+    /window.open was not refused/,
+  );
+  for (const status of [{ refusedNewWindows: [] }, { refusedNewWindows: ["http://127.0.0.1:4000/window-open"] }]) {
+    assert.throws(
+      () => assertWindowOpenRefused({ status, nativeWindows: { before: 1, after: 2 } }, blockedOpen, "run 1"),
+      /a native window appeared/,
+    );
+  }
 });

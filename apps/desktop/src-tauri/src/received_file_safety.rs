@@ -139,7 +139,7 @@ pub(crate) fn wipe_mobile_caches(app: &tauri::AppHandle) {
 
 /// Deletes each of these literal paths: a folder with all it holds, a symlink or a file by
 /// itself (a link is never followed). Goes on past a failure and reports the first one.
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", all(test, windows)))]
 fn remove_cache_folders(folders: &[PathBuf]) -> io::Result<()> {
     let mut failure = None;
     for folder in folders {

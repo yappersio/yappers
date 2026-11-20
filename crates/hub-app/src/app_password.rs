@@ -1407,6 +1407,7 @@ thread_local! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SwapFault {
     BeforeLanding,
+    #[cfg(windows)]
     AfterLanding,
 }
 
@@ -1417,7 +1418,7 @@ thread_local! {
 }
 
 /// Makes the next `replace_exact` of `kind` for `account_id` fail at `fault`.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn fail_next_vault_replace(
     account_id: AccountId,
     kind: VaultRecordKind,

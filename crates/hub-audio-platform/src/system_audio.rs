@@ -130,10 +130,8 @@ impl SystemAudioCapture {
     }
 
     /// Stops the capture and waits for its thread, which lets go of the
-    /// system's audio at once.
-    pub fn stop(self) {
-        drop(self);
-    }
+    /// system's audio at once: taking `self` drops the capture here.
+    pub fn stop(self) {}
 }
 
 impl std::fmt::Debug for SystemAudioCapture {

@@ -9,32 +9,35 @@ use hub_core::{
     codec::encode_canonical_body,
     governance::GovernanceRefs,
     ids::{DeviceId, IrohEndpointId, PairingSessionId},
-    limits::{
-        DIRECT_ADDRESS_STRING_BYTES, PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS,
-        PAIRING_SESSION_CONTROL_TTL_MS,
-    },
+    limits::{DIRECT_ADDRESS_STRING_BYTES, PAIRING_SESSION_CONTROL_TTL_MS},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     manifest_authority::{
         ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
         ManifestAuthoritySubject,
     },
     pairing::{
-        PairingApproverChallenge, PairingAuthorizationRequest, PairingDirectAddresses,
-        PairingPreAuthorizationTranscript, PairingQrPayload, PairingRelayUrls, PairingSessionOffer,
-        PairingSessionSecret, derive_pairing_transcript_digest,
+        PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
+        PairingQrPayload, PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
     },
     wire::{PairingConfirmationRole, PairingMode, PairingNonce, WireVersion},
 };
-use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
-    PairingExporterSecret, RootSigningKey, VaultRecordKind, seal_pairing_confirmation,
-    verify_pairing_authorization_proposal,
+#[cfg(windows)]
+use hub_core::{
+    limits::PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS,
+    pairing::{PairingAuthorizationRequest, derive_pairing_transcript_digest},
 };
+use hub_crypto::{
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
+    RootSigningKey, seal_pairing_confirmation, verify_pairing_authorization_proposal,
+};
+#[cfg(windows)]
+use hub_crypto::{IrohEndpointSecret, VaultRecordKind};
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubConnection, HubDialer,
     HubProtocol, HubProtocolHandler, HubRouterBuilder, IrohEndpoint, PairingClient, PairingHandler,
     PairingResponseDelivery, PairingService, PairingServiceError,
 };
+#[cfg(windows)]
 use hub_store::{Store, VaultKey};
 use hub_viewbase::validate_complete_governance;
 use iroh::{SecretKey, protocol::Router};
@@ -207,6 +210,7 @@ async fn a_finished_session_refuses_the_next_approver_as_a_used_code() {
     ));
 }
 
+#[cfg(windows)]
 async fn authenticated_service(
     fixture: &Fixture,
 ) -> (
@@ -218,6 +222,7 @@ async fn authenticated_service(
 
 /// The same C1 handoff on a service that holds a real bootstrap store, so the gate tests below
 /// reach the comparison check instead of `BootstrapDisabled`.
+#[cfg(windows)]
 async fn authenticated_service_with_store(
     fixture: &Fixture,
     store: Arc<Store>,
@@ -235,6 +240,7 @@ async fn authenticated_service_with_store(
     authenticated_service_with(fixture, service).await
 }
 
+#[cfg(windows)]
 async fn authenticated_service_with(
     fixture: &Fixture,
     service: PairingConfirmationService<PatternEntropy, FixedClock>,
@@ -1503,6 +1509,7 @@ where
     panic!("authenticated pairing handoff was not produced");
 }
 
+#[cfg(windows)]
 fn comparison_commit(
     transcript: &PairingPreAuthorizationTranscript,
     approver_nonce: hub_core::wire::PairingNonce,
@@ -1522,6 +1529,7 @@ fn comparison_commit(
     }
 }
 
+#[cfg(windows)]
 async fn begin_comparison(
     service: &PairingConfirmationService<PatternEntropy, FixedClock>,
     transcript: &PairingPreAuthorizationTranscript,
@@ -1539,6 +1547,7 @@ async fn begin_comparison(
     commit
 }
 
+#[cfg(windows)]
 fn finish_comparison(
     service: &PairingConfirmationService<PatternEntropy, FixedClock>,
     transcript: &PairingPreAuthorizationTranscript,
@@ -1558,6 +1567,7 @@ fn finish_comparison(
         .unwrap();
 }
 
+#[cfg(windows)]
 fn approver_confirm(
     service: &PairingConfirmationService<PatternEntropy, FixedClock>,
     transcript: &PairingPreAuthorizationTranscript,
@@ -1568,6 +1578,7 @@ fn approver_confirm(
     )
 }
 
+#[cfg(windows)]
 fn assert_ended(
     events: &mut tokio::sync::broadcast::Receiver<crate::pairing_service::PairingComparisonEvent>,
     expected: crate::pairing_service::PairingComparisonEndReason,

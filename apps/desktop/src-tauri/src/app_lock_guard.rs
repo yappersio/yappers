@@ -484,6 +484,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "webxdc_catalog_download",
     "webxdc_catalog_fetch",
     "webxdc_e2e_deliver_update",
+    "webxdc_e2e_native_windows",
     "webxdc_e2e_open_hostile",
     "webxdc_e2e_probe_snapshot",
     "webxdc_e2e_probe_proxy",

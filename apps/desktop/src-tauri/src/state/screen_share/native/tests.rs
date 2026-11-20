@@ -417,17 +417,19 @@ async fn targets_aim_the_running_capture_and_a_smaller_preset_starts_it_over() {
     let share = started(&platform, &link, p1080_30(), false).await;
 
     share.observe(&SharerEventDto::Targets {
+        encoding: 0,
         bitrate_bps: 1_750_000,
         fps: 15,
         resolution: ResolutionDto::P1080,
     });
-    share.observe(&SharerEventDto::KeyframeWanted);
+    share.observe(&SharerEventDto::KeyframeWanted { encoding: 0 });
     assert_eq!(
         entries(&platform.log)[1..],
         ["rate 1 1750000 15", "keyframe 1"]
     );
 
     share.observe(&SharerEventDto::Targets {
+        encoding: 0,
         bitrate_bps: 1_000_000,
         fps: 15,
         resolution: ResolutionDto::P720,
@@ -502,6 +504,7 @@ async fn targets_that_repeat_a_pending_resize_start_the_capture_over_once() {
     let link = Arc::new(FakeLink::default());
     let share = started(&platform, &link, p1080_30(), false).await;
     let smaller = SharerEventDto::Targets {
+        encoding: 0,
         bitrate_bps: 1_000_000,
         fps: 30,
         resolution: ResolutionDto::P720,

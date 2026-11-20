@@ -230,6 +230,7 @@ mod claim_tests;
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use std::sync::Arc;
 
     use hub_core::{
@@ -246,14 +247,19 @@ mod tests {
     };
     use hub_crypto::{
         AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
-        OsEntropy, RootSigningKey, VaultRecord, create_pairing_authorization_proposal,
+        RootSigningKey,
     };
+    #[cfg(windows)]
+    use hub_crypto::{OsEntropy, VaultRecord, create_pairing_authorization_proposal};
+    #[cfg(windows)]
     use hub_net::EndpointMode;
+    #[cfg(windows)]
     use hub_store::PairedIdentity;
     use hub_viewbase::validate_complete_governance;
 
     use super::{PairingApproverAdmissionError, verified_staged_recovery_sources};
     use crate::pairing_service::tests::pairing_manifest_authority;
+    #[cfg(windows)]
     use crate::{HubApp, PairingRecoveryError, PendingPairingRecovery};
 
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -448,6 +454,7 @@ mod tests {
 
     /// A staged paired identity for `fixture`'s requester, holding the approver manifest it
     /// verified when `verified` is set.
+    #[cfg(windows)]
     fn staged_identity(fixture: &Fixture, verified: bool) -> PairedIdentity {
         let transcript = fixture.transcript(&fixture.proof);
         let proposal =
@@ -472,6 +479,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn staged_recovery_without_a_verified_approver_manifest_fails_closed() {
         let fixture = Fixture::new();
@@ -505,6 +513,7 @@ mod tests {
         assert!(app.store().pending_paired_identity().unwrap().is_some());
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn recovery_start_binds_pending_identity_without_bootstrap() {
         let fixture = Fixture::new();

@@ -11,6 +11,11 @@ use std::sync::atomic::{AtomicI8, Ordering};
 /// person enrols or removes a device credential, so the settings page asks again.
 static AVAILABLE: AtomicI8 = AtomicI8::new(-1);
 
+// A platform without a prompt only ever answers `Unavailable`.
+#[cfg_attr(
+    not(any(windows, target_os = "android", target_os = "macos", target_os = "ios")),
+    allow(dead_code)
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Presence {
     Verified,

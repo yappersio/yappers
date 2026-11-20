@@ -681,9 +681,10 @@ async fn linux_secret_service_records_are_bounded_and_fail_closed() {
 
     let mut tampered = device_record.clone();
     tampered.payload_ciphertext[0] ^= 1;
+    // The keystore released its key, so a payload that fails authentication is damaged bytes.
     assert_eq!(
         tampered.unlock_linux_raw_with(&store).await,
-        Err(VaultError::UnlockFailed)
+        Err(VaultError::InvalidPayload)
     );
     *store.load_error.lock().unwrap() = Some(VaultError::ProtectorUnavailable);
     assert_eq!(

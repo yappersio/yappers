@@ -1209,7 +1209,7 @@ impl RelationshipPublicationOwnerRegistry {
         Ok(RelationshipPublicationOwnerClaim { _lease: lease })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn has_active_owner(&self, local_account: AccountId) -> bool {
         self.owners
             .lock()
@@ -1220,13 +1220,13 @@ impl RelationshipPublicationOwnerRegistry {
 }
 
 impl HubApp {
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn relationship_publication_owner_active(&self, local_account: AccountId) -> bool {
         self.relationship_publication_owners
             .has_active_owner(local_account)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn relationship_publication_wake_registered(
         &self,
         local_account: AccountId,

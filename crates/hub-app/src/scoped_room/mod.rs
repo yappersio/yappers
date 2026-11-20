@@ -309,7 +309,8 @@ mod read_marker;
 // ADR 0055 plan slice S14: the only test module under `scoped_room` that
 // runs real Iroh endpoints (`EndpointMode::LocalOnly`) instead of
 // `hub_net::scoped_link::MemoryNetwork` -- see that file's own module doc.
-#[cfg(test)]
+// Every test in it is Windows-only, so the module is too.
+#[cfg(all(test, windows))]
 mod real_iroh_tests;
 // ADR 0055 plan slice PB-B: puts relayed admissions on disk off the
 // admission path, beside each scoped session runtime.

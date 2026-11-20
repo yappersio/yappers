@@ -601,6 +601,8 @@ pub fn run() {
             #[cfg(all(desktop, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_probe_proxy,
             #[cfg(all(desktop, feature = "runtime-e2e"))]
+            webxdc::webxdc_e2e_native_windows,
+            #[cfg(all(desktop, feature = "runtime-e2e"))]
             webxdc::webxdc_e2e_write_report,
             commands::get_app_snapshot,
             state::mirror_spaces::scoped_mirror_spaces,

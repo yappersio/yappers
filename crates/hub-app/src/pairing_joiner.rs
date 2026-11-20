@@ -84,7 +84,7 @@ fn recovery_first_ask(session_id: PairingSessionId) -> Duration {
 }
 
 /// Test-only: the next recovery ask for this attempt starts after `delay` instead of 10 s.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn shorten_recovery_first_ask_for_test(session_id: PairingSessionId, delay: Duration) {
     short_recovery_first_asks()
         .lock()
@@ -482,7 +482,7 @@ impl PendingDevicePairing {
 
     /// Test-only: the served comparison service, for a fixture that keeps the words open
     /// without running the attempt's own timers.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn comparison_service_for_test(
         &self,
     ) -> PairingConfirmationService<OsEntropy, SystemPairingClock> {
@@ -496,7 +496,7 @@ impl PendingDevicePairing {
     }
 
     /// Test-only: the person on this device answers explicitly, not through the fixture gate.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn manual_comparison_for_test(&self) {
         self.comparison_service.manual_comparison_for_test();
     }
@@ -539,7 +539,7 @@ impl PendingDevicePairing {
     }
 
     /// Test-only joiner that answers the words as soon as its screen has them.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) async fn complete_with_match_for_test(
         self,
     ) -> Result<DevicePairingReport, DevicePairingError> {

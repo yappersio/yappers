@@ -83,6 +83,16 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=AVFAudio");
         println!("cargo:rustc-link-lib=framework=AudioToolbox");
         println!("cargo:rustc-link-lib=framework=Foundation");
+        // The app target's Swift defines these (`@_cdecl`) and Xcode links the staticlib
+        // against it; the cdylib Cargo also builds never meets the Swift objects.
+        for symbol in [
+            "hub_ios_background_task_begin",
+            "hub_ios_background_task_end",
+            "hub_ios_clear_notifications",
+            "hub_ios_set_transfer_assertion",
+        ] {
+            println!("cargo:rustc-link-arg-cdylib=-Wl,-U,_{symbol}");
+        }
     }
     // T13 SS8: the native screen capture uses ScreenCaptureKit (macOS 12.3,
     // its picker 14), and a share's sound Core Audio's process taps (14.2),
