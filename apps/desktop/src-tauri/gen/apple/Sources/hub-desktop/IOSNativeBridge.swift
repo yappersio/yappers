@@ -263,9 +263,10 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     content.body = locked ? genericBody : (notificationContext["showContent"] as? Bool == true
       ? bounded(args["body"] as? String ?? "", 240)
       : bounded(notificationContext["hiddenBody"] as? String ?? genericBody, 240))
-    // In the background the app plays no sound of its own, so the system one always sounds.
-    if UIApplication.shared.applicationState != .active
-      || (notificationContext["sounds"] as? Bool == true && args["quiet"] as? Bool != true) {
+    // The user's Sounds choice holds everywhere (M4); in the background the app plays no
+    // sound of its own, so a quiet notice there still takes the system one.
+    if notificationContext["sounds"] as? Bool == true
+      && (UIApplication.shared.applicationState != .active || args["quiet"] as? Bool != true) {
       content.sound = .default
     }
     if let conversation = args["target"] as? String { content.threadIdentifier = conversation }
@@ -282,10 +283,15 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
   }
 
   // The real notice replaces the generic push alert that woke the app: one notice per message.
+  // Another account's alert stays (M3): its tag was routed away from the active account.
   private static func removeDeliveredWakeAlerts() {
     let center = UNUserNotificationCenter.current()
+    let routed = IOSPush.shared.routedTags()
     center.getDeliveredNotifications { delivered in
-      let wakes = delivered.filter { $0.request.content.threadIdentifier == "wake" }.map { $0.request.identifier }
+      let wakes = delivered.filter { note in
+        note.request.content.threadIdentifier == "wake"
+          && !(IOSPush.routeTag(note.request.content.userInfo).map { routed.contains($0) } ?? false)
+      }.map { $0.request.identifier }
       if !wakes.isEmpty { center.removeDeliveredNotifications(withIdentifiers: wakes) }
     }
   }
@@ -314,8 +320,11 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     DispatchQueue.main.async {
       defer { completionHandler() }
       let userInfo = response.notification.request.content.userInfo
-      // A routed notice for an inactive slot: its tap switches to exactly that slot.
-      if let slot = userInfo["routedSlot"] as? String,
+      // A routed notice for an inactive slot, or the system alert of a wake routed to one
+      // (M3): its tap switches to exactly that slot.
+      let routedSlot = userInfo["routedSlot"] as? String
+        ?? (userInfo["hubReceipt"] == nil ? IOSPush.shared.routedSlot(userInfo) : nil)
+      if let slot = routedSlot,
         slot.count == 16, slot.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) {
         // The page takes the slot on mount, so a cold tap is not lost; a mounted page
         // hears the event and takes it from the same place.

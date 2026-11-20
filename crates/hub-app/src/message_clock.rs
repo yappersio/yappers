@@ -386,6 +386,18 @@ fn jitter_ms(range_ms: u64) -> u64 {
 mod tests {
     #[tokio::test]
     async fn shutdown_releases_a_stalled_clocks_endpoint_before_returning() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        /// Set when the stalled task's future is dropped, so the test can tell a
+        /// joined task from one merely told to abort.
+        struct Ended(Arc<AtomicBool>);
+
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
         let endpoint = hub_net::EndpointConfig::new(
             hub_net::IrohSecretKey::from_bytes(&[0x7b; 32]),
             hub_net::EndpointMode::LocalOnly,
@@ -400,8 +412,13 @@ mod tests {
             .copied()
             .unwrap();
         let held = endpoint.clone();
+        let ended = Arc::new(AtomicBool::new(false));
+        let task_ended = Arc::clone(&ended);
         let (started, ready) = tokio::sync::oneshot::channel();
         let task = MessageClockTask(tokio::spawn(async move {
+            // Declared before the endpoint clone so it drops after it: `ended`
+            // means the task's endpoint clone is gone too.
+            let _ended = Ended(task_ended);
             let _held = held;
             started.send(()).unwrap();
             std::future::pending::<()>().await;
@@ -414,9 +431,31 @@ mod tests {
             "the stalled task still owns the socket"
         );
         task.shutdown().await;
-        // A synchronous rebind leaves no scheduling grace for an aborted, unjoined task.
-        let _rebound = std::net::UdpSocket::bind(address)
-            .expect("clock shutdown must release its endpoint clone before returning");
+        // On the current-thread runtime nothing else runs while shutdown does
+        // not await, so a shutdown that only aborted would see this false.
+        assert!(
+            ended.load(Ordering::Acquire),
+            "clock shutdown must join the stalled task before returning"
+        );
+        // The endpoint clone is gone, but iroh closes its UDP sockets on a
+        // blocking pool after the last clone drops, so an immediate rebind can
+        // still hit AddrInUse. Retry that alone, bounded, as a pinned-port
+        // restart does (`local_device.rs`); a socket the task never released
+        // still fails.
+        let mut retries = 0;
+        let rebound = loop {
+            match std::net::UdpSocket::bind(address) {
+                Ok(socket) => break socket,
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && retries < 100 => {
+                    retries += 1;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(error) => {
+                    panic!("clock shutdown left its endpoint's socket held: {error}")
+                }
+            }
+        };
+        drop(rebound);
     }
 
     use super::*;

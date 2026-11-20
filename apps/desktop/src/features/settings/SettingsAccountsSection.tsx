@@ -6,12 +6,19 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { AccountSlotEntry } from "../../bridge/accountsBridge";
+import {
+  accountsKeepInactiveConnected,
+  accountsSetKeepInactiveConnected,
+} from "../../bridge/accountsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { commandErrorMessage } from "../../i18n/commandErrors";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
+import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
+import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { ACCOUNT_ROW_AVATAR_SIZE, AccountAvatar } from "../../shared/ui/account/AccountAvatar";
 import {
@@ -137,10 +144,38 @@ export function SettingsAccountsSection() {
   const { locale, messages } = useI18n();
   const text = messages.accounts;
   const accounts = useAccounts();
+  const [keepConnected, setKeepConnected] = useState(true);
+  const [keepBusy, setKeepBusy] = useState(false);
 
   useEffect(() => {
     void loadAccounts();
+    let current = true;
+    void accountsKeepInactiveConnected()
+      .then((enabled) => {
+        if (current) setKeepConnected(enabled);
+      })
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
   }, []);
+
+  async function setKeep(enabled: boolean): Promise<void> {
+    if (keepBusy) return;
+    setKeepBusy(true);
+    try {
+      setKeepConnected(await accountsSetKeepInactiveConnected(enabled));
+    } catch (error) {
+      toast.show({
+        tone: "warning",
+        title: commandErrorMessage(locale, error),
+        dedupeKey: "settings:accounts:light",
+        owner: "settings-save",
+      });
+    } finally {
+      setKeepBusy(false);
+    }
+  }
 
   return (
     <SettingsPage titleId="settings-accounts-title" title={text.menu.manage}>
@@ -160,6 +195,21 @@ export function SettingsAccountsSection() {
               {messages.common.retry}
             </HubButton>
           </SettingsResult>
+        )}
+        {(accounts.entries ?? []).length > 1 && !isMobileRuntime() && (
+          <div
+            data-scope="settings-accounts"
+            data-part="keep-connected"
+            className="hub-has-scope hub-scope-settings-accounts hub-has-part hub-part-keep-connected"
+          >
+            <HubSwitch
+              checked={keepConnected}
+              busy={keepBusy}
+              label={text.keepConnected.label}
+              description={text.keepConnected.description}
+              onCheckedChange={(enabled) => void setKeep(enabled)}
+            />
+          </div>
         )}
         {(accounts.entries ?? []).map((entry) => (
           <AccountRow key={entry.slot} entry={entry} />

@@ -2126,12 +2126,14 @@ impl HubApp {
         self.background_transfers.pause();
     }
 
-    /// The app is back: every transfer that was paused is due at once.
+    /// The app is back: when the system had paused the transfers, every retry they left is
+    /// due at once. A return with nothing paused keeps every backoff as it is (M5).
     pub fn resume_attachment_transfers(&self) {
-        self.background_transfers.resume();
-        self.scoped_room_runtime
-            .attachment_retries()
-            .wake_where(tokio::time::Instant::now(), |_| true);
+        if self.background_transfers.resume() {
+            self.scoped_room_runtime
+                .attachment_retries()
+                .wake_where(tokio::time::Instant::now(), |_| true);
+        }
     }
 
     pub(crate) fn background_transfers(&self) -> &Arc<background_transfer::BackgroundTransfers> {

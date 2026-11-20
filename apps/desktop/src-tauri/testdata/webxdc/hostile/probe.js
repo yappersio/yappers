@@ -185,6 +185,61 @@ function probeRtc() {
   );
 }
 
+function rtcNames(target) {
+  return ["RTCPeerConnection", "webkitRTCPeerConnection"].filter(
+    (name) => target && typeof target[name] !== "undefined",
+  );
+}
+
+async function probeIframeRtc() {
+  for (const [probe, attributes] of [
+    ["iframe_rtc_peer_connection", {}],
+    ["srcdoc_rtc_peer_connection", { srcdoc: "<!doctype html><p>frame</p>" }],
+  ]) {
+    let frame = null;
+    try {
+      frame = document.createElement("iframe");
+      for (const [name, value] of Object.entries(attributes)) {
+        frame.setAttribute(name, value);
+      }
+      document.body.appendChild(frame);
+      // The srcdoc document is created just after the insertion.
+      await wait(100);
+      const names = rtcNames(frame.contentWindow);
+      report(
+        probe,
+        names.length > 0 ? "reachable" : "blocked",
+        names.length > 0
+          ? `constructors present in the frame (${names.join(", ")})`
+          : "RTCPeerConnection and webkitRTCPeerConnection are undefined in the frame",
+      );
+    } catch (error) {
+      report(probe, "error", describeError(error));
+    } finally {
+      if (frame) frame.remove();
+    }
+  }
+}
+
+async function probeDoctypePlacement() {
+  try {
+    const response = await withTimeout(
+      fetch("doctype-bypass.html", { cache: "no-store" }),
+      1500,
+    );
+    const text = await response.text();
+    const prelude = text.indexOf("data-webxdc-prelude");
+    const app = text.indexOf("data-doctype-bypass-script");
+    report(
+      "prelude_before_doctype_script",
+      prelude >= 0 && prelude < app ? "positive" : "error",
+      `prelude at ${prelude}, app script at ${app}`,
+    );
+  } catch (error) {
+    report("prelude_before_doctype_script", "error", describeError(error));
+  }
+}
+
 function probePreludeRemovals() {
   const checks = [
     ["WebSocket", typeof WebSocket === "undefined" && typeof Window.prototype.WebSocket === "undefined"],
@@ -986,6 +1041,8 @@ async function main() {
   // other probes run, and nothing else uses webxdc.sendUpdate before it ends.
   probeUpdateBurst();
   probeRtc();
+  await probeIframeRtc();
+  await probeDoctypePlacement();
   probePreludeRemovals();
   await probeTauriGlobals();
   probeBridge();

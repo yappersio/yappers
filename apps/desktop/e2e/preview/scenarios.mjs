@@ -581,6 +581,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     failures: scenario === "error" ? { ...SCOPED_READ_FAILURES } : {},
     localKey: LOCAL_KEY,
     accounts: accountsFor(scenario),
+    keepInactiveConnected: true,
     snapshot: onboarding
       ? onboardingSnapshot()
       : readySnapshot({

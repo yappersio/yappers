@@ -268,14 +268,21 @@ fn stalled_candidate_reclaims_all_reservation_without_losing_current() {
         wall_ms: fixture.clock.wall_ms + policy::DAY_MS,
         monotonic_ms: fixture.clock.monotonic_ms + policy::DAY_MS,
     };
-    let cleaned = fixture.store.cleanup_records(later).unwrap();
-    assert!(*cleaned.outcome() > 0);
+    fixture.store.cleanup_records(later).unwrap().into_outcome();
     let usage = fixture
         .store
         .read(|tx| counters::allocation_usage(tx, fixture.allocation))
         .unwrap();
     assert_eq!(usage.record_bytes, baseline);
     assert_eq!(usage.record_candidates, 0);
+    assert!(
+        fixture
+            .store
+            .read(|tx| pointer(tx, fixture.allocation, RecordKind::RECOVERY))
+            .unwrap()
+            .candidate
+            .is_none()
+    );
     assert_eq!(
         get(&fixture, RecordKind::RECOVERY, None, 0)
             .unwrap()

@@ -52,7 +52,8 @@ ed25519-dalek.workspace = true
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "=2.11.6", features = ["tray-icon"] }
+# `image-png` decodes the embedded per-look window icons for `set_icon`.
+tauri = { version = "=2.11.6", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "=2.5.5"
 thiserror.workspace = true
 # `net` resolves a link image's host itself; `io-util` serves its tests.
@@ -134,6 +135,7 @@ windows = { workspace = true, features = [
     "Networking_Connectivity",
     "Security_Credentials_UI",
     "UI_Notifications",
+    "Win32_Globalization",
     "Win32_Security",
     "Win32_System_DataExchange",
     "Win32_System_Power",

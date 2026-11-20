@@ -2964,9 +2964,11 @@ dependencies = [
 name = "hub-audio"
 version = "0.1.0"
 dependencies = [
+ "audioadapter-buffers",
  "data-encoding",
  "nnnoiseless",
  "ropus",
+ "rubato",
  "sonora",
  "thiserror 2.0.18",
 ]
@@ -7461,6 +7463,7 @@ dependencies = [
  "gtk",
  "heck 0.5.0",
  "http",
+ "image",
  "jni 0.21.1",
  "libc",
  "log",

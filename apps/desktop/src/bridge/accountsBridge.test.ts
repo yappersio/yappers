@@ -8,11 +8,13 @@ import {
   accountsAdd,
   accountsAvatar,
   accountsBindUi,
+  accountsKeepInactiveConnected,
   accountsList,
   accountsRemove,
   accountsRename,
   accountsReportUnread,
   accountsSetAutoOpen,
+  accountsSetKeepInactiveConnected,
   accountsSwitch,
   listenForAccountsPhase,
   listenForAccountsPushWake,
@@ -190,6 +192,14 @@ describe("the account commands", () => {
     vi.mocked(invoke).mockResolvedValueOnce(two);
     await expect(accountsSetAutoOpen(SLOT_B, true)).resolves.toHaveLength(2);
     expect(invoke).toHaveBeenLastCalledWith("accounts_set_auto_open", { slot: SLOT_B, enabled: true });
+
+    vi.mocked(invoke).mockResolvedValueOnce(true);
+    await expect(accountsKeepInactiveConnected()).resolves.toBe(true);
+    expect(invoke).toHaveBeenLastCalledWith("accounts_keep_inactive_connected");
+
+    vi.mocked(invoke).mockResolvedValueOnce(false);
+    await expect(accountsSetKeepInactiveConnected(false)).resolves.toBe(false);
+    expect(invoke).toHaveBeenLastCalledWith("accounts_set_keep_inactive_connected", { enabled: false });
 
     vi.mocked(invoke).mockResolvedValueOnce(null);
     await expect(accountsReportUnread(7)).resolves.toBeUndefined();

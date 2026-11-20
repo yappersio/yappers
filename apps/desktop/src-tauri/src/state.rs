@@ -349,12 +349,15 @@ mod scoped_spaces;
 pub use scoped_dashboard::ScopedSpacesDashboardResponse;
 mod scoped_targeted_invites;
 pub use scoped_targeted_invites::ScopedTargetedInvitesResponse;
+pub(crate) mod notice_settings;
 mod push_settings;
 pub(crate) mod salvage;
 mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;
 pub(crate) mod settings_file;
+mod webxdc_catalog;
+use webxdc_catalog::DesktopWebxdcCatalog;
 #[cfg(desktop)]
 pub(crate) mod webxdc;
 use push_settings::DesktopPushSettings;
@@ -623,6 +626,9 @@ pub struct DesktopState {
     /// `state/presence_settings.rs`).
     presence_settings: DesktopPresenceSettings,
     push_settings: DesktopPushSettings,
+    /// This account's answer to the mini-app catalog's GitHub IP notice (see
+    /// `state/webxdc_catalog.rs`).
+    webxdc_catalog: DesktopWebxdcCatalog,
     /// Backups to trusted friends (P-ACCOUNT-BACKUP; see `state/backup_production.rs`).
     backup_production: backup_production::BackupProduction,
     mirror_spaces: DesktopMirrorSpaces,
@@ -1666,9 +1672,20 @@ async fn enter_network_operation_gate(
 
 impl DesktopState {
     /// The shared application core, for host-only bridges that act on its state.
-    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub(crate) fn app(&self) -> &Arc<HubApp> {
         &self.app
+    }
+
+    /// The endpoint mode this slot's settings choose.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn network_mode(&self) -> EndpointMode {
+        self.connection_privacy.mode()
+    }
+
+    /// The relay choice this slot's settings choose.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn relay_choice(&self) -> hub_net::RelayChoice {
+        self.relay_settings.choice()
     }
 
     /// Known-root fresh accounts for backend fixtures, never user word restore.
@@ -1811,6 +1828,26 @@ impl DesktopState {
                 mailbox_settings::installed_catalog(resource_dir),
             )
             .await
+    }
+
+    /// Opens one inactive slot for its light mailbox runtime: the store and the account's
+    /// settings, never the network, the log sink or the startup record. Its mailbox catalog is
+    /// installed exactly as a full open installs it, so the same fetch path reads it.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) async fn open_light_runtime(
+        data_dir: &Path,
+        resource_dir: Option<&Path>,
+        mode_override: Option<EndpointMode>,
+    ) -> Result<Self, DesktopOpenError> {
+        let resolved = hub_store::DataDir::resolve(Some(data_dir))?;
+        let mut state = Self::open_with_network_progress(Some(resolved.path()), None, None)?;
+        state.connection_privacy.mode_override = mode_override;
+        state.mailbox_settings = DesktopMailboxSettings::open(
+            resolved.path(),
+            mailbox_settings::installed_catalog(resource_dir),
+        );
+        state.mailbox_settings.install_at_start(&state.app);
+        Ok(state)
     }
 
     #[cfg(any(test, feature = "swarm-hooks"))]
@@ -1976,10 +2013,21 @@ impl DesktopState {
         data_dir: Option<&Path>,
         network_config: Option<DesktopNetworkConfig>,
     ) -> Result<Self, DesktopOpenError> {
-        let app = HubApp::open_with_compaction(
+        Self::open_with_network_progress(
             data_dir,
+            network_config,
             Some(&crate::startup_recovery::set_startup_phase),
-        )?;
+        )
+    }
+
+    /// Opens the store and its app settings without the startup record's progress flag: a light
+    /// runtime of an inactive account must not move the startup phase of the page.
+    fn open_with_network_progress(
+        data_dir: Option<&Path>,
+        network_config: Option<DesktopNetworkConfig>,
+        progress: Option<&dyn Fn(bool)>,
+    ) -> Result<Self, DesktopOpenError> {
+        let app = HubApp::open_with_compaction(data_dir, progress)?;
         let app = Arc::new(app);
         #[cfg(feature = "runtime-e2e")]
         crate::runtime_e2e::install_registry(&app);
@@ -2030,6 +2078,7 @@ impl DesktopState {
         let presence_settings = DesktopPresenceSettings::open(app.store().data_dir());
         let push_settings =
             DesktopPushSettings::open(app.store().data_dir(), connection_privacy.is_private());
+        let webxdc_catalog = DesktopWebxdcCatalog::open(app.store().data_dir());
         let mirror_spaces = DesktopMirrorSpaces::open(app.store().data_dir());
         let space_wake_wakers = DesktopSpaceWakers::open(app.store().data_dir());
         let syncing_spaces = DesktopSyncingSpaces::open(app.store().data_dir());
@@ -2144,6 +2193,7 @@ impl DesktopState {
             relay_status: RelayStatusPublisher::default(),
             presence_settings,
             push_settings,
+            webxdc_catalog,
             backup_production: backup_production::BackupProduction::default(),
             mirror_spaces,
             space_wake_wakers,
@@ -4764,6 +4814,9 @@ mod friend_control_tests;
 #[cfg(test)]
 #[path = "state/joiner_pairing_lock_tests.rs"]
 mod joiner_pairing_lock_tests;
+#[cfg(test)]
+#[path = "state/light_tests.rs"]
+mod light_tests;
 #[cfg(test)]
 #[path = "state/network_operation_lock_tests.rs"]
 mod network_operation_lock_tests;

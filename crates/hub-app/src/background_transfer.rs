@@ -31,6 +31,10 @@ pub(crate) struct BackgroundTransfers {
     paused: AtomicBool,
     changed: Notify,
     assertion: Mutex<Option<TransferAssertion>>,
+    /// Runs once, in the next signal, just before it takes the assertion lock: a test stalls
+    /// one thread there while another begins.
+    #[cfg(test)]
+    before_signal: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl BackgroundTransfers {
@@ -47,7 +51,7 @@ impl BackgroundTransfers {
     pub(crate) fn begin(&self) -> BackgroundTransfer<'_> {
         self.active.fetch_add(1, Ordering::AcqRel);
         if !self.is_paused() {
-            self.assert_running(true);
+            self.signal();
         }
         BackgroundTransfer { transfers: self }
     }
@@ -56,19 +60,21 @@ impl BackgroundTransfers {
     /// its own resume path re-arm it.
     pub(crate) fn pause(&self) {
         if !self.paused.swap(true, Ordering::AcqRel) {
-            self.assert_running(false);
+            self.signal();
             self.changed.notify_waiters();
         }
     }
 
-    /// The app is back: transfers may run again.
-    pub(crate) fn resume(&self) {
-        if self.paused.swap(false, Ordering::AcqRel) {
-            if self.active.load(Ordering::Acquire) > 0 {
-                self.assert_running(true);
-            }
-            self.changed.notify_waiters();
+    /// The app is back: transfers may run again. Answers whether a pause was lifted.
+    pub(crate) fn resume(&self) -> bool {
+        if !self.paused.swap(false, Ordering::AcqRel) {
+            return false;
         }
+        if self.active.load(Ordering::Acquire) > 0 {
+            self.signal();
+        }
+        self.changed.notify_waiters();
+        true
     }
 
     pub(crate) fn is_paused(&self) -> bool {
@@ -97,15 +103,28 @@ impl BackgroundTransfers {
         }
     }
 
-    fn assert_running(&self, running: bool) {
-        let running = running && !self.is_paused();
-        let count = self.active.load(Ordering::Acquire);
-        if let Some(assertion) = self
+    /// Signals the platform the window the transfers need now. The count and the pause are
+    /// read under the assertion lock, so a begin and an end that cross still leave the last
+    /// signal matching the transfers that run (M6).
+    fn signal(&self) {
+        #[cfg(test)]
+        {
+            let stall = self
+                .before_signal
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(stall) = stall {
+                stall();
+            }
+        }
+        let assertion = self
             .assertion
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
+            .unwrap_or_else(PoisonError::into_inner);
+        let count = self.active.load(Ordering::Acquire);
+        let running = count > 0 && !self.is_paused();
+        if let Some(assertion) = assertion.as_ref() {
             assertion(running, count);
         }
     }
@@ -118,10 +137,10 @@ pub struct BackgroundTransfer<'a> {
 
 impl Drop for BackgroundTransfer<'_> {
     fn drop(&mut self) {
-        if self.transfers.active.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.transfers.assert_running(false);
-        } else if !self.transfers.is_paused() {
-            self.transfers.assert_running(true);
+        // The last end releases the window even while paused; any other end renews the count.
+        let last = self.transfers.active.fetch_sub(1, Ordering::AcqRel) == 1;
+        if last || !self.transfers.is_paused() {
+            self.transfers.signal();
         }
     }
 }
@@ -196,6 +215,51 @@ mod tests {
             vec![(true, 1), (false, 1), (true, 1)],
             "a repeated timeout releases once; one resume re-arms the same transfer"
         );
+    }
+
+    /// M6: the last transfer ending while another begins never leaves the window released for
+    /// the one that runs. The ending thread stalls just before it signals while the next
+    /// transfer begins and signals in full.
+    #[test]
+    fn an_end_crossing_a_begin_leaves_the_window_held_for_the_running_transfer() {
+        let transfers = BackgroundTransfers::default();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        transfers.set_assertion(Arc::new(move |running, count| {
+            recorded.lock().unwrap().push((running, count));
+        }));
+        let ending = transfers.begin();
+        let (stalled, at_stall) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        *transfers.before_signal.lock().unwrap() = Some(Box::new(move || {
+            stalled.send(()).unwrap();
+            released.recv().unwrap();
+        }));
+        std::thread::scope(|scope| {
+            let end = scope.spawn(move || drop(ending));
+            at_stall.recv().unwrap();
+            let running = transfers.begin();
+            release.send(()).unwrap();
+            end.join().unwrap();
+            let calls = calls.lock().unwrap().clone();
+            assert_eq!(
+                calls.last(),
+                Some(&(true, 1)),
+                "the window was released while a transfer runs: {calls:?}"
+            );
+            drop(running);
+        });
+    }
+
+    /// M5: a resume reports whether it lifted a pause, so a plain return to the app wakes no
+    /// retry early.
+    #[test]
+    fn a_resume_reports_whether_it_lifted_a_pause() {
+        let transfers = BackgroundTransfers::default();
+        assert!(!transfers.resume(), "nothing was paused");
+        transfers.pause();
+        assert!(transfers.resume());
+        assert!(!transfers.resume(), "the pause is already lifted");
     }
 
     #[tokio::test(start_paused = true)]

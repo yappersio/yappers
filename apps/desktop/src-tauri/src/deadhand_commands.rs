@@ -110,6 +110,9 @@ pub(crate) async fn wipe_and_restart(
         && let Some(host) = app.try_state::<AccountHost>()
     {
         mark_whole_device_wipe_best_effort(&host);
+        // Even a marker that could not be written leaves the wipe owning every slot: a
+        // reconcile queued before it must not start a light store the wipe cannot lock.
+        host.suspend_light_runtimes();
     }
     #[cfg(target_os = "ios")]
     let biometric_alias = crate::ios_biometric::alias(state).ok();
@@ -134,9 +137,17 @@ pub(crate) async fn wipe_and_restart(
     if restarts && let Some(window) = &window {
         let _ = window.hide();
     }
+    // A light runtime holds its slot's store open and may still write; it stops before any key
+    // or directory is destroyed.
+    if let Some(host) = app.try_state::<AccountHost>() {
+        host.stop_all_light_runtimes().await;
+    }
     if let Err(error) = state.deadhand_wipe().await {
         if scope == WipeScope::WholeDevice {
             let host = app.try_state::<AccountHost>();
+            if let Some(host) = host.as_deref() {
+                host.resume_light_runtimes();
+            }
             clear_wipe_marker_after_failure(host.as_deref(), state.deadhand_wiping());
         }
         restore_wipe_window(was_visible, state.deadhand_wiping(), || {
@@ -180,28 +191,34 @@ pub(crate) async fn wipe_and_restart(
     if let Some(alias) = biometric_alias {
         crate::ios_biometric::delete(alias);
     }
-    if let (Some(active), Some(next)) = (active_slot.as_ref(), next_slot) {
-        let active = active.clone();
-        // Swap on a task of its own: the old runtime's timer task (this one) is
-        // aborted by the swap, and the removal must outlive it.
-        let app = app.clone();
-        let swap = tauri::async_runtime::spawn(async move {
-            let host = app.state::<crate::account_host::AccountHost>();
-            if let Err(error) = host.swap_to(&app, next, true).await {
-                tracing::warn!(
-                    ?error,
-                    "the swap after an inactivity wipe failed; restarting"
-                );
-                crate::restart_app(&app).await;
-                return;
-            }
-            let _ = host.remove_inactive_slot(&active).await;
-        });
-        let _ = swap.await;
-        return Ok(());
-    }
-    crate::restart_app(app).await;
-    std::future::pending().await
+    // The runner still holds the wiped account's state and shows its view. Close it
+    // (which writes its final storage row) before the swap shuts the network down,
+    // and before a whole-device restart takes the process.
+    crate::webxdc::close_then(crate::webxdc::close_for_account_change(app), async {
+        if let (Some(active), Some(next)) = (active_slot.as_ref(), next_slot) {
+            let active = active.clone();
+            // Swap on a task of its own: the old runtime's timer task (this one) is
+            // aborted by the swap, and the removal must outlive it.
+            let app = app.clone();
+            let swap = tauri::async_runtime::spawn(async move {
+                let host = app.state::<crate::account_host::AccountHost>();
+                if let Err(error) = host.swap_to(&app, next, true).await {
+                    tracing::warn!(
+                        ?error,
+                        "the swap after an inactivity wipe failed; restarting"
+                    );
+                    crate::restart_app(&app).await;
+                    return;
+                }
+                let _ = host.remove_inactive_slot(&active).await;
+            });
+            let _ = swap.await;
+            return Ok(());
+        }
+        crate::restart_app(app).await;
+        std::future::pending().await
+    })
+    .await
 }
 
 /// Whether a wipe restarts the process: only leaving the last slot does. An inactivity wipe

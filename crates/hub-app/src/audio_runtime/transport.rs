@@ -623,6 +623,9 @@ async fn run_control_reader(
                             }
                             continue;
                         }
+                        // A soundboard play reaches the call's play path in
+                        // the slice that consumes plays; this carrier skips it.
+                        MediaControlMessage::Soundboard(_play) => continue,
                         // Taken by the first arm.
                         MediaControlMessage::Unknown { .. } => continue,
                     }
@@ -652,6 +655,7 @@ fn control_budget_allows(
         MediaControlMessage::ReceiverReport(_) => reports.admit(now) && streams.admit(now),
         MediaControlMessage::Stream(_)
         | MediaControlMessage::VideoKey(_)
+        | MediaControlMessage::Soundboard(_)
         | MediaControlMessage::Unknown { .. } => streams.admit(now),
         MediaControlMessage::MediaKeyGrant(_) => true,
     }

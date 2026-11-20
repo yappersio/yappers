@@ -62,7 +62,7 @@ mailbox_body! {
 mailbox_body! {
     /// Bounded deletion progress; reservations remain charged until reclamation.
     RecordGcRow, max=79, ext=64, {
-        /// Unreleased ciphertext/metadata reservation, including any absent pages.
+        /// Unreleased ciphertext/metadata reservation of a retired complete record.
         remaining_charge: u64,
         /// Smallest page index not yet examined by the cleanup cursor.
         next_page: u32,

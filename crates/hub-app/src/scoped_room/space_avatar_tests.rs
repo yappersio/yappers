@@ -12,11 +12,11 @@
 
 use std::sync::Arc;
 
-use hub_core::ids::{AccountId, RoomId};
-use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_core::ids::{AccountId, CiphertextBlobHash, RoomId};
+use hub_crypto::{DeviceKeyBundle, VaultPassword, derive_space_avatar_content_id};
 use hub_net::FilesystemBlobStore;
 use hub_room::ScopedRejectReason;
-use hub_store::LocalIdentity;
+use hub_store::{LocalIdentity, PhysicalBlobKey};
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
@@ -532,12 +532,14 @@ async fn avatar_set_right_after_create_waits_out_reconciliation() {
     assert_eq!(held_avatar(&owner, room_id).await, source);
 }
 
-/// Test 0.0.1 #23: a set that failed after its import left its pin and
-/// orphan blob behind; trying the same image again works at once instead of
-/// being refused by that older pin until maintenance clears it.
+/// Test 0.0.1 #23 and D5: content reconciliation stamped the imported blob as
+/// an ownerless orphan with a later clock than the set's own. The owner is
+/// still committed -- a content write is stamped at the later of now and the
+/// record's last use -- instead of being refused as a time regression, so the
+/// first attempt succeeds.
 #[tokio::test]
-async fn retrying_an_avatar_after_a_failed_set_works() {
-    let owner = TestAccount::create("t23-owner-retry").await;
+async fn a_set_after_an_orphan_stamped_later_commits_its_owner() {
+    let owner = TestAccount::create("t23-owner-orphan").await;
     let room_id = setup_space(&owner, 1_000);
     let mut first = true;
     let _hook = crate::custody_hook::set(Box::new(move |app: &HubApp, key, bytes| {
@@ -550,7 +552,7 @@ async fn retrying_an_avatar_after_a_failed_set_works() {
     }));
     let source = avatar_png(5);
 
-    let failed = owner
+    owner
         .app
         .scoped_rooms()
         .set_space_avatar(
@@ -561,11 +563,52 @@ async fn retrying_an_avatar_after_a_failed_set_works() {
             owner.staging_dir(),
             1_100,
         )
-        .await;
-    assert!(
-        matches!(failed, Err(ScopedRoomError::PhysicalBlob(_))),
-        "{failed:?}"
+        .await
+        .expect("a later orphan stamp does not refuse the owner");
+    assert_eq!(held_avatar(&owner, room_id).await, source);
+}
+
+/// Test 0.0.1 #23: a set that failed after its import left its pin and
+/// orphan blob behind; trying the same image again works at once instead of
+/// being refused by that older pin until maintenance clears it.
+#[tokio::test]
+async fn retrying_an_avatar_after_a_failed_set_works() {
+    let owner = TestAccount::create("t23-owner-retry").await;
+    let room_id = setup_space(&owner, 1_000);
+    let source = avatar_png(5);
+    // The exact state a set that failed after its import leaves: a pin at the
+    // avatar's content id for ciphertext no owner holds, and the orphan record
+    // content reconciliation made of that blob.
+    let stale = avatar_png(9);
+    let stale_hash = CiphertextBlobHash::from_bytes(
+        *hub_core::room_metadata::derive_room_branding_blob_hash(&stale).as_bytes(),
     );
+    let content_id = derive_space_avatar_content_id(
+        room_id,
+        hub_core::room_metadata::derive_room_branding_id(&source),
+    );
+    let stale_path = owner.staging_dir().join("failed-avatar-ciphertext");
+    std::fs::write(&stale_path, &stale).expect("stage the failed set's ciphertext");
+    owner
+        .blobs
+        .import_pinned_scoped_attachment_ciphertext(
+            &stale_path,
+            content_id,
+            stale_hash,
+            stale.len() as u64,
+        )
+        .await
+        .expect("leave the failed set's pin");
+    owner
+        .app
+        .store()
+        .physical_blobs()
+        .admit_unowned(
+            PhysicalBlobKey::from_bytes(*stale_hash.as_bytes()),
+            stale.len() as u64,
+            1_200,
+        )
+        .expect("leave the failed set's orphan record");
 
     owner
         .app
