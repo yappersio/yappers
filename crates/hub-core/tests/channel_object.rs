@@ -304,13 +304,14 @@ fn channel_object_naming_a_newer_kind_or_suite_decodes_as_unknown() {
     base.validate_shape().unwrap();
 
     let mut identity_kind = identity(ChannelObjectKind::ATTACHMENT);
-    identity_kind.kind = ChannelObjectKind::from_code(5).unwrap();
+    // 5 is the mini app update (webxdc S5); 6 is the next unknown kind.
+    identity_kind.kind = ChannelObjectKind::from_code(6).unwrap();
     assert!(!identity_kind.kind.is_known());
     assert!(matches!(
         decode_canonical_body::<ChannelObjectIdentity>(
             &postcard::to_allocvec(&identity_kind).unwrap()
         ),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(5)))
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(6)))
     ));
 
     let mut content_kind = base.clone();
@@ -334,4 +335,28 @@ fn channel_object_naming_a_newer_kind_or_suite_decodes_as_unknown() {
         ),
         Err(CanonicalWireError::InvalidShape { .. })
     ));
+}
+
+/// Webxdc S5: a mini app update is an object of its author's own writer lane
+/// carrying no message identity, like an attachment origin.
+#[test]
+fn an_app_update_object_lives_in_its_authors_lane_without_a_message() {
+    let update = identity(ChannelObjectKind::APP_UPDATE);
+    assert!(ChannelObjectKind::APP_UPDATE.is_known());
+    update.validate_shape().unwrap();
+    commitment(update, 4300).validate_shape().unwrap();
+
+    let mut with_message = update;
+    with_message.message = Some(message());
+    assert!(with_message.validate_shape().is_err());
+
+    let mut other_lane = update;
+    other_lane.scope.subject_account_id = Some(AccountId::from_bytes([9; 32]));
+    assert!(other_lane.validate_shape().is_err());
+
+    let mut channel_scope = update;
+    channel_scope.scope.kind = RoomScopeKind::CHANNEL_AUTHORITY;
+    channel_scope.scope.subject_account_id = None;
+    channel_scope.scope.authority_grant_id = None;
+    assert!(channel_scope.validate_shape().is_err());
 }

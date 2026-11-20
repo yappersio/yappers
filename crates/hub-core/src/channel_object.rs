@@ -53,6 +53,10 @@ open_u16_registry!(
         CHANNEL_METADATA = 1,
         MESSAGE_REVISION = 2,
         ATTACHMENT = 3,
+        /// A mini app state update (webxdc, note 33): one encrypted update
+        /// body in its author's writer lane, naming the instance message's
+        /// create through its publication.
+        APP_UPDATE = 5,
     }
     reserved [4]
 );
@@ -88,12 +92,14 @@ impl ChannelObjectIdentity {
             ChannelObjectKind::CHANNEL_METADATA
                 if self.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
                     && self.message.is_none() => {}
-            ChannelObjectKind::MESSAGE_REVISION | ChannelObjectKind::ATTACHMENT
+            ChannelObjectKind::MESSAGE_REVISION
+            | ChannelObjectKind::ATTACHMENT
+            | ChannelObjectKind::APP_UPDATE
                 if self.scope.kind == RoomScopeKind::WRITER_LANE
                     && self.scope.subject_account_id == Some(self.author_account_id) =>
             {
                 match (self.kind, self.message) {
-                    (ChannelObjectKind::ATTACHMENT, None) => {}
+                    (ChannelObjectKind::ATTACHMENT | ChannelObjectKind::APP_UPDATE, None) => {}
                     (ChannelObjectKind::MESSAGE_REVISION, Some(message)) => {
                         message.validate_shape()?;
                         if message.room_id != self.scope.room_id

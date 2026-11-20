@@ -12,13 +12,14 @@ use super::*;
 use crate::{RoomScopedIndexDelta, RoomScopedIndexTable, Store};
 
 /// The consolidated tables and their logical key lengths.
-const MAPPED: [(RoomScopedIndexTable, usize); 8] = [
+const MAPPED: [(RoomScopedIndexTable, usize); 9] = [
     (RoomScopedIndexTable::Content, 32),
     (RoomScopedIndexTable::Messages, 32),
     (RoomScopedIndexTable::Timeline, 72),
     (RoomScopedIndexTable::UnreadCounters, 64),
     (RoomScopedIndexTable::MessageIds, 104),
     (RoomScopedIndexTable::EpochContent, 64),
+    (RoomScopedIndexTable::AppUpdates, 72),
     (RoomScopedIndexTable::ChainPositions, 108),
     (RoomScopedIndexTable::Chains, 68),
 ];

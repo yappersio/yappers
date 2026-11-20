@@ -143,11 +143,12 @@ use hub_room::{
 };
 use hub_store::{
     LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, RoomScopedReadMarkerPosition,
-    Store, anchor_times_key, anchor_times_value, chain_positions_key, chain_touches_key,
-    content_key, epoch_content_key, fallout_key, fingerprints_key, held_chains_key, index_meta_key,
-    key_grants_key, lane_chain_key, lanes_key, late_unread_key, late_unread_range,
-    loss_snapshots_key, mentions_key, message_ids_key, messages_key, refusals_key,
-    seal_holders_key, seal_recipients_key, timeline_key, touches_key, unread_counters_key,
+    Store, anchor_times_key, anchor_times_value, app_updates_key, chain_positions_key,
+    chain_touches_key, content_key, epoch_content_key, fallout_key, fingerprints_key,
+    held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key, late_unread_key,
+    late_unread_range, loss_snapshots_key, mentions_key, message_ids_key, messages_key,
+    refusals_key, seal_holders_key, seal_recipients_key, timeline_key, touches_key,
+    unread_counters_key,
 };
 
 use super::{
@@ -542,6 +543,9 @@ pub(super) enum ContentKind {
     KeysSealed,
     Unknown,
     Anchored,
+    /// A mini app state update (webxdc): judged as a message, listed
+    /// nowhere; its instance's posting ([`Table::AppUpdates`]) finds it.
+    AppUpdate,
 }
 
 impl ContentKind {
@@ -561,6 +565,7 @@ impl ContentKind {
             Self::KeysSealed => 6,
             Self::Unknown => 7,
             Self::Anchored => 8,
+            Self::AppUpdate => 9,
         }
     }
 
@@ -574,6 +579,7 @@ impl ContentKind {
             6 => Ok(Self::KeysSealed),
             7 => Ok(Self::Unknown),
             8 => Ok(Self::Anchored),
+            9 => Ok(Self::AppUpdate),
             _ => Err(corrupt()),
         }
     }
@@ -583,7 +589,7 @@ impl ContentKind {
         match self {
             Self::Opened | Self::Unknown | Self::Anchored => ContentNeed::Lane,
             Self::KeysSealed => ContentNeed::Read,
-            Self::Create | Self::Edit => ContentNeed::WriteSend,
+            Self::Create | Self::Edit | Self::AppUpdate => ContentNeed::WriteSend,
             Self::Attachment => ContentNeed::WriteAttach,
             Self::Tombstone => ContentNeed::Tombstone,
         }
@@ -1385,6 +1391,7 @@ impl ParsedContent {
                     ChannelPublicationKind::MESSAGE_CREATED => ContentKind::Create,
                     ChannelPublicationKind::MESSAGE_EDITED => ContentKind::Edit,
                     ChannelPublicationKind::ATTACHMENT => ContentKind::Attachment,
+                    ChannelPublicationKind::APP_UPDATE => ContentKind::AppUpdate,
                     _ => return Err(ScopedRejectReason::Unsupported),
                 };
                 let message_id = publication
@@ -3481,6 +3488,7 @@ impl<'a> IndexBatch<'a> {
                 self.store_touch(operation_id, &row)?;
             }
             ContentKind::KeysSealed => self.write_seal(operation, &row)?,
+            ContentKind::AppUpdate => self.store_app_update(operation, &row)?,
             ContentKind::Attachment
             | ContentKind::Opened
             | ContentKind::Unknown
@@ -3891,6 +3899,7 @@ impl<'a> IndexBatch<'a> {
             ContentKind::Opened
             | ContentKind::Create
             | ContentKind::Attachment
+            | ContentKind::AppUpdate
             | ContentKind::KeysSealed
             | ContentKind::Unknown
             | ContentKind::Anchored => false,
@@ -4398,9 +4407,35 @@ impl<'a> IndexBatch<'a> {
             }
             ContentKind::Opened
             | ContentKind::Attachment
+            | ContentKind::AppUpdate
             | ContentKind::Unknown
             | ContentKind::Anchored => {}
         }
+        Ok(())
+    }
+
+    /// Writes the posting of `operation`, a mini app update stored as
+    /// `row`, under the create its publication names: what opening that app
+    /// reads ([`indexed_app_updates`]). Like the epoch posting it is written
+    /// once, whatever the row's standing; the reader judges the row.
+    fn store_app_update(
+        &mut self,
+        operation: &SignedRoomScopedOperation,
+        row: &ContentRow,
+    ) -> Result<(), ScopedRoomError> {
+        let instance_create = decode_scoped_channel_publication(operation)
+            .ok()
+            .and_then(|publication| publication.original_create_operation_id)
+            .ok_or_else(corrupt)?;
+        self.rows.put(
+            Table::AppUpdates,
+            &app_updates_key(
+                instance_create,
+                row.created_at_ms,
+                operation.unsigned.operation_id,
+            ),
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5980,6 +6015,7 @@ impl<'a> IndexBatch<'a> {
             ContentKind::Opened
             | ContentKind::Create
             | ContentKind::Attachment
+            | ContentKind::AppUpdate
             | ContentKind::KeysSealed
             | ContentKind::Unknown
             | ContentKind::Anchored => {}
@@ -6552,6 +6588,7 @@ impl<'a> IndexBatch<'a> {
             ContentKind::Edit => (DerivedKind::Revision, row.target.ok_or_else(corrupt)?),
             ContentKind::Opened
             | ContentKind::Attachment
+            | ContentKind::AppUpdate
             | ContentKind::Tombstone
             | ContentKind::KeysSealed
             | ContentKind::Unknown
@@ -10826,7 +10863,7 @@ pub(super) fn anchor_times_rows_for_test(store: &Store) -> Result<usize, ScopedR
 /// content table, not the fallout queue, the index meta or this device's
 /// own snapshots and refusals.
 #[cfg(test)]
-pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 18] = [
+pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 19] = [
     Table::ChainPositions,
     Table::LaneAnchors,
     Table::AnchorTimes,
@@ -10840,6 +10877,7 @@ pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 18] = [
     Table::ChainTouches,
     Table::MessageIds,
     Table::EpochContent,
+    Table::AppUpdates,
     Table::KeyGrants,
     Table::SealRecipients,
     Table::KeyHistoryGrants,

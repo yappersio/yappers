@@ -7778,6 +7778,15 @@ fn authorize_message(
         // publication kind (ADR 0055 plan slice S23, owner decision 21): see
         // `authorize_attachment`.
         ChannelPublicationKind::ATTACHMENT => authorize_attachment(state, operation, &publication),
+        // A mini app update (webxdc, note 33) is judged exactly as a new
+        // message: `send_message` and write access at its lane position, and
+        // its bound epoch. Which instance it names (`original_create_operation_id`)
+        // is the reading host's to resolve, never this reducer's: the update
+        // decrypts to nothing here, and an instance not stored yet must not
+        // hold the author's lane back.
+        ChannelPublicationKind::APP_UPDATE => {
+            authorize_message_created(state, operation, &publication)
+        }
         // `decode_scoped_channel_publication` already rejects a METADATA
         // publication carried by a MESSAGE-kind envelope -- the only way
         // this function is ever reached -- so every publication kind this

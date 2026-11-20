@@ -204,7 +204,15 @@ fn publication_rejects_unknown_encodings_and_wrong_options() {
         decode_canonical_body::<ChannelObjectPublication>(&unknown),
         Err(hub_core::codec::CanonicalWireError::Unknown(_))
     ));
-    assert!(ChannelPublicationKind::from_code(6).is_err());
+    // 6 is the mini app update (webxdc S5); 7 is the next unknown kind.
+    assert!(ChannelPublicationKind::from_code(6).is_ok());
+    assert!(ChannelPublicationKind::from_code(7).is_err());
+    let mut newer = raw.clone();
+    newer[1] = 7;
+    assert!(matches!(
+        decode_canonical_body::<ChannelObjectPublication>(&newer),
+        Err(hub_core::codec::CanonicalWireError::Unknown(_))
+    ));
 }
 /// ADR 0055 plan slice S32: every publication binds the nonzero id of the
 /// epoch whose key encrypted its object, as its last field.
@@ -313,4 +321,53 @@ fn edit_context_preserves_logical_message_across_sibling_and_new_grant() {
     assert!(
         validate_channel_message_edit_context(&op, &envelope(&publication("attachment"))).is_err()
     );
+}
+
+/// Webxdc S5: a mini app update publication carries an `APP_UPDATE` object
+/// and names the create of its instance message; anything else is refused.
+#[test]
+fn an_app_update_publication_names_its_instance_create() {
+    let object = ChannelObjectIdentity {
+        kind: ChannelObjectKind::APP_UPDATE,
+        message: None,
+        ..publication("attachment").commitment.identity
+    };
+    let attachment = publication("attachment");
+    let commitment = ChannelObjectCommitment {
+        identity: object,
+        binding: hub_core::content::ContentDescriptorBinding {
+            content_id: derive_channel_object_id(&object).unwrap(),
+            ..attachment.commitment.binding
+        },
+        ..attachment.commitment
+    };
+    let update = ChannelObjectPublication {
+        kind: ChannelPublicationKind::APP_UPDATE,
+        commitment,
+        original_create_operation_id: Some(RoomOperationId::from_bytes([8; 32])),
+        ..attachment.clone()
+    };
+    update.validate_shape().unwrap();
+    let raw = encode_canonical_body(&update).unwrap();
+    assert_eq!(
+        decode_canonical_body::<ChannelObjectPublication>(&raw).unwrap(),
+        update
+    );
+    assert_eq!(
+        decode_scoped_channel_publication(&envelope(&update))
+            .unwrap()
+            .kind,
+        ChannelPublicationKind::APP_UPDATE
+    );
+
+    let mut no_instance = update.clone();
+    no_instance.original_create_operation_id = None;
+    assert!(no_instance.validate_shape().is_err());
+    let mut zero_instance = update.clone();
+    zero_instance.original_create_operation_id = Some(RoomOperationId::from_bytes([0; 32]));
+    assert!(zero_instance.validate_shape().is_err());
+    let mut wrong_object = attachment;
+    wrong_object.kind = ChannelPublicationKind::APP_UPDATE;
+    wrong_object.original_create_operation_id = Some(RoomOperationId::from_bytes([8; 32]));
+    assert!(wrong_object.validate_shape().is_err());
 }

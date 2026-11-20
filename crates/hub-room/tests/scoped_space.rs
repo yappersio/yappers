@@ -12707,3 +12707,121 @@ fn pins_are_an_observed_remove_set_gated_by_delete_others_messages() {
 }
 
 // ADR 0055 plan slice S37g, owner decision 88: device losses.
+
+/// Webxdc S5: a mini app update (`APP_UPDATE`) in its author's writer lane,
+/// naming its instance's create. Built as [`attachment_operation`] builds an
+/// origin, with the update's own object and publication kinds.
+#[allow(clippy::too_many_arguments)]
+fn app_update_operation(
+    key: &DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    membership: RoomOperationId,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    instance_create: RoomOperationId,
+    created_at_ms: u64,
+    epoch_id: ChannelKeyEpochId,
+) -> SignedRoomScopedOperation {
+    let origin = attachment_operation(
+        key,
+        account,
+        manifest,
+        room,
+        channel,
+        membership,
+        author_seq,
+        previous,
+        [88; 32],
+        created_at_ms,
+        epoch_id,
+    );
+    let attachment: ChannelObjectPublication =
+        hub_core::codec::decode_canonical_body(origin.unsigned.id_body.operation_body.as_slice())
+            .unwrap();
+    let identity = ChannelObjectIdentity {
+        kind: ChannelObjectKind::APP_UPDATE,
+        ..attachment.commitment.identity
+    };
+    let publication = ChannelObjectPublication {
+        kind: ChannelPublicationKind::APP_UPDATE,
+        commitment: ChannelObjectCommitment {
+            identity,
+            binding: ContentDescriptorBinding {
+                content_id: derive_channel_object_id(&identity).unwrap(),
+                ..attachment.commitment.binding
+            },
+            ..attachment.commitment
+        },
+        original_create_operation_id: Some(instance_create),
+        ..attachment
+    };
+    build_operation(
+        writer_scope(room, channel, account, membership),
+        key,
+        account,
+        manifest,
+        author_seq,
+        previous,
+        vec![],
+        writer_authority(room, channel, membership),
+        created_at_ms,
+        RoomOperationKind::MESSAGE,
+        encode_canonical_body(&publication).unwrap(),
+    )
+}
+
+/// Webxdc S5: a mini app update is judged as a message. The owner's stands;
+/// in a Space whose members may only view, the member's is rejected for
+/// `send_message`, the same verdict its message gets. The reducer never
+/// resolves the instance it names: that is the reading host's.
+#[test]
+fn an_app_update_needs_send_message_like_a_message() {
+    let world = build_world();
+    let update = app_update_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_incarnation(),
+        3,
+        Some(world.owner_message.unsigned.operation_id),
+        world.owner_message.unsigned.operation_id,
+        1_072,
+        world.epoch_id,
+    );
+    let mut ops = world.operations();
+    ops.push(update.clone());
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(state.is_effective(update.unsigned.operation_id));
+
+    let viewers = build_world_with(RoomPermissions::VIEW_CHANNEL);
+    let member_update = app_update_operation(
+        &viewers.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        viewers.room,
+        viewers.channel,
+        viewers.accept_op.unsigned.operation_id,
+        2,
+        Some(viewers.member_open.unsigned.operation_id),
+        viewers.owner_message.unsigned.operation_id,
+        1_076,
+        viewers.epoch_id,
+    );
+    let mut ops: Vec<_> = viewers
+        .operations()
+        .into_iter()
+        .filter(|op| op.unsigned.operation_id != viewers.member_message.unsigned.operation_id)
+        .collect();
+    ops.push(member_update.clone());
+    let state = reduce_scoped_space(viewers.room, &ops).unwrap();
+    assert!(!state.is_admitted(member_update.unsigned.operation_id));
+    assert_eq!(
+        state.rejection_reason(member_update.unsigned.operation_id),
+        Some(&ScopedRejectReason::SendMessagePermissionDenied)
+    );
+}

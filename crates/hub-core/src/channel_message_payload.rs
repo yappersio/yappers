@@ -233,6 +233,10 @@ extensions! {
         4 => member_refs: MemberRefs,
         /// `@role` references, ascending by `start`.
         6 => role_refs: RoleRefs,
+        /// The mini app (webxdc) instance this message starts: one of its
+        /// attachments is the bundle. Even: an older build shows the bundle
+        /// as a plain file. Usable only through [`ChannelMessagePayload::app`].
+        8 => app: crate::webxdc::WebxdcAppMeta,
     }
 }
 
@@ -552,6 +556,24 @@ impl ChannelMessagePayload {
             reference.validate_shape()?;
         }
         Ok(())
+    }
+}
+
+impl ChannelMessagePayload {
+    /// The mini app instance this message starts, when its extension names
+    /// one that is well formed and whose bundle is one of the message's own
+    /// attachments; otherwise the message is shown without an app (the field
+    /// is ignorable, so an unusable one never makes the message unreadable).
+    #[must_use]
+    pub fn app(&self) -> Option<&crate::webxdc::WebxdcAppMeta> {
+        let app = self.ext.app.as_ref()?;
+        (app.validate_shape().is_ok()
+            && self
+                .attachments
+                .as_slice()
+                .iter()
+                .any(|attachment| attachment.content_id == app.content_id))
+        .then_some(app)
     }
 }
 

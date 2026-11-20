@@ -142,6 +142,13 @@ pub struct DirectMessageAppUpdate {
 /// + 4,003 + 1 + 4,736 = 24,770, then the extension region.
 pub const WEBXDC_UPDATE_BODY_BYTES: usize = 24_770 + FRAME_EXTENSION_BYTES;
 
+/// In a group or Space text channel the same body is the plaintext of one
+/// `APP_UPDATE` channel object, so it must fit one object.
+const _: () = assert!(
+    WEBXDC_UPDATE_BODY_BYTES <= crate::limits::CHANNEL_OBJECT_PLAINTEXT_BYTES,
+    "a mini app update must fit one channel object"
+);
+
 impl DirectMessageAppUpdate {
     /// The canonical plaintext of an update. The payload must be UTF-8 JSON
     /// text; the caller validates it as JSON, this only refuses non-UTF-8.

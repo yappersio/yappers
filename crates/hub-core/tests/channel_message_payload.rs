@@ -370,7 +370,8 @@ fn payload_and_reply_regions_have_separate_unambiguous_boundaries() {
                 reply_to: Some(reply_value()),
             };
             if payload_field {
-                body.payload.ext = postcard::from_bytes(&[3, 8, 1, 0xa5]).unwrap();
+                // Field 10: 8 is the mini app (webxdc S5), known to this build.
+                body.payload.ext = postcard::from_bytes(&[3, 10, 1, 0xa5]).unwrap();
             }
             if reply_field {
                 body.reply_to.as_mut().unwrap().ext =
@@ -775,12 +776,13 @@ fn unusable_references_are_skipped_and_the_rest_kept() {
 fn reference_region_keeps_unknown_fields_and_caps_each_kind() {
     let mut value = with_refs("#a", vec![channel_ref(0, 2, 1)], vec![]);
     let mut raw = encode_canonical_body(&value).unwrap();
-    // Append field 8 (ignorable) after field 2: rebuild the region by hand.
+    // Append field 10 (ignorable; 8 is the mini app, known since webxdc S5)
+    // after field 2: rebuild the region by hand.
     let region_at = encode_canonical_body(&payload(Some("#a"), vec![]))
         .unwrap()
         .len();
     let mut entries = raw[region_at + 1..].to_vec();
-    entries.extend_from_slice(&[8, 1, 0xa5]);
+    entries.extend_from_slice(&[10, 1, 0xa5]);
     raw.truncate(region_at);
     raw.push(u8::try_from(entries.len()).unwrap());
     raw.extend_from_slice(&entries);
@@ -811,4 +813,33 @@ fn reference_region_keeps_unknown_fields_and_caps_each_kind() {
     );
     assert!(value.ext.channel_refs.is_none() && value.ext.member_refs.is_none());
     assert_eq!(value.ext.unknown.len(), 1);
+}
+
+/// Webxdc S5: a message starts a mini app when its region's app field names
+/// one of its own attachments as the bundle; an unusable field leaves a plain
+/// message (the field is ignorable), and it survives a round trip.
+#[test]
+fn a_message_names_its_mini_app_only_through_its_own_bundle_attachment() {
+    let app = |content_id: ContentId| hub_core::webxdc::WebxdcAppMeta {
+        instance: [4; 16],
+        salt: [5; 32],
+        content_id,
+        manifest_name: hub_core::bounded::BoundedString::new("Checklist".to_owned()).unwrap(),
+        icon_hash: None,
+    };
+    let mut value = payload(None, vec![reference_value()]);
+    assert!(value.app().is_none());
+    value.ext.app = Some(app(reference_value().content_id));
+    assert_eq!(value.app(), value.ext.app.as_ref());
+    let decoded: ChannelMessagePayload =
+        decode_canonical_body(&encode_canonical_body(&value).unwrap()).unwrap();
+    assert_eq!(decoded, value);
+    assert!(decoded.app().is_some());
+
+    value.ext.app = Some(app(ContentId::from_bytes([77; 32])));
+    assert!(value.app().is_none(), "the bundle must be one of its files");
+    let mut zero_instance = app(reference_value().content_id);
+    zero_instance.instance = [0; 16];
+    value.ext.app = Some(zero_instance);
+    assert!(value.app().is_none());
 }
