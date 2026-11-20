@@ -144,7 +144,7 @@ pub use room_scoped_index::{
     ANCHOR_TIMES_KEY_BYTES, ANCHOR_TIMES_VALUE_BYTES, ATTACHMENT_REFS_KEY_BYTES,
     DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES, LANE_CHAIN_KEY_BYTES, OBJECTLESS_KEY_BYTES,
     REACTION_CHIPS_KEY_BYTES, REACTION_STATES_KEY_BYTES, RoomScopedIndexDelta,
-    RoomScopedIndexTable, anchor_times_key, anchor_times_value, app_updates_key,
+    RoomScopedIndexTable, anchor_times_key, anchor_times_value, app_update_queue_key,
     attachment_refs_key, chain_positions_key, chain_touches_key, content_key, decrypt_queue_key,
     epoch_content_key, fallout_key, fingerprints_key, gov_attestations_key, gov_checkpoints_key,
     gov_frontiers_key, gov_positions_key, gov_records_key, gov_stubs_key, held_chains_key,

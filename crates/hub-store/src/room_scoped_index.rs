@@ -311,18 +311,20 @@ pub fn epoch_content_key(
     concat_key(&[epoch.as_bytes(), op.as_bytes()])
 }
 
-/// One [`RoomScopedIndexTable::AppUpdates`] key's length: instance
+/// One [`RoomScopedIndexTable::AppUpdateQueue`] key's length: instance
 /// create op(32) ++ created(8) ++ op(32).
-pub const APP_UPDATES_KEY_BYTES: usize = 32 + 8 + 32;
+pub const APP_UPDATE_QUEUE_KEY_BYTES: usize = 32 + 8 + 32;
 /// `instance create op(32) ++ created_at_ms(8, big-endian) ++ op(32)`: a mini
-/// app update stored in a channel, under the `MESSAGE_CREATED` that carries
-/// its instance, so opening the app reads its updates by one prefix range and
-/// a channel whose app is never opened reads none.
-pub fn app_updates_key(
+/// app update this device stored (or saw gain effect) and has not materialized
+/// yet, under the `MESSAGE_CREATED` that carries its instance. Opening or syncing
+/// the app reads only these rows and removes the ones it judged, so its cost is
+/// the new updates; a channel whose app is never opened reads none. A device-local
+/// queue like the decrypt queue: no rebuild from the operations fills it.
+pub fn app_update_queue_key(
     instance_create: RoomOperationId,
     created_at_ms: u64,
     op: RoomOperationId,
-) -> [u8; APP_UPDATES_KEY_BYTES] {
+) -> [u8; APP_UPDATE_QUEUE_KEY_BYTES] {
     concat_key(&[
         instance_create.as_bytes(),
         &created_at_ms.to_be_bytes(),
@@ -816,8 +818,9 @@ pub enum RoomScopedIndexTable {
     ChainTouches,
     MessageIds,
     EpochContent,
-    /// Webxdc S5: [`app_updates_key`], tagged in the postings table.
-    AppUpdates,
+    /// Webxdc S5: [`app_update_queue_key`], tagged in the postings table.
+    /// Device-local, like [`Self::DecryptQueue`].
+    AppUpdateQueue,
     /// ADR 0055 plan slice S46a: [`KEY_GRANTS`] and [`SEAL_RECIPIENTS`].
     KeyGrants,
     SealRecipients,
@@ -865,7 +868,7 @@ impl RoomScopedIndexTable {
     pub(crate) fn physical(self) -> PhysicalTable {
         use physical::{
             CHAIN_POSITION, CHAIN_ROWS, CHAIN_STATE, OP_CONTENT, OP_MESSAGES, OP_ROWS,
-            POSTING_APP_UPDATES, POSTING_EPOCH_CONTENT, POSTING_MESSAGE_IDS, POSTING_TIMELINE,
+            POSTING_APP_UPDATE_QUEUE, POSTING_EPOCH_CONTENT, POSTING_MESSAGE_IDS, POSTING_TIMELINE,
             POSTING_UNREAD_COUNTERS, POSTINGS,
         };
         match self {
@@ -875,7 +878,7 @@ impl RoomScopedIndexTable {
             Self::UnreadCounters => PhysicalTable::tagged(POSTINGS, POSTING_UNREAD_COUNTERS),
             Self::MessageIds => PhysicalTable::tagged(POSTINGS, POSTING_MESSAGE_IDS),
             Self::EpochContent => PhysicalTable::tagged(POSTINGS, POSTING_EPOCH_CONTENT),
-            Self::AppUpdates => PhysicalTable::tagged(POSTINGS, POSTING_APP_UPDATES),
+            Self::AppUpdateQueue => PhysicalTable::tagged(POSTINGS, POSTING_APP_UPDATE_QUEUE),
             Self::ChainPositions => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_POSITION),
             Self::Chains => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_STATE),
             Self::LaneAnchors => PhysicalTable::alone(LANE_ANCHORS),

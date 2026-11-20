@@ -285,3 +285,132 @@ async fn one_members_burst_is_bounded_and_the_owner_is_not() {
     }
     assert_eq!(updates(&owner, &owner_app).len() as u64, 2 * burst + 1);
 }
+
+/// Review S5r2: a sync reads only the updates that arrived since the last
+/// one, so a second pass with nothing new reads nothing and twice the new
+/// updates cost twice the reads.
+#[tokio::test]
+async fn a_sync_reads_only_what_arrived_since_the_last_one() {
+    let owner = TestAccount::create("s5-cost-owner").await;
+    let bob = TestAccount::create("s5-cost-bob").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let create = send_app(&owner, room_id, channel_id, 2_000).await;
+    let owner_lane = lane(&owner, room_id, channel_id);
+    import_scope(&owner, &bob, room_id, owner_lane);
+    let bob_app = instance(&bob, room_id, channel_id, create);
+    let owner_app = instance(&owner, room_id, channel_id, create);
+    let mut now_ms = 2_100;
+    let mut write = |count: usize| {
+        for n in 0..count {
+            owner
+                .app
+                .scoped_rooms()
+                .send_channel_app_update(&owner.device, &owner_app, &format!("{n}"), "", now_ms)
+                .unwrap();
+            now_ms += 10;
+        }
+        import_scope(&owner, &bob, room_id, owner_lane);
+    };
+    let sync = |bob: &TestAccount| {
+        bob.app
+            .scoped_rooms()
+            .sync_channel_app(&bob.device, &bob_app)
+            .unwrap()
+    };
+    write(4);
+    let first = sync(&bob);
+    assert_eq!((first.read, first.applied), (4, 4));
+    assert_eq!(sync(&bob).read, 0, "nothing new: nothing read");
+    write(8);
+    let second = sync(&bob);
+    assert_eq!((second.read, second.applied), (8, 8));
+    assert_eq!(second.read, 2 * first.read);
+    assert_eq!(sync(&bob).read, 0);
+}
+
+/// A blocked member's updates wait in the queue, never applied, and apply
+/// once the block is lifted.
+#[tokio::test]
+async fn a_blocked_members_updates_wait_until_the_block_is_lifted() {
+    let owner = TestAccount::create("s5-block-owner").await;
+    let bob = TestAccount::create("s5-block-bob").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let create = send_app(&owner, room_id, channel_id, 2_000).await;
+    import_scope(&owner, &bob, room_id, lane(&owner, room_id, channel_id));
+    let bob_app = instance(&bob, room_id, channel_id, create);
+    bob.app
+        .scoped_rooms()
+        .send_channel_app_update(&bob.device, &bob_app, r#"{"spam":1}"#, "", 2_100)
+        .unwrap();
+    import_scope(&bob, &owner, room_id, lane(&bob, room_id, channel_id));
+    super::super::blocks::set_blocked_for_test(&owner.app, &[bob.account_id()]);
+    let owner_app = owner
+        .app
+        .scoped_rooms()
+        .channel_app_instance(&owner.device, room_id, channel_id, create, 9_000)
+        .unwrap()
+        .unwrap();
+    let held = owner
+        .app
+        .scoped_rooms()
+        .sync_channel_app(&owner.device, &owner_app)
+        .unwrap();
+    assert_eq!((held.held, held.applied), (1, 0));
+    assert!(updates(&owner, &owner_app).is_empty());
+    super::super::blocks::set_blocked_for_test(&owner.app, &[]);
+    let lifted = owner
+        .app
+        .scoped_rooms()
+        .sync_channel_app(&owner.device, &owner_app)
+        .unwrap();
+    assert_eq!((lifted.held, lifted.applied), (0, 1));
+}
+
+/// A moderator deleting the instance message ends the app: the instance is
+/// gone, a later update of a member is never applied, and the message no
+/// longer resolves to an app.
+#[tokio::test]
+async fn a_moderator_deleting_the_app_message_stops_its_updates() {
+    let owner = TestAccount::create("s5-delete-owner").await;
+    let bob = TestAccount::create("s5-delete-bob").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let create = send_app(&bob, room_id, channel_id, 2_000).await;
+    let bob_lane = lane(&bob, room_id, channel_id);
+    import_scope(&bob, &owner, room_id, bob_lane);
+    let owner_app = instance(&owner, room_id, channel_id, create);
+    let bob_app = instance(&bob, room_id, channel_id, create);
+    owner
+        .app
+        .scoped_rooms()
+        .delete_message(&owner.device, room_id, channel_id, create, 3_000)
+        .expect("the owner deletes bob's app message");
+    bob.app
+        .scoped_rooms()
+        .send_channel_app_update(&bob.device, &bob_app, r#"{"late":1}"#, "", 3_100)
+        .unwrap();
+    import_scope(&bob, &owner, room_id, bob_lane);
+    assert!(matches!(
+        owner
+            .app
+            .scoped_rooms()
+            .sync_channel_app(&owner.device, &owner_app),
+        Err(ScopedRoomError::AppInstanceNotFound)
+    ));
+    assert!(
+        owner
+            .app
+            .store()
+            .webxdc_state()
+            .instance(owner_app.account, &owner_app.instance)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .channel_app_instance(&owner.device, room_id, channel_id, create, 9_000)
+            .unwrap()
+            .is_none()
+    );
+}

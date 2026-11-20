@@ -55,9 +55,9 @@ pub(crate) const POSTING_TIMELINE: u8 = 0x10;
 pub(crate) const POSTING_UNREAD_COUNTERS: u8 = 0x11;
 /// `RoomScopedIndexTable::MessageIds`'s tag in [`POSTINGS`].
 pub(crate) const POSTING_MESSAGE_IDS: u8 = 0x12;
-/// `RoomScopedIndexTable::AppUpdates`'s tag in [`POSTINGS`], owned by the
+/// `RoomScopedIndexTable::AppUpdateQueue`'s tag in [`POSTINGS`], owned by the
 /// mini app instance message's create.
-pub(crate) const POSTING_APP_UPDATES: u8 = 0x13;
+pub(crate) const POSTING_APP_UPDATE_QUEUE: u8 = 0x13;
 /// `RoomScopedIndexTable::EpochContent`'s tag in [`POSTINGS`].
 pub(crate) const POSTING_EPOCH_CONTENT: u8 = 0x20;
 

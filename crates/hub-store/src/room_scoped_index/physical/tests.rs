@@ -19,7 +19,7 @@ const MAPPED: [(RoomScopedIndexTable, usize); 9] = [
     (RoomScopedIndexTable::UnreadCounters, 64),
     (RoomScopedIndexTable::MessageIds, 104),
     (RoomScopedIndexTable::EpochContent, 64),
-    (RoomScopedIndexTable::AppUpdates, 72),
+    (RoomScopedIndexTable::AppUpdateQueue, 72),
     (RoomScopedIndexTable::ChainPositions, 108),
     (RoomScopedIndexTable::Chains, 68),
 ];

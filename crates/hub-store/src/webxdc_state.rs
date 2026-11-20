@@ -326,17 +326,6 @@ fn cursor_key(
     key
 }
 
-/// account || instance || the lane update's operation id.
-fn lane_applied_key(
-    account: AccountId,
-    instance: &WebxdcInstanceId,
-    operation: RoomOperationId,
-) -> Vec<u8> {
-    let mut key = update_prefix(account, instance);
-    key.extend_from_slice(operation.as_bytes());
-    key
-}
-
 fn rate_key(account: AccountId, instance: &WebxdcInstanceId, author_account: AccountId) -> Vec<u8> {
     let mut key = update_prefix(account, instance);
     key.extend_from_slice(author_account.as_bytes());
@@ -1205,32 +1194,16 @@ impl<'store> WebxdcStateRepository<'store> {
         Ok(outcome)
     }
 
-    /// Webxdc S5: whether this device already judged the channel lane update `operation` of
-    /// a channel instance: a point read, so a sync decrypts only what arrived since.
-    pub fn lane_update_applied(
-        &self,
-        account: AccountId,
-        instance: &WebxdcInstanceId,
-        operation: RoomOperationId,
-    ) -> Result<bool, WebxdcStateError> {
-        let read = self.store.database().begin_read()?;
-        Ok(read
-            .open_table(schema::WEBXDC_LANE_APPLIED)?
-            .get(lane_applied_key(account, instance, operation).as_slice())?
-            .is_some())
-    }
-
-    /// Webxdc S5: judge one channel lane update of a channel instance, in one write: append it
-    /// as [`Self::append_update`] does and remember `operation` as judged, whatever the
-    /// outcome, so it is never judged twice. The caller has checked that the channel admitted
-    /// it with effect and decrypted it; the author is the lane's signed author.
+    /// Webxdc S5: apply one channel lane update of a channel instance, in one write, as
+    /// [`Self::append_update`] does. The caller has checked that the channel admitted it with
+    /// effect and decrypted it; the author is the lane's signed author. A second apply of the
+    /// same update is a duplicate.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_lane_update(
         &self,
         key: &hub_crypto::WebxdcStorageKey,
         account: AccountId,
         instance: &WebxdcInstanceId,
-        operation: RoomOperationId,
         author_account: AccountId,
         author_device: DeviceId,
         update: &hub_core::webxdc::DirectMessageAppUpdate,
@@ -1261,10 +1234,6 @@ impl<'store> WebxdcStateRepository<'store> {
         } else {
             WebxdcUpdateOutcome::UnknownInstance
         };
-        write.open_table(schema::WEBXDC_LANE_APPLIED)?.insert(
-            lane_applied_key(account, instance, operation).as_slice(),
-            [].as_slice(),
-        )?;
         write.commit()?;
         Ok(outcome)
     }
@@ -1660,20 +1629,6 @@ pub(crate) fn delete_instance_in_write(
             table.remove(row_key.as_slice())?;
         }
     }
-    {
-        let mut table = write.open_table(schema::WEBXDC_LANE_APPLIED)?;
-        let mut keys = Vec::new();
-        for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
-            let (row_key, _) = entry?;
-            if !row_key.value().starts_with(&prefix) {
-                break;
-            }
-            keys.push(row_key.value().to_vec());
-        }
-        for row_key in keys {
-            table.remove(row_key.as_slice())?;
-        }
-    }
     write
         .open_table(schema::WEBXDC_INSTANCES)?
         .remove(key.as_slice())?;
@@ -2021,10 +1976,10 @@ mod tests {
         KEY.get_or_init(|| hub_crypto::WebxdcStorageKey::for_device(test_device()))
     }
 
-    /// Webxdc S5: a channel instance judges each lane update once, takes author sequences
-    /// above what this device already wrote there, and forgetting it drops its markers.
+    /// Webxdc S5: a channel instance applies a lane update once, takes author sequences above
+    /// what this device already wrote there, and forgetting it drops it.
     #[test]
-    fn a_channel_instance_judges_each_lane_update_once_and_never_reissues_a_sequence() {
+    fn a_channel_instance_applies_a_lane_update_once_and_never_reissues_a_sequence() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         let mut channel = record();
@@ -2041,19 +1996,12 @@ mod tests {
                 .unwrap();
         let update: hub_core::webxdc::DirectMessageAppUpdate =
             hub_core::codec::decode_canonical_body(&body).unwrap();
-        let operation = RoomOperationId::from_bytes([0x25; 32]);
-        assert!(
-            !state
-                .lane_update_applied(ACCOUNT, &INSTANCE, operation)
-                .unwrap()
-        );
         assert!(matches!(
             state
                 .apply_lane_update(
                     test_key(),
                     ACCOUNT,
                     &INSTANCE,
-                    operation,
                     ACCOUNT,
                     DEVICE,
                     &update,
@@ -2062,10 +2010,19 @@ mod tests {
                 .unwrap(),
             WebxdcUpdateOutcome::Inserted { .. }
         ));
-        assert!(
+        assert_eq!(
             state
-                .lane_update_applied(ACCOUNT, &INSTANCE, operation)
-                .unwrap()
+                .apply_lane_update(
+                    test_key(),
+                    ACCOUNT,
+                    &INSTANCE,
+                    ACCOUNT,
+                    DEVICE,
+                    &update,
+                    1_000
+                )
+                .unwrap(),
+            WebxdcUpdateOutcome::Duplicate
         );
         // The row starts at 1, but the device already wrote sequence 5 here.
         assert_eq!(
@@ -2081,11 +2038,6 @@ mod tests {
             7
         );
         assert!(state.forget_instance(ACCOUNT, &INSTANCE).unwrap());
-        assert!(
-            !state
-                .lane_update_applied(ACCOUNT, &INSTANCE, operation)
-                .unwrap()
-        );
         assert!(state.instance(ACCOUNT, &INSTANCE).unwrap().is_none());
     }
 

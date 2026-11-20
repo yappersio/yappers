@@ -22,10 +22,12 @@
 //! nothing else per update.
 //!
 //! [`ScopedRoomUseCases::sync_channel_app`] materializes an instance's updates
-//! into the local mini app store, oldest signed first: only updates with
-//! effect, never one of an account the local account blocks (it waits and
-//! applies after an unblock), each decrypted once (the store remembers which
-//! it judged). The author and device are the lane's signed ones, the sequence
+//! into the local mini app store from the instance's queue
+//! (`index::queued_app_updates`): what this device stored, or saw gain effect,
+//! since the last pass, oldest signed first, so a pass costs the new updates.
+//! Only updates with effect apply; one of an account the local account blocks
+//! stays queued and applies after an unblock; each judged one leaves the queue.
+//! A deleted instance message ends the instance. The author and device are the lane's signed ones, the sequence
 //! the author's; the store's per-author ledger bounds each remote author and
 //! exempts the local account, as in a DM. No work happens per member.
 
@@ -65,11 +67,15 @@ use crate::StateInvalidationScope;
 /// What one [`ScopedRoomUseCases::sync_channel_app`] pass did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChannelAppSync {
+    /// Queued updates it read: what arrived or gained effect since the last
+    /// pass, and what still waits (a blocked author's, one whose object is not
+    /// here yet).
+    pub read: usize,
     /// Updates newly stored for the app.
     pub applied: usize,
     /// Updates judged and refused by the store (bound, conflict, not JSON).
     pub refused: usize,
-    /// Updates of blocked authors left waiting.
+    /// Updates of blocked authors left waiting in the queue.
     pub held: usize,
 }
 
@@ -154,33 +160,52 @@ impl ScopedRoomUseCases {
         else {
             return Err(ScopedRoomError::AppInstanceNotFound);
         };
+        // The app lives as long as its message: a moderator's (or the author's) delete
+        // ends it here, and nothing is applied to it after.
+        if self
+            .resolve_message(room_id, channel_id, create_operation_id)?
+            .is_none_or(|message| message.deleted)
+        {
+            self.app
+                .store()
+                .webxdc_state()
+                .forget_instance(record.account, &record.instance)?;
+            return Err(ScopedRoomError::AppInstanceNotFound);
+        }
         let store = self.app.store();
         let webxdc = store.webxdc_state();
         let key = WebxdcStorageKey::for_device(device);
         let mut sync = ChannelAppSync::default();
-        for (signed_at_ms, operation_id) in index::indexed_app_updates(store, create_operation_id)?
-        {
-            if webxdc.lane_update_applied(record.account, &record.instance, operation_id)? {
-                continue;
-            }
-            let Some(operation) = index::indexed_app_update(store, channel_id, operation_id)?
-            else {
-                continue;
+        let queued = index::queued_app_updates(store, create_operation_id)?;
+        sync.read = queued.len();
+        let mut done = Vec::with_capacity(queued.len());
+        for (signed_at_ms, operation_id) in queued {
+            let operation = match index::indexed_app_update(store, channel_id, operation_id)? {
+                index::AppUpdateRead::Shown(operation) => operation,
+                index::AppUpdateRead::Gone => {
+                    done.push((signed_at_ms, operation_id));
+                    continue;
+                }
+                index::AppUpdateRead::Later => continue,
             };
             let body = &operation.unsigned.id_body;
             if blocks::is_blocked(&self.app, body.author_account_id) {
                 sync.held += 1;
                 continue;
             }
-            let Some(update) = self.open_app_update(device, room_id, channel_id, &operation)?
-            else {
-                continue;
+            let update = match self.open_app_update(device, room_id, channel_id, &operation)? {
+                LaneUpdate::Opened(update) => update,
+                LaneUpdate::Later => continue,
+                LaneUpdate::Malformed => {
+                    done.push((signed_at_ms, operation_id));
+                    sync.refused += 1;
+                    continue;
+                }
             };
             match webxdc.apply_lane_update(
                 &key,
                 record.account,
                 &record.instance,
-                operation_id,
                 body.author_account_id,
                 body.author_device_id,
                 &update,
@@ -190,7 +215,9 @@ impl ScopedRoomUseCases {
                 WebxdcUpdateOutcome::Duplicate => {}
                 _ => sync.refused += 1,
             }
+            done.push((signed_at_ms, operation_id));
         }
+        index::dequeue_app_updates(store, room_id, create_operation_id, &done)?;
         if sync.applied > 0 {
             self.app
                 .publish_webxdc_update(record.account, &record.instance);
@@ -428,38 +455,52 @@ impl ScopedRoomUseCases {
     }
 
     /// The update body `operation` carries, an `APP_UPDATE` this device
-    /// stores with effect: `None` while its object or epoch key is not here,
-    /// or when it does not decode (a member may publish any bytes; a bad one
-    /// never stops the others).
+    /// stores with effect: [`LaneUpdate::Later`] while its object or epoch key
+    /// is not here, [`LaneUpdate::Malformed`] when it does not decode (a member
+    /// may publish any bytes; a bad one never stops the others).
     fn open_app_update(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
         operation: &hub_core::room_scoped_operation::SignedRoomScopedOperation,
-    ) -> Result<Option<DirectMessageAppUpdate>, ScopedRoomError> {
+    ) -> Result<LaneUpdate, ScopedRoomError> {
         let publication = decode_scoped_channel_publication(operation)?;
         if publication.kind != ChannelPublicationKind::APP_UPDATE {
-            return Ok(None);
+            return Ok(LaneUpdate::Malformed);
         }
         let digest = hub_core::channel_object::derive_channel_object_commitment_digest(
             &publication.commitment,
         )?;
         let Some(object) = self.app.store().room_scoped_object(digest)? else {
-            return Ok(None);
+            return Ok(LaneUpdate::Later);
         };
         let Some(epoch_key) =
             self.resolve_channel_epoch_key(room_id, channel_id, device, publication.epoch_id)?
         else {
-            return Ok(None);
+            return Ok(LaneUpdate::Later);
         };
         let plaintext = hub_crypto::open_channel_object_with_epoch(
             &epoch_key,
             &publication.commitment,
             &object.ciphertext,
         )?;
-        Ok(hub_core::codec::decode_canonical_body::<DirectMessageAppUpdate>(&plaintext).ok())
+        Ok(
+            match hub_core::codec::decode_canonical_body::<DirectMessageAppUpdate>(&plaintext) {
+                Ok(update) => LaneUpdate::Opened(update),
+                Err(_) => LaneUpdate::Malformed,
+            },
+        )
     }
+}
+
+/// What one queued update's object reads as.
+enum LaneUpdate {
+    Opened(DirectMessageAppUpdate),
+    /// Its object or epoch key is not here yet: it stays queued.
+    Later,
+    /// It does not decode: judged, never applied.
+    Malformed,
 }
 
 /// The instance row of a channel message `create_operation_id` by `created_by`

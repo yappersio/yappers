@@ -143,7 +143,7 @@ use hub_room::{
 };
 use hub_store::{
     LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, RoomScopedReadMarkerPosition,
-    Store, anchor_times_key, anchor_times_value, app_updates_key, chain_positions_key,
+    Store, anchor_times_key, anchor_times_value, app_update_queue_key, chain_positions_key,
     chain_touches_key, content_key, epoch_content_key, fallout_key, fingerprints_key,
     held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key, late_unread_key,
     late_unread_range, loss_snapshots_key, mentions_key, message_ids_key, messages_key,
@@ -544,7 +544,7 @@ pub(super) enum ContentKind {
     Unknown,
     Anchored,
     /// A mini app state update (webxdc): judged as a message, listed
-    /// nowhere; its instance's posting ([`Table::AppUpdates`]) finds it.
+    /// nowhere; it waits in its instance's queue ([`Table::AppUpdateQueue`]).
     AppUpdate,
 }
 
@@ -4405,19 +4405,28 @@ impl<'a> IndexBatch<'a> {
                     self.write_seal(&operation, &row)?;
                 }
             }
+            // One that gains effect waits again for its app, which may have judged it
+            // without effect and let it go.
+            ContentKind::AppUpdate => {
+                if !was_effective && standing == ContentStanding::Effective {
+                    let operation = self
+                        .operation(row.chain.lane_scope, operation_id)?
+                        .ok_or_else(corrupt)?;
+                    self.store_app_update(&operation, &row)?;
+                }
+            }
             ContentKind::Opened
             | ContentKind::Attachment
-            | ContentKind::AppUpdate
             | ContentKind::Unknown
             | ContentKind::Anchored => {}
         }
         Ok(())
     }
 
-    /// Writes the posting of `operation`, a mini app update stored as
-    /// `row`, under the create its publication names: what opening that app
-    /// reads ([`indexed_app_updates`]). Like the epoch posting it is written
-    /// once, whatever the row's standing; the reader judges the row.
+    /// Queues `operation`, a mini app update stored as `row`, under the
+    /// create its publication names, for that app's next sync
+    /// ([`queued_app_updates`]). Written whatever the row's standing; the
+    /// sync judges the row.
     fn store_app_update(
         &mut self,
         operation: &SignedRoomScopedOperation,
@@ -4428,8 +4437,8 @@ impl<'a> IndexBatch<'a> {
             .and_then(|publication| publication.original_create_operation_id)
             .ok_or_else(corrupt)?;
         self.rows.put(
-            Table::AppUpdates,
-            &app_updates_key(
+            Table::AppUpdateQueue,
+            &app_update_queue_key(
                 instance_create,
                 row.created_at_ms,
                 operation.unsigned.operation_id,
@@ -8832,22 +8841,23 @@ pub(super) fn mirror_indexed_attachment(
     }))
 }
 
-/// The mini app updates stored under the instance message
+/// The mini app updates waiting in the queue of the instance message
 /// `instance_create`, oldest first (by signed time, then id), each as
-/// `(created_at_ms, operation id)`: one prefix range of the instance's
-/// postings, whatever their standing ([`indexed_app_update`] judges each).
-pub(super) fn indexed_app_updates(
+/// `(created_at_ms, operation id)`: one prefix range, whatever their
+/// standing ([`indexed_app_update`] judges each). Only what arrived, or
+/// gained effect, since the app's last sync is there.
+pub(super) fn queued_app_updates(
     store: &Store,
     instance_create: RoomOperationId,
 ) -> Result<Vec<(u64, RoomOperationId)>, ScopedRoomError> {
-    let start = app_updates_key(instance_create, 0, RoomOperationId::from_bytes(ZERO_ID));
-    let end = app_updates_key(
+    let start = app_update_queue_key(instance_create, 0, RoomOperationId::from_bytes(ZERO_ID));
+    let end = app_update_queue_key(
         instance_create,
         u64::MAX,
         RoomOperationId::from_bytes(MAX_ID),
     );
     store
-        .room_scoped_index_range(Table::AppUpdates, &start, &end, usize::MAX)?
+        .room_scoped_index_range(Table::AppUpdateQueue, &start, &end, usize::MAX)?
         .into_iter()
         .map(|(key, _)| {
             let mut input = RowReader(&key);
@@ -8860,35 +8870,65 @@ pub(super) fn indexed_app_updates(
         .collect()
 }
 
-/// The mini app update `operation_id` in `channel_id`, when this device
-/// stores it with effect: its content row says so and the channel's
-/// permissions are settled. `None` for one without effect -- written after
-/// its author lost `send_message` or write access, was kicked or banned, or
-/// on a lane a denial cut -- and for any other operation.
+/// Removes the judged updates `done` from the queue of `instance_create` in
+/// `room_id`, in one write.
+pub(super) fn dequeue_app_updates(
+    store: &Store,
+    room_id: RoomId,
+    instance_create: RoomOperationId,
+    done: &[(u64, RoomOperationId)],
+) -> Result<(), ScopedRoomError> {
+    let mut delta = RoomScopedIndexDelta::for_room(room_id);
+    for (created_at_ms, operation_id) in done {
+        delta.delete(
+            Table::AppUpdateQueue,
+            &app_update_queue_key(instance_create, *created_at_ms, *operation_id),
+        );
+    }
+    store.commit_room_scoped_index(&delta)?;
+    Ok(())
+}
+
+/// What the sync of a channel mini app makes of one queued update.
+pub(super) enum AppUpdateRead {
+    /// Stored with effect in the app's channel: apply it.
+    Shown(Box<SignedRoomScopedOperation>),
+    /// Without effect (written after its author lost `send_message` or write
+    /// access, was kicked or banned, on a lane a denial cut), held on its
+    /// epoch or time, or not an update of this channel: let it go. One that
+    /// gains effect later is queued again by the index.
+    Gone,
+    /// The channel's permissions are not settled yet, or its operation is not
+    /// here: keep it queued.
+    Later,
+}
+
+/// [`AppUpdateRead`] for the queued update `operation_id` of `channel_id`:
+/// one point read of its content row and one of its operation.
 pub(super) fn indexed_app_update(
     store: &Store,
     channel_id: RoomChannelId,
     operation_id: RoomOperationId,
-) -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
+) -> Result<AppUpdateRead, ScopedRoomError> {
     let Some(raw) = store.room_scoped_index_get(Table::Content, &content_key(operation_id))? else {
-        return Ok(None);
+        return Ok(AppUpdateRead::Later);
     };
     let row = ContentRow::decode(&raw)?;
     if row.kind != ContentKind::AppUpdate
         || row.standing != ContentStanding::Effective
         || row.chain.lane.channel_id != channel_id
     {
-        return Ok(None);
+        return Ok(AppUpdateRead::Gone);
     }
     let Some(operation) =
         store.room_scoped_durable_operation(row.chain.lane_scope, operation_id)?
     else {
-        return Ok(None);
+        return Ok(AppUpdateRead::Later);
     };
     if permission_scope_dirty(store, operation.unsigned.id_body.scope.room_id, channel_id)? {
-        return Ok(None);
+        return Ok(AppUpdateRead::Later);
     }
-    Ok(Some(operation))
+    Ok(AppUpdateRead::Shown(Box::new(operation)))
 }
 
 pub(super) fn indexed_attachment(
@@ -10922,7 +10962,7 @@ pub(super) fn anchor_times_rows_for_test(store: &Store) -> Result<usize, ScopedR
 /// content table, not the fallout queue, the index meta or this device's
 /// own snapshots and refusals.
 #[cfg(test)]
-pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 19] = [
+pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 18] = [
     Table::ChainPositions,
     Table::LaneAnchors,
     Table::AnchorTimes,
@@ -10936,7 +10976,6 @@ pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 19] = [
     Table::ChainTouches,
     Table::MessageIds,
     Table::EpochContent,
-    Table::AppUpdates,
     Table::KeyGrants,
     Table::SealRecipients,
     Table::KeyHistoryGrants,
