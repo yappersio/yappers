@@ -467,12 +467,31 @@ pub(super) fn reduce_peer(
 /// P-2: the ordinary refresh. It reads the header and dirty marks, reduces only the peers the
 /// account part says moved, and publishes their rows with per-peer compare-and-swap. A friend
 /// request costs one peer row and the account core; a profile edit costs the header alone.
+///
+/// SW-23: a relationship publication in flight holds its gate until it publishes its own view;
+/// an ordinary refresh refuses meanwhile, exactly as the whole-view rebuild does, so no friend
+/// decision reads or publishes a view that races it. Only the publication itself refreshes
+/// under its own gate (`gate` is [`super::PublicationGate::OwnPublication`]).
 pub(super) fn refresh_account_view(
     app: &crate::HubApp,
     account_id: AccountId,
+    gate: super::PublicationGate,
 ) -> Result<Option<Arc<hub_store::CurrentAccountView>>, super::RebuildAccountViewError> {
     let store = app.store();
+    let within_own_publication = gate == super::PublicationGate::OwnPublication;
     for _ in 0..super::VIEW_PUBLICATION_ATTEMPTS {
+        if !within_own_publication
+            && store
+                .account_views()
+                .publication_in_flight(account_id)
+                .map_err(hub_store::AccountViewCheckpointStoreError::from)?
+        {
+            return Err(super::RebuildAccountViewError::Prepare(Box::new(
+                AccountViewPublicationError::Store(
+                    hub_store::AccountViewEvidenceStoreError::PublicationInFlight,
+                ),
+            )));
+        }
         let snapshot = store.account_views().refresh_state(account_id)?;
         if snapshot.header.is_some() && snapshot.dirty.is_empty() {
             return Ok(store
@@ -618,6 +637,7 @@ pub(super) fn refresh_account_view(
             unrelated_blocks,
             unrelated_intervals,
             reserved_peers: reserved,
+            within_own_publication,
         };
         let Some(outcome) = store
             .account_views()

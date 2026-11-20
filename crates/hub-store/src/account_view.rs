@@ -273,6 +273,9 @@ pub struct AccountViewRefreshWrite {
     pub unrelated_blocks: BTreeMap<AccountId, OperationId>,
     pub unrelated_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
     pub reserved_peers: std::collections::BTreeSet<AccountId>,
+    /// SW-23: `true` only for the refresh a relationship publication runs under its own gate;
+    /// every other refresh loses while any publication of the account is in flight.
+    pub within_own_publication: bool,
 }
 
 /// The rows a committed refresh published, for the in-memory fold.
@@ -1402,6 +1405,19 @@ impl<'store> AccountViewRepository<'store> {
         load_peer_evidence_from_read(&read, account_id, peer_account)
     }
 
+    /// SW-23: whether a relationship publication of `account_id` is in flight -- staged, its gate
+    /// held, its own view not yet published. Every gate a reservation holds has its marker row,
+    /// keyed by the account first, so this is one bounded range read, never a walk over the
+    /// account's relationships. An ordinary view refresh refuses while it answers `true`, as the
+    /// whole-view rebuild does.
+    pub fn publication_in_flight(&self, account_id: AccountId) -> Result<bool, StoreError> {
+        let read = self.store.database().begin_read()?;
+        Ok(publication_marker_present(
+            &read.open_table(schema::RELATIONSHIP_PUBLICATION)?,
+            account_id,
+        )?)
+    }
+
     /// One pair's request evidence for a block or a re-sync: [`Self::load_peer_evidence_in_read`]
     /// through the pair-keyed reservation row, but `None` when the account holds no reservation
     /// for `peer_account` -- a stranger has no relationship evidence at all. Point reads only, so
@@ -1468,6 +1484,17 @@ impl<'store> AccountViewRepository<'store> {
         write_rows: &AccountViewRefreshWrite,
     ) -> Result<Option<AccountViewRefreshOutcome>, AccountViewCheckpointStoreError> {
         let write = crate::durable_write(&self.store.database())?;
+        // SW-23: a relationship publication staged after the refresh read its evidence holds
+        // its gate until it publishes its own view; the refresh loses and its next attempt
+        // refuses up front ([`Self::publication_in_flight`]).
+        if !write_rows.within_own_publication
+            && publication_marker_present(
+                &write.open_table(schema::RELATIONSHIP_PUBLICATION)?,
+                account_id,
+            )?
+        {
+            return Ok(None);
+        }
         let mut state = rows::read_state_in_write(&write, account_id)?
             .unwrap_or_else(|| AccountViewState::empty(account_id));
         let header_rebuilt = write_rows.header.is_some();
@@ -2020,6 +2047,20 @@ fn load_evidence_in_read(
         false,
         EvidenceScope::Full,
     )
+}
+
+/// Whether `table` (the relationship publication markers) holds any marker of `account_id`.
+fn publication_marker_present(
+    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    account_id: AccountId,
+) -> Result<bool, redb::StorageError> {
+    let start = keys::publication_key(account_id, PacketId::from_bytes([0; 32]));
+    let end = keys::publication_key(account_id, PacketId::from_bytes([0xff; 32]));
+    Ok(table
+        .range(start.as_slice()..=end.as_slice())?
+        .next()
+        .transpose()?
+        .is_some())
 }
 
 /// The generation-one relationship document of the pair and its id: the key every per-peer

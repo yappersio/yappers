@@ -678,7 +678,8 @@ fn staged_growth_admission(
     let peer = candidate.staging.relationship_descriptor.peer_account;
     // The account core carries the evidence revision the write checks; the current view's
     // counters answer growth, so no relationship peer's rows are read.
-    let view = app.current_view(local)?;
+    // It holds its own gate here, so it reads past it.
+    let view = app.current_view_within_own_publication(local)?;
     let evidence = store
         .account_views()
         .load_account_evidence_in_read(local)

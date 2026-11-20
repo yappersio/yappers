@@ -2406,11 +2406,12 @@ fn send_dm(
 }
 
 /// MEDIUM-4: Alice is friends with Bob and Carol. A burst of Carol's evidence writes on Alice's
-/// device keeps every view from publishing past the send's whole deadline
-/// ([`crate::ACCOUNT_VIEW_WAIT`]): the desktop's wait for a current view gives up. A DM to Bob
-/// is still sent, the stored-view send and the waiting one alike, against the view last
-/// published. Bob's removal reaches Alice during the burst, its publication still in flight: a
-/// DM to Bob is refused from then on, and nothing is queued.
+/// device meets every view refresh about to run. The per-peer refresh reads Carol's row after
+/// each write, so the burst no longer keeps the view from publishing (the whole-view rebuild it
+/// was written against lost every compare-and-swap); a DM to Bob is sent through it, the
+/// stored-view send and the waiting one alike. Bob's removal reaches Alice during the burst, its
+/// publication still in flight: the view refuses until it publishes (SW-23), a DM to Bob is
+/// refused from then on, and nothing is queued.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dm_to_a_friend_is_sent_through_a_burst_of_other_peers_evidence() {
     let alice = local_account(ALICE_WORDS, "burst-alice", 33).await;
@@ -2421,27 +2422,17 @@ async fn a_dm_to_a_friend_is_sent_through_a_burst_of_other_peers_evidence() {
 
     let burst = EvidenceBurst::start(&alice, &carol);
     assert!(
-        !alice.app.await_current_account_view(
+        alice.app.await_current_account_view(
             alice.account_id,
             std::time::Instant::now() + crate::ACCOUNT_VIEW_WAIT
         ),
-        "no view publishes within the send's deadline"
+        "another peer's burst does not keep the per-peer view from publishing"
     );
     let defeated = burst.writes();
     assert!(defeated >= 2, "the burst met a rebuild about to publish");
     for (at_ms, stored) in [(4_000, true), (4_100, false)] {
         send_dm(&alice, &bob, at_ms, stored).expect("the DM to Bob is sent");
     }
-    assert!(
-        alice
-            .app
-            .store()
-            .account_views()
-            .materialize_current_checkpoint(alice.account_id)
-            .unwrap()
-            .is_none(),
-        "the burst still keeps any view from publishing"
-    );
 
     let removal = bob
         .app

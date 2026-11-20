@@ -325,7 +325,9 @@ impl HubApp {
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
         for _ in 0..VIEW_PUBLICATION_ATTEMPTS {
             run_rebuilt_view_pre_publish_hook(self, account_id);
-            if let Some(view) = peer_reduction::refresh_account_view(self, account_id)? {
+            if let Some(view) =
+                peer_reduction::refresh_account_view(self, account_id, PublicationGate::Honour)?
+            {
                 let checkpoint = view.materialize_checkpoint().map_err(|error| {
                     RebuildAccountViewError::Store(AccountViewCheckpointStoreError::Store(error))
                 })?;
@@ -381,6 +383,32 @@ impl HubApp {
         })
     }
 
+    /// The view a relationship publication reads while it holds its own gate: the stored view
+    /// while current, else the per-peer refresh run past that gate. Every other reader takes
+    /// [`Self::current_view`], which refuses while any publication is in flight (SW-23).
+    pub(crate) fn current_view_within_own_publication(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Arc<hub_store::CurrentAccountView>, RebuildAccountViewError> {
+        if let Some(view) = self.store().account_views().current_view(account_id)? {
+            return Ok(Arc::new(view));
+        }
+        retry_view_publication(|| {
+            for _ in 0..VIEW_PUBLICATION_ATTEMPTS {
+                if let Some(view) = peer_reduction::refresh_account_view(
+                    self,
+                    account_id,
+                    PublicationGate::OwnPublication,
+                )? {
+                    return Ok(view);
+                }
+            }
+            Err(RebuildAccountViewError::Store(
+                AccountViewCheckpointStoreError::CandidateChanged,
+            ))
+        })
+    }
+
     /// [`Self::current_view`]'s rebuild step: the per-peer refresh, never a whole checkpoint.
     fn rebuild_current_view(
         &self,
@@ -388,7 +416,9 @@ impl HubApp {
     ) -> Result<Arc<hub_store::CurrentAccountView>, RebuildAccountViewError> {
         for _ in 0..VIEW_PUBLICATION_ATTEMPTS {
             run_rebuilt_view_pre_publish_hook(self, account_id);
-            if let Some(view) = peer_reduction::refresh_account_view(self, account_id)? {
+            if let Some(view) =
+                peer_reduction::refresh_account_view(self, account_id, PublicationGate::Honour)?
+            {
                 return Ok(view);
             }
         }
@@ -488,6 +518,16 @@ impl HubApp {
         &self,
         account_id: AccountId,
     ) -> Result<Option<Arc<hub_store::CurrentAccountView>>, AccountViewCheckpointStoreError> {
+        // SW-23: while a relationship publication is in flight the stored view is not current,
+        // as for the whole-view rebuild: its evidence includes the held gate. The read then
+        // goes through the refresh, which refuses until that publication publishes its view.
+        if self
+            .store()
+            .account_views()
+            .publication_in_flight(account_id)?
+        {
+            return Ok(None);
+        }
         Ok(self
             .store()
             .account_views()
@@ -713,6 +753,12 @@ pub(crate) fn assert_rows_match_oracle(store: &Store, account_id: AccountId) {
         return;
     }
     ORACLE_RUNS.with(|runs| runs.set(runs.get() + 1));
+    // The rows and the oracle are read one after the other; a concurrent evidence write in
+    // between (another thread's accept) leaves the rows stale, not wrong, and the publication
+    // that follows it runs its own oracle. Only one evidence revision is compared.
+    let Ok(revision) = store.account_views().evidence_revision(account_id) else {
+        panic!("account-view oracle could not read the evidence revision");
+    };
     let oracle = match prepare_rebuilt_account_view(store, account_id) {
         Ok(oracle) => oracle,
         // The oracle reads complete evidence, which a relationship publication still in flight
@@ -726,8 +772,11 @@ pub(crate) fn assert_rows_match_oracle(store: &Store, account_id: AccountId) {
     let rows = store
         .account_views()
         .materialize_current_checkpoint(account_id)
-        .unwrap_or_else(|error| panic!("account-view oracle rows failed: {error}"))
-        .expect("account-view oracle has a current view");
+        .unwrap_or_else(|error| panic!("account-view oracle rows failed: {error}"));
+    if store.account_views().evidence_revision(account_id).ok() != Some(revision) {
+        return;
+    }
+    let rows = rows.expect("account-view oracle has a current view");
     assert_eq!(
         rows.as_ref(),
         oracle.checkpoint.checkpoint(),
@@ -749,6 +798,15 @@ pub(crate) fn retry_view_publication<T>(
         }
     }
     rebuild()
+}
+
+/// SW-23: whether a per-peer refresh honours the relationship publication gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PublicationGate {
+    /// An ordinary reader: refused while any publication of the account is in flight.
+    Honour,
+    /// The publication itself, reading under the gate it holds.
+    OwnPublication,
 }
 
 /// Whether `error` is a view publication that lost to another write of the account's evidence
