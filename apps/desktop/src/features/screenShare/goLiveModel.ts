@@ -103,6 +103,14 @@ export function offersVideoDevice(capabilities: ScreenShareCapabilities): boolea
 }
 
 /**
+ * Whether this device can go live at all: it captures its screen, or streams a video device
+ * (Linux's WebKitGTK streams a camera but captures no screen in the page).
+ */
+export function canGoLive(capabilities: ScreenShareCapabilities): boolean {
+  return capabilities.canCapture || offersVideoDevice(capabilities);
+}
+
+/**
  * The presets a person may pick for `surface`: those an encoder takes here, within privacy
  * mode's limits.
  */

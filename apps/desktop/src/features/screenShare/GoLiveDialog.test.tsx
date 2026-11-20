@@ -74,6 +74,7 @@ function render({
   open = true,
   locale = "en",
   offersDevice = false,
+  offersScreen = true,
   devices = null,
 }: {
   caps?: ScreenShareCapabilities;
@@ -86,6 +87,7 @@ function render({
   open?: boolean;
   locale?: "en" | "tr";
   offersDevice?: boolean;
+  offersScreen?: boolean;
   devices?: VideoInput[] | null;
 } = {}): string {
   return inLocale(
@@ -99,6 +101,7 @@ function render({
       privacyMode={privacyMode}
       soundAvailable={soundAvailable}
       offersDevice={offersDevice}
+      offersScreen={offersScreen}
       devices={devices}
       loading={loading}
       working={working}
@@ -341,6 +344,18 @@ describe("GoLiveDialogView", () => {
       devices: [{ deviceId: "obs", label: "OBS Virtual Camera" }],
     });
     expect(words(denied)).toContain("Allow camera access for Yappers in your system settings.");
+  });
+
+  it("offers only the video device where the screen is not captured (Linux)", () => {
+    const html = render({
+      offersDevice: true,
+      offersScreen: false,
+      choice: { ...CHOICE, surface: "device", deviceId: "obs" },
+      devices: [{ deviceId: "obs", label: "OBS Virtual Camera" }],
+    });
+    expect(byRole(html, "radio", "Video device")).not.toBeNull();
+    expect(byRole(html, "radio", "Screen")).toBeNull();
+    expect(byRole(html, "radio", "Window")).toBeNull();
   });
 });
 

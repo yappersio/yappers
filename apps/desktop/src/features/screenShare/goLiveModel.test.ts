@@ -7,6 +7,7 @@ import {
   PRIVACY_DEFAULT_QUALITY,
   SHARE_SURFACES,
   bestForForFrameRate,
+  canGoLive,
   deviceToStream,
   initialChoice,
   nearestQuality,
@@ -406,5 +407,13 @@ describe("a video device", () => {
     });
     expect(readGoLiveChoice(storage)).toMatchObject({ surface: "device", deviceId: "obs" });
     expect(SHARE_SURFACES).toContain("device");
+  });
+
+  it("lets a device go live that streams a video device but captures no screen (Linux)", () => {
+    const caps = capabilities();
+    expect(canGoLive(caps)).toBe(true);
+    const linux = { ...caps, canCapture: false, devicePresets: caps.presets };
+    expect(canGoLive(linux)).toBe(true);
+    expect(canGoLive({ ...linux, devicePresets: [] })).toBe(false);
   });
 });

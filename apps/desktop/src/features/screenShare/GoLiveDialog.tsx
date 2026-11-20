@@ -158,6 +158,8 @@ export interface GoLiveDialogViewProps {
   soundAvailable: boolean;
   /** This device streams a video device: the third card is offered. */
   offersDevice?: boolean;
+  /** This device captures its screen: Screen and Window are offered (not on Linux's WebKitGTK). */
+  offersScreen?: boolean;
   /** The video devices to choose from; `null` while they are listed. */
   devices?: readonly VideoInput[] | null;
   /** The device list opened: names may need the camera allowed first. */
@@ -192,6 +194,7 @@ export function GoLiveDialogView({
   privacyMode,
   soundAvailable,
   offersDevice = false,
+  offersScreen = true,
   devices = null,
   onDevicesOpen,
   loading,
@@ -209,18 +212,22 @@ export function GoLiveDialogView({
   const ready =
     !loading && choice.quality !== null && (!device || choice.deviceId !== null);
   const surfaces = [
-    {
-      value: "monitor",
-      label: text.screen,
-      description: text.screenDescription,
-      preview: <SurfaceArt surface="monitor" />,
-    },
-    {
-      value: "window",
-      label: text.window,
-      description: text.windowDescription,
-      preview: <SurfaceArt surface="window" />,
-    },
+    ...(offersScreen
+      ? [
+        {
+          value: "monitor",
+          label: text.screen,
+          description: text.screenDescription,
+          preview: <SurfaceArt surface="monitor" />,
+        },
+        {
+          value: "window",
+          label: text.window,
+          description: text.windowDescription,
+          preview: <SurfaceArt surface="window" />,
+        },
+      ]
+      : []),
     ...(offersDevice
       ? [
         {
@@ -453,11 +460,14 @@ export function GoLiveDialog({
     const settle = (view: HostView) => {
       if (!current) return;
       const saved = readGoLiveChoice(accountStorage);
-      // A video device this device no longer streams starts at the screen.
-      const surface =
-        saved?.surface === "device" && !offersVideoDevice(view.capabilities)
+      // A source this device no longer offers gives way to one it does: a video device where the
+      // screen is not captured (Linux), else the screen.
+      const wanted = saved?.surface ?? "monitor";
+      const surface: ShareSurface = !view.capabilities.canCapture
+        ? "device"
+        : wanted === "device" && !offersVideoDevice(view.capabilities)
           ? "monitor"
-          : (saved?.surface ?? "monitor");
+          : wanted;
       const offered = offeredPresets(view.capabilities, view.privacyMode, surface);
       setHost(view);
       setChoice(
@@ -556,6 +566,7 @@ export function GoLiveDialog({
       privacyMode={host?.privacyMode ?? false}
       soundAvailable={host?.streamAudio ?? false}
       offersDevice={offersDevice}
+      offersScreen={capabilities.canCapture}
       devices={devices}
       onDevicesOpen={unlockNames}
       loading={host === null}
