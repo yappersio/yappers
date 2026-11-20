@@ -21,6 +21,23 @@ struct Transaction {
     executable: PathBuf,
     version: String,
 }
+/// The installation UI. The release gate's runtime-e2e fixture asks for `/S`
+/// so the installer never puts a window on the owner's screen; a product
+/// update keeps the passive progress window.
+fn installer_mode(silent: bool) -> &'static str {
+    if silent { "/S" } else { "/P" }
+}
+
+#[cfg(feature = "runtime-e2e")]
+fn silent_install() -> bool {
+    std::env::var("HUB_E2E_SILENT_INSTALL").is_ok_and(|value| value == "1")
+}
+
+#[cfg(not(feature = "runtime-e2e"))]
+fn silent_install() -> bool {
+    false
+}
+
 const SWITCH: &str = "--yappers-update-helper";
 const READY: &str = "--yappers-update-ready";
 const HELPER: &str = "yappers-update-helper.exe";
@@ -168,6 +185,9 @@ fn stage_in(
     file.write_all(bytes)
         .and_then(|_| file.sync_all())
         .map_err(|_| "update_disk")?;
+    // The helper opens the staged installer with read sharing only; release this write handle
+    // first or its open fails with a sharing violation before it can write helper.ready.
+    drop(file);
     let transaction = Transaction {
         parent: std::process::id(),
         executable,
@@ -262,7 +282,7 @@ fn run_helper(root: &Path, installer_hash: &str) -> Result<(), Box<dyn std::erro
     // No /R: this helper owns restart, including a startup health acknowledgment.
     let outcome = held.and_then(|_held| {
         Command::new(&installer)
-            .args(["/P", "/UPDATE"])
+            .args([installer_mode(silent_install()), "/UPDATE"])
             // NSIS requires its final /D= argument to remain unquoted, even for Program Files.
             .raw_arg(format!("/D={}", install_dir.display()))
             .status()
@@ -349,6 +369,13 @@ pub fn configuration_ready(app: &AppHandle) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rule 18: the gate's fixture installs silently; a product update keeps its window.
+    #[test]
+    fn the_fixture_can_run_the_installer_without_a_window() {
+        assert_eq!(installer_mode(true), "/S");
+        assert_eq!(installer_mode(false), "/P");
+    }
 
     /// Code review P5 #8: the newest two attempts stay, finished or not; older ones go, a failed
     /// one without `result.json` among them. A folder that is no attempt is left alone.

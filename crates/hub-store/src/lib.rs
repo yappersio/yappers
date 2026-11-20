@@ -1,6 +1,19 @@
 //! Durable source-chain, document, inbox, and outbox storage.
 
 #[cfg(test)]
+#[path = "build_guard.rs"]
+mod build_guard_tests;
+
+#[cfg(hub_store_harness_unmarked)]
+compile_error!(
+    "hub-store's test-support or updater-gate-fixture feature requires HUB_UPDATER_GATE_FIXTURE=1"
+);
+#[cfg(hub_store_harness_release)]
+compile_error!(
+    "hub-store's test-support or updater-gate-fixture feature cannot be enabled in a release build"
+);
+
+#[cfg(test)]
 extern crate self as hub_store;
 
 /// `?` on a redb error in a function returning a module error converts through
@@ -110,11 +123,13 @@ mod own_account_backup_versions;
 mod own_room_link_keys;
 mod packet_persistence;
 mod pending_sends;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support", feature = "store-fingerprint"))]
 mod persisted_rows_fingerprint;
 mod restore_rendezvous_grants;
-#[cfg(any(test, feature = "test-support"))]
-pub use persisted_rows_fingerprint::PersistedRowsFingerprint;
+#[cfg(any(test, feature = "test-support", feature = "store-fingerprint"))]
+pub use persisted_rows_fingerprint::{
+    PersistedRowsFingerprint, ReadOnlyFingerprints, read_only_fingerprints,
+};
 mod pairing_bootstrap;
 mod pairing_catch_up;
 mod peer_destination;
@@ -433,7 +448,7 @@ pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
 pub use schema_init::initialize_with_migrations_for_test;
 pub use schema_init::{
     CURRENT_SCHEMA_VERSION, FIRST_SCHEMA_VERSION, MIN_READER_SCHEMA_VERSION, MigrationStep,
-    SHIPPED_SCHEMA_VERSIONS,
+    SHIPPED_SCHEMA_VERSIONS, UPDATER_GATE_MIGRATION_KEY,
 };
 pub use scoped_attachment_reference_page::{
     MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE, ScopedAttachmentReferenceCandidate,

@@ -1003,6 +1003,8 @@ pub fn run() {
             runtime_e2e::runtime_e2e_drop_files,
             #[cfg(feature = "runtime-e2e")]
             runtime_e2e::runtime_e2e_set_backup_path,
+            #[cfg(feature = "runtime-e2e")]
+            runtime_e2e::runtime_e2e_store_fingerprint,
             composer_attachment_commands::add_dropped_dm_attachments,
             mailbox_commands::mailbox_settings,
             mailbox_commands::check_mailbox_change,

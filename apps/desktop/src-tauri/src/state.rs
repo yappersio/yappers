@@ -5099,5 +5099,13 @@ mod route_refresh_binding_tests {
     }
 }
 
+#[cfg(feature = "runtime-e2e")]
+impl DesktopState {
+    /// The durable store, for the release gate's read-only fingerprint diagnostics.
+    pub(crate) fn runtime_e2e_store(&self) -> &hub_store::Store {
+        self.app.store()
+    }
+}
+
 #[cfg(test)]
 mod mailbox_test_support;
