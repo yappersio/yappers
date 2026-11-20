@@ -437,6 +437,8 @@ export const scopedSpacesMessages = {
         return "Unban members";
       case "invite":
         return "Invite people";
+      case "install_app":
+        return "Install apps";
       case "manage_channels":
         return "Manage channels";
       case "manage_roles":
@@ -730,6 +732,8 @@ export const scopedSpacesMessages = {
   noChannelsTitle: "No channels yet",
   channelMissingTitle: "This channel isn't here",
   channelMissingDescription: "It was deleted, or you no longer have access to it.",
+  channelAppUpdateTitle: "This app room needs a newer Yappers",
+  channelAppUpdateDescription: "An app room is a mini app. Update Yappers to open it.",
   spaceDepartedTitle: "No longer a member",
   invitePeople: "Invite people",
   markAllRead: "Mark all as read",
@@ -765,6 +769,40 @@ export const scopedSpacesMessages = {
   deleteMessageDetail: (channelName: string) =>
     `It's removed for everyone in #${channelName}.`,
   deleteFailed: "Couldn't delete the message",
+
+  // Polls.
+  pollCreate: "Create poll",
+  pollQuestion: "Question",
+  pollOption: "Option",
+  pollAddOption: "Add option",
+  pollRemoveOption: "Remove option",
+  pollSingleChoice: "Single choice",
+  pollMultipleChoice: "Multiple choice",
+  pollShowVoters: "Show who voted",
+  pollShowVotersNote: "Off shows counts only. Votes are still signed, so members who inspect can see who voted.",
+  pollCountsOnly: "Counts only",
+  pollNoEnd: "No end",
+  pollOneHour: "1 hour",
+  pollOneDay: "1 day",
+  pollThreeDays: "3 days",
+  pollOneWeek: "1 week",
+  pollVotes: (count: number) => count === 1 ? "1 vote" : `${count} votes`,
+  pollVoters: "Voters",
+  pollEnded: "Ended",
+  pollEnd: "End poll",
+  pollEndTitle: "End this poll?",
+  pollEndDetail: "No one can vote after this. Results stay visible.",
+  pollFailed: "Couldn't update the poll",
+  pollCreateFailed: "Couldn't create the poll",
+  pollVotersLoading: "Loading voters…",
+  pollVotersEmpty: "No one chose this option yet.",
+  pollLoadMore: "Load more",
+  pollVotersFailed: "Couldn't load the voters.",
+  pollOptionAria: (option: string, count: number, percent: number) => `${option}, ${count === 1 ? "1 vote" : `${count} votes`}, ${percent} percent`,
+  pollEndsIn: (label: string) => `Ends in ${label}`,
+  pollCreateAction: "Create",
+  pollCounter: (used: number, max: number) => `${used}/${max}`,
+
   // Reactions and pins (S42d).
   reactionsLabel: "Reactions",
   addReaction: "Add reaction",

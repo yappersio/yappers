@@ -19,7 +19,12 @@ pub const FIRST_SCHEMA_VERSION: u64 = 1;
 /// refuses a store, and an older build never wipes a newer build's table. The baseline includes
 /// every pre-release table and row format, including the governance-checkpoint rows added before
 /// the set-root format.
+#[cfg(not(feature = "updater-gate-fixture"))]
 pub const CURRENT_SCHEMA_VERSION: u64 = 1;
+/// The release-gate N+1 fixture's synthetic next schema (see [`MIGRATIONS`]). It exists only in
+/// the fixture feature, so no shipped build ever stamps it.
+#[cfg(feature = "updater-gate-fixture")]
+pub const CURRENT_SCHEMA_VERSION: u64 = 2;
 
 /// The forward marker: the oldest schema version whose builds read a store this build writes.
 /// A build stamps it on a fresh store, and every build refuses a store stamped above its own
@@ -31,12 +36,20 @@ pub const CURRENT_SCHEMA_VERSION: u64 = 1;
 ///
 /// Baseline: 1, so the first public release opens every store this build writes. From then on
 /// this number only rises when an older build would write or read a row it cannot understand.
+#[cfg(not(feature = "updater-gate-fixture"))]
 pub const MIN_READER_SCHEMA_VERSION: u64 = 1;
+/// The synthetic next schema's rows are not readable by the N fixture, so the gate's N build must
+/// refuse the store with `NeedsNewerApp` after a manual downgrade.
+#[cfg(feature = "updater-gate-fixture")]
+pub const MIN_READER_SCHEMA_VERSION: u64 = 2;
 
 /// Every schema version this build shipped, oldest first. Salvage reads these, and each one needs
 /// a fixture store plus a migration test. [`FIRST_SCHEMA_VERSION`]..=[`CURRENT_SCHEMA_VERSION`]
 /// must equal this list; a test enforces it.
+#[cfg(not(feature = "updater-gate-fixture"))]
 pub const SHIPPED_SCHEMA_VERSIONS: &[u64] = &[1];
+#[cfg(feature = "updater-gate-fixture")]
+pub const SHIPPED_SCHEMA_VERSIONS: &[u64] = &[1, 2];
 
 /// One-release cleanup for the pre-release store generation this baseline squashes. A store
 /// stamped at or above this number was never released: it is refused as a schema to Start fresh
@@ -56,7 +69,32 @@ pub type MigrationStep = fn(&WriteTransaction) -> StoreResult<()>;
 /// so a failed or interrupted migration leaves the old store untouched.
 ///
 /// `crates/hub-store/MIGRATIONS.md` is the one-page how-to.
+#[cfg(not(feature = "updater-gate-fixture"))]
 pub const MIGRATIONS: &[(u64, MigrationStep)] = &[];
+#[cfg(feature = "updater-gate-fixture")]
+pub const MIGRATIONS: &[(u64, MigrationStep)] = &[(1, updater_gate_migration)];
+
+/// The N+1 release-gate fixture's marker bytes. A release script scans the built
+/// binary for this string and refuses to ship it.
+#[cfg(feature = "updater-gate-fixture")]
+pub const UPDATER_GATE_FIXTURE_MARKER: &str = "YAPPERS_UPDATER_GATE_FIXTURE_V1";
+
+/// The synthetic migration the N+1 release-gate fixture runs: one meta row the N build cannot
+/// read because [`MIN_READER_SCHEMA_VERSION`] rises with it. User rows are left untouched.
+#[cfg(feature = "updater-gate-fixture")]
+fn updater_gate_migration(write: &WriteTransaction) -> StoreResult<()> {
+    // Keep the marker in the linked artifact even when no other code names it.
+    std::hint::black_box(UPDATER_GATE_FIXTURE_MARKER);
+    write
+        .open_table(schema::META)?
+        .insert(UPDATER_GATE_MIGRATION_KEY, 1)?;
+    Ok(())
+}
+
+/// The synthetic migration's marker row. The data fingerprint skips the whole `meta` table, so
+/// the user rows before and after the ladder compare exactly. The release-gate fixture writes it;
+/// the desktop fixture's diagnostic reads the same constant.
+pub const UPDATER_GATE_MIGRATION_KEY: &str = "updater_gate_synthetic_migration";
 
 /// The schema stamp a store's meta table holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,6 +315,11 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MESSAGE_ARCHIVE_LOG_META)?;
     write.open_table(schema::MESSAGE_ARCHIVE_CURSORS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_REACTIONS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_POLLS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_POLL_VOTES)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_POLL_TALLIES)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_POLL_ENDS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_POLL_OWED)?;
     write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_DM_PINNED_BY_TIME)?;
     write.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
@@ -368,6 +411,11 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_SEAL_HOLDERS)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_STATES)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_REACTORS)?;
+    write.open_table(schema::ROOM_SCOPED_POLL_DEFINITIONS)?;
+    write.open_table(schema::ROOM_SCOPED_POLL_VOTES)?;
+    write.open_table(schema::ROOM_SCOPED_POLL_VOTERS)?;
+    write.open_table(schema::ROOM_SCOPED_POLL_TALLIES)?;
+    write.open_table(schema::ROOM_SCOPED_POLL_ENDS)?;
     Ok(())
 }
 

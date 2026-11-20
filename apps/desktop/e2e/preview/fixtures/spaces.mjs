@@ -99,6 +99,10 @@ const TOKYO_CREW = {
       removedMemberMayRead: true,
     },
     { key: "food-spots", category: "chat", access: open, unread: 1 },
+    { key: "polls-open", category: "chat", access: open, unread: 0 },
+    { key: "polls-voted", category: "chat", access: open, unread: 0 },
+    { key: "polls-ended", category: "chat", access: open, unread: 0 },
+    { key: "polls-counts", category: "chat", access: open, unread: 0 },
     {
       key: "mods",
       category: "chat",

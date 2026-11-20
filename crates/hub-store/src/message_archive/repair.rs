@@ -95,10 +95,16 @@ enum Phase {
     PruneCopiedTombstones,
     PruneReactions,
     ReactionLogFill,
+    PrunePollDefinitions,
+    PrunePollVotes,
+    PrunePollEnds,
+    PrunePollTallies,
+    PollTallies,
+    PollLogFill,
 }
 
 impl Phase {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 30] = [
         Self::Quarantine,
         Self::PruneConversations,
         Self::PruneDeliveries,
@@ -123,6 +129,12 @@ impl Phase {
         Self::PruneCopiedTombstones,
         Self::PruneReactions,
         Self::ReactionLogFill,
+        Self::PrunePollDefinitions,
+        Self::PrunePollVotes,
+        Self::PrunePollEnds,
+        Self::PrunePollTallies,
+        Self::PollTallies,
+        Self::PollLogFill,
     ];
 
     fn code(self) -> u8 {
@@ -142,7 +154,13 @@ impl Phase {
             Self::SiblingReads => Self::PruneCopiedTombstones,
             Self::PruneCopiedTombstones => Self::PruneReactions,
             Self::PruneReactions => Self::ReactionLogFill,
-            Self::ReactionLogFill => Self::Done,
+            Self::ReactionLogFill => Self::PrunePollDefinitions,
+            Self::PrunePollDefinitions => Self::PrunePollVotes,
+            Self::PrunePollVotes => Self::PrunePollEnds,
+            Self::PrunePollEnds => Self::PrunePollTallies,
+            Self::PrunePollTallies => Self::PollTallies,
+            Self::PollTallies => Self::PollLogFill,
+            Self::PollLogFill => Self::Done,
             Self::Done => Self::Done,
             _ => Self::from_code(self.code() + 1).unwrap_or(Self::Done),
         }
@@ -315,6 +333,14 @@ fn run_batch(
         Phase::PruneCopiedTombstones => prune_copied_tombstones(&write, cursor)?,
         Phase::PruneReactions => prune_reactions(&write, cursor, &mut state)?,
         Phase::ReactionLogFill => reaction_log_fill(&write, cursor)?,
+        Phase::PrunePollDefinitions => {
+            prune_poll_rows(&write, cursor, PollTable::Definitions, &mut state)?
+        }
+        Phase::PrunePollVotes => prune_poll_rows(&write, cursor, PollTable::Votes, &mut state)?,
+        Phase::PrunePollEnds => prune_poll_rows(&write, cursor, PollTable::Ends, &mut state)?,
+        Phase::PrunePollTallies => prune_poll_tallies(&write, cursor, &mut state)?,
+        Phase::PollTallies => poll_tallies(&write, cursor)?,
+        Phase::PollLogFill => poll_log_fill(&write, cursor)?,
     };
     match next {
         Some(cursor) => state.cursor = Some(cursor),
@@ -1058,6 +1084,33 @@ fn subject_held(
             .open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?
             .get(super::pins::key(account_id, peer_account_id, target).as_slice())?
             .is_some(),
+        LogSubject::PollDefinition {
+            account_id,
+            peer_account_id,
+            target,
+        } => poll_held(poll_definition_kept(
+            write,
+            account_id,
+            peer_account_id,
+            target,
+        ))?,
+        LogSubject::PollVote {
+            account_id,
+            peer_account_id,
+            target,
+            voter,
+        } => poll_held(poll_vote_kept(
+            write,
+            account_id,
+            peer_account_id,
+            target,
+            voter,
+        ))?,
+        LogSubject::PollEnd {
+            account_id,
+            peer_account_id,
+            target,
+        } => poll_held(poll_end_kept(write, account_id, peer_account_id, target))?,
         LogSubject::Read {
             account_id,
             peer_account_id,
@@ -1568,4 +1621,361 @@ fn reaction_log_fill(
         ensure_log_subject(write, super::reactions::log_subject(key)?)?;
     }
     Ok(resume_after(&rows))
+}
+
+#[derive(Clone, Copy)]
+enum PollTable {
+    Definitions,
+    Votes,
+    Ends,
+}
+
+impl PollTable {
+    const fn tag(self) -> u8 {
+        match self {
+            Self::Definitions => 1,
+            Self::Votes => 2,
+            Self::Ends => 3,
+        }
+    }
+
+    const fn definition(self) -> redb::TableDefinition<'static, &'static [u8], &'static [u8]> {
+        match self {
+            Self::Definitions => schema::MESSAGE_ARCHIVE_POLLS,
+            Self::Votes => schema::MESSAGE_ARCHIVE_POLL_VOTES,
+            Self::Ends => schema::MESSAGE_ARCHIVE_POLL_ENDS,
+        }
+    }
+}
+
+/// One poll row's history subject when its key decodes, and whether the row is
+/// still evidence of a live poll. An unreadable row is Err, for the quarantine.
+fn poll_row_check(
+    write: &redb::WriteTransaction,
+    table: PollTable,
+    key: &[u8],
+    value: &[u8],
+) -> Result<(LogSubject, bool), MessageArchiveStoreError> {
+    let (account, peer, target) = super::polls::decode_target_key(
+        key.get(..80)
+            .ok_or(MessageArchiveStoreError::InvalidRecord)?,
+    )?;
+    match table {
+        PollTable::Definitions => {
+            let definition =
+                super::polls::ArchivedPollDefinition::decode(account, peer, target, value)?;
+            let subject = LogSubject::PollDefinition {
+                account_id: account,
+                peer_account_id: peer,
+                target,
+            };
+            Ok((subject, poll_definition_valid(write, &definition)?))
+        }
+        PollTable::Votes => {
+            let voter = AccountId::from_bytes(
+                key.get(80..)
+                    .ok_or(MessageArchiveStoreError::InvalidRecord)?
+                    .try_into()
+                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            );
+            let vote = super::polls::ArchivedPollVote::decode(account, peer, target, voter, value)?;
+            let subject = LogSubject::PollVote {
+                account_id: account,
+                peer_account_id: peer,
+                target,
+                voter,
+            };
+            Ok((subject, poll_vote_valid(write, &vote)?))
+        }
+        PollTable::Ends => {
+            let end = super::polls::ArchivedPollEnd::decode(account, peer, target, value)?;
+            let subject = LogSubject::PollEnd {
+                account_id: account,
+                peer_account_id: peer,
+                target,
+            };
+            Ok((subject, poll_end_valid(write, &end)?))
+        }
+    }
+}
+
+fn poll_definition_valid(
+    write: &redb::WriteTransaction,
+    definition: &super::polls::ArchivedPollDefinition,
+) -> Result<bool, MessageArchiveStoreError> {
+    Ok(
+        record_by_delivery(write, definition.account_id, definition.target)?.is_some_and(
+            |message| {
+                message.peer_account_id == definition.peer_account_id
+                    && super::changes::author_of(&message) == definition.actor
+            },
+        ),
+    )
+}
+
+/// An unreadable poll row is not held: its log row goes, and the prune phase
+/// quarantines the original.
+fn poll_held<T>(
+    held: Result<Option<T>, MessageArchiveStoreError>,
+) -> Result<bool, MessageArchiveStoreError> {
+    match held {
+        Ok(value) => Ok(value.is_some()),
+        Err(MessageArchiveStoreError::InvalidRecord) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn poll_vote_valid(
+    write: &redb::WriteTransaction,
+    vote: &super::polls::ArchivedPollVote,
+) -> Result<bool, MessageArchiveStoreError> {
+    let Some(message) = record_by_delivery(write, vote.account_id, vote.target)? else {
+        return Ok(false);
+    };
+    if message.peer_account_id != vote.peer_account_id {
+        return Ok(false);
+    }
+    let Some(definition) =
+        poll_definition_row(write, vote.account_id, vote.peer_account_id, vote.target)?
+    else {
+        return Ok(false);
+    };
+    Ok(super::polls::vote_fits_poll(vote.choices, &definition))
+}
+
+fn poll_end_valid(
+    write: &redb::WriteTransaction,
+    end: &super::polls::ArchivedPollEnd,
+) -> Result<bool, MessageArchiveStoreError> {
+    let Some(message) = record_by_delivery(write, end.account_id, end.target)? else {
+        return Ok(false);
+    };
+    if message.peer_account_id != end.peer_account_id
+        || super::changes::author_of(&message) != end.actor
+    {
+        return Ok(false);
+    }
+    Ok(poll_definition_row(write, end.account_id, end.peer_account_id, end.target)?.is_some())
+}
+
+fn poll_definition_row(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+) -> Result<Option<super::polls::ArchivedPollDefinition>, MessageArchiveStoreError> {
+    let key = super::polls::target_key(account, peer, target);
+    let Some(value) = write
+        .open_table(schema::MESSAGE_ARCHIVE_POLLS)?
+        .get(key.as_slice())?
+        .map(|value| value.value().to_vec())
+    else {
+        return Ok(None);
+    };
+    super::polls::ArchivedPollDefinition::decode(account, peer, target, &value).map(Some)
+}
+
+fn poll_definition_kept(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+) -> Result<Option<super::polls::ArchivedPollDefinition>, MessageArchiveStoreError> {
+    let Some(definition) = poll_definition_row(write, account, peer, target)? else {
+        return Ok(None);
+    };
+    Ok(poll_definition_valid(write, &definition)?.then_some(definition))
+}
+
+fn poll_vote_kept(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+    voter: AccountId,
+) -> Result<Option<super::polls::ArchivedPollVote>, MessageArchiveStoreError> {
+    let key = super::polls::vote_key(account, peer, target, voter);
+    let Some(value) = write
+        .open_table(schema::MESSAGE_ARCHIVE_POLL_VOTES)?
+        .get(key.as_slice())?
+        .map(|value| value.value().to_vec())
+    else {
+        return Ok(None);
+    };
+    let vote = super::polls::ArchivedPollVote::decode(account, peer, target, voter, &value)?;
+    Ok(poll_vote_valid(write, &vote)?.then_some(vote))
+}
+
+fn poll_end_kept(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+) -> Result<Option<super::polls::ArchivedPollEnd>, MessageArchiveStoreError> {
+    let key = super::polls::target_key(account, peer, target);
+    let Some(value) = write
+        .open_table(schema::MESSAGE_ARCHIVE_POLL_ENDS)?
+        .get(key.as_slice())?
+        .map(|value| value.value().to_vec())
+    else {
+        return Ok(None);
+    };
+    let end = super::polls::ArchivedPollEnd::decode(account, peer, target, &value)?;
+    Ok(poll_end_valid(write, &end)?.then_some(end))
+}
+
+fn prune_poll_rows(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+    table: PollTable,
+    state: &mut RepairState,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    let rows = byte_rows(
+        &write.open_table(table.definition())?,
+        cursor.as_deref(),
+        &[],
+    )?;
+    for (key, value) in &rows {
+        let checked = poll_row_check(write, table, key, value);
+        let remove = match checked {
+            Err(_) => {
+                quarantine_poll(write, table.tag(), key, value)?;
+                state.quarantined = state.quarantined.saturating_add(1);
+                true
+            }
+            Ok((subject, keep)) => {
+                if !keep {
+                    super::polls::remove_log_if_present(write, subject)?;
+                }
+                !keep
+            }
+        };
+        if remove {
+            write
+                .open_table(table.definition())?
+                .remove(key.as_slice())?;
+        }
+    }
+    Ok(resume_after(&rows))
+}
+
+fn prune_poll_tallies(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+    _state: &mut RepairState,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    let rows = byte_rows(
+        &write.open_table(schema::MESSAGE_ARCHIVE_POLL_TALLIES)?,
+        cursor.as_deref(),
+        &[],
+    )?;
+    for (key, value) in &rows {
+        let keep =
+            super::polls::decode_target_key(key)
+                .ok()
+                .is_some_and(|(account, peer, target)| {
+                    poll_definition_row(write, account, peer, target)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                        && super::polls::ArchivedPollTally::decode(account, peer, target, value)
+                            .is_ok()
+                });
+        if !keep {
+            write
+                .open_table(schema::MESSAGE_ARCHIVE_POLL_TALLIES)?
+                .remove(key.as_slice())?;
+        }
+    }
+    Ok(resume_after(&rows))
+}
+
+fn poll_tallies(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    let rows = byte_rows(
+        &write.open_table(schema::MESSAGE_ARCHIVE_POLLS)?,
+        cursor.as_deref(),
+        &[],
+    )?;
+    for (key, value) in &rows {
+        let Ok((account, peer, target)) = super::polls::decode_target_key(key) else {
+            continue;
+        };
+        if super::polls::ArchivedPollDefinition::decode(account, peer, target, value).is_err() {
+            continue;
+        }
+        super::polls::recount_target_tally_in_write(write, account, peer, target)?;
+    }
+    Ok(resume_after(&rows))
+}
+
+fn poll_log_fill(
+    write: &redb::WriteTransaction,
+    cursor: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, MessageArchiveStoreError> {
+    let (mut index, mut after) = poll_log_cursor(cursor)?;
+    loop {
+        let table = match index {
+            0 => PollTable::Definitions,
+            1 => PollTable::Votes,
+            2 => PollTable::Ends,
+            _ => return Ok(None),
+        };
+        let rows = byte_rows(
+            &write.open_table(table.definition())?,
+            after.as_deref(),
+            &[],
+        )?;
+        for (key, value) in &rows {
+            if let Ok((subject, true)) = poll_row_check(write, table, key, value) {
+                ensure_log_subject(write, subject)?;
+            }
+        }
+        if rows.len() == batch_rows() {
+            return Ok(rows.last().map(|(key, _)| pack_poll_log_cursor(index, key)));
+        }
+        index += 1;
+        after = None;
+    }
+}
+
+fn poll_log_cursor(
+    cursor: Option<Vec<u8>>,
+) -> Result<(u8, Option<Vec<u8>>), MessageArchiveStoreError> {
+    let Some(cursor) = cursor else {
+        return Ok((0, None));
+    };
+    let (&index, rest) = cursor
+        .split_first()
+        .ok_or(MessageArchiveStoreError::InvalidRecord)?;
+    if index > 2 {
+        return Err(MessageArchiveStoreError::InvalidRecord);
+    }
+    Ok((index, (!rest.is_empty()).then(|| rest.to_vec())))
+}
+
+fn pack_poll_log_cursor(index: u8, key: &[u8]) -> Vec<u8> {
+    let mut cursor = vec![index];
+    cursor.extend_from_slice(key);
+    cursor
+}
+
+fn quarantine_poll(
+    write: &redb::WriteTransaction,
+    tag: u8,
+    key: &[u8],
+    value: &[u8],
+) -> Result<(), MessageArchiveStoreError> {
+    let mut original = vec![tag];
+    original.extend_from_slice(&(key.len() as u32).to_be_bytes());
+    original.extend_from_slice(key);
+    original.extend_from_slice(&(value.len() as u32).to_be_bytes());
+    original.extend_from_slice(value);
+    let mut hash = blake3::Hasher::new_derive_key("hub.message-archive-poll-quarantine.v1");
+    hash.update(&original);
+    let mut quarantined_key = vec![0];
+    quarantined_key.extend_from_slice(hash.finalize().as_bytes());
+    checked_quarantine_insert(write, &quarantined_key, &original)
 }

@@ -222,6 +222,7 @@ export const SCOPED_PERMISSIONS = [
   "ban",
   "delete_others_messages",
   "edit_info",
+  "install_app",
   "invite",
   "join_voice",
   "kick",

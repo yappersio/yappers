@@ -39,8 +39,11 @@ const EDIT_KIND: u8 = 2;
 const DELETE_KIND: u8 = 3;
 const READ_KIND: u8 = 5;
 const REACTION_KIND: u8 = 6;
+const POLL_DEFINITION_KIND: u8 = 7;
 const SHARE_DECISION_KIND: u8 = 8;
+const POLL_VOTE_KIND: u8 = 9;
 const PIN_KIND: u8 = 10;
+const POLL_END_KIND: u8 = 11;
 const APP_UPDATE_KIND: u8 = 12;
 const SUBJECT_HEADER_BYTES: usize = 1 + ACCOUNT_BYTES * 2;
 /// The decision fields after a share decision's subject header: request id, code and time.
@@ -90,6 +93,25 @@ pub(super) enum LogSubject {
         peer_account_id: AccountId,
         target: DeliveryId,
     },
+    /// Polls: one target's definition.
+    PollDefinition {
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        target: DeliveryId,
+    },
+    /// Polls: one voter's latest state on one target.
+    PollVote {
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        target: DeliveryId,
+        voter: AccountId,
+    },
+    /// Polls: one target's earliest author end.
+    PollEnd {
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        target: DeliveryId,
+    },
     /// #182: the newest share decision for one conversation. The body is local; a newer
     /// decision replaces the older one, as a read marker does.
     ShareDecision {
@@ -118,6 +140,9 @@ impl LogSubject {
             | Self::Delete { account_id, .. }
             | Self::Read { account_id, .. }
             | Self::Pin { account_id, .. }
+            | Self::PollDefinition { account_id, .. }
+            | Self::PollVote { account_id, .. }
+            | Self::PollEnd { account_id, .. }
             | Self::ShareDecision { account_id, .. }
             | Self::AppUpdate { account_id, .. } => *account_id,
         }
@@ -155,6 +180,27 @@ impl LogSubject {
                 peer_account_id,
                 target,
             } => (PIN_KIND, account_id, peer_account_id, Some(target)),
+            Self::PollDefinition {
+                account_id,
+                peer_account_id,
+                target,
+            } => (
+                POLL_DEFINITION_KIND,
+                account_id,
+                peer_account_id,
+                Some(target),
+            ),
+            Self::PollVote {
+                account_id,
+                peer_account_id,
+                target,
+                ..
+            } => (POLL_VOTE_KIND, account_id, peer_account_id, Some(target)),
+            Self::PollEnd {
+                account_id,
+                peer_account_id,
+                target,
+            } => (POLL_END_KIND, account_id, peer_account_id, Some(target)),
             Self::ShareDecision {
                 account_id,
                 peer_account_id,
@@ -176,6 +222,9 @@ impl LogSubject {
         if let Self::Reaction { reactor, index, .. } = self {
             encoded.extend_from_slice(reactor.as_bytes());
             encoded.extend_from_slice(index);
+        }
+        if let Self::PollVote { voter, .. } = self {
+            encoded.extend_from_slice(voter.as_bytes());
         }
         if let Self::ShareDecision {
             request_id,
@@ -330,6 +379,59 @@ impl LogSubject {
                 peer_account_id,
                 instance,
                 local_serial,
+            });
+        }
+        if encoded[0] == POLL_DEFINITION_KIND || encoded[0] == POLL_END_KIND {
+            if encoded.len() != SUBJECT_HEADER_BYTES + DELIVERY_BYTES {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            let target = DeliveryId::from_bytes(
+                encoded[SUBJECT_HEADER_BYTES..]
+                    .try_into()
+                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            );
+            if target.as_bytes() == &[0; 16] {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            return Ok(if encoded[0] == POLL_DEFINITION_KIND {
+                Self::PollDefinition {
+                    account_id,
+                    peer_account_id,
+                    target,
+                }
+            } else {
+                Self::PollEnd {
+                    account_id,
+                    peer_account_id,
+                    target,
+                }
+            });
+        }
+        if encoded[0] == POLL_VOTE_KIND {
+            if encoded.len() != SUBJECT_HEADER_BYTES + DELIVERY_BYTES + ACCOUNT_BYTES {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            let target = DeliveryId::from_bytes(
+                encoded[SUBJECT_HEADER_BYTES..SUBJECT_HEADER_BYTES + DELIVERY_BYTES]
+                    .try_into()
+                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            );
+            let voter = AccountId::from_bytes(
+                encoded[SUBJECT_HEADER_BYTES + DELIVERY_BYTES..]
+                    .try_into()
+                    .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            );
+            if target.as_bytes() == &[0; 16]
+                || voter.as_bytes() == &[0; 32]
+                || (voter != account_id && voter != peer_account_id)
+            {
+                return Err(MessageArchiveStoreError::InvalidRecord);
+            }
+            return Ok(Self::PollVote {
+                account_id,
+                peer_account_id,
+                target,
+                voter,
             });
         }
         let delivery_id = DeliveryId::from_bytes(
@@ -497,6 +599,9 @@ pub(super) struct HistoryEntryTables {
     copied_tombstones: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     cleared: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     reactions: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+    polls: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+    poll_votes: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+    poll_ends: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     pins: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     read_watermarks: redb::ReadOnlyTable<&'static [u8], u64>,
     webxdc_updates: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
@@ -513,11 +618,37 @@ impl HistoryEntryTables {
             tombstones: open(schema::MESSAGE_ARCHIVE_TOMBSTONES)?,
             copied_tombstones: open(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?,
             reactions: open(schema::MESSAGE_ARCHIVE_REACTIONS)?,
+            polls: open(schema::MESSAGE_ARCHIVE_POLLS)?,
+            poll_votes: open(schema::MESSAGE_ARCHIVE_POLL_VOTES)?,
+            poll_ends: open(schema::MESSAGE_ARCHIVE_POLL_ENDS)?,
             pins: open(schema::MESSAGE_ARCHIVE_DM_PINS)?,
             cleared: open(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
             read_watermarks: open_u64(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?,
             webxdc_updates: open(schema::WEBXDC_UPDATES)?,
         })
+    }
+
+    fn poll_target_is_live(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        target: DeliveryId,
+    ) -> Result<bool, MessageArchiveStoreError> {
+        let Some(sequence) = self
+            .deliveries
+            .get(delivery_index_key(account_id, target).as_slice())?
+        else {
+            return Ok(false);
+        };
+        let archive_seq = decode_sequence(sequence.value())?;
+        let Some(value) = self
+            .records
+            .get(record_key(account_id, archive_seq).as_slice())?
+        else {
+            return Ok(false);
+        };
+        let message = decode_record(account_id, archive_seq, value.value())?;
+        Ok(message.peer_account_id == peer_account_id && message.delivery_id == target)
     }
 
     /// What the log row at `history_seq` records about `subject`, with the stored bytes it
@@ -545,6 +676,22 @@ impl HistoryEntryTables {
                 peer_account_id,
                 target,
                 ..
+            }
+            | LogSubject::PollDefinition {
+                account_id,
+                peer_account_id,
+                target,
+            }
+            | LogSubject::PollVote {
+                account_id,
+                peer_account_id,
+                target,
+                ..
+            }
+            | LogSubject::PollEnd {
+                account_id,
+                peer_account_id,
+                target,
             } => Some((account_id, peer_account_id, target)),
             _ => None,
         };
@@ -723,6 +870,105 @@ impl HistoryEntryTables {
                         pinned: pin.pinned,
                         changed_at_ms: pin.changed_at_ms,
                     },
+                    value.value().len(),
+                )
+            }
+            LogSubject::PollDefinition {
+                account_id,
+                peer_account_id,
+                target,
+            } => {
+                if !self.poll_target_is_live(account_id, peer_account_id, target)? {
+                    return Err(MessageArchiveStoreError::Corrupt(
+                        "history poll definition target is not live",
+                    ));
+                }
+                let key = super::polls::target_key(account_id, peer_account_id, target);
+                let value =
+                    self.polls
+                        .get(key.as_slice())?
+                        .ok_or(MessageArchiveStoreError::Corrupt(
+                            "history log names a missing poll definition",
+                        ))?;
+                let definition = super::polls::ArchivedPollDefinition::decode(
+                    account_id,
+                    peer_account_id,
+                    target,
+                    value.value(),
+                )?;
+                if definition.peer_account_id != peer_account_id {
+                    return Err(MessageArchiveStoreError::Corrupt(
+                        "history poll definition does not match its conversation",
+                    ));
+                }
+                (
+                    MessageArchiveHistoryEntry::Poll {
+                        history_seq,
+                        definition,
+                    },
+                    value.value().len(),
+                )
+            }
+            LogSubject::PollVote {
+                account_id,
+                peer_account_id,
+                target,
+                voter,
+            } => {
+                if !self.poll_target_is_live(account_id, peer_account_id, target)? {
+                    return Err(MessageArchiveStoreError::Corrupt(
+                        "history poll vote target is not live",
+                    ));
+                }
+                let key = super::polls::target_key(account_id, peer_account_id, target);
+                if self.polls.get(key.as_slice())?.is_none() {
+                    return Err(MessageArchiveStoreError::Corrupt(
+                        "history poll vote has no definition",
+                    ));
+                }
+                let key = super::polls::vote_key(account_id, peer_account_id, target, voter);
+                let value = self.poll_votes.get(key.as_slice())?.ok_or(
+                    MessageArchiveStoreError::Corrupt("history log names a missing poll vote"),
+                )?;
+                let vote = super::polls::ArchivedPollVote::decode(
+                    account_id,
+                    peer_account_id,
+                    target,
+                    voter,
+                    value.value(),
+                )?;
+                (
+                    MessageArchiveHistoryEntry::PollVote { history_seq, vote },
+                    value.value().len(),
+                )
+            }
+            LogSubject::PollEnd {
+                account_id,
+                peer_account_id,
+                target,
+            } => {
+                if !self.poll_target_is_live(account_id, peer_account_id, target)? {
+                    return Err(MessageArchiveStoreError::Corrupt(
+                        "history poll end target is not live",
+                    ));
+                }
+                let key = super::polls::target_key(account_id, peer_account_id, target);
+                if self.polls.get(key.as_slice())?.is_none() {
+                    return Err(MessageArchiveStoreError::Corrupt(
+                        "history poll end has no definition",
+                    ));
+                }
+                let value = self.poll_ends.get(key.as_slice())?.ok_or(
+                    MessageArchiveStoreError::Corrupt("history log names a missing poll end"),
+                )?;
+                let end = super::polls::ArchivedPollEnd::decode(
+                    account_id,
+                    peer_account_id,
+                    target,
+                    value.value(),
+                )?;
+                (
+                    MessageArchiveHistoryEntry::PollEnd { history_seq, end },
                     value.value().len(),
                 )
             }

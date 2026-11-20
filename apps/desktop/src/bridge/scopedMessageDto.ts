@@ -152,6 +152,104 @@ export interface ScopedMessageReview {
   expiresAtMs: number;
 }
 
+/** One option of a poll card: its text, how many counted voters chose it, and whether this reader did. */
+export interface ScopedPollOption {
+  text: string;
+  count: number;
+  chosen: boolean;
+}
+
+/**
+ * Polls: a marked message's card, as `ScopedPollDto` in
+ * `src-tauri/src/state/scoped_spaces.rs`. `myChoices` is this reader's whole
+ * current choice set, bit `i` for option `i`; `endsAtMs` is the author's
+ * scheduled end and `endedAtMs` the author's early end, each `null` when
+ * absent. `canVote` and `canEnd` are the backend's standing checks.
+ */
+export interface ScopedPoll {
+  question: string;
+  options: ScopedPollOption[];
+  multiple: boolean;
+  showVoters: boolean;
+  endsAtMs: number | null;
+  endedAtMs: number | null;
+  totalVotes: number;
+  myChoices: number;
+  canVote: boolean;
+  canEnd: boolean;
+}
+
+/** `POLL_OPTIONS` (`crates/hub-core/src/direct_message.rs`): the most options a poll holds. */
+const SCOPED_POLL_OPTIONS = 10;
+/** `POLL_CHOICE_BITS`: the low ten bits name options. */
+const SCOPED_POLL_CHOICE_BITS = (1 << SCOPED_POLL_OPTIONS) - 1;
+
+export function parseScopedPoll(value: unknown): ScopedPoll {
+  const poll = record(value, "Scoped poll");
+  exactKeys(
+    poll,
+    [
+      "question",
+      "options",
+      "multiple",
+      "showVoters",
+      "endsAtMs",
+      "endedAtMs",
+      "totalVotes",
+      "myChoices",
+      "canVote",
+      "canEnd",
+    ],
+    "Scoped poll",
+  );
+  assertNonEmptyString(poll.question, "Scoped poll question");
+  assertBoolean(poll.multiple, "Scoped poll multiple");
+  assertBoolean(poll.showVoters, "Scoped poll show voters");
+  assertBoolean(poll.canVote, "Scoped poll can vote");
+  assertBoolean(poll.canEnd, "Scoped poll can end");
+  assertSafeCount(poll.totalVotes, "Scoped poll total votes");
+  if (!Number.isSafeInteger(poll.myChoices) || (poll.myChoices as number) < 0
+    || ((poll.myChoices as number) & ~SCOPED_POLL_CHOICE_BITS) !== 0) {
+    throw new BridgeValidationError("Scoped poll myChoices is invalid");
+  }
+  for (const [field, time] of [["endsAtMs", poll.endsAtMs], ["endedAtMs", poll.endedAtMs]] as const) {
+    if (time !== null && (typeof time !== "number" || !Number.isSafeInteger(time) || time <= 0)) {
+      throw new BridgeValidationError(`Scoped poll ${field} is invalid`);
+    }
+  }
+  const options = array(poll.options, "Scoped poll options").map((value) => {
+    const option = record(value, "Scoped poll option");
+    exactKeys(option, ["text", "count", "chosen"], "Scoped poll option");
+    assertNonEmptyString(option.text, "Scoped poll option text");
+    assertSafeCount(option.count, "Scoped poll option count");
+    assertBoolean(option.chosen, "Scoped poll option chosen");
+    return { text: option.text, count: option.count, chosen: option.chosen };
+  });
+  if (options.length < 2 || options.length > SCOPED_POLL_OPTIONS) {
+    throw new BridgeValidationError("Scoped poll options count is invalid");
+  }
+  if (new Set(options.map((option) => option.text)).size !== options.length) {
+    throw new BridgeValidationError("Scoped poll options repeat");
+  }
+  options.forEach((option, index) => {
+    if (option.chosen !== (((poll.myChoices as number) & (1 << index)) !== 0)) {
+      throw new BridgeValidationError("Scoped poll option choice does not match myChoices");
+    }
+  });
+  return {
+    question: poll.question,
+    options,
+    multiple: poll.multiple,
+    showVoters: poll.showVoters,
+    endsAtMs: poll.endsAtMs as number | null,
+    endedAtMs: poll.endedAtMs as number | null,
+    totalVotes: poll.totalVotes,
+    myChoices: poll.myChoices as number,
+    canVote: poll.canVote,
+    canEnd: poll.canEnd,
+  };
+}
+
 export interface ScopedMessage {
   messageId: string;
   createOperationId: string;
@@ -165,6 +263,8 @@ export interface ScopedMessage {
   delivery: ScopedMessageDelivery | null;
   /** At most 20 chips, in the order each emoji was first presented; none for a deleted message. */
   reactions: ScopedReaction[];
+  /** Polls: the card for a marked message whose definition this device holds. */
+  poll?: ScopedPoll | null;
   /** Whether a live pin names the message; never for a deleted one. */
   pinned: boolean;
   /** Whether the local account blocked the author; the content is still there, to collapse. */
@@ -406,6 +506,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       "content",
       "delivery",
       "reactions",
+      ...(Object.prototype.hasOwnProperty.call(message, "poll") ? ["poll"] : []),
       "pinned",
       "blockedAuthor",
       "replyTo",
@@ -431,6 +532,9 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   const content = parseScopedMessageContent(message.content);
   assertOptionalScopedMessageDelivery(message.delivery, "delivery");
   const reactions = parseScopedReactions(message.reactions);
+  const poll = message.poll === undefined || message.poll === null
+    ? null
+    : parseScopedPoll(message.poll);
   assertBoolean(message.pinned, "pinned");
   assertBoolean(message.blockedAuthor, "blockedAuthor");
   assertBoolean(message.newcomer, "newcomer");
@@ -453,6 +557,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     content,
     delivery: message.delivery,
     reactions,
+    ...(message.poll === undefined ? {} : { poll }),
     pinned: message.pinned,
     blockedAuthor: message.blockedAuthor,
     replyTo,
@@ -487,7 +592,8 @@ function parseScopedMessageReference(value: unknown): ScopedMessageReference {
   );
   if (reference.id !== undefined) assertNonEmptyString(reference.id, "Reference id");
   if (reference.channelType !== undefined) {
-    assertClosedValue(reference.channelType, ["text", "voice"], "Reference channel type");
+    // Plan slice S1: a text reference to an app room carries its type too.
+    assertClosedValue(reference.channelType, ["text", "voice", "app"], "Reference channel type");
   }
   if (reference.named !== undefined) assertBoolean(reference.named, "Reference named");
   return reference as unknown as ScopedMessageReference;

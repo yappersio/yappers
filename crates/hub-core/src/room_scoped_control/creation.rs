@@ -79,6 +79,7 @@ impl RoomScopedGenesisIdBody {
             A::ChannelUpdated(_)
             | A::ChannelArchived(_)
             | A::ChannelPlacementSet(_)
+            | A::ChannelAppSet(_)
             | A::CategoryCreated(_)
             | A::CategoryUpdated(_)
             | A::CategoryArchived(_)

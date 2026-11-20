@@ -8,7 +8,7 @@ pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
 /// field an older one parked as unknown, so the parked rows run again once at startup. ADR 0064
 /// resets it to 1 for the generation-1 tag: no parked row of an earlier level survives a fresh
 /// start, and every decoder this build ships is part of level 1.
-pub const FORMAT_LEVEL: u32 = 1;
+pub const FORMAT_LEVEL: u32 = 2;
 /// The most fields one extension region holds, known and unknown together.
 pub const MAX_EXTENSION_ENTRIES: usize = 32;
 /// The extension region cap of a governance action, an account operation, a writer action and a
@@ -354,6 +354,17 @@ pub const ROOM_SPACE_CREATED_ACTION_BYTES: usize =
 /// 3 + 65 + 101 + 50 = 219.
 pub const ROOM_CHANNEL_CREATED_ACTION_BYTES: usize =
     1 + 1 + 1 + (1 + 32 + 32) + (1 + ROOM_CHANNEL_NAME_BYTES) + (1 + 1 + ROOM_ICON_ID_BYTES);
+/// The most compressed bytes one app-room bundle may pin (plan slice S1,
+/// note 33 section 2.1): 10 MiB, checked before a bundle is signed and again
+/// before any receiver unpacks it.
+pub const CHANNEL_APP_BUNDLE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// Exact maximum canonical `CHANNEL_APP_SET` body: V1 byte + 32-byte bundle
+/// hash + a maximal `u64` size varint (10) + a maximal `u32` state epoch
+/// varint (5) + a one-byte ledger flag set + the bounded name (one-byte
+/// length prefix and `ROOM_CHANNEL_NAME_BYTES`) + the optional icon hash
+/// (Option tag and 32 bytes) = 1 + 32 + 10 + 5 + 1 + 101 + 33 = 183.
+pub const ROOM_CHANNEL_APP_SET_ACTION_BYTES: usize =
+    1 + 32 + 10 + 5 + 1 + (1 + ROOM_CHANNEL_NAME_BYTES) + (1 + 32);
 /// Bytewise-compared fractional-index key bound (ADR 0055 plan slice S20,
 /// `hub_core::fractional_index`): generous enough that repeated subdivision
 /// practically never reaches it (this many printable-ASCII "digit"

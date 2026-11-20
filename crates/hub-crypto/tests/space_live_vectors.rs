@@ -19,6 +19,12 @@ use hub_core::{
     },
     room_member_profile_card::{MemberCardExt, RoomMemberProfileCardUnsigned},
     room_scope::{RoomScopeIdBody, RoomScopeKind},
+    room_scoped_poll::{
+        PollDefinitionSealHeader, PollDefinitionStateExt, PollEndStateExt, PollVoteSealHeader,
+        PollVoteStateExt, RoomScopedPollDefinitionStateUnsigned, RoomScopedPollEndStateUnsigned,
+        RoomScopedPollVoteStateUnsigned, SealedPollDefinition, SealedPollVote, definition_seal_aad,
+        vote_seal_aad,
+    },
     room_scoped_reaction::{ReactionStateExt, RoomScopedReactionStateUnsigned, SealedReactionSet},
     room_scoped_session::{
         RoomScopedFrame, RoomScopedFrameKind, RoomScopedHeadsList, RoomScopedProofUnsigned,
@@ -33,8 +39,10 @@ use hub_core::{
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, verify_presence_state_signature,
-    verify_profile_card, verify_room_member_profile_card, verify_room_scoped_reaction_state,
-    verify_typing_signal_signature, verify_voice_state_signature,
+    verify_profile_card, verify_room_member_profile_card, verify_room_scoped_poll_definition_state,
+    verify_room_scoped_poll_end_state, verify_room_scoped_poll_vote_state,
+    verify_room_scoped_reaction_state, verify_typing_signal_signature,
+    verify_voice_state_signature,
 };
 
 struct PatternEntropy(u8);
@@ -47,7 +55,7 @@ impl EntropySource for PatternEntropy {
     }
 }
 
-fn id(marker: u8) -> [u8; 32] {
+const fn id(marker: u8) -> [u8; 32] {
     [marker; 32]
 }
 
@@ -172,6 +180,73 @@ fn reaction(device: &DeviceKeyBundle) -> RoomScopedReactionStateUnsigned {
             ciphertext: hub_core::bounded::BoundedBytes::new(vec![0x5a; 32]).unwrap(),
         },
         ext: ReactionStateExt::default(),
+    }
+}
+
+const POLL_DEFINITION_HEADER: PollDefinitionSealHeader = PollDefinitionSealHeader {
+    room_id: RoomId::from_bytes(id(1)),
+    channel_id: RoomChannelId::from_bytes(id(2)),
+    target_create_operation_id: RoomOperationId::from_bytes(id(8)),
+    author_account_id: AccountId::from_bytes(id(3)),
+};
+
+const POLL_VOTE_HEADER: PollVoteSealHeader = PollVoteSealHeader {
+    room_id: RoomId::from_bytes(id(1)),
+    channel_id: RoomChannelId::from_bytes(id(2)),
+    target_create_operation_id: RoomOperationId::from_bytes(id(8)),
+    voter_account_id: AccountId::from_bytes(id(3)),
+};
+
+fn poll_definition(device: &DeviceKeyBundle) -> RoomScopedPollDefinitionStateUnsigned {
+    RoomScopedPollDefinitionStateUnsigned {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes(id(1)),
+        channel_id: RoomChannelId::from_bytes(id(2)),
+        target_create_operation_id: RoomOperationId::from_bytes(id(8)),
+        author_account_id: AccountId::from_bytes(id(3)),
+        membership_operation_id: RoomOperationId::from_bytes(id(4)),
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        sealed: SealedPollDefinition {
+            nonce: [22; 24],
+            ciphertext: hub_core::bounded::BoundedBytes::new(vec![0x5b; 32]).unwrap(),
+        },
+        ext: PollDefinitionStateExt::default(),
+    }
+}
+
+fn poll_vote(device: &DeviceKeyBundle) -> RoomScopedPollVoteStateUnsigned {
+    RoomScopedPollVoteStateUnsigned {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes(id(1)),
+        channel_id: RoomChannelId::from_bytes(id(2)),
+        target_create_operation_id: RoomOperationId::from_bytes(id(8)),
+        voter_account_id: AccountId::from_bytes(id(3)),
+        membership_operation_id: RoomOperationId::from_bytes(id(4)),
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        revision: 1,
+        voted_at_ms: time(7),
+        sealed: SealedPollVote {
+            nonce: [23; 24],
+            ciphertext: hub_core::bounded::BoundedBytes::new(vec![0x5c; 32]).unwrap(),
+        },
+        ext: PollVoteStateExt::default(),
+    }
+}
+
+fn poll_end(device: &DeviceKeyBundle) -> RoomScopedPollEndStateUnsigned {
+    RoomScopedPollEndStateUnsigned {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes(id(1)),
+        channel_id: RoomChannelId::from_bytes(id(2)),
+        target_create_operation_id: RoomOperationId::from_bytes(id(8)),
+        author_account_id: AccountId::from_bytes(id(3)),
+        membership_operation_id: RoomOperationId::from_bytes(id(4)),
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        ended_at_ms: time(8),
+        ext: PollEndStateExt::default(),
     }
 }
 
@@ -310,6 +385,18 @@ fn build_vectors() -> GoldenVectors {
         .sign_room_scoped_reaction_state(reaction(&device))
         .unwrap();
     verify_room_scoped_reaction_state(&signed_reaction, &manifest).unwrap();
+    let signed_poll_definition = device
+        .sign_room_scoped_poll_definition_state(poll_definition(&device))
+        .unwrap();
+    verify_room_scoped_poll_definition_state(&signed_poll_definition, &manifest).unwrap();
+    let signed_poll_vote = device
+        .sign_room_scoped_poll_vote_state(poll_vote(&device))
+        .unwrap();
+    verify_room_scoped_poll_vote_state(&signed_poll_vote, &manifest).unwrap();
+    let signed_poll_end = device
+        .sign_room_scoped_poll_end_state(poll_end(&device))
+        .unwrap();
+    verify_room_scoped_poll_end_state(&signed_poll_end, &manifest).unwrap();
     let signed_member_card = device
         .sign_room_member_profile_card(member_card(&device, &manifest))
         .unwrap();
@@ -349,6 +436,27 @@ fn build_vectors() -> GoldenVectors {
             SignatureDomain::RoomScopedReactionState,
         ),
         product_signed_vector(
+            "POLL_DEFINITION_STATE",
+            &signed_poll_definition.unsigned,
+            signed_poll_definition.device_signature,
+            device_key,
+            SignatureDomain::RoomScopedPollDefinitionState,
+        ),
+        product_signed_vector(
+            "POLL_VOTE_STATE",
+            &signed_poll_vote.unsigned,
+            signed_poll_vote.device_signature,
+            device_key,
+            SignatureDomain::RoomScopedPollVoteState,
+        ),
+        product_signed_vector(
+            "POLL_END_STATE",
+            &signed_poll_end.unsigned,
+            signed_poll_end.device_signature,
+            device_key,
+            SignatureDomain::RoomScopedPollEndState,
+        ),
+        product_signed_vector(
             "MEMBER_PROFILE_CARD",
             &signed_member_card.unsigned,
             signed_member_card.device_signature,
@@ -364,6 +472,24 @@ fn build_vectors() -> GoldenVectors {
         ),
     ]);
     plain.push(("REACTION_SEAL_AAD", reaction(&device).seal_aad()));
+    plain.push((
+        "POLL_DEFINITION_SEAL_AAD",
+        definition_seal_aad(
+            &POLL_DEFINITION_HEADER,
+            device.device_id(),
+            device.generation(),
+        ),
+    ));
+    plain.push((
+        "POLL_VOTE_SEAL_AAD",
+        vote_seal_aad(
+            &POLL_VOTE_HEADER,
+            device.device_id(),
+            device.generation(),
+            1,
+            time(7),
+        ),
+    ));
 
     // Session handshake: hellos are unsigned, so only their bodies are pinned.
     let initiator = hello(&device, 3, id(10), time(6));
@@ -554,12 +680,15 @@ fn live_vectors_match_the_checked_in_file() {
 #[test]
 fn each_signature_fails_under_another_domain() {
     let signed = signed_vectors();
-    assert_eq!(signed.len(), 8, "signed vector count changed");
+    assert_eq!(signed.len(), 11, "signed vector count changed");
     let domains = [
         SignatureDomain::PresenceState,
         SignatureDomain::VoiceState,
         SignatureDomain::TypingSignal,
         SignatureDomain::RoomScopedReactionState,
+        SignatureDomain::RoomScopedPollDefinitionState,
+        SignatureDomain::RoomScopedPollVoteState,
+        SignatureDomain::RoomScopedPollEndState,
         SignatureDomain::RoomMemberProfileCard,
         SignatureDomain::ProfileCard,
         SignatureDomain::RoomJoinLinkPossession,

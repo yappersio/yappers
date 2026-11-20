@@ -522,6 +522,8 @@ export interface ConversationMessageSnapshot {
   attachments: DmAttachmentSnapshot[];
   /** Present participant winners; pending local rows omit these. */
   reactions?: readonly ConversationReactionSnapshot[];
+  /** Polls: the card for a marked DM, `null` or absent for one that is not a poll. */
+  poll?: import("./scopedMessageDto").ScopedPoll | null;
   /** #142: the shared pin register pins this DM (absent when false). */
   pinned?: boolean;
   /** #142: on a pinned-list row, when the newest pin action was stamped. */
@@ -1258,6 +1260,105 @@ export function sendDirectMessage(
     replyTo,
     // FE-02: the kept send request this DM commits; a request sent already answers with it.
     ...(requestId === null ? {} : { requestId }),
+  }).then(parsePacketDelivery);
+}
+
+/**
+ * Polls: what sending one DM poll did. `setupFailed` means the fallback
+ * message went out but its definition did not; the caller may retry with
+ * `targetDeliveryId` set to `message.deliveryId`.
+ */
+export interface DirectPollResponse {
+  message: PacketDeliveryResponse;
+  definitionDeliveryId: string | null;
+  setupFailed: boolean;
+}
+
+/** Polls: sends a DM poll, or only its definition when `targetDeliveryId` names a sent fallback. */
+export function sendDirectPoll(
+  peerAccountId: string,
+  question: string,
+  options: string[],
+  multiple: boolean,
+  showVoters: boolean,
+  endsAtMs: number | null,
+  targetDeliveryId: string | null = null,
+): Promise<DirectPollResponse> {
+  return invoke<unknown>("send_direct_poll", {
+    peerAccountId,
+    question,
+    options,
+    multiple,
+    showVoters,
+    endsAtMs,
+    targetDeliveryId,
+  }).then((value) => {
+    const response = record(value, "Direct poll response");
+    const definition = response.definitionDeliveryId;
+    if (definition !== null && (typeof definition !== "string" || !/^[0-9a-f]{32}$/u.test(definition))) {
+      throw new BridgeValidationError("Direct poll definition delivery is invalid");
+    }
+    if (typeof response.setupFailed !== "boolean") {
+      throw new BridgeValidationError("Direct poll setup flag is invalid");
+    }
+    return {
+      message: parsePacketDelivery(response.message),
+      definitionDeliveryId: definition,
+      setupFailed: response.setupFailed,
+    };
+  });
+}
+
+/** Polls: one page of a DM poll option's voters. */
+export function directPollVoters(
+  peerAccountId: string,
+  deliveryId: string,
+  option: number,
+  limit: number,
+): Promise<{ accountIds: string[]; next: string | null }> {
+  return invoke<unknown>("direct_poll_voters", {
+    peerAccountId,
+    deliveryId,
+    option,
+    limit,
+  }).then((value) => {
+    const response = record(value, "Direct poll voters response");
+    if (!Array.isArray(response.accountIds) || response.next !== null) {
+      throw new BridgeValidationError("Direct poll voters response is invalid");
+    }
+    return {
+      accountIds: response.accountIds.map((accountId) => {
+        if (typeof accountId !== "string" || !/^[0-9a-f]{64}$/u.test(accountId)) {
+          throw new BridgeValidationError("Direct poll voter is invalid");
+        }
+        return accountId;
+      }),
+      next: null,
+    };
+  });
+}
+
+/** Polls: sets this account's whole current choice set on a DM poll, or withdraws it with zero. */
+export function setDirectPollVote(
+  peerAccountId: string,
+  deliveryId: string,
+  choices: number,
+): Promise<PacketDeliveryResponse> {
+  return invoke<unknown>("set_direct_poll_vote", {
+    peerAccountId,
+    deliveryId,
+    choices,
+  }).then(parsePacketDelivery);
+}
+
+/** Polls: ends the author's DM poll early. */
+export function endDirectPoll(
+  peerAccountId: string,
+  deliveryId: string,
+): Promise<PacketDeliveryResponse> {
+  return invoke<unknown>("end_direct_poll", {
+    peerAccountId,
+    deliveryId,
   }).then(parsePacketDelivery);
 }
 

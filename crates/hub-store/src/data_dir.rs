@@ -34,7 +34,7 @@ impl DataDir {
             },
         };
         #[cfg(any(test, feature = "test-support"))]
-        assert_test_directory(&path, &platform_default_data_dir()?);
+        apply_platform_default_guard(&path)?;
         create_private_dir_all(&path).map_err(StoreError::DataDir)?;
         let canonical = fs::canonicalize(path).map_err(StoreError::DataDir)?;
         Ok(Self(canonical))
@@ -130,57 +130,103 @@ pub struct InstanceLock {
     _file: File,
 }
 
+/// The platforms whose only writable app location is the sandboxed default data
+/// directory: the desktop guard would compare an explicit mobile store with a
+/// path that may have no `HOME`, so it must not run there.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// The desktop build only constructs Desktop; mobile constructs the other two.
+#[allow(dead_code)]
+enum GuardTarget {
+    Android,
+    Ios,
+    Desktop,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn guard_applies(target: GuardTarget) -> bool {
+    matches!(target, GuardTarget::Desktop)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn current_guard_target() -> GuardTarget {
+    #[cfg(target_os = "android")]
+    {
+        return GuardTarget::Android;
+    }
+    #[cfg(target_os = "ios")]
+    {
+        return GuardTarget::Ios;
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        GuardTarget::Desktop
+    }
+}
+
+/// The default-directory guard, skipped on mobile before it evaluates any
+/// platform path.
+#[cfg(any(test, feature = "test-support"))]
+fn apply_platform_default_guard(path: &Path) -> StoreResult<()> {
+    if guard_applies(current_guard_target()) {
+        assert_test_directory(path, &platform_default_data_dir()?);
+    }
+    Ok(())
+}
+
 // Test-support is also enabled in dev dependencies, so this protects integration tests
 // and fixtures in dependent crates, where hub-store itself is not compiled with cfg(test).
 #[cfg(any(test, feature = "test-support"))]
 fn assert_test_directory(path: &Path, platform: &Path) {
-    fn resolved(path: &Path) -> PathBuf {
-        let absolute = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            env::current_dir()
-                .expect("test working directory")
-                .join(path)
-        };
-        let mut normalized = PathBuf::new();
-        for component in absolute.components() {
-            match component {
-                std::path::Component::CurDir => {}
-                std::path::Component::ParentDir => {
-                    normalized.pop();
-                }
-                component => normalized.push(component),
-            }
-        }
-        let mut ancestor = normalized.as_path();
-        let mut suffix = Vec::new();
-        while !ancestor.exists() {
-            if let Some(name) = ancestor.file_name() {
-                suffix.push(name.to_os_string());
-            }
-            let Some(parent) = ancestor.parent() else {
-                return normalized;
+    {
+        fn resolved(path: &Path) -> PathBuf {
+            let absolute = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                env::current_dir()
+                    .expect("test working directory")
+                    .join(path)
             };
-            ancestor = parent;
+            let mut normalized = PathBuf::new();
+            for component in absolute.components() {
+                match component {
+                    std::path::Component::CurDir => {}
+                    std::path::Component::ParentDir => {
+                        normalized.pop();
+                    }
+                    component => normalized.push(component),
+                }
+            }
+            let mut ancestor = normalized.as_path();
+            let mut suffix = Vec::new();
+            while !ancestor.exists() {
+                if let Some(name) = ancestor.file_name() {
+                    suffix.push(name.to_os_string());
+                }
+                let Some(parent) = ancestor.parent() else {
+                    return normalized;
+                };
+                ancestor = parent;
+            }
+            let mut result = fs::canonicalize(ancestor).expect("resolve test storage ancestor");
+            for name in suffix.into_iter().rev() {
+                result.push(name);
+            }
+            result
         }
-        let mut result = fs::canonicalize(ancestor).expect("resolve test storage ancestor");
-        for name in suffix.into_iter().rev() {
-            result.push(name);
-        }
-        result
+        let path = resolved(path);
+        let platform = resolved(platform);
+        #[cfg(windows)]
+        let (path, platform) = (
+            PathBuf::from(path.to_string_lossy().to_lowercase()),
+            PathBuf::from(platform.to_string_lossy().to_lowercase()),
+        );
+        assert!(
+            !path.starts_with(&platform),
+            "test storage refuses the platform default data directory: {}; use a temporary directory",
+            path.display()
+        );
     }
-    let path = resolved(path);
-    let platform = resolved(platform);
-    #[cfg(windows)]
-    let (path, platform) = (
-        PathBuf::from(path.to_string_lossy().to_lowercase()),
-        PathBuf::from(platform.to_string_lossy().to_lowercase()),
-    );
-    assert!(
-        !path.starts_with(&platform),
-        "test storage refuses the platform default data directory: {}; use a temporary directory",
-        path.display()
-    );
 }
 
 /// Windows and macOS name the folder after the bundle identifier; Windows keeps it beside the
@@ -258,6 +304,12 @@ mod tests {
 #[cfg(test)]
 mod safety_tests {
     use super::*;
+    #[test]
+    fn mobile_targets_skip_the_platform_default_guard() {
+        assert!(!guard_applies(GuardTarget::Android));
+        assert!(!guard_applies(GuardTarget::Ios));
+        assert!(guard_applies(GuardTarget::Desktop));
+    }
     #[test]
     fn explicit_default_and_children_are_refused_before_creation() {
         let temp = tempfile::tempdir().unwrap();

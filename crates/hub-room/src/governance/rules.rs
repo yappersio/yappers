@@ -18,15 +18,16 @@ use hub_core::{
     room_scope::{RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        RoomGovernanceCheckpointAction, RoomScopedChainCutoffs, RoomScopedDenialKind,
-        validate_admin_removal_context, validate_category_created_context,
-        validate_channel_access_revocation_context, validate_channel_created_context,
-        validate_channel_key_epoch_context, validate_device_past_fixed_context,
-        validate_message_unpin_context, validate_ownership_acceptance_context,
-        validate_ownership_offer_closed_context, validate_ownership_offer_context,
-        validate_revocation_cutoff_context, validate_role_reference_context,
-        validate_role_unassignment_context, validate_scoped_denial_context,
-        validate_space_created_context, validate_target_invite_cancellation_context,
+        RoomChannelAppSetAction, RoomChannelType, RoomGovernanceCheckpointAction,
+        RoomScopedChainCutoffs, RoomScopedDenialKind, validate_admin_removal_context,
+        validate_category_created_context, validate_channel_access_revocation_context,
+        validate_channel_created_context, validate_channel_key_epoch_context,
+        validate_device_past_fixed_context, validate_message_unpin_context,
+        validate_ownership_acceptance_context, validate_ownership_offer_closed_context,
+        validate_ownership_offer_context, validate_revocation_cutoff_context,
+        validate_role_reference_context, validate_role_unassignment_context,
+        validate_scoped_denial_context, validate_space_created_context,
+        validate_target_invite_cancellation_context,
     },
 };
 
@@ -343,6 +344,24 @@ impl Standing {
         } else if self.reach.is_some_and(|reach| reach.contains(needed)) {
             GovernanceVerdict::Held
         } else if self.had.is_some_and(|had| had.contains(needed)) {
+            no_effect(self.lost)
+        } else {
+            reject(denied)
+        }
+    }
+
+    /// Plan slice S1: `install_app`, which `manage_space` implies. A mask
+    /// holding either grants the pin.
+    fn verdict_install_app(&self, denied: ScopedRejectReason) -> GovernanceVerdict {
+        let grants = |mask: RoomPermissions| {
+            mask.contains(RoomPermissions::INSTALL_APP)
+                || mask.contains(RoomPermissions::MANAGE_SPACE)
+        };
+        if self.kept.is_some_and(grants) {
+            GovernanceVerdict::Effective
+        } else if self.reach.is_some_and(grants) {
+            GovernanceVerdict::Held
+        } else if self.had.is_some_and(grants) {
             no_effect(self.lost)
         } else {
             reject(denied)
@@ -3582,6 +3601,22 @@ impl<'a> Ctx<'a> {
         ))
     }
 
+    /// [`Ctx::require_channel`] for an app pin: `install_app`, or
+    /// `manage_space` implying it (plan slice S1).
+    fn require_channel_install_app(
+        &self,
+        node: NodeId,
+        denied: ScopedRejectReason,
+    ) -> Judged<GovernanceVerdict> {
+        let standing = self.standing(node)?;
+        Ok(both(
+            standing.verdict_install_app(denied),
+            standing
+                .access
+                .verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied),
+        ))
+    }
+
     /// `manage_roles`, then every bit of `bits` at the record.
     fn require_grant(&self, node: NodeId, bits: RoomPermissions) -> Judged<GovernanceVerdict> {
         let standing = self.standing(node)?;
@@ -4260,6 +4295,7 @@ impl<'a> Ctx<'a> {
             Action::ChannelSlowModeSet(_) => {
                 self.channel_setting(node, Reason::SlowModePermissionDenied)
             }
+            Action::ChannelAppSet(_) => self.channel_install_app(node),
             Action::NewMemberWaitSet(_) => self.require(
                 node,
                 RoomPermissions::MANAGE_SPACE,
@@ -5393,11 +5429,102 @@ impl<'a> Ctx<'a> {
         node: NodeId,
         denied: ScopedRejectReason,
     ) -> Judged<GovernanceVerdict> {
+        self.channel_action(node, RoomPermissions::MANAGE_CHANNELS, denied)
+    }
+
+    /// A record about one channel: the channel exists, its author reads it,
+    /// and the author holds `needed` there.
+    fn channel_action(
+        &self,
+        node: NodeId,
+        needed: RoomPermissions,
+        denied: ScopedRejectReason,
+    ) -> Judged<GovernanceVerdict> {
         let Some(channel) = self.record(node).channel() else {
             return Ok(reject(ScopedRejectReason::InvalidPayload));
         };
         self.channel_exists(channel)?;
-        self.require_channel(node, RoomPermissions::MANAGE_CHANNELS, denied)
+        self.require_channel(node, needed, denied)
+    }
+
+    /// [`Ctx::channel_action`] for an app pin, whose permission
+    /// `manage_space` also gives, plus the ledger-mode rule: a pin in a
+    /// ledger channel may not change its state epoch (plan slice S1, owner
+    /// addition 2026-11-17). Only a pin that keeps the epoch turns ledger
+    /// mode off.
+    fn channel_install_app(&self, node: NodeId) -> Judged<GovernanceVerdict> {
+        let Some(channel) = self.record(node).channel() else {
+            return Ok(reject(ScopedRejectReason::InvalidPayload));
+        };
+        self.channel_exists(channel)?;
+        let Some(genesis) = self.channel_genesis(channel) else {
+            return Ok(reject(ScopedRejectReason::UnknownChannel));
+        };
+        let Action::ChannelCreated(created) = &self.record(genesis).action else {
+            return Ok(reject(ScopedRejectReason::UnknownChannel));
+        };
+        if created.channel_type != RoomChannelType::APP {
+            return Ok(reject(ScopedRejectReason::NotAnAppChannel));
+        }
+        let verdict =
+            self.require_channel_install_app(node, ScopedRejectReason::InstallAppPermissionDenied)?;
+        if !verdict.is_effective() {
+            return Ok(verdict);
+        }
+        let Action::ChannelAppSet(pin) = &self.record(node).action else {
+            return Ok(reject(ScopedRejectReason::InvalidPayload));
+        };
+        if self
+            .current_channel_app(node, channel)
+            .is_some_and(|(_, current)| {
+                current.ledger.is_ledger() && pin.state_epoch != current.state_epoch
+            })
+        {
+            return Ok(reject(ScopedRejectReason::LedgerModeEpochDenied));
+        }
+        Ok(verdict)
+    }
+
+    /// The channel's current app pin as `node` had seen it: of the effective
+    /// `CHANNEL_APP_SET`s in its causal past that no other such pin had seen,
+    /// the greatest by the conflict order (see [`super::state::current_among`]).
+    fn current_channel_app(
+        &self,
+        node: NodeId,
+        channel: RoomChannelId,
+    ) -> Option<(NodeId, &'a RoomChannelAppSetAction)> {
+        use hub_core::room_scoped_governance::ChannelField;
+        let subject = SubjectId::ChannelField(channel, ChannelField::App.code());
+        let seen: Vec<NodeId> = self
+            .effective_of(subject)
+            .filter(|pin| self.dominates(node, subject, *pin))
+            .collect();
+        let seen_set: BTreeSet<NodeId> = seen.iter().copied().collect();
+        // A pin its direct namer (the next pin's header) dominates needs no
+        // pairwise scan: a sequential history of upgrades stays linear.
+        let dominated = |pin: NodeId| {
+            let named_by_a_dominant =
+                self.graph
+                    .namers
+                    .get(&self.record(pin).id())
+                    .is_some_and(|namers| {
+                        namers.iter().any(|namer| {
+                            seen_set.contains(namer) && self.dominates(*namer, subject, pin)
+                        })
+                    });
+            named_by_a_dominant
+                || seen
+                    .iter()
+                    .any(|other| *other != pin && self.dominates(*other, subject, pin))
+        };
+        seen.iter()
+            .copied()
+            .filter(|pin| !dominated(*pin))
+            .max_by_key(|pin| self.conflict_key(*pin))
+            .and_then(|pin| match &self.record(pin).action {
+                Action::ChannelAppSet(app) => Some((pin, app)),
+                _ => None,
+            })
     }
 
     /// A pin (today's `authorize_message_pinned`): one that had seen a live
@@ -6610,5 +6737,34 @@ impl super::GovernanceEvaluator {
     /// Test-only: how many as-of-layer reads took the one-chain path.
     pub(crate) fn as_of_layer_chain_hits_for_test(&self) -> u64 {
         as_of_layer_chain_hits()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plan slice S1's authority: `install_app` grants an app pin, and
+    /// `manage_space` implies it.
+    #[test]
+    fn manage_space_implies_install_app() {
+        let denied = ScopedRejectReason::InstallAppPermissionDenied;
+        let standing = |mask| {
+            Standing::settled(
+                Some(mask),
+                Some(mask),
+                ScopedRejectReason::AfterDenialCutoff,
+            )
+        };
+        for mask in [RoomPermissions::INSTALL_APP, RoomPermissions::MANAGE_SPACE] {
+            assert_eq!(
+                standing(mask).verdict_install_app(denied),
+                GovernanceVerdict::Effective
+            );
+        }
+        assert_eq!(
+            standing(RoomPermissions::MANAGE_CHANNELS).verdict_install_app(denied),
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(denied))
+        );
     }
 }

@@ -183,6 +183,7 @@ fn archived_effect_still_commits_history_and_compact_intent_together() {
                 admitted_at_ms: 1000,
                 completes: None,
                 carry_to_siblings: false,
+                owed_poll: None,
                 mailbox: options(),
             },
             &mut Entropy(100),

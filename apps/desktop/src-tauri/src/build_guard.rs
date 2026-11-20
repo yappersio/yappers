@@ -1,6 +1,7 @@
-//! The build guard for harness-only features (runtime-e2e and swarm-hooks):
-//! neither may reach a signed, unmarked desktop build. `build.rs` includes
-//! this file; the unit tests below run with the library's tests.
+//! The build guard for harness-only features (runtime-e2e, swarm-hooks and
+//! updater-gate-fixture, whose store feature also requires a marker): none may
+//! reach a signed, unmarked desktop build. `build.rs` includes this file; the
+//! unit tests below run with the library's tests.
 
 /// Environment keys that name a signing identity or certificate.
 pub(crate) const RUNTIME_SIGNING_ENV: &[&str] = &[
@@ -37,6 +38,12 @@ pub(crate) const SWARM_HOOKS: HarnessFeature = HarnessFeature {
     name: "swarm-hooks",
     cargo_feature: "CARGO_FEATURE_SWARM_HOOKS",
     marker: "HUB_SWARM_HOOKS_BUILD",
+};
+
+pub(crate) const UPDATER_GATE_FIXTURE: HarnessFeature = HarnessFeature {
+    name: "updater-gate-fixture",
+    cargo_feature: "CARGO_FEATURE_UPDATER_GATE_FIXTURE",
+    marker: "HUB_UPDATER_GATE_FIXTURE",
 };
 
 /// Refuses `feature` unless it is a marked harness build with no signing
@@ -115,6 +122,30 @@ mod tests {
                 "swarm-hooks refuses signing environment keys (APPLE_CERTIFICATE is set)"
                     .to_owned()
             )
+        );
+    }
+
+    #[test]
+    fn the_release_gate_fixture_needs_its_marker() {
+        assert_eq!(
+            guard_with(
+                &UPDATER_GATE_FIXTURE,
+                &["CARGO_FEATURE_UPDATER_GATE_FIXTURE"]
+            ),
+            Err(
+                "updater-gate-fixture requires HUB_UPDATER_GATE_FIXTURE=1 for a harness build"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            guard_with(
+                &UPDATER_GATE_FIXTURE,
+                &[
+                    "CARGO_FEATURE_UPDATER_GATE_FIXTURE",
+                    "HUB_UPDATER_GATE_FIXTURE"
+                ],
+            ),
+            Ok(())
         );
     }
 

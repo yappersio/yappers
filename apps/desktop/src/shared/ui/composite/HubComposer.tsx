@@ -24,7 +24,7 @@ import "../../../mobile/MobileComposer.css";
 // composer edits the last own message where the owner supports it; Escape
 // cancels an edit.
 
-import { Check, Paperclip, Pencil, Reply, SendHorizontal } from "lucide-react";
+import { Check, Paperclip, Pencil, Plus, Reply, SendHorizontal } from "lucide-react";
 import { AlertIcon, CloseIcon } from "../icons/HubIcons";
 import {
   useCallback,
@@ -133,6 +133,10 @@ export interface HubComposerProps {
    * of Files and these, on the desktop as on a phone.
    */
   attachExtras?: readonly ComposerAttachExtra[];
+  /** Polls: present where the reader may create one; the plus becomes a menu. */
+  onCreatePoll?(): void;
+  /** Polls: the menu's create item, and the plus's name when the menu opens. */
+  createPollLabel?: string;
   onPickedFiles?(files: File[]): Promise<void>;
   attachBusy?: boolean;
   /** The attach button is off for this reason (a newcomer's first day, #56); its name says so. */
@@ -191,6 +195,8 @@ export function HubComposer({
   attachments,
   onAttach,
   attachExtras,
+  onCreatePoll,
+  createPollLabel,
   onPickedFiles,
   attachBusy = false,
   attachBlockedReason = null,
@@ -567,15 +573,9 @@ export function HubComposer({
           <span data-scope="composer" data-part="leading" className="hub-has-scope hub-scope-composer hub-has-part hub-part-leading">
             {isMobileRuntime() ? <MobileAttachmentButton onAttach={onAttach} disabled={readOnly || sending || attachBusy || attachBlockedReason !== null} busy={attachBusy}
               label={attachBlockedReason ?? labels.attach ?? ""}
-              onFiles={onPickedFiles} extras={attachExtras} /> : attachExtras !== undefined && attachExtras.length > 0
-              && !readOnly && !sending && !attachBusy && attachBlockedReason === null ? <HubMenu
-              label={labels.attach ?? ""}
-              trigger={{ kind: "icon", icon: attachIcon ?? <Paperclip focusable={false} /> }}
-              items={[
-                { id: "attach-files", label: labels.attachFiles ?? labels.attach ?? "", icon: <Paperclip aria-hidden="true" />, onSelect: onAttach },
-                ...attachExtras.map((extra) => ({ id: extra.id, label: extra.label, icon: extra.icon, onSelect: extra.onSelect })),
-              ]}
-            /> : <HubIconButton
+              onCreatePoll={onCreatePoll}
+              createPollLabel={createPollLabel}
+              onFiles={onPickedFiles} extras={attachExtras} /> : onCreatePoll === undefined && (attachExtras ?? []).length === 0 ? <HubIconButton
               label={attachBlockedReason ?? labels.attach ?? ""}
               icon={attachIcon ?? <Paperclip focusable={false} />}
               aria-disabled={readOnly || sending || attachBusy || attachBlockedReason !== null || undefined}
@@ -583,6 +583,21 @@ export function HubComposer({
               onClick={() => {
                 if (!readOnly && !sending && !attachBusy && attachBlockedReason === null) onAttach();
               }}
+            /> : <HubMenu
+              label={createPollLabel ?? labels.attach ?? ""}
+              items={[
+                { id: "attach", label: attachBlockedReason ?? labels.attachFiles ?? labels.attach ?? "", icon: attachIcon ?? <Paperclip size={18} aria-hidden="true" />, disabled: readOnly || sending || attachBusy || attachBlockedReason !== null, onSelect: onAttach },
+                ...(onCreatePoll === undefined ? [] : [{ id: "create-poll", label: createPollLabel ?? "", icon: <Plus size={18} aria-hidden="true" />, disabled: readOnly || sending, onSelect: onCreatePoll }]),
+                ...(attachExtras ?? []).map((extra) => ({ ...extra, disabled: readOnly || sending || attachBusy || attachBlockedReason !== null })),
+              ]}
+              trigger={{ kind: "custom", render: (props) => <button {...props} type="button"
+                className="hub-icon-button hub-icon-button-default"
+                data-scope="icon-button" data-part="root" data-size="default"
+                aria-label={attachBlockedReason ?? labels.attach ?? ""}
+                aria-disabled={readOnly || sending || attachBusy || attachBlockedReason !== null || undefined}
+                aria-busy={attachBusy || undefined}>
+                {attachIcon ?? <Paperclip focusable={false} />}
+              </button> }}
             />}
           </span>
         )}

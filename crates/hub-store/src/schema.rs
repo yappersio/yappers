@@ -138,6 +138,18 @@ pub(crate) const ROOM_SCOPED_REACTION_REACTORS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::REACTION_REACTORS;
 pub(crate) const ROOM_SCOPED_REACTION_CHIPS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::REACTION_CHIPS;
+// Polls: signed definitions, latest-state votes, the reverse voter index, one
+// tally row per target and the author's end (`room_scoped_index`).
+pub(crate) const ROOM_SCOPED_POLL_DEFINITIONS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::POLL_DEFINITIONS;
+pub(crate) const ROOM_SCOPED_POLL_VOTES: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::POLL_VOTES;
+pub(crate) const ROOM_SCOPED_POLL_VOTERS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::POLL_VOTERS;
+pub(crate) const ROOM_SCOPED_POLL_TALLIES: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::POLL_TALLIES;
+pub(crate) const ROOM_SCOPED_POLL_ENDS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::POLL_ENDS;
 pub(crate) const ROOM_SCOPED_ATTACHMENT_REFS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::ATTACHMENT_REFS;
 pub(crate) const ROOM_SCOPED_MESSAGE_PAYLOAD_REFS: TableDefinition<&[u8], &[u8]> =
@@ -445,6 +457,22 @@ pub(crate) const MESSAGE_ARCHIVE_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_cursors");
 pub(crate) const MESSAGE_ARCHIVE_REACTIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_reactions");
+// Polls: one sealed definition per marked DM, one latest-state vote per
+// (account, peer, target, voter), one tally row per target and the author's
+// end.
+pub(crate) const MESSAGE_ARCHIVE_POLLS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_polls");
+pub(crate) const MESSAGE_ARCHIVE_POLL_VOTES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_poll_votes");
+pub(crate) const MESSAGE_ARCHIVE_POLL_TALLIES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_poll_tallies");
+pub(crate) const MESSAGE_ARCHIVE_POLL_ENDS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_poll_ends");
+// Polls: the definition this device's own poll message still owes, sealed to
+// the device, written in the same commit as the message and removed once a
+// definition of that message is held.
+pub(crate) const MESSAGE_ARCHIVE_POLL_OWED: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_poll_owed");
 // #142: one pin register row per (account, peer, target), and the pinned
 // targets by change time for the newest-first page.
 pub(crate) const MESSAGE_ARCHIVE_DM_PINS: TableDefinition<&[u8], &[u8]> =

@@ -8,14 +8,29 @@ so a release cannot ship an installer whose updater version or mobile bundle
 version differs from the source tree.
 
 Usage:
-    powershell -NoProfile -File scripts/release-version-check.ps1
-    powershell -NoProfile -File scripts/release-version-check.ps1 path/to/latest.json
+    powershell -NoProfile -File scripts/release-version-check.ps1 path/to/latest.json -UpdaterGateFrom 0.1.0
+
+Every form requires the Windows release gate evidence for exactly the previous
+version and this tree's version. `scripts/release-gate.ps1` is the owner-facing
+wrapper that always supplies it. Skipping the gate needs both -SkipUpdaterGate
+and a written -OwnerOverride reason; the override is logged under
+target/updater-evidence/release-gate/overrides/.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
     [string]$ManifestPath,
-    [string]$RepoRoot
+    [string]$RepoRoot,
+    # The previous public version. Required unless -SkipUpdaterGate carries a
+    # logged owner override; this release is not ready without
+    # target/updater-evidence/release-gate/updater-gate-<from>-to-<to>.json passing.
+    [string]$UpdaterGateFrom,
+    [switch]$RequireAndroidGate,
+    [switch]$RequireMacosGate,
+    # The only way past the mandatory Windows gate; requires -OwnerOverride and
+    # writes an audit record with the reason and this checkout's HEAD.
+    [switch]$SkipUpdaterGate,
+    [string]$OwnerOverride
 )
 
 Set-StrictMode -Version Latest
@@ -136,6 +151,202 @@ function Read-YamlScalar {
     }
     Add-Problem "$Label has no $Key"
     return $null
+}
+
+function Get-CheckIds {
+    param([string]$Platform)
+    switch ($Platform) {
+        "windows" {
+            return @(
+                "install-from", "seed-account", "seed-friend", "seed-dm-file", "seed-space",
+                "seed-settings", "seed-locked-chat", "seed-mini-app", "fingerprint-before",
+                "sample-before", "refusal-offline", "refusal-tampered-signature",
+                "refusal-tampered-artifact", "refusal-other-key",
+                "refusal-truncated-download", "refusal-downgrade", "cancel-download",
+                "rollback-broken-installer", "interrupt-download", "interrupt-install",
+                "update-data-survives", "downgrade-refused", "retry-after-downgrade"
+            )
+        }
+        "android" {
+            return @(
+                "install-from", "seed-data", "fingerprint-before", "cancel-download",
+                "refuse-wrong-sha256", "update-data-survives", "refuse-other-cert",
+                "data-after-refusal"
+            )
+        }
+        "macos" {
+            return @(
+                "signatures", "manifest", "archive", "data-before", "data-tables",
+                "update-version", "data-after", "owner-data-check", "webkit-restore"
+            )
+        }
+        default { return @() }
+    }
+}
+
+function Test-EvidenceBinaries {
+    param($Value, [hashtable]$Files)
+    foreach ($key in $Files.Keys) {
+        $recorded = Get-PropertyValue (Get-PropertyValue $Value "binaries") $key
+        if ($recorded -notmatch '^[0-9a-f]{64}$') {
+            Add-Problem "updater gate evidence binary '$key' is not a lowercase SHA-256"
+            continue
+        }
+        $file = $Files[$key]
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            Add-Problem "updater gate binary '$key' is missing: $file"
+            continue
+        }
+        $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $recorded) {
+            Add-Problem "updater gate binary '$key' changed: recorded $recorded, actual $actual ($file)"
+        }
+    }
+}
+
+function Test-UpdaterGateEvidence {
+    param([string]$Platform, [bool]$Required)
+    if (-not $Required) {
+        return
+    }
+    if ([string]::IsNullOrWhiteSpace($UpdaterGateFrom)) {
+        Add-Problem "updater gate evidence requires -UpdaterGateFrom for $Platform"
+        return
+    }
+    if (-not (Test-SemVer $UpdaterGateFrom)) {
+        Add-Problem "updater gate from version '$UpdaterGateFrom' is not a valid SemVer"
+        return
+    }
+    if ([version]$referenceVersion -le [version]$UpdaterGateFrom) {
+        Add-Problem "updater gate versions are not increasing: $UpdaterGateFrom -> $referenceVersion"
+    }
+    $prefix = if ($Platform -eq "windows") { "updater-gate" } else { "updater-gate-$Platform" }
+    $name = "$prefix-$UpdaterGateFrom-to-${referenceVersion}.json"
+    $evidenceRoot = Join-Path $RepoRoot "target/updater-evidence"
+    $path = Join-Path (Join-Path $evidenceRoot "release-gate") $name
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        Add-Problem "updater gate evidence missing for $Platform $UpdaterGateFrom -> ${referenceVersion}: $path"
+        return
+    }
+    $value = Read-JsonFile $path "updater gate evidence ($Platform)"
+    if ($null -eq $value) {
+        return
+    }
+    if ((Get-PropertyValue $value "schemaVersion") -ne 1) {
+        Add-Problem "updater gate evidence schemaVersion is not 1: $path"
+    }
+    if ((Get-PropertyValue $value "passed") -ne $true) {
+        Add-Problem "updater gate evidence did not pass: $path"
+    }
+    if ((Get-PropertyValue $value "platform") -ne $Platform) {
+        Add-Problem "updater gate evidence is not for ${Platform}: $path"
+    }
+    if ((Get-PropertyValue $value "fromVersion") -ne $UpdaterGateFrom) {
+        Add-Problem "updater gate evidence is not from ${UpdaterGateFrom}: $path"
+    }
+    if ((Get-PropertyValue $value "toVersion") -ne $referenceVersion) {
+        Add-Problem "updater gate evidence is not to ${referenceVersion}: $path"
+    }
+    if ((Get-PropertyValue $value "worktreeState") -ne "clean") {
+        Add-Problem "updater gate evidence was not produced from a clean worktree: $path"
+    }
+    $sourceSha = (Get-PropertyValue $value "sourceSha")
+    if ($sourceSha -notmatch '^[0-9a-f]{40}$') {
+        Add-Problem "updater gate evidence has no lowercase 40-character sourceSha: $path"
+    }
+    else {
+        $head = (& git.exe -C $RepoRoot rev-parse HEAD 2>$null)
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($head)) {
+            Add-Problem "cannot read this checkout's HEAD to bind the updater gate evidence"
+        }
+        elseif ($head.Trim().ToLowerInvariant() -ne $sourceSha) {
+            Add-Problem "updater gate evidence sourceSha $sourceSha is not HEAD $($head.Trim())"
+        }
+    }
+    $startedAt = Get-PropertyValue $value "startedAt"
+    $finishedAt = Get-PropertyValue $value "finishedAt"
+    $started = $null
+    $finished = $null
+    try {
+        $started = [datetimeoffset]::Parse([string]$startedAt, [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    catch {
+        Add-Problem "updater gate evidence has no ISO-8601 startedAt: $path"
+    }
+    try {
+        $finished = [datetimeoffset]::Parse([string]$finishedAt, [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    catch {
+        Add-Problem "updater gate evidence has no ISO-8601 finishedAt: $path"
+    }
+    if ($null -ne $started -and $null -ne $finished -and $finished -lt $started) {
+        Add-Problem "updater gate evidence finishedAt is before startedAt: $path"
+    }
+    if ($Platform -eq "windows" -or $Platform -eq "android") {
+        if ((Get-PropertyValue $value "fromTag") -ne "v$UpdaterGateFrom") {
+            Add-Problem "updater gate evidence fromTag is not v${UpdaterGateFrom}: $path"
+        }
+        $fromTagSha = Get-PropertyValue $value "fromTagSha"
+        $tagSha = (& git.exe -C $RepoRoot rev-parse --verify "refs/tags/v$UpdaterGateFrom^{commit}" 2>$null)
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($tagSha)) {
+            Add-Problem "the release tag v$UpdaterGateFrom is missing; cannot bind N"
+        }
+        elseif ((Get-PropertyValue $value "fromTagSha") -ne $tagSha.Trim().ToLowerInvariant()) {
+            Add-Problem "updater gate evidence fromTagSha $fromTagSha is not v$UpdaterGateFrom ($($tagSha.Trim()))"
+        }
+    }
+    $expected = @(Get-CheckIds $Platform)
+    $checks = @(Get-PropertyValue $value "checks")
+    $seen = @{}
+    foreach ($check in $checks) {
+        $id = [string](Get-PropertyValue $check "id")
+        if ([string]::IsNullOrWhiteSpace($id)) {
+            Add-Problem "updater gate evidence has a check without an id: $path"
+            continue
+        }
+        if ($seen.ContainsKey($id)) {
+            Add-Problem "updater gate evidence records check '$id' twice: $path"
+        }
+        $seen[$id] = $true
+        if ((Get-PropertyValue $check "passed") -ne $true) {
+            Add-Problem "updater gate check '$id' did not pass: $path"
+        }
+        if ($expected -notcontains $id) {
+            Add-Problem "updater gate evidence has unknown check '$id': $path"
+        }
+    }
+    foreach ($id in $expected) {
+        if (-not $seen.ContainsKey($id)) {
+            Add-Problem "updater gate evidence is missing check '$id': $path"
+        }
+    }
+    $binaries = @{}
+    if ($Platform -eq "windows") {
+        $binaries = @{
+            fromInstallerSha256 = Join-Path $evidenceRoot "Yappers Updater Test_${UpdaterGateFrom}_x64-setup.exe"
+            fromPayloadSha256 = Join-Path $evidenceRoot "expected-$UpdaterGateFrom.exe"
+            toInstallerSha256 = Join-Path $evidenceRoot "server/Yappers Updater Test_${referenceVersion}_x64-setup.exe"
+            toPayloadSha256 = Join-Path $evidenceRoot "expected-$referenceVersion.exe"
+        }
+    }
+    elseif ($Platform -eq "android") {
+        $binaries = @{
+            fromApkSha256 = Join-Path $evidenceRoot "android-$UpdaterGateFrom.apk"
+            toApkSha256 = Join-Path $evidenceRoot "server/android-$referenceVersion.apk"
+        }
+    }
+    else {
+        $environment = Get-PropertyValue $value "environment"
+        $archive = Get-PropertyValue $environment "archive"
+        $app = Get-PropertyValue $environment "app"
+        if ([string]::IsNullOrWhiteSpace($archive) -or [string]::IsNullOrWhiteSpace($app)) {
+            Add-Problem "macOS updater gate evidence does not name its archive and app"
+        }
+        else {
+            $binaries = @{ toArchiveSha256 = [string]$archive; toAppSha256 = [string]$app }
+        }
+    }
+    Test-EvidenceBinaries $value $binaries
 }
 
 function Read-PlistString {
@@ -266,6 +477,7 @@ $requiredPlatforms = @(
     "linux-x86_64-deb",
     "linux-x86_64-rpm"
 )
+$hasAndroid = $false
 if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
     $resolvedManifest = $ManifestPath
     if (-not [System.IO.Path]::IsPathRooted($resolvedManifest)) {
@@ -325,6 +537,7 @@ if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
         }
         $android = Get-PropertyValue $manifest "android"
         if ($null -ne $android) {
+            $hasAndroid = $true
             $androidVersion = Get-PropertyValue $android "version"
             $androidUrl = Get-PropertyValue $android "url"
             $androidSha = Get-PropertyValue $android "sha256"
@@ -343,6 +556,40 @@ if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
         }
     }
 }
+
+if ($SkipUpdaterGate) {
+    if ([string]::IsNullOrWhiteSpace($OwnerOverride)) {
+        Add-Problem "skipping the Windows updater gate requires an owner override reason (-OwnerOverride)"
+    }
+    else {
+        $head = ""
+        try {
+            $head = ((& git.exe -C $RepoRoot rev-parse HEAD 2>$null) | Out-String).Trim().ToLowerInvariant()
+        }
+        catch {
+            $head = "unknown"
+        }
+        $log = [ordered]@{
+            schemaVersion = 1
+            at = [DateTime]::UtcNow.ToString("o")
+            sourceSha = $head
+            fromVersion = $UpdaterGateFrom
+            toVersion = $referenceVersion
+            reason = $OwnerOverride
+            user = [Environment]::UserName
+        }
+        $directory = Join-Path $RepoRoot "target/updater-evidence/release-gate/overrides"
+        New-Item -ItemType Directory -Force $directory | Out-Null
+        $file = Join-Path $directory ("override-" + [DateTime]::UtcNow.ToString("yyyyMMddTHHmmssfffZ") + ".json")
+        [IO.File]::WriteAllText($file, ($log | ConvertTo-Json -Depth 4))
+        Write-Host ""
+        Write-Host "OWNER OVERRIDE: the Windows updater gate was skipped: $OwnerOverride" -ForegroundColor Yellow
+        Write-Host "  logged: $file" -ForegroundColor Yellow
+    }
+}
+Test-UpdaterGateEvidence "windows" (-not $SkipUpdaterGate)
+Test-UpdaterGateEvidence "android" ($RequireAndroidGate -or $hasAndroid)
+Test-UpdaterGateEvidence "macos" ([bool]$RequireMacosGate)
 
 Write-Host "release version check"
 foreach ($source in $versionSources) {

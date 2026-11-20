@@ -20,6 +20,16 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{HubApp, scoped_room::ScopedRoomSessionRuntime};
 
+/// Polls: reset the rendered-card store read counter.
+pub fn poll_view_reads_reset() {
+    crate::scoped_room::lab_poll_view_reads_reset();
+}
+
+/// Polls: how many store point reads the rendered-card path made since the reset.
+pub fn poll_view_reads() -> usize {
+    crate::scoped_room::lab_poll_view_reads()
+}
+
 /// The scale lab's first-screen history measurement: the page a peer would
 /// receive for `pull` and the index work spent to build it, without a
 /// session queue or the serving budget.

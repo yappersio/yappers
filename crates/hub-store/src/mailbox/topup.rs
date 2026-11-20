@@ -96,6 +96,9 @@ fn matches_subject(source: &crate::MessageArchiveHistoryEntry, semantic: Deliver
         MessageArchiveHistoryEntry::Message { message, .. } => message.delivery_id() == semantic,
         MessageArchiveHistoryEntry::Edit { edit, .. } => edit.target() == semantic,
         MessageArchiveHistoryEntry::Reaction { reaction, .. } => reaction.target() == semantic,
+        MessageArchiveHistoryEntry::Poll { definition, .. } => definition.target() == semantic,
+        MessageArchiveHistoryEntry::PollVote { vote, .. } => vote.target() == semantic,
+        MessageArchiveHistoryEntry::PollEnd { end, .. } => end.target() == semantic,
         MessageArchiveHistoryEntry::Delete { target, .. } => *target == semantic,
         // Conversation markers have no delivery subject. Their exact current
         // log sequence is the source binding; do not invent a message identity.

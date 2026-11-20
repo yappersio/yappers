@@ -20,7 +20,7 @@ use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
-    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType},
     room_scoped_operation::{
         RoomScopedOperationUnsigned, SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
@@ -354,6 +354,86 @@ fn purged_content_never_returns_and_content_anchored_past_the_purge_stays() {
     assert_eq!(member.texts(room_id, channel_id), texts(&["d"]));
     import_scope(&member, &owner, room_id, member_lane);
     assert_eq!(owner.texts(room_id, channel_id), texts(&["d"]));
+}
+
+/// Plan slice S1: an app room carries messages like a text channel, so a
+/// purge counts and deletes its content too (the preview and the background
+/// deletion page both enumerate message channels, not text channels only).
+#[test]
+fn a_purge_counts_and_deletes_app_room_messages() {
+    let owner = TestAccount::create("app-purge-owner");
+    let member = TestAccount::create("app-purge-member");
+    let (room_id, _text) = room_with_members(&owner, &[&member], 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel_of_type(
+            owner.device(),
+            room_id,
+            "app",
+            RoomChannelType::APP,
+            None,
+            &[(
+                RoomChannelAccessGrantee::Everyone,
+                RoomChannelAccessMode::READ_WRITE,
+            )],
+            3_000,
+        )
+        .expect("create the app room");
+    // The channel was created after the member joined, so its creation's
+    // epoch reached only the creator: a member grant then seals it to the
+    // member, as it does for the text channel `room_with_members` makes.
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            owner.device(),
+            room_id,
+            channel_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id(),
+                membership_operation_id: governance::state(&owner.app, room_id)
+                    .expect("the owner's governance")
+                    .membership(member.account_id())
+                    .expect("the member's incarnation"),
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            3_100,
+        )
+        .expect("grant the member access and seal the epoch");
+    sync_governance(&owner, &member, room_id, channel_id);
+    // The grant's seal travels on the granter's writer lane.
+    let owner_lane = lane_of(&owner, room_id, channel_id, owner.account_id());
+    import_scope(&owner, &member, room_id, owner_lane);
+    member.send(room_id, channel_id, "in the app room", 10_000);
+    let member_lane = lane_of(&member, room_id, channel_id, member.account_id());
+    import_scope(&member, &owner, room_id, member_lane);
+    let sent = messages_of(&member, member_lane);
+    assert_eq!(held_objects(&owner, &sent), 1);
+
+    let preview = owner
+        .app
+        .scoped_rooms()
+        .purge_preview(room_id, member.account_id(), ScopedPurgeWindow::All, 20_000)
+        .expect("count the purge");
+    assert_eq!(preview.messages, 1, "the preview counts app-room messages");
+    owner
+        .app
+        .scoped_rooms()
+        .purge_member_messages(
+            owner.device(),
+            room_id,
+            member.account_id(),
+            ScopedPurgeWindow::All,
+            20_000,
+        )
+        .expect("owner purges the member");
+    assert!(owner.texts(room_id, channel_id).is_empty());
+    assert_eq!(
+        held_objects(&owner, &sent),
+        0,
+        "the purge deletes app-room objects"
+    );
 }
 
 /// #47: a purge another device signed wakes every channel where it lands,

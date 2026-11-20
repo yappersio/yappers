@@ -75,6 +75,42 @@ pub fn enqueue_friend_packet_for_retry(
     })
 }
 
+/// [`enqueue_friend_packet_for_retry`] for a poll's fallback message: the
+/// enqueue keeps the definition `owed` the message owes in the same write,
+/// until a definition of the message is held.
+#[allow(clippy::too_many_arguments)]
+pub fn enqueue_friend_packet_owing_poll(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account: AccountId,
+    content_type: ContentType,
+    payload: &[u8],
+    now_ms: u64,
+    owed: &hub_core::direct_message::DirectMessagePoll,
+) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
+    let mut entropy = OsEntropy;
+    let local_authority = app.current_manifest_authority(local_account)?;
+    let delivery = app.friend_packet_authoring().enqueue_owing_poll(
+        device,
+        local_authority,
+        peer_account,
+        content_type,
+        payload,
+        now_ms,
+        owed,
+        &mut entropy,
+    )?;
+    app.signal_delivery_retry_for_new_work(local_account, peer_account);
+    Ok(FriendPacketDelivery {
+        peer_account,
+        delivery_id: delivery.envelope.delivery_id,
+        packet_id: delivery.envelope.packet_id,
+        path: FriendDeliveryPath::Deferred,
+        delivery_state_degraded: false,
+    })
+}
+
 /// [`enqueue_friend_packet_for_retry`] for the DM the send request
 /// `request_id` of this device's user names (FE-02): the enqueue drops the
 /// request's unsent row and keeps the delivery as its receipt in one write. A

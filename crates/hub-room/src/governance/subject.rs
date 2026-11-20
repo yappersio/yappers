@@ -34,6 +34,7 @@
 //! | `MEMBER_PURGED` | -- | `ADMIN(*)` |
 //! | `CONTENT_PRUNED` | -- | -- |
 //! | `CHANNEL_SLOW_MODE_SET` | `CHANNEL_FIELD(c, slow mode)` | -- |
+//! | `CHANNEL_APP_SET` | `CHANNEL_FIELD(c, app)` | -- |
 //! | `NEW_MEMBER_WAIT_SET` | `SPACE_FIELD(new-member wait)` | -- |
 //! | `JOIN_LINK_CREATED` | `JOIN_LINK(own id)` | -- |
 //! | `JOIN_LINK_REVOKED` | `JOIN_LINK(link)` | -- |
@@ -304,6 +305,7 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         | Action::DevicePastFixed(_)
         | Action::ContentPruned(_)
         | Action::ChannelSlowModeSet(_)
+        | Action::ChannelAppSet(_)
         | Action::NewMemberWaitSet(_)
         | Action::ChannelPermissionSyncSet(_)
         | Action::Unknown(_) => Vec::new(),
@@ -509,6 +511,7 @@ pub(crate) fn implied_subject_keys<'a>(
         // subject; slow mode and the new-member wait are settings.
         Action::MemberPurged(_) | Action::ContentPruned(_) => Vec::new(),
         Action::ChannelSlowModeSet(_) => vec![field_of(ChannelField::SlowMode)?],
+        Action::ChannelAppSet(_) => vec![field_of(ChannelField::App)?],
         Action::NewMemberWaitSet(_) => vec![SubjectKey::SpaceField(SpaceField::NewMemberWait)],
         Action::JoinLinkCreated(_) => vec![SubjectKey::JoinLink(operation.unsigned.operation_id)],
         Action::JoinLinkRevoked(revocation) => {

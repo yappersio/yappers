@@ -470,6 +470,7 @@ impl ScopedRoomUseCases {
             None,
             None,
             None,
+            None,
         )?;
         Ok(operation_id)
     }

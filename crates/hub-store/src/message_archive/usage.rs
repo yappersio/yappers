@@ -201,6 +201,12 @@ pub(super) fn remove_record_in_write(
         record.peer_account_id,
         record.delivery_id,
     )?;
+    super::polls::remove_target_in_write(
+        write,
+        record.account_id,
+        record.peer_account_id,
+        record.delivery_id,
+    )?;
     let edited = write
         .open_table(schema::MESSAGE_ARCHIVE_EDITS)?
         .remove(delivery_index_key(record.account_id, record.delivery_id).as_slice())?

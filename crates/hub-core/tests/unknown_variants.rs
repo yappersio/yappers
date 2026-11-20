@@ -248,7 +248,7 @@ fn random_unknown_friend_packet_kinds_never_panic() {
 /// DM history: an unknown entry kind keeps its payload as received, and a known entry still reads.
 #[test]
 fn an_unknown_dm_history_entry_kind_is_kept_as_received() {
-    let kind = postcard::from_bytes::<DmHistoryEntryKind>(&[14]).unwrap();
+    let kind = postcard::from_bytes::<DmHistoryEntryKind>(&[20]).unwrap();
     let entry = DmHistoryEntry {
         seq: 1,
         peer: AccountId::from_bytes([1; 32]),
@@ -258,7 +258,7 @@ fn an_unknown_dm_history_entry_kind_is_kept_as_received() {
     entry.validate_shape().unwrap();
     assert!(matches!(
         entry.decode(),
-        Err(CanonicalWireError::Unknown(UnknownPart::Kind(14)))
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(20)))
     ));
 }
 

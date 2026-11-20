@@ -153,8 +153,8 @@ fn an_app_instance_is_a_plain_attachment_to_a_build_that_ignores_its_extension()
 }
 
 #[test]
-fn the_history_log_carries_an_update_as_kind_12_even() {
-    assert_eq!(DmHistoryEntryKind::APP_UPDATE.code(), 12);
+fn the_history_log_carries_an_update_as_kind_18_even() {
+    assert_eq!(DmHistoryEntryKind::APP_UPDATE.code(), 18);
     assert_eq!(DmHistoryEntryKind::APP_UPDATE.code() % 2, 0);
     assert!(DmHistoryEntryKind::APP_UPDATE.is_known());
     let body = update();
@@ -169,8 +169,8 @@ fn the_history_log_carries_an_update_as_kind_12_even() {
         entry.decode().unwrap(),
         DecodedDmHistoryEntry::AppUpdate(body)
     );
-    // An older sibling keeps the payload and moves past it: kind 12 is even.
-    let unknown = postcard::from_bytes::<DmHistoryEntryKind>(&[12]).unwrap();
+    // An older sibling keeps the payload and moves past it: kind 18 is even.
+    let unknown = postcard::from_bytes::<DmHistoryEntryKind>(&[18]).unwrap();
     assert_eq!(unknown, DmHistoryEntryKind::APP_UPDATE);
     let largest = DirectMessageAppUpdate {
         payload: hub_core::bounded::BoundedBytes::new(vec![b'x'; WEBXDC_MAX_UPDATE_BYTES]).unwrap(),

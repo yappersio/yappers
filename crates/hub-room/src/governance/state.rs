@@ -55,8 +55,8 @@ use hub_core::{
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        RoomChannelType, RoomScopedDenialKind, RoomScopedJoinPolicy, RoomWordFilterEntry,
-        RoomWordFilterSetAction, derive_space_key_line_id,
+        RoomChannelAppSetAction, RoomChannelType, RoomScopedDenialKind, RoomScopedJoinPolicy,
+        RoomWordFilterEntry, RoomWordFilterSetAction, derive_space_key_line_id,
     },
     room_scoped_governance::SubjectKey,
     wire::Ed25519PublicKey,
@@ -333,6 +333,9 @@ pub struct GovernanceState {
     /// scope, whatever its verdict, with how many: each holds a chain there.
     channel_authors: Sharded<RoomChannelId, BTreeMap<AccountId, u32>>,
     pins: Sharded<RoomChannelId, BTreeMap<RoomOperationId, RoomOperationId>>,
+    /// Each channel's current app pin (plan slice S1): the latest effective
+    /// `CHANNEL_APP_SET` and its action.
+    channel_apps: Sharded<RoomChannelId, (RoomOperationId, RoomChannelAppSetAction)>,
     /// Each channel to the message revisions an effective approval names,
     /// with those approvals.
     approvals: Sharded<RoomChannelId, BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>>,
@@ -450,6 +453,7 @@ impl GovernanceState {
             ineffective_epochs: Sharded::default(),
             channel_authors: Sharded::default(),
             pins: Sharded::default(),
+            channel_apps: Sharded::default(),
             approvals: Sharded::default(),
             word_filter_versions: Arc::new(Vec::new()),
             moderation: Arc::new(SpaceModeration::default()),
@@ -556,6 +560,7 @@ impl GovernanceState {
             ineffective_epochs,
             channel_authors,
             pins,
+            channel_apps,
             approvals,
             word_filter_versions,
             moderation,
@@ -629,6 +634,8 @@ mod row {
     pub(super) const DEVICE_FIX: u8 = 42;
     /// #214: the declared text chat of a voice channel, in its own row.
     pub(super) const CHANNEL_CHAT: u8 = 43;
+    /// Plan slice S1: a channel's current app pin.
+    pub(super) const CHANNEL_APP: u8 = 44;
     pub(super) const CATEGORY_OVERRIDE: u8 = 23;
 }
 
@@ -977,6 +984,21 @@ impl GovernanceState {
                     .id(message.as_bytes()),
             );
         }
+        if let Some((operation_id, app)) = self.channel_apps.get(&channel) {
+            let mut entry = CheckpointEntry::new(row::CHANNEL_APP)
+                .id(id)
+                .id(operation_id.as_bytes())
+                .id(app.bundle.as_bytes())
+                .u64(app.size)
+                .u32(app.state_epoch)
+                .byte(app.ledger.bits())
+                .bytes(app.name.as_str().as_bytes())
+                .flag(app.icon_hash.is_some());
+            if let Some(icon) = app.icon_hash {
+                entry = entry.id(icon.as_bytes());
+            }
+            push(entry);
+        }
         for revision in self
             .approvals
             .get(&channel)
@@ -1043,14 +1065,28 @@ fn current_among(
             record.verdict.is_effective() && includes(*node)
         })
         .collect();
+    let effective_set: BTreeSet<NodeId> = effective.iter().copied().collect();
+    // A record a direct namer dominates needs no pairwise scan (the same
+    // fast path `subject_heads` takes): a sequential setting history, every
+    // version named by the next, stays linear instead of quadratic.
+    let dominated = |node: NodeId| {
+        let named_by_a_dominant = graph
+            .namers
+            .get(&graph.nodes[node].id())
+            .is_some_and(|namers| {
+                namers.iter().any(|namer| {
+                    effective_set.contains(namer) && ctx.dominates(*namer, subject, node)
+                })
+            });
+        named_by_a_dominant
+            || effective
+                .iter()
+                .any(|other| *other != node && ctx.dominates(*other, subject, node))
+    };
     effective
         .iter()
         .copied()
-        .filter(|node| {
-            !effective
-                .iter()
-                .any(|other| other != node && ctx.dominates(*other, subject, *node))
-        })
+        .filter(|node| !dominated(*node))
         .max_by_key(|node| conflict_key(ctx, *node))
 }
 
@@ -2356,6 +2392,18 @@ impl GovernanceState {
             .map(|channel| channel.channel_type)
     }
 
+    /// The channel's current app pin (plan slice S1): the latest effective
+    /// `CHANNEL_APP_SET` and the record that wrote it.
+    #[must_use]
+    pub fn channel_app(
+        &self,
+        channel_id: RoomChannelId,
+    ) -> Option<(RoomOperationId, &RoomChannelAppSetAction)> {
+        self.channel_apps
+            .get(&channel_id)
+            .map(|(operation_id, app)| (*operation_id, app))
+    }
+
     /// Whether an effective `CHANNEL_ARCHIVED` deleted the channel.
     #[must_use]
     pub fn is_channel_archived(&self, channel_id: RoomChannelId) -> bool {
@@ -2367,15 +2415,18 @@ impl GovernanceState {
     /// How the account may take part in the voice channel now: `Speak` with
     /// read-write access, `join_voice` and `speak`, `Listen` with access and
     /// `join_voice` alone; `None` for a text, unknown or deleted channel, a
-    /// deleted Space, and an account without access or `join_voice`.
+    /// deleted Space, and an account without access or `join_voice`. An app
+    /// room's live session reuses this rule (plan slice S1): `VOICE || APP`.
     #[must_use]
     pub fn voice_standing(
         &self,
         account_id: AccountId,
         channel_id: RoomChannelId,
     ) -> Option<ScopedVoiceStanding> {
-        if self.channel_type(channel_id)? != RoomChannelType::VOICE
-            || self.is_archived()
+        if !matches!(
+            self.channel_type(channel_id)?,
+            RoomChannelType::VOICE | RoomChannelType::APP
+        ) || self.is_archived()
             || self.is_channel_archived(channel_id)
         {
             return None;

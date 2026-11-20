@@ -901,7 +901,7 @@ async fn a_returning_sibling_gets_a_sent_dm_and_its_changes_from_the_mailbox_whi
         let edit = d1
             .app
             .message_history()
-            .edit_draft(account, friend_account, m1, &m1_text)
+            .edit_draft(d1.keys(), account, friend_account, m1, &m1_text)
             .unwrap();
         d1.send(friend_account, edit);
         let reaction = d1

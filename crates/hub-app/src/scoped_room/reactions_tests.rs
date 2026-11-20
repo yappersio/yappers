@@ -25,7 +25,7 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_permissions::RoomHistoryEntitlement,
     room_scope::RoomScopeIdBody,
-    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2,
     wire::{ContentKeyCiphertext, ContentType},
@@ -2662,6 +2662,52 @@ fn a_session_start_brings_a_missed_state_and_then_sends_none() {
         session_catch_up(&member, &owner, room_id),
         0,
         "equal summaries answer nothing"
+    );
+}
+
+/// Plan slice S1: an app room's writer lanes carry messages and reactions,
+/// so a session start asks for its reaction states like a text channel's.
+#[test]
+fn a_session_start_catches_up_an_app_rooms_reactions() {
+    let owner = TestAccount::create("r51-app-catch-up-owner");
+    let member = TestAccount::create("r51-app-catch-up-member");
+    let (room_id, _text) = room_with_member(&owner, &member, 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel_of_type(
+            owner.device(),
+            room_id,
+            "app",
+            RoomChannelType::APP,
+            None,
+            &[(
+                RoomChannelAccessGrantee::Everyone,
+                RoomChannelAccessMode::READ_WRITE,
+            )],
+            2_000,
+        )
+        .expect("create the app room");
+    catch_up(&owner, &member, room_id, channel_id);
+    super::test_support::finish_deferred_index(&member.app, room_id);
+    let message = send(&owner, room_id, channel_id, "react later", 2_100);
+    catch_up(&owner, &member, room_id, channel_id);
+    super::test_support::finish_deferred_index(&member.app, room_id);
+    react(&owner, message, THUMBS_UP, true, 2_200);
+    assert!(view_of(&member, message).reactions.is_empty());
+    let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    assert_eq!(
+        reaction_states::summary(member.app.store(), topic, message.create_operation_id)
+            .expect("the member's summary")
+            .0,
+        0
+    );
+    assert_eq!(session_catch_up(&member, &owner, room_id), 1);
+    assert_eq!(
+        reaction_states::summary(member.app.store(), topic, message.create_operation_id)
+            .expect("the member's summary"),
+        reaction_states::summary(owner.app.store(), topic, message.create_operation_id)
+            .expect("the holder's summary")
     );
 }
 

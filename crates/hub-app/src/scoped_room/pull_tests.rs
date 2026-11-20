@@ -4908,6 +4908,7 @@ fn author_message_without_anchor(
             None,
             None,
             None,
+            None,
         )
         .unwrap();
 }
@@ -4948,6 +4949,7 @@ fn author_anchor_without_wait(
             Vec::new(),
             &authorities,
             Vec::new(),
+            None,
             None,
             None,
             None,

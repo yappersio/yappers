@@ -424,6 +424,125 @@ export async function scopedMessageReactors(
   }).then(parseScopedMessageReactorsResponse);
 }
 
+/** Polls: creates a poll in a Space or group text channel. */
+export async function scopedCreatePoll(
+  spaceId: string,
+  channelId: string,
+  question: string,
+  options: string[],
+  multiple: boolean,
+  showVoters: boolean,
+  endsAtMs: number | null,
+): Promise<ScopedMessageSentResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertNonEmptyString(question, "question");
+  if (!Array.isArray(options) || options.length < 2 || options.length > 10) {
+    throw new BridgeValidationError("Poll options are invalid");
+  }
+  const texts = options.map((option) => {
+    assertNonEmptyString(option, "poll option");
+    return option;
+  });
+  if (new Set(texts).size !== texts.length) {
+    throw new BridgeValidationError("Poll options repeat");
+  }
+  assertBoolean(multiple, "multiple");
+  assertBoolean(showVoters, "showVoters");
+  if (endsAtMs !== null && (typeof endsAtMs !== "number" || !Number.isSafeInteger(endsAtMs) || endsAtMs <= 0)) {
+    throw new BridgeValidationError("Poll end time is invalid");
+  }
+  return invoke<unknown>("scoped_create_poll", {
+    spaceId,
+    channelId,
+    question,
+    options: texts,
+    multiple,
+    showVoters,
+    endsAtMs,
+  }).then(parseScopedMessageSentResponse);
+}
+
+/** Polls: sets this account's whole current choice set on a poll message, or withdraws it with zero. */
+export async function scopedSetPollVote(
+  spaceId: string,
+  channelId: string,
+  messageId: string,
+  choices: number,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedId(messageId, "messageId");
+  if (!Number.isSafeInteger(choices) || choices < 0 || choices > 0b11_1111_1111) {
+    throw new BridgeValidationError("Poll choices are invalid");
+  }
+  return invoke<unknown>("scoped_set_poll_vote", {
+    spaceId,
+    channelId,
+    messageId,
+    choices,
+  }).then(parseScopedOperationResponse);
+}
+
+/** Polls: one page of a poll option's voters. */
+export interface ScopedPollVotersResponse {
+  accountIds: string[];
+  next: string | null;
+}
+
+function parseScopedPollVotersResponse(value: unknown): ScopedPollVotersResponse {
+  const response = record(value, "Scoped poll voters response");
+  exactKeys(response, ["accountIds", "next"], "Scoped poll voters response");
+  const accountIds = array(response.accountIds, "Scoped poll voters accountIds").map((accountId) => {
+    assertScopedId(accountId, "accountId");
+    return accountId;
+  });
+  if (response.next !== null) assertScopedId(response.next, "next");
+  return { accountIds, next: response.next as string | null };
+}
+
+export async function scopedPollVoters(
+  spaceId: string,
+  channelId: string,
+  messageId: string,
+  option: number,
+  cursor: string | null,
+  limit: number,
+): Promise<ScopedPollVotersResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedId(messageId, "messageId");
+  if (!Number.isSafeInteger(option) || option < 0 || option > 9) {
+    throw new BridgeValidationError("Poll option is invalid");
+  }
+  if (cursor !== null) assertScopedId(cursor, "cursor");
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new BridgeValidationError("Poll voter limit is invalid");
+  }
+  return invoke<unknown>("scoped_poll_voters", {
+    spaceId,
+    channelId,
+    messageId,
+    option,
+    cursor,
+    limit,
+  }).then(parseScopedPollVotersResponse);
+}
+
+/** Polls: ends the author's poll early. */
+export async function scopedEndPoll(
+  spaceId: string,
+  channelId: string,
+  messageId: string,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedId(messageId, "messageId");
+  return invoke<unknown>("scoped_end_poll", { spaceId, channelId, messageId }).then(
+    parseScopedOperationResponse,
+  );
+}
+
 export async function scopedPinMessage(
   spaceId: string,
   channelId: string,

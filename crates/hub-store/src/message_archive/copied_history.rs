@@ -49,6 +49,9 @@ enum Effect {
     Message(Box<admission::PreparedCopiedMessage>),
     Edit(Box<sibling_changes::PreparedCopiedEdit>),
     Reaction(Box<reactions::PreparedCopiedReaction>),
+    PollDefinition(Box<super::polls::PreparedPollDefinition>),
+    PollVote(Box<super::polls::PreparedPollVote>),
+    PollEnd(Box<super::polls::PreparedPollEnd>),
     Pin {
         target: DeliveryId,
         pin_delivery_id: DeliveryId,
@@ -176,6 +179,84 @@ fn prepare_copied_history_with(
                 entropy,
             )?))
         }
+        DecodedDmHistoryEntry::Poll(poll) => {
+            if poll.author != source.account && poll.author != source.peer {
+                return Err(MessageArchiveStoreError::InvalidPlaintext);
+            }
+            let body = hub_core::direct_message::DirectMessagePoll {
+                version: hub_core::wire::WireVersion::new(),
+                target: poll.target,
+                question: poll.question.clone(),
+                options: poll.options.clone(),
+                multiple: poll.multiple,
+                show_voters: poll.show_voters,
+                ends_at_ms: poll.ends_at_ms,
+                ext: Default::default(),
+            };
+            Effect::PollDefinition(Box::new(super::polls::prepare_poll_definition(
+                store,
+                device,
+                super::polls::PollDefinitionChange {
+                    account: source.account,
+                    peer: source.peer,
+                    actor: poll.author,
+                    delivery: poll.definition_delivery_id,
+                    created_at_ms: poll.created_at_ms,
+                    body: &body,
+                },
+                source.admitted_at_ms,
+                entropy,
+            )?))
+        }
+        DecodedDmHistoryEntry::PollVote(vote) => {
+            if vote.voter != source.account && vote.voter != source.peer {
+                return Err(MessageArchiveStoreError::InvalidPlaintext);
+            }
+            let body = hub_core::direct_message::DirectMessagePollVote {
+                version: hub_core::wire::WireVersion::new(),
+                target: vote.target,
+                choices: vote.choices,
+                ext: vote.ext.clone(),
+            };
+            Effect::PollVote(Box::new(super::polls::prepare_poll_vote(
+                store,
+                device,
+                super::polls::PollVoteChange {
+                    account: source.account,
+                    peer: source.peer,
+                    voter: vote.voter,
+                    delivery: vote.vote_delivery_id,
+                    voted_at_ms: vote.voted_at_ms,
+                    body: &body,
+                },
+                source.admitted_at_ms,
+                entropy,
+            )?))
+        }
+        DecodedDmHistoryEntry::PollEnd(end) => {
+            if end.author != source.account && end.author != source.peer {
+                return Err(MessageArchiveStoreError::InvalidPlaintext);
+            }
+            let body = hub_core::direct_message::DirectMessagePollEnd {
+                version: hub_core::wire::WireVersion::new(),
+                target: end.target,
+                ext: end.ext.clone(),
+            };
+            Effect::PollEnd(Box::new(super::polls::prepare_poll_end(
+                store,
+                device,
+                super::polls::PollEndChange {
+                    account: source.account,
+                    peer: source.peer,
+                    actor: end.author,
+                    delivery: end.end_delivery_id,
+                    ended_at_ms: end.ended_at_ms,
+                    body: &body,
+                },
+                source.admitted_at_ms,
+                entropy,
+            )?))
+        }
         DecodedDmHistoryEntry::Delete(delete) => Effect::Delete(delete.clone()),
         DecodedDmHistoryEntry::Read(read) => Effect::Read(read.through_created_at_ms),
         DecodedDmHistoryEntry::Pin(pin) => {
@@ -248,6 +329,60 @@ pub(crate) fn apply_copied_history_in_write(
         ),
         Effect::Edit(effect) => sibling_changes::apply_copied_edit_in_write(write, effect)?,
         Effect::Reaction(effect) => reactions::apply_copied_reaction_in_write(write, effect)?,
+        Effect::PollDefinition(effect) => {
+            let definition = effect.definition();
+            if definition.actor == source.peer
+                && crate::account_blocks::sent_while_blocked_in_write(
+                    write,
+                    source.account,
+                    source.peer,
+                    definition.created_at_ms,
+                )?
+            {
+                false
+            } else {
+                matches!(
+                    super::polls::apply_packet_poll_definition_in_write(write, effect)?,
+                    super::changes::ChangeOutcome::Applied | super::changes::ChangeOutcome::Pending
+                )
+            }
+        }
+        Effect::PollVote(effect) => {
+            let vote = effect.vote();
+            if vote.voter == source.peer
+                && crate::account_blocks::sent_while_blocked_in_write(
+                    write,
+                    source.account,
+                    source.peer,
+                    vote.voted_at_ms,
+                )?
+            {
+                false
+            } else {
+                matches!(
+                    super::polls::apply_packet_poll_vote_in_write(write, effect)?,
+                    super::changes::ChangeOutcome::Applied | super::changes::ChangeOutcome::Pending
+                )
+            }
+        }
+        Effect::PollEnd(effect) => {
+            let end = effect.end();
+            if end.actor == source.peer
+                && crate::account_blocks::sent_while_blocked_in_write(
+                    write,
+                    source.account,
+                    source.peer,
+                    end.ended_at_ms,
+                )?
+            {
+                false
+            } else {
+                matches!(
+                    super::polls::apply_packet_poll_end_in_write(write, effect)?,
+                    super::changes::ChangeOutcome::Applied | super::changes::ChangeOutcome::Pending
+                )
+            }
+        }
         Effect::Pin {
             target,
             pin_delivery_id,

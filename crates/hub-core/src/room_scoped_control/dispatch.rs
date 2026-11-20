@@ -35,6 +35,7 @@ pub enum DecodedRoomScopedControlAction {
     TargetInviteCancelled(RoomTargetInviteCancellationAction),
     SpaceCreated(RoomSpaceCreatedAction),
     ChannelCreated(RoomChannelCreatedAction),
+    ChannelAppSet(RoomChannelAppSetAction),
     ChannelKeyEpoch(Box<ChannelKeyEpochAnnouncementAction>),
     CategoryCreated(RoomCategoryCreatedAction),
     CategoryUpdated(RoomCategoryUpdatedAction),
@@ -263,6 +264,9 @@ impl RoomScopedControlAction {
     pub fn channel_created(body: &RoomChannelCreatedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::CHANNEL_CREATED, body)
     }
+    pub fn channel_app_set(body: &RoomChannelAppSetAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_APP_SET, body)
+    }
     pub fn channel_key_epoch(
         body: &ChannelKeyEpochAnnouncementAction,
     ) -> Result<Self, CanonicalWireError> {
@@ -451,6 +455,8 @@ impl RoomScopedControlAction {
                 .map(DecodedRoomScopedControlAction::SpaceCreated),
             RoomScopedControlKind::CHANNEL_CREATED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::ChannelCreated),
+            RoomScopedControlKind::CHANNEL_APP_SET => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ChannelAppSet),
             RoomScopedControlKind::CHANNEL_KEY_EPOCH => decode_canonical_body(self.body.as_slice())
                 .map(Box::new)
                 .map(DecodedRoomScopedControlAction::ChannelKeyEpoch),
@@ -621,6 +627,9 @@ pub fn decode_room_scoped_control_action(
         DecodedRoomScopedControlAction::ChannelCreated(_) => {
             channel_scope && operation.authority.channel_scope.is_none()
         }
+        // Plan slice S1: an app room's pin is part of that channel's own
+        // authority, beside its name and settings.
+        DecodedRoomScopedControlAction::ChannelAppSet(_) => channel,
         // P-KEY-BUNDLE section 1: an epoch of one channel's line lives in
         // that channel's scope; one of the Space's line, which keys every
         // everyone-readable channel, in the Space scope.

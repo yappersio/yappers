@@ -209,6 +209,10 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
             meta.next_seq,
         )?;
     }
+    let poll_subjects = super::polls::audit_polls(&read).map_err(|error| match error {
+        MessageArchiveStoreError::InvalidRecord => corrupt("poll row is not valid target evidence"),
+        error => error,
+    })?;
     let pins = read.open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?;
     for row in pins.iter()? {
         let (key, value) = row?;
@@ -227,7 +231,13 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
     let share_decisions = audit_share_decisions(&log, meta.next_seq)?;
     audit_log_counts(
         &log,
-        messages + changes + sibling_subjects + reactions.len()? + pins.len()? + share_decisions,
+        messages
+            + changes
+            + sibling_subjects
+            + reactions.len()?
+            + pins.len()?
+            + share_decisions
+            + poll_subjects,
         meta.next_seq,
     )?;
     audit_attachments(&read)?;

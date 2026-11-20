@@ -889,6 +889,7 @@ mod tests {
             reply_to: None,
             attachments: Vec::new(),
             reactions: Vec::new(),
+            poll: None,
             pinned: false,
             pinned_at_ms: 0,
             pinned_by_me: false,

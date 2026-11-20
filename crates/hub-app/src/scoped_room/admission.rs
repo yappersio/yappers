@@ -686,6 +686,7 @@ fn space_part(action: &DecodedRoomScopedControlAction) -> SpacePart {
         Action::ChannelCreated(_)
         | Action::ChannelUpdated(_)
         | Action::ChannelArchived(_)
+        | Action::ChannelAppSet(_)
         | Action::CategoryCreated(_)
         | Action::CategoryUpdated(_)
         | Action::CategoryArchived(_)

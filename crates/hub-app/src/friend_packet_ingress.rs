@@ -448,7 +448,10 @@ impl FriendPacketIngress {
                     | SupportedFriendPacketContent::DirectMessageEdit
                     | SupportedFriendPacketContent::DirectMessageDelete
                     | SupportedFriendPacketContent::DirectMessageReaction
-                    | SupportedFriendPacketContent::DirectMessagePin => receive!(
+                    | SupportedFriendPacketContent::DirectMessagePin
+                    | SupportedFriendPacketContent::DirectMessagePoll
+                    | SupportedFriendPacketContent::DirectMessagePollVote
+                    | SupportedFriendPacketContent::DirectMessagePollEnd => receive!(
                         receive_direct_message_with_prepared_authority,
                         &self.recipient,
                         now_ms,
@@ -673,10 +676,16 @@ impl FriendPacketIngress {
                 _ => false,
             };
             let conversation = (shows_row
-                || content == SupportedFriendPacketContent::DirectMessagePin)
-                .then_some(StateInvalidationScope::Conversation {
-                    peer_account_id: envelope.from_account,
-                });
+                || matches!(
+                    content,
+                    SupportedFriendPacketContent::DirectMessagePin
+                        | SupportedFriendPacketContent::DirectMessagePoll
+                        | SupportedFriendPacketContent::DirectMessagePollVote
+                        | SupportedFriendPacketContent::DirectMessagePollEnd
+                ))
+            .then_some(StateInvalidationScope::Conversation {
+                peer_account_id: envelope.from_account,
+            });
             let pins = (content == SupportedFriendPacketContent::DirectMessagePin)
                 .then_some(StateInvalidationScope::DmHistory);
             let _ = self.app.publish_state_invalidation(
@@ -920,6 +929,9 @@ fn peer_authored_dm_item(content: SupportedFriendPacketContent) -> bool {
             | SupportedFriendPacketContent::DirectMessagePin
             | SupportedFriendPacketContent::DirectMessageDelete
             | SupportedFriendPacketContent::DirectMessageAppUpdate
+            | SupportedFriendPacketContent::DirectMessagePoll
+            | SupportedFriendPacketContent::DirectMessagePollVote
+            | SupportedFriendPacketContent::DirectMessagePollEnd
     )
 }
 

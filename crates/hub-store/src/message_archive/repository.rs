@@ -465,6 +465,20 @@ impl MessageArchiveRepository<'_> {
                     reaction,
                 });
             }
+            if let Some(definition) =
+                self.poll_definition(account_id, peer_account_id, message.delivery_id())?
+            {
+                entries.push(MessageArchiveHistoryEntry::Poll {
+                    history_seq,
+                    definition,
+                });
+            }
+            for vote in self.poll_votes(account_id, peer_account_id, message.delivery_id())? {
+                entries.push(MessageArchiveHistoryEntry::PollVote { history_seq, vote });
+            }
+            if let Some(end) = self.poll_end(account_id, peer_account_id, message.delivery_id())? {
+                entries.push(MessageArchiveHistoryEntry::PollEnd { history_seq, end });
+            }
         }
         Ok(MessageArchiveTimelinePage { entries, exhausted })
     }

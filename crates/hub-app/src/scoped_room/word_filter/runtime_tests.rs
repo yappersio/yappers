@@ -21,8 +21,8 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
-        RoomWordFilterAction, RoomWordFilterEntry, RoomWordFilterMatch, RoomWordFilterPreset,
-        RoomWordFilterPresetList,
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType, RoomWordFilterAction,
+        RoomWordFilterEntry, RoomWordFilterMatch, RoomWordFilterPreset, RoomWordFilterPresetList,
     },
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
@@ -734,6 +734,59 @@ fn a_block_is_refused_by_an_honest_sender_and_held_by_every_receiver() {
             .unwrap()
             .review
             .is_some()
+    );
+}
+
+/// Plan slice S1: an app room's writer lanes carry messages like a text
+/// channel's, so its held revisions join the review queue too.
+#[test]
+fn held_messages_include_app_rooms() {
+    let owner = TestAccount::create("owner-app-hold");
+    let member = TestAccount::create("member-app-hold");
+    let base = base_ms();
+    let (room_id, _text) = room_with_member(&owner, &member, base);
+    let channel_id = owner
+        .rooms()
+        .create_channel_of_type(
+            owner.device(),
+            room_id,
+            "app",
+            RoomChannelType::APP,
+            None,
+            &[(
+                RoomChannelAccessGrantee::Everyone,
+                RoomChannelAccessMode::READ_WRITE,
+            )],
+            base + 1_000,
+        )
+        .expect("create the app room");
+    catch_up(&owner, &member, room_id, channel_id);
+    let rule = entries_rule(vec![entry(
+        "pills",
+        RoomWordFilterMatch::WORD,
+        RoomWordFilterAction::HOLD,
+    )]);
+    owner
+        .rooms()
+        .set_word_filter(owner.device(), room_id, &rule, base + 10 * MINUTE_MS)
+        .expect("set the word filter");
+    let held = send(
+        &owner,
+        room_id,
+        channel_id,
+        "more PILLS now",
+        base + 11 * MINUTE_MS,
+    );
+    catch_up(&owner, &member, room_id, channel_id);
+    let queue = owner
+        .rooms()
+        .held_messages(owner.device(), room_id)
+        .expect("read the queue");
+    assert!(
+        queue.iter().any(|item| {
+            item.channel_id == channel_id && item.message.create_operation_id == held
+        }),
+        "the app room's held revision is in the queue"
     );
 }
 

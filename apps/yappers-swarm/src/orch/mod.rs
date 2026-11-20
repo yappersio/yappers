@@ -393,11 +393,14 @@ struct Outcome {
     extra: Vec<Finding>,
 }
 
-/// `join-usable` is coverage rank 39 and `webxdc-lane` 42 (40 and 41 are the polls and seeder probes); every probe stays reachable by
-/// number.
+/// `join-usable` is coverage rank 39, `polls` 40 and `webxdc-lane` 42 (41 is the seeder
+/// probe); every probe stays reachable by number.
 fn coverage_rank(value: &str) -> Result<u8, String> {
     if value == "join-usable" {
         return Ok(39);
+    }
+    if value == "polls" {
+        return Ok(40);
     }
     if value == "webxdc-lane" {
         return Ok(42);

@@ -149,7 +149,9 @@ open_field!(
 /// `Icon` (test round 1, T10), and `CHANNEL_PLACEMENT_SET` writes
 /// `Placement`. A channel-scope `GOVERNANCE_CHECKPOINT` writes `Checkpoint`
 /// (P-SPACE-CHECKPOINTS slice SC5), and `CHANNEL_SLOW_MODE_SET` writes
-/// `SlowMode`, an odd code (P-MODERATION-SCALE).
+/// `SlowMode`, an odd code (P-MODERATION-SCALE). `CHANNEL_APP_SET` writes
+/// `App`, an odd code (plan slice S1): it changes which app and which state
+/// epoch the channel's readers run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelField {
     Name,
@@ -162,6 +164,8 @@ pub enum ChannelField {
     Chat,
     /// ADR 0061: `CHANNEL_PERMISSION_SYNC_SET`, an odd code.
     PermissionSync,
+    /// Plan slice S1: `CHANNEL_APP_SET`, an odd code.
+    App,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -176,6 +180,7 @@ open_field!(
     SlowMode = 5,
     PermissionSync = 7,
     Chat = 9,
+    App = 11,
 );
 
 /// The body of a subject this build does not know, kept byte for byte so a

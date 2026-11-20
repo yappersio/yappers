@@ -14,8 +14,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 webdriver = ["runtime-e2e", "dep:tauri-plugin-wdio-webdriver"]
-# Unsigned local runtime harnesses only; build.rs refuses product/signing builds.
-runtime-e2e = ["hub-net/swarm-hooks"]
+# Unsigned local runtime harnesses only; build.rs refuses product/signing builds. The store
+# diagnostics (the persisted-row fingerprint) ride this feature so a product build never has them.
+runtime-e2e = ["hub-net/swarm-hooks", "hub-store/store-fingerprint", "hub-store/test-support"]
 # Headless access for the bot swarm test harness (`apps/yappers-swarm`,
 # `src/swarm_hooks.rs`), with hub-app's modified-client switches for its
 # spammer bots (off until a bot sets them); no product build turns it on.
@@ -23,6 +24,9 @@ swarm-hooks = ["hub-app/swarm-hooks"]
 # mimalloc as the global allocator (main.rs, and lib.rs on mobile), tuned to hand freed memory
 # back to the OS at once (`tune_mimalloc`); off unless a build asks for it, for the memory A/B.
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
+# The release gate's N+1 fixture only: a synthetic next store schema and migration step. Never
+# enable it for a release build; build.rs refuses it without HUB_UPDATER_GATE_FIXTURE=1.
+updater-gate-fixture = ["hub-store/updater-gate-fixture"]
 
 [build-dependencies]
 cc = "=1.2.66"

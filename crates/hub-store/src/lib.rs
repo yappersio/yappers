@@ -1,6 +1,19 @@
 //! Durable source-chain, document, inbox, and outbox storage.
 
 #[cfg(test)]
+#[path = "build_guard.rs"]
+mod build_guard_tests;
+
+#[cfg(hub_store_harness_unmarked)]
+compile_error!(
+    "hub-store's test-support or updater-gate-fixture feature requires HUB_UPDATER_GATE_FIXTURE=1"
+);
+#[cfg(hub_store_harness_release)]
+compile_error!(
+    "hub-store's test-support or updater-gate-fixture feature cannot be enabled in a release build"
+);
+
+#[cfg(test)]
 extern crate self as hub_store;
 
 /// `?` on a redb error in a function returning a module error converts through
@@ -110,11 +123,13 @@ mod own_account_backup_versions;
 mod own_room_link_keys;
 mod packet_persistence;
 mod pending_sends;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support", feature = "store-fingerprint"))]
 mod persisted_rows_fingerprint;
 mod restore_rendezvous_grants;
-#[cfg(any(test, feature = "test-support"))]
-pub use persisted_rows_fingerprint::PersistedRowsFingerprint;
+#[cfg(any(test, feature = "test-support", feature = "store-fingerprint"))]
+pub use persisted_rows_fingerprint::{
+    PersistedRowsFingerprint, ReadOnlyFingerprints, read_only_fingerprints,
+};
 mod pairing_bootstrap;
 mod pairing_catch_up;
 mod peer_destination;
@@ -143,6 +158,7 @@ mod scoped_attachment_reference_page;
 pub use room_scoped_index::{
     ANCHOR_TIMES_KEY_BYTES, ANCHOR_TIMES_VALUE_BYTES, ATTACHMENT_REFS_KEY_BYTES,
     DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES, LANE_CHAIN_KEY_BYTES, OBJECTLESS_KEY_BYTES,
+    POLL_DEFINITIONS_KEY_BYTES, POLL_ENDS_KEY_BYTES, POLL_TALLIES_KEY_BYTES, POLL_VOTES_KEY_BYTES,
     REACTION_CHIPS_KEY_BYTES, REACTION_STATES_KEY_BYTES, RoomScopedIndexDelta,
     RoomScopedIndexTable, anchor_times_key, anchor_times_value, app_update_queue_key,
     attachment_refs_key, chain_positions_key, chain_touches_key, content_key, decrypt_queue_key,
@@ -150,7 +166,8 @@ pub use room_scoped_index::{
     gov_frontiers_key, gov_positions_key, gov_records_key, gov_stubs_key, held_chains_key,
     index_meta_key, key_grants_key, lane_chain_key, lanes_key, late_unread_key, late_unread_range,
     loss_snapshots_key, mentions_key, message_ids_key, message_payload_refs_key, messages_key,
-    objectless_key, reaction_chips_key, reaction_reactors_key, reaction_states_key, refusals_key,
+    objectless_key, poll_definitions_key, poll_ends_key, poll_tallies_key, poll_voters_key,
+    poll_votes_key, reaction_chips_key, reaction_reactors_key, reaction_states_key, refusals_key,
     seal_holders_key, seal_recipients_key, timeline_key, touches_key, unread_counters_key,
 };
 mod room_scoped_join_request;
@@ -318,13 +335,14 @@ pub use manifest_adoption::{
 };
 pub use message_archive::{
     ArchivedAppUpdate, ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit,
-    ArchivedMessage, ArchivedMessageBody, ArchivedMessageOrigin, ArchivedPin, ArchivedReaction,
+    ArchivedMessage, ArchivedMessageBody, ArchivedMessageOrigin, ArchivedPin,
+    ArchivedPollDefinition, ArchivedPollEnd, ArchivedPollTally, ArchivedPollVote, ArchivedReaction,
     AttachmentIndexBackfill, CopiedArchiveMessage, DM_SIBLING_CARRIER_MAX_INTENTS, DmPinCursor,
-    DmPinnedPage, DmSiblingCarrierIntent, DmSiblingCarrierSubject, MAX_DM_REACTION_EMOJI,
-    MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
+    DmPinnedPage, DmSiblingCarrierIntent, DmSiblingCarrierSubject, MAX_DM_POLL_VOTES,
+    MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
     MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
     MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
-    PendingArchiveCleanupProgress, PinOutcome,
+    OwedPollDefinition, PendingArchiveCleanupProgress, PinOutcome,
 };
 pub use mirror_bookkeeping::{
     MirrorBookkeepingError, MirrorContentBinding, MirrorCustodySourceSnapshot,
@@ -431,7 +449,7 @@ pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
 pub use schema_init::initialize_with_migrations_for_test;
 pub use schema_init::{
     CURRENT_SCHEMA_VERSION, FIRST_SCHEMA_VERSION, MIN_READER_SCHEMA_VERSION, MigrationStep,
-    SHIPPED_SCHEMA_VERSIONS,
+    SHIPPED_SCHEMA_VERSIONS, UPDATER_GATE_MIGRATION_KEY,
 };
 pub use scoped_attachment_reference_page::{
     MAX_SCOPED_ATTACHMENT_REFERENCE_PAGE, ScopedAttachmentReferenceCandidate,

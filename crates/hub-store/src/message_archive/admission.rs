@@ -17,9 +17,11 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
-        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage,
-        DirectMessageAttachments, DirectMessageDelete, DirectMessageEdit, DirectMessagePin,
-        DirectMessageReaction,
+        DIRECT_MESSAGE_PIN_CONTENT_TYPE, DIRECT_MESSAGE_POLL_CONTENT_TYPE,
+        DIRECT_MESSAGE_POLL_END_CONTENT_TYPE, DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE,
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE, DirectMessage, DirectMessageAttachments,
+        DirectMessageDelete, DirectMessageEdit, DirectMessagePin, DirectMessagePoll,
+        DirectMessagePollEnd, DirectMessagePollVote, DirectMessageReaction,
     },
     ids::{AccountId, DeliveryId, PacketId},
     packet::PacketEnvelope,
@@ -87,6 +89,9 @@ impl ArchiveIdentity {
 /// edits or deletes one (P-MULTI-DEVICE-DM, D4).
 pub(crate) enum PreparedDirectMessage {
     Reaction(super::reactions::PreparedReaction),
+    PollDefinition(super::polls::PreparedPollDefinition),
+    PollVote(super::polls::PreparedPollVote),
+    PollEnd(super::polls::PreparedPollEnd),
     Pin(PreparedPin),
     Message(Box<PreparedMessageArchiveInsert>),
     Edit(PreparedEdit),
@@ -175,6 +180,67 @@ impl PreparedDirectMessage {
                     changed_at_ms: stored.changed_at_ms,
                 })
             }
+            Self::PollDefinition(prepared) => {
+                let definition = prepared.definition();
+                let key = super::polls::target_key(
+                    definition.account_id,
+                    definition.peer_account_id,
+                    definition.target,
+                );
+                let table = write.open_table(crate::schema::MESSAGE_ARCHIVE_POLLS)?;
+                let raw = table
+                    .get(key.as_slice())?
+                    .ok_or(MessageArchiveStoreError::PreparedStateChanged)?;
+                Ok(MessageArchiveHistoryEntry::Poll {
+                    history_seq,
+                    definition: super::polls::ArchivedPollDefinition::decode(
+                        definition.account_id,
+                        definition.peer_account_id,
+                        definition.target,
+                        raw.value(),
+                    )?,
+                })
+            }
+            Self::PollVote(prepared) => {
+                let vote = prepared.vote();
+                let key = super::polls::vote_key(
+                    vote.account_id,
+                    vote.peer_account_id,
+                    vote.target,
+                    vote.voter,
+                );
+                let table = write.open_table(crate::schema::MESSAGE_ARCHIVE_POLL_VOTES)?;
+                let raw = table
+                    .get(key.as_slice())?
+                    .ok_or(MessageArchiveStoreError::PreparedStateChanged)?;
+                Ok(MessageArchiveHistoryEntry::PollVote {
+                    history_seq,
+                    vote: super::polls::ArchivedPollVote::decode(
+                        vote.account_id,
+                        vote.peer_account_id,
+                        vote.target,
+                        vote.voter,
+                        raw.value(),
+                    )?,
+                })
+            }
+            Self::PollEnd(prepared) => {
+                let end = prepared.end();
+                let key = super::polls::target_key(end.account_id, end.peer_account_id, end.target);
+                let table = write.open_table(crate::schema::MESSAGE_ARCHIVE_POLL_ENDS)?;
+                let raw = table
+                    .get(key.as_slice())?
+                    .ok_or(MessageArchiveStoreError::PreparedStateChanged)?;
+                Ok(MessageArchiveHistoryEntry::PollEnd {
+                    history_seq,
+                    end: super::polls::ArchivedPollEnd::decode(
+                        end.account_id,
+                        end.peer_account_id,
+                        end.target,
+                        raw.value(),
+                    )?,
+                })
+            }
         }
     }
     /// The history log subject whose row the change appends: the DM, its edit, its delete or
@@ -182,6 +248,9 @@ impl PreparedDirectMessage {
     pub(super) fn log_subject(&self) -> Result<LogSubject, MessageArchiveStoreError> {
         match self {
             Self::Reaction(row) => row.log_subject(),
+            Self::PollDefinition(row) => Ok(row.log_subject()),
+            Self::PollVote(row) => Ok(row.log_subject()),
+            Self::PollEnd(row) => Ok(row.log_subject()),
             Self::Pin(pin) => Ok(LogSubject::Pin {
                 account_id: pin.account,
                 peer_account_id: pin.peer,
@@ -246,6 +315,72 @@ pub(crate) fn prepare_direct_message(
                 .created_at_ms
                 .min(admitted_at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)),
         }));
+    }
+    if content_type == DIRECT_MESSAGE_POLL_CONTENT_TYPE
+        || content_type == DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE
+        || content_type == DIRECT_MESSAGE_POLL_END_CONTENT_TYPE
+    {
+        let peer_account_id =
+            validate_envelope(device, account_id, direction, envelope, admitted_at_ms)?;
+        let actor = match direction {
+            LocalMessageDirection::Outgoing => account_id,
+            LocalMessageDirection::Incoming => peer_account_id,
+        };
+        return if content_type == DIRECT_MESSAGE_POLL_CONTENT_TYPE {
+            let body = decode_canonical_body::<DirectMessagePoll>(plaintext)
+                .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+            super::polls::prepare_poll_definition(
+                store,
+                device,
+                super::polls::PollDefinitionChange {
+                    account: account_id,
+                    peer: peer_account_id,
+                    actor,
+                    delivery: envelope.delivery_id,
+                    created_at_ms: envelope.created_at_ms,
+                    body: &body,
+                },
+                admitted_at_ms,
+                entropy,
+            )
+            .map(PreparedDirectMessage::PollDefinition)
+        } else if content_type == DIRECT_MESSAGE_POLL_VOTE_CONTENT_TYPE {
+            let body = decode_canonical_body::<DirectMessagePollVote>(plaintext)
+                .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+            super::polls::prepare_poll_vote(
+                store,
+                device,
+                super::polls::PollVoteChange {
+                    account: account_id,
+                    peer: peer_account_id,
+                    voter: actor,
+                    delivery: envelope.delivery_id,
+                    voted_at_ms: envelope.created_at_ms,
+                    body: &body,
+                },
+                admitted_at_ms,
+                entropy,
+            )
+            .map(PreparedDirectMessage::PollVote)
+        } else {
+            let body = decode_canonical_body::<DirectMessagePollEnd>(plaintext)
+                .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+            super::polls::prepare_poll_end(
+                store,
+                device,
+                super::polls::PollEndChange {
+                    account: account_id,
+                    peer: peer_account_id,
+                    actor,
+                    delivery: envelope.delivery_id,
+                    ended_at_ms: envelope.created_at_ms,
+                    body: &body,
+                },
+                admitted_at_ms,
+                entropy,
+            )
+            .map(PreparedDirectMessage::PollEnd)
+        };
     }
     if content_type != DIRECT_MESSAGE_EDIT_CONTENT_TYPE
         && content_type != DIRECT_MESSAGE_DELETE_CONTENT_TYPE
@@ -329,6 +464,15 @@ pub(crate) fn apply_prepared_direct_message_in_write(
     match prepared {
         PreparedDirectMessage::Reaction(row) => {
             super::reactions::apply_packet_reaction_in_write(write, row)
+        }
+        PreparedDirectMessage::PollDefinition(row) => {
+            super::polls::apply_packet_poll_definition_in_write(write, row)
+        }
+        PreparedDirectMessage::PollVote(row) => {
+            super::polls::apply_packet_poll_vote_in_write(write, row)
+        }
+        PreparedDirectMessage::PollEnd(row) => {
+            super::polls::apply_packet_poll_end_in_write(write, row)
         }
         PreparedDirectMessage::Pin(pin) => Ok(
             match super::pins::apply_pin_in_write(
@@ -448,9 +592,11 @@ fn prepare_validated_record(
     )?;
     let pending =
         super::reactions::prepare_pending_reactions(store, device, &message, apply_clear)?;
+    let pending_polls = super::polls::prepare_pending_polls(store, device, &message)?;
     Ok(
         PreparedMessageArchiveInsert::insert(global, message, encoded, body.attachments.clone())
             .with_pending_reactions(pending)?
+            .with_pending_polls(pending_polls)?
             .with_webxdc(
                 prepared_webxdc(body, account_id, &identity),
                 hub_crypto::WebxdcStorageKey::for_device(device),
@@ -521,7 +667,10 @@ fn prepare_over_existing(
     }
     require_same_message(device, identity, body, &existing)?;
     let pending = super::reactions::prepare_pending_reactions(store, device, &existing, false)?;
-    PreparedMessageArchiveInsert::existing(existing, encoded).with_pending_reactions(pending)
+    let pending_polls = super::polls::prepare_pending_polls(store, device, &existing)?;
+    PreparedMessageArchiveInsert::existing(existing, encoded)
+        .with_pending_reactions(pending)?
+        .with_pending_polls(pending_polls)
 }
 
 /// [`prepare_validated_record`] against `write`, so a batch of inserts sees the sequence and
@@ -579,9 +728,11 @@ fn prepare_validated_record_in_write(
     )?;
     let pending =
         super::reactions::prepare_pending_reactions(store, device, &message, apply_clear)?;
+    let pending_polls = super::polls::prepare_pending_polls(store, device, &message)?;
     Ok(
         PreparedMessageArchiveInsert::insert(global, message, encoded, body.attachments.clone())
             .with_pending_reactions(pending)?
+            .with_pending_polls(pending_polls)?
             .with_webxdc(
                 prepared_webxdc(body, account_id, &identity),
                 hub_crypto::WebxdcStorageKey::for_device(device),
@@ -710,6 +861,9 @@ fn apply_prepared_in_write(
             prepared.webxdc_key(),
             message.admitted_at_ms,
         )?;
+        if let Some(plan) = prepared.pending_polls() {
+            plan.apply_in_write(write)?;
+        }
         return Ok(outcome);
     }
     let Some(PreparedRecord {
@@ -777,6 +931,9 @@ fn apply_prepared_in_write(
         return Ok(MessageArchiveInsertOutcome::Deleted);
     }
     if let Some(plan) = prepared.pending_reactions() {
+        plan.validate_in_write(write)?;
+    }
+    if let Some(plan) = prepared.pending_polls() {
         plan.validate_in_write(write)?;
     }
     let settled = settle_pending_in_write(write, message)?;
@@ -864,6 +1021,9 @@ fn apply_prepared_in_write(
         write_overlay_in_write(write, &edit)?;
     }
     if let Some(plan) = prepared.pending_reactions() {
+        plan.apply_in_write(write)?;
+    }
+    if let Some(plan) = prepared.pending_polls() {
         plan.apply_in_write(write)?;
     }
     super::pending_cleanup::enqueue_in_write(write, message.account_id, message.delivery_id)?;

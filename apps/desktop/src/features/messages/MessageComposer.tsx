@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { commandErrorCode } from "../../bridge/backend";
+import { toast } from "../../shared/ui/overlay/toast";
 import { loadSelectionAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
 
@@ -41,6 +42,8 @@ import { dmTray, dmTrayKey, useDmTray } from "./dmTrayStore";
 import { DmTypingLine } from "./DmTypingLine";
 import { dmComposerLimit, encodeMessageDraft } from "./messagesModel";
 import { useDmTypingSender } from "./useDmTypingSender";
+import { PollCreateDialog, type NewPoll } from "../messageBody/PollCreateDialog";
+import { sendDirectPoll } from "../../bridge/backend";
 
 import { dmDrafts, keepDmDraft, clearDmDraft } from "./dmDrafts";
 
@@ -101,6 +104,14 @@ export function MessageComposer({
   const key = directSendKey(accountId, peerAccountId);
   const target = useMemo(() => ({ accountId, peerAccountId }), [accountId, peerAccountId]);
   const tray = useDmTray(target);
+  const [pollOpen, setPollOpen] = useState(false);
+  const [pollBusy, setPollBusy] = useState(false);
+  const showPollFailure = (code: string | null) =>
+    toast.show({
+      tone: "danger",
+      title: messages.scopedSpaces.pollCreateFailed,
+      description: messages.scopedSpaces.errorMessage(code),
+    });
   const [draft, setDraftValue] = useState(() => dmDrafts.get(key)?.value ?? "");
   const [draftKey, setDraftKey] = useState(key);
   // A note of this composer's own (the files the send would refuse), until the files change.
@@ -338,6 +349,8 @@ export function MessageComposer({
           icon: <Blocks aria-hidden="true" />,
           onSelect: () => openWebxdcAdd({ kind: "dm", peerAccountId, name: peerName }),
         }] : undefined}
+        onCreatePoll={() => setPollOpen(true)}
+        createPollLabel={messages.scopedSpaces.pollCreate}
         onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
         attachBusy={tray.work?.kind === "picking" || tray.work?.kind === "adding"}
         maxLength={limit}
@@ -369,6 +382,32 @@ export function MessageComposer({
           attachFiles: messages.webxdc.addFiles,
           counter: (count, max) =>
             text.byteCount(numbers.format(count), numbers.format(max)),
+        }}
+      />
+      <PollCreateDialog
+        open={pollOpen}
+        busy={pollBusy}
+        onClose={() => { if (!pollBusy) setPollOpen(false); }}
+        onCreate={async (poll: NewPoll) => {
+          setPollBusy(true);
+          try {
+            const sent = await sendDirectPoll(
+              peerAccountId,
+              poll.question,
+              poll.options,
+              poll.multiple,
+              poll.showVoters,
+              poll.endsAtMs,
+            );
+            setPollOpen(false);
+            // The message went out and its options are kept to send again
+            // (on retry or the next start); say so once.
+            if (sent.setupFailed) showPollFailure("poll_setup_failed");
+          } catch (error) {
+            showPollFailure(commandErrorCode(error));
+          } finally {
+            setPollBusy(false);
+          }
         }}
       />
       {mention.list}

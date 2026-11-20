@@ -51,6 +51,13 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         "react_to_direct_message",
         TargetSpec::Field("peerAccountId", DM),
     ),
+    ("send_direct_poll", TargetSpec::Field("peerAccountId", DM)),
+    ("direct_poll_voters", TargetSpec::Field("peerAccountId", DM)),
+    (
+        "set_direct_poll_vote",
+        TargetSpec::Field("peerAccountId", DM),
+    ),
+    ("end_direct_poll", TargetSpec::Field("peerAccountId", DM)),
     (
         "delete_direct_message",
         TargetSpec::Field("peerAccountId", DM),
@@ -159,6 +166,10 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
     ("scoped_edit_message", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_delete_message", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_set_reaction", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_create_poll", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_set_poll_vote", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_poll_voters", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_end_poll", TargetSpec::Field("spaceId", ROOM)),
     (
         "scoped_mark_channel_read",
         TargetSpec::Field("spaceId", ROOM),
@@ -839,6 +850,7 @@ pub(crate) const FREE: &[&str] = &[
     "rotate_permanent_friend_code",
     "runtime_e2e_drop_files",
     "runtime_e2e_set_backup_path",
+    "runtime_e2e_store_fingerprint",
     "salvage_import",
     "salvage_scan",
     "salvage_skip",

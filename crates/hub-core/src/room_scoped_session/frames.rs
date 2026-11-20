@@ -489,6 +489,24 @@ pub enum RoomScopedFrameKind {
         cursor: Option<RoomScopedReactionCursor>,
         ext: OpaqueExtensions,
     },
+    /// Polls: one poll of the channel `topic` names -- its definition and
+    /// early end when the peer's summary says they differ, and a page of vote
+    /// states strictly ascending by voter. A live update, a push beside a
+    /// history page, or the answer to a `PollStatesWant`. Nothing here shows a
+    /// state is signed, counts or belongs to a live target.
+    PollStates {
+        topic: RoomScopeId,
+        poll: RoomScopedPollStatePage,
+    },
+    /// Polls: asks for the poll states the peer holds of `targets`, strictly
+    /// ascending message creates of the channel `topic` names, whose summary
+    /// differs from the one each carries. `ext` ends the frame.
+    PollStatesWant {
+        topic: RoomScopeId,
+        targets: RoomScopedPollTargets,
+        cursor: Option<RoomScopedPollCursor>,
+        ext: OpaqueExtensions,
+    },
     /// #170: one member device's sealed Space push registration, addressed to
     /// this session's waker device. The waker opens it with its device key,
     /// verifies the member device's signature, and stores one row; nothing in
@@ -1254,6 +1272,16 @@ impl RoomScopedFrameKind {
                 validate_gossip_topic(topic)?;
                 validate_reaction_targets(targets.as_slice(), cursor.as_ref())
             }
+            Self::PollStates { topic, poll } => validate_poll_states(topic, poll),
+            Self::PollStatesWant {
+                topic,
+                targets,
+                cursor,
+                ..
+            } => {
+                validate_gossip_topic(topic)?;
+                validate_poll_targets(targets.as_slice(), cursor.as_ref())
+            }
             Self::WakeRegister {
                 revision,
                 registration,
@@ -1291,6 +1319,7 @@ impl RoomScopedFrameKind {
             Self::ReportReceipt { ext, .. } => Some(ext),
             Self::ReportExchange { ext, .. } => Some(ext),
             Self::ReactionStatesWant { ext, .. } => Some(ext),
+            Self::PollStatesWant { ext, .. } => Some(ext),
             Self::WakeRegister { ext, .. } | Self::WakeRegistered { ext, .. } => Some(ext),
             _ => None,
         }

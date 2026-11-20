@@ -16,10 +16,10 @@ use hub_core::{
 
 use super::{edited_body, projection::shown_revision};
 
-/// A region holding one ignorable field (10) this build does not know (8 is
-/// the mini app, known since webxdc S5).
+/// A region holding one ignorable field (12) this build does not know (8 is
+/// the poll marker and 10 the mini app).
 fn region(marker: u8) -> ChannelMessagePayloadExt {
-    postcard::from_bytes(&[3, 10, 1, marker]).unwrap()
+    postcard::from_bytes(&[3, 12, 1, marker]).unwrap()
 }
 
 fn payload(text: &str, ext: ChannelMessagePayloadExt) -> ChannelMessagePayload {
