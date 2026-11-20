@@ -12,7 +12,7 @@ use hub_core::{
     webxdc::{WEBXDC_INSTANCE_ID_BYTES, WEBXDC_SALT_BYTES, WebxdcAppMeta},
     wire::ContentType,
 };
-use hub_crypto::WebxdcAddressKey;
+use hub_crypto::{WebxdcAddressKey, WebxdcStorageKey};
 
 use super::*;
 
@@ -125,6 +125,12 @@ fn custodied(sender: &Device, packets: &[DeliveryId]) -> bool {
     })
 }
 
+/// The device's own mini app key: every read derives it from the device it holds;
+/// no process-wide key is installed (review H4).
+fn key_of(device: &Device) -> WebxdcStorageKey {
+    WebxdcStorageKey::for_device(device.keys())
+}
+
 fn update(
     device: &Device,
     instance: &[u8; WEBXDC_INSTANCE_ID_BYTES],
@@ -137,6 +143,7 @@ fn update(
             device.account(),
             instance,
             device.keys().device_id(),
+            &key_of(device),
             payload,
             "",
         )
@@ -351,12 +358,12 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
             let sender_open = d1
                 .app
                 .webxdc()
-                .open_snapshot(account, &INSTANCE, 64)
+                .open_snapshot(&key_of(&d1), account, &INSTANCE, 64)
                 .unwrap();
             let second_open = d2
                 .app
                 .webxdc()
-                .open_snapshot(d2.account(), &INSTANCE, 64)
+                .open_snapshot(&key_of(&d2), d2.account(), &INSTANCE, 64)
                 .unwrap();
             assert!(sender_open.updates.is_empty());
             assert!(second_open.updates.is_empty());
@@ -373,7 +380,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                     devices[1]
                         .app
                         .webxdc()
-                        .updates(&record, 0, 64)
+                        .updates(&key_of(devices[1]), &record, 0, 64)
                         .unwrap()
                         .iter()
                         .any(|update| update.payload == br#"{"item":"milk","by":"a"}"#.to_vec())
@@ -392,7 +399,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                     devices[0]
                         .app
                         .webxdc()
-                        .updates(&record, 0, 64)
+                        .updates(&key_of(devices[0]), &record, 0, 64)
                         .unwrap()
                         .iter()
                         .any(|update| update.payload == br#"{"item":"bread","by":"b"}"#.to_vec())
@@ -412,7 +419,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                         device
                             .app
                             .webxdc()
-                            .updates(&record, 0, 64)
+                            .updates(&key_of(device), &record, 0, 64)
                             .unwrap()
                             .iter()
                             .any(|update| update.payload == br#"{"item":"milk","by":"a"}"#.to_vec())
@@ -426,7 +433,12 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
             let friend_store = friend
                 .app
                 .webxdc()
-                .updates(&instance_of(&friend, &INSTANCE).unwrap(), 0, 64)
+                .updates(
+                    &key_of(&friend),
+                    &instance_of(&friend, &INSTANCE).unwrap(),
+                    0,
+                    64,
+                )
                 .unwrap();
             let author_update = friend_store
                 .iter()
@@ -436,7 +448,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
             let sender_store = d1
                 .app
                 .webxdc()
-                .updates(&instance_of(&d1, &INSTANCE).unwrap(), 0, 64)
+                .updates(&key_of(&d1), &instance_of(&d1, &INSTANCE).unwrap(), 0, 64)
                 .unwrap();
             let friend_update = sender_store
                 .iter()
@@ -475,7 +487,7 @@ async fn an_instance_and_its_updates_reach_every_member_and_delete_cascades() {
                     devices[0]
                         .app
                         .webxdc()
-                        .updates(&record, 0, 64)
+                        .updates(&key_of(devices[0]), &record, 0, 64)
                         .unwrap()
                         .iter()
                         .any(|update| update.payload == br#"{"item":"eggs","by":"a"}"#.to_vec())

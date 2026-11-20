@@ -71,9 +71,6 @@ pub struct Store {
     pub(crate) account_evidence_oracle:
         Mutex<std::collections::BTreeMap<hub_core::ids::AccountId, (u64, [u8; 32])>>,
     content_lease_clock: Instant,
-    /// The unlocked device's mini app sealing key, in memory only. Update rows, waiting
-    /// updates and the app storage row are sealed with it; no path writes them unsealed.
-    webxdc_storage_key: Mutex<Option<hub_crypto::WebxdcStorageKey>>,
     /// The earliest time a stored last-seen row can expire (see `room_scoped_last_seen`):
     /// 0 until the first prune of this process reads the table.
     pub(crate) room_scoped_last_seen_expiry: AtomicU64,
@@ -165,7 +162,6 @@ impl Store {
             #[cfg(test)]
             account_evidence_oracle: Mutex::new(std::collections::BTreeMap::new()),
             content_lease_clock: Instant::now(),
-            webxdc_storage_key: Mutex::new(None),
             room_scoped_last_seen_expiry: AtomicU64::new(0),
             outbox_sender_locks: Mutex::new(Vec::new()),
             _lock: instance_lock,
@@ -178,26 +174,6 @@ impl Store {
         store.run_open_checks();
         store.recover_process_leases();
         Ok(store)
-    }
-
-    /// Install or clear this process's mini app sealing key. Only the unlocked local
-    /// device holds it; it is never written to disk, and a store without it refuses to
-    /// read or write mini app content rather than keep it in plaintext.
-    pub fn set_webxdc_storage_key(&self, key: Option<hub_crypto::WebxdcStorageKey>) {
-        *self
-            .webxdc_storage_key
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = key;
-    }
-
-    pub(crate) fn webxdc_storage_key(
-        &self,
-    ) -> Result<hub_crypto::WebxdcStorageKey, crate::WebxdcStateError> {
-        self.webxdc_storage_key
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .ok_or(crate::WebxdcStateError::KeyUnavailable)
     }
 
     /// The lock that runs one outbox enqueue of `sender` at a time. A process has a handful of

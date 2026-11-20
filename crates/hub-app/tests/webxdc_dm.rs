@@ -127,10 +127,6 @@ impl Fixture {
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
         let local = LocalAccount::new_with(MNEMONIC, 10);
         local.install(&app);
-        app.store()
-            .set_webxdc_storage_key(Some(hub_crypto::WebxdcStorageKey::for_device(
-                &local.device,
-            )));
         let peer = content_friend::establish_accepted_peer_account_with(
             &app,
             &local,
@@ -145,6 +141,13 @@ impl Fixture {
             local,
             peer,
         }
+    }
+
+    /// The local device's mini app key, as the host derives it where it reads. No
+    /// process-wide key is ever installed: receive, copy and history serving hold
+    /// their own device (review H4).
+    fn key(&self) -> hub_crypto::WebxdcStorageKey {
+        hub_crypto::WebxdcStorageKey::for_device(&self.local.device)
     }
 
     fn local_account(&self) -> AccountId {
@@ -253,7 +256,7 @@ impl Fixture {
         };
         self.app
             .webxdc()
-            .updates(&record, 0, 100)
+            .updates(&self.key(), &record, 0, 100)
             .unwrap()
             .into_iter()
             .map(|update| HubUpdate {
@@ -453,7 +456,7 @@ async fn an_update_that_arrives_before_its_instance_is_applied_when_the_instance
             .app
             .store()
             .webxdc_state()
-            .pending_updates(fixture.local_account(), &INSTANCE)
+            .pending_updates(&fixture.key(), fixture.local_account(), &INSTANCE)
             .unwrap()
             .len(),
         1,
@@ -494,6 +497,7 @@ async fn the_open_snapshot_pages_every_stored_update() {
             .store()
             .webxdc_state()
             .append_update(
+                &fixture.key(),
                 fixture.local_account(),
                 &INSTANCE,
                 fixture.local_account(),
@@ -514,7 +518,7 @@ async fn the_open_snapshot_pages_every_stored_update() {
     let snapshot = fixture
         .app
         .webxdc()
-        .open_snapshot(fixture.local_account(), &INSTANCE, 64)
+        .open_snapshot(&fixture.key(), fixture.local_account(), &INSTANCE, 64)
         .unwrap();
     assert_eq!(
         snapshot.updates.len(),
@@ -555,7 +559,7 @@ async fn a_reopen_after_the_seen_mark_still_delivers_every_update() {
     let first = fixture
         .app
         .webxdc()
-        .open_snapshot(fixture.local_account(), &INSTANCE, 64)
+        .open_snapshot(&fixture.key(), fixture.local_account(), &INSTANCE, 64)
         .unwrap();
     assert_eq!(first.updates.len(), 3);
     fixture
@@ -566,7 +570,7 @@ async fn a_reopen_after_the_seen_mark_still_delivers_every_update() {
     let reopened = fixture
         .app
         .webxdc()
-        .open_snapshot(fixture.local_account(), &INSTANCE, 64)
+        .open_snapshot(&fixture.key(), fixture.local_account(), &INSTANCE, 64)
         .unwrap();
     assert_eq!(
         reopened

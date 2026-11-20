@@ -604,6 +604,7 @@ impl RunnerSlot {
                     .webxdc_updates_after(
                         meta.account,
                         &meta.instance,
+                        &meta.key,
                         meta.last_serial,
                         WEBXDC_DELIVERY_BATCH,
                     )
@@ -693,14 +694,14 @@ impl RunnerSlot {
         Ok(())
     }
 
-    /// The account and instance handle of the open view, for the runtime-e2e
-    /// probe's incoming update.
+    /// The account, instance handle and sealing key of the open view, for the
+    /// runtime-e2e probe's incoming update.
     #[cfg(feature = "runtime-e2e")]
-    pub(crate) fn open_instance(&self) -> Option<(AccountId, String)> {
+    pub(crate) fn open_instance(&self) -> Option<(AccountId, String, Arc<WebxdcStorageKey>)> {
         lock_host(&self.host)
             .meta
             .as_ref()
-            .map(|meta| (meta.account, meta.instance.clone()))
+            .map(|meta| (meta.account, meta.instance.clone(), Arc::clone(&meta.key)))
     }
 
     /// The update payloads of the open instance, in local arrival order, for
@@ -711,7 +712,7 @@ impl RunnerSlot {
         let Some(meta) = host.meta.as_ref() else {
             return Vec::new();
         };
-        state.webxdc_probe_payloads(meta.account, &meta.instance)
+        state.webxdc_probe_payloads(meta.account, &meta.instance, &meta.key)
     }
 
     /// The hostile fixture's `window.__WEBXDC_PROBE__`, for the platform smoke

@@ -152,13 +152,6 @@ impl DesktopState {
             .unlock_local_device_platform_user()
             .await
             .map_err(map_device_unlock_error)?;
-        // Mini app update and storage rows are sealed with this key. It lives in memory only;
-        // every later webxdc read or write in this process needs it, and none may run without.
-        self.app
-            .store()
-            .set_webxdc_storage_key(Some(hub_crypto::WebxdcStorageKey::for_device(
-                device.signing_device(),
-            )));
         Ok((device, binding))
     }
 

@@ -935,6 +935,7 @@ impl<'store> WebxdcStateRepository<'store> {
     /// Updates after local `after_serial`, oldest first, at most `limit`.
     pub fn updates(
         &self,
+        seal_key: &hub_crypto::WebxdcStorageKey,
         account: AccountId,
         instance: &WebxdcInstanceId,
         after_serial: u64,
@@ -943,7 +944,6 @@ impl<'store> WebxdcStateRepository<'store> {
         if limit == 0 || limit > WEBXDC_INSTANCE_UPDATE_LIMIT.updates {
             return Err(WebxdcStateError::InvalidLimit);
         }
-        let seal_key = self.store.webxdc_storage_key()?;
         let read = self.store.database().begin_read()?;
         let table = read.open_table(schema::WEBXDC_UPDATES)?;
         let prefix = update_prefix(account, instance);
@@ -954,7 +954,7 @@ impl<'store> WebxdcStateRepository<'store> {
             if !key.value().starts_with(&prefix) {
                 break;
             }
-            updates.push(decode_update(value.value(), &seal_key, account, instance)?);
+            updates.push(decode_update(value.value(), seal_key, account, instance)?);
             if updates.len() == limit {
                 break;
             }
@@ -966,10 +966,10 @@ impl<'store> WebxdcStateRepository<'store> {
     /// test use; the replay runs inside the instance insert.
     pub fn pending_updates(
         &self,
+        seal_key: &hub_crypto::WebxdcStorageKey,
         account: AccountId,
         instance: &WebxdcInstanceId,
     ) -> Result<Vec<WebxdcPendingUpdate>, WebxdcStateError> {
-        let seal_key = self.store.webxdc_storage_key()?;
         let read = self.store.database().begin_read()?;
         let table = read.open_table(schema::WEBXDC_PENDING_UPDATES)?;
         let mut updates = Vec::new();
@@ -979,7 +979,7 @@ impl<'store> WebxdcStateRepository<'store> {
                 break;
             }
             if pending_key_instance(key.value()) == Some(*instance) {
-                updates.push(decode_pending(value.value(), &seal_key, account, instance)?);
+                updates.push(decode_pending(value.value(), seal_key, account, instance)?);
             }
         }
         updates.sort_by_key(|update| {
@@ -1041,10 +1041,13 @@ impl<'store> WebxdcStateRepository<'store> {
     }
 
     /// Insert an instance record unless this device already holds the instance.
-    pub fn insert_instance(&self, record: &WebxdcInstance) -> Result<bool, WebxdcStateError> {
-        let key = self.store.webxdc_storage_key()?;
+    pub fn insert_instance(
+        &self,
+        key: &hub_crypto::WebxdcStorageKey,
+        record: &WebxdcInstance,
+    ) -> Result<bool, WebxdcStateError> {
         let write = crate::durable_write(&self.store.database())?;
-        let inserted = insert_instance_in_write(&write, &key, record)?;
+        let inserted = insert_instance_in_write(&write, key, record)?;
         write.commit()?;
         Ok(inserted)
     }
@@ -1055,6 +1058,7 @@ impl<'store> WebxdcStateRepository<'store> {
     #[allow(clippy::too_many_arguments)]
     pub fn append_update(
         &self,
+        key: &hub_crypto::WebxdcStorageKey,
         account: AccountId,
         instance: &WebxdcInstanceId,
         author_account: AccountId,
@@ -1066,11 +1070,10 @@ impl<'store> WebxdcStateRepository<'store> {
         received_at_ms: u64,
         limit: WebxdcUpdateLimit,
     ) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
-        let key = self.store.webxdc_storage_key()?;
         let write = crate::durable_write(&self.store.database())?;
         let outcome = append_update_in_write(
             &write,
-            &key,
+            key,
             account,
             instance,
             author_account,
@@ -1104,16 +1107,16 @@ impl<'store> WebxdcStateRepository<'store> {
     /// account; the author device is the sibling that served it.
     pub fn apply_sibling_update(
         &self,
+        key: &hub_crypto::WebxdcStorageKey,
         account: AccountId,
         update: &hub_core::webxdc::DirectMessageAppUpdate,
         author_device: DeviceId,
         admitted_at_ms: u64,
     ) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
-        let key = self.store.webxdc_storage_key()?;
         let write = crate::durable_write(&self.store.database())?;
         let outcome = append_update_in_write(
             &write,
-            &key,
+            key,
             account,
             &update.instance,
             account,
@@ -1683,8 +1686,6 @@ pub enum WebxdcStateError {
     AuthorNotInConversation,
     #[error("mini app update limit request is invalid")]
     InvalidLimit,
-    #[error("the device's mini app sealing key is not available")]
-    KeyUnavailable,
 }
 
 store_error_from_redb!(WebxdcStateError);
@@ -1734,17 +1735,27 @@ mod tests {
         }
     }
 
-    fn test_key() -> hub_crypto::WebxdcStorageKey {
-        hub_crypto::WebxdcStorageKey::for_device(
-            &hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap(),
-        )
+    /// One device for the whole module, so every row a test writes opens again.
+    fn test_device() -> &'static hub_crypto::DeviceKeyBundle {
+        static DEVICE: std::sync::OnceLock<hub_crypto::DeviceKeyBundle> =
+            std::sync::OnceLock::new();
+        DEVICE.get_or_init(|| {
+            hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap()
+        })
+    }
+
+    fn test_key() -> &'static hub_crypto::WebxdcStorageKey {
+        static KEY: std::sync::OnceLock<hub_crypto::WebxdcStorageKey> = std::sync::OnceLock::new();
+        KEY.get_or_init(|| hub_crypto::WebxdcStorageKey::for_device(test_device()))
     }
 
     fn open() -> (Store, tempfile::TempDir) {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
-        store.set_webxdc_storage_key(Some(test_key()));
-        store.webxdc_state().insert_instance(&record()).unwrap();
+        store
+            .webxdc_state()
+            .insert_instance(test_key(), &record())
+            .unwrap();
         (store, temp)
     }
 
@@ -1758,6 +1769,7 @@ mod tests {
         store
             .webxdc_state()
             .append_update(
+                test_key(),
                 ACCOUNT,
                 &INSTANCE,
                 PEER,
@@ -1782,6 +1794,7 @@ mod tests {
         store
             .webxdc_state()
             .append_update(
+                test_key(),
                 ACCOUNT,
                 &INSTANCE,
                 author,
@@ -1829,7 +1842,7 @@ mod tests {
         );
         let updates = store
             .webxdc_state()
-            .updates(ACCOUNT, &INSTANCE, 0, 10)
+            .updates(test_key(), ACCOUNT, &INSTANCE, 0, 10)
             .unwrap();
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].payload, br#"{"secret":"vote"}"#.to_vec());
@@ -1845,6 +1858,7 @@ mod tests {
         store
             .webxdc_state()
             .append_update(
+                test_key(),
                 ACCOUNT,
                 &instance,
                 PEER,
@@ -1985,6 +1999,7 @@ mod tests {
             store
                 .webxdc_state()
                 .append_update(
+                    test_key(),
                     ACCOUNT,
                     &[0x65; 16],
                     ACCOUNT,
@@ -2007,7 +2022,7 @@ mod tests {
         assert_eq!(
             store
                 .webxdc_state()
-                .pending_updates(ACCOUNT, &[0x65; 16])
+                .pending_updates(test_key(), ACCOUNT, &[0x65; 16])
                 .unwrap()
                 .len(),
             1
@@ -2018,8 +2033,7 @@ mod tests {
     fn pending_updates_are_bounded_per_friend_and_all_apply_when_the_instance_lands() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
-        let key = test_key();
-        store.set_webxdc_storage_key(Some(key.clone()));
+        let key = test_key().clone();
         let burst = crate::webxdc_state::WEBXDC_PENDING_UPDATES_PER_INSTANCE as u64;
         for serial in 1..=burst {
             assert_eq!(
@@ -2030,7 +2044,7 @@ mod tests {
             assert_eq!(
                 store
                     .webxdc_state()
-                    .pending_updates(ACCOUNT, &INSTANCE)
+                    .pending_updates(test_key(), ACCOUNT, &INSTANCE)
                     .unwrap()
                     .len() as u64,
                 serial,
@@ -2048,7 +2062,7 @@ mod tests {
         assert_eq!(
             store
                 .webxdc_state()
-                .updates(ACCOUNT, &INSTANCE, 0, 100)
+                .updates(test_key(), ACCOUNT, &INSTANCE, 0, 100)
                 .unwrap()
                 .len(),
             burst as usize,
@@ -2057,7 +2071,7 @@ mod tests {
         assert!(
             store
                 .webxdc_state()
-                .pending_updates(ACCOUNT, &INSTANCE)
+                .pending_updates(test_key(), ACCOUNT, &INSTANCE)
                 .unwrap()
                 .is_empty(),
             "the waiting rows are consumed"
@@ -2068,8 +2082,7 @@ mod tests {
     fn a_waiting_update_past_its_ttl_is_deleted_instead_of_applied() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
-        let key = test_key();
-        store.set_webxdc_storage_key(Some(key.clone()));
+        let key = test_key().clone();
         assert_eq!(
             append_at(&store, PEER, DEVICE, 1, 1_000),
             WebxdcUpdateOutcome::Pending
@@ -2086,7 +2099,7 @@ mod tests {
         assert!(
             store
                 .webxdc_state()
-                .updates(ACCOUNT, &INSTANCE, 0, 100)
+                .updates(test_key(), ACCOUNT, &INSTANCE, 0, 100)
                 .unwrap()
                 .is_empty(),
             "an expired waiting update is not applied"
@@ -2094,7 +2107,7 @@ mod tests {
         assert!(
             store
                 .webxdc_state()
-                .pending_updates(ACCOUNT, &INSTANCE)
+                .pending_updates(test_key(), ACCOUNT, &INSTANCE)
                 .unwrap()
                 .is_empty(),
             "the expired row is deleted"
@@ -2144,6 +2157,7 @@ mod tests {
         store
             .webxdc_state()
             .append_update(
+                test_key(),
                 ACCOUNT,
                 &INSTANCE,
                 author,
@@ -2232,7 +2246,7 @@ mod tests {
         );
         let updates = store
             .webxdc_state()
-            .updates(ACCOUNT, &INSTANCE, 1, 10)
+            .updates(test_key(), ACCOUNT, &INSTANCE, 1, 10)
             .unwrap();
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].local_serial, 2);
@@ -2251,6 +2265,7 @@ mod tests {
     fn only_the_instances_two_accounts_may_write() {
         let (store, _temp) = open();
         let outcome = store.webxdc_state().append_update(
+            test_key(),
             ACCOUNT,
             &INSTANCE,
             AccountId::from_bytes([0x99; 32]),
@@ -2269,7 +2284,7 @@ mod tests {
         assert!(
             store
                 .webxdc_state()
-                .updates(ACCOUNT, &INSTANCE, 0, 10)
+                .updates(test_key(), ACCOUNT, &INSTANCE, 0, 10)
                 .unwrap()
                 .is_empty()
         );
@@ -2300,7 +2315,7 @@ mod tests {
         assert_eq!(
             store
                 .webxdc_state()
-                .updates(ACCOUNT, &INSTANCE, 0, 10)
+                .updates(test_key(), ACCOUNT, &INSTANCE, 0, 10)
                 .unwrap()
                 .len(),
             1
@@ -2361,6 +2376,7 @@ mod tests {
         let outcome = store
             .webxdc_state()
             .append_update(
+                test_key(),
                 ACCOUNT,
                 &INSTANCE,
                 PEER,
@@ -2387,7 +2403,7 @@ mod tests {
         assert_eq!(outcome, WebxdcUpdateOutcome::Inserted { serial: 2 });
         let update = store
             .webxdc_state()
-            .updates(ACCOUNT, &INSTANCE, 1, 1)
+            .updates(test_key(), ACCOUNT, &INSTANCE, 1, 1)
             .unwrap()
             .pop()
             .unwrap();
@@ -2439,7 +2455,7 @@ mod tests {
         assert!(
             store
                 .webxdc_state()
-                .updates(ACCOUNT, &INSTANCE, 0, 10)
+                .updates(test_key(), ACCOUNT, &INSTANCE, 0, 10)
                 .unwrap()
                 .is_empty()
         );
@@ -2467,8 +2483,7 @@ mod tests {
     #[test]
     fn a_removed_instance_stays_removed_until_its_message_goes() {
         let (store, _temp) = open();
-        let key = test_key();
-        store.set_webxdc_storage_key(Some(key.clone()));
+        let key = test_key().clone();
         let limit = hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT;
         append(&store, DEVICE, 1, r#"{"n":1}"#, limit);
         assert!(
@@ -2498,7 +2513,7 @@ mod tests {
         assert!(
             store
                 .webxdc_state()
-                .pending_updates(ACCOUNT, &INSTANCE)
+                .pending_updates(test_key(), ACCOUNT, &INSTANCE)
                 .unwrap()
                 .is_empty()
         );
@@ -2544,6 +2559,7 @@ mod tests {
                 PEER,
                 &INSTANCE,
                 DEVICE,
+                test_key(),
                 br#"{"n":1}"#.to_vec(),
                 "vote".to_owned(),
                 Vec::new(),
@@ -2585,6 +2601,7 @@ mod tests {
                 PEER,
                 &INSTANCE,
                 DEVICE,
+                test_key(),
                 br#"{"n":2}"#.to_vec(),
                 String::new(),
                 Vec::new(),
@@ -2595,5 +2612,37 @@ mod tests {
             panic!("the second update must be authored");
         };
         assert_eq!(update.author_serial, 2);
+    }
+    /// Review H4: an app-locked start never unlocks the UI, so a DM history page that
+    /// reaches an APP_UPDATE row must not need a process-wide key: the serving side opens
+    /// the row with the device it holds.
+    #[test]
+    fn a_history_page_with_an_app_update_needs_no_ui_key() {
+        let (store, _temp) = open();
+        store
+            .message_archive()
+            .author_app_update(
+                ACCOUNT,
+                PEER,
+                &INSTANCE,
+                DEVICE,
+                test_key(),
+                br#"{"n":1}"#.to_vec(),
+                "vote".to_owned(),
+                Vec::new(),
+                1_000,
+            )
+            .unwrap();
+        let page = store
+            .message_archive()
+            .history_page(ACCOUNT, 0, 16, 1_048_576)
+            .unwrap();
+        assert_eq!(page.entries.len(), 1);
+        let crate::MessageArchiveHistoryEntry::AppUpdate { update, .. } = &page.entries[0] else {
+            panic!("the page names the app update");
+        };
+        let opened = update.open(test_device()).unwrap();
+        assert_eq!(opened.payload.as_slice(), br#"{"n":1}"#);
+        assert_eq!(opened.summary.as_str(), "vote");
     }
 }

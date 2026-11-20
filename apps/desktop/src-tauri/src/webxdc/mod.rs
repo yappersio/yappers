@@ -295,16 +295,20 @@ impl WebxdcInstanceDto {
 }
 
 /// The summary of the instance's newest update: one row read, so the card
-/// line costs the same whatever the instance's history. Unreadable rows (a
-/// device that is not unlocked yet) show no summary.
+/// line costs the same whatever the instance's history. Without the device's
+/// key (the device would not unlock) the card shows no summary.
 #[cfg(desktop)]
-fn latest_summary(state: &Active, record: &hub_store::WebxdcInstance) -> Option<String> {
+fn latest_summary(
+    state: &Active,
+    key: Option<&hub_crypto::WebxdcStorageKey>,
+    record: &hub_store::WebxdcInstance,
+) -> Option<String> {
     let last = record
         .next_serial
         .checked_sub(1)
         .filter(|serial| *serial > 0)?;
     let update = state
-        .webxdc_updates_after(record.account, &record.instance_hex(), last - 1, 1)
+        .webxdc_updates_after(record.account, &record.instance_hex(), key?, last - 1, 1)
         .ok()?
         .into_iter()
         .next()?;
@@ -393,9 +397,12 @@ pub(crate) async fn webxdc_instances(
                 .cmp(&right.created_at_ms)
                 .then_with(|| left.instance.cmp(&right.instance))
         });
+        let key = state.webxdc_device_key().await.ok();
         Ok(instances
             .iter()
-            .map(|record| WebxdcInstanceDto::of(record, latest_summary(&state, record)))
+            .map(|record| {
+                WebxdcInstanceDto::of(record, latest_summary(&state, key.as_ref(), record))
+            })
             .collect())
     }
 }
@@ -423,7 +430,8 @@ pub(crate) async fn webxdc_instance(
         if state.chat_lock_blocks(hub_store::ChatLockTarget::dm(record.peer)) {
             return Err(CommandError::from_code("chat_locked"));
         }
-        let summary = latest_summary(&state, &record);
+        let key = state.webxdc_device_key().await.ok();
+        let summary = latest_summary(&state, key.as_ref(), &record);
         Ok(WebxdcInstanceDto::of(&record, summary))
     }
 }
@@ -870,7 +878,7 @@ fn seed_probe_instance(
     prepared: &crate::state::webxdc::WebxdcPreparedStorage,
 ) -> Result<(), CommandError> {
     state
-        .webxdc_insert_probe_instance(&prepared.record)
+        .webxdc_insert_probe_instance(&prepared.key, &prepared.record)
         .map_err(|_| CommandError::from_code("webxdc_storage_unavailable"))?;
     Ok(())
 }
@@ -894,11 +902,11 @@ pub(crate) async fn webxdc_e2e_deliver_update(
         return Err(CommandError::from_code("webxdc_invalid_request"));
     }
     let runner = &status_slot().runner;
-    let (account, instance) = runner
+    let (account, instance, key) = runner
         .open_instance()
         .ok_or_else(|| CommandError::from_code("webxdc_not_open"))?;
     state
-        .webxdc_append_probe_peer_update(account, &instance, encoded, sequence)
+        .webxdc_append_probe_peer_update(account, &instance, &key, encoded, sequence)
         .map_err(|_| CommandError::from_code("webxdc_storage_unavailable"))?;
     let current = crate::account_host::current(&app)
         .ok_or_else(|| CommandError::from_code("webxdc_not_open"))?;

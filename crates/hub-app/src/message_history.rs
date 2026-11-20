@@ -890,7 +890,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             } => Ok(DmHistoryEntry::encode(
                 *history_seq,
                 *peer_account_id,
-                &DecodedDmHistoryEntry::AppUpdate(update.clone()),
+                &DecodedDmHistoryEntry::AppUpdate(update.open(device)?),
             )?),
         }
     }

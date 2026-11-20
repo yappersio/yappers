@@ -3347,42 +3347,40 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
     const UNBLOCKED_AT: u64 = 1_600_000;
     const INSTANCE: [u8; 16] = [0x51; 16];
     let Friends { alice, bob } = friends().await;
-    alice
-        .app
-        .store()
-        .set_webxdc_storage_key(Some(hub_crypto::WebxdcStorageKey::for_device(
-            &alice.device,
-        )));
+    let key = hub_crypto::WebxdcStorageKey::for_device(&alice.device);
     alice
         .app
         .store()
         .webxdc_state()
-        .insert_instance(&hub_store::WebxdcInstance {
-            account: alice.account_id,
-            instance: INSTANCE,
-            context: hub_store::WebxdcContext::Dm,
-            created_by: bob.account_id,
-            peer: bob.account_id,
-            message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x52; 16]),
-            salt: [0x53; 32],
-            manifest_name: "Checklist".to_owned(),
-            icon_hash: None,
-            bundle: hub_store::WebxdcBundleRef {
-                content_id: hub_core::ids::ContentId::from_bytes([0x54; 32]),
-                ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([0x55; 32]),
-                ciphertext_bytes: 2,
-                plaintext_bytes: 1,
-                file_name: "checklist.xdc".to_owned(),
-                media_type: "application/x-webxdc".to_owned(),
+        .insert_instance(
+            &key,
+            &hub_store::WebxdcInstance {
+                account: alice.account_id,
+                instance: INSTANCE,
+                context: hub_store::WebxdcContext::Dm,
+                created_by: bob.account_id,
+                peer: bob.account_id,
+                message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x52; 16]),
+                salt: [0x53; 32],
+                manifest_name: "Checklist".to_owned(),
+                icon_hash: None,
+                bundle: hub_store::WebxdcBundleRef {
+                    content_id: hub_core::ids::ContentId::from_bytes([0x54; 32]),
+                    ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([0x55; 32]),
+                    ciphertext_bytes: 2,
+                    plaintext_bytes: 1,
+                    file_name: "checklist.xdc".to_owned(),
+                    media_type: "application/x-webxdc".to_owned(),
+                },
+                next_sequence: 1,
+                next_serial: 1,
+                stored_updates: 0,
+                stored_bytes: 0,
+                dropped_updates: 0,
+                last_seen_serial: 0,
+                created_at_ms: 1,
             },
-            next_sequence: 1,
-            next_serial: 1,
-            stored_updates: 0,
-            stored_bytes: 0,
-            dropped_updates: 0,
-            last_seen_serial: 0,
-            created_at_ms: 1,
-        })
+        )
         .unwrap();
     let app_update = |serial: u64, summary: &str, at_ms: u64| {
         queue_packet(
@@ -3398,7 +3396,7 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
             .app
             .store()
             .webxdc_state()
-            .updates(alice.account_id, &INSTANCE, 0, 16)
+            .updates(&key, alice.account_id, &INSTANCE, 0, 16)
             .unwrap()
             .into_iter()
             .map(|update| update.summary)

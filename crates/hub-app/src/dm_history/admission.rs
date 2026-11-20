@@ -330,7 +330,13 @@ pub(super) async fn apply_entry(
             let outcome = app
                 .store()
                 .webxdc_state()
-                .apply_sibling_update(identity.account_id(), &update, source.sibling().0, now)
+                .apply_sibling_update(
+                    &hub_crypto::WebxdcStorageKey::for_device(device),
+                    identity.account_id(),
+                    &update,
+                    source.sibling().0,
+                    now,
+                )
                 .map_err(|error| {
                     DmHistoryError::Store(hub_store::MessageArchiveStoreError::Webxdc(error))
                 })?;

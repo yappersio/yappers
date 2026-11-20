@@ -440,8 +440,7 @@ impl MessageArchiveRepository<'_> {
         if current != Some(intent.history_seq) {
             return Ok(None);
         }
-        let webxdc_key = self.store.webxdc_storage_key().ok();
-        Ok(HistoryEntryTables::open(&read, webxdc_key.as_ref())?
+        Ok(HistoryEntryTables::open(&read)?
             .entry(intent.history_seq, intent.subject.0, now_ms)?
             .map(|(entry, _)| entry))
     }

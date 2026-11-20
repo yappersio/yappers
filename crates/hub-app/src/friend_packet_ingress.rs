@@ -450,7 +450,11 @@ impl FriendPacketIngress {
                     ),
                     // Note 33, S3: kept in the mini app instance store, never as a DM row.
                     SupportedFriendPacketContent::DirectMessageAppUpdate => {
-                        receive!(receive_app_update_with_prepared_authority, now_ms)
+                        receive!(
+                            receive_app_update_with_prepared_authority,
+                            &self.recipient,
+                            now_ms
+                        )
                     }
                     SupportedFriendPacketContent::ProfileCard => {
                         receive!(receive_profile_card_with_prepared_authority)

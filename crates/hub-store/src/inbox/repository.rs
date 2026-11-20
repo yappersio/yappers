@@ -693,6 +693,7 @@ impl<'store> InboxRepository<'store> {
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,
+        local_device: &DeviceKeyBundle,
         admitted_at_ms: u64,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
@@ -708,10 +709,8 @@ impl<'store> InboxRepository<'store> {
         })?;
         let author_account = envelope.from_account;
         let author_device = envelope.from_device;
-        let webxdc_key = self
-            .store
-            .webxdc_storage_key()
-            .map_err(|error| InboxStoreError::MessageArchive(error.into()))?;
+        // Review H4: the receiving device's own key, never a process-wide one.
+        let webxdc_key = hub_crypto::WebxdcStorageKey::for_device(local_device);
         self.receive_with_prepared_authority_kind_hook(
             verified,
             prepared_authority,

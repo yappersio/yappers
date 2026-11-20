@@ -45,7 +45,7 @@ use hub_core::{
     pairing_code::decode_pairing_qr,
     wire::ContactState,
 };
-use hub_crypto::{DeviceKeyBundle, LocalMessageDirection, WebxdcStorageKey};
+use hub_crypto::{DeviceKeyBundle, LocalMessageDirection};
 use hub_net::EndpointMode;
 use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 use tracing_subscriber::{Layer, filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
@@ -206,9 +206,6 @@ impl Device {
 
     fn unlock(&mut self) {
         self.unlocked = Some(self.app.unlock_local_device_windows().unwrap());
-        self.app
-            .store()
-            .set_webxdc_storage_key(Some(WebxdcStorageKey::for_device(self.keys())));
     }
 
     fn keys(&self) -> &DeviceKeyBundle {

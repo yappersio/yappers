@@ -45,11 +45,11 @@ pub(crate) use reactions::incoming_history_suppressed;
 pub use reactions::{ArchivedReaction, MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS};
 
 pub use model::{
-    ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit, ArchivedMessage,
-    ArchivedMessageBody, ArchivedMessageOrigin, AttachmentIndexBackfill, CopiedArchiveMessage,
-    MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor, MessageArchiveHistoryEntry,
-    MessageArchiveHistoryPage, MessageArchiveInsertOutcome, MessageArchivePage,
-    MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
+    ArchivedAppUpdate, ArchivedAttachmentAudience, ArchivedAttachmentRef, ArchivedEdit,
+    ArchivedMessage, ArchivedMessageBody, ArchivedMessageOrigin, AttachmentIndexBackfill,
+    CopiedArchiveMessage, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor,
+    MessageArchiveHistoryEntry, MessageArchiveHistoryPage, MessageArchiveInsertOutcome,
+    MessageArchivePage, MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
 };
 
 #[cfg(test)]

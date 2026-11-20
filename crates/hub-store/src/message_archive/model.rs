@@ -399,12 +399,71 @@ pub enum MessageArchiveHistoryEntry {
         peer_account_id: AccountId,
         decision: hub_core::dm_history_share::DmHistoryShareDecision,
     },
-    /// Note 33, S3: one mini app state update, as its author's own devices replay it.
+    /// Note 33, S3: one mini app state update, as its author's own devices replay it. The
+    /// row stays sealed; the reader opens it with the device it holds (review H4).
     AppUpdate {
         history_seq: u64,
         peer_account_id: AccountId,
-        update: hub_core::webxdc::DirectMessageAppUpdate,
+        update: ArchivedAppUpdate,
     },
+}
+
+/// One stored mini app update row a history page names, still sealed with the device's
+/// mini app key. A page needs no key; [`Self::open`] needs the device that sealed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchivedAppUpdate {
+    account: AccountId,
+    instance: hub_core::webxdc::WebxdcInstanceId,
+    local_serial: u64,
+    row: Vec<u8>,
+}
+
+impl ArchivedAppUpdate {
+    pub(super) const fn new(
+        account: AccountId,
+        instance: hub_core::webxdc::WebxdcInstanceId,
+        local_serial: u64,
+        row: Vec<u8>,
+    ) -> Self {
+        Self {
+            account,
+            instance,
+            local_serial,
+            row,
+        }
+    }
+
+    /// The instance the update belongs to.
+    #[must_use]
+    pub const fn instance(&self) -> hub_core::webxdc::WebxdcInstanceId {
+        self.instance
+    }
+
+    /// The update as its author's own devices replay it, opened with `device`'s key.
+    pub fn open(
+        &self,
+        device: &hub_crypto::DeviceKeyBundle,
+    ) -> Result<hub_core::webxdc::DirectMessageAppUpdate, MessageArchiveStoreError> {
+        let key = hub_crypto::WebxdcStorageKey::for_device(device);
+        let update =
+            crate::webxdc_state::decode_update(&self.row, &key, self.account, &self.instance)
+                .map_err(|_| MessageArchiveStoreError::Corrupt("mini app update row"))?;
+        if update.local_serial != self.local_serial {
+            return Err(MessageArchiveStoreError::Corrupt("mini app update row"));
+        }
+        Ok(hub_core::webxdc::DirectMessageAppUpdate {
+            version: hub_core::wire::WireVersion::new(),
+            instance: self.instance,
+            serial: update.author_serial,
+            payload: hub_core::bounded::BoundedBytes::new(update.payload)
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            summary: hub_core::bounded::BoundedString::new(update.summary)
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            seen: hub_core::bounded::BoundedVec::new(update.seen)
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+            ext: Default::default(),
+        })
+    }
 }
 
 impl MessageArchiveHistoryEntry {

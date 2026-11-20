@@ -105,14 +105,14 @@ impl DesktopState {
             .bundle_bytes(device.signing_device(), &blobs, account, &instance)
             .await
             .map_err(|_| WebxdcHostError::BundleUnavailable)?;
+        let key = WebxdcStorageKey::for_device(device.signing_device());
         let snapshot: WebxdcOpenSnapshot = self
             .app
             .webxdc()
-            .open_snapshot(account, &instance, WEBXDC_DELIVERY_BATCH)
+            .open_snapshot(&key, account, &instance, WEBXDC_DELIVERY_BATCH)
             .map_err(|_| WebxdcHostError::StateUnavailable)?;
         let address_key = hub_crypto::WebxdcAddressKey::for_instance_salt(&record.salt);
         let self_addr = address_key.account_addr(account);
-        let key = WebxdcStorageKey::for_device(device.signing_device());
         let row = self
             .app
             .store()
@@ -324,10 +324,24 @@ impl DesktopState {
             .map_err(|_| WebxdcHostError::StateUnavailable)
     }
 
-    /// Author one mini app update and send it to the instance's peer.
+    /// This device's mini app sealing key (review H4): derived from the device
+    /// bundle unlocked for this call, never held process-wide.
+    pub(crate) async fn webxdc_device_key(&self) -> Result<WebxdcStorageKey, WebxdcHostError> {
+        let (device, _binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await
+            .map_err(|_| WebxdcHostError::DeviceUnavailable)?;
+        let key = WebxdcStorageKey::for_device(device.signing_device());
+        device.lock();
+        Ok(key)
+    }
+
+    /// Author one mini app update and send it to the instance's peer. `key` is
+    /// the open view's sealing key.
     pub(crate) async fn webxdc_send_update(
         &self,
         instance_hex: String,
+        key: &WebxdcStorageKey,
         payload: String,
         summary: String,
     ) -> Result<hub_store::WebxdcUpdate, DesktopStateError> {
@@ -346,6 +360,7 @@ impl DesktopState {
                     identity.account_id(),
                     &instance,
                     identity.device_id(),
+                    key,
                     &payload,
                     &summary,
                 )
@@ -384,6 +399,7 @@ impl DesktopState {
         &self,
         account: AccountId,
         instance: &str,
+        key: &WebxdcStorageKey,
         after_serial: u64,
         limit: usize,
     ) -> Result<Vec<WebxdcDeliveredUpdate>, WebxdcHostError> {
@@ -398,7 +414,7 @@ impl DesktopState {
             .ok_or(WebxdcHostError::InstanceUnavailable)?;
         self.app
             .webxdc()
-            .updates(&record, after_serial, limit)
+            .updates(key, &record, after_serial, limit)
             .map_err(|_| WebxdcHostError::StateUnavailable)
     }
 
@@ -407,12 +423,13 @@ impl DesktopState {
     #[cfg(feature = "runtime-e2e")]
     pub(crate) fn webxdc_insert_probe_instance(
         &self,
+        key: &WebxdcStorageKey,
         record: &WebxdcInstance,
     ) -> Result<bool, WebxdcHostError> {
         self.app
             .store()
             .webxdc_state()
-            .insert_instance(record)
+            .insert_instance(key, record)
             .map_err(|_| WebxdcHostError::StateUnavailable)
     }
 
@@ -424,6 +441,7 @@ impl DesktopState {
         &self,
         account: AccountId,
         instance_hex: &str,
+        key: &WebxdcStorageKey,
         payload: Vec<u8>,
         sequence: u64,
     ) -> Result<(), WebxdcHostError> {
@@ -439,6 +457,7 @@ impl DesktopState {
             .store()
             .webxdc_state()
             .append_update(
+                key,
                 account,
                 &instance,
                 record.peer,
@@ -461,6 +480,7 @@ impl DesktopState {
         &self,
         account: AccountId,
         instance_hex: &str,
+        key: &WebxdcStorageKey,
     ) -> Vec<serde_json::Value> {
         let Some(instance) = decode_instance_hex(instance_hex) else {
             return Vec::new();
@@ -474,6 +494,7 @@ impl DesktopState {
                 self.app
                     .webxdc()
                     .updates(
+                        key,
                         &record,
                         0,
                         hub_core::webxdc::WEBXDC_INSTANCE_UPDATE_LIMIT.updates,

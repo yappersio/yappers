@@ -11,7 +11,7 @@ use hub_core::{
         WebxdcInstanceId, WebxdcSeen,
     },
 };
-use hub_crypto::{DeviceKeyBundle, WebxdcAddressKey};
+use hub_crypto::{DeviceKeyBundle, WebxdcAddressKey, WebxdcStorageKey};
 use hub_net::FilesystemBlobStore;
 use hub_store::{WebxdcAuthorOutcome, WebxdcInstance, WebxdcUpdate};
 
@@ -139,11 +139,13 @@ impl<'app> WebxdcUseCases<'app> {
     /// author and order metadata.
     pub fn updates(
         &self,
+        key: &WebxdcStorageKey,
         record: &WebxdcInstance,
         after_serial: u64,
         limit: usize,
     ) -> Result<Vec<WebxdcDeliveredUpdate>, WebxdcError> {
         let updates = self.app.store().webxdc_state().updates(
+            key,
             record.account,
             &record.instance,
             after_serial,
@@ -161,6 +163,7 @@ impl<'app> WebxdcUseCases<'app> {
     /// from serial 0, and the instance's newest local serial (review H3).
     pub fn open_snapshot(
         &self,
+        key: &WebxdcStorageKey,
         account: AccountId,
         instance: &WebxdcInstanceId,
         limit: usize,
@@ -174,7 +177,7 @@ impl<'app> WebxdcUseCases<'app> {
         let mut updates = Vec::new();
         let mut after = 0;
         loop {
-            let page = self.updates(&record, after, limit)?;
+            let page = self.updates(key, &record, after, limit)?;
             let Some(last) = page.last().map(|update| update.serial) else {
                 break;
             };
@@ -214,6 +217,7 @@ impl<'app> WebxdcUseCases<'app> {
         account: AccountId,
         instance: &WebxdcInstanceId,
         author_device: hub_core::ids::DeviceId,
+        key: &WebxdcStorageKey,
         payload: &str,
         summary: &str,
     ) -> Result<WebxdcUpdateDraft, WebxdcError> {
@@ -236,6 +240,7 @@ impl<'app> WebxdcUseCases<'app> {
             record.peer,
             instance,
             author_device,
+            key,
             payload_bytes.to_vec(),
             summary.to_owned(),
             seen,

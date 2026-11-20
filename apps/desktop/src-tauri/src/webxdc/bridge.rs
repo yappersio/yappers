@@ -486,6 +486,7 @@ fn kick_send_worker(scope: &BridgeScope) {
     let sends = Arc::clone(&scope.sends);
     let state = Arc::clone(&scope.state);
     let instance = scope.instance.clone();
+    let key = Arc::clone(&scope.key);
     let app = scope.app.clone();
     let task = async move {
         loop {
@@ -500,7 +501,7 @@ fn kick_send_worker(scope: &BridgeScope) {
                 Err(_) => continue,
             };
             if let Err(error) = state
-                .webxdc_send_update(instance.clone(), payload, send.summary)
+                .webxdc_send_update(instance.clone(), &key, payload, send.summary)
                 .await
             {
                 tracing::warn!(?error, "mini app update could not be sent");
@@ -640,49 +641,50 @@ mod tests {
         let peer = AccountId::from_bytes([8; 32]);
         let salt = [9; 32];
         let instance = [0x11; 16];
-        state
-            .store_for_test()
-            .set_webxdc_storage_key(Some(WebxdcStorageKey::for_device(
-                &hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap(),
-            )));
+        let key = Arc::new(WebxdcStorageKey::for_device(
+            &hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap(),
+        ));
         state
             .store_for_test()
             .webxdc_state()
-            .insert_instance(&WebxdcInstance {
-                account,
-                instance,
-                context: WebxdcContext::Dm,
-                created_by: account,
-                peer,
-                message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x12; 16]),
-                salt,
-                manifest_name: "Test app".to_owned(),
-                icon_hash: None,
-                bundle: hub_store::WebxdcBundleRef {
-                    content_id: hub_core::ids::ContentId::from_bytes([0x13; 32]),
-                    ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([0x14; 32]),
-                    ciphertext_bytes: 2,
-                    plaintext_bytes: 1,
-                    file_name: "app.xdc".to_owned(),
-                    media_type: "application/x-webxdc".to_owned(),
+            .insert_instance(
+                &key,
+                &WebxdcInstance {
+                    account,
+                    instance,
+                    context: WebxdcContext::Dm,
+                    created_by: account,
+                    peer,
+                    message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x12; 16]),
+                    salt,
+                    manifest_name: "Test app".to_owned(),
+                    icon_hash: None,
+                    bundle: hub_store::WebxdcBundleRef {
+                        content_id: hub_core::ids::ContentId::from_bytes([0x13; 32]),
+                        ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes(
+                            [0x14; 32],
+                        ),
+                        ciphertext_bytes: 2,
+                        plaintext_bytes: 1,
+                        file_name: "app.xdc".to_owned(),
+                        media_type: "application/x-webxdc".to_owned(),
+                    },
+                    next_sequence: 1,
+                    next_serial: 1,
+                    stored_updates: 0,
+                    stored_bytes: 0,
+                    dropped_updates: 0,
+                    last_seen_serial: 0,
+                    created_at_ms: 1,
                 },
-                next_sequence: 1,
-                next_serial: 1,
-                stored_updates: 0,
-                stored_bytes: 0,
-                dropped_updates: 0,
-                last_seen_serial: 0,
-                created_at_ms: 1,
-            })
+            )
             .unwrap();
         BridgeScope {
             account,
             instance: hub_app::webxdc::encode_instance_hex(&instance),
             peer,
             can_write,
-            key: Arc::new(WebxdcStorageKey::for_device(
-                &hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap(),
-            )),
+            key,
             state,
             app: None,
             bridge,
@@ -1010,6 +1012,7 @@ mod tests {
         let first = store
             .webxdc_state()
             .append_update(
+                &scope.key,
                 scope.account,
                 &instance,
                 scope.peer,
@@ -1034,6 +1037,7 @@ mod tests {
         store
             .webxdc_state()
             .append_update(
+                &scope.key,
                 scope.account,
                 &instance,
                 scope.peer,
@@ -1048,7 +1052,7 @@ mod tests {
             .unwrap();
         let stored = scope
             .state
-            .webxdc_updates_after(scope.account, &scope.instance, 0, 8)
+            .webxdc_updates_after(scope.account, &scope.instance, &scope.key, 0, 8)
             .unwrap();
         assert_eq!(stored.len(), 2);
         let raw = [

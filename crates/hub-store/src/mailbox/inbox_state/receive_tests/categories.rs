@@ -253,11 +253,10 @@ fn a_mailbox_app_update_applies_to_its_instance_without_the_ui_key() {
         .unwrap();
     assert_eq!(prepared.app_update_instance(), Some(instance));
     f.store.mailbox().commit_receive(prepared).unwrap();
-    f.store.set_webxdc_storage_key(Some(key));
     let updates = f
         .store
         .webxdc_state()
-        .updates(f.local.account(), &instance, 0, 8)
+        .updates(&key, f.local.account(), &instance, 0, 8)
         .unwrap();
     assert_eq!(updates.len(), 1, "the mailbox copy's update is applied");
     assert_eq!(updates[0].payload, br#"{"item":"milk"}"#.to_vec());
