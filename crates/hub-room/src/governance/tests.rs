@@ -1309,6 +1309,7 @@ fn without_oracles() -> Vec<Box<dyn std::any::Any>> {
         Box::new(crate::governance::without_frontier_index_cross_check()),
         Box::new(crate::governance::without_reduced_frontier_cross_check()),
         Box::new(crate::governance::without_newest_loss_cross_check()),
+        Box::new(crate::governance::without_unseen_skip_cross_check()),
         Box::new(crate::GovernanceState::without_rule_memo_cross_check_for_test()),
     ]
 }
@@ -12282,6 +12283,10 @@ mod wire_tests;
 /// G0/R1/R2): ignored measurements of one write at H, 2H and 4H.
 #[path = "growth_tests.rs"]
 mod growth_tests;
+
+/// Round 9: a change judges no reader again that ignores it.
+#[path = "unseen_skip_tests.rs"]
+mod unseen_skip_tests;
 
 /// Regressions of the r2 backbone review of the rules memo and state tracker.
 #[path = "rules_fix_tests.rs"]

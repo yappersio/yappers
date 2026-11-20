@@ -4,7 +4,7 @@
 //! an author's rights read off the records its header names.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
     sync::Arc,
@@ -52,6 +52,127 @@ thread_local! {
     static RULE_MEMO_CROSS_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// Test-only: how many as-of-layer reads took the one-chain path.
     static AS_OF_LAYER_CHAIN_HITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Test-only: bucket reads that weigh only what their reader had not
+    /// seen are recorded as such ([`Ctx::bucket_unseen`]). Off, every read is
+    /// whole and every change re-judges every reader, as before round 9, so
+    /// the property test and the measurements compare both from one build.
+    static UNSEEN_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Test-only: every reader a change did not judge again for an
+    /// unseen-only read is judged again at the end of the batch and must keep
+    /// its verdict. On by default; the growth measurements turn it off.
+    static CROSS_CHECK_UNSEEN_SKIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Test-only: the ownership chain is kept in the rules memo. Off, every
+    /// reader walks it and reads what the walk read, as before round 9, so
+    /// the measurement takes its before numbers from the same build.
+    static OWNERSHIP_CHAIN_MEMO: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Test-only guard that restores the ownership chain memo on drop.
+#[cfg(test)]
+pub(crate) struct OwnershipChainMemoGuard(bool);
+
+#[cfg(test)]
+impl Drop for OwnershipChainMemoGuard {
+    fn drop(&mut self) {
+        OWNERSHIP_CHAIN_MEMO.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: every reader walks the ownership chain while the guard lives.
+#[cfg(test)]
+pub(crate) fn without_ownership_chain_memo() -> OwnershipChainMemoGuard {
+    OWNERSHIP_CHAIN_MEMO.with(|flag| OwnershipChainMemoGuard(flag.replace(false)))
+}
+
+/// Whether the ownership chain is kept in the rules memo (always, outside
+/// tests).
+fn ownership_chain_memo() -> bool {
+    #[cfg(test)]
+    return OWNERSHIP_CHAIN_MEMO.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    true
+}
+
+/// Test-only guard that restores the unseen-skip cross-check on drop.
+#[cfg(test)]
+pub(crate) struct UnseenSkipCrossCheckGuard(bool);
+
+#[cfg(test)]
+impl Drop for UnseenSkipCrossCheckGuard {
+    fn drop(&mut self) {
+        CROSS_CHECK_UNSEEN_SKIPS.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: turns the unseen-skip cross-check off while the guard lives.
+#[cfg(test)]
+pub(crate) fn without_unseen_skip_cross_check() -> UnseenSkipCrossCheckGuard {
+    CROSS_CHECK_UNSEEN_SKIPS.with(|flag| UnseenSkipCrossCheckGuard(flag.replace(false)))
+}
+
+#[cfg(test)]
+pub(super) fn cross_check_unseen_skips() -> bool {
+    CROSS_CHECK_UNSEEN_SKIPS.with(std::cell::Cell::get)
+}
+
+/// Test-only guard that restores the unseen reads on drop.
+#[cfg(test)]
+pub(crate) struct UnseenReadsGuard(bool);
+
+#[cfg(test)]
+impl Drop for UnseenReadsGuard {
+    fn drop(&mut self) {
+        UNSEEN_READS.with(|flag| flag.set(self.0));
+    }
+}
+
+/// Test-only: records every bucket read as whole while the guard lives.
+#[cfg(test)]
+pub(crate) fn without_unseen_reads() -> UnseenReadsGuard {
+    UNSEEN_READS.with(|flag| UnseenReadsGuard(flag.replace(false)))
+}
+
+/// Whether bucket reads may be recorded as unseen-only (always, outside tests).
+fn unseen_reads() -> bool {
+    #[cfg(test)]
+    return UNSEEN_READS.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    true
+}
+
+/// What a bucket read recorded through [`Ctx::bucket_unseen`] proves its
+/// reader never weighs (round 9, OWN-7 and P1): a record of the bucket the
+/// reader's rule ignores whatever its presence or verdict, so a change to it
+/// cannot change the reader's verdict and [`super::GovernanceEvaluator`]
+/// need not judge the reader again for it. Each variant is opted into by the
+/// one read site whose code shows the property; every other read is whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Unseen {
+    /// The read weighs only the bucket's denials whose frontier does not
+    /// hold the reader: it ignores every record that is no denial, and every
+    /// denial whose frontier holds the reader.
+    DenialsOutsideFrontier,
+    /// The read weighs only records the reader had seen on this subject
+    /// ([`subject::dominates`]): it ignores every record that had seen the
+    /// reader there, as `dominates` is antisymmetric.
+    SeenOn(SubjectId),
+}
+
+impl Unseen {
+    /// Whether the read ignores `changed`, a present record, for `reader`.
+    pub(super) fn ignores(self, graph: &Graph, reader: NodeId, changed: NodeId) -> bool {
+        let record = &graph.nodes[changed];
+        match self {
+            Self::DenialsOutsideFrontier => {
+                !matches!(record.action, Action::Denial(_))
+                    || record
+                        .frontier
+                        .as_ref()
+                        .is_some_and(|frontier| graph.contains(frontier, reader))
+            }
+            Self::SeenOn(subject) => subject::dominates(graph, changed, subject, reader),
+        }
+    }
 }
 
 /// Test-only: counts one as-of-layer read taking the one-chain path.
@@ -387,12 +508,17 @@ pub(super) struct RuleMemo {
 #[derive(Debug, Default)]
 struct MemoInner {
     /// The graph shape the entries were derived from: a removal or a
-    /// renumbering drops them all, an addition does not -- a judgment that
-    /// changes verdicts invalidates the entries that read its subject.
+    /// renumbering drops them all, an addition does not -- a record stored,
+    /// made present or judged to another verdict invalidates the entries
+    /// that read it by id or read a subject it writes.
     epoch: Option<u64>,
     entries: BTreeMap<MemoKey, MemoEntry>,
     /// Each watch an entry read, to the entries that read it.
     deps: BTreeMap<Watch, BTreeSet<MemoKey>>,
+    /// Whether the ownership chain entry was dropped since the evaluator last
+    /// asked ([`RuleMemo::take_chain_dropped`]): its readers, which read it
+    /// through [`Watch::OwnershipChain`] alone, must be judged again.
+    chain_dropped: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -400,6 +526,7 @@ enum MemoKey {
     Everyone,
     Role(RoomOperationId),
     Override(SubjectId),
+    OwnershipChain,
 }
 
 #[derive(Clone, Debug)]
@@ -413,6 +540,7 @@ enum MemoValue {
     Everyone(Arc<EveryoneSnapshot>),
     Role(Arc<RoleSnapshot>),
     Override(Arc<OverrideSnapshot>),
+    OwnershipChain(Arc<[NodeId]>),
 }
 
 impl RuleMemo {
@@ -421,10 +549,44 @@ impl RuleMemo {
         let epoch = graph.shape;
         if inner.epoch != Some(epoch) {
             inner.epoch = Some(epoch);
+            // A new shape names records by other numbers. A removal wakes
+            // the ownership chain's readers itself (`GovernanceEvaluator::remove`);
+            // a compaction changes no record.
             inner.entries.clear();
             inner.deps.clear();
         }
         inner
+    }
+
+    /// Whether the ownership chain entry was dropped since the last call.
+    pub(super) fn take_chain_dropped(&self) -> bool {
+        std::mem::take(&mut self.inner.borrow_mut().chain_dropped)
+    }
+
+    /// Drops the ownership chain entry, as a change to what it read does,
+    /// and asks for its readers to be judged again even when no entry is
+    /// kept: a new shape drops every entry before this is asked.
+    pub(super) fn drop_chain(&self, graph: &Graph) {
+        self.remove_entry(graph, &MemoKey::OwnershipChain);
+        self.inner(graph).chain_dropped = true;
+    }
+
+    /// Drops one entry and its deps.
+    fn remove_entry(&self, graph: &Graph, key: &MemoKey) {
+        let mut inner = self.inner(graph);
+        if let Some(entry) = inner.entries.remove(key) {
+            if *key == MemoKey::OwnershipChain {
+                inner.chain_dropped = true;
+            }
+            for dep in entry.deps {
+                if let Some(keys) = inner.deps.get_mut(&dep) {
+                    keys.remove(key);
+                    if keys.is_empty() {
+                        inner.deps.remove(&dep);
+                    }
+                }
+            }
+        }
     }
 
     /// Test-only: how many derived values the memo holds for `graph`'s shape.
@@ -459,22 +621,12 @@ impl RuleMemo {
         inner.entries.insert(key, MemoEntry { deps, value });
     }
 
-    fn invalidate(&self, graph: &Graph, watch: &Watch) {
-        let mut inner = self.inner(graph);
-        let Some(keys) = inner.deps.remove(watch) else {
+    pub(super) fn invalidate(&self, graph: &Graph, watch: &Watch) {
+        let Some(keys) = self.inner(graph).deps.remove(watch) else {
             return;
         };
         for key in keys {
-            if let Some(entry) = inner.entries.remove(&key) {
-                for dep in entry.deps {
-                    if let Some(keys) = inner.deps.get_mut(&dep) {
-                        keys.remove(&key);
-                        if keys.is_empty() {
-                            inner.deps.remove(&dep);
-                        }
-                    }
-                }
-            }
+            self.remove_entry(graph, &key);
         }
     }
 }
@@ -650,7 +802,20 @@ pub(super) struct Ctx<'a> {
     cuts: &'a Cuts,
     now_ms: u64,
     reads: RefCell<BTreeSet<Watch>>,
+    /// Bucket reads that weigh only what the judged record had not seen, by
+    /// what each read ignores ([`Ctx::bucket_unseen`]).
+    unseen: RefCell<BTreeMap<Watch, Vec<Unseen>>>,
+    /// The record [`Ctx::judge`] judges: only its own rule's reads may be
+    /// recorded as unseen-only.
+    judged: Cell<Option<NodeId>>,
     link_groups: RefCell<BTreeMap<NodeId, Rc<[NodeId]>>>,
+}
+
+/// What a judgment read: every watch, and those read only through
+/// [`Ctx::bucket_unseen`] with what each such read ignores.
+pub(super) struct JudgedReads {
+    pub(super) watches: Vec<Watch>,
+    pub(super) unseen: Vec<(Watch, Box<[Unseen]>)>,
 }
 
 impl<'a> Ctx<'a> {
@@ -660,13 +825,59 @@ impl<'a> Ctx<'a> {
             cuts,
             now_ms,
             reads: RefCell::new(BTreeSet::new()),
+            unseen: RefCell::new(BTreeMap::new()),
+            judged: Cell::new(None),
             link_groups: RefCell::new(BTreeMap::new()),
         }
     }
 
     /// Everything the judgments made through this context read.
     pub(super) fn into_reads(self) -> Vec<Watch> {
-        self.reads.into_inner().into_iter().collect()
+        self.into_judged_reads().watches
+    }
+
+    /// Everything the judgment made through this context read, with the
+    /// watches it read only through [`Ctx::bucket_unseen`]: a watch any read
+    /// took whole is whole.
+    pub(super) fn into_judged_reads(self) -> JudgedReads {
+        let mut watches = self.reads.into_inner();
+        let unseen: Vec<(Watch, Box<[Unseen]>)> = self
+            .unseen
+            .into_inner()
+            .into_iter()
+            .filter(|(watch, _)| !watches.contains(watch))
+            .map(|(watch, tests)| (watch, tests.into_boxed_slice()))
+            .collect();
+        watches.extend(unseen.iter().map(|(watch, _)| *watch));
+        JudgedReads {
+            watches: watches.into_iter().collect(),
+            unseen,
+        }
+    }
+
+    /// A bucket's present records, read by a site that weighs only what
+    /// `test` lets through, on behalf of `anchor`'s rule. Recorded as
+    /// unseen-only while `anchor` is the record being judged, so a change to
+    /// a record the read ignores judges the reader no more; otherwise, or
+    /// when the same judgment reads the watch whole anywhere, the read is
+    /// whole.
+    fn bucket_unseen(&self, watch: Watch, anchor: NodeId, test: Unseen) -> &'a [NodeId] {
+        self.read_unseen(watch, anchor, test);
+        self.graph.bucket(watch)
+    }
+
+    /// Records a read of `watch` as [`Ctx::bucket_unseen`] does, for an
+    /// index read beside the bucket.
+    fn read_unseen(&self, watch: Watch, anchor: NodeId, test: Unseen) {
+        if unseen_reads() && self.judged.get() == Some(anchor) {
+            let mut unseen = self.unseen.borrow_mut();
+            let tests = unseen.entry(watch).or_default();
+            if !tests.contains(&test) {
+                tests.push(test);
+            }
+        } else {
+            self.read(watch);
+        }
     }
 
     pub(super) fn graph(&self) -> &'a Graph {
@@ -1913,11 +2124,55 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    /// The Space's ownership records in order (see [`Ctx::walk_ownership_chain`]),
+    /// kept in the rules memo between judgments (round 9): a reader records
+    /// the one notification [`Watch::OwnershipChain`], and the entry keeps
+    /// what its walk read, the `OWNER` and Space subjects with it, so a
+    /// change to any of them drops it and the evaluator judges every reader
+    /// again. Denials, purges and role changes read it in O(1) amortised.
+    pub(super) fn ownership_chain(&self) -> Arc<[NodeId]> {
+        self.read(Watch::OwnershipChain);
+        if ownership_chain_memo()
+            && let Some(MemoValue::OwnershipChain(chain)) =
+                self.cuts.memo.get(self.graph, &MemoKey::OwnershipChain)
+        {
+            #[cfg(test)]
+            if rule_memo_cross_check() {
+                let walked = Ctx::new(self.graph, self.cuts, self.now_ms).walk_ownership_chain();
+                assert_eq!(&*chain, walked.as_slice(), "kept ownership chain");
+            }
+            return chain;
+        }
+        let walker = Ctx::new(self.graph, self.cuts, self.now_ms);
+        let chain: Arc<[NodeId]> = walker.walk_ownership_chain().into();
+        #[cfg(test)]
+        self.graph
+            .ownership_chain_walks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut deps = walker.into_reads();
+        deps.extend([Watch::Subject(OWNER), Watch::Subject(SubjectId::Space)]);
+        deps.sort_unstable();
+        deps.dedup();
+        if ownership_chain_memo() {
+            self.cuts.memo.put(
+                self.graph,
+                MemoKey::OwnershipChain,
+                deps,
+                MemoValue::OwnershipChain(Arc::clone(&chain)),
+            );
+        } else {
+            for dep in deps {
+                self.read(dep);
+            }
+        }
+        chain
+    }
+
     /// The Space's ownership records in order: its genesis, then each
     /// logical link whose one contending heir has at least one effective
     /// acceptance of the previous link. The link's name is the least
     /// operation id among that heir's open acceptances (ADR 0063 R1).
-    pub(super) fn ownership_chain(&self) -> Vec<NodeId> {
+    fn walk_ownership_chain(&self) -> Vec<NodeId> {
         let mut chain: Vec<NodeId> = self.genesis().into_iter().collect();
         loop {
             let Some(last) = chain.last().copied() else {
@@ -2187,6 +2442,43 @@ impl<'a> Ctx<'a> {
         self.effective_of(SubjectId::Member(account))
             .filter(|node| matches!(self.record(*node).action, Action::Denial(_)))
             .collect()
+    }
+
+    /// [`Ctx::denials_of`] for a site of `node`'s rule that weighs no denial
+    /// whose frontier holds `node` ([`Unseen::DenialsOutsideFrontier`]).
+    fn denials_unseen_by(&self, node: NodeId, account: AccountId) -> Vec<NodeId> {
+        let watch = Watch::Subject(SubjectId::Member(account));
+        self.bucket_unseen(watch, node, Unseen::DenialsOutsideFrontier)
+            .iter()
+            .copied()
+            .filter(|denial| {
+                let record = self.record(*denial);
+                record.verdict.is_effective() && matches!(record.action, Action::Denial(_))
+            })
+            .collect()
+    }
+
+    /// [`Ctx::incarnations`] for a site of `node`'s rule that weighs only
+    /// incarnations `node` had seen on the member subject
+    /// ([`Unseen::SeenOn`]); the genesis, which writes no member subject,
+    /// every record has seen.
+    fn incarnations_seen_by(&self, node: NodeId, account: AccountId) -> Vec<NodeId> {
+        let subject = SubjectId::Member(account);
+        let mut incarnations: Vec<NodeId> = self
+            .bucket_unseen(Watch::Subject(subject), node, Unseen::SeenOn(subject))
+            .iter()
+            .copied()
+            .filter(|incarnation| {
+                self.record(*incarnation).verdict.is_effective()
+                    && self.is_acceptance_of(*incarnation, account)
+            })
+            .collect();
+        if let Ok((genesis, founder, _)) = self.space()
+            && founder == account
+        {
+            incarnations.push(genesis);
+        }
+        incarnations
     }
 
     /// Whether the valid denial `denial` ends `incarnation`: a kick or leave
@@ -3733,11 +4025,15 @@ impl<'a> Ctx<'a> {
 
     /// A stored record's verdict (see the parent module's documentation).
     pub(super) fn judge(&self, node: NodeId) -> GovernanceVerdict {
+        self.judged.set(Some(node));
         let before = self.graph.nodes[node].verdict.clone();
         let verdict = self.judge_rule(node);
         // The caller writes this verdict next only when it differs: every
         // memo that read a subject this record writes may then be stale.
         if verdict != before {
+            self.cuts
+                .memo
+                .invalidate(self.graph, &Watch::Id(self.record(node).id()));
             for watch in self.graph.touched(node) {
                 self.cuts.memo.invalidate(self.graph, &watch);
             }
@@ -4650,7 +4946,10 @@ impl<'a> Ctx<'a> {
     fn join_standing(&self, node: NodeId, account: AccountId, invite: NodeId) -> Judged<()> {
         let subject = SubjectId::Member(account);
         let (mut stale, mut banned) = (false, false);
-        for denial in self.denials_of(account) {
+        // Round 9: the first test skips every denial whose frontier holds
+        // `node` before anything else reads it, so a change to one never
+        // judges `node` again.
+        for denial in self.denials_unseen_by(node, account) {
             if self.frontier_contains(denial, node) || self.handover_shields(node, account, denial)
             {
                 continue;
@@ -4704,7 +5003,10 @@ impl<'a> Ctx<'a> {
             "a record's self-denials are its own author's"
         );
         let subject = SubjectId::Member(account);
-        self.read(Watch::ForeignDenial(account));
+        // Round 9: every denial, incarnation and own self-denial below is
+        // first asked whether `node` had seen it on the member subject, so a
+        // record that had seen `node` there never weighs here.
+        self.read_unseen(Watch::ForeignDenial(account), node, Unseen::SeenOn(subject));
         let mut denials: Vec<(NodeId, Option<RoomOperationId>)> = self
             .graph
             .foreign_denials(account)
@@ -4726,14 +5028,17 @@ impl<'a> Ctx<'a> {
         // Every record descends from the genesis, the founder's first
         // incarnation, which writes no member subject.
         let genesis = self.genesis();
-        self.incarnations(account).into_iter().any(|incarnation| {
-            let incarnation_id = self.record(incarnation).id();
-            incarnation != node
-                && (Some(incarnation) == genesis || self.dominates(node, subject, incarnation))
-                && !denials.iter().any(|(denial, named)| {
-                    *named == Some(incarnation_id) || !self.dominates(incarnation, subject, *denial)
-                })
-        })
+        self.incarnations_seen_by(node, account)
+            .into_iter()
+            .any(|incarnation| {
+                let incarnation_id = self.record(incarnation).id();
+                incarnation != node
+                    && (Some(incarnation) == genesis || self.dominates(node, subject, incarnation))
+                    && !denials.iter().any(|(denial, named)| {
+                        *named == Some(incarnation_id)
+                            || !self.dominates(incarnation, subject, *denial)
+                    })
+            })
     }
 
     /// Whether a handover to `account` under `node`, its join, keeps
@@ -4745,25 +5050,62 @@ impl<'a> Ctx<'a> {
     /// the other alive. A late acceptance, whose heir knew the Space was
     /// handed over, shields nothing (adversarial review 2026-11-12, G5). It
     /// reads no verdict, so no cycle forms through it.
+    ///
+    /// Such an acceptance stands, so it binds and names `node` first: only
+    /// the records naming `node` are asked, not the whole `OWNER` subject,
+    /// which grows with every handover (round 9). The subject is still read,
+    /// so a new acceptance judges `node` again as before.
     fn handover_shields(&self, node: NodeId, account: AccountId, denial: NodeId) -> bool {
         let node_id = self.record(node).id();
-        self.subject(OWNER).iter().any(|acceptance| {
-            let names_join = self.offer_named(*acceptance).is_some_and(|offer| {
-                match &self.record(offer).action {
-                    Action::OwnershipOffered(offered) => {
-                        offered.new_owner_account_id == account
-                            && offered.new_owner_membership_operation_id == node_id
-                    }
-                    _ => false,
-                }
-            });
-            names_join
-                && !self.frontier_contains(*acceptance, denial)
-                && self
-                    .offer_named(*acceptance)
-                    .and_then(|offer| self.link_of(offer))
-                    .is_some_and(|link| self.open_acceptance_list(link).contains(acceptance))
-        })
+        self.read(Watch::Subject(OWNER));
+        let shields = self
+            .graph
+            .namers
+            .get(&node_id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|namer| {
+                let record = self.record(*namer);
+                record.is_present() && matches!(record.action, Action::OwnershipAccepted(_))
+            })
+            .any(|acceptance| self.shields(node_id, account, denial, acceptance));
+        #[cfg(test)]
+        if rule_memo_cross_check() {
+            let whole = self
+                .subject(OWNER)
+                .iter()
+                .any(|acceptance| self.shields(node_id, account, denial, *acceptance));
+            assert_eq!(shields, whole, "handover shield read through the namers");
+        }
+        shields
+    }
+
+    /// Whether `acceptance` is an open acceptance of an offer naming
+    /// `node_id`, the join of `account`, whose frontier does not hold
+    /// `denial` (see [`Ctx::handover_shields`]).
+    fn shields(
+        &self,
+        node_id: RoomOperationId,
+        account: AccountId,
+        denial: NodeId,
+        acceptance: NodeId,
+    ) -> bool {
+        let Some(offer) = self.offer_named(acceptance) else {
+            return false;
+        };
+        let names_join = match &self.record(offer).action {
+            Action::OwnershipOffered(offered) => {
+                offered.new_owner_account_id == account
+                    && offered.new_owner_membership_operation_id == node_id
+            }
+            _ => false,
+        };
+        names_join
+            && !self.frontier_contains(acceptance, denial)
+            && self
+                .link_of(offer)
+                .is_some_and(|link| self.open_acceptance_list(link).contains(&acceptance))
     }
 
     /// A record's place in the conflict order (ADR 0055 design section 3.1.4):
@@ -5029,9 +5371,16 @@ impl<'a> Ctx<'a> {
             return Err(reject(ScopedRejectReason::RoleReferenceNotCovered));
         }
         self.rests_on(definition)?;
+        // Round 9: only deletions `node` had seen weigh, so a version that
+        // had seen `node` never judges it again.
         let follows_deletion = self
-            .deletions(role_id)
-            .into_iter()
+            .bucket_unseen(Watch::Subject(subject), node, Unseen::SeenOn(subject))
+            .iter()
+            .copied()
+            .filter(|deletion| {
+                let record = self.record(*deletion);
+                record.verdict.is_effective() && matches!(record.action, Action::RoleDeleted(_))
+            })
             .any(|deletion| self.dominates(node, subject, deletion));
         if follows_deletion {
             return Err(no_effect(ScopedRejectReason::RoleDeleted));

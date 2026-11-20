@@ -75,13 +75,17 @@ pub(super) enum Watch {
     /// close) of one device chain, so a removed device's record reads only
     /// its own chain's title records (opus-governance M2).
     ChainTitles(ChainRef),
+    /// The Space's ownership chain the rules memo keeps (round 9): a
+    /// notification only, with no bucket; the evaluator wakes its readers
+    /// when the kept chain is dropped.
+    OwnershipChain,
 }
 
 impl Watch {
     /// Whether the graph keeps a bucket of the records touching this watch;
     /// a notification-only watch has none.
     fn has_bucket(&self) -> bool {
-        !matches!(self, Watch::LinkClass(_))
+        !matches!(self, Watch::LinkClass(_) | Watch::OwnershipChain)
     }
 }
 
@@ -714,6 +718,9 @@ pub(super) struct Graph {
     /// costs.
     #[cfg(test)]
     pub(super) judgments: std::sync::atomic::AtomicU64,
+    /// Every walk of the ownership chain, for the round 9 growth test.
+    #[cfg(test)]
+    pub(super) ownership_chain_walks: std::sync::atomic::AtomicU64,
     /// Every causal test of one record against another
     /// ([`super::subject::dominates`]), for the same tests.
     #[cfg(test)]
@@ -806,6 +813,12 @@ pub(super) struct Graph {
     pub(super) loss_frontier_full_walks: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) trim_nanos: std::sync::atomic::AtomicU64,
+    /// The nanoseconds an insert spent bringing the kept state up to date
+    /// around a checkpoint, and propagating, for the P1 profile.
+    #[cfg(test)]
+    pub(super) insert_state_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) propagate_nanos: std::sync::atomic::AtomicU64,
     /// Every causal-past visit `reaches` made from `checkpoints_seen`, for
     /// the scale measurements.
     #[cfg(test)]

@@ -2544,6 +2544,34 @@ impl GovernanceEvaluator {
         ))
     }
 
+    /// The kept digest evaluator's judgment profile since it was built, for
+    /// the P1 measurement.
+    pub(crate) fn kept_digest_profile(&self) -> Option<String> {
+        let guard = self
+            .graph
+            .last_digest
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let nested = &guard.as_deref()?.evaluator;
+        let measured = nested.measurements();
+        Some(format!(
+            "judgments {}, skips {}, judgment {:.1} ms, settle {:.1} ms, cut refresh {:.1} ms, \
+             propagate {:.1} ms, state {:.1} ms, trim {:.1} ms; parts {:?}; kinds {:?}",
+            nested.judgments(),
+            nested.unseen_skips(),
+            measured.judgment_nanos as f64 / 1e6,
+            measured.settle_nanos as f64 / 1e6,
+            measured.cut_refresh_nanos as f64 / 1e6,
+            measured.propagate_nanos as f64 / 1e6,
+            measured.insert_state_nanos as f64 / 1e6,
+            measured.trim_nanos as f64 / 1e6,
+            nested.tracker.as_ref().map(|tracker| tracker
+                .part_nanos()
+                .map(|(nanos, count)| (nanos / 1_000_000, count))),
+            nested.judgment_kinds()
+        ))
+    }
+
     /// Whether a digest evaluator is being kept for the next checkpoint.
     pub(crate) fn has_kept_digest(&self) -> bool {
         self.graph

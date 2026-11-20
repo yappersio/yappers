@@ -886,6 +886,90 @@ fn own4_a_thousand_title_records_stay_near_linear() {
     );
 }
 
+/// Round 9: after `handovers` handovers ending at MEMBER, THIRD leaves, and
+/// then joins again through MEMBER's invite and leaves `handovers` times.
+/// Each leave reads the ownership chain (`owner_facing`).
+fn chain_readers(cast: &[Author], handovers: usize) -> Vec<GovernanceInput> {
+    let mut story = Story::new(cast, 6350, member_bits());
+    let (member, third) = join_both(&mut story);
+    let mut last = story.hand_over(0, 2, MEMBER, member, vec![member, third]);
+    for hop in 0..handovers - 1 {
+        last = if hop % 2 == 0 {
+            story.hand_over(2, 0, OWNER, story.genesis, vec![last])
+        } else {
+            story.hand_over(0, 2, MEMBER, member, vec![last])
+        };
+    }
+    let mut previous = story.deny(
+        4,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        THIRD,
+        Some(third),
+        vec![last],
+    );
+    for _ in 0..handovers {
+        let invite = story.invite(2, THIRD, vec![previous]);
+        let rejoin = story.accept(4, invite, vec![invite]);
+        previous = story.deny(
+            4,
+            RoomScopedDenialKind::MEMBER_LEFT,
+            THIRD,
+            Some(rejoin),
+            vec![rejoin],
+        );
+    }
+    story.inputs()
+}
+
+/// Round 9: denials, purges and role changes read the ownership chain. It is
+/// kept in the rules memo with a wake-up from `propagate`, so twice the
+/// handovers and twice the readers cost about twice, and the chain is walked
+/// a bounded number of times rather than once per reader. The timed runs
+/// have the whole-past oracles off; the smaller history is also judged with
+/// every oracle on, the kept chain checked against a fresh walk at every
+/// read, and the same build without the memo gives the before numbers.
+#[test]
+fn ownership_chain_readers_stay_near_linear() {
+    let cast = cast();
+    let mut timings = Vec::new();
+    let mut walks = Vec::new();
+    for handovers in [61_usize, 121] {
+        let inputs = chain_readers(&cast, handovers);
+        let checked = (handovers == 61).then(|| verdicts(&evaluate(&inputs)));
+        for memo in [false, true] {
+            let _walk = (!memo).then(crate::governance::without_ownership_chain_memo);
+            let _no_oracles = without_oracles();
+            let started = std::time::Instant::now();
+            let evaluator = evaluate(&inputs);
+            let elapsed = started.elapsed();
+            if let Some(checked) = &checked {
+                assert_eq!(&verdicts(&evaluator), checked, "memo {memo}");
+            }
+            assert_eq!(evaluator.owner(), Some(MEMBER));
+            assert!(!evaluator.state().is_member(THIRD));
+            eprintln!(
+                "chain readers, {handovers} handovers, memo {memo}: {elapsed:?}, judgments {},                  chain walks {}; settle {:.1} ms; kinds {:?}",
+                evaluator.judgments(),
+                evaluator.ownership_chain_walks(),
+                evaluator.measurements().settle_nanos as f64 / 1e6,
+                evaluator.judgment_kinds()
+            );
+            if memo {
+                timings.push(elapsed);
+                walks.push(evaluator.ownership_chain_walks());
+            }
+        }
+    }
+    assert!(
+        walks[1] <= walks[0] * 5 / 2,
+        "the ownership chain was walked per reader: {walks:?}"
+    );
+    assert!(
+        timings[1] <= timings[0] * 3,
+        "ownership chain readers grew superlinearly: {timings:?}"
+    );
+}
+
 /// T17: a large-member Space with one handover. A late forged offer and its
 /// acceptance add a bounded number of judgments: no ownership query walks the
 /// member set. (The story helper caps one history at 10,000 operations, so

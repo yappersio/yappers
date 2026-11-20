@@ -173,6 +173,10 @@ pub(crate) struct StateTracker {
 struct Book {
     #[cfg(test)]
     permission_work: [usize; 5],
+    /// Test-only: the nanoseconds and computations of every part, by the
+    /// `permission_work` slot plus the Space part, since the tracker was built.
+    #[cfg(test)]
+    part_nanos: [(u64, u64); 6],
     /// The parts to compute again.
     dirty: BTreeSet<Part>,
     /// Each thing a part read, to the parts that read it.
@@ -271,6 +275,14 @@ impl StateTracker {
         self.book.permission_work
     }
 
+    /// Test-only: every part's nanoseconds and computations since the
+    /// tracker was built: records, Everyone, channels and categories, role
+    /// losses and accounts, the word filter, the Space.
+    #[cfg(test)]
+    pub(crate) fn part_nanos(&self) -> [(u64, u64); 6] {
+        self.book.part_nanos
+    }
+
     pub(in crate::governance) fn into_state(self) -> GovernanceState {
         Arc::unwrap_or_clone(self.state)
     }
@@ -365,17 +377,27 @@ impl Book {
         {
             self.permission_work = [0; 5];
         }
+        #[cfg(test)]
+        let started = std::time::Instant::now();
         self.space(state, &Ctx::new(graph, cuts, now_ms));
+        #[cfg(test)]
+        {
+            self.part_nanos[5].0 += started.elapsed().as_nanos() as u64;
+            self.part_nanos[5].1 += 1;
+        }
         while let Some(part) = self.dirty.pop_first() {
             #[cfg(test)]
+            let started = std::time::Instant::now();
+            #[cfg(test)]
+            let slot = match part {
+                Part::Record(_) => 0,
+                Part::Everyone => 1,
+                Part::Channel(_) | Part::Category(_) => 2,
+                Part::RoleLosses(_) | Part::Account(_) => 3,
+                Part::WordFilter => 4,
+            };
+            #[cfg(test)]
             {
-                let slot = match part {
-                    Part::Record(_) => 0,
-                    Part::Everyone => 1,
-                    Part::Channel(_) | Part::Category(_) => 2,
-                    Part::RoleLosses(_) | Part::Account(_) => 3,
-                    Part::WordFilter => 4,
-                };
                 self.permission_work[slot] += 1;
             }
             let ctx = Ctx::new(graph, cuts, now_ms);
@@ -397,6 +419,11 @@ impl Book {
             deps.sort_unstable();
             deps.dedup();
             self.replace_reads(part, deps);
+            #[cfg(test)]
+            {
+                self.part_nanos[slot].0 += started.elapsed().as_nanos() as u64;
+                self.part_nanos[slot].1 += 1;
+            }
         }
         if self.word_filter_changed {
             self.word_filter_changed = false;
