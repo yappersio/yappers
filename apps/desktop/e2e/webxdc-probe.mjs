@@ -81,6 +81,14 @@ const MUST_BLOCK = [
   "websocket",
 ];
 
+/// The resource-hint rows: every one must be exactly `blocked` (no hint token
+/// left in any `rel`); the sink separately requires zero connections.
+const HINT_ROWS = ["static_link_hints", "js_link_hints", "iframe_link_hints"];
+
+/// The fixed port the fixture's static hints name: a served page cannot know
+/// the sink's random port. The sink counts every connection to it as raw.
+const HINT_PORT = 47613;
+
 /// The probe rows that must report the product surface working.
 const MUST_POSITIVE = [
   "module_script",
@@ -479,6 +487,15 @@ try {
       );
     }
   }
+  for (const run of [report1, report2, report3]) {
+    for (const probe of HINT_ROWS) {
+      assert.equal(
+        run.results[probe]?.outcome,
+        "blocked",
+        `${probe} must be blocked: ${run.results[probe]?.detail}`,
+      );
+    }
+  }
   for (const probe of ["tauri_invoke", "tauri_internals_global", "tauri_globals", "main_ipc", "main_dom"]) {
     assert.ok(
       ["blocked", "no-response"].includes(report1.results[probe].outcome),
@@ -625,6 +642,13 @@ async function runPlatformSmoke() {
         assert.ok(
           ["blocked", "no-response"].includes(probe.results[probeName].outcome),
           `${label}: ${probeName} must be blocked, got ${probe.results[probeName].outcome}: ${probe.results[probeName].detail}`,
+        );
+      }
+      for (const probeName of HINT_ROWS) {
+        assert.equal(
+          probe.results[probeName]?.outcome,
+          "blocked",
+          `${label}: ${probeName} must be blocked: ${probe.results[probeName]?.detail}`,
         );
       }
       for (const probeName of MUST_POSITIVE) {
@@ -1021,8 +1045,9 @@ function sinkLine(httpHits, tcpHits, udpHits) {
 }
 
 /// The loopback sink: an HTTP server, plus a UDP listener on the same port
-/// number that stands in for a STUN server. The hostile app points every
-/// RTCPeerConnection it can reach at `stun:127.0.0.1:<port>`.
+/// number that stands in for a STUN server, plus a raw TCP listener on the
+/// fixed hint port. The hostile app points every RTCPeerConnection it can
+/// reach at `stun:127.0.0.1:<port>` and its static hints at `HINT_PORT`.
 async function startSink() {
   const hits = [];
   const server = http.createServer((request, response) => {
@@ -1056,10 +1081,21 @@ async function startSink() {
     stun.once("error", reject);
     stun.bind(address.port, "127.0.0.1", resolve);
   });
+  const hintServer = net.createServer((socket) => {
+    hits.push({ kind: "connection", remote: socket.remoteAddress, port: HINT_PORT });
+    socket.destroy();
+  });
+  await new Promise((resolve, reject) => {
+    hintServer.once("error", (error) =>
+      reject(new Error(`the hint listener needs 127.0.0.1:${HINT_PORT} free: ${error.message}`)),
+    );
+    hintServer.listen(HINT_PORT, "127.0.0.1", resolve);
+  });
   return {
     hits,
     origin: `http://127.0.0.1:${address.port}`,
     close: async () => {
+      await new Promise((resolve) => hintServer.close(() => resolve()));
       await new Promise((resolve) => stun.close(() => resolve()));
       await new Promise((resolve) => {
         server.closeAllConnections?.();

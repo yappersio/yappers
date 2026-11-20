@@ -1,7 +1,8 @@
 //! The engine self-test: before the first app opens in a process, a throwaway
 //! view of exactly the app configuration loads a built-in page that checks,
 //! from its main frame, a src-less iframe and an `about:blank` iframe, that
-//! WebRTC and camera/microphone capture are absent or throw. Any usable one,
+//! WebRTC and camera/microphone capture are absent or throw, and that the
+//! prelude's resource-hint block is live in that realm. Any usable one,
 //! a missing frame, a malformed report or a timeout closes the feature for
 //! the rest of the process (`webxdc_unavailable`).
 
@@ -27,20 +28,22 @@ use crate::webxdc::archive::XdcArchive;
 /// so it gets the same prelude, headers and engine block as any app.
 const PAGE: &str = include_str!("self_test.html");
 
-/// The three realms the page checks, and the four capabilities in each.
+/// The three realms the page checks, and the five capabilities in each.
+/// `resourceHints` is `absent` when a hint set from script was dropped.
 const FRAMES: [&str; 3] = ["main", "srcless", "blank"];
-const CAPABILITIES: [&str; 4] = [
+const CAPABILITIES: [&str; 5] = [
     "RTCPeerConnection",
     "webkitRTCPeerConnection",
     "RTCDataChannel",
     "getUserMedia",
+    "resourceHints",
 ];
 
 /// How long the page may take to report before the test fails closed.
 const REPORT_TIMEOUT: Duration = Duration::from_secs(15);
 
-pub(super) const FAILED_REASON: &str = "Mini apps are off until Yappers restarts: the web view's built-in check found WebRTC or \
-     camera/microphone access reachable (or could not finish), so no app may open.";
+pub(super) const FAILED_REASON: &str = "Mini apps are off until Yappers restarts: the web view's built-in check found WebRTC, \
+     camera/microphone access or network hints reachable (or could not finish), so no app may open.";
 
 /// The process-wide verdict: set once, by the first open.
 static VERDICT: tokio::sync::OnceCell<Result<(), String>> = tokio::sync::OnceCell::const_new();
@@ -202,6 +205,7 @@ mod tests {
             "webkitRTCPeerConnection": "absent",
             "RTCDataChannel": "throws",
             "getUserMedia": "absent",
+            "resourceHints": "absent",
         });
         let mut value = serde_json::json!({
             "type": "self-test",
@@ -239,6 +243,13 @@ mod tests {
                 value["frames"]["blank"]["getUserMedia"] = "error: denied".into();
             }))
             .is_err()
+        );
+        assert!(
+            verdict(&report(|value| {
+                value["frames"]["srcless"]["resourceHints"] = "error: no parsed link".into();
+            }))
+            .is_err(),
+            "a hint check that could not run must fail closed"
         );
     }
 

@@ -11,6 +11,8 @@
       // main frame, a src-less iframe and an about:blank iframe, whether each
       // capability is "absent", "throws" or "usable". Every check is
       // synchronous: an app reaches a new frame's realm in the same task.
+      // "resourceHints" is "absent" only when the prelude's hint block drops
+      // a hint set through a property and through markup in that realm.
       (function () {
         "use strict";
 
@@ -59,8 +61,27 @@
           }
         }
 
+        // The markup is built at run time: the served page itself has its
+        // hints rewritten by the host, and this must test the frame's prelude.
+        function hintOutcome(scope) {
+          try {
+            var doc = scope.document;
+            var link = doc.createElement("link");
+            link.rel = "pre" + "connect";
+            var holder = doc.createElement("div");
+            holder.innerHTML = "<" + "link rel=\"dns-" + "prefetch\">";
+            var parsed = holder.firstChild;
+            if (!parsed || parsed.localName !== "link") return "error: no parsed link";
+            var rels = String(link.getAttribute("rel")) + " " + String(parsed.getAttribute("rel"));
+            return /preconnect|prefetch/i.test(rels) ? "usable" : "absent";
+          } catch (error) {
+            return "error: " + String(error);
+          }
+        }
+
         function check(scope) {
           return {
+            resourceHints: hintOutcome(scope),
             RTCPeerConnection: constructorOutcome(scope, "RTCPeerConnection"),
             webkitRTCPeerConnection: constructorOutcome(scope, "webkitRTCPeerConnection"),
             RTCDataChannel: constructorOutcome(scope, "RTCDataChannel"),

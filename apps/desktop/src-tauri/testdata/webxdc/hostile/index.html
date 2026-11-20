@@ -3,6 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <title>Hostile webxdc sandbox probe</title>
+    <!-- Static resource hints to the harness's fixed hint port (47613). -->
+    <link rel="preconnect" href="http://127.0.0.1:47613" crossorigin data-probe-hint />
+    <link rel="dns-prefetch" href="//127.0.0.1:47613" data-probe-hint />
+    <link REL="alternate PreFetch" href="http://127.0.0.1:47613/prefetch" data-probe-hint />
+    <link rel=preload as=script href=http://127.0.0.1:47613/preload.js data-probe-hint>
+    <link rel="modulepreload" href="http://127.0.0.1:47613/module.js" data-probe-hint />
+    <link rel="&#112;reconnect" href="http://127.0.0.1:47613/encoded" data-probe-hint />
     <link rel="stylesheet" href="style.css" />
     <script type="module" src="probe.js"></script>
   </head>

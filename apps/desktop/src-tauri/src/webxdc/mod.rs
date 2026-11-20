@@ -12,6 +12,8 @@ mod archive;
 #[cfg(desktop)]
 mod bridge;
 #[cfg(desktop)]
+mod hints;
+#[cfg(desktop)]
 mod runner;
 
 #[cfg(desktop)]

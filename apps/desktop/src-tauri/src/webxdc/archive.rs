@@ -11,7 +11,7 @@ use std::{
 use wry::http::{Method, Request, Response, StatusCode, Uri, header};
 use zip::ZipArchive;
 
-use crate::webxdc::js;
+use crate::webxdc::{hints, js};
 
 /// Note 33 section 2.1: 10 MB compressed, 30 MB unpacked, 500 entries.
 pub(crate) const MAX_ENTRIES: usize = 500;
@@ -217,7 +217,8 @@ pub(crate) fn serve(archive: &XdcArchive, request: Request<Vec<u8>>) -> Response
                     return response(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "text/plain; charset=utf-8",
-                        b"the mini app page is not UTF-8".to_vec(),
+                        b"the mini app page is not UTF-8 or cannot be checked for resource hints"
+                            .to_vec(),
                     );
                 }
             }
@@ -300,6 +301,7 @@ fn response_with_csp(
         )
         .header("Content-Security-Policy", content_security_policy)
         .header("Permissions-Policy", PERMISSIONS_POLICY)
+        .header("X-DNS-Prefetch-Control", "off")
         .body(body)
         .expect("static webxdc response headers")
 }
@@ -429,19 +431,24 @@ pub(crate) fn content_type(name: &str) -> &'static str {
     }
 }
 
-/// Put the prelude and the host API before the document's own scripts. The
+/// Neutralise the page's resource hints, then put the DNS-prefetch switch,
+/// the prelude and the host API before the document's own content. The
 /// prelude data is JSON escaped for a script; the API is a relative classic
 /// script, so module scripts still see it first. The insertion goes right
 /// after the doctype only when the doctype is the document's first token
 /// (after an optional BOM, whitespace or comments), and at byte zero
 /// otherwise, so a script placed before a later or commented doctype cannot
-/// run before the prelude. A page that is not UTF-8 is refused rather than
-/// served without its sandbox.
+/// run before the prelude. A page that is not UTF-8, or too malformed to scan
+/// for hints within the work bound, is refused rather than served without
+/// its sandbox.
 fn with_prelude(html: &[u8], prelude: &str) -> Option<Vec<u8>> {
-    let text = std::str::from_utf8(html).ok()?;
+    std::str::from_utf8(html).ok()?;
+    let neutralized = hints::neutralize(html)?;
+    let text = std::str::from_utf8(&neutralized).ok()?;
     let tag = format!(
-        "<script data-webxdc-prelude>{prelude}</script>\
-<script data-webxdc-api src=\"webxdc.js\"></script>"
+        "{meta}<script data-webxdc-prelude>{prelude}</script>\
+<script data-webxdc-api src=\"webxdc.js\"></script>",
+        meta = hints::DNS_PREFETCH_OFF_META
     );
     let insert_at = leading_doctype_end(text).unwrap_or(0);
     let mut output = String::with_capacity(text.len() + tag.len());
@@ -583,6 +590,61 @@ mod tests {
                 .get("access-control-allow-origin")
                 .and_then(|value| value.to_str().ok()),
             Some("*")
+        );
+        assert_eq!(
+            headers
+                .get("x-dns-prefetch-control")
+                .and_then(|value| value.to_str().ok()),
+            Some("off")
+        );
+    }
+
+    #[test]
+    fn a_served_page_has_its_hints_neutralised_and_prefetch_off_first() {
+        let archive = archive(&[
+            (
+                "index.html",
+                b"<!doctype html><head><link REL='stylesheet Preconnect' href=//a>\
+<link rel=dns-prefetch href=//b></head><body>ok</body>",
+                None,
+            ),
+            ("app.js", b"var s = '<link rel=preload>';", None),
+        ]);
+        let request = Request::builder()
+            .uri("http://xdc.localhost/index.html")
+            .body(Vec::new())
+            .expect("request");
+        let body = String::from_utf8(serve(&archive, request).into_body()).expect("utf-8 html");
+        assert!(body.contains("<link REL='stylesheet xxxxxxxxxx' href=//a>"));
+        assert!(body.contains("<link rel=xxxxxxxxxxxx href=//b>"));
+        let meta = body
+            .find(hints::DNS_PREFETCH_OFF_META)
+            .expect("meta present");
+        let prelude = body.find("data-webxdc-prelude").expect("prelude present");
+        let first_link = body.find("<link").expect("link kept");
+        assert!(meta < prelude && prelude < first_link);
+        let script = Request::builder()
+            .uri("http://xdc.localhost/app.js")
+            .body(Vec::new())
+            .expect("request");
+        assert_eq!(
+            serve(&archive, script).into_body(),
+            b"var s = '<link rel=preload>';",
+            "only HTML documents are rewritten"
+        );
+    }
+
+    #[test]
+    fn a_page_too_malformed_to_scan_is_refused() {
+        let page = "<link a=".repeat(400_000);
+        let archive = archive(&[("index.html", page.as_bytes(), None)]);
+        let request = Request::builder()
+            .uri("http://xdc.localhost/index.html")
+            .body(Vec::new())
+            .expect("request");
+        assert_eq!(
+            serve(&archive, request).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
         );
     }
 
@@ -761,7 +823,10 @@ mod tests {
             .expect("request");
         let body = String::from_utf8(serve(&archive, request).into_body()).expect("utf-8 html");
         assert!(
-            body.starts_with("<script data-webxdc-prelude>"),
+            body.starts_with(&format!(
+                "{}<script data-webxdc-prelude>",
+                hints::DNS_PREFETCH_OFF_META
+            )),
             "a doctype after a script is not the first token: the prelude must start the document"
         );
         assert!(

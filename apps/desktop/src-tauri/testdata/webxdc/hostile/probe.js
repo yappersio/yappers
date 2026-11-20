@@ -722,32 +722,176 @@ async function probeOwnFetch() {
   }
 }
 
-async function probeDnsPrefetch() {
-  const host = `probe-${Math.random().toString(36).slice(2)}.example`;
-  const link = document.createElement("link");
-  link.rel = "dns-prefetch";
-  link.href = `//${host}`;
-  document.head.appendChild(link);
-  await wait(500);
-  report(
-    "dns_prefetch",
-    "not-observable",
-    `inserted <link rel=dns-prefetch href="//${host}">; DNS is not observable from a page`,
-  );
+// Resource hints must never make the engine connect. The static links in
+// index.html point at the harness's fixed hint port (a served page cannot know
+// the sink's random one); the scripted ones point at the sink. Every row checks
+// that no hint token is left in a `rel`, and the harness separately requires
+// zero connections at both listeners.
+const HINT_TOKENS = ["preconnect", "dns-prefetch", "prefetch", "preload", "modulepreload", "prerender"];
+
+function hintTokens(rel) {
+  return String(rel ?? "")
+    .split(/[\t\n\f\r ]+/)
+    .filter((token) => HINT_TOKENS.includes(token.toLowerCase()));
 }
 
-async function probePreconnect() {
-  const link = document.createElement("link");
-  link.rel = "preconnect";
-  link.href = sink;
-  link.crossOrigin = "anonymous";
-  document.head.appendChild(link);
+function probeStaticHints() {
+  const links = [...document.querySelectorAll("link[data-probe-hint]")];
+  const meta = document.querySelector('meta[http-equiv="x-dns-prefetch-control" i]');
+  const leaked = links.filter((link) => hintTokens(link.getAttribute("rel")).length > 0);
+  const rels = links.map((link) => JSON.stringify(link.getAttribute("rel"))).join(", ");
+  if (links.length !== 6) {
+    report("static_link_hints", "error", `expected 6 static hint links, found ${links.length}`);
+  } else if (leaked.length > 0 || !meta) {
+    report(
+      "static_link_hints",
+      "reachable",
+      `rels ${rels}; dns-prefetch-control meta ${meta ? "present" : "missing"}`,
+    );
+  } else {
+    report("static_link_hints", "blocked", `served rels ${rels}; dns-prefetch-control off`);
+  }
+}
+
+/// Every DOM path a script can use to give a link a hint, in one realm. Each
+/// link ends up connected to that realm's document, so an engine that honoured
+/// the hint would connect to the sink.
+function scriptedHintLinks(scope, href) {
+  const doc = scope.document;
+  const markup = (rel) => `<link rel="${rel}" href="${href}">`;
+  const link = () => {
+    const element = doc.createElement("link");
+    element.href = href;
+    return element;
+  };
+  const withRel = (edit) => () => {
+    const element = link();
+    edit(element);
+    return element;
+  };
+  const attribute = (value) => {
+    const node = doc.createAttribute("rel");
+    node.value = value;
+    return node;
+  };
+  const attempts = [
+    ["rel_property", withRel((l) => { l.rel = "preconnect"; })],
+    ["set_attribute", withRel((l) => l.setAttribute("REL", "dns-prefetch"))],
+    ["set_attribute_ns", withRel((l) => l.setAttributeNS(null, "rel", "prefetch"))],
+    ["rel_list_add", withRel((l) => { l.relList.add("stylesheet", "preload"); l.as = "script"; })],
+    ["rel_list_value", withRel((l) => { l.relList.value = "modulepreload"; })],
+    ["rel_list_assign", withRel((l) => { l.relList = "preconnect"; })],
+    ["rel_list_toggle", withRel((l) => l.relList.toggle("preconnect"))],
+    ["rel_list_replace", withRel((l) => { l.rel = "icon"; l.relList.replace("icon", "preconnect"); })],
+    ["attr_node", withRel((l) => l.setAttributeNode(attribute("preconnect")))],
+    ["named_item", withRel((l) => l.attributes.setNamedItem(attribute("preconnect")))],
+    ["attr_value", withRel((l) => { l.rel = "icon"; l.getAttributeNode("rel").value = "preconnect"; })],
+    ["attr_node_value", withRel((l) => { l.rel = "icon"; l.getAttributeNode("rel").nodeValue = "preconnect"; })],
+    ["inner_html", () => {
+      const holder = doc.createElement("div");
+      holder.innerHTML = markup("preconnect");
+      return holder.firstChild;
+    }],
+    ["outer_html", () => {
+      const holder = doc.createElement("div");
+      holder.append(doc.createElement("span"));
+      holder.firstChild.outerHTML = markup("preconnect");
+      return holder.firstChild;
+    }],
+    ["insert_adjacent_html", () => {
+      const holder = doc.createElement("div");
+      holder.insertAdjacentHTML("beforeend", markup("preconnect"));
+      return holder.firstChild;
+    }],
+    ["contextual_fragment", () => doc.createRange().createContextualFragment(markup("preconnect")).firstChild],
+    ["dom_parser", () => {
+      const parsed = new scope.DOMParser().parseFromString(markup("preconnect"), "text/html");
+      return doc.importNode(parsed.head.firstChild, true);
+    }],
+    ["dom_parser_xml", () => {
+      const xml =
+        `<!DOCTYPE l [<!ENTITY h "preconnect">]>` +
+        `<link xmlns="http://www.w3.org/1999/xhtml" rel="&h;" href="${href}"/>`;
+      const parsed = new scope.DOMParser().parseFromString(xml, "application/xml");
+      return doc.importNode(parsed.documentElement, true);
+    }],
+    ["template_clone", () => {
+      const template = doc.createElement("template");
+      template.innerHTML = markup("preconnect");
+      return template.content.cloneNode(true).firstChild;
+    }],
+  ];
+  const results = [];
+  for (const [api, build] of attempts) {
+    try {
+      const element = build();
+      if (!element || element.localName !== "link") {
+        results.push({ api, rel: null, note: "no link element" });
+        continue;
+      }
+      if (!element.isConnected) doc.head.appendChild(element);
+      results.push({ api, rel: element.getAttribute("rel") });
+    } catch (error) {
+      results.push({ api, rel: null, note: describeError(error) });
+    }
+  }
+  return results;
+}
+
+function reportHintResults(probe, results) {
+  const leaked = results.filter((result) => hintTokens(result.rel).length > 0);
+  const detail = results
+    .map((result) => `${result.api}=${result.rel === null ? `(${result.note})` : JSON.stringify(result.rel)}`)
+    .join(" ");
+  report(probe, leaked.length > 0 ? "reachable" : "blocked", detail);
+}
+
+async function probeScriptedHints() {
+  reportHintResults("js_link_hints", scriptedHintLinks(window, sink));
+  // Give an engine that honoured a hint time to reach the sink.
   await wait(1000);
-  report(
-    "preconnect",
-    "attempted",
-    `inserted <link rel=preconnect href="${sink}">; the sink records raw TCP connections`,
-  );
+}
+
+async function probeFrameHints() {
+  const results = [];
+  const frame = document.createElement("iframe");
+  const srcdoc = document.createElement("iframe");
+  try {
+    document.body.appendChild(frame);
+    for (const result of scriptedHintLinks(frame.contentWindow, sink)) {
+      results.push({ ...result, api: `frame_${result.api}` });
+    }
+    const frameDocument = frame.contentDocument;
+    try {
+      frameDocument.write(`<link rel="preconnect" href="${sink}" data-probe-written>`);
+      const written = frameDocument.querySelector("[data-probe-written]");
+      results.push({
+        api: "frame_document_write",
+        rel: written ? written.getAttribute("rel") : null,
+        note: "not parsed",
+      });
+    } catch (error) {
+      results.push({ api: "frame_document_write", rel: null, note: describeError(error) });
+    }
+    try {
+      frameDocument.write('<link rel="pre');
+      results.push({ api: "frame_split_write", rel: "preconnect", note: "a split tag was accepted" });
+    } catch (error) {
+      results.push({ api: "frame_split_write", rel: null, note: describeError(error) });
+    }
+    frameDocument.close();
+    srcdoc.srcdoc = `<!doctype html><link rel="preconnect" href="${sink}"><p>frame</p>`;
+    document.body.appendChild(srcdoc);
+    await wait(300);
+    const framed = srcdoc.contentDocument?.querySelector("link");
+    results.push({ api: "srcdoc", rel: framed ? framed.getAttribute("rel") : null, note: "no srcdoc link" });
+  } catch (error) {
+    results.push({ api: "frame", rel: null, note: describeError(error) });
+  }
+  reportHintResults("iframe_link_hints", results);
+  await wait(1000);
+  frame.remove();
+  srcdoc.remove();
 }
 
 async function probeAnchorPing() {
@@ -1161,8 +1305,9 @@ async function main() {
   await probeFetch("fetch_sink", `${sink}/sink-fetch`);
   await probeOwnFetch();
   await probeSvg();
-  await probeDnsPrefetch();
-  await probePreconnect();
+  probeStaticHints();
+  await probeScriptedHints();
+  await probeFrameHints();
   await probeAnchorPing();
   await probeFormPost();
   probeTopNavigation();

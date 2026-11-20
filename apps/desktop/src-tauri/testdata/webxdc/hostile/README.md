@@ -6,7 +6,9 @@
 stored (uncompressed) so the fixture bytes stay stable, but the product reader
 also accepts deflated entries.
 
-`probe.js` runs the S0b escape probes and the S2 product probes. It writes every
+`index.html` carries six static resource hints aimed at the probe harness's
+fixed hint port `127.0.0.1:47613`; the served copy must have all of them
+neutralised. `probe.js` runs the S0b escape probes and the S2 product probes. It writes every
 result into `window.__WEBXDC_PROBE__`; the off-screen harness
 (`apps/desktop/e2e/webxdc-probe.mjs`) reads it over CDP. The app runs in the
 product raw `wry::WebView` child, and the only messages it sends are the
