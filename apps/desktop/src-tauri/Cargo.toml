@@ -99,6 +99,9 @@ ndk-context = "=0.1.1"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 rustls = { version = "=0.23.46", default-features = false, features = ["ring"] }
+# setAlternateIconName (app_icon_commands.rs); both are already locked for wry and macOS.
+objc2 = "=0.6.4"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 # The raw child webview the mini app runner builds with Tauri absent (note 33
