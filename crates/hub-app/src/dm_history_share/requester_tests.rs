@@ -1237,6 +1237,74 @@ impl HubProtocolHandler for ScriptedShareHandler {
     }
 }
 
+/// A newer friend that sends an even (skippable) frame kind this build does not know before
+/// each page, and counts the WANTs it reads until the requester leaves.
+#[derive(Debug)]
+struct NoisyShareHandler {
+    pages: Arc<Mutex<VecDeque<DmHistorySharePage>>>,
+    wants: Arc<AtomicU64>,
+    done: Arc<tokio::sync::Notify>,
+}
+
+/// A frame of the unknown even kind 100, as a later release could send.
+fn unknown_even_frame(grant_id: [u8; 16]) -> Vec<u8> {
+    let close = DmHistoryShareFrame::close(
+        grant_id,
+        &hub_core::dm_history_share::DmHistoryShareClose {
+            code: hub_core::dm_history_share::DmHistoryShareCloseCode::GONE,
+            ext: Default::default(),
+        },
+    )
+    .unwrap();
+    // The canonical form leaves an empty extension region off the end.
+    postcard::to_allocvec(&(close.version, 100_u16, close.grant_id, &close.payload)).unwrap()
+}
+
+impl HubProtocolHandler for NoisyShareHandler {
+    async fn accept(&self, connection: HubConnection) -> Result<(), hub_net::ProtocolAcceptError> {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        let Ok(stream) = connection.accept_bi().await else {
+            return Ok(());
+        };
+        let (mut send, mut recv) = stream.into_parts();
+        let Ok(raw) = read_frame(recv.recv_mut(), &[MessageType::DmHistoryShare], TIMEOUT).await
+        else {
+            return Ok(());
+        };
+        let Ok(hello) = raw.decode::<DmHistoryShareFrame>() else {
+            return Ok(());
+        };
+        while read_frame(recv.recv_mut(), &[MessageType::DmHistoryShare], TIMEOUT)
+            .await
+            .is_ok()
+        {
+            self.wants.fetch_add(1, Ordering::SeqCst);
+            let page = self
+                .pages
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .pop_front();
+            let Some(page) = page else {
+                continue;
+            };
+            let noise = unknown_even_frame(hello.grant_id);
+            let page =
+                encode_canonical_body(&DmHistoryShareFrame::page(hello.grant_id, &page).unwrap())
+                    .unwrap();
+            for body in [noise, page] {
+                if write_frame(send.send_mut(), MessageType::DmHistoryShare, &body, TIMEOUT)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+        self.done.notify_one();
+        Ok(())
+    }
+}
+
 fn start_scripted(friend: &TestDevice, pages: Vec<DmHistorySharePage>) -> iroh::protocol::Router {
     HubRouterBuilder::new(friend.endpoint.clone())
         .accept_handler(
@@ -1379,6 +1447,85 @@ async fn a_page_skips_bad_entries_and_still_reaches_done() {
         .unwrap()
         .unwrap();
     assert_eq!(row.imported, 2);
+    let _ = router.shutdown().await;
+}
+
+/// R-M2: a skippable frame before a page answers nothing; the requester reads on without
+/// sending another WANT, so every page answers its own WANT and the pull reaches `Done`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_skipped_frame_kind_sends_no_second_want() {
+    let requester = account(REQUESTER_WORDS, &[84]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[95]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let until = now_ms();
+    let request_id = [0x4b; 16];
+    let grant = signed_grant_range(&friend, &requester, request_id, 0, until);
+    requester
+        .app
+        .store()
+        .put_dm_history_share_outgoing(&getting_row(
+            &requester, &friend, request_id, 0, grant, until,
+        ))
+        .unwrap();
+    let cursor = DmHistoryShareCursor {
+        created_at_ms: until.saturating_sub(1_000),
+        seq: 1,
+    };
+    let pages = vec![
+        DmHistorySharePage {
+            entries: BoundedVec::new(vec![shared_message(
+                requester.account,
+                1,
+                until.saturating_sub(1_000),
+            )])
+            .unwrap(),
+            next: Some(cursor),
+            done: false,
+            ext: Default::default(),
+        },
+        DmHistorySharePage {
+            entries: BoundedVec::new(vec![shared_message(
+                requester.account,
+                2,
+                until.saturating_sub(2_000),
+            )])
+            .unwrap(),
+            next: None,
+            done: true,
+            ext: Default::default(),
+        },
+    ];
+    let wants = Arc::new(AtomicU64::new(0));
+    let done = Arc::new(tokio::sync::Notify::new());
+    let router = HubRouterBuilder::new(friend.endpoint.clone())
+        .accept_handler(
+            HubProtocol::DmHistoryShare,
+            NoisyShareHandler {
+                pages: Arc::new(Mutex::new(VecDeque::from(pages))),
+                wants: Arc::clone(&wants),
+                done: Arc::clone(&done),
+            },
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let report = pull_share(
+        &requester.app,
+        &requester.endpoint,
+        requester.identity(),
+        Arc::clone(&requester.device),
+        friend.account,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(report.state, OutgoingShareState::Done);
+    assert_eq!(report.imported, 2);
+    tokio::time::timeout(Duration::from_secs(10), done.notified())
+        .await
+        .expect("the friend sees the requester leave");
+    assert_eq!(wants.load(Ordering::SeqCst), 2, "one WANT per page");
     let _ = router.shutdown().await;
 }
 

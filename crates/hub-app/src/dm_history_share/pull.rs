@@ -271,29 +271,33 @@ async fn pull_device(
             FRAME_TIMEOUT,
         )
         .await?;
-        let frame = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Ok(DeviceResult::Cancelled),
-            frame = timeout(
-                FRAME_TIMEOUT,
-                read_frame(
-                    recv.recv_mut(),
-                    &[MessageType::DmHistoryShare],
+        // R-M2: a skipped frame answers nothing, so the answer to this WANT is read next; no
+        // second WANT goes out, which would shift every later answer by one.
+        let frame = loop {
+            let frame = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Ok(DeviceResult::Cancelled),
+                frame = timeout(
                     FRAME_TIMEOUT,
-                ),
-            ) => match frame {
-                Ok(Ok(frame)) => frame,
-                _ => {
-                    return Ok(DeviceResult::Retry { row, page_arrived });
-                }
-            },
-        };
-        let frame = match frame.decode::<DmHistoryShareFrame>() {
-            Ok(frame) => frame,
-            Err(hub_net::FrameIoError::Canonical(
-                hub_core::codec::CanonicalWireError::Unknown(part),
-            )) if !part.is_critical() => continue,
-            Err(error) => return Err(error.into()),
+                    read_frame(
+                        recv.recv_mut(),
+                        &[MessageType::DmHistoryShare],
+                        FRAME_TIMEOUT,
+                    ),
+                ) => match frame {
+                    Ok(Ok(frame)) => frame,
+                    _ => {
+                        return Ok(DeviceResult::Retry { row, page_arrived });
+                    }
+                },
+            };
+            match frame.decode::<DmHistoryShareFrame>() {
+                Ok(frame) => break frame,
+                Err(hub_net::FrameIoError::Canonical(
+                    hub_core::codec::CanonicalWireError::Unknown(part),
+                )) if !part.is_critical() => {}
+                Err(error) => return Err(error.into()),
+            }
         };
         if frame.grant_id != grant.unsigned.grant_id
             || frame.kind != DmHistoryShareKind::PAGE && frame.kind != DmHistoryShareKind::CLOSE
