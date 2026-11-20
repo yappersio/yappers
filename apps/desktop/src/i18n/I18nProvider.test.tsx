@@ -1,11 +1,16 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { saveAccountNoticeLanguage } from "../bridge/accountNoticeBridge";
 import { I18nProvider, useI18n } from "./I18nProvider";
 import {
   readLocalePreference,
   type LocalePreference,
 } from "./localePreference";
+
+vi.mock("../bridge/accountNoticeBridge", () => ({
+  saveAccountNoticeLanguage: vi.fn().mockResolvedValue(undefined),
+}));
 
 function fakeStorage(initial: Record<string, string> = {}): Storage {
   const values = new Map(Object.entries(initial));
@@ -55,6 +60,7 @@ function renderWith(
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.mocked(saveAccountNoticeLanguage).mockClear();
 });
 
 describe("catalog loading", () => {
@@ -156,5 +162,17 @@ describe("I18nProvider setPreference", () => {
     }
     expect(storage.getItem("hub.locale.v1")).toBeNull();
     expect(readLocalePreference(() => storage)).toBe("system");
+  });
+
+  it("saves the active account's notice language, and system as no language", () => {
+    vi.stubGlobal("localStorage", fakeStorage());
+    const value = renderWith("en", ["en-US"]);
+    try {
+      value.setPreference("tr");
+      value.setPreference("system");
+    } catch {
+      // See the comment in the first setPreference test.
+    }
+    expect(vi.mocked(saveAccountNoticeLanguage).mock.calls).toEqual([["tr"], [null]]);
   });
 });

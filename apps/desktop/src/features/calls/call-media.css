@@ -129,8 +129,16 @@
     flex-direction:column;
     min-block-size:0;
   }
+  /* The large stage takes the whole place; the strip over the chat is as tall as its squares,
+   * or, with a picture, about half the place (52%), the chat always under it. */
   .call-expansion[data-expanded="true"] {
     flex:1 1 auto;
+  }
+  .call-expansion[data-expanded="true"][data-size="strip"] {
+    flex:none;
+  }
+  .call-expansion[data-expanded="true"][data-size="strip"][data-picture] {
+    flex:0 0 52%;
   }
   .call-expansion-inner {
     position:relative;
@@ -162,6 +170,13 @@
     transition:
       opacity var(--hub-motion-control) var(--hub-ease-standard),
       transform var(--hub-motion-control) var(--hub-ease-standard);
+  }
+  /* Under the strip the bar is a row of its own under the squares, never over them. */
+  .hub-scope-call-stage.hub-part-bar:not([data-floating]) {
+    position:relative;
+    inset:auto;
+    flex:none;
+    padding-block:0 var(--hub-space-2);
   }
   .hub-scope-call-stage.hub-part-bar[data-idle] {
     opacity:0;
@@ -250,7 +265,11 @@
   .call-expansion[data-expanded="true"] .call-surface {
     flex:1 1 auto;
   }
-  .call-surface[data-mobile] {
+  /* The strip's bar is its own row: the surface keeps only its edge. */
+  .call-surface[data-strip] {
+    --call-bar-reserve:var(--hub-space-2);
+  }
+  .call-expansion[data-size="large"] .call-surface[data-mobile] {
     border-block-end:1px solid var(--hub-line-default);
   }
   /*
@@ -300,6 +319,40 @@
   }
   .call-grid[data-audio-only] > .call-tile {
     aspect-ratio:1;
+  }
+  /* The voice-only strip: one fixed square per person (`callStripFit`), one row or two balanced
+   * rows centred over the chat (the padding centres a row of `--call-cols` squares, so the grid
+   * keeps its measured width), past two full rows a two-row strip that scrolls sideways. */
+  .call-grid[data-voice-strip] {
+    --call-strip-row:calc(var(--call-cols) * var(--call-strip-tile) +
+      (var(--call-cols) - 1) * var(--hub-space-2));
+    block-size:auto;
+  }
+  .call-grid[data-voice-strip="wrap"] {
+    padding-inline:max(0px,calc((100% - var(--call-strip-row)) / 2));
+  }
+  .call-grid[data-voice-strip] > .call-tile {
+    flex:0 0 var(--call-strip-tile);
+    inline-size:var(--call-strip-tile);
+    block-size:var(--call-strip-tile);
+  }
+  .call-grid[data-voice-strip="scroll"] {
+    display:grid;
+    grid-auto-flow:column;
+    grid-template-rows:repeat(2,var(--call-strip-tile));
+    grid-auto-columns:var(--call-strip-tile);
+    justify-content:start;
+    overflow-x:auto;
+    overflow-y:hidden;
+    overscroll-behavior-inline:contain;
+    scroll-snap-type:x proximity;
+    padding-block-end:var(--hub-space-1);
+  }
+  .call-grid[data-voice-strip="scroll"] > .call-tile { scroll-snap-align:start; }
+  .call-grid[data-voice-strip="scroll"]::-webkit-scrollbar { block-size:6px; }
+  .call-grid[data-voice-strip="scroll"]::-webkit-scrollbar-thumb {
+    border-radius:var(--hub-radius-pill);
+    background:var(--hub-line-strong);
   }
   .call-surface[data-focus] {
     grid-template-columns:minmax(0,1fr);
@@ -416,55 +469,52 @@
     outline:var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
     outline-offset:calc(-1 * var(--hub-focus-width));
   }
-  /* A stage wide enough for the strip beside the picture: one readable column, scrolling when
-   * more cameras than the stage holds; every tile is whole (scroll-snap) and every one reachable. */
-  @container call-stage (min-width:1001px) {
-    .call-surface[data-focus]:not([data-mobile]) {
-      --voice-pitch:clamp(160px,16cqi,200px);
-      grid-template-columns:minmax(0,1fr) var(--voice-pitch);
-      grid-template-rows:minmax(0,1fr);
-      column-gap:var(--hub-space-2);
-      row-gap:0;
-    }
-    .call-surface[data-focus]:not([data-mobile]) .call-others {
-      grid-template-rows:minmax(0,1fr) auto;
-    }
-    .call-surface[data-focus]:not([data-mobile]) .call-strip-list {
-      display:flex;
-      flex-direction:column;
-      overflow-x:hidden;
-      overflow-y:auto;
-      scroll-snap-type:y mandatory;
-      scrollbar-gutter:stable;
-    }
-    .call-surface[data-focus]:not([data-mobile]) .call-strip-list > .call-tile {
-      inline-size:100%;
-    }
-    .call-surface[data-focus]:not([data-mobile]) .call-strip-step {
-      inset-block-start:auto;
-      inset-inline-start:50%;
-      transform:translateX(-50%);
-    }
-    .call-surface[data-focus]:not([data-mobile]) .call-strip-step[data-side="start"] {
-      inset-block-start:var(--hub-space-1);
-    }
-    .call-surface[data-focus]:not([data-mobile]) .call-strip-step[data-side="end"] {
-      inset-block-end:var(--hub-space-1);
-      inset-inline-end:auto;
-    }
-    .call-surface[data-focus]:not([data-mobile]) .call-strip-list[data-overflow-end] {
-      mask-image:linear-gradient(to bottom,#000 0,#000 calc(100% - 28px),transparent 100%);
-    }
-    .call-surface[data-focus]:not([data-mobile]) .call-strip-list[data-overflow-start] {
-      mask-image:linear-gradient(to bottom,transparent 0,#000 28px,#000 100%);
-    }
-    .call-surface[data-focus]:not([data-mobile])
-      .call-strip-list[data-overflow-start][data-overflow-end] {
-      mask-image:linear-gradient(to bottom,transparent 0,#000 28px,
-        #000 calc(100% - 28px),transparent 100%);
-    }
+  /* A stage wide enough for the strip beside the picture, and any desktop strip over the chat
+   * (`data-beside`): one readable column, scrolling when more cameras than the stage holds; every
+   * tile is whole (scroll-snap) and every one reachable. */
+  .call-surface[data-focus][data-beside] {
+    --voice-pitch:clamp(160px,16cqi,200px);
+    grid-template-columns:minmax(0,1fr) var(--voice-pitch);
+    grid-template-rows:minmax(0,1fr);
+    column-gap:var(--hub-space-2);
+    row-gap:0;
   }
-
+  .call-surface[data-focus][data-beside] .call-others {
+    grid-template-rows:minmax(0,1fr) auto;
+  }
+  .call-surface[data-focus][data-beside] .call-strip-list {
+    display:flex;
+    flex-direction:column;
+    overflow-x:hidden;
+    overflow-y:auto;
+    scroll-snap-type:y mandatory;
+    scrollbar-gutter:stable;
+  }
+  .call-surface[data-focus][data-beside] .call-strip-list > .call-tile {
+    inline-size:100%;
+  }
+  .call-surface[data-focus][data-beside] .call-strip-step {
+    inset-block-start:auto;
+    inset-inline-start:50%;
+    transform:translateX(-50%);
+  }
+  .call-surface[data-focus][data-beside] .call-strip-step[data-side="start"] {
+    inset-block-start:var(--hub-space-1);
+  }
+  .call-surface[data-focus][data-beside] .call-strip-step[data-side="end"] {
+    inset-block-end:var(--hub-space-1);
+    inset-inline-end:auto;
+  }
+  .call-surface[data-focus][data-beside] .call-strip-list[data-overflow-end] {
+    mask-image:linear-gradient(to bottom,#000 0,#000 calc(100% - 28px),transparent 100%);
+  }
+  .call-surface[data-focus][data-beside] .call-strip-list[data-overflow-start] {
+    mask-image:linear-gradient(to bottom,transparent 0,#000 28px,#000 100%);
+  }
+  .call-surface[data-focus][data-beside] .call-strip-list[data-overflow-start][data-overflow-end] {
+    mask-image:linear-gradient(to bottom,transparent 0,#000 28px,
+      #000 calc(100% - 28px),transparent 100%);
+  }
   /*
    * A direct call on a phone: the other person's picture on the whole stage, this device's in a
    * small card in a corner. The card is moved with a transform only, so a drag never lays the
@@ -541,7 +591,7 @@
     font:var(--hub-type-caption);
   }
   /* The floating bar owns the bottom strip: the big picture's name sits above it. */
-  .call-one-grid > .call-tile[data-size="big"] > .call-tile-label {
+  .call-expansion[data-size="large"] .call-one-grid > .call-tile[data-size="big"] > .call-tile-label {
     inset-block-end:calc(58px + 2 * var(--hub-space-2));
   }
   /* A press anywhere on a tile without a camera makes it the big one. */
@@ -761,6 +811,11 @@
     border-radius:var(--hub-radius-pill);
     background:var(--hub-surface-overlay);
   }
+  /* A small tile (a phone's strip) has no room for Watch over its name: the whole tile is the
+   * same Watch press (`call-tile-pin`, named Watch). */
+  @container (max-width:160px) {
+    .call-tile-watch-focus { display:none; }
+  }
   .call-tile[data-pulse] .call-tile-watch {
     animation:call-watch-pulse var(--hub-motion-fixed-180) var(--hub-ease-standard) infinite alternate;
   }
@@ -865,9 +920,8 @@
   }
   .call-strip-ptt { grid-column:1/-1; }
   /*
-   * The call and its chat: on a desktop the stage takes the chat area and the chat folds to the
-   * side, where a press of the bar's Chat key closes or opens it; on a phone the stage fills the
-   * screen and Back returns to the chat while the floating bar keeps the call.
+   * The call and its chat: the call is a strip over the chat (Space voice channel, group, DM),
+   * and the bar's Enlarge key gives it the whole place, hiding the chat until Shrink.
    */
   .call-chat-layout {
     display:flex;
@@ -879,58 +933,22 @@
     flex:1;
     min-block-size:120px;
   }
-  .call-chat-layout:has(> .call-expansion[data-expanded="true"]) {
-    display:grid;
-    grid-template-columns:minmax(0,1fr) minmax(0,var(--call-chat-w,380px));
-    grid-template-rows:auto minmax(0,1fr);
-  }
-  /* A call with any picture gives the stage the larger share (34% to the chat up to 380 px); when
-   * that is under a readable 280 px the column folds (`callChatModel.ts`). The bar's Chat key
-   * folds it away for the whole width. The Space, group and DM hosts share it. */
-  .call-chat-layout:has(> .call-expansion[data-expanded="true"][data-picture]),
-  .group-chat-stage:has(> .call-expansion[data-expanded="true"][data-picture]),
+  .call-chat-layout:has(> .call-expansion[data-expanded="true"][data-size="large"]) > .call-chat,
+  .group-chat-stage:has(> .call-expansion[data-expanded="true"][data-size="large"])
+    > [data-scope="space-channel"][data-part="root"],
   .hub-scope-messages-surface.hub-part-root:has(
-    > .call-expansion[data-expanded="true"][data-picture]) {
-    --call-chat-w:min(380px,34%);
-  }
-  /* A chat the reader opens over a folded layout keeps its readable width; the stage shrinks. */
-  .call-chat-layout:has(> .call-expansion[data-expanded="true"][data-chat-forced]),
-  .group-chat-stage:has(> .call-expansion[data-expanded="true"][data-chat-forced]),
-  .hub-scope-messages-surface.hub-part-root:has(
-    > .call-expansion[data-expanded="true"][data-chat-forced]) {
-    --call-chat-w:min(380px,max(280px,34%));
-  }
-  .call-chat-layout:has(> .call-expansion[data-expanded="true"]) > .call-place-bar {
-    grid-column:1 / -1;
-  }
-  .call-chat-layout:has(> .call-expansion[data-expanded="true"]) > .call-expansion {
-    grid-column:1;
-    grid-row:2;
-  }
-  .call-chat-layout:has(> .call-expansion[data-expanded="true"]) > .call-chat {
-    grid-column:2;
-    grid-row:2;
-    min-block-size:0;
-    border-inline-start:var(--hub-line-width) solid var(--hub-line-default);
-  }
-  .call-chat-layout:has(> .call-expansion[data-expanded="true"][data-chat="closed"]) {
-    grid-template-columns:minmax(0,1fr);
-  }
-  .call-chat-layout:has(> .call-expansion[data-expanded="true"][data-chat="closed"]) > .call-chat {
+    > .call-expansion[data-expanded="true"][data-size="large"])
+    > .hub-scope-messages-conversation {
     display:none;
   }
-  /* A narrow window keeps the stage whole: the chat goes behind Back, never beside a 60 px call. */
-  @media (max-width:700px) {
-    .call-chat-layout:has(> .call-expansion[data-expanded="true"]) {
-      display:flex;
-      flex-direction:column;
-    }
-    .call-chat-layout:has(> .call-expansion[data-expanded="true"]) > .call-chat {
-      display:none;
-    }
-    .call-chat-layout:has(> .call-expansion[data-expanded="true"]) > .call-expansion {
-      flex:1 1 auto;
-    }
+  /* The chat under a strip starts at the strip's edge. */
+  .call-chat-layout:has(> .call-expansion[data-expanded="true"][data-size="strip"]) > .call-chat,
+  .group-chat-stage:has(> .call-expansion[data-expanded="true"][data-size="strip"])
+    > [data-scope="space-channel"][data-part="root"],
+  .hub-scope-messages-surface.hub-part-root:has(
+    > .call-expansion[data-expanded="true"][data-size="strip"])
+    > .hub-scope-messages-conversation {
+    border-block-start:var(--hub-line-width) solid var(--hub-line-default);
   }
   /* #214: the chat under the call names the text channel it shows. */
   .call-chat {
@@ -987,14 +1005,15 @@
     min-inline-size:0;
   }
   .call-surface[data-mobile] .hub-scope-voice-list-row.hub-part-name { min-inline-size:0; }
-  /* A phone's call fills the stage: the chat is a view behind Back, and the floating bar keeps
-   * the call while it is there. */
-  .call-surface[data-mobile] {
+  /* A phone's call is a compact strip over the chat; enlarged it fills the screen and Back
+   * returns to the strip. */
+  .call-expansion[data-size="large"] .call-surface[data-mobile] {
     block-size:100%;
     max-block-size:none;
   }
   /* The floating bar owns the bottom strip: a picture's name moves above it. */
-  .call-surface[data-mobile] [data-video] > .hub-scope-voice-tile.hub-part-video-label {
+  .call-expansion[data-size="large"] .call-surface[data-mobile]
+    [data-video] > .hub-scope-voice-tile.hub-part-video-label {
     inset-block-end:calc(58px + 2 * var(--hub-space-2));
   }
   .mobile-voice-view > .call-chat-layout {
@@ -1006,14 +1025,6 @@
   :root[data-mobile-runtime]
     body:has(.call-expansion[data-expanded="true"] .call-surface[data-mobile])
     .mobile-global-call-strip {
-    display:none;
-  }
-  :root[data-mobile-runtime] .call-chat-layout:has(> .call-expansion[data-expanded="true"]) {
-    display:flex;
-    flex-direction:column;
-  }
-  :root[data-mobile-runtime]
-    .call-chat-layout:has(> .call-expansion[data-expanded="true"]) > .call-chat {
     display:none;
   }
 }

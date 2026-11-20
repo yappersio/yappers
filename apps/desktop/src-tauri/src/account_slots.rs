@@ -70,11 +70,17 @@ const ROOT_FILES: &[&str] = &[
     ".hub.startup.lock",
     ".yappers-last-install",
     ".start-fresh-confirmed",
+    // A managed "Recover data": the next start moves the folder aside and leaves the request
+    // the salvage screen reads.
+    ".recover-data-confirmed",
     // A whole-device wipe committed but not finished; the start sweep consumes it.
     "accounts.wipe",
     // A wipe could not move the WebView profile before its window opened; the
     // next pre-window step retries it.
     "webview-profile.pending",
+    // Slots whose page storage a wipe still owes a purge; the page reads it at boot.
+    crate::web_storage_purge::WEB_STORAGE_PURGE_FILE,
+    "web-storage-purge.json.tmp",
 ];
 
 /// What an accounts root holds before any store opens.
@@ -141,7 +147,14 @@ pub struct AccountEntry {
 pub struct AccountRegistry {
     pub version: u32,
     pub active: String,
+    /// Whether inactive accounts keep their light mailbox runtime (owner, 2026-11-15).
+    #[serde(default = "keep_inactive_connected_default")]
+    pub keep_inactive_connected: bool,
     pub accounts: Vec<AccountEntry>,
+}
+
+fn keep_inactive_connected_default() -> bool {
+    true
 }
 
 /// One entry of `push-routes.json`; the host writes it for external push tooling
@@ -257,6 +270,7 @@ impl AccountSlots {
         let mut registry = loaded.clone().unwrap_or(AccountRegistry {
             version: REGISTRY_VERSION,
             active: String::new(),
+            keep_inactive_connected: true,
             accounts: Vec::new(),
         });
         let mut changed = rebuilding;
@@ -348,18 +362,20 @@ impl AccountSlots {
     }
 
     /// Commits the active choice durably: the previous account records when it
-    /// was last used, and the new one stops waiting for a wake.
+    /// was last used, and the new one stops waiting for a wake. A refused write
+    /// restores the whole previous registry, so memory never names a slot the
+    /// file does not.
     pub fn set_active(&mut self, slot: &SlotId, now_ms: u64) -> Result<(), AccountSlotsError> {
-        let previous = self.registry.active.clone();
+        let previous = self.registry.clone();
         if self.entry(slot).is_none() {
             return Err(AccountSlotsError::UnknownSlot);
         }
-        if previous != slot.as_str()
+        if previous.active != slot.as_str()
             && let Some(entry) = self
                 .registry
                 .accounts
                 .iter_mut()
-                .find(|entry| entry.slot == previous)
+                .find(|entry| entry.slot == previous.active)
         {
             entry.last_active_at_ms = now_ms;
         }
@@ -373,6 +389,26 @@ impl AccountSlots {
             entry.push_waiting = false;
             entry.unread_count = 0;
         }
+        if let Err(error) = self.write() {
+            self.registry = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Whether inactive accounts keep their light mailbox runtime.
+    #[must_use]
+    pub const fn keep_inactive_connected(&self) -> bool {
+        self.registry.keep_inactive_connected
+    }
+
+    /// Records the light-mode choice. Turning it off leaves the next tick to stop every
+    /// runtime; turning it on lets one start for each eligible inactive slot.
+    pub fn set_keep_inactive_connected(&mut self, enabled: bool) -> Result<(), AccountSlotsError> {
+        if self.registry.keep_inactive_connected == enabled {
+            return Ok(());
+        }
+        self.registry.keep_inactive_connected = enabled;
         self.write()
     }
 
@@ -405,6 +441,20 @@ impl AccountSlots {
 
     /// Marks a routed wake: the slot waits for its person and its badge gains the wake.
     pub fn mark_push_wake(&mut self, slot: &SlotId) -> Result<(), AccountSlotsError> {
+        self.mark_activity(slot, 1)
+    }
+
+    /// Adds new activity a light runtime observed: the slot waits for its person and its badge
+    /// gains `count`, so a batch is one durable write rather than one per message.
+    pub fn mark_light_activity(
+        &mut self,
+        slot: &SlotId,
+        count: u32,
+    ) -> Result<(), AccountSlotsError> {
+        self.mark_activity(slot, count)
+    }
+
+    fn mark_activity(&mut self, slot: &SlotId, count: u32) -> Result<(), AccountSlotsError> {
         let entry = self
             .registry
             .accounts
@@ -412,7 +462,7 @@ impl AccountSlots {
             .find(|entry| entry.slot == slot.as_str())
             .ok_or(AccountSlotsError::UnknownSlot)?;
         entry.push_waiting = true;
-        entry.unread_count = entry.unread_count.saturating_add(1);
+        entry.unread_count = entry.unread_count.saturating_add(count);
         self.write()
     }
 
@@ -986,6 +1036,7 @@ mod tests {
         AccountRegistry {
             version: REGISTRY_VERSION,
             active: active.to_owned(),
+            keep_inactive_connected: true,
             accounts: entries,
         }
     }
@@ -1150,6 +1201,33 @@ mod tests {
         fs::remove_dir(&junction).unwrap();
     }
 
+    /// The light-mode switch rides the baseline registry and is on for a document that predates
+    /// the field: the safe default keeps the owner's decision.
+    #[test]
+    fn the_light_mode_switch_defaults_on_and_persists() {
+        let mut value = serde_json::to_value(registry(
+            "0001020304050607",
+            vec![entry("0001020304050607", "1011121314151617")],
+        ))
+        .unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("keep_inactive_connected");
+        let loaded: AccountRegistry = serde_json::from_value(value).unwrap();
+        assert!(loaded.keep_inactive_connected);
+
+        let root = tempfile::tempdir().unwrap();
+        let mut slots = AccountSlots::open(root.path(), 0).unwrap();
+        assert!(slots.keep_inactive_connected());
+        slots.set_keep_inactive_connected(false).unwrap();
+        assert!(
+            !AccountSlots::open(root.path(), 0)
+                .unwrap()
+                .keep_inactive_connected()
+        );
+    }
+
     /// P8: the registry schema denies unknown fields and bounded values.
     #[test]
     fn the_registry_schema_is_strict_and_bounded() {
@@ -1231,6 +1309,20 @@ mod tests {
         assert_eq!(inspect_layout(root.path()).unwrap(), AccountLayout::Fresh);
         fs::write(root.path().join(".hub.startup.lock"), b"").unwrap();
         assert_eq!(inspect_layout(root.path()).unwrap(), AccountLayout::Fresh);
+        fs::write(root.path().join(".recover-data-confirmed"), b"").unwrap();
+        assert_eq!(
+            inspect_layout(root.path()).unwrap(),
+            AccountLayout::Fresh,
+            "a managed recover marker is a known root file, not old data"
+        );
+        fs::remove_file(root.path().join(".recover-data-confirmed")).unwrap();
+        fs::write(root.path().join("web-storage-purge.json"), b"[]").unwrap();
+        assert_eq!(
+            inspect_layout(root.path()).unwrap(),
+            AccountLayout::Fresh,
+            "a pending page storage purge is a known root file, not old data"
+        );
+        fs::remove_file(root.path().join("web-storage-purge.json")).unwrap();
         fs::write(root.path().join("hub.redb"), b"old store").unwrap();
         assert_eq!(inspect_layout(root.path()).unwrap(), AccountLayout::Legacy);
         fs::remove_file(root.path().join("hub.redb")).unwrap();
@@ -1534,6 +1626,29 @@ mod tests {
             AccountSlots::open(root.path(), 0).unwrap().registry(),
             slots.registry()
         );
+    }
+
+    #[test]
+    fn a_refused_active_write_restores_the_previous_registry() {
+        let root = tempfile::tempdir().unwrap();
+        let mut slots = AccountSlots::open(root.path(), 0).unwrap();
+        let first = slots.active().slot.clone();
+        let second = slot(&slots.create_slot(0).unwrap().slot);
+        slots.mark_push_wake(&second).unwrap();
+        let registry = root.path().join(ACCOUNTS_FILE);
+        fs::remove_file(&registry).unwrap();
+        fs::create_dir(&registry).unwrap();
+
+        let error = slots.set_active(&second, 1_800_000_000_000).unwrap_err();
+
+        assert!(matches!(error, AccountSlotsError::Io { .. }));
+        assert_eq!(slots.active().slot, first);
+        assert_eq!(slots.registry().active, first);
+        assert!(
+            slots.entry(&second).unwrap().push_waiting,
+            "the refused commit left the target untouched"
+        );
+        assert_eq!(slots.entry(&second).unwrap().unread_count, 1);
     }
 
     #[test]

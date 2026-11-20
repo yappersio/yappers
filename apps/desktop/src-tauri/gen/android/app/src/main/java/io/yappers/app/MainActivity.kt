@@ -230,13 +230,25 @@ class MainActivity : TauriActivity() {
       "yappers" -> uri.toString()
       "yapjoin1" -> "yappers://spaces/join?link=" + Uri.encode(uri.toString())
       // An Android App Link arrives as the page's https URL; the web layer reads
-      // its fragment and turns it into the same open intent as yappers://.
-      "https" -> if (uri.host?.lowercase() == "yapp.contact") uri.toString() else return
+      // its fragment and turns it into the same open intent as yappers://. The filter
+      // cannot see the fragment, so a plain site link goes on to the browser (M8).
+      "https" -> if (AppLinkPolicy.opensInApp(uri.toString())) uri.toString() else {
+        openInBrowser(uri)
+        return
+      }
       else -> return
     }
     if (pendingUrls.size >= 8) urlOverflow = true
     else pendingUrls.add(if (raw.length <= 9_000) raw else "yappers://invalid")
     activeWebView?.evaluateJavascript("window.dispatchEvent(new Event('hub:open-url'))", null)
+  }
+
+  /** Hands a site link this app does not open to the browser, never back to this app. */
+  private fun openInBrowser(uri: Uri) {
+    if (uri.host?.lowercase() != "yapp.contact") return
+    val view = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    view.selector = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER)
+    try { startActivity(view) } catch (_: Exception) { /* No browser: the link opens nothing. */ }
   }
 
   /** The engine Rust's background notifications go through (`AndroidBackgroundPlugin`). */
@@ -252,9 +264,13 @@ class MainActivity : TauriActivity() {
 
   private fun acceptNotificationIntent(source: Intent) {
     if (source.action == ColdPushNotifications.OPEN_NEWEST) {
-      notificationEngine?.queueNewest()
+      // M7: the activity is exported; only this app's own cold notices may open a chat.
+      if (!ColdPushNotifications.acceptsTap(this, source)) return
       val slot = source.getStringExtra(ColdPushNotifications.EXTRA_SLOT)
         ?.takeIf(PushPayload::isSlot)
+      // A routed notice belongs to one account and one target; only the generic hint opens
+      // the newest conversation of whichever account ends up active.
+      if (PushNoticePolicy.opensNewest(slot)) notificationEngine?.queueNewest()
       // The slot waits for the page; a mounted page also hears the event and takes it.
       pendingRoutedSlot = slot
       val view = activeWebView ?: return

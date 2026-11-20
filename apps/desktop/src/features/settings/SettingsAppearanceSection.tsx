@@ -14,6 +14,7 @@ import {
   rollbackAppearancePreviews,
   subscribeAppearancePreviews,
 } from "../../shared/theme/packRegistry";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { BackdropPicker } from "../../shared/ui/art/BackdropPicker";
 import { isCatalogImageId } from "../../shared/ui/art/catalogModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -21,6 +22,7 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
+import { appIconPreferenceStore, useAppIconMatch } from "../../state/appearance/appIconPreference";
 import {
   appearanceStore,
   currentDocument,
@@ -40,6 +42,7 @@ import {
   themeLook,
   useThemeState,
 } from "../../state/appearance/themeStore";
+import { SettingsAppIconRow } from "./SettingsAppIconRow";
 import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
 import { SettingsThemeGroup } from "./SettingsThemeGroup";
 
@@ -103,6 +106,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
   const titleId = "settings-appearance-title";
   const document = useAppearanceStore(currentDocument);
   const documentPreview = useAppearanceStore((state) => state.preview !== null);
+  const matchAppIcon = useAppIconMatch();
   // A pack's own Appearance setting previews through the same bar.
   const packPreview = useSyncExternalStore(subscribeAppearancePreviews, appearancePreviewsPending);
   // The device theme previews through it too.
@@ -195,6 +199,12 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
       </SettingsGroup>
 
       <SettingsThemeGroup beforePreview={async () => { await pickerRef.current?.commit(); }} />
+
+      <SettingsAppIconRow
+        mobile={isMobileRuntime()}
+        checked={matchAppIcon}
+        onCheckedChange={(checked) => appIconPreferenceStore.getState().setMatch(checked)}
+      />
 
       {LookSettings && lookSettingsPlacement === "group" && (
         <SettingsGroup><Suspense fallback={<HubLoading size="panel" label={messages.common.loading} />}><LookSettings /></Suspense></SettingsGroup>

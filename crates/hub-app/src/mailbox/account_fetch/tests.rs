@@ -3,6 +3,14 @@
 use super::*;
 use hub_store::mailbox::test_support::Fixture;
 
+/// A wall-clock jump is not an authenticated empty final read: only the reply may stop the dial,
+/// so a still-retained copy is never marked completed by elapsed time alone.
+#[test]
+fn a_closed_store_is_dialed_until_an_authenticated_empty_read_completes_it() {
+    assert!(closed_read_needs_dial(false));
+    assert!(!closed_read_needs_dial(true));
+}
+
 #[tokio::test]
 async fn stopping_an_idle_receiver_never_waits_for_another_owners_network_turn() {
     let f = Fixture::new();

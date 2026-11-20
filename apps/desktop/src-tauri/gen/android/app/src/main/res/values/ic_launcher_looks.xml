@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <color name="ic_launcher_sky_dark_background">#24374b</color>
+  <color name="ic_launcher_night_dark_background">#03050b</color>
+  <color name="ic_launcher_lens_light_background">#efeeea</color>
+  <color name="ic_launcher_lens_dark_background">#121315</color>
+  <color name="ic_launcher_horizon_dark_background">#0a1834</color>
+  <color name="ic_launcher_pixel_light_background">#edf4fa</color>
+  <color name="ic_launcher_pixel_dark_background">#0c1a33</color>
+  <color name="ic_launcher_relay_dark_background">#0c0d0b</color>
+  <color name="ic_launcher_terminal_dark_background">#000000</color>
+</resources>

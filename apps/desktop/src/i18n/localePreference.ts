@@ -1,3 +1,4 @@
+import { saveAccountNoticeLanguage } from "../bridge/accountNoticeBridge";
 import { deviceStorage, LOCALE_KEY, type DeviceStorage } from "../shared/storage/scopedStorage";
 import { isLocale, preferredLocale, type Locale } from "./locale";
 
@@ -49,6 +50,8 @@ export function writeLocalePreference(
     // Storage unavailable or throwing. The in-memory preference still
     // applies for this session via React state; only persistence is lost.
   }
+  // The active account's light notices follow the same choice; "system" stores none.
+  void saveAccountNoticeLanguage(preference === "system" ? null : preference);
 }
 
 /**

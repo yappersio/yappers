@@ -42,6 +42,7 @@ impl Store {
         now: u64,
     ) -> Result<crate::MaintenanceOutcome> {
         let mut moved = 0;
+        let mut abandoned = 0;
         let mut cursor: RecordMaintenanceCursor = tables::get(tx, schema::MAINTENANCE, b"records")?
             .unwrap_or(RecordMaintenanceCursor {
                 candidate_after: None,
@@ -64,6 +65,7 @@ impl Store {
             if now.saturating_sub(candidate.last_progress_ms) >= policy::DAY_MS {
                 let (allocation, kind, id) = decode_key(key)?;
                 self.abandon_candidate(tx, allocation, kind, id)?;
+                abandoned += 1;
                 moved += 1;
             }
         }
@@ -118,7 +120,12 @@ impl Store {
         };
         tables::put(tx, schema::MAINTENANCE, b"records", &cursor)?;
         Ok(crate::MaintenanceOutcome {
-            processed: removed,
+            // An abandoned candidate releases its pages in this pass instead of
+            // through a GC row, so count that direct reclamation as processed.
+            // Retired records still count when their GC prefix is reclaimed.
+            processed: removed
+                .checked_add(abandoned)
+                .ok_or(StoreError::Integrity)?,
             // Newly abandoned/retired records may sort before the GC cursor;
             // one follow-up also reaches those after the scan wraps.
             more_due_work: moved > 0 || more_gc,

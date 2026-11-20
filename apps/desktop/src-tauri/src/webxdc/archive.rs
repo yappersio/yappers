@@ -126,6 +126,12 @@ impl XdcArchive {
         }
         None
     }
+
+    /// The prelude this instance carries, for the view's initialization
+    /// scripts in every frame.
+    pub(crate) fn prelude(&self) -> String {
+        js::prelude(&self.initial)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -411,8 +417,10 @@ pub(crate) fn content_type(name: &str) -> &'static str {
 /// Put the prelude and the host API before the document's own scripts. The
 /// prelude data is JSON escaped for a script; the API is a relative classic
 /// script, so module scripts still see it first. The insertion goes right
-/// after the doctype (or at byte zero) so even a script placed before `<head>`
-/// runs after the prelude, and a page that is not UTF-8 is refused rather than
+/// after the doctype only when the doctype is the document's first token
+/// (after an optional BOM, whitespace or comments), and at byte zero
+/// otherwise, so a script placed before a later or commented doctype cannot
+/// run before the prelude. A page that is not UTF-8 is refused rather than
 /// served without its sandbox.
 fn with_prelude(html: &[u8], prelude: &str) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(html).ok()?;
@@ -420,16 +428,44 @@ fn with_prelude(html: &[u8], prelude: &str) -> Option<Vec<u8>> {
         "<script data-webxdc-prelude>{prelude}</script>\
 <script data-webxdc-api src=\"webxdc.js\"></script>"
     );
-    let lower = text.to_ascii_lowercase();
-    let doctype_end = lower
-        .find("<!doctype")
-        .and_then(|start| lower[start..].find('>').map(|end| start + end + 1));
-    let insert_at = doctype_end.unwrap_or(0);
+    let insert_at = leading_doctype_end(text).unwrap_or(0);
     let mut output = String::with_capacity(text.len() + tag.len());
     output.push_str(&text[..insert_at]);
     output.push_str(&tag);
     output.push_str(&text[insert_at..]);
     Some(output.into_bytes())
+}
+
+/// The end of a doctype that is the document's first token, skipping a BOM,
+/// whitespace and comments. `None` when anything else comes first, so the
+/// prelude then starts at byte zero.
+fn leading_doctype_end(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut at = if text.starts_with('\u{feff}') { 3 } else { 0 };
+    loop {
+        at += run_of(bytes, at, |byte| byte.is_ascii_whitespace());
+        if bytes
+            .get(at..)
+            .is_some_and(|rest| rest.starts_with(b"<!--"))
+        {
+            let comment = &text[at + 4..];
+            at += 4 + comment.find("-->")? + 3;
+            continue;
+        }
+        break;
+    }
+    let lower = text.get(at..)?.to_ascii_lowercase();
+    if !lower.starts_with("<!doctype") {
+        return None;
+    }
+    lower.find('>').map(|end| at + end + 1)
+}
+
+/// How many bytes from `from` satisfy `keep`.
+fn run_of(bytes: &[u8], from: usize, keep: fn(u8) -> bool) -> usize {
+    bytes.get(from..).map_or(0, |rest| {
+        rest.iter().take_while(|&&byte| keep(byte)).count()
+    })
 }
 
 #[cfg(test)]
@@ -648,6 +684,7 @@ mod tests {
             "manifest.toml",
             "icon.png",
             "sw.js",
+            "doctype-bypass.html",
         ] {
             assert!(archive.entries.contains_key(name), "{name} is served");
         }
@@ -693,6 +730,49 @@ mod tests {
             body.find("data-webxdc-prelude").unwrap()
                 < body.find("<script>window.appScriptRan").unwrap(),
             "the prelude must precede every app script"
+        );
+    }
+
+    #[test]
+    fn a_script_before_a_commented_doctype_runs_after_the_prelude() {
+        let archive = archive(&[(
+            "index.html",
+            b"<script>window.appScriptRan=1</script><!-- <!doctype html> --><head></head><body>ok</body>",
+            None,
+        )]);
+        let request = Request::builder()
+            .uri("http://xdc.localhost/index.html")
+            .body(Vec::new())
+            .expect("request");
+        let body = String::from_utf8(serve(&archive, request).into_body()).expect("utf-8 html");
+        assert!(
+            body.starts_with("<script data-webxdc-prelude>"),
+            "a doctype after a script is not the first token: the prelude must start the document"
+        );
+        assert!(
+            body.find("data-webxdc-prelude").unwrap()
+                < body.find("<script>window.appScriptRan").unwrap(),
+            "the prelude must precede every app script"
+        );
+    }
+
+    #[test]
+    fn a_doctype_after_a_bom_whitespace_and_comments_still_comes_before_the_prelude() {
+        let archive = archive(&[(
+            "index.html",
+            b"\xef\xbb\xbf\n  <!-- leading comment -->\n<!doctype html><html><body>ok</body></html>",
+            None,
+        )]);
+        let request = Request::builder()
+            .uri("http://xdc.localhost/index.html")
+            .body(Vec::new())
+            .expect("request");
+        let body = String::from_utf8(serve(&archive, request).into_body()).expect("utf-8 html");
+        let doctype = body.find("<!doctype html>").expect("doctype kept");
+        let prelude = body.find("data-webxdc-prelude").expect("prelude present");
+        assert!(
+            doctype < prelude,
+            "a leading doctype must stay ahead of the prelude"
         );
     }
 

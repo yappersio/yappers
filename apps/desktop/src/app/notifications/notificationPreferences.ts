@@ -22,6 +22,10 @@ import {
   type MutedUntil,
 } from "./muteUntil";
 import { accountStorage } from "../../shared/storage/scopedStorage";
+import {
+  saveAccountNoticePolicy,
+  type AccountNoticePolicy,
+} from "../../bridge/accountNoticeBridge";
 
 const NOTIFICATION_PREFERENCES_VERSION = 1;
 export const NOTIFICATION_PREFERENCES_STORAGE_KEY = "hub.notifications.v1";
@@ -293,10 +297,44 @@ function withEnd(until: MutedUntil, key: string, endsAt: number | null): MutedUn
 /** The longest a timer may wait (a browser caps it near 24.8 days; a timed mute is at most 24 h). */
 const MAX_TIMER_MS = 2_147_483_647;
 
+/** What the active account's light runtime may notice, from these preferences. */
+export function accountNoticePolicy(
+  preferences: NotificationPreferences,
+  now: number = Date.now(),
+): AccountNoticePolicy {
+  return {
+    policy:
+      preferences.desktop && !preferences.doNotDisturb ? "direct" : "none",
+    showContent: preferences.showContent,
+    // The end time travels with the mute: a light runtime of this account reads it after the
+    // page is gone, so the mute must expire without the page saving it again.
+    mutedUntil: Object.fromEntries(
+      Object.entries(preferences.mutedUntil)
+        .filter(([key, until]) => key.startsWith("chat:") && until > now)
+        .map(([key, until]) => [key.slice("chat:".length), until]),
+    ),
+  };
+}
+
 export function createNotificationPreferencesStore(
   getStorage: () => Storage | null,
+  saveNoticePolicy: (
+    policy: AccountNoticePolicy,
+  ) => Promise<void> = saveAccountNoticePolicy,
 ): NotificationPreferencesStore {
   return createStore<NotificationPreferencesState>()((set, get) => {
+    // The account's settings file only changes when the derived policy does; a volume or sound
+    // change never rewrites it.
+    let savedNoticePolicy: string | null = null;
+    const saveNoticePolicyNow = (preferences: NotificationPreferences) => {
+      const policy = accountNoticePolicy(preferences);
+      const serialized = JSON.stringify(policy);
+      if (serialized === savedNoticePolicy) return;
+      savedNoticePolicy = serialized;
+      void saveNoticePolicy(policy).catch(() => {
+        if (savedNoticePolicy === serialized) savedNoticePolicy = null;
+      });
+    };
     // One timer, set for the earliest end among the timed mutes; when it fires the ended mutes
     // leave the lists and the store changes, which re-renders what shows them and re-pushes the
     // background policy.
@@ -322,6 +360,7 @@ export function createNotificationPreferencesStore(
       const saved = writeNotificationPreferences(preferences, storage);
       set({ preferences, saveFailed: storage !== null && !saved });
       arm(preferences);
+      saveNoticePolicyNow(preferences);
     };
     const initial = sweepEndedMutes(readNotificationPreferences(getStorage()), Date.now());
     queueMicrotask(() => arm(get().preferences));

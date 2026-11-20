@@ -229,7 +229,8 @@ impl ChatLockRepository<'_> {
         }
     }
 
-    /// Replaces the account's settings.
+    /// Replaces the account's settings. A row from a newer app refuses the write instead of
+    /// being overwritten with this build's layout.
     pub fn set_settings(
         &self,
         account_id: AccountId,
@@ -238,6 +239,14 @@ impl ChatLockRepository<'_> {
         let write = crate::durable_write(&self.store.database())?;
         {
             let mut table = write.open_table(schema::CHAT_LOCK_SETTINGS)?;
+            if table
+                .get(account_id.as_bytes().as_slice())?
+                .is_some_and(|value| {
+                    matches!(decode_settings(value.value()), SettingsDecode::Newer)
+                })
+            {
+                return Err(StoreError::NeedsNewerApp("the chat-lock settings"));
+            }
             table.insert(
                 account_id.as_bytes().as_slice(),
                 encode_settings(settings).as_slice(),
@@ -291,6 +300,14 @@ enum SettingsDecode {
 }
 
 fn decode_settings(bytes: &[u8]) -> SettingsDecode {
+    // A newer layout may be longer or checksum its own way: its version decides before this
+    // build's layout checks run.
+    if let Some(version) = bytes.get(..2) {
+        let version = u16::from_be_bytes([version[0], version[1]]);
+        if version > SETTINGS_VERSION {
+            return SettingsDecode::Newer;
+        }
+    }
     if bytes.len() != SETTINGS_RECORD_BYTES {
         return SettingsDecode::Corrupt;
     }
@@ -302,9 +319,6 @@ fn decode_settings(bytes: &[u8]) -> SettingsDecode {
     let Ok(version) = bytes[0..2].try_into().map(u16::from_be_bytes) else {
         return SettingsDecode::Corrupt;
     };
-    if version > SETTINGS_VERSION {
-        return SettingsDecode::Newer;
-    }
     if version != SETTINGS_VERSION {
         return SettingsDecode::Corrupt;
     }
@@ -484,6 +498,47 @@ mod tests {
             store.chat_locks().try_settings(me),
             Err(StoreError::NeedsNewerApp(_))
         ));
+    }
+
+    /// FC-12: a longer row from a newer app is good data, not defaults, and this build never
+    /// overwrites it with its own layout.
+    #[test]
+    fn a_longer_future_settings_row_is_not_defaults_and_is_not_overwritten() {
+        let (_directory, store) = store();
+        let me = account(1);
+        let mut row = vec![0_u8; SETTINGS_RECORD_BYTES + 8];
+        row[..2].copy_from_slice(&(SETTINGS_VERSION + 1).to_be_bytes());
+        row[2] = SETTINGS_FLAG_ENTRY_HIDDEN;
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::CHAT_LOCK_SETTINGS)
+            .unwrap()
+            .insert(me.as_bytes().as_slice(), row.as_slice())
+            .unwrap();
+        write.commit().unwrap();
+
+        assert!(matches!(
+            store.chat_locks().try_settings(me),
+            Err(StoreError::NeedsNewerApp(_))
+        ));
+        assert!(matches!(
+            store.chat_locks().set_settings(
+                me,
+                ChatLockSettings {
+                    entry_hidden: false,
+                    code: None,
+                }
+            ),
+            Err(StoreError::NeedsNewerApp(_))
+        ));
+        let read = store.database().begin_read().unwrap();
+        let stored = read
+            .open_table(schema::CHAT_LOCK_SETTINGS)
+            .unwrap()
+            .get(me.as_bytes().as_slice())
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.value(), row.as_slice());
     }
 
     /// #173: a settings row with a broken checksum reads as the defaults.

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge";
 import {
-  callGridFit, callStageLayout, callStageTiles, screenTileState, stripColumnCount,
+  callGridFit, callStageLayout, callStageTiles, callStripFit, screenTileState, stripColumnCount,
   tileFlipKey, tileHasPicture,
   type CallStageInput, type StageMedia, type StagePerson,
 } from "./callStageModel";
@@ -152,6 +152,14 @@ describe("layouts", () => {
     expect(layout.small.map(tile => tile.id)).toEqual(["self:camera"]);
   });
 
+  it("keeps a phone's voice-only strip as two equal squares, and a camera's picture big", () => {
+    const voice = input({ device: "phone", strip: true });
+    expect(callStageLayout(voice, callStageTiles(voice)).mode).toBe("grid");
+    const video = input({ device: "phone", strip: true, streams: [camera(AIKO)],
+      media: new Map([["1:d:camera", media("1:d:camera", "camera")]]) });
+    expect(callStageLayout(video, callStageTiles(video)).mode).toBe("one-to-one");
+  });
+
   it("gives a watched screen the big slot and the peer's camera a small one", () => {
     const source = input({ device: "phone", streams: [camera(AIKO), screen(AIKO)],
       watchedScreen: "1:d:screen", people: [person(SELF, "You", true), person(AIKO, "Aiko")] });
@@ -207,6 +215,24 @@ describe("the voice-only square fit", () => {
   });
 });
 
+describe("the voice-only strip over the chat", () => {
+  it("keeps everyone on one row while the squares fit the width", () => {
+    expect(callStripFit(2, 900, 104)).toEqual({ rows: 1, columns: 2, scroll: false });
+    expect(callStripFit(8, 900, 104)).toEqual({ rows: 1, columns: 8, scroll: false });
+  });
+
+  it("wraps to two balanced rows, then scrolls sideways past two full rows", () => {
+    expect(callStripFit(9, 900, 104)).toEqual({ rows: 2, columns: 5, scroll: false });
+    expect(callStripFit(5, 343, 84)).toEqual({ rows: 2, columns: 3, scroll: false });
+    expect(callStripFit(9, 343, 84)).toEqual({ rows: 2, columns: 5, scroll: true });
+  });
+
+  it("answers one row before the first measure and for an empty call", () => {
+    expect(callStripFit(9, 0, 104)).toEqual({ rows: 1, columns: 9, scroll: false });
+    expect(callStripFit(0, 900, 104)).toEqual({ rows: 1, columns: 1, scroll: false });
+  });
+});
+
 describe("the strip's whole tiles", () => {
   it("shows three whole tiles in a nudge-wide stage and two in a phone's", () => {
     expect(stripColumnCount(360)).toBe(3);
@@ -224,7 +250,7 @@ describe("the strip's whole tiles", () => {
   });
 });
 
-it("knows which tiles show a picture for the chat split", () => {
+it("knows which tiles show a picture, so the strip grows to show it", () => {
   expect(tileHasPicture({ state: "live" })).toBe(true);
   expect(tileHasPicture({ state: "screen-watched" })).toBe(true);
   expect(tileHasPicture({ state: "own-camera" })).toBe(true);

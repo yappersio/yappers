@@ -133,6 +133,15 @@ signed_body! {
 }
 
 signed_body! {
+    hub_core::soundboard::SoundboardPlay,
+    hub_core::soundboard::SoundboardPlayUnsigned,
+    SoundboardPlay,
+    device_signature;
+    validate_shape, InvalidProtocolBody; pub verify_soundboard_play_signature;
+    [] []
+}
+
+signed_body! {
     PairingRecoveryBootstrap, PairingRecoveryBootstrapUnsigned, PairingRecoveryBootstrap, source_signature;
     validate_shape, PairingRecoveryFailed; pub verify_pairing_recovery_bootstrap_signature;
     [] []
@@ -717,6 +726,7 @@ mod signed_domain_tests {
             <hub_core::typing_signal::SignedTypingSignal as Signed>::DOMAIN,
             <hub_core::voice_state::SignedVoiceState as Signed>::DOMAIN,
             <hub_core::media_admission::SignedMediaAdmissionLease as Signed>::DOMAIN,
+            <hub_core::soundboard::SoundboardPlay as Signed>::DOMAIN,
         ];
         let mut seen = std::collections::HashSet::new();
         for domain in domains {

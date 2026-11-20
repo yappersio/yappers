@@ -104,10 +104,10 @@ use crate::{
         ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
         ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS,
         ROOM_SCOPED_SESSION_PRESENCE_STATES, ROOM_SCOPED_SESSION_PROOF_BYTES,
-        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS,
-        ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW, ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES,
-        ROOM_SCOPED_SESSION_VIEWERS, ROOM_SCOPED_SESSION_VOICE_STATES,
-        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_SOUND_HAVE_SOUNDS,
+        ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS, ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW,
+        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_VIEWERS,
+        ROOM_SCOPED_SESSION_VOICE_STATES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
@@ -1156,6 +1156,40 @@ mod tolerant_frame_tests {
             page(vec![known(), other_chain], vec![])
         );
         assert_eq!(read.not_understood, vec![id(&critical_field())]);
+    }
+
+    /// H1: a page whose `within` names an operation the tolerant read left
+    /// out drops the continuation with it; keeping it would name a position
+    /// this build cannot link and fail the whole page in validation.
+    #[test]
+    fn a_history_page_drops_a_within_that_names_a_left_out_operation() {
+        let unknown = critical_field();
+        let after = changed(|body| body.created_at_ms += 1);
+        let next = Some((2, id(&unknown)));
+        let within = Some((2, id(&unknown)));
+        let page = RoomScopedHistoryPage {
+            topic: topic(),
+            operations: RoomScopedOpsList::new(vec![unknown.clone(), after]).unwrap(),
+            objects: RoomScopedObjectBatch::new(vec![]).unwrap(),
+            next,
+            floors: BoundedVec::new(vec![]).unwrap(),
+            ext: RoomScopedHistoryExt {
+                request_nonce: Some([0x71; 16]),
+                within,
+                ..Default::default()
+            },
+        };
+        let read =
+            decode_room_scoped_frame(&frame(RoomScopedFrameKind::HistoryPage(page))).unwrap();
+        let RoomScopedFrameKind::HistoryPage(page) = read.frame.unwrap().kind else {
+            panic!("a history page");
+        };
+        assert_eq!(
+            page.ext.within, None,
+            "the left-out continuation is dropped"
+        );
+        assert_eq!(page.next, next, "the cursor still goes on past it");
+        assert_eq!(read.not_understood, vec![id(&unknown)]);
     }
 
     #[test]

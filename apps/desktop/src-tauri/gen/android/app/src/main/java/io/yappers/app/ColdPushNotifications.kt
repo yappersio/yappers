@@ -29,10 +29,13 @@ internal object ColdPushNotifications {
     const val OPEN_NEWEST = "io.yappers.app.COLD_PUSH_NEWEST"
     /** The slot a routed notice belongs to; the tap switches the page to exactly it. */
     const val EXTRA_SLOT = "io.yappers.app.COLD_PUSH_SLOT"
+    /** The token every cold notice's tap carries; [OPEN_NEWEST] without it is refused (M7). */
+    const val EXTRA_TOKEN = "io.yappers.app.COLD_PUSH_TOKEN"
     const val CALL_TAG = "cold-push-call"
     const val MESSAGE_TAG = "cold-push-message"
     const val ROUTED_TAG = "cold-push-routed"
     private const val SLOT = "coldCallReceipt"
+    private const val TAP_TOKEN = "coldTapToken"
     private const val ID = 940
     private fun prefs(c: Context) = c.getSharedPreferences("hub-native-notifications", Context.MODE_PRIVATE)
     private fun manager(c: Context) = c.getSystemService(NotificationManager::class.java)
@@ -43,6 +46,12 @@ internal object ColdPushNotifications {
     } catch (_: Exception) { null }
     private fun save(c: Context, r: ColdCallReceipt) = prefs(c).edit().putString(SLOT,
         JSONObject().put("token", r.token).put("issued", r.issued).put("boot", r.boot).put("pending", r.pending).toString()).commit()
+    /** The secret the cold notices' taps carry, made on first use and replaced by [clear]. */
+    private fun tapToken(c: Context): String = prefs(c).getString(TAP_TOKEN, null)
+        ?: UUID.randomUUID().toString().also { prefs(c).edit().putString(TAP_TOKEN, it).commit() }
+    /** Whether an [OPEN_NEWEST] intent came from one of this app's own cold notices (M7). */
+    @Synchronized fun acceptsTap(c: Context, intent: Intent): Boolean =
+        PushNoticePolicy.tokenMatches(prefs(c).getString(TAP_TOKEN, null), intent.getStringExtra(EXTRA_TOKEN))
     private fun strings(c: Context): Context {
         val locale = c.getSharedPreferences("voice_ui", 0).getString("locale", null)
         return if (locale == "en" || locale == "tr") c.createConfigurationContext(Configuration(c.resources.configuration).apply { setLocale(Locale.forLanguageTag(locale)) }) else c
@@ -81,10 +90,13 @@ internal object ColdPushNotifications {
             calls -> copy.getString(R.string.locked_call_title)
             else -> genericTitle
         }
+        // M1: a routed notice has its own id and tap per slot; the generic hint keeps ID.
+        val noticeSlot = if (routed) routedSlot else null
+        val noticeId = PushNoticePolicy.noticeId(ID, noticeSlot)
         val openIntent = Intent(c, MainActivity::class.java).setAction(OPEN_NEWEST)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        if (routed && routedSlot != null) openIntent.putExtra(EXTRA_SLOT, routedSlot)
-        val open = PendingIntent.getActivity(c, ID, openIntent,
+            .putExtra(EXTRA_TOKEN, tapToken(c)).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (noticeSlot != null) openIntent.putExtra(EXTRA_SLOT, noticeSlot)
+        val open = PendingIntent.getActivity(c, noticeId, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = NotificationCompat.Builder(copy, channel).setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
@@ -95,18 +107,21 @@ internal object ColdPushNotifications {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC).build()
         // Another account's call is a plain notice: its Accept could only reach the active account.
         if (calls && routed) {
-            val notice = builder.setContentText(copy.getString(R.string.push_new_message))
+            val notice = builder.setContentText(PushNoticePolicy.ROUTED_CALL_BODY)
                 .setContentIntent(open).setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setPublicVersion(public).build()
-            return try { manager(c).notify(ROUTED_TAG, ID, notice); true } catch (_: SecurityException) { false }
+            return try { manager(c).notify(ROUTED_TAG, noticeId, notice); true } catch (_: SecurityException) { false }
         }
         if (!calls) {
             val body = routedText ?: copy.getString(R.string.push_new_message)
             val notice = builder.setContentText(body).setContentIntent(open).setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setPublicVersion(public).build()
-            return try { manager(c).notify(MESSAGE_TAG, ID, notice); true } catch (_: SecurityException) { false }
+            // A routed message sits beside the generic hint, which an unlock of the active
+            // account retires without touching another account's notice.
+            val tag = if (noticeSlot != null) ROUTED_TAG else MESSAGE_TAG
+            return try { manager(c).notify(tag, noticeId, notice); true } catch (_: SecurityException) { false }
         }
         val receipt = ColdCallReceipt(UUID.randomUUID().toString(), SystemClock.elapsedRealtime(), boot(c))
         if (receipt.boot < 0 || !save(c, receipt)) return false
@@ -150,9 +165,10 @@ internal object ColdPushNotifications {
     /** Retire only the generic message hint; a pending cold call has its own lifetime. */
     @Synchronized fun clearMessage(c: Context) { manager(c).cancel(MESSAGE_TAG, ID) }
     @Synchronized fun clear(c: Context) {
-        prefs(c).edit().remove(SLOT).commit()
+        prefs(c).edit().remove(SLOT).remove(TAP_TOKEN).commit()
         manager(c).cancel(CALL_TAG, ID)
-        manager(c).cancel(ROUTED_TAG, ID)
+        manager(c).activeNotifications.filter { it.tag == ROUTED_TAG }
+            .forEach { manager(c).cancel(ROUTED_TAG, it.id) }
         clearMessage(c)
         LockedCallActivity.endCold()
     }

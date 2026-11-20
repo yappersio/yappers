@@ -455,11 +455,11 @@ fn media_control_video_key_and_stream_round_trip_within_the_body_bound() {
             message
         );
     }
-    // Tag 4 is a later control: this build reads only its tag and skips it.
+    // Tag 5 is a later control: this build reads only its tag and skips it.
     assert!(matches!(
-        hub_core::codec::decode_canonical_body::<MediaControlMessage>(&[4]),
+        hub_core::codec::decode_canonical_body::<MediaControlMessage>(&[5]),
         Err(hub_core::codec::CanonicalWireError::Unknown(
-            hub_core::codec::UnknownPart::Kind(4)
+            hub_core::codec::UnknownPart::Kind(5)
         ))
     ));
 }

@@ -24,7 +24,8 @@ export function mountDesktopApp(container: HTMLElement): void {
   if (desktopRoot !== null) {
     throw new Error("Desktop app is already mounted");
   }
-  // The page's first host call, before any window is drawn: the account bind.
+  // The page's first host calls, before any window is drawn: pending page-storage purges,
+  // then the account bind.
   void beginAccountBoot();
   // The browser-surface guard comes before every other listener (design-system 6.2).
   const removeGuard = installBrowserGuard(window, { production: import.meta.env.PROD });

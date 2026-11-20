@@ -206,6 +206,28 @@ export async function accountsBindUi(): Promise<AccountBinding> {
   return invoke<unknown>("accounts_bind_ui").then(parseAccountBinding);
 }
 
+/** Reads `slots` as the host's pending page-storage purge list. */
+function parsePurgeSlots(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new BridgeValidationError("Storage purge list is invalid");
+  return value.map((slot, index) => {
+    assertSlot(slot, `Storage purge slot ${index}`);
+    return slot;
+  });
+}
+
+/** The slots whose page storage a wipe left behind; the page clears them before it binds. */
+export async function webStoragePurgePending(): Promise<string[]> {
+  return invoke<unknown>("web_storage_purge_pending").then(parsePurgeSlots);
+}
+
+/** Records that `slots` are cleared; the host keeps every id it is not told about. */
+export async function webStoragePurgeAck(slots: readonly string[]): Promise<void> {
+  const checked = slots.map((slot) => slotArgument(slot));
+  return invoke<unknown>("web_storage_purge_ack", { slots: checked }).then((value) =>
+    parseNothing(value, "Storage purge acknowledge"),
+  );
+}
+
 /** The accounts on this device, from the registry only. */
 export async function accountsList(): Promise<AccountSlotEntry[]> {
   return invoke<unknown>("accounts_list").then(parseAccountSlots);
@@ -239,6 +261,23 @@ export async function accountsSetAutoOpen(
   return invoke<unknown>("accounts_set_auto_open", { slot: slotArgument(slot), enabled }).then(
     parseAccountSlots,
   );
+}
+
+/** Whether inactive accounts keep their light mailbox runtime. */
+export async function accountsKeepInactiveConnected(): Promise<boolean> {
+  return invoke<unknown>("accounts_keep_inactive_connected").then((value) => {
+    assertBoolean(value, "Accounts keep inactive connected");
+    return value;
+  });
+}
+
+/** Turns the inactive-account light runtime off or on; answers the stored choice. */
+export async function accountsSetKeepInactiveConnected(enabled: boolean): Promise<boolean> {
+  assertBoolean(enabled, "Accounts keep inactive connected");
+  return invoke<unknown>("accounts_set_keep_inactive_connected", { enabled }).then((value) => {
+    assertBoolean(value, "Accounts keep inactive connected");
+    return value;
+  });
 }
 
 /** Records the open account's unread badge for the picker; the host keeps it in the registry. */

@@ -179,6 +179,12 @@ pub fn show_system_notification(
     );
 }
 
+/// Shows a host-built notice for a light runtime: the same platform path a page notice takes,
+/// with no click target and no history key, because no page of that account is open.
+pub(crate) fn show_host_notice(app: &AppHandle, title: &str, body: &str) {
+    show(app, &clip(title), &clip(body), None, None, 0);
+}
+
 /// Presentation only: no store/read marker is changed by clearing notification history.
 #[tauri::command]
 pub fn clear_system_notifications(app: AppHandle, history: NotificationHistory) {

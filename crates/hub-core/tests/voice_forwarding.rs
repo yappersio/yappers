@@ -310,7 +310,7 @@ fn unknown_voice_link_tags_are_unknown_and_unsupported_names_only_unknown_tags()
         decode_canonical_body::<VoiceLinkFrame>(&encoded).unwrap(),
         answer
     );
-    for known in [1_u16, 5, 6, 10] {
+    for known in [1_u16, 5, 6, 10, 12] {
         assert_eq!(
             frame(VoiceLinkFrameKind::Unsupported { tag: known }).validate_shape(),
             Err(VoiceLinkShapeError::InvalidUnsupportedTag)

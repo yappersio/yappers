@@ -349,11 +349,12 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             }
         }
         RunEvent::Exit if app.state::<QuitCoordinator>().phase() != QuitPhase::ReadyToExit => {
-            let Some(state) = crate::account_host::current(app.app_handle()) else {
+            let state = crate::account_host::current(app.app_handle());
+            let outcome = crate::shutdown_on_worker(app, QUIT_SHUTDOWN_TIMEOUT);
+            let Some(state) = state else {
                 app.state::<QuitCoordinator>().mark_ready_to_exit();
                 return;
             };
-            let outcome = crate::shutdown_on_worker(app, QUIT_SHUTDOWN_TIMEOUT);
             state.consume_shutdown_outcome(outcome);
         }
         // Clicking a notification, or the Dock icon, activates a Mac app whose window sits hidden
@@ -392,19 +393,19 @@ const fn should_sleep_in_tray(hidden: bool, live: bool) -> bool {
 
 /// P3: follows the DM call, voice and screen-share changes while the window sits in the tray, so
 /// a call that starts ringing or goes live wakes the webview and one that ends lets it sleep.
-pub(crate) fn spawn_dormancy_watch(app: AppHandle) {
-    let (mut call, mut voice, mut share, mut groups) = {
-        let Some(state) = crate::account_host::current(app.app_handle()) else {
-            return;
-        };
-        (
-            state.subscribe_dm_call(),
-            state.subscribe_voice_changes(),
-            state.subscribe_screen_share(),
-            state.subscribe_group_calls(),
-        )
-    };
-    crate::crash_capture::spawn_logged(async move {
+/// One watch belongs to one account's runtime and ends with it; a swap starts the next account's.
+pub(crate) fn spawn_dormancy_watch(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let (mut call, mut voice, mut share, mut groups) = (
+        state.subscribe_dm_call(),
+        state.subscribe_voice_changes(),
+        state.subscribe_screen_share(),
+        state.subscribe_group_calls(),
+    );
+    runtime.spawn("dormancy-watch", async move {
         loop {
             tokio::select! {
                 changed = call.changed() => if changed.is_err() { return; },
@@ -490,8 +491,20 @@ fn request_quit(app: &AppHandle) {
         return;
     }
     let Some(state) = crate::account_host::current(app.app_handle()) else {
-        app.state::<QuitCoordinator>().mark_ready_to_exit();
-        app.exit(CLEAN_EXIT_CODE);
+        // The startup picker has no open account, but inactive accounts may still run
+        // their light runtimes; stop them, bounded, before the process exits.
+        let app = app.clone();
+        crate::crash_capture::spawn_logged(async move {
+            if let Some(host) = app.try_state::<crate::account_host::AccountHost>()
+                && !host
+                    .stop_all_light_runtimes_within(QUIT_SHUTDOWN_TIMEOUT)
+                    .await
+            {
+                tracing::warn!("light runtimes were still running at the quit deadline");
+            }
+            app.state::<QuitCoordinator>().mark_ready_to_exit();
+            app.exit(CLEAN_EXIT_CODE);
+        });
         return;
     };
     let runtime = crate::account_host::current_runtime(app.app_handle());
@@ -499,26 +512,38 @@ fn request_quit(app: &AppHandle) {
     // Shutdown ends a shown pairing code; restore the standing cover before the window goes.
     crate::commands::restore_pairing_code_capture(&app, &state);
     crate::crash_capture::spawn_logged(async move {
-        let outcome = finish_shutdown(
-            &app.state::<QuitCoordinator>(),
-            QUIT_SHUTDOWN_TIMEOUT,
-            state.shutdown_network(),
-            || state.flush_deadhand_activity(),
-        )
-        .await;
-        if let Some(runtime) = runtime {
-            let still_running = runtime
-                .stop_tasks(tokio::time::Instant::now() + QUIT_SHUTDOWN_TIMEOUT)
-                .await;
-            if !still_running.is_empty() {
-                tracing::warn!(
-                    tasks = ?still_running,
-                    "account tasks were still running at the exit deadline"
-                );
+        // The last mini-app storage changes sit in the runner's debounced save.
+        // Closing writes the final row before the network and the account tasks stop.
+        crate::webxdc::close_then(crate::webxdc::close_for_account_change(&app), async {
+            if let Some(host) = app.try_state::<crate::account_host::AccountHost>()
+                && !host
+                    .stop_all_light_runtimes_within(QUIT_SHUTDOWN_TIMEOUT)
+                    .await
+            {
+                tracing::warn!("light runtimes were still running at the quit deadline");
             }
-        }
-        let clean = state.consume_shutdown_outcome(outcome);
-        app.exit(shutdown_exit_code(clean));
+            let outcome = finish_shutdown(
+                &app.state::<QuitCoordinator>(),
+                QUIT_SHUTDOWN_TIMEOUT,
+                state.shutdown_network(),
+                || state.flush_deadhand_activity(),
+            )
+            .await;
+            if let Some(runtime) = runtime {
+                let still_running = runtime
+                    .stop_tasks(tokio::time::Instant::now() + QUIT_SHUTDOWN_TIMEOUT)
+                    .await;
+                if !still_running.is_empty() {
+                    tracing::warn!(
+                        tasks = ?still_running,
+                        "account tasks were still running at the exit deadline"
+                    );
+                }
+            }
+            let clean = state.consume_shutdown_outcome(outcome);
+            app.exit(shutdown_exit_code(clean));
+        })
+        .await;
     });
 }
 
@@ -549,6 +574,33 @@ const fn shutdown_exit_code(clean: bool) -> i32 {
 mod tests {
     use super::*;
 
+    /// M6: the picker has no open account, but its light runtimes still hold stores. Quit
+    /// stops them (bounded) before the process exits.
+    #[test]
+    fn a_picker_quit_stops_light_runtimes_before_exit() {
+        let source = include_str!("window_lifecycle.rs").replace("\r\n", "\n");
+        let request_quit = source
+            .split_once("fn request_quit(")
+            .expect("request_quit is in this file")
+            .1;
+        let picker = request_quit
+            .split_once("let Some(state) = crate::account_host::current(app.app_handle()) else {")
+            .expect("the picker branch is in request_quit")
+            .1
+            .split_once("};")
+            .expect("the picker branch ends")
+            .0;
+        assert!(
+            picker.contains("stop_all_light_runtimes_within"),
+            "the picker quit must stop light runtimes"
+        );
+        assert!(
+            picker.find("stop_all_light_runtimes_within").unwrap()
+                < picker.find("app.exit(").unwrap(),
+            "the lights stop before the process exits"
+        );
+    }
+
     #[test]
     fn only_the_first_reveal_shows_the_window() {
         let latch = RevealLatch::default();
@@ -566,6 +618,32 @@ mod tests {
         assert!(!should_sleep_in_tray(true, true));
         assert!(!should_sleep_in_tray(false, false));
         assert!(!should_sleep_in_tray(false, true));
+    }
+
+    /// Finding 8: the dormancy watcher follows one account's runtime, so a swap tears down A's
+    /// watch and starts B's. It must not be a once-per-process app service.
+    #[test]
+    fn the_dormancy_watch_is_started_per_account_not_once_per_process() {
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let app_services = source
+            .split_once("fn start_app_services(")
+            .unwrap()
+            .1
+            .split_once("fn start_account_services(")
+            .unwrap()
+            .0;
+        assert!(!app_services.contains("spawn_dormancy_watch"));
+        let account_services = source
+            .split_once("fn start_account_services(")
+            .unwrap()
+            .1
+            .split_once("fn spawn_device_cleanup_resume(")
+            .unwrap()
+            .0;
+        assert!(
+            account_services
+                .contains("window_lifecycle::spawn_dormancy_watch(app.clone(), runtime)")
+        );
     }
 
     #[test]

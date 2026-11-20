@@ -398,6 +398,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Konuş";
       case "stream":
         return "Yayın aç";
+      case "use_soundboard":
+        return "Ses tahtasını kullan";
       case "delete_others_messages":
         return "Başkalarının mesajlarını sil";
       case "kick":
@@ -412,6 +414,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Kanalları yönet";
       case "manage_roles":
         return "Rolleri yönet";
+      case "manage_sounds":
+        return "Sesleri yönet";
       case "manage_space":
         return "Space'i yönet";
       case "mirror_space":
