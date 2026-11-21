@@ -408,7 +408,10 @@ fn soundboard_play_reaches_a_listener_through_a_forwarder_unforgeable_and_once()
     let (from_speaker, to_listener) = (VoiceLinkId::new(1), VoiceLinkId::new(2));
     let (events, _events) = mpsc::unbounded_channel();
     let forwarder_device = Arc::clone(&call[1].device);
-    let devices: Vec<_> = call.iter().map(|member| member.device.device_id()).collect();
+    let devices: Vec<_> = call
+        .iter()
+        .map(|member| member.device.device_id())
+        .collect();
     call[1].core.set_forwarding(Some(ForwardingPlan {
         local: LocalSpeech {
             device: forwarder_device,
