@@ -1509,11 +1509,14 @@ impl FilesystemBlobStore {
         }
     }
 
+    /// Shuts the store's database down and ends its GC loop, so the store's own runtime and
+    /// its threads go once the last handle to the store is dropped.
     pub async fn shutdown(&self) -> Result<(), BlobStoreError> {
         self.inner
             .shutdown()
             .await
             .map_err(|error| BlobStoreError::upstream("shutdown", error))?;
+        self.gc.close();
         self.pin_journal.close_clean().await
     }
 

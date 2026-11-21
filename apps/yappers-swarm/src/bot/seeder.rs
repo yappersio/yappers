@@ -19,7 +19,9 @@
 //!   process at once, as the host's swap does (the store must be free), and closes it again.
 //! - `seeder_scale { count, settleMs }`: creates `count` closed accounts in this bot's work
 //!   directory (once), seeds them all, and answers the process's threads and resident memory
-//!   before and while they seed, and how long the starts and the concurrent stop took.
+//!   before, while they seed and after their stop, the threads one blob store runtime starts
+//!   (`storeThreads`: iroh-blobs runs a worker per CPU for each store), and how long the starts
+//!   and the concurrent stop took.
 
 use std::{
     collections::HashMap,
@@ -240,14 +242,22 @@ async fn scale(bot: &Bot, args: &Value) -> CmdResult {
         stops.spawn(seeder.stop());
     }
     while stops.join_next().await.is_some() {}
+    let stop_ms = now_ms().saturating_sub(stopping);
+    // Every stopped seeder's store runtime ends once its last handle goes: give that a moment.
+    tokio::time::sleep(STOP_SETTLE).await;
     Ok(json!({
         "count": count,
         "before": before,
         "seeding": seeding,
+        "stopped": process_cost().await,
+        "storeThreads": std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
         "startMs": start_ms,
-        "stopMs": now_ms().saturating_sub(stopping),
+        "stopMs": stop_ms,
     }))
 }
+
+/// How long the scale step waits after the stops before it measures what they gave back.
+const STOP_SETTLE: Duration = Duration::from_secs(2);
 
 /// This process's thread count and resident bytes, read as the light cost test reads them;
 /// `null` fields where the platform does not tell.

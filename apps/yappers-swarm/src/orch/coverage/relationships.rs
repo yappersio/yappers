@@ -1,6 +1,7 @@
 //! Coverage 33 (REL-03): a block made on one device of an account, with the sibling offline,
 //! reaches the sibling when it returns; lifting the block there reaches the first device again.
-use super::friends::wait_contact;
+//! Lifting a block restores no friendship, so both devices then hold no contact for the peer.
+use super::friends::{wait_contact, wait_no_contact};
 use super::{call, pair};
 use crate::orch::exec::Exec;
 use serde_json::json;
@@ -37,7 +38,7 @@ pub(super) async fn block_across_devices(exec: &Exec) -> Result<(), String> {
         json!({"peer": peer_id}),
     )
     .await?;
-    wait_contact(exec, &blocker.devices[0], &peer_id, "accepted").await?;
-    wait_contact(exec, &blocker.devices[1], &peer_id, "accepted").await?;
+    wait_no_contact(exec, &blocker.devices[1], &peer_id).await?;
+    wait_no_contact(exec, &blocker.devices[0], &peer_id).await?;
     Ok(())
 }

@@ -447,18 +447,15 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
         .unwrap();
     let current = fixture.app.prepare_rebuilt_account_view(account).unwrap();
     assert!(!current.checkpoint.retirements().contains_key(&peer));
-    let revived = fixture
-        .app
-        .store()
-        .relationships()
-        .prepare_retirement(&current.evidence, &current.checkpoint, peer)
-        .unwrap();
-    fixture
-        .app
-        .store()
-        .relationships()
-        .apply_retirement(&revived)
-        .unwrap();
+    // The request itself lifts the derived retired flag, so the pair is listed again.
+    assert!(
+        !fixture
+            .app
+            .store()
+            .relationships()
+            .peer_is_retired(account, peer)
+            .unwrap()
+    );
     assert_eq!(
         fixture
             .app

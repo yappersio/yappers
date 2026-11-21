@@ -509,3 +509,89 @@ async fn a_seeder_serves_only_and_its_slot_opens_in_full_after_its_stop() {
         .expect("the blob store is free again");
     assert!(!state.app().serving_only());
 }
+
+/// Real-network rank 41: a stopped seeder gives back every thread it started. Each blob store
+/// runs its own runtime (iroh-blobs builds one per store, a worker per CPU), which went only
+/// once its GC loop let go of the store; a parked GC kept every stopped store's runtime alive.
+#[cfg(windows)]
+#[tokio::test]
+async fn stopped_seeders_give_back_their_blob_store_threads() {
+    use std::sync::Arc;
+
+    use hub_net::EndpointMode;
+
+    use crate::light_runtime::{InactiveRuntime, LightNoticeSink, SeederStart};
+
+    struct NoopSink;
+    impl LightNoticeSink for NoopSink {
+        fn title(&self, _slot: &crate::account_slots::SlotId) -> String {
+            "Yappers".to_owned()
+        }
+        fn content_hidden(&self) -> bool {
+            true
+        }
+        fn show(&self, _title: &str, _body: &str) {}
+        fn activity(&self, _slot: &crate::account_slots::SlotId, _count: u32) {}
+    }
+
+    /// The process's thread count, from the OS's own process object.
+    fn threads() -> u32 {
+        let script = format!("(Get-Process -Id {}).Threads.Count", std::process::id());
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+            .ok()
+            .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    let directories = (0..5)
+        .map(|_| tempfile::tempdir().unwrap())
+        .collect::<Vec<_>>();
+    for directory in &directories {
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        drop(state);
+    }
+    let (_signals, receiver) =
+        tokio::sync::watch::channel(hub_app::ContentResourceSignals::unknown());
+    let budget = Arc::new(hub_app::SeederBudget::new(receiver.clone()));
+    let start = |index: usize| {
+        InactiveRuntime::start_with_sink(
+            crate::account_slots::SlotId::parse(&format!("{index:016x}")).unwrap(),
+            directories[index].path(),
+            None,
+            Some(EndpointMode::LocalOnly),
+            hub_core::time::unix_now_ms_saturating(),
+            Arc::new(NoopSink),
+            Some(SeederStart {
+                budget: Arc::clone(&budget),
+                signals: receiver.clone(),
+            }),
+        )
+    };
+    // The first seeder also starts what every later one shares (the seeder pool, the app
+    // runtime): measure from after its stop.
+    start(0).await.unwrap().stop().await;
+    let settle = || tokio::time::sleep(std::time::Duration::from_secs(2));
+    settle().await;
+    let baseline = threads();
+    assert!(baseline > 0, "the process measurement must work");
+    let mut running = Vec::new();
+    for index in 1..5 {
+        running.push(start(index).await.unwrap());
+    }
+    settle().await;
+    let seeding = threads();
+    for seeder in running {
+        seeder.stop().await;
+    }
+    settle().await;
+    let stopped = threads();
+    println!("seeder threads: baseline {baseline}, four seeding {seeding}, stopped {stopped}");
+    assert!(
+        stopped <= baseline + 8,
+        "four stopped seeders kept {} threads ({baseline} -> {stopped})",
+        stopped.saturating_sub(baseline)
+    );
+}

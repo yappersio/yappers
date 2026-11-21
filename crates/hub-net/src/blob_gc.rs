@@ -1,6 +1,6 @@
 use std::{
     collections::HashSet,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -51,6 +51,11 @@ enum BlobGcState {
     /// released at once -- every send, download, open and serve waits on it -- and every later
     /// collection fails fast until the store is loaded again. A late call of the callback parks.
     Poisoned,
+    /// The store shut down ([`BlobGcController::close`]): the callback lets iroh-blobs' GC loop
+    /// run once more, against the closed database, so the run fails at its first read, before
+    /// any delete, and the loop ends. Only then does the loop let go of its store handle, and
+    /// with the last handle the store's own runtime and its threads go.
+    Closed,
 }
 
 impl BlobGcController {
@@ -106,7 +111,9 @@ impl BlobGcController {
                 | BlobGcState::Completed { .. } => {
                     return Err(BlobGcControllerError::Busy);
                 }
-                BlobGcState::Poisoned => return Err(BlobGcControllerError::Poisoned),
+                BlobGcState::Poisoned | BlobGcState::Closed => {
+                    return Err(BlobGcControllerError::Poisoned);
+                }
             }
             *state = BlobGcState::Armed {
                 protected,
@@ -143,8 +150,18 @@ impl BlobGcController {
                 );
                 Err(BlobGcControllerError::Indeterminate)
             }
-            BlobGcState::Poisoned => Err(BlobGcControllerError::Poisoned),
+            BlobGcState::Poisoned | BlobGcState::Closed => Err(BlobGcControllerError::Poisoned),
         }
+    }
+
+    /// Ends iroh-blobs' GC loop once the store's database shut down. Call it only after a
+    /// successful shutdown: a run against an open database with nothing protected would delete
+    /// every blob.
+    pub(crate) fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        *state = BlobGcState::Closed;
+        drop(state);
+        self.armed.notify_one();
     }
 
     #[cfg(test)]
@@ -196,6 +213,10 @@ fn protect_step(state: &Mutex<BlobGcState>, live: &mut HashSet<Hash>) -> Option<
         BlobGcState::Poisoned => {
             *state = BlobGcState::Poisoned;
             None
+        }
+        BlobGcState::Closed => {
+            *state = BlobGcState::Closed;
+            Some(ProtectOutcome::Continue)
         }
     }
 }
@@ -251,6 +272,44 @@ mod tests {
         let exclusive = collecting.await.unwrap().unwrap();
         drop(exclusive);
         assert!(!controller.is_active());
+    }
+
+    /// A closed store's parked callback answers at once, and every later call too, so
+    /// iroh-blobs' GC loop runs against the closed database, fails and lets the store go; a
+    /// collection on a closed store fails fast.
+    #[tokio::test]
+    async fn closing_wakes_the_parked_callback_so_the_gc_loop_ends() {
+        let controller = BlobGcController::new();
+        let callback = controller.config().add_protected.unwrap();
+        let parked = tokio::spawn({
+            let callback = Arc::clone(&callback);
+            async move {
+                let mut live = HashSet::new();
+                (callback(&mut live).await, live)
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!parked.is_finished(), "an open store's GC parks");
+        controller.close();
+        let (outcome, live) = tokio::time::timeout(Duration::from_secs(5), parked)
+            .await
+            .expect("closing wakes the parked callback")
+            .unwrap();
+        assert!(matches!(outcome, ProtectOutcome::Continue));
+        assert!(live.is_empty());
+        let mut live = HashSet::new();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), callback(&mut live))
+                .await
+                .expect("a closed store's callback never parks again"),
+            ProtectOutcome::Continue
+        ));
+        let lock = Arc::new(tokio::sync::RwLock::new(()));
+        let exclusive = Arc::clone(&lock).write_owned().await;
+        assert_eq!(
+            controller.collect(HashSet::new(), exclusive).await.err(),
+            Some(super::BlobGcControllerError::Poisoned)
+        );
     }
 
     /// D3: iroh-blobs ends its GC loop on the first error of a run, so an armed collection may

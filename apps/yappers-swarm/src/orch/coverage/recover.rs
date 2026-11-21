@@ -176,16 +176,37 @@ pub(super) async fn recover_under_traffic(exec: &Exec) -> Result<(), String> {
         return Err(format!("REC-11 salvage did not complete: {status}"));
     }
     check_outcomes(&status)?;
-    let done = status["categories"]
+    // Every selected category ends done. The only other one that may end is the mailbox note,
+    // which imports nothing: a recovered account always reissues its old tickets for the new
+    // device (`salvage::with_mailbox_note`), so the import adds it to the selection itself.
+    let finished = status["categories"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|category| category["done"] == true)
+        .collect::<Vec<_>>();
+    let done = finished
+        .iter()
+        .filter(|category| {
+            category["key"]
+                .as_str()
+                .is_some_and(|key| categories.iter().any(|selected| selected == key))
+        })
         .count();
-    if done != categories.len() {
+    let unselected = finished
+        .iter()
+        .filter(|category| {
+            category["key"]
+                .as_str()
+                .is_none_or(|key| !categories.iter().any(|selected| selected == key))
+        })
+        .filter(|category| !(category["key"] == "mailbox" && category["outcome"] == "noted"))
+        .collect::<Vec<_>>();
+    if done != categories.len() || !unselected.is_empty() {
         return Err(format!(
-            "REC-11 imported {done} of {} selected categories: {status}",
-            categories.len()
+            "REC-11 imported {done} of {} selected categories and {} unselected: {status}",
+            categories.len(),
+            unselected.len()
         ));
     }
 
@@ -228,6 +249,25 @@ pub(super) async fn recover_under_traffic(exec: &Exec) -> Result<(), String> {
         .await
         .map_err(|error| {
             format!("{peer_id} did not keep exactly one accepted friend row: {error}")
+        })?;
+        // The recovered device rebuilds its contacts from the network after the reopen: a DM
+        // queues only to a contact it shows accepted.
+        let wanted_peer = json!(peer_id);
+        poll(
+            exec,
+            &recovering.devices[0],
+            "contacts",
+            json!({}),
+            move |value| {
+                value["contacts"].as_array().is_some_and(|rows| {
+                    rows.iter()
+                        .any(|row| row["accountId"] == wanted_peer && row["state"] == "accepted")
+                })
+            },
+        )
+        .await
+        .map_err(|error| {
+            format!("the recovered device never showed {peer_id} as an accepted friend: {error}")
         })?;
         let hello = crate::nonce::item_nonce(exec.config.seed, &format!("recover-hello-{index}"));
         call(

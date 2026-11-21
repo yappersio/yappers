@@ -372,18 +372,23 @@ pub(super) async fn reverse_pairing(exec: &Arc<Exec>) -> Result<(), String> {
         return Err("a refused reverse code changed the approver's device list".into());
     }
 
-    // Forward pairing still completes in the same run: the spare device shows a `hubpair:`
-    // code and the existing device approves it.
+    // Forward pairing still completes in the same run: the second account's spare device shows
+    // a `hubpair:` code and that account's own first device approves it, so it joins the
+    // second account.
+    let other_approver = other
+        .devices
+        .first()
+        .ok_or("second account device missing")?;
     let forward_code = start_pairing_code(exec, second_scanner).await?;
-    let approval = spawn_approval(exec, approver, &forward_code);
+    let approval = spawn_approval(exec, other_approver, &forward_code);
     let (_, _, joiner_words, approver_words) =
-        wait_for_comparing(exec, second_scanner, approver).await?;
+        wait_for_comparing(exec, second_scanner, other_approver).await?;
     if joiner_words != approver_words {
         return Err(format!(
             "forward pairing showed different words: joiner {joiner_words}, approver {approver_words}"
         ));
     }
-    let answerer = exec.spawn_pairing_words_answerer(second_scanner, approver);
+    let answerer = exec.spawn_pairing_words_answerer(second_scanner, other_approver);
     let approved = approval
         .await
         .map_err(|error| format!("forward pairing approval task failed: {error}"))?;
@@ -398,16 +403,9 @@ pub(super) async fn reverse_pairing(exec: &Arc<Exec>) -> Result<(), String> {
             "forward pairing joined the spare device into another account: {ready}"
         ));
     }
-    poll(
-        exec,
-        other
-            .devices
-            .first()
-            .ok_or("second account device missing")?,
-        "info",
-        json!({}),
-        |value| device_ids(value).len() == other_before.len() + 1,
-    )
+    poll(exec, other_approver, "info", json!({}), |value| {
+        device_ids(value).len() == other_before.len() + 1
+    })
     .await
     .map_err(|error| format!("forward pairing did not add one device: {error}"))?;
     exec.log.write(&json!({
