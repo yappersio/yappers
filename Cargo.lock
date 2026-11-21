@@ -3230,6 +3230,7 @@ dependencies = [
  "iroh-gossip",
  "mainline",
  "n0-future",
+ "netwatch",
  "postcard",
  "rand_core 0.10.1",
  "redb",

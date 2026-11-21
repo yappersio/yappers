@@ -32,8 +32,9 @@
 //! its bare id, which reaches it only over a trusted relay; otherwise it is unreachable
 //! live from here, while it can still dial this device over the device's own relay.
 //! iroh learns other relay paths only from packets a connected relay delivers, so none
-//! outside the set. A privacy-mode endpoint has no IP transport, so no direct path
-//! either.
+//! outside the set. A privacy-mode endpoint's only IP sockets are on its private
+//! interface addresses (`crate::endpoint`'s `private_lan`), so its one direct path is one
+//! on the local network.
 //!
 //! Every bind of an endpoint sets a policy for its endpoint id (`crate::EndpointConfig::bind`)
 //! from before the endpoint runs until it closes ([`BindPolicy`]): every relay in another

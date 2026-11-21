@@ -1,10 +1,12 @@
 #[cfg(any(test, feature = "test-support"))]
 mod local_tests;
+mod private_lan;
 mod unpublished;
+pub use private_lan::{LanBinding, PrivateLanWatch, is_private_lan_address};
 use unpublished::{DiscoveryMode, trusted_relay_map};
 
 use std::{
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     num::NonZeroU16,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -90,7 +92,8 @@ pub enum EndpointMode {
     Public,
     /// Relays only, with address lookup: privacy mode, and transport
     /// measurement and diagnostics. It sends only through the relays its user
-    /// chose (`crate::relays::trusted`, R7-4).
+    /// chose (`crate::relays::trusted`, R7-4), and directly only on the local
+    /// network, from its private interface addresses (`private_lan`).
     RelayOnly,
     /// Loopback-only direct transport with no discovery or relay services.
     LocalOnly,
@@ -111,6 +114,10 @@ pub struct EndpointConfig {
     /// of the bundled ones.
     #[cfg(any(test, feature = "test-support"))]
     pkarr_relays: Option<Vec<Url>>,
+    /// The private addresses a test's privacy-mode endpoint binds, in place
+    /// of the device's interfaces.
+    #[cfg(any(test, feature = "test-support"))]
+    lan: Option<Vec<LanBinding>>,
 }
 
 impl std::fmt::Debug for EndpointConfig {
@@ -139,6 +146,8 @@ impl EndpointConfig {
             dht: None,
             #[cfg(any(test, feature = "test-support"))]
             pkarr_relays: None,
+            #[cfg(any(test, feature = "test-support"))]
+            lan: None,
         }
     }
 
@@ -154,8 +163,8 @@ impl EndpointConfig {
     /// opens one port in its firewall and its direct addresses survive a
     /// restart. The bind fails while the port is taken; only the IPv6
     /// socket, as in iroh's default, may fail to bind. [`EndpointMode::LocalOnly`]
-    /// takes [`Self::local_port`] instead and [`EndpointMode::RelayOnly`]
-    /// binds no IP socket, so both ignore this.
+    /// takes [`Self::local_port`] instead and ignores this;
+    /// [`EndpointMode::RelayOnly`] binds its private-address sockets on it.
     #[must_use]
     pub const fn bind_port(mut self, port: NonZeroU16) -> Self {
         self.bind_port = Some(port);
@@ -185,6 +194,16 @@ impl EndpointConfig {
     #[cfg(test)]
     pub(crate) fn insecure_test_relays(mut self) -> Self {
         self.tls = RelayTls::insecure_for_tests();
+        self
+    }
+
+    /// Binds a privacy-mode endpoint's direct sockets on `lan` alone, in place
+    /// of the device's private interface addresses: a loopback address lets
+    /// two test endpoints share a "LAN".
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn test_lan_bindings(mut self, lan: Vec<LanBinding>) -> Self {
+        self.lan = Some(lan);
         self
     }
 
@@ -261,6 +280,24 @@ impl EndpointConfig {
         #[cfg(any(test, feature = "test-support"))]
         let dht = if local_network.is_some() { None } else { dht };
         let local = self.secret_key.public();
+        let lan = if self.mode == EndpointMode::RelayOnly {
+            #[cfg(any(test, feature = "test-support"))]
+            let lan = match self.lan.clone() {
+                Some(lan) => lan,
+                None => private_lan::current_lan_bindings()
+                    .await
+                    .into_iter()
+                    .collect(),
+            };
+            #[cfg(not(any(test, feature = "test-support")))]
+            let lan: Vec<LanBinding> = private_lan::current_lan_bindings()
+                .await
+                .into_iter()
+                .collect();
+            lan
+        } else {
+            Vec::new()
+        };
         let lookup = AddressLookupConfig {
             local,
             pkarr_relays,
@@ -281,18 +318,23 @@ impl EndpointConfig {
                     .transport_config(hub_transport_config()),
                 self.bind_port,
             ),
-            EndpointMode::RelayOnly => discovery
-                .apply_lookup(lookup, Endpoint::builder(presets::Minimal))
-                .secret_key(self.secret_key)
-                .transport_config(hub_transport_config())
-                .addr_filter(AddrFilter::relay_only())
-                .clear_ip_transports(),
+            EndpointMode::RelayOnly => private_lan_sockets(
+                discovery
+                    .apply_lookup(lookup, Endpoint::builder(presets::Minimal))
+                    .secret_key(self.secret_key)
+                    .transport_config(hub_transport_config())
+                    .addr_filter(AddrFilter::relay_only())
+                    .portmapper_config(portmapper_for(self.mode))
+                    .clear_ip_transports(),
+                lan,
+                self.bind_port,
+            ),
             // Loopback only: no gateway port mapping either, whose external address a
             // loopback socket could never use.
             EndpointMode::LocalOnly => Endpoint::builder(presets::Minimal)
                 .secret_key(self.secret_key)
                 .transport_config(hub_transport_config())
-                .portmapper_config(PortmapperConfig::Disabled)
+                .portmapper_config(portmapper_for(self.mode))
                 .clear_ip_transports()
                 .bind_addr((
                     Ipv4Addr::LOCALHOST,
@@ -570,6 +612,42 @@ fn with_relay_mode(builder: Builder, relay_mode: Option<RelayMode>) -> Builder {
 /// without a port. The IPv4 socket is required, so a taken port fails the
 /// bind and never falls back to a random one; the IPv6 socket, as in iroh's
 /// default, may fail to bind on a host without IPv6.
+/// Whether `mode` asks the gateway for a port mapping: only the public mode, whose external
+/// address may go to peers. Privacy mode never learns one (`private_lan`), and loopback has
+/// no use for one.
+fn portmapper_for(mode: EndpointMode) -> PortmapperConfig {
+    match mode {
+        EndpointMode::Public => PortmapperConfig::default(),
+        EndpointMode::RelayOnly | EndpointMode::LocalOnly => PortmapperConfig::Disabled,
+    }
+}
+
+/// Privacy mode's direct sockets (`private_lan`): one on each of `lan`, none a default route,
+/// on `port` when pinned. A socket that fails to bind is left out.
+fn private_lan_sockets(
+    builder: Builder,
+    lan: Vec<LanBinding>,
+    port: Option<NonZeroU16>,
+) -> Builder {
+    let port = port.map_or(0, NonZeroU16::get);
+    lan.into_iter().fold(builder, |builder, binding| {
+        builder
+            .bind_addr_with_opts(
+                match binding.address {
+                    IpAddr::V4(address) => SocketAddr::V4(SocketAddrV4::new(address, port)),
+                    IpAddr::V6(address) => {
+                        SocketAddr::V6(SocketAddrV6::new(address, port, 0, binding.scope_id))
+                    }
+                },
+                BindOpts::default()
+                    .set_prefix_len(binding.prefix_len)
+                    .set_is_default_route(false)
+                    .set_is_required(false),
+            )
+            .expect("a private LAN binding is a unicast address with a valid prefix and no default route")
+    })
+}
+
 fn pin_ip_port(builder: Builder, port: Option<NonZeroU16>) -> Builder {
     let Some(port) = port else {
         return builder;
@@ -716,6 +794,8 @@ mod dht_lookup;
 mod lookup_tests;
 mod paced_pkarr;
 mod pkarr_found;
+#[cfg(test)]
+mod private_lan_tests;
 
 #[cfg(test)]
 mod tests {

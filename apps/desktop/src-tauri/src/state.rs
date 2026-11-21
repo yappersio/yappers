@@ -321,6 +321,7 @@ pub use link_previews::LinkPreviewsResponse;
 pub use lock_indicators::LockIndicatorsResponse;
 mod last_resort_rebind;
 pub(crate) mod network_change;
+mod private_lan_rebind;
 mod relay_settings;
 use relay_settings::DesktopRelaySettings;
 pub(crate) use relay_settings::RelayStatusDto;
