@@ -56,6 +56,7 @@ export const commandMessages: MessageCatalog["command"] = {
     network: ["Aktarma sunucuları", "Doğrudan bağlanamayınca kullanılan sunucular", "ağ", "sunucu"],
     devices: ["Cihazlar", "Bu hesabın cihazları", "hesap yönetimi"],
     diagnostics: ["Tanılama", "Teslimat günlüğü ve cihaz tanılaması", "teslimat", "günlük"] as const,
+    help: ["Yardım", "İşler farklı gidince ne olur", "sss", "sorular", "nasıl"],
     about: ["Hakkında", "Sürüm ve tanılama", "sürüm", "tanılama"],
   },
   actions: {

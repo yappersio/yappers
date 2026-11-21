@@ -5,6 +5,7 @@
 
 import {
   Bell,
+  CircleHelp,
   CircleUserRound,
   HardDrive,
   Inbox,
@@ -38,6 +39,7 @@ export const settingsSectionIds = [
   "network",
   "devices",
   "diagnostics",
+  "help",
   "about",
 ] as const;
 
@@ -64,6 +66,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDescriptor[] = [
   { id: "network", group: "network", icon: Network },
   { id: "devices", group: "system", icon: MonitorSmartphone },
   { id: "diagnostics", group: "system", icon: Activity },
+  { id: "help", group: "system", icon: CircleHelp },
   { id: "about", group: "system", icon: Info },
 ];
 

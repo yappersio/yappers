@@ -27,6 +27,7 @@ import { experienceRelayMessages } from "./experienceRelay";
 import { experienceSkyMessages } from "./experienceSky";
 import { feedbackMessages } from "./feedback";
 import { expressionsMessages } from "./expressions";
+import { helpMessages } from "./help";
 import { homeMessages } from "./home";
 import { iconPickerMessages } from "./iconPicker";
 import { inviteFlowMessages } from "./inviteFlow";
@@ -114,6 +115,7 @@ export const trCatalog: MessageCatalog = isolateCatalog({
   spaceManage: spaceManageMessages,
   wordFilter: wordFilterMessages,
   webxdc: webxdcMessages,
+  help: helpMessages,
   reporting: reportingMessages,
   experienceSky: experienceSkyMessages,
   experienceNight: experienceNightMessages,

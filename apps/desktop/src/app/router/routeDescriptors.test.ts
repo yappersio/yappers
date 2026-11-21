@@ -33,6 +33,7 @@ describe("settings sections", () => {
       "network",
       "devices",
       "diagnostics",
+      "help",
       "about",
     ]);
     expect(buildSettingsRoute("diagnostics")).toBe("/settings/diagnostics");
