@@ -1122,6 +1122,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
       <DmStickerView
         peerAccountId={message.peerAccountId}
         deliveryId={message.deliveryId}
+        held={stickerFile.state === "available"}
         sticker={message.sticker}
         fallback={fileCard(stickerFile)}
       />
