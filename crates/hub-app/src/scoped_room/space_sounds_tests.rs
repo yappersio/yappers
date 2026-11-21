@@ -337,6 +337,31 @@ async fn an_owner_adds_a_sound_the_pack_lists_it_held_and_its_clip_reads_back() 
 
 /// A member without `MANAGE_SOUNDS` is refused before any blob work; once
 /// a role gives it `MANAGE_SOUNDS`, it adds a sound.
+/// Real-network rank 49: a sound added while a call runs is queued for the call's clip loader
+/// at once, so the person who added it can play it without waiting for the next join.
+#[tokio::test]
+async fn an_added_sound_is_queued_for_decoding() {
+    let owner = TestAccount::create("sound-owner-queued").await;
+    let room_id = setup_space(&owner, 1_000);
+    let added = owner
+        .add_sound(
+            room_id,
+            "Late",
+            tone_wav(600),
+            SoundClipTrim::new(0, 500),
+            1_100,
+        )
+        .await
+        .expect("the owner adds a sound");
+    let wanted = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        owner.app.soundboard_clips().next_wanted(),
+    )
+    .await
+    .expect("the added sound is queued for the clip loader");
+    assert_eq!(wanted, (room_id, added.sound_id));
+}
+
 #[tokio::test]
 async fn a_member_adds_a_sound_only_with_a_manage_sounds_role() {
     let owner = TestAccount::create("sound-owner-2").await;

@@ -235,6 +235,10 @@ impl ScopedRoomUseCases {
                 content_id,
             },
         );
+        // A call here decodes its pack when it opens; a sound added during the call is decoded
+        // now, so the person who added it can play it at once (real-network rank 49: the first
+        // play of a just-added sound was refused as unavailable).
+        self.app.soundboard_clips().want(room_id, sound_id);
         Ok(ScopedSpaceSoundAdded {
             sound_id,
             measured_lufs,
