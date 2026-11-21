@@ -1,4 +1,6 @@
-//! Event-driven, account-private wake hints. Loss of a hint never loses a message.
+//! Event-driven, account-private wake hints and Space read sync between own devices. Loss of
+//! a hint never loses a message; a read record a sibling missed is folded from the account core
+//! when it next syncs.
 use crate::HubApp;
 use hub_core::{
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
@@ -59,6 +61,9 @@ const MAX_SPACE_WAKE_REGISTRATION_CHANGES: usize = 4_096;
 pub(crate) struct WakeState {
     local: Mutex<Option<(AccountId, SiblingWakeState)>>,
     pub(crate) reads_dirty: std::sync::atomic::AtomicBool,
+    /// Whether the account's manifest lists another active device: the gate for signing read
+    /// records, which every sibling adopts whatever its wake interests.
+    siblings: std::sync::atomic::AtomicBool,
     /// Whether another active device of this account declared enabled interests. Without
     /// one, admission and read hooks do no wake work at all.
     sibling_interests: std::sync::atomic::AtomicBool,
@@ -107,9 +112,17 @@ impl WakeState {
     pub(crate) fn read_changed(&self) {
         self.reads_dirty
             .store(true, std::sync::atomic::Ordering::Release);
-        if self.sibling_interests() {
+        if self.siblings() {
             self.changed.notify_one();
         }
+    }
+    /// Cheap gate for read hooks; the runtime keeps it current.
+    pub(crate) fn siblings(&self) -> bool {
+        self.siblings.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn set_siblings(&self, any: bool) {
+        self.siblings
+            .store(any, std::sync::atomic::Ordering::Release);
     }
     /// Queues one newly admitted Space message for the waker's due pass.
     pub(crate) fn space_wake_admitted(&self, message: Message, created_at_ms: u64) {
@@ -434,7 +447,8 @@ fn liveness(
         (Some(false), _) => Liveness::Asleep,
     }
 }
-/// Coalesces read publication: one signed chunk per [`READ_SPACING`]. Every chunk reads the
+/// Coalesces read publication: one signed chunk per [`READ_SPACING`], so a burst of reads
+/// signs one record and an offline sibling catching up folds only each channel's newest. Every chunk reads the
 /// newest durable position per channel, so moves in between merge and the newest wins.
 #[derive(Default)]
 struct ReadPublication {
@@ -475,6 +489,17 @@ fn could_match(state: &SiblingWakeState, message: Message) -> bool {
 fn matches(state: &SiblingWakeState, message: Message, mention: bool) -> bool {
     could_match(state, message)
         && channel_choice(state, message).map_or(mention, |channel| channel.all)
+}
+/// Whether `manifest` lists an active device other than `own`: only then are read records
+/// signed. A removed device leaves the manifest, so it is no longer a reason to sign one, and
+/// own-account sync no longer serves it.
+pub(crate) fn lists_sibling(manifest: &hub_core::manifest::DeviceManifest, own: DeviceId) -> bool {
+    manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .any(|device| device.device_id != own)
 }
 pub(crate) type ReadPositions = BTreeMap<(RoomId, RoomChannelId), (u64, RoomOperationId)>;
 pub(crate) fn observed_reads(

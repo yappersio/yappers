@@ -1,28 +1,26 @@
-//! Local, per-device Space read markers (ADR 0055 plan slice S7a): the
-//! use-case layer S7b's desktop routing needs to mark a channel read and to
-//! read that marker back, on top of the durable table
+//! Space read markers (ADR 0055 plan slice S7a): the use-case layer S7b's desktop routing
+//! needs to mark a channel read and to read that marker back, on top of the durable table
 //! [`hub_store::Store::room_scoped_read_marker`]/
 //! [`hub_store::Store::advance_room_scoped_read_marker`] hold.
 //!
-//! **A scoped read marker is local to this device and stays that way.**
-//! The legacy room path signs a read marker as a room operation so it
-//! follows an account across its devices; the owner decided (the plan doc's
-//! own "S7 decisions") that the scoped path does not do this -- a synced
-//! marker would need a whole new signed operation kind. Manual reads on two
-//! devices still do not affect each other. Each device also derives a local
-//! read position when it admits a verified message written by its own account,
-//! including a sibling device; that uses the existing admitted create cursor,
-//! not a synced UI marker. Batch 15 additionally publishes a bounded account-private
-//! wake-suppression receipt after a manual read. It never advances a sibling's UI marker
-//! and never leaves the account's own-device sync.
+//! **Read state syncs across the account's own devices** (owner decision 2026-11-21, as in
+//! comparable apps' linked devices). A marker move here sets the sibling wake runtime's
+//! `reads_dirty` flag; it signs the newest position per channel into one account-private
+//! read record (`SiblingWakeReads`), at most one per two seconds, which own-account sync
+//! carries to every active sibling and nothing else. A sibling adopts it through
+//! [`ScopedRoomUseCases::adopt_sibling_reads`]: max under G9 order, so an older position never
+//! un-reads. Each device also derives a local read position when it admits a verified message
+//! written by its own account, including a sibling device's.
 //!
-//! This module never trusts a caller-supplied position directly: both
-//! methods below resolve their own position from admitted local state
-//! ([`super::projection::ScopedRoomUseCases::channel_message_cursor`] for
-//! marking read) rather than accepting one, so a marker for a message the
+//! A local mark never trusts a caller-supplied position directly: it
+//! resolves its own position from admitted local state
+//! ([`super::projection::ScopedRoomUseCases::channel_message_cursor`])
+//! rather than accepting one, so a marker for a message the
 //! local store does not hold is the typed
 //! [`ScopedReadMarkerError::MessageNotFound`] refusal, never a row the
-//! durable table is asked to accept blindly.
+//! durable table is asked to accept blindly. The one position taken as given
+//! is a sibling's, from a record this account's own device signed: it may name
+//! a message this device has not caught up to yet, which then arrives read.
 
 use hub_core::ids::{RoomChannelId, RoomId, RoomOperationId};
 use hub_store::{RoomScopedReadMarkerError, RoomScopedReadMarkerPosition, RoomScopedRoomOrigin};
@@ -320,6 +318,89 @@ impl ScopedRoomUseCases {
                 .collect());
         }
         Err(ScopedRoomError::ActionAdmissionUnavailable.into())
+    }
+
+    /// Adopts `reads`, the newest read position per channel this account's devices signed
+    /// (owner decision 2026-11-21): each channel's marker moves to `max(current, read)` under
+    /// G9 order, one store write per Space, and a channel it moves drops its late arrivals and
+    /// tells the channel list, the Space totals, the dashboard and the inbox. An older or equal
+    /// position changes nothing.
+    ///
+    /// Returns the channels settled: adopted, already covered, or of a Space this account
+    /// left. A Space whose account evidence moved during the call is left out, for the next
+    /// pass. Costs one point read per channel; nothing per member.
+    pub(crate) fn adopt_sibling_reads(
+        &self,
+        reads: &crate::sibling_wake::ReadPositions,
+    ) -> Result<Vec<(RoomId, RoomChannelId)>, ScopedReadMarkerError> {
+        let local_account_id = self.local_account_id()?;
+        let mut by_room = std::collections::BTreeMap::<RoomId, Vec<_>>::new();
+        let mut settled = Vec::new();
+        for (&(room_id, channel_id), &(created_at_ms, operation_id)) in reads {
+            // A signed position always names a create; a zero id is no position at all.
+            if operation_id.as_bytes() == &[0; 32] {
+                settled.push((room_id, channel_id));
+                continue;
+            }
+            by_room.entry(room_id).or_default().push((
+                channel_id,
+                RoomScopedReadMarkerPosition::new(created_at_ms, operation_id),
+            ));
+        }
+        for (room_id, marks) in by_room {
+            let evidence_revision =
+                match super::space_directory::read_hint_admission(&self.app, room_id) {
+                    super::space_directory::ReadHintAdmission::Current(revision) => revision,
+                    super::space_directory::ReadHintAdmission::Departed => {
+                        settled.extend(marks.iter().map(|(channel_id, _)| (room_id, *channel_id)));
+                        continue;
+                    }
+                    super::space_directory::ReadHintAdmission::Deferred => continue,
+                };
+            let Some(adopted) = self
+                .app
+                .store()
+                .adopt_room_scoped_read_markers_if_evidence_current(
+                    local_account_id,
+                    room_id,
+                    &marks,
+                    evidence_revision,
+                )?
+            else {
+                continue;
+            };
+            settled.extend(adopted.iter().map(|read| (room_id, read.channel_id)));
+            let moved: Vec<_> = adopted
+                .iter()
+                .filter(|read| read.moved)
+                .map(|read| StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id: read.channel_id,
+                })
+                .collect();
+            if moved.is_empty() {
+                continue;
+            }
+            self.app.scoped_room_runtime.invalidate_dashboard(&moved);
+            // No reader on this device marked these, so none updates its counts itself: each
+            // moved channel's scope asks the channel list to read them again, as a first
+            // catch-up does.
+            let _ = self.app.publish_state_invalidation(
+                local_account_id,
+                [
+                    StateInvalidationScope::SpaceList,
+                    StateInvalidationScope::SpaceDashboard { room_id },
+                ]
+                .into_iter()
+                .chain(moved),
+            );
+            tracing::info!(
+                target: "hub_latency",
+                room = %crate::latency_trace::Short(room_id.as_bytes()),
+                "sibling.read.adopted"
+            );
+        }
+        Ok(settled)
     }
 
     /// The local account's current read marker for `channel_id`, or `None`
